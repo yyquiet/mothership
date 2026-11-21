@@ -54,7 +54,16 @@ export function createWorkspaceService({ db, identity, cluster, image, persisten
     }
     return apply(row, await cluster.get(row.instanceId));
   };
+  const liveTarget = (row: Workspace) => row.state === "ready" && row.instanceId && row.providerId &&
+    row.expiresAt && row.expiresAt > new Date()
+    ? { instanceId: row.instanceId, providerId: row.providerId, expiresAt: row.expiresAt, memberId: row.memberId }
+    : null;
   return {
+    /** Retrieves status without granting access to a member session. */
+    async adminTarget(actor: Actor, orgId: string, id: string) {
+      const row = await reconcile(await authorized(actor, orgId, id, true));
+      return { workspace: present(row), target: liveTarget(row) };
+    },
     /** Resolves a verified instance credential to its current organization and member. */
     async runtimeScope(instanceId: string) {
       const [row] = await db.select().from(sandbox).where(eq(sandbox.instanceId, instanceId));
@@ -112,9 +121,7 @@ export function createWorkspaceService({ db, identity, cluster, image, persisten
       await identity.requireOrg(actor, orgId);
       const access = await identity.membership(orgId, actor.userId);
       const row = await read(id, orgId);
-      if (!row || !access || row.memberId !== access.id || row.state !== "ready" || !row.instanceId || !row.providerId ||
-        !row.expiresAt || row.expiresAt <= new Date()) return null;
-      return { instanceId: row.instanceId, providerId: row.providerId, expiresAt: row.expiresAt, memberId: row.memberId };
+      return row && access?.id === row.memberId ? liveTarget(row) : null;
     },
   };
 }

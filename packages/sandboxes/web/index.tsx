@@ -1,4 +1,5 @@
-import { Alert, Button, Form, Select, Space, Table, Tag, Typography } from "antd";
+import { useState } from "react";
+import { Alert, Button, Drawer, Form, Popconfirm, Select, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 type Api = <T>(path: string, method?: string, value?: unknown) => Promise<T>;
 type Workspace = { id: string; memberId: string; image: string; state: string; expiresAt: string | null; persistent: boolean };
@@ -11,13 +12,20 @@ const labels: Record<string, string> = {
 export function SandboxesPage({ api, organizationId }: { api: Api; organizationId: string }) {
   const base = `/api/organizations/${organizationId}`;
   const query = useQueryClient();
+  const [details, setDetails] = useState<string>();
   const members = useQuery({ queryKey: ["members", organizationId], queryFn: () => api<Member[]>(base + "/members") });
-  const items = useQuery({ queryKey: ["sandboxes", organizationId], queryFn: () => api<Workspace[]>(base + "/sandboxes") });
+  const items = useQuery({ queryKey: ["sandboxes", organizationId], queryFn: () => api<Workspace[]>(base + "/sandboxes"), refetchInterval: 10_000 });
   const assign = useMutation({ mutationFn: (memberId: string) => api(base + "/sandboxes", "POST", { memberId }),
     onSuccess: () => query.invalidateQueries({ queryKey: ["sandboxes", organizationId] }) });
-  const command = useMutation({ mutationFn: ({ id, action }: { id: string; action: "start" | "stop" }) =>
+  const diagnosticPath = `${base}/sandboxes/${details}/diagnostic`;
+  const diagnostic = useQuery({ queryKey: [diagnosticPath], enabled: !!details,
+    queryFn: () => api<{ workspace: Workspace; dsh: string; sync: string }>(diagnosticPath) });
+  const command = useMutation({ mutationFn: ({ id, action }: { id: string; action: "start" | "stop" | "restart" }) =>
     api(`${base}/sandboxes/${id}/${action}`, "POST"),
-    onSuccess: () => query.invalidateQueries({ queryKey: ["sandboxes", organizationId] }) });
+    onSuccess: async () => {
+      await query.invalidateQueries({ queryKey: ["sandboxes", organizationId] });
+      if (details) await diagnostic.refetch();
+    } });
   const names = new Map(members.data?.map((member) => [member.id, member.name]) ?? []);
   const assigned = new Set(items.data?.map((item) => item.memberId));
   const issue = members.error ?? items.error ?? assign.error ?? command.error;
@@ -39,7 +47,20 @@ export function SandboxesPage({ api, organizationId }: { api: Api; organizationI
           {row.state === "starting" ? "查看进度" : "启动"}
         </Button>
         <Button disabled={!row.persistent || row.state !== "ready"} onClick={() => command.mutate({ id: row.id, action: "stop" })}>停止并保留数据</Button>
+        <Button onClick={() => setDetails(row.id)}>诊断</Button>
       </Space> },
     ]}/>
+    <Drawer title="工作台诊断" open={!!details} onClose={() => setDetails(undefined)} extra={<Button onClick={() => void diagnostic.refetch()}>刷新</Button>}>
+      {diagnostic.error && <Alert type="error" title={diagnostic.error.message}/>}
+      {diagnostic.data && <Space orientation="vertical">
+        <div>诊断编号：{diagnostic.data.workspace.id}</div>
+        <div>Cluster：{labels[diagnostic.data.workspace.state]}</div>
+        <div>DSH：{{ ready: "可访问", failed: "启动失败", starting: "启动中", unavailable: "不可访问" }[diagnostic.data.dsh]}</div>
+        <div>企业资源：{{ current: "已同步", pending: "待同步", disabled: "未配置", unknown: "未知" }[diagnostic.data.sync]}</div>
+        <Popconfirm title="重启会中断正在运行的任务" onConfirm={() => details && command.mutate({ id: details, action: "restart" })}>
+          <Button disabled={diagnostic.data.workspace.state !== "ready"} loading={command.isPending}>重启 DSH 并同步配置</Button>
+        </Popconfirm>
+      </Space>}
+    </Drawer>
   </Space>;
 }

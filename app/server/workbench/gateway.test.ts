@@ -1,0 +1,85 @@
+import { expect, test } from "bun:test";
+import { createWorkbench } from "./gateway";
+import { relayKey } from "@mothership/sandboxes";
+
+test("workbench waits for DSH readiness, authenticates browser connections and closes them after revocation", async () => {
+  const id = crypto.randomUUID();
+  const orgId = crypto.randomUUID();
+  const secret = "workbench-gateway-integration";
+  let ready = false;
+  let suspended = false;
+  const target = { instanceId: crypto.randomUUID(), providerId: "native", memberId: crypto.randomUUID(), expiresAt: new Date(Date.now() + 60_000) };
+  const cluster = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(request, server) {
+      const path = new URL(request.url).pathname;
+      if (request.headers.get("Authorization") !== "Bearer fixture" ||
+        request.headers.get("X-Mothership-Relay-Key") !== relayKey(secret, target.instanceId))
+        return new Response(null, { status: 401 });
+      if (path.endsWith("/__mothership/ready")) return new Response(null, { status: ready ? 204 : 503 });
+      if (path.endsWith("/__mothership/session")) return Response.json({ cookie: "dsh-auth-fixture=never-browser" });
+      if (request.headers.get("X-Mothership-DSH-Cookie") !== "dsh-auth-fixture=never-browser")
+        return new Response(null, { status: 403 });
+      if (path.endsWith("/ws/3080/api/remote.mux")) {
+        if (server.upgrade(request)) return;
+        return new Response(null, { status: 400 });
+      }
+      return new Response("native DSH", { headers: { "Set-Cookie": "dsh-auth-fixture=never-browser" } });
+    },
+    websocket: { message(socket, frame) { socket.send(frame); } },
+  });
+  const listen = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const port = listen.port!;
+  await listen.stop(true);
+  const workbench = createWorkbench({
+    identity: { actor: async (headers) => !suspended && headers.get("cookie") === "session=member" ?
+      { userId: "member", email: "member@example.test", platformAdmin: false } : null },
+    workspaces: {
+      ownedTarget: async (_, org, workspace) => org === orgId && workspace === id ? target : null,
+      adminTarget: async () => { throw new Error("Admin actions not used in a member handoff"); },
+    },
+    cluster: { url: cluster.url, key: "fixture" }, port, domain: "localhost", secure: false, relaySecret: secret,
+  });
+  const gateway = workbench.start({ hostname: "127.0.0.1", port });
+  let socket: WebSocket | undefined;
+  try {
+    const connect = () => workbench.plugin.handle(new Request(`http://localhost/api/organizations/${orgId}/sandboxes/${id}/connect`, {
+      method: "POST", headers: { Cookie: "session=member" },
+    }));
+    expect((await connect()).status).toBe(425);
+    ready = true;
+    const response = await connect();
+    expect(response.status).toBe(200);
+    const { url } = await response.json() as { url: string };
+    const host = new URL(url);
+    const origin = host.origin;
+    const input = { headers: { Host: host.host, Origin: origin }, body: host.hash.slice(1), method: "POST" };
+    const gatewayUrl = `http://127.0.0.1:${port}`;
+    expect((await fetch(gatewayUrl + "/_handoff", { ...input, headers: { ...input.headers, Origin: "http://other.test" } })).status).toBe(403);
+    const exchanged = await fetch(gatewayUrl + "/_handoff", input);
+    expect(exchanged.status).toBe(204);
+    expect((await fetch(gatewayUrl + "/_handoff", input)).status).toBe(401);
+    const cookie = exchanged.headers.get("set-cookie")!.split(";")[0]!;
+    const headers = { ...input.headers, Cookie: cookie };
+    const page = await fetch(gatewayUrl, { headers });
+    expect(await page.text()).toBe("native DSH");
+    expect(page.headers.get("Set-Cookie")).toBeNull();
+    expect((await fetch(gatewayUrl, { headers: { ...headers, Host: `${crypto.randomUUID()}.localhost:${port}` }, redirect: "manual" })).status).toBe(403);
+    const Client = WebSocket as typeof WebSocket & (new (url: string, options: { headers: Record<string, string> }) => WebSocket);
+    socket = new Client(`ws://127.0.0.1:${port}/api/remote.mux`, { headers });
+    const browser = socket;
+    await new Promise<void>((resolve, reject) => {
+      browser.addEventListener("open", () => browser.send("001"), { once: true });
+      browser.addEventListener("message", ({ data }) => { expect(data).toBe("001"); resolve(); }, { once: true });
+      browser.addEventListener("error", () => reject(new Error("Member WebSocket failed")), { once: true });
+    });
+    const close = new Promise<number>((resolve) => browser.addEventListener("close", (event) => resolve(event.code), { once: true }));
+    suspended = true;
+    expect((await fetch(gatewayUrl, { headers })).status).toBe(401);
+    expect(await close).toBe(1008);
+  } finally {
+    socket?.close();
+    await gateway.stop();
+    await cluster.stop(true);
+  }
+}, 8000);

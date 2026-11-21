@@ -1,4 +1,5 @@
-import { prepareManaged } from "./managed.mjs";
+import { once } from "node:events";
+import { discardManaged, prepareManaged, readManifest } from "./managed.mjs";
 import { timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -15,15 +16,65 @@ if (!relayKey || relayKey.length !== 43) throw new Error("Missing relay credenti
 const { MOTHERSHIP_RELAY_KEY: _, ...environment } = process.env;
 const allowed = (key) => typeof key === "string" && Buffer.byteLength(key) === Buffer.byteLength(relayKey) &&
   timingSafeEqual(Buffer.from(key), Buffer.from(relayKey));
-const managed = await prepareManaged(environment.MOTHERSHIP_RESOURCE_ORIGIN, environment.MOTHERSHIP_RESOURCE_TOKEN);
-const worker = spawn("dsh", ["web", ...(managed ? ["--patch", managed.overlay] : []), "--no-open", "--host", "127.0.0.1", "--port", "3081"], {
-  stdio: ["ignore", "pipe", "inherit"], env: environment,
+const resourceConfig = [environment.MOTHERSHIP_RESOURCE_ORIGIN, environment.MOTHERSHIP_RESOURCE_TOKEN];
+let managed;
+let worker;
+let restarting = false;
+let terminating = false;
+let issue = false;
+
+function launch() {
+  token = undefined;
+  issue = false;
+  const child = spawn("dsh", ["web", ...(managed ? ["--patch", managed.overlay] : []), "--no-open", "--host", "127.0.0.1", "--port", "3081"], {
+    stdio: ["ignore", "pipe", "inherit"], env: environment,
+  });
+  worker = child;
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    if (line.startsWith("dsh web: http")) token = new URL(line.slice(9)).searchParams.get("token");
+  });
+  const exited = () => {
+    if (worker !== child) return;
+    worker = undefined;
+    token = undefined;
+    issue = true;
+    if (terminating) process.exit(0);
+  };
+  child.once("error", exited);
+  child.once("exit", exited);
+}
+
+async function restart() {
+  if (restarting || terminating) return false;
+  restarting = true;
+  try {
+    // A failed manifest read should not stop a working DSH process.
+    const next = await prepareManaged(...resourceConfig);
+    const previous = managed;
+    if (worker) {
+      const old = worker;
+      const timeout = setTimeout(() => old.kill("SIGKILL"), 6000);
+      const exited = once(old, "exit");
+      old.kill("SIGTERM");
+      try { await exited; } finally { clearTimeout(timeout); }
+    }
+    managed = next;
+    launch();
+    if (previous) await discardManaged(previous.root).catch(() => undefined);
+    return true;
+  } finally { restarting = false; }
+}
+try {
+  managed = await prepareManaged(...resourceConfig);
+  launch();
+} catch {
+  issue = true;
+  console.error("Mothership workspace could not load managed configuration");
+}
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => {
+  terminating = true;
+  if (worker) worker.kill(signal); else process.exit(0);
 });
-createInterface({ input: worker.stdout }).on("line", (line) => {
-  if (line.startsWith("dsh web: http")) token = new URL(line.slice(9)).searchParams.get("token");
-});
-worker.once("exit", (code) => process.exit(code ?? 1));
-for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => worker.kill(signal));
 
 function requestHeaders(headers) {
   const result = new Headers();
@@ -40,7 +91,21 @@ const server = createServer(async (req, res) => {
   try {
     if (!allowed(req.headers["x-mothership-relay-key"])) { res.writeHead(403).end(); return; }
     if (req.url === "/__mothership/ready") {
-      res.writeHead(token ? 204 : 503).end();
+      res.writeHead(token && !restarting ? 204 : 503).end();
+      return;
+    }
+    if (req.url === "/__mothership/diagnostic" && req.method === "GET") {
+      let sync = resourceConfig.some(Boolean) ? "unknown" : "disabled";
+      if (managed) {
+        try { sync = (await readManifest(...resourceConfig))?.digest === managed.digest ? "current" : "pending"; }
+        catch { sync = "unknown"; }
+      }
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ dsh: restarting ? "starting" : token ? "ready" : issue ? "failed" : "starting", sync }));
+      return;
+    }
+    if (req.url === "/__mothership/restart" && req.method === "POST") {
+      res.writeHead(await restart() ? 202 : 409).end();
       return;
     }
     if (!token) { res.writeHead(503).end(); return; }

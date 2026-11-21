@@ -1,11 +1,11 @@
 import type { ServerWebSocket } from "bun";
 import { Elysia, t } from "elysia";
-import type { createIdentityModule } from "@mothership/identity";
-import { relayKey, type createSandboxesModule } from "@mothership/sandboxes";
+import { IdentityError, type createIdentityModule } from "@mothership/identity";
+import { relayKey, WorkspaceError, type createSandboxesModule } from "@mothership/sandboxes";
 import { createWorkbenchSessions } from "./sessions";
 
 type Identity = Pick<ReturnType<typeof createIdentityModule>, "actor">;
-type Workspaces = Pick<ReturnType<typeof createSandboxesModule>["service"], "ownedTarget">;
+type Workspaces = Pick<ReturnType<typeof createSandboxesModule>["service"], "ownedTarget" | "adminTarget">;
 type Target = NonNullable<Awaited<ReturnType<Workspaces["ownedTarget"]>>>;
 type Socket = { upstream: WebSocket; verify(): Promise<boolean>; socket?: ServerWebSocket<Socket>; busy?: boolean };
 const limit = 4 * 1024 * 1024;
@@ -22,21 +22,65 @@ export function createWorkbench(options: {
   const opened = new Set<Socket>();
   const dshCookies = new Map<string, { instance: string; cookie: string; expires: number }>();
   const external = (workspaceId: string) => new URL(`${secure ? "https" : "http"}://${workspaceId}.${domain}${port ? ":" + port : ""}`);
-  const plugin = new Elysia({ name: "mothership.workbench" }).post(
-    "/api/organizations/:organizationId/sandboxes/:id/connect",
+  const workspacePath = "/api/organizations/:organizationId/sandboxes/:id";
+  const params = t.Object({ organizationId: id, id });
+  const requireActor = async (request: Request) => {
+    const actor = await identity.actor(request.headers);
+    if (!actor) throw new WorkspaceError(401, "Sign in required");
+    return actor;
+  };
+  const sendRelay = (target: Target, path: string, method: string, timeout: number) => fetch(upstreamUrl(target, path), {
+    headers: clusterHeaders(target), method, redirect: "error", signal: AbortSignal.timeout(timeout),
+  });
+  const plugin = new Elysia({ name: "mothership.workbench" })
+    .onError(({ error, status }) => {
+      if (error instanceof WorkspaceError || error instanceof IdentityError) return status(error.status, { error: error.message });
+    })
+    .get(workspacePath + "/diagnostic", async ({ request, params }) => {
+      const { workspace, target } = await workspaces.adminTarget(await requireActor(request), params.organizationId, params.id);
+      if (!target) return { workspace, dsh: "unavailable", sync: "unknown" };
+      try {
+        const response = await sendRelay(target, "/__mothership/diagnostic", "GET", 12_000);
+        if (response.ok) {
+          const result: unknown = await response.json();
+          if (result && typeof result === "object" && "dsh" in result && "sync" in result &&
+            ["ready", "failed", "starting"].some((state) => state === result.dsh) &&
+            ["current", "disabled", "pending", "unknown"].some((state) => state === result.sync)) {
+            return { workspace, dsh: result.dsh, sync: result.sync };
+          }
+        }
+      } catch { /* The separate Cluster state remains available when the relay is unreachable. */ }
+      return { workspace, dsh: "unavailable", sync: "unknown" };
+    }, { params })
+    .post(workspacePath + "/restart", async ({ request, params, status }) => {
+      const { target } = await workspaces.adminTarget(await requireActor(request), params.organizationId, params.id);
+      if (!target) return status(409, { error: "Workspace is not running" });
+      try {
+        const response = await sendRelay(target, "/__mothership/restart", "POST", 20_000);
+        if (response.status === 409) return status(409, { error: "DSH restart already in progress" });
+        if (!response.ok) return status(502, { error: "DSH restart request failed" });
+        for (const [key, item] of dshCookies) if (item.instance === target.instanceId) dshCookies.delete(key);
+        return status(202, { state: "starting" });
+      } catch { return status(502, { error: "DSH restart outcome is uncertain; check diagnostics" }); }
+    }, { params })
+    .post(workspacePath + "/connect",
     async ({ request, params, status }) => {
       const actor = await identity.actor(request.headers);
       const cookie = request.headers.get("cookie");
       if (!actor || !cookie) return status(401, { error: "Sign in required" });
       const target = await workspaces.ownedTarget(actor, params.organizationId, params.id).catch(() => null);
       if (!target) return status(404, { error: "Workspace is not available" });
+      try {
+        if (!(await sendRelay(target, "/__mothership/ready", "GET", 4000)).ok)
+          return status(425, { error: "DSH is starting" });
+      } catch { return status(425, { error: "DSH is not ready" }); }
       const handoff = sessions.issue({ workspaceId: params.id, organizationId: params.organizationId, identityCookie: cookie });
       if (!handoff) return status(503, { error: "Too many pending connections" });
       const url = external(params.id);
       url.pathname = "/_handoff";
       url.hash = handoff;
       return { url: url.href };
-    }, { params: t.Object({ organizationId: id, id }) },
+    }, { params },
   );
 
   const clusterHeaders = (target: Target) => new Headers({ Authorization: `Bearer ${cluster.key}`,

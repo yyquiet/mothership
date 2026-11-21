@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, chmod, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,16 +8,25 @@ const skillKey = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const providerId = (id) => `enterprise-${id}`;
 const presetId = (id) => `enterprise-${id}`;
 
-/** Fetches and writes one complete DSH launch overlay outside the user's persistent config. */
-export async function prepareManaged(origin, credential) {
+/** Reads the member-specific configuration snapshot and fingerprints it for diagnostics. */
+export async function readManifest(origin, credential) {
   if (!origin && !credential) return null;
   if (!origin || !credential) throw new Error("Incomplete Mothership runtime configuration");
   const response = await fetch(new URL("/api/runtime/manifest", origin), {
     headers: { Authorization: `Bearer ${credential}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error(`Managed configuration unavailable (${response.status})`);
-  const manifest = await response.json();
+  const content = await response.text();
+  const manifest = JSON.parse(content);
   if (manifest.format !== 1) throw new Error("Unsupported Mothership runtime manifest");
+  return { manifest, digest: createHash("sha256").update(content).digest("hex") };
+}
+
+/** Fetches and writes one complete DSH launch overlay outside the user's persistent config. */
+export async function prepareManaged(origin, credential) {
+  const prepared = await readManifest(origin, credential);
+  if (!prepared) return null;
+  const { manifest, digest } = prepared;
   const root = await mkdtemp(join(tmpdir(), "mothership-dsh-"));
   const skillDir = join(root, "skills");
   try {
@@ -94,7 +104,7 @@ export async function prepareManaged(origin, credential) {
       ...manifest.mcp.map(mcp),
       ...presets,
     ] }]), { mode: 0o400 });
-    return { root, overlay };
+    return { root, overlay, digest };
   } catch (error) {
     await discardManaged(root);
     throw error;

@@ -3,6 +3,7 @@ import { Elysia, t } from "elysia";
 import { ClusterError } from "./cluster";
 import { createWorkspaceService, present, type SandboxDependencies, WorkspaceError } from "./service";
 
+export { WorkspaceError } from "./service";
 export { createCluster, type Cluster } from "./cluster";
 export { credentialInstance, resourceKey } from "./resource-key";
 export { relayKey } from "./relay-key";

@@ -10,7 +10,7 @@ import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient
 import { useEffect, useState } from "react";
 import { MembersPage, OrganizationsPage, type Organization } from "@mothership/identity/web";
 import { SandboxesPage } from "@mothership/sandboxes/web";
-import { request } from "./api";
+import { ApiError, request } from "./api";
 import "./style.css";
 
 const labels = {
@@ -59,6 +59,8 @@ function Workbench({ organizationId, automatic }: { organizationId: string; auto
   const base = `/api/organizations/${organizationId}/sandboxes`;
   const [attempted, setAttempted] = useState<Set<string>>(new Set());
   const [issue, setIssue] = useState<string>();
+  const [retries, setRetries] = useState(0);
+  const [waiting, setWaiting] = useState(false);
   const workspace = useQuery({
     queryKey: ["mine", organizationId],
     queryFn: () => request<{ id: string; state: string } | null>(base + "/mine"),
@@ -70,9 +72,22 @@ function Workbench({ organizationId, automatic }: { organizationId: string; auto
   });
   const connect = useMutation({
     mutationFn: (id: string) => request<{ url: string }>(base + "/" + id + "/connect", "POST"),
-    onSuccess: ({ url }) => location.assign(url), onError: (error) => setIssue(error.message),
+    onSuccess: ({ url }) => location.assign(url),
+    onError: (error) => {
+      if (automatic && error instanceof ApiError && error.status === 425 && retries < 15) setWaiting(true);
+      else setIssue(error.message);
+    },
   });
   const item = workspace.data;
+  useEffect(() => {
+    if (!waiting || !item) return;
+    const timer = setTimeout(() => {
+      setWaiting(false);
+      setRetries((value) => value + 1);
+      setAttempted((previous) => new Set([...previous].filter((key) => key !== item.id + ":ready")));
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [waiting, item]);
   useEffect(() => {
     if (!automatic || !item) return;
     const operation = item.id + ":" + item.state;
@@ -85,9 +100,9 @@ function Workbench({ organizationId, automatic }: { organizationId: string; auto
   return <Card title="我的工作台" className="workbench">
     <Space orientation="vertical">
       {(issue || workspace.error) && <Alert type="error" title={issue || workspace.error?.message}/>}
-      {workspace.isPending || command.isPending || connect.isPending ? <Spin/> :
+      {workspace.isPending || command.isPending || connect.isPending || waiting ? <Spin/> :
         !item ? <Alert type="info" title="管理员尚未为你分配工作台"/> :
-          item.state === "ready" ? <Button type="primary" onClick={() => connect.mutate(item.id)}>进入 DSH 工作台</Button> :
+          item.state === "ready" ? <Button type="primary" onClick={() => { setIssue(undefined); connect.mutate(item.id); }}>进入 DSH 工作台</Button> :
             item.state === "starting" ? <Alert type="info" title="正在准备工作台"/> :
               item.state === "stopping" ? <Alert type="info" title="工作台正在停止"/> :
                 <Button onClick={() => command.mutate(item.id)}>{item.state === "failed" ? "重试启动" : "启动工作台"}</Button>}
