@@ -146,5 +146,9 @@ export function createMcpModule(deps: PublicationDependencies & {
       return (await store.current(scope)).filter(({ version }) => !!resolve(scope.organizationId, version.definition));
     },
     visible,
+    async published(organizationId: string, id: string) {
+      const item = await store.published(organizationId, id);
+      return item && resolve(organizationId, item.version.definition) ? item : null;
+    },
   };
 }

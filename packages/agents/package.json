@@ -2,5 +2,21 @@
   "name": "@mothership/agents",
   "private": true,
   "type": "module",
-  "description": "定制 Agent 定义、版本及依赖校验"
+  "description": "定制 Agent 定义、版本及依赖校验",
+  "exports": {
+    ".": "./src/index.ts",
+    "./web": "./web/index.tsx"
+  },
+  "dependencies": {
+    "@mothership/models": "workspace:*",
+    "@mothership/mcp": "workspace:*",
+    "@mothership/skills": "workspace:*",
+    "@mothership/publications": "workspace:*",
+    "elysia": "1.4.28"
+  },
+  "peerDependencies": {
+    "react": "^19",
+    "antd": "^6",
+    "@tanstack/react-query": "^5"
+  }
 }

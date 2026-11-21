@@ -20,7 +20,8 @@
     "@mothership/publications": "workspace:*",
     "@mothership/models": "workspace:*",
     "@mothership/skills": "workspace:*",
-    "@mothership/mcp": "workspace:*"
+    "@mothership/mcp": "workspace:*",
+    "@mothership/agents": "workspace:*"
   },
   "devDependencies": {
     "@types/react": "^19.3.0",

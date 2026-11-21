@@ -1,3 +1,4 @@
+import { AgentsPage } from "@mothership/agents/web";
 import { McpPage } from "@mothership/mcp/web";
 import { SkillsPage } from "@mothership/skills/web";
 import { ModelsPage } from "@mothership/models/web";
@@ -145,7 +146,7 @@ function Console({ page }: { page: Page }) {
                     current === "/models" ? <ModelsPage key={org.id} api={request} organizationId={org.id} platformAdmin={actor.data.platformAdmin}/> :
                     current === "/skills" ? <SkillsPage key={org.id} api={request} organizationId={org.id}/> :
                     current === "/mcp" ? <McpPage key={org.id} api={request} organizationId={org.id}/> :
-                    <Alert type="info" title={labels[current]} description="此功能尚未启用。"/>}
+                    <AgentsPage key={org.id} api={request} organizationId={org.id}/>}
       </Layout.Content>
     </Layout>
   </Layout>;

@@ -113,12 +113,26 @@ export function createPublications<T>({ db, identity, kind }: PublicationDepende
       return db.select().from(publicationEvent).where(eq(publicationEvent.resourceId, id))
         .orderBy(desc(publicationEvent.at)).limit(100);
     },
+    /** Looks up an active definition in one organization for authorized management operations. */
+    async published(organizationId: string, versionId: string): Promise<Published<T> | null> {
+      const [row] = await db.select({ resource, version }).from(resource)
+        .innerJoin(version, eq(version.resourceId, resource.id))
+        .where(and(matches(organizationId), eq(version.id, versionId)));
+      return row && !row.version.withdrawnAt ? { resource: row.resource, version: typed(row.version) } : null;
+    },
     /** Returns a pinned version if the authenticated member currently has access. */
     async visible(scope: ResourceScope, versionId: string): Promise<Published<T> | null> {
       const [row] = await db.select({ resource, version }).from(resource)
         .innerJoin(version, eq(version.resourceId, resource.id))
         .where(and(visibleTo(scope), eq(version.id, versionId)));
       return row && !row.version.withdrawnAt ? { resource: row.resource, version: typed(row.version) } : null;
+    },
+    /** Enumerates unwithdrawn authorized versions for a version-aware client such as the preset registry. */
+    async publishedTo(scope: ResourceScope): Promise<Published<T>[]> {
+      const rows = await db.select({ resource, version }).from(resource)
+        .innerJoin(version, eq(version.resourceId, resource.id)).where(visibleTo(scope))
+        .orderBy(resource.id, desc(version.number));
+      return rows.flatMap((row) => row.version.withdrawnAt ? [] : [{ resource: row.resource, version: typed(row.version) }]);
     },
     /** Uses the latest publication per resource. Withdrawing it never silently rolls back to an older version. */
     async current(scope: ResourceScope): Promise<Published<T>[]> {

@@ -1,3 +1,4 @@
+import { createAgentsModule } from "@mothership/agents";
 import { createMcpModule } from "@mothership/mcp";
 import { createSkillsModule } from "@mothership/skills";
 import { createModelsModule } from "@mothership/models";
@@ -26,6 +27,7 @@ const access = async (request: Request) => {
 const models = createModelsModule({ db, identity, access, gateway: modelGatewayConfig() });
 const skills = createSkillsModule({ db, identity });
 const mcp = createMcpModule({ db, identity, access, endpoints: mcpEndpoints() });
+const agents = createAgentsModule({ db, identity, models, skills, mcp });
 const domain = process.env.WORKBENCH_DOMAIN;
 const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
 if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("Invalid WORKBENCH_DOMAIN");
@@ -34,7 +36,7 @@ const workbench = domain && sandboxes && settings ? createWorkbench({
   port: Number(process.env.WORKBENCH_PUBLIC_PORT ?? 0), secure: process.env.WORKBENCH_HTTP !== "true",
   relaySecret: BETTER_AUTH_SECRET,
 }) : null;
-const app = createApp(identity.plugin, models.plugin, skills.plugin, mcp.plugin, ...(sandboxes ? [sandboxes.plugin] : []),
+const app = createApp(identity.plugin, models.plugin, skills.plugin, mcp.plugin, agents.plugin, ...(sandboxes ? [sandboxes.plugin] : []),
   ...(workbench ? [workbench.plugin] : [])).listen({ hostname: process.env.HOST ?? "127.0.0.1", port });
 console.info("Mothership listening on %s", app.server?.url);
 const workbenchServer = workbench?.start({ hostname: process.env.HOST ?? "127.0.0.1", port: webPort });

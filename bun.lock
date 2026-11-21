@@ -14,6 +14,7 @@
       "name": "@mothership/app",
       "dependencies": {
         "@elysiajs/openapi": "1.4.15",
+        "@mothership/agents": "workspace:*",
         "@mothership/identity": "workspace:*",
         "@mothership/mcp": "workspace:*",
         "@mothership/models": "workspace:*",
@@ -39,6 +40,18 @@
     },
     "packages/agents": {
       "name": "@mothership/agents",
+      "dependencies": {
+        "@mothership/mcp": "workspace:*",
+        "@mothership/models": "workspace:*",
+        "@mothership/publications": "workspace:*",
+        "@mothership/skills": "workspace:*",
+        "elysia": "1.4.28",
+      },
+      "peerDependencies": {
+        "@tanstack/react-query": "^5",
+        "antd": "^6",
+        "react": "^19",
+      },
     },
     "packages/dsh-integration": {
       "name": "@mothership/dsh-integration",

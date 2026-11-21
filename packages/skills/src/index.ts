@@ -38,5 +38,5 @@ export function createSkillsModule(deps: PublicationDependencies) {
     ...deps, kind: "skill", path: "/api/organizations/:organizationId/skills", schema,
     prepare: (input, { key }) => validateSkill(input, key ?? ""),
   });
-  return { plugin, current: store.current, visible: store.visible };
+  return { plugin, current: store.current, visible: store.visible, published: store.published };
 }

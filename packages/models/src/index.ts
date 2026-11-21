@@ -87,5 +87,9 @@ export function createModelsModule(deps: PublicationDependencies & { access: Res
         }), ["content-type"]);
       }, { params: t.Object({ id: uuid }), parse: "none" }),
     current, visible,
+    async published(organizationId: string, id: string) {
+      const item = await store.published(organizationId, id);
+      return item && await granted(organizationId, item.version.definition.alias) ? item : null;
+    },
   };
 }
