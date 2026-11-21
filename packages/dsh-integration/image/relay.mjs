@@ -1,3 +1,4 @@
+import { prepareManaged } from "./managed.mjs";
 import { timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -14,7 +15,8 @@ if (!relayKey || relayKey.length !== 43) throw new Error("Missing relay credenti
 const { MOTHERSHIP_RELAY_KEY: _, ...environment } = process.env;
 const allowed = (key) => typeof key === "string" && Buffer.byteLength(key) === Buffer.byteLength(relayKey) &&
   timingSafeEqual(Buffer.from(key), Buffer.from(relayKey));
-const worker = spawn("dsh", ["web", "--no-open", "--host", "127.0.0.1", "--port", "3081"], {
+const managed = await prepareManaged(environment.MOTHERSHIP_RESOURCE_ORIGIN, environment.MOTHERSHIP_RESOURCE_TOKEN);
+const worker = spawn("dsh", ["web", ...(managed ? ["--patch", managed.overlay] : []), "--no-open", "--host", "127.0.0.1", "--port", "3081"], {
   stdio: ["ignore", "pipe", "inherit"], env: environment,
 });
 createInterface({ input: worker.stdout }).on("line", (line) => {

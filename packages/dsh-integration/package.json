@@ -2,5 +2,16 @@
   "name": "@mothership/dsh-integration",
   "private": true,
   "type": "module",
-  "description": "DSH 镜像、profile、插件和版本适配"
+  "description": "DSH 镜像、profile、插件和版本适配",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@mothership/agents": "workspace:*",
+    "@mothership/models": "workspace:*",
+    "@mothership/mcp": "workspace:*",
+    "@mothership/skills": "workspace:*",
+    "@mothership/publications": "workspace:*",
+    "elysia": "1.4.28"
+  }
 }
