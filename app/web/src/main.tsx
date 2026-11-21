@@ -1,3 +1,4 @@
+import { McpPage } from "@mothership/mcp/web";
 import { SkillsPage } from "@mothership/skills/web";
 import { ModelsPage } from "@mothership/models/web";
 import { createRoot } from "react-dom/client";
@@ -143,6 +144,7 @@ function Console({ page }: { page: Page }) {
                   current === "/workbench" ? <Workbench key={org.id} organizationId={org.id} automatic={false}/> :
                     current === "/models" ? <ModelsPage key={org.id} api={request} organizationId={org.id} platformAdmin={actor.data.platformAdmin}/> :
                     current === "/skills" ? <SkillsPage key={org.id} api={request} organizationId={org.id}/> :
+                    current === "/mcp" ? <McpPage key={org.id} api={request} organizationId={org.id}/> :
                     <Alert type="info" title={labels[current]} description="此功能尚未启用。"/>}
       </Layout.Content>
     </Layout>

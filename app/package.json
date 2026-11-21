@@ -19,7 +19,8 @@
     "vite": "8.2.2",
     "@mothership/publications": "workspace:*",
     "@mothership/models": "workspace:*",
-    "@mothership/skills": "workspace:*"
+    "@mothership/skills": "workspace:*",
+    "@mothership/mcp": "workspace:*"
   },
   "devDependencies": {
     "@types/react": "^19.3.0",

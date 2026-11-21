@@ -2,5 +2,20 @@
   "name": "@mothership/mcp",
   "private": true,
   "type": "module",
-  "description": "企业 MCP 目录、发布和托管调用"
+  "description": "企业 MCP 目录、发布和托管调用",
+  "exports": {
+    ".": "./src/index.ts",
+    "./web": "./web/index.tsx"
+  },
+  "dependencies": {
+    "@mothership/identity": "workspace:*",
+    "@mothership/publications": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "elysia": "1.4.28"
+  },
+  "peerDependencies": {
+    "react": "^19",
+    "antd": "^6",
+    "@tanstack/react-query": "^5"
+  }
 }
