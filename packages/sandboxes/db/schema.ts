@@ -6,7 +6,7 @@ export const sandbox = pgTable("workspaces", {
   organizationId: uuid("organization_id").notNull().references(() => organization.id),
   memberId: uuid("member_id").notNull().references(() => member.id),
   image: text().notNull(),
-  instanceId: uuid("instance_id"),
+  instanceId: uuid("instance_id").unique(),
   providerId: text("provider_id"),
   state: text({ enum: ["assigned", "starting", "ready", "stopping", "stopped", "failed", "expired"] })
     .notNull().default("assigned"),

@@ -55,6 +55,14 @@ export function createWorkspaceService({ db, identity, cluster, image, persisten
     return apply(row, await cluster.get(row.instanceId));
   };
   return {
+    /** Resolves a verified instance credential to its current organization and member. */
+    async runtimeScope(instanceId: string) {
+      const [row] = await db.select().from(sandbox).where(eq(sandbox.instanceId, instanceId));
+      if (!row || !["starting", "ready"].includes(row.state) ||
+        (row.expiresAt && row.expiresAt <= new Date()) || (row.state === "ready" && !row.expiresAt) ||
+        !(await identity.activeMember(row.organizationId, row.memberId))) return null;
+      return { organizationId: row.organizationId, memberId: row.memberId };
+    },
     async list(actor: Actor, orgId: string) {
       await identity.requireOrg(actor, orgId, true);
       return db.select().from(sandbox).where(eq(sandbox.organizationId, orgId));

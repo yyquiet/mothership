@@ -22,6 +22,13 @@
       "when": 1795288203948,
       "tag": "0002_publications",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795288292296,
+      "tag": "0003_runtime_instance",
+      "breakpoints": true
     }
   ]
 }

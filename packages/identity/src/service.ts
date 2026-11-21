@@ -47,7 +47,8 @@ export function createIdentityService({ db, baseURL, secret }: IdentityDependenc
   };
   const activeMember = async (organizationId: string, id: string) =>
     (await db.select({ id: member.id }).from(member)
-      .where(and(eq(member.organizationId, organizationId), eq(member.id, id), eq(member.active, true))))[0] ?? null;
+      .innerJoin(organization, eq(member.organizationId, organization.id))
+      .where(and(eq(member.organizationId, organizationId), eq(member.id, id), eq(member.active, true), eq(organization.active, true))))[0] ?? null;
   const requireOrg = async (actor: Actor, id: string, admin = false) => {
     const [org] = await db.select().from(organization).where(eq(organization.id, id));
     if (!org || (!org.active && !actor.platformAdmin)) throw new IdentityError(404, "Organization not found");

@@ -4,6 +4,7 @@ import { ClusterError } from "./cluster";
 import { createWorkspaceService, present, type SandboxDependencies, WorkspaceError } from "./service";
 
 export { createCluster, type Cluster } from "./cluster";
+export { credentialInstance, resourceKey } from "./resource-key";
 export { relayKey } from "./relay-key";
 const id = t.String({ format: "uuid" });
 const resource = "/api/organizations/:organizationId/sandboxes";

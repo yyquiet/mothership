@@ -4,6 +4,8 @@ import { Elysia, t, type TSchema, type Static } from "elysia";
 import { IdentityError, type Actor, type createIdentityModule } from "@mothership/identity";
 import { publicationEvent, resource, version } from "../db/schema";
 
+export { guardedUpstream } from "./upstream";
+
 export type Audience = string[] | null;
 export type ResourceScope = { organizationId: string; memberId: string };
 export type ResourceAccess = (request: Request) => Promise<ResourceScope | null>;

@@ -1,3 +1,4 @@
+import { resourceKey } from "./resource-key";
 import { relayKey } from "./relay-key";
 
 const clusterStates = ["creating", "uncertain", "active", "releasing", "released", "expired", "failed"] as const;
@@ -14,7 +15,7 @@ export class ClusterError extends Error {
 
 /** Creates the resource-mode client; secrets are sent only to the configured Cluster endpoint. */
 export function createCluster(options: {
-  url: URL; key: string; poolId: string; cpu: number; memoryMb: number; diskGb: number; relaySecret: string; leaseSeconds?: number;
+  url: URL; key: string; poolId: string; cpu: number; memoryMb: number; diskGb: number; relaySecret: string; leaseSeconds?: number; resourceOrigin?: URL;
 }): Cluster {
   const request = async (path: string, init?: RequestInit) => {
     return fetch(new URL(path, options.url), {
@@ -42,7 +43,13 @@ export function createCluster(options: {
           sandbox_id: instanceId, lease_seconds: options.leaseSeconds,
           resources: {
             cpu: options.cpu, memoryMb: options.memoryMb, diskGb: options.diskGb, gpuCount: 0,
-            environment: { MOTHERSHIP_RELAY_KEY: relayKey(options.relaySecret, instanceId) },
+            environment: {
+              MOTHERSHIP_RELAY_KEY: relayKey(options.relaySecret, instanceId),
+              ...(options.resourceOrigin ? {
+                MOTHERSHIP_RESOURCE_ORIGIN: options.resourceOrigin.origin,
+                MOTHERSHIP_RESOURCE_TOKEN: resourceKey(options.relaySecret, instanceId),
+              } : {}),
+            },
             volumes: persistent ? [{ name: "dsh-home", source: `mothership/${workspaceId}`, target: "/data" }] : undefined,
           },
           sandbox: { image: { uri: image } },
