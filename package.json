@@ -15,6 +15,9 @@
     "dev": "bun --watch app/server/main.ts",
     "start": "bun app/server/main.ts",
     "test": "bun test app",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "db:generate": "bun run --cwd app db:generate",
+    "db:migrate": "bun app/server/db/migrate.ts",
+    "admin:bootstrap": "bun app/server/db/bootstrap-admin.ts"
   }
 }

@@ -5,8 +5,15 @@
   "description": "应用启动、服务端与管理后台装配",
   "dependencies": {
     "@elysiajs/openapi": "1.4.15",
+    "@mothership/identity": "workspace:*",
     "drizzle-orm": "0.45.2",
     "elysia": "1.4.28",
     "postgres": "^4.1.1"
+  },
+  "devDependencies": {
+    "drizzle-kit": "0.31.10"
+  },
+  "scripts": {
+    "db:generate": "drizzle-kit generate"
   }
 }

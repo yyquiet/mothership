@@ -8,3 +8,4 @@
 | Cluster 的 HTTP 代理不会升级 WebSocket | 保留 Cluster 独立部署。转发使用显式受控入口，控制层仍负责组织、成员、浏览器会话与撤权。 |
 | 机器上已有 FenixAgent 和 DSH 容器 | 使用独立的测试进程和临时库，不修改正在使用的容器、数据库及密钥。 |
 | Elysia 的 WebSocket 适配会把部分文本帧解析成数字或 JSON | Cluster 的服务入口用 Bun 原始 WebSocket 转发；普通 HTTP 继续交给原 Elysia 应用。只暴露绑定沙盒端口，实时语义用本地节点测试，生产节点和 FRP 尚未验证。 |
+| Better Auth 的组织插件不是本项目的完整授权模型 | Better Auth 管账号、密码和会话；组织、成员、邀请由 identity 包持有。邀请令牌只存哈希，消费与账号/成员创建在一个事务内。首期发出邀请后由管理员复制链接分享，无邮件服务依赖。 |
