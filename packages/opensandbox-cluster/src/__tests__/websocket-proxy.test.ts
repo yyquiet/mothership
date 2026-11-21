@@ -1,0 +1,78 @@
+import { expect, test } from "bun:test";
+import { createAppWithDatabase } from "../app";
+import { opensandboxServer, sandboxBinding } from "../db/schema";
+import { startClusterApi } from "../websocket-proxy";
+import { fixture, input } from "./managed-fixture";
+
+test("binds an authenticated WebSocket to the assigned native sandbox and preserves frames", async () => {
+  const credentials: string[] = [];
+  const node = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, server) {
+      if (new URL(request.url).pathname !== "/v1/sandboxes/native-1/proxy/3080/api/remote.mux")
+        return new Response(null, { status: 404 });
+      if (request.headers.get("Authorization")) return new Response(null, { status: 400 });
+      credentials.push(request.headers.get("OPEN-SANDBOX-API-KEY") ?? "");
+      if (!server.upgrade(request)) return new Response(null, { status: 400 });
+    },
+    websocket: {
+      message(ws, message) {
+        ws.send(message);
+      },
+    },
+  });
+  const { db, sqlite, config, servers, lifecycle } = fixture();
+  db.update(opensandboxServer).set({ baseUrl: node.url.origin }).run();
+  await lifecycle.create("p", input("member-instance"));
+  const app = createAppWithDatabase(config, db, sqlite, { lifecycle });
+  const api = startClusterApi(config, app, db, servers, { hostname: "127.0.0.1", port: 0 });
+  const path = "/api/v1/sandboxes/member-instance/ws/3080/api/remote.mux";
+  const socketUrl = new URL(path, api.url);
+  socketUrl.protocol = "ws:";
+  const authorization = { Authorization: "Bearer test-key" };
+  const upgrade = { Connection: "Upgrade", Upgrade: "websocket" };
+  try {
+    expect((await fetch(new URL(path, api.url), { headers: upgrade })).status).toBe(401);
+    expect(
+      (
+        await fetch(new URL(path.replace("member-instance", "other"), api.url), {
+          headers: { ...authorization, ...upgrade },
+        })
+      ).status,
+    ).toBe(404);
+    expect((await fetch(new URL(path, api.url), { headers: authorization })).status).toBe(426);
+    const ws = new WebSocket(socketUrl, { headers: authorization });
+    ws.binaryType = "arraybuffer";
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => {
+        ws.send("001");
+        ws.send(new Uint8Array([1, 0, 255]));
+      });
+      let frames = 0;
+      ws.addEventListener("message", (event) => {
+        try {
+          if (++frames === 1) expect(event.data).toBe("001");
+          else {
+            expect([...new Uint8Array(event.data)]).toEqual([1, 0, 255]);
+            resolve();
+          }
+        } catch (error) {
+          reject(error);
+        }
+      });
+      ws.addEventListener("error", () => reject(new Error("proxy connection failed")));
+    });
+    expect(credentials).toEqual(["test"]);
+    const closed = new Promise<number>((resolve) =>
+      ws.addEventListener("close", (event) => resolve(event.code), { once: true }),
+    );
+    db.update(sandboxBinding)
+      .set({ expiresAt: Date.now() - 1 })
+      .run();
+    expect(await closed).toBe(1008);
+  } finally {
+    await api.stop(true);
+    await node.stop(true);
+  }
+});

@@ -9,12 +9,14 @@ import { ReconciliationWorker, SandboxLifecycleService } from "./services/sandbo
 import { ServerConnectionMonitor } from "./services/server-connection-monitor";
 import { ServerService } from "./services/server-service";
 import type { ClusterConfig } from "./types";
+import { startClusterApi } from "./websocket-proxy";
 
 export interface ClusterRuntime {
   apiApp: ReturnType<typeof createAppWithDatabase>;
   pluginApp: ReturnType<typeof createLoggedFrpPluginApp>;
   monitor: ServerConnectionMonitor;
   worker: ReconciliationWorker;
+  listenApi(): ReturnType<typeof startClusterApi>;
   close(): Promise<void>;
 }
 
@@ -53,6 +55,7 @@ export function createClusterRuntime(config: ClusterConfig): ClusterRuntime {
     pluginApp,
     monitor,
     worker,
+    listenApi: () => startClusterApi(config, apiApp, db, servers, { hostname: config.host, port: config.port }),
     close: async () => {
       await worker.stop();
       sqlite.close();
