@@ -1,3 +1,5 @@
+import { relayKey } from "./relay-key";
+
 const clusterStates = ["creating", "uncertain", "active", "releasing", "released", "expired", "failed"] as const;
 type ClusterState = "creating" | "uncertain" | "active" | "releasing" | "released" | "expired" | "failed";
 export interface Allocation { state: ClusterState; providerId: string | null; expiresAt: Date | null }
@@ -12,7 +14,7 @@ export class ClusterError extends Error {
 
 /** Creates the resource-mode client; secrets are sent only to the configured Cluster endpoint. */
 export function createCluster(options: {
-  url: URL; key: string; poolId: string; cpu: number; memoryMb: number; diskGb: number; leaseSeconds?: number;
+  url: URL; key: string; poolId: string; cpu: number; memoryMb: number; diskGb: number; relaySecret: string; leaseSeconds?: number;
 }): Cluster {
   const request = async (path: string, init?: RequestInit) => {
     return fetch(new URL(path, options.url), {
@@ -40,6 +42,7 @@ export function createCluster(options: {
           sandbox_id: instanceId, lease_seconds: options.leaseSeconds,
           resources: {
             cpu: options.cpu, memoryMb: options.memoryMb, diskGb: options.diskGb, gpuCount: 0,
+            environment: { MOTHERSHIP_RELAY_KEY: relayKey(options.relaySecret, instanceId) },
             volumes: persistent ? [{ name: "dsh-home", source: `mothership/${workspaceId}`, target: "/data" }] : undefined,
           },
           sandbox: { image: { uri: image } },

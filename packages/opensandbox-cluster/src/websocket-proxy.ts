@@ -72,7 +72,7 @@ export function startClusterApi(
       if (pending + connections.size >= maxConnections) return problem(503, "WebSocket capacity reached");
 
       const headers: Record<string, string> = { "OPEN-SANDBOX-API-KEY": credentials.apiKey };
-      for (const name of ["cookie", "origin"]) {
+      for (const name of ["x-mothership-dsh-cookie", "x-mothership-relay-key"]) {
         const value = request.headers.get(name);
         if (value) headers[name] = value;
       }

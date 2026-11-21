@@ -1,0 +1,112 @@
+import { timingSafeEqual } from "node:crypto";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { networkInterfaces } from "node:os";
+import { createInterface } from "node:readline";
+import { WebSocket, WebSocketServer } from "./node_modules/ws/wrapper.mjs";
+
+const address = Object.values(networkInterfaces()).flat().find((entry) => entry?.family === "IPv4" && !entry.internal)?.address;
+if (!address) throw new Error("No sandbox IPv4 address");
+const upstream = "http://127.0.0.1:3081";
+let token;
+const relayKey = process.env.MOTHERSHIP_RELAY_KEY;
+if (!relayKey || relayKey.length !== 43) throw new Error("Missing relay credential");
+const { MOTHERSHIP_RELAY_KEY: _, ...environment } = process.env;
+const allowed = (key) => typeof key === "string" && Buffer.byteLength(key) === Buffer.byteLength(relayKey) &&
+  timingSafeEqual(Buffer.from(key), Buffer.from(relayKey));
+const worker = spawn("dsh", ["web", "--no-open", "--host", "127.0.0.1", "--port", "3081"], {
+  stdio: ["ignore", "pipe", "inherit"], env: environment,
+});
+createInterface({ input: worker.stdout }).on("line", (line) => {
+  if (line.startsWith("dsh web: http")) token = new URL(line.slice(9)).searchParams.get("token");
+});
+worker.once("exit", (code) => process.exit(code ?? 1));
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => worker.kill(signal));
+
+function requestHeaders(headers) {
+  const result = new Headers();
+  for (const name of ["accept", "content-type", "range", "if-none-match", "if-modified-since"]) {
+    if (typeof headers[name] === "string") result.set(name, headers[name]);
+  }
+  if (typeof headers["x-mothership-dsh-cookie"] === "string")
+    result.set("cookie", headers["x-mothership-dsh-cookie"]);
+  return result;
+}
+const cookieHeader = (response) => response.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
+
+const server = createServer(async (req, res) => {
+  try {
+    if (!allowed(req.headers["x-mothership-relay-key"])) { res.writeHead(403).end(); return; }
+    if (req.url === "/__mothership/ready") {
+      res.writeHead(token ? 204 : 503).end();
+      return;
+    }
+    if (!token) { res.writeHead(503).end(); return; }
+    if (req.url === "/__mothership/session" && req.method === "POST") {
+      const root = new URL("/", upstream);
+      root.searchParams.set("token", token);
+      const response = await fetch(root, { redirect: "manual" });
+      const cookie = cookieHeader(response);
+      if (response.status !== 303 || !cookie.startsWith("dsh-auth-")) { res.writeHead(502).end(); return; }
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ cookie }));
+      return;
+    }
+    const url = new URL(req.url, upstream);
+    if (url.origin !== upstream || url.pathname.startsWith("/__mothership/") || url.searchParams.has("token")) {
+      res.writeHead(404).end(); return;
+    }
+    const controller = new AbortController();
+    res.on("close", () => controller.abort());
+    const body = ["GET", "HEAD"].includes(req.method) ? undefined : req;
+    const response = await fetch(url, { method: req.method, headers: requestHeaders(req.headers), body,
+      duplex: "half", redirect: "manual", signal: controller.signal });
+    for (const [name, value] of response.headers) {
+      if (!["content-encoding", "content-length", "transfer-encoding", "connection", "set-cookie"].includes(name))
+        res.setHeader(name, value);
+    }
+    res.writeHead(response.status);
+    if (response.body) for await (const chunk of response.body) {
+      if (!res.write(chunk)) await new Promise((resolve) => {
+        const finish = () => { res.off("drain", finish); res.off("close", finish); resolve(); };
+        res.once("drain", finish); res.once("close", finish);
+      });
+    }
+    res.end();
+  } catch {
+    if (res.headersSent) res.destroy(); else res.writeHead(502).end();
+  }
+});
+const clients = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+server.on("upgrade", (req, socket, head) => {
+  const url = new URL(req.url, upstream);
+  if (!allowed(req.headers["x-mothership-relay-key"]) || !token || url.origin !== upstream || url.pathname !== "/api/remote.mux" ||
+    typeof req.headers["x-mothership-dsh-cookie"] !== "string") {
+    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); return;
+  }
+  url.protocol = "ws:";
+  const protocols = req.headers["sec-websocket-protocol"]?.split(",").map((value) => value.trim()) ?? [];
+  let backend;
+  try {
+    backend = new WebSocket(url, protocols, { headers: { Cookie: req.headers["x-mothership-dsh-cookie"] },
+      handshakeTimeout: 5000, maxPayload: 4 * 1024 * 1024 });
+  } catch { socket.destroy(); return; }
+  let frontend;
+  backend.on("error", () => frontend ? frontend.close(1011) : socket.destroy());
+  socket.once("close", () => backend.terminate());
+  backend.once("open", () => clients.handleUpgrade(req, socket, head, (client) => {
+    frontend = client;
+    const pipe = (to, data, binary) => {
+      if (to.readyState !== WebSocket.OPEN || to.bufferedAmount > 4 * 1024 * 1024) {
+        client.close(1013); backend.close(1013); return;
+      }
+      to.send(data, { binary }, (error) => { if (error) to.terminate(); });
+    };
+    client.on("message", (data, binary) => pipe(backend, data, binary));
+    backend.on("message", (data, binary) => pipe(client, data, binary));
+    client.on("error", () => backend.terminate());
+    client.once("close", () => backend.close());
+    backend.once("close", () => client.close());
+  }));
+});
+server.listen(3080, address);
