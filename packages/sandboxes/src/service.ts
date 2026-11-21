@@ -1,5 +1,5 @@
 import { type Actor, type createIdentityModule } from "@mothership/identity";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { sandbox } from "../db/schema";
 import { ClusterError, type Allocation, type Cluster } from "./cluster";
@@ -59,6 +59,26 @@ export function createWorkspaceService({ db, identity, cluster, image, persisten
     ? { instanceId: row.instanceId, providerId: row.providerId, expiresAt: row.expiresAt, memberId: row.memberId }
     : null;
   return {
+    /** Releases verified-persistent workspaces after an organization or member loses access. */
+    async reconcileSuspensions(after?: string) {
+      const rows = await db.select().from(sandbox).where(and(
+        eq(sandbox.persistent, true), inArray(sandbox.state, ["starting", "ready", "stopping"]),
+        after ? gt(sandbox.id, after) : undefined,
+      )).orderBy(sandbox.id).limit(32);
+      let failed = 0;
+      for (const original of rows) {
+        try {
+          if (original.state === "stopping") { await reconcile(original); continue; }
+          if (await identity.activeMember(original.organizationId, original.memberId)) continue;
+          const row = original.state === "starting" ? await reconcile(original) : original;
+          if (row.state !== "ready" || !row.instanceId) continue;
+          const [stopping] = await db.update(sandbox).set({ state: "stopping", updatedAt: new Date() })
+            .where(and(eq(sandbox.id, row.id), eq(sandbox.instanceId, row.instanceId), eq(sandbox.state, row.state))).returning();
+          if (stopping) await reconcile(stopping);
+        } catch { failed++; }
+      }
+      return { after: rows.length === 32 ? rows.at(-1)?.id : undefined, failed };
+    },
     /** Retrieves status without granting access to a member session. */
     async adminTarget(actor: Actor, orgId: string, id: string) {
       const row = await reconcile(await authorized(actor, orgId, id, true));
@@ -95,6 +115,7 @@ export function createWorkspaceService({ db, identity, cluster, image, persisten
     async get(actor: Actor, orgId: string, id: string) { return reconcile(await authorized(actor, orgId, id)); },
     async start(actor: Actor, orgId: string, id: string) {
       const row = await authorized(actor, orgId, id);
+      if (!(await identity.activeMember(orgId, row.memberId))) throw new WorkspaceError(409, "Member is suspended");
       if (!["assigned", "stopped", "expired", "failed"].includes(row.state)) return reconcile(row);
       const instanceId = crypto.randomUUID();
       const [pending] = await db.update(sandbox).set({

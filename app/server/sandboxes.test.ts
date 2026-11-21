@@ -30,13 +30,14 @@ test.skipIf(!database)("a concurrent start uses one allocation and a different m
     token: (await invite.json()).token, name: "Assignee", password: "sample-password",
   })).json() as { id: string; userId: string };
   let attempts = 0;
+  let releases = 0;
   const cluster: Cluster = {
     async create() { attempts++; await Bun.sleep(10); return { state: "active", providerId: "native", expiresAt: new Date(Date.now() + 60000) }; },
     async get() { return { state: "active", providerId: "native", expiresAt: new Date(Date.now() + 60000) }; },
-    async remove() { return true; },
+    async remove() { releases++; return true; },
   };
   const sandboxes = createSandboxesModule({
-    db: database.db, identity, cluster, image: "example/dsh:test", persistent: false,
+    db: database.db, identity, cluster, image: "example/dsh:test", persistent: true,
   });
   const allocation = await sandboxes.service.assign(actor, org.id, member.id);
   const starts = await Promise.all([sandboxes.service.start(actor, org.id, allocation.id), sandboxes.service.start(actor, org.id, allocation.id)]);
@@ -44,4 +45,14 @@ test.skipIf(!database)("a concurrent start uses one allocation and a different m
   expect(starts.some((item) => item.state === "ready")).toBe(true);
   expect((await sandboxes.service.mine({ ...actor, platformAdmin: false, userId: member.userId }, org.id))?.id).toBe(allocation.id);
   await expect(sandboxes.service.start({ ...actor, platformAdmin: false }, org.id, allocation.id)).rejects.toThrow();
+  const running = starts.find((row) => row.state === "ready")!;
+  expect(await sandboxes.service.runtimeScope(running.instanceId!)).toEqual({ organizationId: org.id, memberId: member.id });
+  const suspended = await identity.plugin.handle(new Request(`http://localhost/api/organizations/${org.id}/members/${member.id}`, {
+    method: "PATCH", body: JSON.stringify({ active: false }), headers: { Cookie: cookie, "Content-Type": "application/json" },
+  }));
+  expect(suspended.status).toBe(200);
+  expect(await sandboxes.service.runtimeScope(running.instanceId!)).toBeNull();
+  await sandboxes.service.reconcileSuspensions();
+  expect(releases).toBe(1);
+  expect((await sandboxes.service.list(actor, org.id))[0]?.state).toBe("stopped");
 });

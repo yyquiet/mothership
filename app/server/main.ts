@@ -42,6 +42,20 @@ const app = createApp(identity.plugin, models.plugin, skills.plugin, mcp.plugin,
   ...(workbench ? [workbench.plugin] : [])).listen({ hostname: process.env.HOST ?? "127.0.0.1", port });
 console.info("Mothership listening on %s", app.server?.url);
 const workbenchServer = workbench?.start({ hostname: process.env.HOST ?? "127.0.0.1", port: webPort });
-const stop = async () => { await Promise.all([app.stop(), workbenchServer?.stop()]); await client.end(); };
+let after: string | undefined;
+let reconciliation: Promise<void> | undefined;
+const worker = settings?.persistent && sandboxes ? setInterval(() => {
+  if (reconciliation) return;
+  reconciliation = sandboxes.service.reconcileSuspensions(after).then((result) => {
+    after = result.after;
+    if (result.failed) console.warn("Workspace suspension reconciliation will retry %d cases", result.failed);
+  }, () => console.warn("Workspace suspension reconciliation unavailable")).finally(() => { reconciliation = undefined; });
+}, 10_000) : undefined;
+worker?.unref();
+const stop = async () => {
+  if (worker) clearInterval(worker);
+  await Promise.all([reconciliation, app.stop(), workbenchServer?.stop()]);
+  await client.end();
+};
 process.once("SIGTERM", stop);
 process.once("SIGINT", stop);
