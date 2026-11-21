@@ -29,7 +29,7 @@
 ## 任务与提交顺序
 
 - [x] **基线**：保留 Cluster 原样导入验证记录，控制层骨架另提交。两者均与功能提交分开。
-- [ ] **应用宿主**（`app/server/app.ts`、`app/server/main.ts`、根工具链）：实现 `createApp()`，提供 `GET /health` 和 OpenAPI JSON。验证返回 200、文档包含健康端点；锁文件可复用、类型检查通过。
+- [x] **应用宿主**（`app/server/app.ts`、`app/server/main.ts`、根工具链）：实现 `createApp()`，提供 `GET /health` 和 OpenAPI JSON。验证返回 200、文档包含健康端点；锁文件可复用、类型检查通过。
 - [ ] **Cluster WebSocket**（`packages/opensandbox-cluster/src`）：为绑定沙盒端口新增服务端 WS 代理，复用节点、绑定、租期、路径校验；用真实本地 WebSocket 验证二进制/文本、关闭及拒绝。保留现有 HTTP 行为，记录 direct 和 FRP 部署检查结果。
 - [ ] **身份、组织与邀请**（`packages/identity`、`app/server/db`）：初始化 PostgreSQL 并迁移；Better Auth 提供账号和会话。控制层提供受邀注册、组织与成员 API、停用和最后管理员保护。用独立测试库验证双组织、邀请重放和拒绝自助注册。
 - [ ] **沙盒管理**（`packages/sandboxes`）：组织管理员分配/预启动/停止，成员按归属启动和查询进度；Cluster 客户端适配 v2 管理 API，存放资源 ID 与远端 ID；验证并发与失败恢复。仅在验证持久卷后开放释放计算并保留会话。

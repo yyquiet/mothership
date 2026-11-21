@@ -6,5 +6,15 @@
     "app",
     "packages/*",
     "!packages/opensandbox-cluster"
-  ]
+  ],
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  },
+  "scripts": {
+    "dev": "bun --watch app/server/main.ts",
+    "start": "bun app/server/main.ts",
+    "test": "bun test app",
+    "typecheck": "tsc"
+  }
 }
