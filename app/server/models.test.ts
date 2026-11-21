@@ -15,7 +15,7 @@ test.skipIf(!database)("LiteLLM streams use mapped model names and never expose 
   const upstream = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
     expect(new URL(req.url).pathname).toBe("/v1/chat/completions");
     expect(req.headers.get("Authorization")).toBe("Bearer upstream-only");
-    expect(await req.json()).toMatchObject({ model: "approved/model", user: scope.memberId });
+    expect(await req.json()).toEqual({ model: "approved/model", user: scope.memberId, messages: [], stream: true });
     return new Response("data: {\u0022ready\u0022:true}\n\n", {
       headers: { "Content-Type": "text/event-stream", "X-Secret": "upstream-only" },
     });
@@ -36,7 +36,7 @@ test.skipIf(!database)("LiteLLM streams use mapped model names and never expose 
     expect(published.status).toBe(200);
     const { versions } = await published.json() as { versions: { id: string }[] };
     const endpoint = `/api/runtime/models/${versions[0]!.id}/chat/completions`;
-    const body = { model: "chat", messages: [], user: "forged", stream: true };
+    const body = { model: "chat", messages: [], user: "forged", stream: true, api_base: "https://unapproved.example.test", extra_body: { api_key: "ignored" } };
     expect((await request(app, endpoint, { body })).status).toBe(403);
     expect((await request(app, endpoint, { bearer: "workspace", body: { ...body, model: "other" } })).status).toBe(400);
     const streamed = await request(app, endpoint, { body, bearer: "workspace" });

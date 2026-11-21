@@ -4,6 +4,13 @@ import { IdentityError } from "@mothership/identity";
 import { guardedUpstream, PublicationError, publicationRoutes, uuid, type PublicationDependencies, type ResourceAccess, type ResourceScope } from "@mothership/publications";
 import { modelGrant } from "../db/schema";
 
+// The OpenAI-compatible endpoint must not expose LiteLLM routing or credential override fields.
+const completionFields = new Set([
+  "messages", "tools", "tool_choice", "parallel_tool_calls", "stream", "stream_options",
+  "max_tokens", "max_completion_tokens", "temperature", "top_p", "frequency_penalty",
+  "presence_penalty", "stop", "n", "response_format", "reasoning_effort", "seed", "logprobs",
+  "top_logprobs", "logit_bias",
+]);
 const alias = t.String({ minLength: 1, maxLength: 150, pattern: "^[A-Za-z0-9_.:/-]+$" });
 const schema = t.Object({ alias, contextWindow: t.Integer({ minimum: 1024, maximum: 2_000_000 }) });
 export type ModelDefinition = Static<typeof schema>;
@@ -76,15 +83,20 @@ export function createModelsModule(deps: PublicationDependencies & { access: Res
         if (!body || typeof body !== "object" || !Array.isArray(body.messages) || body.model !== item.resource.key)
           return Response.json({ error: "Invalid model request" }, { status: 400 });
         // The member controls completion parameters, but the upstream alias and caller identity are assigned here.
-        const { user: _ignored, ...input } = body;
+        const input = Object.fromEntries(Object.entries(body).filter(([name]) => completionFields.has(name)));
         return guardedUpstream(request, async () => {
           const currentScope = await access(request);
           return !!currentScope && !!(await visible(currentScope, id));
-        }, (signal) => fetch(new URL("chat/completions", gateway.baseURL), {
-          method: "POST", signal, redirect: "error",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${gateway.key}` },
-          body: JSON.stringify({ ...input, model: item.version.definition.alias, user: scope.memberId }),
-        }), ["content-type"]);
+        }, async (signal) => {
+          const result = await fetch(new URL("chat/completions", gateway.baseURL), {
+            method: "POST", signal, redirect: "error",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${gateway.key}` },
+            body: JSON.stringify({ ...input, model: item.version.definition.alias, user: scope.memberId }),
+          });
+          if (result.ok) return result;
+          await result.body?.cancel();
+          return Response.json({ error: "Gateway rejected the completion request" }, { status: result.status });
+        }, ["content-type"]);
       }, { params: t.Object({ id: uuid }), parse: "none" }),
     current, visible,
     async published(organizationId: string, id: string) {
