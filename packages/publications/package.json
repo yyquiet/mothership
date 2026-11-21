@@ -1,0 +1,13 @@
+{
+  "name": "@mothership/publications",
+  "private": true,
+  "type": "module",
+  "description": "企业资源版本、受众和发布记录",
+  "exports": { ".": "./src/index.ts", "./web": "./web/index.tsx" },
+  "dependencies": {
+    "@mothership/identity": "workspace:*",
+    "drizzle-orm": "0.45.2",
+    "elysia": "1.4.28"
+  },
+  "peerDependencies": { "react": "^19", "antd": "^6", "@tanstack/react-query": "^5" }
+}

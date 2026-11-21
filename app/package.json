@@ -16,7 +16,8 @@
     "postgres": "^4.1.1",
     "react": "19.2.7",
     "react-dom": "19.2.7",
-    "vite": "8.2.2"
+    "vite": "8.2.2",
+    "@mothership/publications": "workspace:*"
   },
   "devDependencies": {
     "@types/react": "^19.3.0",

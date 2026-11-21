@@ -15,6 +15,7 @@
       "dependencies": {
         "@elysiajs/openapi": "1.4.15",
         "@mothership/identity": "workspace:*",
+        "@mothership/publications": "workspace:*",
         "@mothership/sandboxes": "workspace:*",
         "@tanstack/react-query": "^5.108.2",
         "@tanstack/react-router": "^1.170.46",
@@ -57,6 +58,19 @@
     },
     "packages/models": {
       "name": "@mothership/models",
+    },
+    "packages/publications": {
+      "name": "@mothership/publications",
+      "dependencies": {
+        "@mothership/identity": "workspace:*",
+        "drizzle-orm": "0.45.2",
+        "elysia": "1.4.28",
+      },
+      "peerDependencies": {
+        "@tanstack/react-query": "^5",
+        "antd": "^6",
+        "react": "^19",
+      },
     },
     "packages/sandboxes": {
       "name": "@mothership/sandboxes",
@@ -193,6 +207,8 @@
     "@mothership/mcp": ["@mothership/mcp@workspace:packages/mcp"],
 
     "@mothership/models": ["@mothership/models@workspace:packages/models"],
+
+    "@mothership/publications": ["@mothership/publications@workspace:packages/publications"],
 
     "@mothership/sandboxes": ["@mothership/sandboxes@workspace:packages/sandboxes"],
 
