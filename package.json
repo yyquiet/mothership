@@ -1,0 +1,10 @@
+{
+  "name": "mothership",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "app",
+    "packages/*",
+    "!packages/opensandbox-cluster"
+  ]
+}

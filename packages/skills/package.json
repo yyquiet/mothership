@@ -1,0 +1,6 @@
+{
+  "name": "@mothership/skills",
+  "private": true,
+  "type": "module",
+  "description": "Skill 包、版本、发布和分发"
+}

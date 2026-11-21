@@ -1,0 +1,6 @@
+{
+  "name": "@mothership/identity",
+  "private": true,
+  "type": "module",
+  "description": "账号、邀请、组织、成员与角色"
+}

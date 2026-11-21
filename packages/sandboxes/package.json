@@ -1,0 +1,6 @@
+{
+  "name": "@mothership/sandboxes",
+  "private": true,
+  "type": "module",
+  "description": "成员沙盒分配、生命周期及访问归属"
+}

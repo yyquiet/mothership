@@ -1,0 +1,6 @@
+{
+  "name": "@mothership/mcp",
+  "private": true,
+  "type": "module",
+  "description": "企业 MCP 目录、发布和托管调用"
+}

@@ -1,0 +1,50 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "mothership",
+    },
+    "app": {
+      "name": "@mothership/app",
+    },
+    "packages/agents": {
+      "name": "@mothership/agents",
+    },
+    "packages/dsh-integration": {
+      "name": "@mothership/dsh-integration",
+    },
+    "packages/identity": {
+      "name": "@mothership/identity",
+    },
+    "packages/mcp": {
+      "name": "@mothership/mcp",
+    },
+    "packages/models": {
+      "name": "@mothership/models",
+    },
+    "packages/sandboxes": {
+      "name": "@mothership/sandboxes",
+    },
+    "packages/skills": {
+      "name": "@mothership/skills",
+    },
+  },
+  "packages": {
+    "@mothership/agents": ["@mothership/agents@workspace:packages/agents"],
+
+    "@mothership/app": ["@mothership/app@workspace:app"],
+
+    "@mothership/dsh-integration": ["@mothership/dsh-integration@workspace:packages/dsh-integration"],
+
+    "@mothership/identity": ["@mothership/identity@workspace:packages/identity"],
+
+    "@mothership/mcp": ["@mothership/mcp@workspace:packages/mcp"],
+
+    "@mothership/models": ["@mothership/models@workspace:packages/models"],
+
+    "@mothership/sandboxes": ["@mothership/sandboxes@workspace:packages/sandboxes"],
+
+    "@mothership/skills": ["@mothership/skills@workspace:packages/skills"],
+  }
+}

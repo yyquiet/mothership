@@ -1,0 +1,6 @@
+{
+  "name": "@mothership/agents",
+  "private": true,
+  "type": "module",
+  "description": "定制 Agent 定义、版本及依赖校验"
+}

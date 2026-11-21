@@ -1,0 +1,6 @@
+{
+  "name": "@mothership/app",
+  "private": true,
+  "type": "module",
+  "description": "应用启动、服务端与管理后台装配"
+}

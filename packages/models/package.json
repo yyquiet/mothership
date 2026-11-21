@@ -1,0 +1,6 @@
+{
+  "name": "@mothership/models",
+  "private": true,
+  "type": "module",
+  "description": "模型网关目录、发布与授权"
+}
