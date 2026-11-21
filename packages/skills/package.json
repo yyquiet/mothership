@@ -2,5 +2,17 @@
   "name": "@mothership/skills",
   "private": true,
   "type": "module",
-  "description": "Skill 包、版本、发布和分发"
+  "description": "Skill 包、版本、发布和分发",
+  "exports": {
+    ".": "./src/index.ts",
+    "./web": "./web/index.tsx"
+  },
+  "dependencies": {
+    "@mothership/publications": "workspace:*",
+    "elysia": "1.4.28"
+  },
+  "peerDependencies": {
+    "react": "^19",
+    "antd": "^6"
+  }
 }

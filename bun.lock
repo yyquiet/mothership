@@ -18,6 +18,7 @@
         "@mothership/models": "workspace:*",
         "@mothership/publications": "workspace:*",
         "@mothership/sandboxes": "workspace:*",
+        "@mothership/skills": "workspace:*",
         "@tanstack/react-query": "^5.108.2",
         "@tanstack/react-router": "^1.170.46",
         "@vitejs/plugin-react": "6.0.2",
@@ -99,6 +100,14 @@
     },
     "packages/skills": {
       "name": "@mothership/skills",
+      "dependencies": {
+        "@mothership/publications": "workspace:*",
+        "elysia": "1.4.28",
+      },
+      "peerDependencies": {
+        "antd": "^6",
+        "react": "^19",
+      },
     },
   },
   "packages": {

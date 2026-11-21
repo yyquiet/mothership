@@ -18,7 +18,8 @@
     "react-dom": "19.2.7",
     "vite": "8.2.2",
     "@mothership/publications": "workspace:*",
-    "@mothership/models": "workspace:*"
+    "@mothership/models": "workspace:*",
+    "@mothership/skills": "workspace:*"
   },
   "devDependencies": {
     "@types/react": "^19.3.0",
