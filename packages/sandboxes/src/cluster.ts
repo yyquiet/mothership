@@ -52,7 +52,8 @@ export function createCluster(options: {
             },
             volumes: persistent ? [{ name: "dsh-home", source: `mothership/${workspaceId}`, target: "/data" }] : undefined,
           },
-          sandbox: { image: { uri: image } },
+          // OpenSandbox requires the command explicitly even when the image defines ENTRYPOINT.
+          sandbox: { image: { uri: image }, entrypoint: ["node", "/opt/mothership/relay.mjs"] },
         }),
       });
       if (!response.ok) throw new ClusterError(response.status >= 400 && response.status < 500);
