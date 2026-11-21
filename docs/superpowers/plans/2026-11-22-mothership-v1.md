@@ -33,10 +33,10 @@
 - [x] **Cluster WebSocket**（`packages/opensandbox-cluster/src`）：为绑定沙盒端口新增服务端 WS 代理，复用节点、绑定、租期、路径校验；用真实本地 WebSocket 验证二进制/文本、关闭及拒绝。保留现有 HTTP 行为，记录 direct 和 FRP 部署检查结果。
 - [x] **身份、组织与邀请**（`packages/identity`、`app/server/db`）：初始化 PostgreSQL 并迁移；Better Auth 提供账号和会话。控制层提供受邀注册、组织与成员 API、停用和最后管理员保护。用独立测试库验证双组织、邀请重放和拒绝自助注册。
 - [x] **沙盒管理**（`packages/sandboxes`）：组织管理员分配/预启动/停止，成员按归属启动和查询进度；Cluster 客户端适配 v2 管理 API，存放资源 ID 与远端 ID；验证并发与失败恢复。仅在验证持久卷后开放释放计算并保留会话。
-- [ ] **原生工作台接入**（`app/server/workbench`、`packages/dsh-integration`）：登录后发一次性交接，独立工作台域以会话代理 HTTP/WS，隔离管理 Cookie 与服务凭据；用同一镜像验证原生 UI、重连和撤权。交付固定镜像配置和会话卷复挂验证。
+- [x] **原生工作台接入**（`app/server/workbench`、`packages/dsh-integration`）：登录后发一次性交接，独立工作台域以会话代理 HTTP/WS，隔离管理 Cookie 与服务凭据；用同一镜像验证原生 UI、重连和撤权。Docker 单节点通过直连和同目录挂载重建；生产节点与 FRP 验收另行记录。
 - [x] **后台壳及组织/成员/沙盒页**（`app/web`、相应包的 `web`）：按评审线框使用 React 和 Ant Design；验证管理员进入后台、成员直接进入或看到状态页。
-- [ ] **企业模型**（`packages/models`）：目录与版本、受众、LiteLLM 调用授权、管理页与官方模型插件配置；用本地模拟上游验证流式返回、撤权和上游凭据未暴露。
-- [ ] **Skill**（`packages/skills`）：上传可审阅文本包、发布、下架和受众；持久保存制品并生成 DSH 官方 filesystem 插件配置；验证路径安全与版本保留。
-- [ ] **企业 MCP**（`packages/mcp`）：测试工具列表、托管上游连接和凭据、版本发布与撤权、管理页；用模拟 Streamable HTTP 服务验证身份转换、调用授权和连接收尾。
-- [ ] **定制 Agent**（`packages/agents`）：发布不可变版本、校验依赖权限交集、管理页、DSH preset；验证多个受众和旧版本行为。
-- [ ] **部署与试点验收**：用隔离的测试部署验证双组织、管理员发布到指定成员、原生 DSH 使用四类资源，以及资源和成员撤权。记录不能在本机验证的部署条件。
+- [x] **企业模型**（`packages/models`）：目录与版本、受众、LiteLLM 调用授权、管理页与官方模型插件配置；用本地模拟上游验证流式返回、撤权和上游凭据未暴露。
+- [x] **Skill**（`packages/skills`）：上传可审阅文本包、发布、下架和受众；持久保存制品并生成 DSH 官方 filesystem 插件配置；验证路径安全与版本保留。
+- [x] **企业 MCP**（`packages/mcp`）：测试工具列表、托管上游连接和凭据、版本发布与撤权、管理页；用模拟 Streamable HTTP 服务验证身份转换、调用授权和连接收尾。
+- [x] **定制 Agent**（`packages/agents`）：发布不可变版本、校验依赖权限交集、管理页、DSH preset；验证多个受众和旧版本行为。
+- [ ] **部署与试点验收**：用隔离的测试部署验证双组织、管理员发布到指定成员、原生 DSH 使用四类资源，以及资源和成员撤权。单项验证通过；真实企业网关、FRP 和跨节点持久化留给试点。详见 [验收记录](../../development-decisions.md)。

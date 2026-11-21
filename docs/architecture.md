@@ -13,6 +13,7 @@ mothership/
 ├── packages/                       # 功能包平铺：@mothership/<name>
 │   ├── identity/                   # 登录、邀请、组织、成员、组织角色
 │   ├── sandboxes/                  # 成员沙盒分配、生命周期、归属检查
+│   ├── publications/              # 资源版本、发布范围和发布记录
 │   ├── models/                     # 网关模型目录、组织授权与模型发布
 │   ├── skills/                     # Skill 包上传、校验、发布与分发
 │   ├── mcp/                        # 企业 MCP 登记、测试、发布、托管调用
@@ -28,7 +29,7 @@ mothership/
 └── AGENTS.md → CLAUDE.md
 ```
 
-已创建 `app/` 和七个功能包的 workspace 清单，并导入 [OpenSandbox Cluster 源码](../packages/opensandbox-cluster/UPSTREAM.md)。图中的 Mothership 源码子目录在有实际实现时创建。首期用一个服务端进程提供控制层 API；独立工作台域名的 TLS 和反向代理配置放在有交付物时建立的部署目录。
+控制层 API 和独立的成员工作台入口由应用进程启动。TLS 和域名由部署入口代理；Cluster 独立运行。
 
 ## 包的职责
 
@@ -36,10 +37,11 @@ mothership/
 | --- | --- | --- |
 | `identity` | 拥有账号、邀请、组织和成员关系；提供当前组织与角色的可信查询。组织管理和成员管理都属于此包 | Better Auth、PostgreSQL |
 | `sandboxes` | 拥有每个组织成员的逻辑环境、镜像分配和状态；判断成员可访问哪个实例，区分计算资源状态与 DSH 就绪 | opensandbox-cluster，通过包内 HTTP 客户端 |
+| `publications` | 拥有资源 ID、不可变发布版本、受众和成功的发布操作记录；功能包负责各自定义校验和授权接入 | PostgreSQL |
 | `models` | 拥有可分配模型、模型的发布范围和企业模型调用授权。供应商配置和密钥仍由网关管理 | LiteLLM，通过包内适配 |
-| `skills` | 拥有 Skill 及其发布版本、受众和制品读取接口 | PostgreSQL；制品存储随部署选定 |
+| `skills` | 拥有 Skill 及其发布版本、受众和制品读取接口 | PostgreSQL，文本制品与版本一起保存 |
 | `mcp` | 拥有企业 MCP 目录、发布范围、调用授权和上游连接；上游服务凭据留在平台侧 | 批准的远程 Streamable HTTP 服务 |
-| `agents` | 拥有 Agent 草稿和发布版本，按模型、Skill、MCP 的当前权限校验依赖；发布 Agent 不会授予依赖 | 通过公开接口读取其他资源，不读它们的表 |
+| `agents` | 拥有 Agent 定义校验和发布流程，按模型、Skill、MCP 的当前权限校验依赖；发布 Agent 不会授予依赖 | 通过公开接口读取其他资源，不读它们的表 |
 | `dsh-integration` | 把已授权的成员配置转换为 DSH profile、Skill 文件和 Agent preset；管理默认镜像定义及版本兼容验证。确有缺口时才在这里加 DSH 插件 | DSH 发布版本与官方插件；不引入 DSH 源码依赖 |
 | `opensandbox-cluster` | 独立服务，拥有节点、资源池、容量、租期与到沙盒的传输；保留自己的锁文件、SQLite 迁移和镜像构建 | OpenSandbox Server；由 `sandboxes` 经服务 API 调用，不从 Mothership 导入或挂载 |
 
