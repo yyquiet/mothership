@@ -1,3 +1,5 @@
+import { createCluster, createSandboxesModule } from "@mothership/sandboxes";
+import { sandboxConfig } from "./config";
 import { createIdentityModule } from "@mothership/identity";
 import { createApp } from "./app";
 import { openDatabase } from "./db/database";
@@ -10,7 +12,9 @@ if (!DATABASE_URL || !BETTER_AUTH_SECRET || !MOTHERSHIP_URL) {
 }
 const { db, client } = openDatabase(DATABASE_URL);
 const identity = createIdentityModule({ db, secret: BETTER_AUTH_SECRET, baseURL: MOTHERSHIP_URL });
-const app = createApp(identity.plugin).listen({ hostname: process.env.HOST ?? "127.0.0.1", port });
+const settings = sandboxConfig();
+const sandboxes = settings ? createSandboxesModule({ db, identity, ...settings, cluster: createCluster(settings) }) : null;
+const app = createApp(identity.plugin, ...(sandboxes ? [sandboxes.plugin] : [])).listen({ hostname: process.env.HOST ?? "127.0.0.1", port });
 console.info("Mothership listening on %s", app.server?.url);
 const stop = async () => { await app.stop(); await client.end(); };
 process.once("SIGTERM", stop);

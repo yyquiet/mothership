@@ -1,6 +1,7 @@
 import { Elysia, t } from "elysia";
 import { createIdentityService, IdentityError, type IdentityDependencies } from "./service";
 
+export { IdentityError } from "./service";
 export type { Actor, Role } from "./service";
 const id = t.String({ format: "uuid" });
 const name = t.String({ minLength: 1, maxLength: 120 });
@@ -67,6 +68,6 @@ export function createIdentityModule(deps: IdentityDependencies) {
     });
   return {
     plugin, bootstrapAdmin: service.bootstrapAdmin,
-    actor: service.actor, membership: service.membership, requireOrg: service.requireOrg,
+    actor: service.actor, membership: service.membership, activeMember: service.activeMember, requireOrg: service.requireOrg,
   };
 }

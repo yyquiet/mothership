@@ -45,6 +45,9 @@ export function createIdentityService({ db, baseURL, secret }: IdentityDependenc
       .where(and(eq(member.organizationId, organizationId), eq(member.userId, userId)));
     return result?.active && result.member.active ? result.member : null;
   };
+  const activeMember = async (organizationId: string, id: string) =>
+    (await db.select({ id: member.id }).from(member)
+      .where(and(eq(member.organizationId, organizationId), eq(member.id, id), eq(member.active, true))))[0] ?? null;
   const requireOrg = async (actor: Actor, id: string, admin = false) => {
     const [org] = await db.select().from(organization).where(eq(organization.id, id));
     if (!org || (!org.active && !actor.platformAdmin)) throw new IdentityError(404, "Organization not found");
@@ -67,7 +70,7 @@ export function createIdentityService({ db, baseURL, secret }: IdentityDependenc
     return org;
   }
   return {
-    auth, actor, membership, requireOrg,
+    auth, actor, membership, activeMember, requireOrg,
     async bootstrapAdmin(input: { email: string; name: string; password: string }) {
       return db.transaction(async (tx) => {
         await tx.execute(sql`select pg_advisory_xact_lock(161605, 1)`);

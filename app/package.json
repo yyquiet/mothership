@@ -6,6 +6,7 @@
   "dependencies": {
     "@elysiajs/openapi": "1.4.15",
     "@mothership/identity": "workspace:*",
+    "@mothership/sandboxes": "workspace:*",
     "drizzle-orm": "0.45.2",
     "elysia": "1.4.28",
     "postgres": "^4.1.1"
