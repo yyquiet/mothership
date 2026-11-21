@@ -15,6 +15,7 @@
       "dependencies": {
         "@elysiajs/openapi": "1.4.15",
         "@mothership/identity": "workspace:*",
+        "@mothership/models": "workspace:*",
         "@mothership/publications": "workspace:*",
         "@mothership/sandboxes": "workspace:*",
         "@tanstack/react-query": "^5.108.2",
@@ -58,6 +59,17 @@
     },
     "packages/models": {
       "name": "@mothership/models",
+      "dependencies": {
+        "@mothership/identity": "workspace:*",
+        "@mothership/publications": "workspace:*",
+        "drizzle-orm": "0.45.2",
+        "elysia": "1.4.28",
+      },
+      "peerDependencies": {
+        "@tanstack/react-query": "^5",
+        "antd": "^6",
+        "react": "^19",
+      },
     },
     "packages/publications": {
       "name": "@mothership/publications",

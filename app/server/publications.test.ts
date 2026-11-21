@@ -16,7 +16,7 @@ test.skipIf(!database)("resource versions stay immutable and reject cross-tenant
   const actor: Actor = { userId, email, platformAdmin: true };
   const send = (path: string, body: unknown, cookie?: string) => identity.plugin.handle(new Request(`http://localhost${path}`, {
     method: "POST", body: JSON.stringify(body),
-    headers: { "Content-Type": "application/json", Origin: "http://localhost", ...(cookie ? { Cookie: cookie } : {}) },
+    headers: { "Content-Type": "application/json", Origin: "http://localhost", "X-Forwarded-For": "192.0.2.4", ...(cookie ? { Cookie: cookie } : {}) },
   }));
   const login = await send("/api/auth/sign-in/email", { email, password: "publication password" });
   const cookie = login.headers.getSetCookie().map((entry) => entry.split(";")[0]).join("; ");

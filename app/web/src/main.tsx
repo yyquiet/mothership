@@ -1,3 +1,4 @@
+import { ModelsPage } from "@mothership/models/web";
 import { createRoot } from "react-dom/client";
 import { Alert, Button, Card, ConfigProvider, Form, Input, Layout, Menu, Select, Space, Spin, Typography } from "antd";
 import zhCN from "antd/locale/zh_CN";
@@ -139,6 +140,7 @@ function Console({ page }: { page: Page }) {
               current === "/members" ? <MembersPage key={org.id} api={request} organizationId={org.id}/> :
                 current === "/" ? <SandboxesPage key={org.id} api={request} organizationId={org.id}/> :
                   current === "/workbench" ? <Workbench key={org.id} organizationId={org.id} automatic={false}/> :
+                    current === "/models" ? <ModelsPage key={org.id} api={request} organizationId={org.id} platformAdmin={actor.data.platformAdmin}/> :
                     <Alert type="info" title={labels[current]} description="此功能尚未启用。"/>}
       </Layout.Content>
     </Layout>

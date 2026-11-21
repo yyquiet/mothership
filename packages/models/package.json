@@ -2,5 +2,20 @@
   "name": "@mothership/models",
   "private": true,
   "type": "module",
-  "description": "模型网关目录、发布与授权"
+  "description": "模型网关目录、发布与授权",
+  "exports": {
+    ".": "./src/index.ts",
+    "./web": "./web/index.tsx"
+  },
+  "dependencies": {
+    "@mothership/identity": "workspace:*",
+    "@mothership/publications": "workspace:*",
+    "drizzle-orm": "0.45.2",
+    "elysia": "1.4.28"
+  },
+  "peerDependencies": {
+    "react": "^19",
+    "antd": "^6",
+    "@tanstack/react-query": "^5"
+  }
 }

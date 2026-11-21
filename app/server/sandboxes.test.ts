@@ -14,7 +14,7 @@ test.skipIf(!database)("a concurrent start uses one allocation and a different m
   const userId = await identity.bootstrapAdmin({ name: "Admin", email: `${key}@example.test`, password: "sample-password" });
   const actor = { userId, email: `${key}@example.test`, platformAdmin: true };
   const request = (path: string, body: unknown) => identity.plugin.handle(new Request("http://localhost" + path, {
-    method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json", Origin: "http://localhost" },
+    method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json", Origin: "http://localhost", "X-Forwarded-For": "192.0.2.3" },
   }));
   const signIn = await request("/api/auth/sign-in/email", { email: actor.email, password: "sample-password" });
   const cookie = signIn.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");

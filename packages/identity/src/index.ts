@@ -34,29 +34,29 @@ export function createIdentityModule(deps: IdentityDependencies) {
     .post("/api/organizations", async ({ request, body }) => service.createOrg(await actor(request), body.name), {
       body: t.Object({ name }),
     })
-    .get("/api/organizations/:id", async ({ request, params }) => service.requireOrg(await actor(request), params.id), {
-      params: t.Object({ id }),
+    .get("/api/organizations/:organizationId", async ({ request, params }) => service.requireOrg(await actor(request), params.organizationId), {
+      params: t.Object({ organizationId: id }),
     })
-    .patch("/api/organizations/:id", async ({ request, params, body }) =>
-      service.updateOrg(await actor(request), params.id, body), {
-      params: t.Object({ id }), body: t.Object({ name: t.Optional(name), active: t.Optional(t.Boolean()) }),
+    .patch("/api/organizations/:organizationId", async ({ request, params, body }) =>
+      service.updateOrg(await actor(request), params.organizationId, body), {
+      params: t.Object({ organizationId: id }), body: t.Object({ name: t.Optional(name), active: t.Optional(t.Boolean()) }),
     })
-    .get("/api/organizations/:id/members", async ({ request, params }) =>
-      service.listMembers(await actor(request), params.id), { params: t.Object({ id }) })
-    .patch("/api/organizations/:id/members/:memberId", async ({ request, params, body }) =>
-      service.updateMember(await actor(request), params.id, params.memberId, body), {
-      params: t.Object({ id, memberId: id }),
+    .get("/api/organizations/:organizationId/members", async ({ request, params }) =>
+      service.listMembers(await actor(request), params.organizationId), { params: t.Object({ organizationId: id }) })
+    .patch("/api/organizations/:organizationId/members/:memberId", async ({ request, params, body }) =>
+      service.updateMember(await actor(request), params.organizationId, params.memberId, body), {
+      params: t.Object({ organizationId: id, memberId: id }),
       body: t.Object({ role: t.Optional(role), active: t.Optional(t.Boolean()) }),
     })
-    .get("/api/organizations/:id/invitations", async ({ request, params }) =>
-      service.listInvitations(await actor(request), params.id), { params: t.Object({ id }) })
-    .post("/api/organizations/:id/invitations", async ({ request, params, body }) =>
-      service.invite(await actor(request), params.id, body.email, body.role), {
-      params: t.Object({ id }), body: t.Object({ email, role }),
+    .get("/api/organizations/:organizationId/invitations", async ({ request, params }) =>
+      service.listInvitations(await actor(request), params.organizationId), { params: t.Object({ organizationId: id }) })
+    .post("/api/organizations/:organizationId/invitations", async ({ request, params, body }) =>
+      service.invite(await actor(request), params.organizationId, body.email, body.role), {
+      params: t.Object({ organizationId: id }), body: t.Object({ email, role }),
     })
-    .delete("/api/organizations/:id/invitations/:invitationId", async ({ request, params }) =>
-      service.revokeInvitation(await actor(request), params.id, params.invitationId), {
-      params: t.Object({ id, invitationId: id }),
+    .delete("/api/organizations/:organizationId/invitations/:invitationId", async ({ request, params }) =>
+      service.revokeInvitation(await actor(request), params.organizationId, params.invitationId), {
+      params: t.Object({ organizationId: id, invitationId: id }),
     })
     .post("/api/invitations/accept", async ({ request, body }) =>
       service.accept(await service.actor(request.headers), body), {

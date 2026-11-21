@@ -19,7 +19,7 @@ test.skipIf(!database)("invite-only accounts and tenant-scoped administration", 
   const send = (path: string, body?: unknown, cookie?: string, method?: string) => app.handle(new Request(`http://localhost${path}`, {
     method: method ?? (body === undefined ? "GET" : "POST"),
     headers: {
-      ...(body === undefined ? {} : { "Content-Type": "application/json", Origin: "http://localhost" }),
+      ...(body === undefined ? {} : { "Content-Type": "application/json", Origin: "http://localhost", "X-Forwarded-For": "192.0.2.2" }),
       ...(cookie ? { Cookie: cookie } : {}),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),

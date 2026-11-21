@@ -1,6 +1,7 @@
+import { createModelsModule } from "@mothership/models";
 import { createWorkbench } from "./workbench/gateway";
-import { createCluster, createSandboxesModule } from "@mothership/sandboxes";
-import { sandboxConfig } from "./config";
+import { credentialInstance, createCluster, createSandboxesModule } from "@mothership/sandboxes";
+import { modelGatewayConfig, runtimeOrigin, sandboxConfig } from "./config";
 import { createIdentityModule } from "@mothership/identity";
 import { createApp } from "./app";
 import { openDatabase } from "./db/database";
@@ -14,7 +15,13 @@ if (!DATABASE_URL || !BETTER_AUTH_SECRET || !MOTHERSHIP_URL) {
 const { db, client } = openDatabase(DATABASE_URL);
 const identity = createIdentityModule({ db, secret: BETTER_AUTH_SECRET, baseURL: MOTHERSHIP_URL });
 const settings = sandboxConfig();
-const sandboxes = settings ? createSandboxesModule({ db, identity, ...settings, cluster: createCluster({ ...settings, relaySecret: BETTER_AUTH_SECRET }) }) : null;
+const resourceOrigin = runtimeOrigin();
+const sandboxes = settings ? createSandboxesModule({ db, identity, ...settings, cluster: createCluster({ ...settings, relaySecret: BETTER_AUTH_SECRET, resourceOrigin }) }) : null;
+const access = async (request: Request) => {
+  const id = credentialInstance(BETTER_AUTH_SECRET, request.headers.get("Authorization"));
+  return resourceOrigin && id && sandboxes ? sandboxes.service.runtimeScope(id) : null;
+};
+const models = createModelsModule({ db, identity, access, gateway: modelGatewayConfig() });
 const domain = process.env.WORKBENCH_DOMAIN;
 const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
 if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("Invalid WORKBENCH_DOMAIN");
@@ -23,7 +30,7 @@ const workbench = domain && sandboxes && settings ? createWorkbench({
   port: Number(process.env.WORKBENCH_PUBLIC_PORT ?? 0), secure: process.env.WORKBENCH_HTTP !== "true",
   relaySecret: BETTER_AUTH_SECRET,
 }) : null;
-const app = createApp(identity.plugin, ...(sandboxes ? [sandboxes.plugin] : []),
+const app = createApp(identity.plugin, models.plugin, ...(sandboxes ? [sandboxes.plugin] : []),
   ...(workbench ? [workbench.plugin] : [])).listen({ hostname: process.env.HOST ?? "127.0.0.1", port });
 console.info("Mothership listening on %s", app.server?.url);
 const workbenchServer = workbench?.start({ hostname: process.env.HOST ?? "127.0.0.1", port: webPort });

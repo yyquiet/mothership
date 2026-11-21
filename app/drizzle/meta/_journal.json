@@ -29,6 +29,13 @@
       "when": 1795288292296,
       "tag": "0003_runtime_instance",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795288415750,
+      "tag": "0004_model_catalog",
+      "breakpoints": true
     }
   ]
 }
