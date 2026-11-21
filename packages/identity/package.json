@@ -10,6 +10,12 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./db": "./db/schema.ts"
+    "./db": "./db/schema.ts",
+    "./web": "./web/index.tsx"
+  },
+  "peerDependencies": {
+    "react": "^19",
+    "antd": "^6",
+    "@tanstack/react-query": "^5"
   }
 }

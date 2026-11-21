@@ -7,14 +7,25 @@
     "@elysiajs/openapi": "1.4.15",
     "@mothership/identity": "workspace:*",
     "@mothership/sandboxes": "workspace:*",
+    "@tanstack/react-query": "^5.108.2",
+    "@tanstack/react-router": "^1.170.46",
+    "@vitejs/plugin-react": "6.0.2",
+    "antd": "^6.7.1",
     "drizzle-orm": "0.45.2",
     "elysia": "1.4.28",
-    "postgres": "^4.1.1"
+    "postgres": "^4.1.1",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "vite": "8.2.2"
   },
   "devDependencies": {
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
     "drizzle-kit": "0.31.10"
   },
   "scripts": {
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "dev:web": "vite web --config web/vite.config.ts",
+    "build:web": "vite build web --config web/vite.config.ts"
   }
 }
