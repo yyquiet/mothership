@@ -60,6 +60,8 @@ export async function prepareManaged(origin, credential) {
     }
     const skillEntries = new Map(manifest.skills.map((item) => [item.id, `enterprise-${item.key}-v${item.number}`]));
     const models = new Map(manifest.models.map((item) => [item.id, item]));
+    const candidate = manifest.defaultModel && models.get(manifest.defaultModel);
+    const gatewayDefault = candidate ? { provider: providerId(candidate.id), model: candidate.key } : null;
     const defaults = {};
     const mcp = (item) => {
       if (!versionId.test(item.id)) throw new Error("Invalid MCP identity");
@@ -104,7 +106,7 @@ export async function prepareManaged(origin, credential) {
       ...manifest.mcp.map(mcp),
       ...presets,
     ] }]), { mode: 0o400 });
-    return { root, overlay, digest };
+    return { root, overlay, digest, gatewayDefault };
   } catch (error) {
     await discardManaged(root);
     throw error;

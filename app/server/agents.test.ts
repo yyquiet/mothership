@@ -52,10 +52,14 @@ test.skipIf(!database)("agent sharing never grants dependencies and retained ver
   const manifest = await request(app, "/api/runtime/manifest", { bearer: "runtime-fixture" });
   expect(manifest.headers.get("Cache-Control")).toBe("no-store");
   const config = await manifest.json();
+  expect(config.defaultModel).toBe(model);
   expect(config.models[0]).toMatchObject({ id: model, key: "model", contextWindow: 4096 });
   expect(config.models[0]).not.toHaveProperty("definition");
   expect(config.skills.map((item: { id: string }) => item.id)).toContain(skillId);
   expect(config.agents[0].id).toBe(agent.versions[0]!.id);
   await request(app, `${base}/skills/${skill.id}/versions/${skillId}`, { method: "DELETE", cookie });
   expect(await agents.roster(scope)).toEqual([]);
+  const memberWithoutAgent = await (await request(app, "/api/runtime/manifest", { bearer: "runtime-fixture" })).json();
+  expect(memberWithoutAgent.agents).toEqual([]);
+  expect(memberWithoutAgent.defaultModel).toBe(model);
 });

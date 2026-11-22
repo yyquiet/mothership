@@ -30,6 +30,7 @@ export function createManifestService({ models, skills, mcp, agents }: ManifestS
     const remote = ({ definition: _private, ...row }: Built<(typeof mcpList)[number]>) => row;
     return {
       format: 1,
+      defaultModel: [...modelList].sort((a, b) => a.resource.key.localeCompare(b.resource.key, "en"))[0]?.version.id ?? null,
       models: unique([...modelList, ...roster.map((entry) => entry.model)].map(record).map(model)),
       skills: unique([...skillList, ...roster.flatMap((entry) => entry.skills)].map(record)),
       mcp: unique(mcpList.map(record).map(remote)),
