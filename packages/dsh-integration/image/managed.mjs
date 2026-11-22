@@ -1,123 +1,105 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, chmod, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-const versionId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const skillKey = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-const providerId = (id) => `enterprise-${id}`;
-const presetId = (id) => `enterprise-${id}`;
 
-/** Reads the member-specific configuration snapshot and fingerprints it for diagnostics. */
-export async function readManifest(origin, credential) {
-  if (!origin && !credential) return null;
-  if (!origin || !credential) throw new Error("Incomplete Mothership runtime configuration");
+/** A denied workspace has no authorized resources; transport errors are not denials. */
+export const emptyManifest = { format: 1, defaultModel: null, models: [], skills: [], mcp: [], agents: [] };
+
+/** Reads and fingerprints the member-specific manifest. */
+export async function readManifest(origin, credential, signal) {
   const response = await fetch(new URL("/api/runtime/manifest", origin), {
-    headers: { Authorization: `Bearer ${credential}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
+    headers: { Authorization: "Bearer " + credential }, redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
   });
-  if (!response.ok) throw new Error(`Managed configuration unavailable (${response.status})`);
+  if (response.status === 403) {
+    await response.body?.cancel();
+    return { manifest: emptyManifest, digest: "denied" };
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error("Managed configuration unavailable");
+  }
   const content = await response.text();
   const manifest = JSON.parse(content);
-  if (manifest.format !== 1) throw new Error("Unsupported Mothership runtime manifest");
+  if (manifest?.format !== 1) throw new Error("Unsupported Mothership runtime manifest");
+  const check = (rows) => {
+    if (!Array.isArray(rows) || rows.some((row) => !row || !uuid.test(row.id) ||
+      typeof row.key !== "string" || typeof row.name !== "string" || !Number.isSafeInteger(row.number)) ||
+      new Set(rows.map(({ id }) => id)).size !== rows.length) throw new Error("Invalid resource roster");
+  };
+  for (const rows of [manifest.models, manifest.skills, manifest.mcp, manifest.agents]) check(rows);
+  for (const agent of manifest.agents) {
+    check(agent.mcp);
+    const skills = agent.definition?.skills ?? [];
+    if (!uuid.test(agent.definition?.model) || !Array.isArray(skills) ||
+      skills.some((id) => !uuid.test(id)) || typeof agent.definition.instructions !== "string") {
+      throw new Error("Invalid Agent definition");
+    }
+    agent.definition.skills = skills;
+  }
+  if (manifest.defaultModel !== null && !manifest.models.some(({ id }) => id === manifest.defaultModel)) {
+    throw new Error("Invalid default model");
+  }
   return { manifest, digest: createHash("sha256").update(content).digest("hex") };
 }
 
-/** Fetches and writes one complete DSH launch overlay outside the user's persistent config. */
+/** Creates a process-local working directory and static plugin overlay. */
 export async function prepareManaged(origin, credential) {
-  const prepared = await readManifest(origin, credential);
-  if (!prepared) return null;
-  const { manifest, digest } = prepared;
+  if (!origin && !credential) return null;
+  if (!origin || !credential) throw new Error("Incomplete Mothership runtime configuration");
   const root = await mkdtemp(join(tmpdir(), "mothership-dsh-"));
-  const skillDir = join(root, "skills");
+  const overlay = join(root, "managed.patch.yml");
+  const status = join(root, "status.json");
   try {
-    await mkdir(skillDir);
-    for (const skill of manifest.skills) {
-      if (!versionId.test(skill.id) || !skillKey.test(skill.key) || !Number.isSafeInteger(skill.number)) throw new Error("Invalid Skill identity");
-      const name = `enterprise-${skill.key}-v${skill.number}`;
-      const folder = join(skillDir, name);
-      await mkdir(folder);
-      const { description, instructions, files } = skill.definition;
-      await writeFile(join(folder, "SKILL.md"), `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n${instructions}\n`, { mode: 0o444 });
-      for (const file of files ?? []) {
-        if (file.path.split("/").some((piece) => !/^[a-z0-9][a-z0-9_.-]*$/i.test(piece)) ||
-          !/\.(md|txt|csv|json)$/i.test(file.path) || /(^|\/)skill\.md$/i.test(file.path)) throw new Error("Invalid Skill artifact path");
-        const target = join(folder, file.path);
-        await mkdir(dirname(target), { recursive: true });
-        await writeFile(target, file.text, { flag: "wx", mode: 0o444 });
-      }
-      await chmod(folder, 0o555);
-    }
-    const providers = {};
-    for (const item of manifest.models) {
-      if (!versionId.test(item.id)) throw new Error("Invalid model identity");
-      providers[providerId(item.id)] = {
-        displayName: `${item.name} · v${item.number}`,
-        apiKeyEnv: "MOTHERSHIP_RESOURCE_TOKEN",
-        api: "openai-completions",
-        baseURL: new URL(`/api/runtime/models/${item.id}`, origin).href,
-        models: [{ id: item.key, name: item.name, contextWindow: item.contextWindow }],
-      };
-    }
-    const skillEntries = new Map(manifest.skills.map((item) => [item.id, `enterprise-${item.key}-v${item.number}`]));
-    const models = new Map(manifest.models.map((item) => [item.id, item]));
-    const candidate = manifest.defaultModel && models.get(manifest.defaultModel);
-    const gatewayDefault = candidate ? { provider: providerId(candidate.id), model: candidate.key } : null;
-    const defaults = {};
-    const mcp = (item) => {
-      if (!versionId.test(item.id)) throw new Error("Invalid MCP identity");
-      return {
-        id: `enterprise-mcp-${item.id}`, name: "@deepseek-ai/dsh-mcp-client",
-        config: { serverName: "ent_" + item.id.replaceAll("-", "").slice(0, 27),
-          transport: "streamable-http", url: new URL(`/api/runtime/mcp/${item.id}`, origin).href,
-          headers: { Authorization: "Bearer " + credential }, startupTimeoutMs: 7000 },
-      };
-    };
-    const globalMcp = new Set(manifest.mcp.map(({ id }) => id));
-    const presets = manifest.agents.map((item) => {
-      if (!versionId.test(item.id)) throw new Error("Invalid Agent identity");
-      const id = presetId(item.id);
-      const model = models.get(item.definition.model);
-      if (!model) throw new Error("Missing Agent model");
-      defaults[id] = { provider: providerId(model.id), model: model.key };
-      const references = (item.definition.skills ?? []).map((version) => skillEntries.get(version));
-      if (references.some((name) => !name)) throw new Error("Missing Agent skill");
-      return {
-        id, name: "@deepseek-ai/dsh-agent-preset",
-        config: {
-          id, name: `${item.name} · v${item.number}${item.current ? "" : "（历史版本）"}`,
-          description: item.definition.description, order: item.current ? 20 : 40,
-          plugins: [
-            { name: "/opt/mothership/persona.mjs", config: {
-              text: item.definition.instructions + (references.length ? "\n\n本 Agent 配置的 Skill：" + references.join("、") : ""),
-            } },
-            { name: "@deepseek-ai/dsh-tool-skill" },
-            { name: "@deepseek-ai/dsh-tool-fs" },
-            ...item.mcp.filter(({ id }) => !globalMcp.has(id)).map(mcp),
-          ],
-        },
-      };
-    });
-    const overlay = join(root, "managed.patch.yml");
-    await writeFile(overlay, JSON.stringify([{ id: "llm-pi-ai", config: { providers } }, { insert: [
-      { id: "enterprise-skills", name: "@deepseek-ai/dsh-skill-filesystem", config: {
-        providerName: "mothership", includeDefaultRoots: false, customSkillDirs: [skillDir], watch: false,
-      } },
-      { id: "enterprise-default-models", name: "/opt/mothership/preset-model.mjs", config: { defaults } },
-      ...manifest.mcp.map(mcp),
-      ...presets,
-    ] }]), { mode: 0o400 });
-    return { root, overlay, digest, gatewayDefault };
+    await mkdir(join(root, "skills"));
+    await writeFile(overlay, JSON.stringify([
+      { insert: [{ id: "mothership-managed-resources", name: "/opt/mothership/runtime-sync.mjs", config: { root } }] },
+    ]), { mode: 0o400 });
+    return { root, overlay, status };
   } catch (error) {
     await discardManaged(root);
     throw error;
   }
 }
 
-/** Makes old read-only bundle directories removable before discarding their generation. */
-export async function discardManaged(root) {
-  const { readdir } = await import("node:fs/promises");
-  for (const entry of await readdir(join(root, "skills"), { withFileTypes: true }).catch(() => [])) {
-    if (entry.isDirectory()) await chmod(join(root, "skills", entry.name), 0o755).catch(() => undefined);
+/** Materializes a complete version before the live filesystem provider can discover it. */
+export async function installSkill(root, row) {
+  if (!skillKey.test(row.key)) throw new Error("Invalid Skill identity");
+  const name = "enterprise-" + row.key + "-v" + row.number;
+  const { description, instructions, files = [] } = row.definition;
+  if (typeof description !== "string" || typeof instructions !== "string" || !Array.isArray(files)) {
+    throw new Error("Invalid Skill definition");
   }
+  const stage = await mkdtemp(join(root, "skill-"));
+  const destination = join(root, "skills", name);
+  try {
+    await writeFile(join(stage, "SKILL.md"), "---\nname: " + name + "\ndescription: " +
+      JSON.stringify(description) + "\n---\n\n" + instructions + "\n", { mode: 0o444 });
+    for (const file of files) {
+      if (file.path.split("/").some((piece) => !/^[a-z0-9][a-z0-9_.-]*$/i.test(piece)) ||
+        !/\.(md|txt|csv|json)$/i.test(file.path) || /(^|\/)skill\.md$/i.test(file.path)) throw new Error("Invalid Skill artifact path");
+      const target = join(stage, file.path);
+      await mkdir(dirname(target), { recursive: true, mode: 0o755 });
+      await writeFile(target, file.text, { flag: "wx", mode: 0o444 });
+    }
+    await rename(stage, destination);
+  } catch (error) {
+    await rm(stage, { recursive: true, force: true });
+    throw error;
+  }
+  return { name, dispose: async () => {
+    // Move the whole bundle out of the discovery root before removing its files.
+    const retired = join(root, "retired-" + row.id);
+    await rename(destination, retired);
+    await rm(retired, { recursive: true, force: true });
+  } };
+}
+
+/** Removes the ended DSH process's working directory. */
+export async function discardManaged(root) {
   await rm(root, { recursive: true, force: true });
 }

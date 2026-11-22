@@ -4,12 +4,17 @@
 
 ```sh
 docker build -t mothership-dsh:dev packages/dsh-integration/image
+docker run --rm --entrypoint node \
+  -v "$PWD/packages/dsh-integration/tests/runtime-hot-sync.mjs:/probe.mjs:ro" \
+  mothership-dsh:dev /probe.mjs
 ```
 
-部署时把镜像发布到 Cluster 节点可读的镜像仓库，并以 digest 配置 `DSH_IMAGE`。无企业配置时仍可运行原生 DSH。配置企业资源后，镜像拉取成员清单并生成独立的启动覆盖文件和文本 Skill 目录。官方模型、Skill、MCP、preset 插件负责注册；本包补每个 Agent 版本的字面系统指令和空白会话的默认模型。企业发布文件独立于持久卷上的个人 DSH 配置。
+将镜像发布到 Cluster 节点可读的仓库，并以 digest 配置 `DSH_IMAGE`。已运行的旧镜像必须升级一次。无企业配置时仍可运行原生 DSH。
 
-配置仍使用不可用的原厂默认模型且成员没有保存过默认设置时，中继在开放工作台前，通过 DSH 自己的设置接口保存一个已获授权的现行网关模型。有多个时按稳定模型标识选择第一个；只为旧 Agent 保留的历史模型不参与。成员以后仍可选模型并保存，已有会话的选择不变。
+配置企业资源后，沙盒通过成员授权清单增量同步模型、Skill、MCP 和 Agent，默认每 5 秒检查一次。镜像的 `MOTHERSHIP_SYNC_INTERVAL_MS` 可设为 1000–60000。新 Agent 的模型、Skill、MCP 就绪后才可选；单个资源失败会重试，诊断保持「待同步」。控制层临时不可用时保留已加载配置，诊断显示「未知」。刷新 DSH 页面可取得最新预设目录。
 
-重启时先下载并校验新清单，再替换 DSH 进程。Agent 版本 ID 写入 DSH 会话；仍授权的历史版本可在重启后继续使用。若旧版本已撤权，不能通过加载该 preset 恢复执行；请新建会话。模型和 MCP 即时撤权；已下载的文本不能远程收回。
+模型复用 DSH 的 pi-ai 适配器，构建时从固定发行版随包的源码打包模型配置解析器；升级 DSH 时运行上述真实镜像测试。Skill 同步到独立于个人设置的目录。工作台以原生设置保存首个可用网关默认模型，并替换失效的企业默认模型；个人模型、仍可用的默认模型，以及既有会话记录的模型选择都保留。
+
+会话已绑定的 Agent 指令不会随发布改写。仍获授权的历史版本保留在选择器中；撤权后无法再用对应预设新建或恢复会话。服务端继续直接校验模型、MCP 调用权限。已经进入会话或被复制的文本无法远程收回。
 
 [部署和环境配置](../../README.md) · [实际验收与限制](../../docs/development-decisions.md)

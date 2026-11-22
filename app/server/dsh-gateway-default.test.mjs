@@ -1,31 +1,27 @@
 import { expect, test } from "bun:test";
-import { initializeGatewayDefault } from "../../packages/dsh-integration/image/gateway-default.mjs";
+import { synchronizeGatewayDefault } from "../../packages/dsh-integration/image/gateway-default.mjs";
 
-test("a fresh DSH profile defaults to the authorized gateway without overwriting user settings", async () => {
+test("sync uses revision-checked native settings to seed or repair the default, leaving personal settings alone", async () => {
   const stock = { provider: "deepseek-official", model: "deepseek-flash" };
-  const gateway = { provider: "enterprise-gateway", model: "chat" };
+  const gateway = { provider: "enterprise-c7dff8f0-b19e-4e5f-a8e3-bf0749a46f88", model: "chat" };
+  const replacement = { provider: "enterprise-8f28c947-94a0-4a59-af51-6966caa98aa7", model: "chat-v2" };
   const personal = { provider: "personal", model: "personal-chat" };
-  const group = ({ provider, model }) => ({ id: provider, models: [{ id: model }] });
-  for (const scenario of [
-    { candidate: gateway, selected: stock, groups: [group(gateway)], user: {}, change: true },
-    { candidate: gateway, selected: stock, groups: [group(gateway), group(stock)], user: {}, change: false },
-    { candidate: gateway, selected: stock, groups: [group(gateway)], user: stock, change: false },
-    { candidate: gateway, selected: personal, groups: [group(gateway), group(personal)], user: personal, change: false },
-    { candidate: null, selected: stock, groups: [], user: {}, change: false },
+  for (const [selected, available, user, candidate, update] of [
+    [stock, [gateway], {}, gateway, gateway],
+    [stock, [gateway, stock], {}, gateway, null],
+    [stock, [gateway], stock, gateway, null],
+    [personal, [gateway], personal, gateway, null],
+    [gateway, [gateway, replacement], gateway, replacement, null],
+    [gateway, [replacement], gateway, replacement, replacement],
+    [gateway, [], gateway, undefined, {}],
+    [stock, [], {}, undefined, null],
   ]) {
     const writes = [];
-    const rpc = async (method, args) => {
-      if (method === "session/modelCatalog") return { default: scenario.selected, groups: scenario.groups };
-      if (method === "settings/describe") return { writable: true, namespaces: [{
-        ns: "agent-default-model", user: scenario.user, revision: 3,
-      }] };
-      if (method === "settings/replace") {
-        writes.push(args);
-        return { value: args.section };
-      }
-      throw new Error("Unexpected DSH RPC: " + method);
+    const settings = {
+      describe: () => [{ ns: "agent-default-model", value: selected, user, revision: 3 }],
+      replace: async (...args) => { writes.push(args); },
     };
-    await initializeGatewayDefault(rpc, scenario.candidate);
-    expect(writes).toEqual(scenario.change ? [{ ns: "agent-default-model", section: gateway, expectedRevision: 3 }] : []);
+    await synchronizeGatewayDefault(settings, selected, available.some((model) => model.provider === selected.provider && model.model === selected.model), candidate);
+    expect(writes).toEqual(update ? [["agent-default-model", update, 3]] : []);
   }
 });

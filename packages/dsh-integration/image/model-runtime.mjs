@@ -1,0 +1,28 @@
+import { resolveImageAttachmentAccess } from "@deepseek-ai/dsh-llm";
+import { PiAiAdapter } from "@deepseek-ai/dsh-llm-pi-ai";
+import { resolveProfiles } from "./pi-ai-config.mjs";
+
+/** Keeps the same DSH route identity that was recorded by the startup overlay. */
+export const enterpriseId = (id) => "enterprise-" + id;
+
+/** Registers only the managed route; the official plugin still owns personal providers. */
+export function registerModel(ctx, row, origin, credential) {
+  if (!Number.isSafeInteger(row.contextWindow) || row.contextWindow <= 0) throw new Error("Invalid model context window");
+  const provider = enterpriseId(row.id);
+  const profiles = resolveProfiles({ [provider]: {
+    displayName: row.name + " · v" + row.number,
+    apiKeyEnv: "MOTHERSHIP_RESOURCE_TOKEN", api: "openai-completions",
+    baseURL: new URL("/api/runtime/models/" + row.id, origin).href,
+    models: [{ id: row.key, name: row.name, contextWindow: row.contextWindow }],
+  } });
+  const adapter = new PiAiAdapter({
+    profiles: () => profiles,
+    resolveApiKey: async () => credential,
+    auth: {},
+    resolveAttachments: () => ctx.get("attachments"),
+    resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(
+      attachments, (path) => ctx.get("fs")?.processPathFromHostPath(path), ref,
+    ),
+  });
+  return ctx.llm.registerAdapter([provider], adapter);
+}

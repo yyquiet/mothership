@@ -1,7 +1,9 @@
 import { once } from "node:events";
-import { discardManaged, prepareManaged, readManifest } from "./managed.mjs";
+import { readFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+import { discardManaged, prepareManaged } from "./managed.mjs";
 import { restorePluginQuery } from "./plugin-query.mjs";
-import { exchangeDshSession, seedGatewayDefault } from "./gateway-default.mjs";
+import { exchangeDshSession } from "./web-session.mjs";
 import { timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -32,15 +34,20 @@ function launch() {
     stdio: ["ignore", "pipe", "inherit"], env: environment,
   });
   worker = child;
-  const candidate = managed?.gatewayDefault;
+  const status = managed?.status;
   let initializing = false;
   createInterface({ input: child.stdout }).on("line", async (line) => {
     if (initializing || !line.startsWith("dsh web: http")) return;
     const launchToken = new URL(line.slice(9)).searchParams.get("token");
     if (!launchToken) return;
     initializing = true;
-    try { await seedGatewayDefault(upstream, launchToken, candidate); }
-    catch { console.warn("Mothership could not set the DSH gateway default; the model selector remains available"); }
+    if (status) {
+      const deadline = Date.now() + 10_000;
+      while (worker === child && !terminating && Date.now() < deadline) {
+        if (await readFile(status, "utf8").catch(() => null)) break;
+        await sleep(100);
+      }
+    }
     if (worker === child && !terminating) token = launchToken;
   });
   const exited = () => {
@@ -58,7 +65,6 @@ async function restart() {
   if (restarting || terminating) return false;
   restarting = true;
   try {
-    // A failed manifest read should not stop a working DSH process.
     const next = await prepareManaged(...resourceConfig);
     const previous = managed;
     if (worker) {
@@ -105,7 +111,7 @@ const server = createServer(async (req, res) => {
     if (req.url === "/__mothership/diagnostic" && req.method === "GET") {
       let sync = resourceConfig.some(Boolean) ? "unknown" : "disabled";
       if (managed) {
-        try { sync = (await readManifest(...resourceConfig))?.digest === managed.digest ? "current" : "pending"; }
+        try { sync = JSON.parse(await readFile(managed.status, "utf8")).sync; }
         catch { sync = "unknown"; }
       }
       res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });

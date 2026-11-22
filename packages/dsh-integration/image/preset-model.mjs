@@ -1,9 +1,5 @@
-export const name = "mothership-preset-model";
-export const inject = ["agentPresets", "agents"];
-
-/** Records a preset default for blank sessions without changing the selection of resumed conversations. */
-export function apply(ctx, { defaults }) {
-  const selections = new Map(Object.entries(defaults));
+/** Applies each managed preset's model to blank sessions, preserving models recorded by started sessions. */
+export function applyPresetModels(ctx, selections) {
   function applyDefault(agent, preset) {
     const selection = selections.get(preset);
     if (!selection) return;
