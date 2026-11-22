@@ -16,7 +16,7 @@ export function ModelsPage(props: ResourcePageProps) {
   });
   const assigned = query.data?.assigned ?? [];
   return <PublicationPage {...props} title="模型网关" segment="models" notice={!query.data?.configured
-    ? "尚未连接平台网关。由部署管理员配置 LiteLLM 地址、凭据和模型目录。" : "模型凭据和供应商路由在 LiteLLM 管理。选本组织获授权的模型发布。"}
+    ? "尚未连接平台网关。由部署管理员配置 LiteLLM 地址、凭据和模型目录。" : "发布新版本会保留已有 Agent 对旧版本的引用。换版时先发布新模型，再更新引用它的 Agent，最后下架旧模型。"}
     readOnly={!query.data?.configured} extra={platformAdmin && query.data?.configured && <Space wrap>
       <Select placeholder="给组织分配网关模型" value={undefined} style={{ minWidth: 220 }} loading={grant.isPending}
         options={query.data.choices.filter((alias) => !assigned.some((item) => item.alias === alias)).map((value) => ({ value }))}

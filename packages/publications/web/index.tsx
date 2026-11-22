@@ -15,8 +15,8 @@ type Member = { id: string; name: string; email: string; active: boolean };
 type FormValues<T> = { key: string; name: string; scope: "all" | "selected"; members?: string[]; definition: T };
 
 /** Renders the shared publication list, version history, and audience editor. */
-export function PublicationPage<T extends object>({ api, organizationId, segment, title, fields, extra, notice, readOnly }: ResourcePageProps & {
-  segment: string; title: string; fields: ReactNode; extra?: ReactNode; notice?: string; readOnly?: boolean;
+export function PublicationPage<T extends object>({ api, organizationId, segment, title, fields, extra, notice, readOnly, versionIssues }: ResourcePageProps & {
+  segment: string; title: string; fields: ReactNode; extra?: ReactNode; notice?: string; readOnly?: boolean; versionIssues?: (definition: T) => string[];
 }) {
   const base = `/api/organizations/${organizationId}`;
   const path = base + "/" + segment;
@@ -28,6 +28,7 @@ export function PublicationPage<T extends object>({ api, organizationId, segment
   const [form] = Form.useForm<FormValues<T>>();
   const selected = entries.data?.find(({ id }) => id === showing);
   const latest = selected?.versions[0];
+  const issues = latest && !latest.withdrawnAt ? versionIssues?.(latest.definition) ?? [] : [];
   const scope = Form.useWatch("scope", form);
   const history = useQuery({ queryKey: [path, showing, "history"], enabled: !!showing,
     queryFn: () => api<Event[]>(path + "/" + showing + "/history") });
@@ -58,11 +59,18 @@ export function PublicationPage<T extends object>({ api, organizationId, segment
       { title: "标识", dataIndex: "key" },
       { title: "版本", render: (_, row) => `v${row.versions[0]?.number}` },
       { title: "发布范围", render: (_, row) => row.audience === null ? "全组织" : `${row.audience.length} 位成员` },
-      { title: "状态", render: (_, row) => row.versions[0]?.withdrawnAt ? <Tag>已下架</Tag> : <Tag color="green">已发布</Tag> },
+      { title: "状态", render: (_, row) => {
+        const version = row.versions[0];
+        if (version?.withdrawnAt) return <Tag>已下架</Tag>;
+        if (version && versionIssues?.(version.definition).length) return <Tag color="orange">依赖失效</Tag>;
+        return <Tag color="green">已发布</Tag>;
+      } },
     ]}/>
     <Drawer open={!!selected} title={selected?.name} onClose={() => setShowing(undefined)} size="large"
-      extra={<Space><Button disabled={readOnly} onClick={() => edit("audience")}>改发布范围</Button><Button disabled={readOnly} type="primary" onClick={() => edit("version")}>发布新版本</Button></Space>}>
+      extra={<Space><Button disabled={readOnly} onClick={() => edit("audience")}>改发布范围</Button><Button disabled={readOnly} type="primary" onClick={() => edit("version")}>{issues.length ? "修复依赖" : "发布新版本"}</Button></Space>}>
       {!editing && mutation.error && <Alert type="error" title={mutation.error.message}/>}
+      {issues.length > 0 && <Alert type="warning" showIcon style={{ marginBottom: 16 }} title="当前版本无法出现在成员工作台"
+        description={issues.join("；") + "。请选择可用的依赖并发布新版本。"}/>}
       {selected?.versions.map((entry) => <div key={entry.id} style={{ marginBottom: 16 }}>
         <Space><Typography.Text strong>v{entry.number}</Typography.Text>
           <Tag>{entry.withdrawnAt ? "已下架" : "已发布"}</Tag>

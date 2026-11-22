@@ -63,3 +63,49 @@ test.skipIf(!database)("agent sharing never grants dependencies and retained ver
   expect(memberWithoutAgent.agents).toEqual([]);
   expect(memberWithoutAgent.defaultModel).toBe(model);
 });
+
+test.skipIf(!database)("publishing a model version keeps the Agent; withdrawing its pinned model requires an explicit rebind", async () => {
+  if (!database) return;
+  const { db } = database;
+  const { identity, cookie, request, scope } = await enterpriseFixture(db);
+  const access = async (req: Request) => req.headers.get("Authorization") === "Bearer runtime-fixture" ? scope : null;
+  const models = createModelsModule({ db, identity, access, gateway: {
+    baseURL: new URL("http://localhost/"), key: "fixture", aliases: new Set(["fixture"]),
+  } });
+  const skills = createSkillsModule({ db, identity });
+  const mcp = createMcpModule({ db, identity, access, endpoints: new Map() });
+  const agents = createAgentsModule({ db, identity, models, skills, mcp });
+  const app = createApp(identity.plugin, models.plugin, skills.plugin, mcp.plugin, agents.plugin, createDshIntegration({ access, models, skills, mcp, agents }));
+  const base = "/api/organizations/" + scope.organizationId;
+  const write = async (path: string, body: object) => {
+    const response = await request(app, base + path, { cookie, body });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const manifest = async () => {
+    const response = await request(app, "/api/runtime/manifest", { bearer: "runtime-fixture" });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  await write("/models/catalog", { alias: "fixture" });
+  const publish = (segment: string, key: string, definition: object) => write("/" + segment, {
+    key, name: key, definition, audience: null,
+  });
+  const model = await publish("models", "model", { alias: "fixture", contextWindow: 4096 });
+  const original = model.versions[0].id;
+  const definition = { model: original, description: "Model upgrade", instructions: "Use the approved model." };
+  const agent = await publish("agents", "helper", definition);
+  const next = await write(`/models/${model.id}/versions`, { name: "Model v2", definition: { alias: "fixture", contextWindow: 8192 } });
+  const upgraded = await manifest();
+  expect(upgraded.defaultModel).toBe(next.id);
+  expect(upgraded.models.map(({ id }: { id: string }) => id)).toEqual([original, next.id].sort());
+  expect(upgraded.agents).toMatchObject([{ id: agent.versions[0].id, definition: { model: original } }]);
+
+  expect((await request(app, `${base}/models/${model.id}/versions/${original}`, { cookie, method: "DELETE" })).status).toBe(200);
+  const withdrawn = await manifest();
+  expect(withdrawn.defaultModel).toBe(next.id);
+  expect(withdrawn.models.map(({ id }: { id: string }) => id)).toEqual([next.id]);
+  expect(withdrawn.agents).toEqual([]);
+  const rebound = await write(`/agents/${agent.id}/versions`, { name: agent.name, definition: { ...definition, model: next.id } });
+  expect((await manifest()).agents).toMatchObject([{ id: rebound.id, definition: { model: next.id } }]);
+});
