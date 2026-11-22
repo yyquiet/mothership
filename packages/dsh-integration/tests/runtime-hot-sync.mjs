@@ -117,6 +117,7 @@ try {
     } }],
     mcp: [remote, blocked], agents: [profile(agent, "hot-agent", [remote]), profile(blockedAgent, "blocked-agent", [blocked])],
   };
+  const published = manifest;
   await until(catalog, ({ groups }) => groups.some((item) => item.id === modelId && item.models.some((row) => row.id === modelKey)), "hot-added model");
   await until(presets, (rows) => rows.some((item) => item.id === presetId && !item.broken), "hot-added Agent");
   assert.equal((await presets()).some((item) => item.id === blockedId), false);
@@ -167,10 +168,14 @@ try {
   assert.deepEqual((await catalog()).default, initialDefault);
   assert.equal((await presets()).some((item) => item.id === presetId), false);
   assert.equal((await rpcResult("session/create", create(nextPreset))).ok, false);
+  manifest = published;
+  await until(catalog, ({ groups }) => groups.some((item) => item.id === modelId), "original model restored");
+  await until(presets, (rows) => rows.some((item) => item.id === presetId && !item.broken), "original Agent restored with its dependencies");
+  await rpc("session/create", create(presetId));
   assert.equal(seen.model.length >= 2, true);
   assert.equal(child.exitCode, null);
   assert.equal((await dshPid()).trim(), pid, "DSH process was never replaced");
-  console.log("PASS: four resources hot-added and removed, dependency recovery, inference, and same DSH cookie throughout");
+  console.log("PASS: hot-add, withdrawal and restore, dependency recovery, inference, and same DSH cookie throughout");
 } finally {
   child.kill("SIGTERM");
   upstream.closeAllConnections();

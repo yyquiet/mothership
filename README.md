@@ -18,6 +18,7 @@
 - `MOTHERSHIP_RESOURCE_ORIGIN` 是沙盒可访问的控制层 API origin。沙盒用自己的短期凭据请求清单、模型和 MCP，不能取得平台上游服务凭据。开发期间只有在隔离网络里才启用 `MOTHERSHIP_INTERNAL_HTTP=true`。
 - 注册 LiteLLM OpenAI 兼容入口和受限服务凭据，配置允许的模型别名；平台管理员在「模型网关」页面给组织分配。MCP 连接在部署配置中登记固定的 Streamable HTTP 地址、允许的组织 ID 和凭据环境变量，由组织管理员探测并发布给成员。
 - 新版沙盒每 5 秒检查企业模型、Skill、MCP 和 Agent 的更新。管理员可在「成员沙盒 → 诊断」看同步状态，成员可刷新 DSH 页面读取最新预设。正常发布不用重启；「重启 DSH 并同步配置」仅用于故障恢复。
+- 管理员可在模型、Skill、MCP 或 Agent 的版本详情里将指定版本下架或恢复上架。恢复保留原版本 ID 和配置，沿用当前发布范围及授权。引用该版本的 Agent 在所有依赖有效时重新可用；恢复历史版本不会将它设为默认版本。
 - 只有确认池中所有可调度节点能回挂同一份持久存储，才设 `SANDBOX_VERIFIED_PERSISTENCE=true`。为每个工作台提供节点侧 `<workspace_root>/mothership/<workspace-id>`，让沙盒用户 UID/GID 1000 可写；该目录挂载在 `/data`。单节点的本机路径可以试点，多节点需共享存储。该开关关闭时，租期到期会丢失容器内数据。
 
 ## 验证

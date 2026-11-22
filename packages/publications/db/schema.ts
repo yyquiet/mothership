@@ -25,6 +25,6 @@ export const publicationEvent = pgTable("publication_events", {
   resourceId: uuid("resource_id").notNull().references(() => resource.id),
   versionId: uuid("version_id").references(() => version.id),
   userId: text("user_id").notNull().references(() => user.id),
-  operation: text({ enum: ["publish", "withdraw", "audience"] }).notNull(),
+  operation: text({ enum: ["publish", "withdraw", "restore", "audience"] }).notNull(),
   at: timestamp({ withTimezone: true }).notNull().defaultNow(),
 }, (table) => [index().on(table.resourceId, table.at)]);

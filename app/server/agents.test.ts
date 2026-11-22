@@ -64,10 +64,10 @@ test.skipIf(!database)("agent sharing never grants dependencies and retained ver
   expect(memberWithoutAgent.defaultModel).toBe(model);
 });
 
-test.skipIf(!database)("publishing a model version keeps the Agent; withdrawing its pinned model requires an explicit rebind", async () => {
+test.skipIf(!database)("restoring a pinned model version recovers the original Agent without changing the default", async () => {
   if (!database) return;
   const { db } = database;
-  const { identity, cookie, request, scope } = await enterpriseFixture(db);
+  const { identity, cookie, request, signInMember, scope } = await enterpriseFixture(db);
   const access = async (req: Request) => req.headers.get("Authorization") === "Bearer runtime-fixture" ? scope : null;
   const models = createModelsModule({ db, identity, access, gateway: {
     baseURL: new URL("http://localhost/"), key: "fixture", aliases: new Set(["fixture"]),
@@ -101,11 +101,32 @@ test.skipIf(!database)("publishing a model version keeps the Agent; withdrawing 
   expect(upgraded.models.map(({ id }: { id: string }) => id)).toEqual([original, next.id].sort());
   expect(upgraded.agents).toMatchObject([{ id: agent.versions[0].id, definition: { model: original } }]);
 
-  expect((await request(app, `${base}/models/${model.id}/versions/${original}`, { cookie, method: "DELETE" })).status).toBe(200);
+  const versionPath = `${base}/models/${model.id}/versions/${original}`;
+  expect((await request(app, versionPath, { cookie, method: "DELETE" })).status).toBe(200);
   const withdrawn = await manifest();
   expect(withdrawn.defaultModel).toBe(next.id);
   expect(withdrawn.models.map(({ id }: { id: string }) => id)).toEqual([next.id]);
   expect(withdrawn.agents).toEqual([]);
+
+  const restore = { method: "POST", cookie };
+  const restored = await request(app, `${versionPath}/restore`, restore);
+  expect(restored.status).toBe(200);
+  expect(await restored.json()).toEqual(model.versions[0]);
+  expect(await manifest()).toEqual(upgraded);
+  expect((await request(app, `${versionPath}/restore`, restore)).status).toBe(200);
+  const history = await (await request(app, `${base}/models/${model.id}/history`, { cookie })).json() as { operation: string; versionId: string }[];
+  expect(history.filter(({ operation }) => operation === "restore")).toMatchObject([{ versionId: original }]);
+
+  expect((await request(app, versionPath, { cookie, method: "DELETE" })).status).toBe(200);
+  const restorePath = `${versionPath}/restore`;
+  expect((await request(app, restorePath, { method: "POST" })).status).toBe(401);
+  expect((await request(app, restorePath, { ...restore, cookie: await signInMember() })).status).toBe(403);
+  const otherOrg = await (await request(app, "/api/organizations", { cookie, body: { name: "Other organization" } })).json() as { id: string };
+  expect((await request(app, restorePath.replace(scope.organizationId, otherOrg.id), restore)).status).toBe(404);
+  const otherModel = await publish("models", "other-model", { alias: "fixture", contextWindow: 4096 });
+  expect((await request(app, restorePath.replace(model.id, otherModel.id), restore)).status).toBe(404);
+  expect((await manifest()).agents).toEqual([]);
+
   const rebound = await write(`/agents/${agent.id}/versions`, { name: agent.name, definition: { ...definition, model: next.id } });
   expect((await manifest()).agents).toMatchObject([{ id: rebound.id, definition: { model: next.id } }]);
 });

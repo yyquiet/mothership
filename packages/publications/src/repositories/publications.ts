@@ -70,6 +70,20 @@ export function createPublicationRepository<T>({ db, kind }: Pick<PublicationDep
         return typed(withdrawn);
       });
     },
+    /** Reactivates the original version and records only actual state changes. */
+    async restore(userId: string, orgId: string, id: string, versionId: string) {
+      return db.transaction(async (tx) => {
+        await lock(tx, orgId, id);
+        const target = and(eq(version.id, versionId), eq(version.resourceId, id));
+        const [entry] = await tx.select().from(version).where(target);
+        if (!entry) throw new PublicationError(404, "Version not found");
+        if (entry.withdrawnAt === null) return typed(entry);
+        const [restored] = await tx.update(version).set({ withdrawnAt: null }).where(target).returning();
+        await tx.update(resource).set({ updatedAt: new Date() }).where(eq(resource.id, id));
+        await event(tx, userId, id, "restore", entry.id);
+        return typed(restored!);
+      });
+    },
     async history(orgId: string, id: string) {
       const [entry] = await db.select({ id: resource.id }).from(resource).where(and(matches(orgId), eq(resource.id, id)));
       if (!entry) throw new PublicationError(404, "Resource not found");

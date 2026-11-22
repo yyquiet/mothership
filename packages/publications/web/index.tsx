@@ -10,7 +10,7 @@ export type ResourcePageProps = {
 
 type Version<T> = { id: string; number: number; definition: T; publishedAt: string; withdrawnAt: string | null };
 type Entry<T> = { id: string; key: string; name: string; audience: string[] | null; versions: Version<T>[] };
-type Event = { id: string; operation: "publish" | "withdraw" | "audience"; at: string; userId: string };
+type Event = { id: string; operation: "publish" | "withdraw" | "restore" | "audience"; versionId: string | null; at: string; userId: string };
 type Member = { id: string; name: string; email: string; active: boolean };
 type FormValues<T> = { key: string; name: string; scope: "all" | "selected"; members?: string[]; definition: T };
 
@@ -70,22 +70,31 @@ export function PublicationPage<T extends object>({ api, organizationId, segment
       extra={<Space><Button disabled={readOnly} onClick={() => edit("audience")}>改发布范围</Button><Button disabled={readOnly} type="primary" onClick={() => edit("version")}>{issues.length ? "修复依赖" : "发布新版本"}</Button></Space>}>
       {!editing && mutation.error && <Alert type="error" title={mutation.error.message}/>}
       {issues.length > 0 && <Alert type="warning" showIcon style={{ marginBottom: 16 }} title="当前版本无法出现在成员工作台"
-        description={issues.join("；") + "。请选择可用的依赖并发布新版本。"}/>}
+        description={issues.join("；") + "。可恢复原依赖的上架或授权，也可选择可用依赖并发布新的 Agent 版本。"}/>}
       {selected?.versions.map((entry) => <div key={entry.id} style={{ marginBottom: 16 }}>
         <Space><Typography.Text strong>v{entry.number}</Typography.Text>
           <Tag>{entry.withdrawnAt ? "已下架" : "已发布"}</Tag>
           <Typography.Text type="secondary">{new Date(entry.publishedAt).toLocaleString()}</Typography.Text>
-          {!entry.withdrawnAt && !readOnly && <Popconfirm title="下架后，引用此版本的 Agent 也将无法启动" onConfirm={() =>
-            mutation.mutate({ url: `${path}/${selected.id}/versions/${entry.id}`, method: "DELETE" })}>
-            <Button danger size="small">下架</Button>
+          {!readOnly && <Popconfirm
+            title={entry.withdrawnAt ? `恢复上架 v${entry.number}？` : "下架后，引用此版本的 Agent 也将无法启动"}
+            description={entry.withdrawnAt ? "保留原版本 ID 和配置，按当前发布范围及授权恢复可用。" : undefined}
+            okText={entry.withdrawnAt ? "恢复上架" : "下架"} cancelText="取消"
+            onConfirm={() => mutation.mutate({
+              url: `${path}/${selected.id}/versions/${entry.id}${entry.withdrawnAt ? "/restore" : ""}`,
+              method: entry.withdrawnAt ? "POST" : "DELETE",
+            })}>
+            <Button danger={!entry.withdrawnAt} disabled={mutation.isPending} size="small">{entry.withdrawnAt ? "恢复上架" : "下架"}</Button>
           </Popconfirm>}
         </Space>
         <details><summary>预览定义 · {entry.id}</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(entry.definition, null, 2)}</pre></details>
       </div>)}
       <Typography.Title level={5}>操作记录</Typography.Title>
-      {history.data?.map((entry) => <div key={entry.id}>{new Date(entry.at).toLocaleString()} · {{
-        publish: "发布", withdraw: "下架", audience: "修改范围",
-      }[entry.operation]} · {entry.userId}</div>)}
+      {history.data?.map((entry) => {
+        const version = selected?.versions.find(({ id }) => id === entry.versionId);
+        return <div key={entry.id}>{new Date(entry.at).toLocaleString()} · {{
+          publish: "发布", withdraw: "下架", restore: "恢复上架", audience: "修改范围",
+        }[entry.operation]}{version && ` v${version.number}`} · {entry.userId}</div>;
+      })}
     </Drawer>
     <Modal open={!!editing} title={editing === "create" ? "发布资源" : editing === "version" ? "发布新版本" : "发布范围"}
       onCancel={() => { mutation.reset(); setEditing(undefined); }} onOk={() => form.submit()} confirmLoading={mutation.isPending}>

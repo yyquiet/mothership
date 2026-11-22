@@ -27,11 +27,17 @@ export async function enterpriseFixture(db: PostgresJsDatabase) {
   const { id: organizationId } = await (await request(identity.plugin, "/api/organizations", {
     cookie, body: { name: "Enterprise integration" },
   })).json() as { id: string };
+  const subscriber = `subscriber-${crypto.randomUUID()}@example.test`;
   const { token } = await (await request(identity.plugin, `/api/organizations/${organizationId}/invitations`, {
-    cookie, body: { email: `subscriber-${crypto.randomUUID()}@example.test`, role: "member" },
+    cookie, body: { email: subscriber, role: "member" },
   })).json() as { token: string };
   const { id: memberId } = await (await request(identity.plugin, "/api/invitations/accept", {
     body: { token, name: "Subscriber", password },
   })).json() as { id: string };
-  return { identity, actor: { userId, email, platformAdmin: true }, request, cookie, scope: { organizationId, memberId } };
+  const signInMember = async () => {
+    const response = await request(identity.plugin, "/api/auth/sign-in/email", { body: { email: subscriber, password } });
+    if (!response.ok) throw new Error("Test member sign-in failed: " + response.status);
+    return response.headers.getSetCookie().map((line) => line.split(";")[0]).join("; ");
+  };
+  return { identity, actor: { userId, email, platformAdmin: true }, request, cookie, signInMember, scope: { organizationId, memberId } };
 }

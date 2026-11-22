@@ -44,4 +44,11 @@ test.skipIf(!database)("resource versions stay immutable and reject cross-tenant
   expect(await store.current(scope)).toEqual([]);
   expect((await store.visible(scope, initial.id))?.version.definition.text).toBe("first");
   expect(await store.visible(scope, next.id)).toBeNull();
+
+  await store.setAudience(actor, first.id, resource.id, []);
+  expect(await store.restore(actor, first.id, resource.id, next.id)).toEqual(next);
+  expect(await store.current(scope)).toEqual([]);
+  expect(await store.visible(scope, next.id)).toBeNull();
+  await store.setAudience(actor, first.id, resource.id, [member.id]);
+  expect((await store.current(scope))[0]?.version.id).toBe(next.id);
 });

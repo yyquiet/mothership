@@ -9,6 +9,7 @@ const key = t.String({ pattern: "^[a-z][a-z0-9_-]{0,30}$" });
 const audience = t.Nullable(t.Array(uuid, { maxItems: 100 }));
 const org = t.Object({ organizationId: uuid });
 const params = t.Object({ organizationId: uuid, id: uuid });
+const versionParams = t.Object({ organizationId: uuid, id: uuid, versionId: uuid });
 
 /** Builds the administration routes for one kind of enterprise resource. */
 export function createPublicationRoutes<S extends TSchema>(options: Pick<PublicationDependencies, "identity"> & {
@@ -43,8 +44,8 @@ export function createPublicationRoutes<S extends TSchema>(options: Pick<Publica
     .get(path + "/:id/history", async ({ request, params: { organizationId, id } }) =>
       store.history(await actor(request), organizationId, id), { params })
     .delete(path + "/:id/versions/:versionId", async ({ request, params: { organizationId, id, versionId } }) =>
-      store.withdraw(await actor(request), organizationId, id, versionId), {
-      params: t.Object({ organizationId: uuid, id: uuid, versionId: uuid }),
-    });
+      store.withdraw(await actor(request), organizationId, id, versionId), { params: versionParams })
+    .post(path + "/:id/versions/:versionId/restore", async ({ request, params: { organizationId, id, versionId } }) =>
+      store.restore(await actor(request), organizationId, id, versionId), { params: versionParams });
   return plugin;
 }

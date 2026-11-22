@@ -55,6 +55,11 @@ export function createPublicationService<T>({ repository, identity, prepare }: P
       await allow(actor, organizationId);
       return repository.withdraw(actor.userId, organizationId, id, versionId);
     },
+    /** Restores a version under its resource's current audience and existing runtime policies. */
+    async restore(actor: Actor, organizationId: string, id: string, versionId: string) {
+      await allow(actor, organizationId);
+      return repository.restore(actor.userId, organizationId, id, versionId);
+    },
     async history(actor: Actor, organizationId: string, id: string) {
       await allow(actor, organizationId);
       return repository.history(organizationId, id);
