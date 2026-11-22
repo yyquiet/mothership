@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { discardManaged, prepareManaged, readManifest } from "./managed.mjs";
+import { restorePluginQuery } from "./plugin-query.mjs";
 import { timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -123,6 +124,7 @@ const server = createServer(async (req, res) => {
     if (url.origin !== upstream || url.pathname.startsWith("/__mothership/") || url.searchParams.has("token")) {
       res.writeHead(404).end(); return;
     }
+    restorePluginQuery(url);
     const controller = new AbortController();
     res.on("close", () => controller.abort());
     const body = ["GET", "HEAD"].includes(req.method) ? undefined : req;
