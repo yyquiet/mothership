@@ -7,7 +7,7 @@ import type { PublicationDependencies, Resource } from "./types";
 export { guardedUpstream } from "./adapters/upstream";
 export { uuid } from "./routes/publications";
 export { PublicationError } from "./types";
-export type { Audience, PublicationDependencies, ResourceAccess, ResourceScope } from "./types";
+export type { Audience, DefinitionContext, PublicationDependencies, ResourceAccess, ResourceScope } from "./types";
 
 /** Assembles storage and authorization for one kind of resource. */
 export function createPublications<T>(options: PublicationDependencies & {
