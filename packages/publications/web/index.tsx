@@ -1,6 +1,7 @@
 import { Alert, Button, Drawer, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
+import { PageHeader } from "@mothership/ui";
 
 export type ResourcePageProps = {
   api: <T>(path: string, method?: string, data?: unknown) => Promise<T>;
@@ -47,14 +48,13 @@ export function PublicationPage<T extends object>({ api, organizationId, segment
     setEditing(mode);
   }
   const failure = mutation.error ?? entries.error ?? members.error ?? history.error;
-  return <>
-    <Typography.Title level={2}>{title}</Typography.Title>
-    {notice && <Typography.Paragraph type="secondary">{notice}</Typography.Paragraph>}
-    <Space wrap style={{ marginBottom: 16 }}>
+  return <section className="ms-page">
+    <PageHeader title={title} description={notice}/>
+    <Space wrap className="ms-toolbar">
       <Button type="primary" disabled={readOnly} onClick={() => edit("create")}>发布资源</Button>{extra}
     </Space>
     {!editing && failure && <Alert type="error" title={failure.message}/>}
-    <Table<Entry<T>> rowKey="id" dataSource={entries.data ?? []} loading={entries.isPending} columns={[
+    <Table<Entry<T>> rowKey="id" scroll={{ x: 640 }} dataSource={entries.data ?? []} loading={entries.isPending} columns={[
       { title: "名称", render: (_, row) => <Button type="link" onClick={() => { mutation.reset(); setShowing(row.id); }}>{row.name}</Button> },
       { title: "标识", dataIndex: "key" },
       { title: "版本", render: (_, row) => `v${row.versions[0]?.number}` },
@@ -62,17 +62,17 @@ export function PublicationPage<T extends object>({ api, organizationId, segment
       { title: "状态", render: (_, row) => {
         const version = row.versions[0];
         if (version?.withdrawnAt) return <Tag>已下架</Tag>;
-        if (version && versionIssues?.(version.definition).length) return <Tag color="orange">依赖失效</Tag>;
-        return <Tag color="green">已发布</Tag>;
+        if (version && versionIssues?.(version.definition).length) return <Tag color="warning">依赖失效</Tag>;
+        return <Tag color="success">已发布</Tag>;
       } },
     ]}/>
     <Drawer open={!!selected} title={selected?.name} onClose={() => setShowing(undefined)} size="large"
-      extra={<Space><Button disabled={readOnly} onClick={() => edit("audience")}>改发布范围</Button><Button disabled={readOnly} type="primary" onClick={() => edit("version")}>{issues.length ? "修复依赖" : "发布新版本"}</Button></Space>}>
+      extra={<Space wrap><Button disabled={readOnly} onClick={() => edit("audience")}>改发布范围</Button><Button disabled={readOnly} type="primary" onClick={() => edit("version")}>{issues.length ? "修复依赖" : "发布新版本"}</Button></Space>}>
       {!editing && mutation.error && <Alert type="error" title={mutation.error.message}/>}
-      {issues.length > 0 && <Alert type="warning" showIcon style={{ marginBottom: 16 }} title="当前版本无法出现在成员工作台"
+      {issues.length > 0 && <Alert type="warning" showIcon className="ms-section-error" title="当前版本无法出现在成员工作台"
         description={issues.join("；") + "。可恢复原依赖的上架或授权，也可选择可用依赖并发布新的 Agent 版本。"}/>}
-      {selected?.versions.map((entry) => <div key={entry.id} style={{ marginBottom: 16 }}>
-        <Space><Typography.Text strong>v{entry.number}</Typography.Text>
+      {selected?.versions.map((entry) => <div key={entry.id} className="ms-version">
+        <Space wrap><Typography.Text strong>v{entry.number}</Typography.Text>
           <Tag>{entry.withdrawnAt ? "已下架" : "已发布"}</Tag>
           <Typography.Text type="secondary">{new Date(entry.publishedAt).toLocaleString()}</Typography.Text>
           {!readOnly && <Popconfirm
@@ -86,12 +86,12 @@ export function PublicationPage<T extends object>({ api, organizationId, segment
             <Button danger={!entry.withdrawnAt} disabled={mutation.isPending} size="small">{entry.withdrawnAt ? "恢复上架" : "下架"}</Button>
           </Popconfirm>}
         </Space>
-        <details><summary>预览定义 · {entry.id}</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(entry.definition, null, 2)}</pre></details>
+        <details><summary>预览定义 · {entry.id}</summary><pre>{JSON.stringify(entry.definition, null, 2)}</pre></details>
       </div>)}
       <Typography.Title level={5}>操作记录</Typography.Title>
       {history.data?.map((entry) => {
         const version = selected?.versions.find(({ id }) => id === entry.versionId);
-        return <div key={entry.id}>{new Date(entry.at).toLocaleString()} · {{
+        return <div key={entry.id} className="ms-history-entry">{new Date(entry.at).toLocaleString()} · {{
           publish: "发布", withdraw: "下架", restore: "恢复上架", audience: "修改范围",
         }[entry.operation]}{version && ` v${version.number}`} · {entry.userId}</div>;
       })}
@@ -120,5 +120,5 @@ export function PublicationPage<T extends object>({ api, organizationId, segment
         </>}
       </Form>
     </Modal>
-  </>;
+  </section>;
 }

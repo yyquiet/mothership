@@ -1,5 +1,6 @@
-import { Alert, Button, Form, Input, Select, Space, Table, Typography } from "antd";
+import { Alert, Button, Form, Input, Select, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { PageHeader } from "@mothership/ui";
 
 export { LoginPage } from "./login";
 
@@ -16,20 +17,20 @@ export function OrganizationsPage({ api, organizations, platformAdmin }: {
     onSuccess: () => client.invalidateQueries({ queryKey: ["organizations"] }) });
   const update = useMutation({ mutationFn: ({ id, ...patch }: { id: string; active?: boolean; name?: string }) =>
     api(`/api/organizations/${id}`, "PATCH", patch), onSuccess: () => client.invalidateQueries({ queryKey: ["organizations"] }) });
-  return <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
-    <Typography.Title level={2}>组织管理</Typography.Title>
-    {platformAdmin && <Form layout="inline" onFinish={({ name }) => create.mutate(name)}>
+  return <section className="ms-page">
+    <PageHeader title="组织管理" description="管理组织的启用状态；成员与企业资源按组织分别维护。"/>
+    {platformAdmin && <Form className="ms-toolbar" layout="inline" onFinish={({ name }) => create.mutate(name)}>
       <Form.Item name="name" rules={[{ required: true, whitespace: true }]}><Input placeholder="组织名称" maxLength={120}/></Form.Item>
       <Button htmlType="submit" type="primary" loading={create.isPending}>创建组织</Button>
     </Form>}
     {(create.error ?? update.error) && <Alert type="error" title={(create.error ?? update.error)?.message}/>}
-    <Table rowKey="id" dataSource={organizations} columns={[
-      { title: "组织", dataIndex: "name" }, { title: "状态", render: (_, row) => row.active ? "启用" : "停用" },
+    <Table rowKey="id" scroll={{ x: 460 }} dataSource={organizations} columns={[
+      { title: "组织", dataIndex: "name" }, { title: "状态", render: (_, row) => <Tag color={row.active ? "success" : "default"}>{row.active ? "启用" : "停用"}</Tag> },
       ...(platformAdmin ? [{ title: "操作", render: (_: unknown, row: Organization) => <Space>
         <Button onClick={() => update.mutate({ id: row.id, active: !row.active })}>{row.active ? "停用" : "恢复"}</Button>
       </Space> }] : []),
     ]}/>
-  </Space>;
+  </section>;
 }
 
 export function MembersPage({ api, organizationId }: { api: Api; organizationId: string }) {
@@ -46,28 +47,28 @@ export function MembersPage({ api, organizationId }: { api: Api; organizationId:
     onSuccess: () => client.invalidateQueries({ queryKey: ["invitations", organizationId] }) });
   const link = invite.data ? `${location.origin}/invite#${invite.data.token}` : null;
   const issue = members.error ?? invites.error ?? invite.error ?? change.error ?? revoke.error;
-  return <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
-    <Typography.Title level={2}>成员管理</Typography.Title>
-    <Form layout="inline" initialValues={{ role: "member" }} onFinish={(value) => invite.mutate(value)}>
+  return <section className="ms-page">
+    <PageHeader title="成员管理" description="邀请成员加入组织，管理角色与访问状态。"/>
+    <Form className="ms-toolbar" layout="inline" initialValues={{ role: "member" }} onFinish={(value) => invite.mutate(value)}>
       <Form.Item name="email" rules={[{ required: true, type: "email" }]}><Input placeholder="受邀人邮箱"/></Form.Item>
       <Form.Item name="role"><Select style={{ width: 138 }} options={[{ value: "member", label: "成员" }, { value: "admin", label: "组织管理员" }]}/></Form.Item>
       <Button type="primary" htmlType="submit" loading={invite.isPending}>生成邀请</Button>
     </Form>
     {link && <Alert type="success" title="将链接分享给受邀人" description={<Typography.Text copyable>{link}</Typography.Text>}/>}
     {issue && <Alert type="error" title={issue.message}/>}
-    <Table rowKey="id" loading={members.isPending} dataSource={members.data} columns={[
+    <Table rowKey="id" scroll={{ x: 760 }} loading={members.isPending} dataSource={members.data} columns={[
       { title: "成员", dataIndex: "name" }, { title: "邮箱", dataIndex: "email" },
       { title: "角色", render: (_, row) => <Select value={row.role} style={{ width: 138 }} onChange={(role) => change.mutate({ id: row.id, role })}
         options={[{ value: "member", label: "成员" }, { value: "admin", label: "组织管理员" }]}/> },
-      { title: "状态", render: (_, row) => row.active ? "启用" : "停用" },
+      { title: "状态", render: (_, row) => <Tag color={row.active ? "success" : "default"}>{row.active ? "启用" : "停用"}</Tag> },
       { title: "操作", render: (_, row) => <Button onClick={() => change.mutate({ id: row.id, active: !row.active })}>{row.active ? "停用" : "恢复"}</Button> },
     ]}/>
-    <Typography.Title level={4}>邀请记录</Typography.Title>
-    <Table rowKey="id" loading={invites.isPending} dataSource={invites.data} columns={[
+    <Typography.Title className="ms-subheading" level={4}>邀请记录</Typography.Title>
+    <Table rowKey="id" scroll={{ x: 460 }} loading={invites.isPending} dataSource={invites.data} columns={[
       { title: "邮箱", dataIndex: "email" }, { title: "状态", render: (_, row) =>
         row.usedAt ? "已接受" : row.revokedAt ? "已撤回" : Date.parse(row.expiresAt) < Date.now() ? "已过期" : "待接受" },
       { title: "操作", render: (_, row) => !row.usedAt && !row.revokedAt &&
         <Button onClick={() => revoke.mutate(row.id)}>撤回</Button> },
     ]}/>
-  </Space>;
+  </section>;
 }

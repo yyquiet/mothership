@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { Alert, Button, Drawer, Form, Popconfirm, Select, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Drawer, Form, Popconfirm, Select, Space, Table, Tag } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { PageHeader } from "@mothership/ui";
 type Api = <T>(path: string, method?: string, value?: unknown) => Promise<T>;
 type Workspace = { id: string; memberId: string; image: string; state: string; expiresAt: string | null; persistent: boolean };
 type Member = { id: string; name: string; email: string; active: boolean };
@@ -29,17 +30,17 @@ export function SandboxesPage({ api, organizationId }: { api: Api; organizationI
   const names = new Map(members.data?.map((member) => [member.id, member.name]) ?? []);
   const assigned = new Set(items.data?.map((item) => item.memberId));
   const issue = members.error ?? items.error ?? assign.error ?? command.error;
-  return <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
-    <Typography.Title level={2}>成员沙盒</Typography.Title>
-    <Form layout="inline" onFinish={({ memberId }) => assign.mutate(memberId)}>
+  return <section className="ms-page">
+    <PageHeader title="成员沙盒" description="分配独立工作台，查看运行状态与企业资源的同步情况。"/>
+    <Form className="ms-toolbar" layout="inline" onFinish={({ memberId }) => assign.mutate(memberId)}>
       <Form.Item name="memberId" rules={[{ required: true }]}><Select placeholder="选择成员" style={{ width: 250 }}
         options={members.data?.filter((member) => member.active && !assigned.has(member.id)).map((member) => ({ value: member.id, label: member.name + " · " + member.email }))}/></Form.Item>
       <Button type="primary" htmlType="submit" loading={assign.isPending}>分配默认工作台</Button>
     </Form>
     {issue && <Alert type="error" title={issue.message}/>}
-    <Table rowKey="id" loading={items.isPending} dataSource={items.data} columns={[
+    <Table rowKey="id" scroll={{ x: 1100 }} loading={items.isPending} dataSource={items.data} columns={[
       { title: "成员", render: (_, row) => names.get(row.memberId) ?? row.memberId },
-      { title: "状态", render: (_, row) => <Tag>{labels[row.state] ?? row.state}</Tag> },
+      { title: "状态", render: (_, row) => <Tag color={row.state === "ready" ? "success" : row.state === "failed" ? "error" : ["starting", "stopping"].includes(row.state) ? "processing" : "default"}>{labels[row.state] ?? row.state}</Tag> },
       { title: "镜像", dataIndex: "image" },
       { title: "到期", render: (_, row) => row.expiresAt ? new Date(row.expiresAt).toLocaleString() : "—" },
       { title: "操作", render: (_, row) => <Space>
@@ -62,5 +63,5 @@ export function SandboxesPage({ api, organizationId }: { api: Api; organizationI
         </Popconfirm>
       </Space>}
     </Drawer>
-  </Space>;
+  </section>;
 }

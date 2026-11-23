@@ -5,6 +5,7 @@ Mothership 是基于原生 DeepSeek Harness 的企业 Agent 控制层。改动�
 - `app/` 负责应用启动、基础设施初始化、公共布局和显式装配。功能包自己组装内部服务，导出 Elysia 插件和所需的业务接口；`app` 用 `.use()` 挂路由，以参数传递跨包依赖。
 - 功能包的 `src/index.ts` 只装配和导出。HTTP 放 `routes/`，业务规则放 `services/`，自有数据的读写放 `repositories/`；按实际职责建目录。详见[服务端分层](docs/architecture.md#server-layers)。
 - 跨包只通过公开入口调用，禁止引用别包内部路径或直接读写别包表。前端不能导入服务端模块。优先复用现有组件和维护良好的依赖，避免为未来产品版本预建框架。
+- 控制层所有页面遵循[界面规范](docs/ui-guidelines.md)：统一使用 `@mothership/ui` 的深绿、暖白主题、品牌与页面组件；颜色只在 `packages/ui/src/theme.ts` 定义，CSS 用 `--ms-*`，组件用语义状态。不在功能页创建私有主题。界面改动运行 `bun run check:ui` 并检查桌面、手机和浮层；原生 DSH 与独立 Cluster 运维页保持上游样式。
 - Mothership 的资源表统一以 `id` 为主键，API 用同一个 `id` 定位和返回资源。业务唯一字段和外部系统 ID 单独保存。详见[资源 ID 规范](docs/architecture.md#resource-ids)。
 - 使用 TypeScript strict 和 ESM。外部输入在 HTTP、配置或外部服务边界校验。注释解释原因和约束，导出接口清楚说明调用约定。
 - 服务端按当前组织和成员做权限与归属检查，前端隐藏入口不能代替授权。敏感配置不得进入仓库、客户端、日志或成员的 DSH 沙盒。

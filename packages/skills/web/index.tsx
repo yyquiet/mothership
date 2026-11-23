@@ -18,7 +18,7 @@ export function SkillsPage(props: ResourcePageProps) {
             <Form.Item name={[name, "text"]}><Input.TextArea rows={2}/></Form.Item>
           </div>)}
           <Space wrap><Button onClick={() => add({ text: "" })}>添加文本引用</Button>
-            <label>导入文件 <input type="file" accept=".md,.txt,.json,.csv" multiple onChange={async (event) => {
+            <label>导入文件 <input className="ms-file-input" type="file" accept=".md,.txt,.json,.csv" multiple onChange={async (event) => {
               const files = [...(event.currentTarget.files ?? [])].slice(0, 25 - fields.length);
               event.currentTarget.value = "";
               for (const file of files) if (file.size <= 64_000) add({ path: "references/" + file.name, text: await file.text() });

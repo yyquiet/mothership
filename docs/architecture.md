@@ -12,6 +12,7 @@ mothership/
 │   └── web/                        # Vite 入口、路由树、后台布局、登录后分流
 ├── packages/                       # 功能包平铺：@mothership/<name>
 │   ├── identity/                   # 登录、邀请、组织、成员、组织角色
+│   ├── ui/                         # 共享主题、品牌、页面组件与基础样式
 │   ├── sandboxes/                  # 成员沙盒分配、生命周期、归属检查
 │   ├── publications/              # 资源版本、发布范围和发布记录
 │   ├── models/                     # 网关模型目录、组织授权与模型发布
@@ -36,6 +37,7 @@ mothership/
 | 包 | 业务归属 | 外部依赖 |
 | --- | --- | --- |
 | `identity` | 拥有账号、邀请、组织和成员关系；提供当前组织与角色的可信查询。组织管理和成员管理都属于此包 | Better Auth、PostgreSQL |
+| `ui` | 浏览器专用主题、品牌和页面组件；根 Provider 统一控制登录、邀请、后台、成员入口及浮层，遵循[界面规范](ui-guidelines.md) | React、Ant Design、Ant Design Icons |
 | `sandboxes` | 拥有每个组织成员的逻辑环境、镜像分配和状态；判断成员可访问哪个实例，区分计算资源状态与 DSH 就绪 | opensandbox-cluster，通过包内 HTTP 客户端 |
 | `publications` | 拥有资源 ID、不可变发布版本、受众和成功的发布操作记录；功能包负责各自定义校验和授权接入 | PostgreSQL |
 | `models` | 拥有可分配模型、模型的发布范围和企业模型调用授权。供应商配置和密钥仍由网关管理 | LiteLLM，通过包内适配 |
