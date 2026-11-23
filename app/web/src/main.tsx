@@ -8,7 +8,7 @@ import zhCN from "antd/locale/zh_CN";
 import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useNavigate, useRouterState } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { MembersPage, OrganizationsPage, type Organization } from "@mothership/identity/web";
+import { LoginPage, MembersPage, OrganizationsPage, type Organization } from "@mothership/identity/web";
 import { SandboxesPage } from "@mothership/sandboxes/web";
 import { ApiError, request } from "./api";
 import "./style.css";
@@ -22,16 +22,7 @@ type Actor = { userId: string; email: string; platformAdmin: boolean };
 
 function Login() {
   const client = useQueryClient();
-  const signIn = useMutation({ mutationFn: (input: { email: string; password: string }) =>
-    request("/api/auth/sign-in/email", "POST", input), onSuccess: () => client.invalidateQueries({ queryKey: ["me"] }) });
-  return <Card className="auth" title="登录企业工作台">
-    <Form layout="vertical" onFinish={(value) => signIn.mutate(value)}>
-      <Form.Item name="email" label="邮箱" rules={[{ required: true, type: "email" }]}><Input autoComplete="username" /></Form.Item>
-      <Form.Item name="password" label="密码" rules={[{ required: true }]}><Input.Password autoComplete="current-password" /></Form.Item>
-      {signIn.error && <Alert type="error" title={signIn.error.message} />}
-      <Button type="primary" htmlType="submit" loading={signIn.isPending} block>登录</Button>
-    </Form>
-  </Card>;
+  return <LoginPage api={request} onSignedIn={() => client.invalidateQueries({ queryKey: ["me"] })}/>;
 }
 
 function Invitation() {

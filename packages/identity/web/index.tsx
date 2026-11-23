@@ -1,6 +1,8 @@
 import { Alert, Button, Form, Input, Select, Space, Table, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+export { LoginPage } from "./login";
+
 type Api = <T>(path: string, method?: string, value?: unknown) => Promise<T>;
 export type Organization = { id: string; name: string; active: boolean; role: "admin" | "member" };
 type Member = { id: string; email: string; name: string; role: "admin" | "member"; active: boolean };

@@ -2,6 +2,8 @@
 
 基于 DeepSeek Harness 的企业 Agent 控制层。管理员邀请成员、分配沙盒、发布企业模型、Skill、MCP 和定制 Agent。成员登录后进入自己的原生 DSH Web，也可以自行接入个人资源。
 
+登录入口采用深绿品牌区与暖白表单区，适配桌面和手机；邀请制账号使用邮箱与密码登录。登录页面由 `identity/web` 维护，应用层负责登录后的身份刷新与角色分流。
+
 [功能设计](docs/design/v1.md) · [页面线框](docs/design/wireframes.html) · [目录架构](docs/architecture.md) · [开发问题、决策和验收记录](docs/development-decisions.md)
 
 ## 本地启动
