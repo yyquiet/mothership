@@ -6,7 +6,8 @@
   "dependencies": {
     "@mothership/identity": "workspace:*",
     "drizzle-orm": "0.45.2",
-    "elysia": "1.4.28"
+    "elysia": "1.4.28",
+    "@mothership/ui": "workspace:*"
   },
   "exports": {
     ".": "./src/index.ts",

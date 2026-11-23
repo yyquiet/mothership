@@ -1,0 +1,52 @@
+:root { font-family: var(--ms-font); color-scheme: light; }
+body { margin: 0; background: var(--ms-paper); color: var(--ms-ink); -webkit-font-smoothing: antialiased; }
+button, input, textarea, select { font: inherit; }
+::selection { background: var(--ms-accent); color: var(--ms-ink); }
+:focus-visible { outline: 2px solid var(--ms-brand); outline-offset: 3px; }
+
+.ms-brand { display: inline-flex; align-items: center; gap: 11px; color: inherit; font-size: 24px; font-weight: 600; letter-spacing: -1px; white-space: nowrap; }
+.ms-brand-mark { display: flex; width: 32px; color: var(--ms-accent); }
+.ms-brand-mark svg { width: 100%; }
+.ms-page { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
+.ms-page-heading { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: 16px; padding-bottom: 22px; border-bottom: 1px solid var(--ms-divider); }
+.ms-page-heading h2.ant-typography { margin: 0 0 8px; font-size: 28px; font-weight: 600; letter-spacing: -.7px; }
+.ms-page-heading .ant-typography-secondary { max-width: 800px; margin-bottom: 0; line-height: 1.9; }
+.ms-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.ms-toolbar.ant-form-inline { row-gap: 12px; }
+.ms-toolbar.ant-form-inline .ant-form-item { margin: 0; }
+.ms-toolbar .ant-select { min-width: 138px; }
+.ms-subheading.ant-typography { margin: 6px 0 0; font-size: 17px; }
+.ms-page .ant-table-wrapper { min-width: 0; }
+.ms-page .ant-table-container { border: 1px solid var(--ms-divider); border-radius: 12px; overflow: hidden; }
+.ms-page .ant-table-thead > tr > th { font-size: 12px; font-weight: 500; white-space: nowrap; }
+.ms-page .ant-table-cell { overflow-wrap: anywhere; }
+.ms-page .ant-table-cell .ant-btn-link { height: auto; padding: 0; text-align: left; white-space: normal; }
+.ms-page .ant-tag { border-radius: 5px; }
+.ms-version { margin-bottom: 16px; padding: 18px; border: 1px solid var(--ms-divider); border-radius: 12px; background: var(--ms-paper); }
+.ms-version summary { margin-top: 14px; color: var(--ms-muted); cursor: pointer; overflow-wrap: anywhere; }
+.ms-version pre { max-height: 380px; overflow: auto; padding: 14px; border-radius: 8px; background: var(--ms-surface); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.ms-history-entry { padding: 12px 0; border-bottom: 1px solid var(--ms-divider); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; color: var(--ms-muted); }
+.ms-section-error { margin-bottom: 16px; }
+.ms-file-input { max-width: 100%; font-size: 12px; color: var(--ms-muted); }
+.ms-file-input::file-selector-button { margin-right: 10px; padding: 8px 12px; border: 1px solid var(--ms-border); border-radius: 8px; background: var(--ms-paper); color: var(--ms-ink); cursor: pointer; }
+.ant-drawer-body { overflow-wrap: anywhere; }
+.ant-modal .ant-modal-title, .ant-drawer .ant-drawer-title { font-weight: 600; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ant-drawer-content-wrapper, .ant-drawer-mask, .ant-modal, .ant-modal-mask,
+  .ant-select-dropdown, .ant-btn { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+}
+
+@media (max-width: 760px) {
+  .ms-page { gap: 20px; }
+  .ms-page-heading { padding-bottom: 18px; }
+  .ms-page-heading h2.ant-typography { font-size: 24px; }
+  .ms-toolbar.ant-form-inline { align-items: stretch; }
+  .ms-toolbar.ant-form-inline .ant-form-item { flex: 1 1 200px; }
+  .ms-toolbar.ant-form-inline .ant-select { width: 100% !important; }
+  .ms-page .ant-table-tbody > tr > td { padding: 14px 12px; }
+  .ms-version { padding: 14px; }
+  .ant-drawer-header-title { min-width: 0; }
+  .ant-drawer-header { flex-wrap: wrap; row-gap: 12px; }
+  .ant-drawer-extra { margin-inline-start: 0; }
+}

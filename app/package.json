@@ -22,7 +22,8 @@
     "@mothership/skills": "workspace:*",
     "@mothership/mcp": "workspace:*",
     "@mothership/agents": "workspace:*",
-    "@mothership/dsh-integration": "workspace:*"
+    "@mothership/dsh-integration": "workspace:*",
+    "@mothership/ui": "workspace:*"
   },
   "devDependencies": {
     "@types/react": "^19.3.0",

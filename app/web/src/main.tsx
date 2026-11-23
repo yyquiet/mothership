@@ -3,7 +3,9 @@ import { McpPage } from "@mothership/mcp/web";
 import { SkillsPage } from "@mothership/skills/web";
 import { ModelsPage } from "@mothership/models/web";
 import { createRoot } from "react-dom/client";
-import { Alert, Button, Card, ConfigProvider, Form, Input, Layout, Menu, Select, Space, Spin, Typography } from "antd";
+import { Alert, Button, Card, Drawer, Form, Input, Layout, Menu, Select, Space, Spin, Typography } from "antd";
+import { ThemeProvider, Brand, ApartmentOutlined, TeamOutlined, CloudServerOutlined, ApiOutlined, ReadOutlined,
+  LinkOutlined, RobotOutlined, ArrowUpOutlined, LogoutOutlined, MenuOutlined, UserOutlined } from "@mothership/ui";
 import zhCN from "antd/locale/zh_CN";
 import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useNavigate, useRouterState } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -17,6 +19,14 @@ const labels = {
   "/": "成员沙盒", "/organizations": "组织管理", "/members": "成员管理", "/models": "模型网关",
   "/skills": "Skill", "/mcp": "MCP", "/agents": "定制 Agent", "/workbench": "我的工作台",
 } as const;
+const descriptions: Record<keyof typeof labels, string> = {
+  "/": "为每位成员准备独立的 Agent 工作空间。", "/organizations": "管理团队组织与访问权限。",
+  "/members": "邀请团队成员，共享企业能力。", "/models": "统一分配与发布团队使用的模型。",
+  "/skills": "沉淀团队知识，让经验成为可复用的能力。", "/mcp": "连接企业工具与服务。",
+  "/agents": "组合模型、知识与工具，构建团队专属助手。", "/workbench": "连接你的专属 Agent 工作空间。",
+};
+const icons = { "/organizations": <ApartmentOutlined/>, "/members": <TeamOutlined/>, "/": <CloudServerOutlined/>,
+  "/models": <ApiOutlined/>, "/skills": <ReadOutlined/>, "/mcp": <LinkOutlined/>, "/agents": <RobotOutlined/>, "/workbench": <ArrowUpOutlined/> };
 type Page = keyof typeof labels;
 type Actor = { userId: string; email: string; platformAdmin: boolean };
 
@@ -32,7 +42,7 @@ function Invitation() {
   const invite = useMutation({ mutationFn: (input: { name?: string; password?: string }) =>
     request("/api/invitations/accept", "POST", { token, ...input }),
     onSuccess: () => { history.replaceState(null, "", "/invite"); setAccepted(true); } });
-  return <Card className="auth" title="接受组织邀请">
+  return <main className="auth-page"><header className="auth-brand"><Brand/></header><Card className="auth" title="接受组织邀请">
     {accepted ? <Alert type="success" title="已加入组织" action={<Button href="/">进入平台</Button>}/> :
       !token ? <Alert type="warning" title="邀请链接无效"/> : <Form layout="vertical" onFinish={(values) => invite.mutate(values)}>
         {actor.data ? <Typography.Paragraph>使用当前账号 {actor.data.email} 加入。</Typography.Paragraph> : <>
@@ -43,7 +53,7 @@ function Invitation() {
         <Button type="primary" htmlType="submit" loading={invite.isPending} block>接受邀请</Button>
         {!actor.data && <Typography.Paragraph>已有账号时，请在另一个标签页登录后刷新此页。</Typography.Paragraph>}
       </Form>}
-  </Card>;
+  </Card></main>;
 }
 
 function Workbench({ organizationId, automatic }: { organizationId: string; automatic: boolean }) {
@@ -107,6 +117,7 @@ function Console({ page }: { page: Page }) {
   const actor = useQuery({ queryKey: ["me"], queryFn: () => request<Actor>("/api/me"), retry: false });
   const organizations = useQuery({ queryKey: ["organizations"], queryFn: () => request<Organization[]>("/api/organizations"), enabled: !!actor.data });
   const [selection, setSelection] = useState(() => sessionStorage.getItem("mothership-organization"));
+  const [menuOpen, setMenuOpen] = useState(false);
   const org = organizations.data?.find((item) => item.id === selection) ??
     (organizations.data?.length === 1 ? organizations.data[0] : undefined);
   const admin = actor.data?.platformAdmin || org?.role === "admin";
@@ -118,28 +129,40 @@ function Console({ page }: { page: Page }) {
   };
   if (actor.isPending) return <Spin fullscreen/>;
   if (!actor.data) return <Login/>;
-  const selector = <Select aria-label="选择组织" placeholder="选择组织" value={org?.id} style={{ minWidth: 180 }}
+  const selector = <Select className="organization-selector" aria-label="选择组织" placeholder="选择组织" value={org?.id}
     options={organizations.data?.map((item) => ({ value: item.id, label: item.name }))}
     onChange={(value) => { setSelection(value); sessionStorage.setItem("mothership-organization", value); }}/>;
   if (!admin) return <main className="member">
-    <Space wrap>{selector}<Button onClick={() => void signOut()}>退出</Button></Space>
+    <header className="member-header"><Brand/><Space wrap>{selector}<Button icon={<LogoutOutlined/>} onClick={() => void signOut()}>退出</Button></Space></header>
+    <div className="member-intro"><p className="shell-eyebrow">我的工作空间</p><Typography.Title level={1}>开始你的下一步。</Typography.Title>
+      <Typography.Paragraph type="secondary">连接团队共享的能力，在专属空间里专注工作。</Typography.Paragraph></div>
     {organizations.error && <Alert type="error" title={organizations.error.message}/>}
     {org ? <Workbench key={org.id} organizationId={org.id} automatic/> :
       <Alert type="info" title={organizations.data?.length ? "请选择组织" : "当前没有可访问的组织"}/>}
   </main>;
+  const navigation = <Menu theme="dark" mode="inline" selectedKeys={[current]} onClick={({ key }) => {
+    setMenuOpen(false); void navigate({ to: key as Page });
+  }} items={[
+    { type: "group", label: "组织与访问", children: (["/organizations", "/members", "/"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
+    { type: "group", label: "企业资源", children: (["/models", "/skills", "/mcp", "/agents"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
+  ]}/>;
+  const sidebar = <><div className="sidebar-brand"><Brand/><span>企业 Agent 平台</span></div>
+    <nav aria-label="主导航">{navigation}</nav><div className="sidebar-note"><span className="sidebar-note-dot"/>共享能力 · 专属空间</div></>;
   return <Layout className="shell">
-    <Layout.Sider width={218} breakpoint="lg" collapsedWidth={0}>
-      <div className="brand">Mothership</div>
-      <Menu theme="dark" mode="inline" selectedKeys={[current]} onClick={({ key }) => void navigate({ to: key as Page })}
-        items={[
-          { type: "group", label: "组织与访问", children: ["/organizations", "/members", "/"].map((key) => ({ key, label: labels[key as Page] })) },
-          { type: "group", label: "企业资源", children: ["/models", "/skills", "/mcp", "/agents"].map((key) => ({ key, label: labels[key as Page] })) },
-        ]}/>
+    <Layout.Sider className="shell-sidebar" width={240}>
+      {sidebar}
     </Layout.Sider>
-    <Layout>
-      <Layout.Header className="header"><Space wrap>{selector}<Typography.Text>{actor.data.email}</Typography.Text>
-        <Button onClick={() => void navigate({ to: "/workbench" })}>我的工作台</Button>
-        <Button onClick={() => void signOut()}>退出</Button></Space></Layout.Header>
+    <Drawer rootClassName="mobile-navigation" title={<Brand/>} placement="left" open={menuOpen} onClose={() => setMenuOpen(false)} size={268}>
+      <nav aria-label="手机导航">{navigation}</nav><div className="sidebar-note">共享能力 · 专属空间</div>
+    </Drawer>
+    <Layout className="shell-main">
+      <Layout.Header className="header"><div className="header-context"><Button className="mobile-menu-toggle" type="text" icon={<MenuOutlined/>}
+        aria-label="打开导航" onClick={() => setMenuOpen(true)}/><span className="header-breadcrumb">管理控制台<span>/</span><strong>{labels[current]}</strong></span></div>
+        <div className="header-actions">{selector}<Button className="workbench-link" icon={<ArrowUpOutlined/>} onClick={() => void navigate({ to: "/workbench" })}>我的工作台</Button>
+          <span className="header-account"><UserOutlined/><span title={actor.data.email}>{actor.data.email}</span></span>
+          <Button type="text" icon={<LogoutOutlined/>} aria-label="退出登录" onClick={() => void signOut()}/></div>
+      </Layout.Header>
+      <div className="shell-intro"><span className="shell-eyebrow">{org?.name ?? "团队与组织"}</span><p>{descriptions[current]}</p></div>
       <Layout.Content className="content">
         {organizations.error && <Alert type="error" title={organizations.error.message}/>}
         {current === "/organizations" ? <OrganizationsPage api={request} organizations={
@@ -169,7 +192,7 @@ const pages = (Object.keys(labels) as Page[]).map((path) => createRoute({
 const router = createRouter({ routeTree: rootRoute.addChildren([inviteRoute, ...pages]) });
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 createRoot(document.getElementById("root")!).render(
-  <ConfigProvider locale={zhCN} theme={{ token: { colorPrimary: "#2447ba", borderRadius: 8 } }}>
+  <ThemeProvider locale={zhCN}>
     <QueryClientProvider client={client}><RouterProvider router={router}/></QueryClientProvider>
-  </ConfigProvider>,
+  </ThemeProvider>,
 );

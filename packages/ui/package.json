@@ -1,0 +1,9 @@
+{
+  "name": "@mothership/ui",
+  "private": true,
+  "type": "module",
+  "description": "控制层共享主题、品牌和页面组件",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@ant-design/icons": "6.3.4" },
+  "peerDependencies": { "react": "^19", "antd": "^6" }
+}

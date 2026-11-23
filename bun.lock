@@ -22,6 +22,7 @@
         "@mothership/publications": "workspace:*",
         "@mothership/sandboxes": "workspace:*",
         "@mothership/skills": "workspace:*",
+        "@mothership/ui": "workspace:*",
         "@tanstack/react-query": "^5.108.2",
         "@tanstack/react-router": "^1.170.46",
         "@vitejs/plugin-react": "6.0.2",
@@ -68,6 +69,7 @@
     "packages/identity": {
       "name": "@mothership/identity",
       "dependencies": {
+        "@mothership/ui": "workspace:*",
         "better-auth": "1.6.11",
         "drizzle-orm": "0.45.2",
         "elysia": "1.4.28",
@@ -110,6 +112,7 @@
       "name": "@mothership/publications",
       "dependencies": {
         "@mothership/identity": "workspace:*",
+        "@mothership/ui": "workspace:*",
         "drizzle-orm": "0.45.2",
         "elysia": "1.4.28",
       },
@@ -123,6 +126,7 @@
       "name": "@mothership/sandboxes",
       "dependencies": {
         "@mothership/identity": "workspace:*",
+        "@mothership/ui": "workspace:*",
         "drizzle-orm": "0.45.2",
         "elysia": "1.4.28",
       },
@@ -137,6 +141,16 @@
       "dependencies": {
         "@mothership/publications": "workspace:*",
         "elysia": "1.4.28",
+      },
+      "peerDependencies": {
+        "antd": "^6",
+        "react": "^19",
+      },
+    },
+    "packages/ui": {
+      "name": "@mothership/ui",
+      "dependencies": {
+        "@ant-design/icons": "6.3.4",
       },
       "peerDependencies": {
         "antd": "^6",
@@ -272,6 +286,8 @@
     "@mothership/sandboxes": ["@mothership/sandboxes@workspace:packages/sandboxes"],
 
     "@mothership/skills": ["@mothership/skills@workspace:packages/skills"],
+
+    "@mothership/ui": ["@mothership/ui@workspace:packages/ui"],
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.2.6", "https://registry.npmmirror.com/@napi-rs/wasm-runtime/-/wasm-runtime-1.2.6.tgz", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || 2.0.0-beta.2", "@emnapi/runtime": "^1.7.1 || 2.0.0-beta.2" } }, "sha512-mRyDmEw9/fCDXCGfL1sbgIw/GUK0PVxRW4YwgPN61F3LQ+fSyoBFarJVzgGyhF6kRzEQZ0FejDqm4WLXSeqQmw=="],
 

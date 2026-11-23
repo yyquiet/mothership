@@ -1,16 +1,9 @@
-import { Alert, Button, ConfigProvider, Form, Input } from "antd";
+import { Alert, Button, Form, Input } from "antd";
+import { Brand, BrandMark } from "@mothership/ui";
 import { useMutation } from "@tanstack/react-query";
 import "./login.css";
 
 type Credentials = { email: string; password: string };
-
-/** Shared brand mark for the login masthead and resource illustration. */
-function BrandMark() {
-  return <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
-    <path d="M5 24V8l11 11L27 8v16" stroke="currentColor" strokeWidth="3" strokeLinejoin="round"/>
-    <path d="M11 24v-8m10 8v-8" stroke="currentColor" strokeWidth="3"/>
-  </svg>;
-}
 
 /** Decorative map of the enterprise resources connected to a member's workspace. */
 function ResourceOrbits() {
@@ -20,10 +13,10 @@ function ResourceOrbits() {
       <ellipse cx="280" cy="155" rx="228" ry="102" transform="rotate(20 280 155)"/>
       <ellipse cx="280" cy="155" rx="150" ry="139"/>
       <path d="M0 155h560M280 0v310" strokeDasharray="2 8" opacity=".4"/>
-      <circle cx="87" cy="102" r="4" fill="#d7e9b5" stroke="none"/>
-      <circle cx="468" cy="218" r="4" fill="#d7e9b5" stroke="none"/>
-      <circle cx="280" cy="16" r="3" fill="#6a8d7f" stroke="none"/>
-      <circle cx="280" cy="294" r="3" fill="#6a8d7f" stroke="none"/>
+      <circle cx="87" cy="102" r="4" fill="var(--ms-accent)" stroke="none"/>
+      <circle cx="468" cy="218" r="4" fill="var(--ms-accent)" stroke="none"/>
+      <circle cx="280" cy="16" r="3" fill="var(--ms-orbit-dot)" stroke="none"/>
+      <circle cx="280" cy="294" r="3" fill="var(--ms-orbit-dot)" stroke="none"/>
     </svg>
     <div className="login-orbit-core"><BrandMark/></div>
     <span className="login-orbit-label login-orbit-model"><span>01</span> 模型</span>
@@ -48,13 +41,9 @@ export function LoginPage({ api, onSignedIn }: {
     ? "邮箱或密码不正确，请检查后重试。"
     : failure && "status" in failure && failure.status === 429
       ? "登录尝试过于频繁，请稍后再试。" : failure?.message;
-  return <ConfigProvider theme={{
-    token: { colorPrimary: "#274f42", colorText: "#203b31", borderRadius: 9,
-      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif' },
-  }}>
-    <main className="login-page">
+  return <main className="login-page">
       <section className="login-story" aria-label="Mothership 企业 Agent 平台">
-        <header className="login-brand"><span className="login-brand-mark"><BrandMark/></span><span>mothership</span></header>
+        <header className="login-brand"><Brand/></header>
         <div className="login-story-content">
           <p className="login-eyebrow"><span/>为团队而生的 Agent 平台</p>
           <h1>连接每一份能力，<br/>开启更多<span className="login-title-accent">可能。</span></h1>
@@ -92,6 +81,5 @@ export function LoginPage({ api, onSignedIn }: {
         </div>
         <footer className="login-panel-footer"><span className="login-footer-dot"/>你的团队，你的工作空间。</footer>
       </section>
-    </main>
-  </ConfigProvider>;
+    </main>;
 }
