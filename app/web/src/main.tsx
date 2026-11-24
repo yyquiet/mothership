@@ -56,8 +56,10 @@ function Invitation() {
   </Card></main>;
 }
 
-function Workbench({ organizationId, automatic }: { organizationId: string; automatic: boolean }) {
+/** Keeps workspace launch explicit, optionally completing a member's handoff after startup. */
+function Workbench({ organizationId, enterAfterStart = false }: { organizationId: string; enterAfterStart?: boolean }) {
   const base = `/api/organizations/${organizationId}/sandboxes`;
+  const [automatic, setAutomatic] = useState(false);
   const [attempted, setAttempted] = useState<Set<string>>(new Set());
   const [issue, setIssue] = useState<string>();
   const [retries, setRetries] = useState(0);
@@ -69,17 +71,26 @@ function Workbench({ organizationId, automatic }: { organizationId: string; auto
   });
   const command = useMutation({
     mutationFn: (id: string) => request(base + "/" + id + "/start", "POST"),
-    onSuccess: () => workspace.refetch(), onError: (error) => setIssue(error.message),
+    onSuccess: () => workspace.refetch(), onError: (error) => { setAutomatic(false); setIssue(error.message); },
   });
   const connect = useMutation({
     mutationFn: (id: string) => request<{ url: string }>(base + "/" + id + "/connect", "POST"),
-    onSuccess: ({ url }) => location.assign(url),
     onError: (error) => {
       if (automatic && error instanceof ApiError && error.status === 425 && retries < 15) setWaiting(true);
-      else setIssue(error.message);
+      else { setAutomatic(false); setIssue(error.message); }
     },
   });
+  // Per-call callbacks are discarded when switching organizations unmounts this workbench.
+  const handoff = { onSuccess: ({ url }: { url: string }) => location.assign(url) };
   const item = workspace.data;
+  /** Records the member's explicit request before starting or waiting for their workspace. */
+  const enter = () => {
+    setIssue(undefined);
+    setRetries(0);
+    setAttempted(new Set());
+    setAutomatic(true);
+    if (item && !["ready", "starting"].includes(item.state)) command.mutate(item.id);
+  };
   useEffect(() => {
     if (!waiting || !item) return;
     const timer = setTimeout(() => {
@@ -90,12 +101,12 @@ function Workbench({ organizationId, automatic }: { organizationId: string; auto
     return () => clearTimeout(timer);
   }, [waiting, item]);
   useEffect(() => {
-    if (!automatic || !item) return;
+    if (!automatic || !item || command.isPending) return;
+    if (["failed", "stopped", "expired"].includes(item.state)) { setAutomatic(false); return; }
+    if (item.state !== "ready") return;
     const operation = item.id + ":" + item.state;
     if (attempted.has(operation)) return;
-    if (["assigned", "expired"].includes(item.state)) command.mutate(item.id);
-    else if (item.state === "ready") connect.mutate(item.id);
-    else return;
+    connect.mutate(item.id, handoff);
     setAttempted((previous) => new Set([...previous, operation]));
   }, [item, automatic, attempted, command, connect]);
   return <Card title="我的工作台" className="workbench">
@@ -103,10 +114,12 @@ function Workbench({ organizationId, automatic }: { organizationId: string; auto
       {(issue || workspace.error) && <Alert type="error" title={issue || workspace.error?.message}/>}
       {workspace.isPending || command.isPending || connect.isPending || waiting ? <Spin/> :
         !item ? <Alert type="info" title="管理员尚未为你分配工作台"/> :
-          item.state === "ready" ? <Button type="primary" onClick={() => { setIssue(undefined); connect.mutate(item.id); }}>进入 DSH 工作台</Button> :
-            item.state === "starting" ? <Alert type="info" title="正在准备工作台"/> :
+          item.state === "ready" ? <Button type="primary" onClick={enterAfterStart ? enter : () => { setIssue(undefined); connect.mutate(item.id, handoff); }}>进入 DSH 工作台</Button> :
+            item.state === "starting" ? <><Alert type="info" title="正在准备工作台"/>
+              {enterAfterStart && !automatic && <Button type="primary" onClick={enter}>进入 DSH 工作台</Button>}</> :
               item.state === "stopping" ? <Alert type="info" title="工作台正在停止"/> :
-                <Button onClick={() => command.mutate(item.id)}>{item.state === "failed" ? "重试启动" : "启动工作台"}</Button>}
+                <Button type={enterAfterStart ? "primary" : "default"} onClick={enterAfterStart ? enter : () => command.mutate(item.id)}>
+                  {item.state === "failed" ? "重试启动" : enterAfterStart ? "进入 DSH 工作台" : "启动工作台"}</Button>}
     </Space>
   </Card>;
 }
@@ -134,10 +147,10 @@ function Console({ page }: { page: Page }) {
     onChange={(value) => { setSelection(value); sessionStorage.setItem("mothership-organization", value); }}/>;
   if (!admin) return <main className="member">
     <header className="member-header"><Brand/><Space wrap>{selector}<Button icon={<LogoutOutlined/>} onClick={() => void signOut()}>退出</Button></Space></header>
-    <div className="member-intro"><p className="shell-eyebrow">我的工作空间</p><Typography.Title level={1}>开始你的下一步。</Typography.Title>
-      <Typography.Paragraph type="secondary">连接团队共享的能力，在专属空间里专注工作。</Typography.Paragraph></div>
+    <div className="member-intro"><p className="shell-eyebrow">个人控制台</p><Typography.Title level={1}>开始你的下一步。</Typography.Title>
+      <Typography.Paragraph type="secondary">查看工作台状态，准备好后进入你的专属工作空间。</Typography.Paragraph></div>
     {organizations.error && <Alert type="error" title={organizations.error.message}/>}
-    {org ? <Workbench key={org.id} organizationId={org.id} automatic/> :
+    {org ? <Workbench key={org.id} organizationId={org.id} enterAfterStart/> :
       <Alert type="info" title={organizations.data?.length ? "请选择组织" : "当前没有可访问的组织"}/>}
   </main>;
   const navigation = <Menu theme="dark" mode="inline" selectedKeys={[current]} onClick={({ key }) => {
@@ -171,7 +184,7 @@ function Console({ page }: { page: Page }) {
             !org.active && current !== "/members" ? <Alert type="warning" title="当前组织已停用"/> :
               current === "/members" ? <MembersPage key={org.id} api={request} organizationId={org.id}/> :
                 current === "/" ? <SandboxesPage key={org.id} api={request} organizationId={org.id}/> :
-                  current === "/workbench" ? <Workbench key={org.id} organizationId={org.id} automatic={false}/> :
+                  current === "/workbench" ? <Workbench key={org.id} organizationId={org.id}/> :
                     current === "/models" ? <ModelsPage key={org.id} api={request} organizationId={org.id} platformAdmin={actor.data.platformAdmin}/> :
                     current === "/skills" ? <SkillsPage key={org.id} api={request} organizationId={org.id}/> :
                     current === "/mcp" ? <McpPage key={org.id} api={request} organizationId={org.id}/> :
