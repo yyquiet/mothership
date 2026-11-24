@@ -72,6 +72,16 @@ DSH 沙盒运行在 `sandbox-node` 内部的 Docker 网络中。节点启动脚�
 
 默认绑定适用于主机上的 TLS 反向代理。入口代理要覆盖客户端伪造的转发 IP 头。只运行一个 Mothership 实例；当前 MCP 会话保存在单进程内存中，尚不支持多副本共享会话。升级前备份数据库和节点数据；生产可设置 `APP_IMAGE`、`WEB_IMAGE`、`CLUSTER_IMAGE`、`DSH_IMAGE` 为自己的版本标签并发布到镜像仓库，逐环境验证后使用 digest 固定。此方案是单机部署，容量不等价于多节点高可用。
 
+## 工作台与企业资源
+
+DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-integration/README.md)。生产按镜像仓库 digest 配置，保证各节点镜像一致。
+
+手动部署静态前端时，运行 `bun run --cwd app build:web` 生成 `app/web/dist`。反向代理在控制台域名服务静态文件，前端路由回退到 `index.html`，同源 `/api/` 转发给控制层 API。控制台与成员工作台使用独立域名，工作台代理保留原始 `Host`，开启 WebSocket Upgrade，关闭响应缓冲。
+
+沙盒默认每 5 秒检查企业模型、Skill、MCP 和 Agent 的更新。管理员可在「成员沙盒 → 诊断」查看同步状态，成员刷新 DSH 页面可读取最新预设。正常发布无需重启；「重启 DSH 并同步配置」用于故障恢复。
+
+管理员可在资源的版本详情中下架或恢复指定版本。恢复保留原版本 ID、配置、发布范围与授权，引用该版本的 Agent 在所有依赖有效时重新可用；恢复历史版本不会将其设为默认版本。
+
 ## 数据、停止和更新
 
 五个具名卷分别保存 PostgreSQL、Cluster SQLite、节点 `/var/lib/docker`、节点 OpenSandbox SQLite 和 `/workspace`。卷名由 `POSTGRES_VOLUME`、`CLUSTER_VOLUME`、`DOCKER_VOLUME`、`OPENSANDBOX_VOLUME`、`WORKSPACE_VOLUME` 覆盖；同机第二套环境必须使用不同的项目名、卷名和端口。接管已存在的五个卷时设置 `EXTERNAL_VOLUMES=true`，卷须事先准备好；默认由 Compose 创建卷。
@@ -84,10 +94,10 @@ DSH 沙盒运行在 `sandbox-node` 内部的 Docker 网络中。节点启动脚�
 # docker compose --env-file deploy/private/compose.env -f compose.yaml ps -a
 ```
 
-禁止在保留数据的环境执行 `down -v`。节点数据不再保存在容器可写层，重新创建节点容器后保留内部 Docker 数据；这不等于删除/重建成员沙盒后保留数据。默认 `SANDBOX_VERIFIED_PERSISTENCE=false`，沿用现有分配规则。启用该开关前必须为每个工作台准备可写且可重新挂载的 `/workspace/mothership/<workspace-id>`，验证 UID 1000 权限和停止/恢复。多节点还需要共享存储或明确的持久调度方案。
+禁止在保留数据的环境执行 `down -v`。节点数据不再保存在容器可写层，重新创建节点容器后保留内部 Docker 数据；这不等于删除/重建成员沙盒后保留数据。默认 `SANDBOX_VERIFIED_PERSISTENCE=false`，沿用现有分配规则，租期到期会丢失容器内数据。仅在确认池中所有可调度节点能回挂同一份持久存储后启用该开关：为每个工作台提供节点侧 `<workspace_root>/mothership/<workspace-id>`（内置节点为 `/workspace/mothership/<workspace-id>`），让沙盒用户 UID/GID 1000 可写，该目录挂载在 `/data`；验证停止与恢复。多节点还需要共享存储或明确的持久调度方案。
 
 备份 PostgreSQL 可使用 `docker compose ... exec -T postgres pg_dump -U mothership -Fc <数据库名>`。Cluster SQLite 和 OpenSandbox SQLite 使用在线一致性备份，或停止写入后连同其 WAL 一起复制；节点 Docker 数据必须先停止节点，再备份整个 Docker 卷和工作区卷。恢复时同时还原数据库、节点 Docker 数据、OpenSandbox SQLite 与原密钥，避免逻辑绑定指向已不存在的容器。
 
 ## 当前本机体验
 
-本机迁移结果和回滚位置记录在 `docs/development-decisions.md`。账号不进入文档或 Git。入口继续使用 `http://localhost:39225`，工作台 39226，源码 API 39227；依赖使用 Compose，主服务通过 `bun run dev:stack` 运行。当前源码服务的 PID 和日志分别保存在 `deploy/private/dev.pid`、`deploy/private/dev.log`。
+账号不进入文档或 Git。入口继续使用 `http://localhost:39225`，工作台 39226，源码 API 39227；依赖使用 Compose，主服务通过 `bun run dev:stack` 运行。当前源码服务的 PID 和日志分别保存在 `deploy/private/dev.pid`、`deploy/private/dev.log`。

@@ -1,40 +1,58 @@
 # Mothership
 
-基于 DeepSeek Harness 的企业 Agent 控制层。管理员邀请成员、分配沙盒、发布企业模型、Skill、MCP 和定制 Agent。成员登录后进入自己的原生 DSH Web，也可以自行接入个人资源。
+## 介绍
 
-控制层的登录、邀请、后台和成员入口统一采用深绿、暖白主题，适配桌面和手机。主题、品牌和页面组件由 `@mothership/ui` 维护，新增页面遵循[界面规范](docs/ui-guidelines.md)。邀请制账号使用邮箱与密码登录。
+Mothership 是基于 DeepSeek Harness（DSH）的企业 Agent 控制层，为团队统一管理成员工作台、模型和企业资源。
 
-[功能设计](docs/design/v1.md) · [页面线框](docs/design/wireframes.html) · [目录架构](docs/architecture.md) · [开发问题、决策和验收记录](docs/development-decisions.md)
+管理员在控制台管理组织、邀请成员、分配沙盒并发布资源；成员按需进入自己的 DSH 工作台。对话界面与执行引擎使用原生 DSH，控制层负责身份、权限、资源分发和运行环境管理。
 
-## Docker Compose 部署
+## 能力说明
 
-详见 [部署文档](docs/deployment.md)。提供两种模式，依赖共用同一份配置：
+- **组织与成员管理**：邀请制账号、组织角色和成员权限管理。
+- **独立工作台**：通过 OpenSandbox Cluster 分配成员沙盒，按需启动和进入原生 DSH。
+- **企业模型接入**：通过 LiteLLM 接入模型供应商，按组织授权并向成员发布可用模型。
+- **企业资源发布**：统一发布 Skill、平台托管的 MCP 和定制 Agent，支持全组织或指定成员使用。
+- **版本与权限管理**：保留资源版本，支持下架、恢复与配置同步；企业资源调用在服务端校验当前授权。
+- **个人资源接入**：成员可在自己的 DSH 中接入第三方模型、MCP 和插件。
 
-- 完整部署：`./scripts/stack init` → 编辑私有上游配置 → `./scripts/stack configure` → `./scripts/stack up all`。
-- 本地开发：`./scripts/stack init` → `./scripts/stack up deps` → `bun install --frozen-lockfile` → `bun run dev:stack`。已有配置时跳过 init。
+## 快速开始
 
-默认控制台 http://localhost:5173。账号和随机密码保存在被 Git 忽略的 `deploy/app.env`。模型供应商和 MCP 端点自行配置，MCP 初始为空；修改私有配置后运行 `./scripts/stack configure` 并重启相关服务。当前本机体验保留 http://localhost:39225。
+需要 Docker Engine 或 Docker Desktop，以及 Docker Compose 2.20.0+，并支持运行 privileged Linux 容器。以下命令在项目根目录执行。
 
-本机沙盒通过 `host.docker.internal:<API_PORT>` 直连资源 API，使用节点内的 Docker 自定义网络解析域名。远程部署可配置 `MOTHERSHIP_RESOURCE_ORIGIN` 指向沙盒可达的 API 地址。
-
-## 工作台部署
-
-- 构建和导入 [DSH 镜像](packages/dsh-integration/README.md)。独立部署 [OpenSandbox Cluster](packages/opensandbox-cluster/UPSTREAM.md)，创建资源模式池，注册可用的节点。填写 `CLUSTER_URL`、`CLUSTER_KEY`、`CLUSTER_POOL` 和 `DSH_IMAGE`。生产按镜像仓库 digest 配置，保证各节点镜像一致。
-- `bun run --cwd app build:web` 生成 `app/web/dist`。反向代理在控制台域名服务静态文件，前端路由回退到 `index.html`，同源 `/api/` 转发给控制层 API。代理应覆盖客户端传入的转发 IP 头。工作台域名配置通配 DNS/TLS，例如 `*.workbench.example.com`，转发到工作台端口，保留原始 `Host`，开启 WebSocket Upgrade，关闭响应缓冲。控制台和成员工作台分别使用独立域名；内部 Cluster 和沙盒端口不向公网发布。
-- `MOTHERSHIP_RESOURCE_ORIGIN` 是沙盒可访问的控制层 API origin。沙盒用自己的短期凭据请求清单、模型和 MCP，不能取得平台上游服务凭据。开发期间只有在隔离网络里才启用 `MOTHERSHIP_INTERNAL_HTTP=true`。
-- 注册 LiteLLM OpenAI 兼容入口和受限服务凭据，配置允许的模型别名；平台管理员在「模型网关」页面给组织分配。MCP 连接在部署配置中登记固定的 Streamable HTTP 地址、允许的组织 ID 和凭据环境变量，由组织管理员探测并发布给成员。
-- 新版沙盒每 5 秒检查企业模型、Skill、MCP 和 Agent 的更新。管理员可在「成员沙盒 → 诊断」看同步状态，成员可刷新 DSH 页面读取最新预设。正常发布不用重启；「重启 DSH 并同步配置」仅用于故障恢复。
-- 管理员可在模型、Skill、MCP 或 Agent 的版本详情里将指定版本下架或恢复上架。恢复保留原版本 ID 和配置，沿用当前发布范围及授权。引用该版本的 Agent 在所有依赖有效时重新可用；恢复历史版本不会将它设为默认版本。
-- 只有确认池中所有可调度节点能回挂同一份持久存储，才设 `SANDBOX_VERIFIED_PERSISTENCE=true`。为每个工作台提供节点侧 `<workspace_root>/mothership/<workspace-id>`，让沙盒用户 UID/GID 1000 可写；该目录挂载在 `/data`。单节点的本机路径可以试点，多节点需共享存储。该开关关闭时，租期到期会丢失容器内数据。
-
-## 验证
+初始化本地配置；已有配置时跳过此步：
 
 ```sh
-bun run typecheck
-bun run check:ui
-bun run --cwd app build:web
-DATABASE_URL=<test-postgres-url> bun run db:migrate
-MOTHERSHIP_TEST_DATABASE_URL=<test-postgres-url> bun test app
+./scripts/stack init
 ```
 
-用空白测试库运行数据库用例；用例会写入测试账号、组织和资源。Cluster 自己的依赖和检查独立执行，见 [上游维护说明](packages/opensandbox-cluster/UPSTREAM.md)。
+编辑 `deploy/private/compose.env`，配置模型供应商以及管理员邮箱和密码，然后生成运行配置并启动全部服务：
+
+```sh
+./scripts/stack configure
+./scripts/stack up all
+```
+
+默认访问 [http://localhost:5173](http://localhost:5173)，使用 `deploy/app.env` 中的 `ADMIN_EMAIL` 和 `ADMIN_PASSWORD` 登录。登录后创建组织、邀请成员、发布资源并分配沙盒。
+
+本地源码开发见[开发规范](docs/developer/development.md)，域名、模型与 MCP 配置见[部署与运维](docs/operations/deployment.md)。
+
+## 文档指引
+
+完整目录见[文档导航](docs/README.md)。
+
+| 文档 | 内容 |
+| --- | --- |
+| [当前架构](docs/arch/architecture.md) | 包职责、模块边界和运行结构 |
+| [开发规范](docs/developer/development.md) | 本地开发、测试、模块创建与协作约定 |
+| [界面规范](docs/developer/ui-guidelines.md) | 共享主题、页面组件与界面检查 |
+| [部署与运维](docs/operations/deployment.md) | 部署、配置、升级、迁移与备份 |
+
+## 贡献
+
+欢迎通过 Issue 反馈问题，或提交 Pull Request 改进代码、文档和测试。开始前请阅读[协作说明](AGENTS.md)和[开发规范](docs/developer/development.md)。
+
+每次改动围绕一个明确问题，补充必要的测试和文档，并在 Pull Request 中说明改动内容与验证结果。
+
+## 许可证
+
+本项目采用 [Apache License 2.0](LICENSE)。第三方组件遵循各自的许可证。

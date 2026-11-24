@@ -1,0 +1,73 @@
+# Mothership 开发规范
+
+本文规定源码开发、测试和模块创建方式。当前包职责与模块边界见[目录架构](../arch/architecture.md)，页面开发同时遵循[界面规范](ui-guidelines.md)。所有命令在仓库根目录执行。
+
+## 本地开发
+
+准备 Docker 和 Bun，按[部署文档](../operations/deployment.md)初始化私有配置与依赖，然后运行：
+
+```sh
+bun install --frozen-lockfile
+bun run dev:stack
+```
+
+`dev:stack` 加载 `deploy/app.env`，执行数据库迁移和管理员初始化，再启动 API watcher 与 Vite。端口、环境变量、依赖启停和镜像准备统一见部署文档。
+
+## 测试与检查
+
+测试文件、测试专用夹具和辅助代码统一放在对应模块的 `__tests__/` 目录，禁止与业务 TS 文件混放，也不使用 `tests/` 等其他测试目录名。跨包集成测试放在 `app/server/__tests__/`，工作台入口测试放在 `app/server/workbench/__tests__/`。
+
+```sh
+bun test app
+bun run typecheck
+bun run --cwd app build:web
+```
+
+`typecheck` 包含 `check:ui`。修改界面时还需检查桌面、手机、下拉框、抽屉和弹窗；详细尺寸和检查范围见界面规范。
+
+数据库集成测试需要单独的空白 PostgreSQL 测试库；测试会写入账号、组织和资源，禁止指向开发或生产业务库。先迁移测试库，再运行：
+
+```sh
+DATABASE_URL='<test-postgres-url>' bun run db:migrate
+MOTHERSHIP_TEST_DATABASE_URL='<test-postgres-url>' bun test app
+```
+
+将占位符替换为测试库连接地址；未设置 `MOTHERSHIP_TEST_DATABASE_URL` 时，数据库用例会跳过。权限改动覆盖拒绝访问，沙盒改动覆盖重复操作与失败恢复，跨包改动验证端到端行为。
+
+OpenSandbox Cluster 使用独立的依赖、锁文件和检查命令，见[上游维护说明](../../packages/opensandbox-cluster/UPSTREAM.md)。DSH 镜像的真实运行时测试见[镜像说明](../../packages/dsh-integration/README.md)。
+
+## 创建或修改模块
+
+先在目录架构中确认能力归属；复用已有功能包，不为未来版本预建框架。新增包使用 TypeScript strict 和 ESM，在 `app` 显式装配，完成后同步更新架构、开发和运维文档中受影响的部分。外部输入在 HTTP、配置或外部服务边界校验。
+
+## 组装和依赖规则
+
+1. **功能包创建内部实现，`app` 显式挂载。** 只有 HTTP 入口的功能包导出 Elysia 插件工厂；需要对其他包提供业务能力时，导出返回 `plugin` 和窄业务接口的工厂。`app/server` 注入数据库、认证等共享依赖，显式连接跨包接口，再通过 `.use()` 挂载插件。跨包依赖走普通参数，无需从 Elysia 上下文查找业务服务，也无需 manifest、生成注册表或路由槽位。比如打开工作台：`identity` 核验身份，`sandboxes` 确认归属和就绪，`app/server/workbench` 负责浏览器接入和连接撤销。
+2. **一个功能包可同时拥有服务、数据和专属页面。** 从 `src/index.ts` 装配并公开服务与路由；同一包中的实现按下文分层。需要表时加 `db/schema.ts`，需要管理页面时加 `web/index.tsx`。测试文件及测试专用夹具、辅助代码统一放在对应模块的 `__tests__/` 目录，不与业务 TS 文件混放，也不使用 `tests/` 等其他测试目录名；跨包行为在 `app/server/__tests__/` 做集成验证。`app/web` 负责路由、壳和通用组件，直接挂载各包页面。组织页和成员页由同一个 `identity` 包维护。
+3. **通过公开入口跨包调用，保持无环。** 例如，`agents` 向资源包查询版本和权限；资源包不会反向依赖 `agents`。需要展示「哪些 Agent 引用了这项资源」时，由应用装配 Agent 的查询和资源页面。浏览器只导入 `@mothership/<name>/web` 或明确可在浏览器使用的入口。外部适配优先放在消费它的包；实际需要替换时才提炼接口。
+4. **一张表只有一个 owner。** 功能包维护自己的业务表，`app` 汇总 Drizzle schema 并统一管理迁移。跨包业务读取走公开服务。每个数据访问和外部资源调用都要在服务端核验当前组织和权限。
+5. **平台和 DSH 分开运行。** 控制层使用 Bun；沙盒内使用上游 DSH 自身的运行时。DSH 侧配置和插件与控制层通过清单或服务 API 交互，不导入控制层内部代码。成员可接入个人第三方资源；用企业模型或 MCP 仍须经过平台鉴权，企业上游密钥不进成员沙盒。
+
+<a id="server-layers"></a>
+
+## 功能包的服务端分层
+
+`src/index.ts` 只装配依赖、组合插件并导出公开接口。业务逻辑写在对应目录，包大小不影响这条规则。
+
+| 目录 | 职责 |
+| --- | --- |
+| `src/routes/` | 注册 Elysia 路由、验证请求格式、提取调用身份、调用服务并映射 HTTP 响应。路由不查数据库或直连上游。 |
+| `src/services/` | 执行业务操作、核验权限、决定状态流转，调用本包仓储、适配器或其他包的公开服务。 |
+| `src/repositories/` | 读写本包拥有的数据；维护查询的组织范围、原子更新和数据库事务。仓储不依赖路由或服务。 |
+| `src/adapters/` | 封装具体外部系统或协议，例如 LiteLLM、Streamable HTTP 和 OpenSandbox Cluster。 |
+| `db/schema.ts` | 声明本包拥有的数据库表；迁移由 `app/drizzle/` 统一管理。 |
+
+依赖方向是 `routes → services → repositories / adapters`，入口负责装配。按职责建立目录；没有自有数据库读写的包不建空仓储。例如 Skill 的校验在 `skills/src/services/`，通用发布接口和数据读写由 `publications` 提供，Skill 不重复实现。独立的 OpenSandbox Cluster fork 沿用其上游目录约定。
+
+<a id="resource-ids"></a>
+
+## 数据库与接口：资源统一用 ID
+
+- **表主键**：每张资源表使用独立、稳定、不可变的 `id` 作为单列主键。名称、邮箱、slug 和网关模型名等业务字段按需加唯一约束，例如 `(organization_id, slug)`，不作主键。成员关系、发布版本等如果可独立引用或管理，也要有自己的 `id`；仅用于连接的内部关联表可以用复合主键。
+- **接口标识**：资源响应统一返回 `id`，读取、更新、下架与删除通过该 ID 定位，例如 `GET /api/skills/:id`。关联字段使用 `organizationId`、`skillId` 等有业务含义的名称；名称和 slug 可以用于查找。服务端拿到 ID 后仍要检查当前组织、资源归属与操作权限。
+- **外部 ID**：Mothership 持有自己的资源 ID。Cluster 沙盒 ID、供应商模型 ID 等单独存储，由适配层映射；已有第三方表和接口沿用其约定，不因这条规则改造上游源码。

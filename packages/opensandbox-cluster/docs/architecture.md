@@ -189,4 +189,4 @@ user-123/ws → {workspace_root}/user-123/ws
 
 启动时自动执行数据库迁移。升级前停止服务，备份 SQLite（含 WAL）及 `SERVER_API_KEY_ENCRYPTION_KEY`；数据库与原加密密钥配套恢复。
 
-部署配置见 [Cluster 部署说明](../../docker/opensandbox-cluster/README.md)，节点部署见 [direct](../../docker/opensandbox-server/README.md) 和 [tunnel](../../docker/opensandbox-server-tunnel/README.md)。
+部署配置见 [Cluster 部署说明](../README.md#docker-部署)，节点部署见 [direct](../docker/opensandbox-server/README.md) 和 [tunnel](../docker/opensandbox-server-tunnel/README.md)。

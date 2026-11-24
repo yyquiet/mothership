@@ -17,4 +17,4 @@ docker run --rm --entrypoint node \
 
 会话已绑定的 Agent 指令不会随发布改写。仍获授权的历史版本保留在选择器中；撤权后无法再用对应预设新建或恢复会话。服务端继续直接校验模型、MCP 调用权限。已经进入会话或被复制的文本无法远程收回。
 
-[部署和环境配置](../../README.md) · [实际验收与限制](../../docs/development-decisions.md)
+[部署、环境配置与运行约束](../../docs/operations/deployment.md)

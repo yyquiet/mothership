@@ -1,15 +1,17 @@
 # Mothership 协作说明
 
-Mothership 是基于原生 DeepSeek Harness 的企业 Agent 控制层。改动前先读 [目录架构](docs/architecture.md)，找到该能力归属的包。
+Mothership 是基于原生 DeepSeek Harness 的企业 Agent 控制层。改动前先读 [目录架构](docs/arch/architecture.md)，找到该能力归属的包。
 
 - `app/` 负责应用启动、基础设施初始化、公共布局和显式装配。功能包自己组装内部服务，导出 Elysia 插件和所需的业务接口；`app` 用 `.use()` 挂路由，以参数传递跨包依赖。
-- 功能包的 `src/index.ts` 只装配和导出。HTTP 放 `routes/`，业务规则放 `services/`，自有数据的读写放 `repositories/`；按实际职责建目录。详见[服务端分层](docs/architecture.md#server-layers)。
+- 功能包的 `src/index.ts` 只装配和导出。HTTP 放 `routes/`，业务规则放 `services/`，自有数据的读写放 `repositories/`；按实际职责建目录。详见[服务端分层](docs/developer/development.md#server-layers)。
 - 跨包只通过公开入口调用，禁止引用别包内部路径或直接读写别包表。前端不能导入服务端模块。优先复用现有组件和维护良好的依赖，避免为未来产品版本预建框架。
-- 控制层所有页面遵循[界面规范](docs/ui-guidelines.md)：统一使用 `@mothership/ui` 的深绿、暖白主题、品牌与页面组件；颜色只在 `packages/ui/src/theme.ts` 定义，CSS 用 `--ms-*`，组件用语义状态。不在功能页创建私有主题。界面改动运行 `bun run check:ui` 并检查桌面、手机和浮层；原生 DSH 与独立 Cluster 运维页保持上游样式。
-- Mothership 的资源表统一以 `id` 为主键，API 用同一个 `id` 定位和返回资源。业务唯一字段和外部系统 ID 单独保存。详见[资源 ID 规范](docs/architecture.md#resource-ids)。
+- 控制层所有页面遵循[界面规范](docs/developer/ui-guidelines.md)：统一使用 `@mothership/ui` 的深绿、暖白主题、品牌与页面组件；颜色只在 `packages/ui/src/theme.ts` 定义，CSS 用 `--ms-*`，组件用语义状态。不在功能页创建私有主题。界面改动运行 `bun run check:ui` 并检查桌面、手机和浮层；原生 DSH 与独立 Cluster 运维页保持上游样式。
+- Mothership 的资源表统一以 `id` 为主键，API 用同一个 `id` 定位和返回资源。业务唯一字段和外部系统 ID 单独保存。详见[资源 ID 规范](docs/developer/development.md#resource-ids)。
 - 使用 TypeScript strict 和 ESM。外部输入在 HTTP、配置或外部服务边界校验。注释解释原因和约束，导出接口清楚说明调用约定。
 - 测试文件统一放在对应模块的 `__tests__/` 目录，禁止与业务 TS 文件混放，也不使用 `tests/` 等其他测试目录名。测试专用夹具和辅助代码一并放入 `__tests__/`；跨包集成测试放在应用侧的 `__tests__/`。
 - 服务端按当前组织和成员做权限与归属检查，前端隐藏入口不能代替授权。敏感配置不得进入仓库、客户端、日志或成员的 DSH 沙盒。
 - [OpenSandbox Cluster 本地源码](packages/opensandbox-cluster/UPSTREAM.md) 保持独立部署、独立锁文件，由控制层经服务 API 调用。DSH 使用原生 Web 和执行引擎，版本适配放在 `packages/dsh-integration/`。不改 DSH 源码，不另做会话 UI。
 - 首期使用邀请制账号；企业 MCP 由平台托管。成员可在自己的 DSH 接入第三方资源，个人接入不改变企业资源权限。
+- `docs/arch/` 记录当前真实架构与模块边界；`docs/developer/` 记录开发、测试和模块创建规范；`docs/operations/` 记录部署、升级、迁移、备份和排障；`docs/design/` 仅保存尚未完成或待评审的设计，不是真相来源。实现落地后，将有效结论同步到对应的当前文档，详见[文档维护规则](docs/README.md)。
+- superpowers 生成的设计、计划等文档统一留在 `docs/superpowers/`，由 Git 忽略，不纳入提交，也不作为当前架构或开发规范的依据。已有跟踪文件停止跟踪并保留本地副本。
 - 先运行受影响的测试和检查；跨包改动验证端到端行为。权限改动覆盖拒绝访问场景，沙盒改动覆盖重复操作与失败恢复。文档只列已存在的命令，并随包职责或接口变化更新。

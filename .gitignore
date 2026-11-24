@@ -11,3 +11,4 @@ deploy/private/
 deploy/app.env
 deploy/sandbox.toml
 deploy/daemon.json
+docs/superpowers/

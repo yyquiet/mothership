@@ -11,4 +11,4 @@ import { PageHeader } from "@mothership/ui";
 </section>
 ```
 
-完整约定见[界面规范](../../docs/ui-guidelines.md)。`bun run check:ui` 检查配色归属，已包含在 `bun run typecheck`；界面变更还需构建和浏览器复查。此包不包含业务逻辑、数据库或服务器路由，不导入服务端包。
+完整约定见[界面规范](../../docs/developer/ui-guidelines.md)。`bun run check:ui` 检查配色归属，已包含在 `bun run typecheck`；界面变更还需构建和浏览器复查。此包不包含业务逻辑、数据库或服务器路由，不导入服务端包。
