@@ -11,9 +11,11 @@
 详见 [部署文档](docs/deployment.md)。提供两种模式，依赖共用同一份配置：
 
 - 完整部署：`./scripts/stack init` → 编辑私有上游配置 → `./scripts/stack configure` → `./scripts/stack up all`。
-- 本地开发：`./scripts/stack init --demo` → `./scripts/stack up deps` → `bun install --frozen-lockfile` → `bun run dev:stack`。已有配置时跳过 init。
+- 本地开发：`./scripts/stack init` → `./scripts/stack up deps` → `bun install --frozen-lockfile` → `bun run dev:stack`。已有配置时跳过 init。
 
-默认控制台 http://localhost:5173。账号和随机密码保存在被 Git 忽略的 `deploy/app.env`；演示模式不调用付费模型。当前本机体验保留 http://localhost:39225。
+默认控制台 http://localhost:5173。账号和随机密码保存在被 Git 忽略的 `deploy/app.env`。模型供应商和 MCP 端点自行配置，MCP 初始为空；修改私有配置后运行 `./scripts/stack configure` 并重启相关服务。当前本机体验保留 http://localhost:39225。
+
+本机沙盒通过 `host.docker.internal:<API_PORT>` 直连资源 API，使用节点内的 Docker 自定义网络解析域名。远程部署可配置 `MOTHERSHIP_RESOURCE_ORIGIN` 指向沙盒可达的 API 地址。
 
 ## 工作台部署
 

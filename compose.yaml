@@ -1,5 +1,5 @@
 include:
-  - path: [compose.dependencies.yaml, deploy/compose.container-network.yaml]
+  - compose.dependencies.yaml
 
 services:
   migrate:
@@ -26,14 +26,14 @@ services:
       PORT: 3000
       WORKBENCH_PORT: 3001
       DATABASE_URL: postgres://mothership:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mothership}
-      CLUSTER_URL: http://cluster:8080
-      LITELLM_URL: http://gateway:4000/v1/
+      CLUSTER_URL: http://sandbox-cluster:8080
+      LITELLM_URL: http://model-gateway:4000/v1/
       MOTHERSHIP_MCP_ENDPOINTS: ${CONTAINER_MCP_ENDPOINTS:?run scripts/stack configure}
     restart: unless-stopped
     depends_on:
       migrate: { condition: service_completed_successfully }
       cluster-init: { condition: service_completed_successfully }
-      gateway: { condition: service_healthy }
+      model-gateway: { condition: service_healthy }
     ports:
       - "${APP_BIND:-127.0.0.1}:${API_PORT:-3000}:3000"
       - "${APP_BIND:-127.0.0.1}:${WORKBENCH_PORT:-3001}:3001"

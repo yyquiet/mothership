@@ -16,7 +16,7 @@ services:
       timeout: 3s
       retries: 30
 
-  cluster:
+  sandbox-cluster:
     image: ${CLUSTER_IMAGE:-mothership-cluster:local}
     build: ./packages/opensandbox-cluster
     restart: unless-stopped
@@ -38,11 +38,11 @@ services:
       timeout: 3s
       retries: 30
 
-  node:
+  sandbox-node:
     image: ghcr.io/yyquiet/opensandbox-server:v0.3.0
     privileged: true
     cgroup: host
-    command: [opensandbox-server, --config, /etc/opensandbox/sandbox.toml]
+    command: [sh, /etc/opensandbox/start.sh]
     restart: unless-stopped
     stop_grace_period: 60s
     ports:
@@ -54,6 +54,7 @@ services:
       - workspace:/workspace
       - ./deploy/daemon.json:/etc/docker/daemon.json:ro
       - ./deploy/sandbox.toml:/etc/opensandbox/sandbox.toml:ro
+      - ./deploy/sandbox-node.sh:/etc/opensandbox/start.sh:ro
     extra_hosts: ["host.docker.internal:host-gateway"]
     healthcheck:
       test: [CMD-SHELL, "curl -fsS http://127.0.0.1:8080/health >/dev/null && docker info >/dev/null 2>&1"]
@@ -62,7 +63,7 @@ services:
       retries: 60
       start_period: 15s
 
-  gateway:
+  model-gateway:
     image: ghcr.io/berriai/litellm:v1.93.0
     command: [--config, /app/config.yaml, --port, "4000", --num_workers, "1"]
     restart: unless-stopped
@@ -82,52 +83,20 @@ services:
       retries: 30
       start_period: 30s
 
-  demo:
-    profiles: [demo]
-    image: oven/bun:1.4.3
-    restart: unless-stopped
-    command: [bun, /demo/upstream.ts]
-    environment:
-      DEMO_KEY: ${MODEL_API_KEY:-}
-      MCP_KEY: ${MOTHERSHIP_MCP_KEY_PREVIEW:-}
-    ports: ["127.0.0.1:${DEMO_PORT:-39224}:8080"]
-    volumes: ["./deploy/demo-upstream.ts:/demo/upstream.ts:ro"]
-    healthcheck:
-      test: [CMD, bun, -e, "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1))"]
-      interval: 5s
-      timeout: 3s
-      retries: 15
-
-  runtime-proxy:
-    image: oven/bun:1.4.3
-    restart: unless-stopped
-    network_mode: service:node
-    depends_on:
-      node: { condition: service_healthy }
-    command: [bun, /proxy/runtime-proxy.ts]
-    environment:
-      RUNTIME_UPSTREAM: http://${DEV_HOST_ADDRESS:-host.docker.internal}:${API_PORT:-3000}
-    volumes: ["./deploy/runtime-proxy.ts:/proxy/runtime-proxy.ts:ro"]
-    healthcheck:
-      test: [CMD, bun, -e, "fetch('http://127.0.0.1:3002/health').then(r=>process.exit(r.ok?0:1))"]
-      interval: 5s
-      timeout: 3s
-      retries: 15
-
   cluster-init:
     image: oven/bun:1.4.3
     restart: "no"
     depends_on:
-      cluster: { condition: service_healthy }
-      node: { condition: service_healthy }
+      sandbox-cluster: { condition: service_healthy }
+      sandbox-node: { condition: service_healthy }
     command: [bun, /init/cluster-init.ts]
     environment:
-      CLUSTER_URL: http://cluster:8080
+      CLUSTER_URL: http://sandbox-cluster:8080
       CLUSTER_KEY: ${CLUSTER_KEY}
       CLUSTER_POOL: ${CLUSTER_POOL:-default}
       NODE_ID: ${NODE_ID:-local-node}
       NODE_KEY: ${NODE_KEY:?run scripts/stack init}
-      NODE_URL: http://node:8080
+      NODE_URL: http://sandbox-node:8080
       NODE_CPU: ${NODE_CPU:-8}
       NODE_MEMORY_MB: ${NODE_MEMORY_MB:-16384}
       NODE_DISK_GB: ${NODE_DISK_GB:-100}

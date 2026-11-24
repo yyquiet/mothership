@@ -1,5 +1,0 @@
-# Applied while merging the shared dependencies for the full container deployment.
-services:
-  runtime-proxy:
-    environment:
-      RUNTIME_UPSTREAM: http://mothership:3000

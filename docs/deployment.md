@@ -5,7 +5,7 @@
 | 入口 | 运行内容 | 使用场景 |
 | --- | --- | --- |
 | `compose.yaml` | 以下所有依赖 + Mothership API / 工作台代理 + Nginx 静态前端 + 数据迁移 / 管理员初始化 | 完整部署 |
-| `compose.dependencies.yaml` | PostgreSQL 16、OpenSandbox Cluster、OpenSandbox DinD 节点、LiteLLM、节点注册任务；可选演示上游 | 本地开发 |
+| `compose.dependencies.yaml` | PostgreSQL 16、OpenSandbox Cluster、OpenSandbox DinD 节点、LiteLLM 和节点注册任务 | 本地开发 |
 
 主机需要 Docker Engine / Docker Desktop 和 Compose **2.20.0+**（使用 `include`），支持 Linux privileged DinD。源码开发另外需要 Bun。两个入口针对同一套状态，不能同时启动；切换前停止另一种模式的主服务。未引入 Redis、FRP 或邮件服务；内置节点使用 direct 连接，不使用 FRP。
 
@@ -23,16 +23,18 @@
 
 打开 `http://localhost:5173`，账号查看本机 `deploy/app.env` 中的 `ADMIN_EMAIL` / `ADMIN_PASSWORD`。初始密码随机生成，不输出到终端。后续账号通过管理页邀请。登录后创建组织、授权模型目录、发布企业资源并分配成员沙盒；部署本身不会自动创建组织或开放资源。默认上游是 DeepSeek；要使用其他供应商，修改 `MODEL_ALIAS`、`MODEL_ID`、`MODEL_API_BASE`、`MODEL_API_KEY`，或扩展 `deploy/litellm.yaml`。`MODEL_ID` 使用 LiteLLM 的 provider/model 格式。默认使用 `MODEL_ALIAS` 单模型目录。多个模型需要同时扩展 LiteLLM model_list，并在私有配置设置逗号分隔的 `LITELLM_MODELS`。
 
-零费用体验或本地验证可以用 `./scripts/stack init --demo`，其余命令相同。该模式启用 `demo` profile：LiteLLM 转发固定回复的 `preview/assistant`，并提供一个演示 MCP；它不代表真实模型能力或真实企业 MCP。正式接入时关闭 `COMPOSE_PROFILES` 的 `demo`、填写真实上游，删除演示 MCP 配置，再 configure 和重启。
+部署不包含模拟模型或演示 MCP。模型供应商凭据由部署者配置，MCP 端点初始为空；可以先启动平台，后续填写模型和 MCP 配置，再运行 `./scripts/stack configure` 并重启相关服务。沿用旧演示环境时，清理私有配置中的 `COMPOSE_PROFILES`、`DEMO_PORT` 和演示 MCP 配置，将模型参数改为真实上游。
 
 启动脚本负责：构建 Cluster / 主服务（完整模式）、构建 DSH 镜像、启动依赖并等待健康、把 DSH 镜像导入节点内部独立的 Docker daemon、幂等注册资源池与节点，最后执行迁移、管理员初始化和主服务启动。首次构建需要联网下载依赖和镜像。DSH 使用已固定的上游版本，定义在 `packages/dsh-integration/image/Dockerfile`。只在宿主 Docker 中构建镜像不能让节点使用它，因此镜像导入不能省略。已准备好全部预构建镜像时，用 `STACK_BUILD=false ./scripts/stack up all` 跳过构建（镜像须先 pull / load）。只准备好匹配源码的预构建 DSH 镜像时，可以用 `DSH_BUILD=false ./scripts/stack up all`（或 deps）跳过 DSH 构建；节点中已有相同 image ID 则跳过导入。
 
 `init` 不覆盖已有配置。私有文件 `deploy/private/compose.env`、`deploy/app.env`、`deploy/sandbox.toml`、`deploy/daemon.json` 被 Git 和构建上下文排除。修改私有配置的格式为 `KEY='value'`，再运行 `configure` 派生配置。不要只改生成的 app.env 或 TOML；下次 configure 会重写。保留已有 `BETTER_AUTH_SECRET`、`CLUSTER_ENCRYPTION_KEY` 和各服务密钥，否则现有会话、沙盒凭据和节点加密数据无法继续使用。
 
+从旧服务名 `cluster` / `node` / `gateway` 升级时，先用旧配置停止服务，更新后运行 `./scripts/stack configure` 再启动。这会将节点返回地址更新为 `sandbox-node`；现有具名卷继续复用。
+
 ## 本地源码开发
 
 ```sh
-./scripts/stack init --demo   # 已配置时跳过
+./scripts/stack init   # 已配置时跳过
 ./scripts/stack up deps
 bun install --frozen-lockfile
 bun run dev:stack
@@ -46,13 +48,18 @@ bun run dev:stack
 | API | 3000 | 本地开发或内部资源接口 |
 | 成员工作台 | 3001 | `<workspace-id>.localhost:3001`，包含 WebSocket |
 | PostgreSQL | 15432 | 数据库 mothership，用户 mothership |
-| Cluster | 19228 | 运维 API，Bearer 鉴权 |
-| OpenSandbox 节点 | 19229 | 节点 API，独立凭据 |
-| LiteLLM | 14000 | 模型网关，服务密钥 |
-| 演示上游 | 39224 | 仅 demo profile |
+| sandbox-cluster | 19228 | 运维 API，Bearer 鉴权 |
+| sandbox-node | 19229 | 节点 API，独立凭据 |
+| model-gateway | 14000 | LiteLLM 模型网关，服务密钥 |
 | 节点端口池 | 19230–19330 | 内部沙盒映射，应用经 Cluster 访问 |
 
-依赖端口只绑定主机 `127.0.0.1`。完整模式容器用服务名访问 PostgreSQL / Cluster / 网关；源码主服务使用映射端口。OpenSandbox 返回节点 DNS 名 `node`，Cluster 能在 Compose 网络中解析。沙盒通过节点内的 runtime-proxy 回调，仅转发 `/api/runtime/`，端口不发布到主机。默认 DinD 网关 `172.30.0.1:3002` 由 `SANDBOX_BRIDGE_CIDR` 配置；完整模式代理到容器主服务，开发模式代理到主机。配置脚本通过外层 Docker 的 host-gateway 解析主机地址并保存到 `DEV_HOST_ADDRESS`，避免嵌套 DNS 差异。主机网络变化时可手动修改该值并 configure；Linux 也可使用节点容器可访问的主机 LAN 地址。开发 API 绑定 `0.0.0.0` 以接收节点代理请求；开发机应使用受控网络。生产可以用可达的 HTTPS `MOTHERSHIP_RESOURCE_ORIGIN` 直接访问对外资源 API。不要使用沙盒内的 localhost。
+依赖端口只绑定主机 `127.0.0.1`。完整模式容器用服务名访问 PostgreSQL / Cluster / 网关；源码主服务使用映射端口。OpenSandbox 返回节点 DNS 名 `sandbox-node`，Cluster 能在 Compose 网络中解析。
+
+DSH 沙盒运行在 `sandbox-node` 内部的 Docker 网络中。节点启动脚本幂等创建 `mothership-sandboxes` 自定义 bridge，OpenSandbox 将新沙盒接入该网络，通过 Docker 内置 DNS 转发到节点的解析器。默认 bridge 会过滤节点的回环 DNS 并回退到公共解析器，无法可靠解析 `host.docker.internal`；自定义网络保留这条解析路径，同时让每个沙盒拥有独立的端口空间。
+
+默认 `MOTHERSHIP_RESOURCE_ORIGIN=http://host.docker.internal:<API_PORT>`：开发模式直连主机 API，完整模式直连主机发布的容器 API 端口。地址保留为域名，不保存 Wi-Fi IP；请求由 Mothership API 核验沙盒凭据与成员资源权限。默认适用于支持该宿主域名的 Docker Desktop / OrbStack；Linux 或远程节点须配置可解析、可达的 `MOTHERSHIP_RESOURCE_ORIGIN`，生产建议使用 HTTPS。开发 API 绑定 `0.0.0.0`；开发机应使用受控网络。不要使用沙盒内的 localhost。
+
+升级后运行 `./scripts/stack configure` 并重建节点容器，加载新的网络配置；已有沙盒保留创建时注入的 origin 和网络，需要单独迁移后才能移除旧部署中的代理容器。`SANDBOX_BRIDGE_CIDR` 继续配置 DinD 默认 bridge，迁移已有节点数据时保留原值。
 
 ## 域名、网关与企业 MCP
 
@@ -83,4 +90,4 @@ bun run dev:stack
 
 ## 当前本机体验
 
-本机迁移结果和回滚位置记录在 `docs/development-decisions.md`。账号不进入文档或 Git。入口继续使用 `http://localhost:39225`，工作台 39226，源码 API 39227；依赖使用 Compose，主服务通过 `bun run dev:stack` 运行。
+本机迁移结果和回滚位置记录在 `docs/development-decisions.md`。账号不进入文档或 Git。入口继续使用 `http://localhost:39225`，工作台 39226，源码 API 39227；依赖使用 Compose，主服务通过 `bun run dev:stack` 运行。当前源码服务的 PID 和日志分别保存在 `deploy/private/dev.pid`、`deploy/private/dev.log`。

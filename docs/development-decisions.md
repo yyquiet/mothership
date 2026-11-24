@@ -96,3 +96,13 @@ node "$preview/launch.cjs" "$preview" upstream "$PWD" "$(command -v bun)" --env-
 ```
 
 正常继续使用新方案无需执行回滚。依赖启动 `./scripts/stack up deps`，主服务启动 `bun run dev:stack`；已有匹配镜像可用 `DSH_BUILD=false` 跳过重复构建。Node daemon 的备份和恢复必须保持同一 storage driver；卷持久化不替代成员沙盒的重建 / 租期和节点重启恢复策略。
+
+## 2026-11-24 服务命名与资源直连
+
+Compose 服务统一改为 `sandbox-cluster`、`sandbox-node`、`model-gateway`，移除 `demo` 和 `runtime-proxy`。模型供应商凭据及 MCP 端点由部署者配置。本机已按仅依赖模式重启，保留原端口与五个具名卷。
+
+在本机 OrbStack 中复现了旧沙盒默认 bridge 回退到公共 DNS、将 `host.docker.internal` 解析到不可达地址的问题。节点启动时改为幂等创建 `mothership-sandboxes` 自定义 bridge，通过 Docker 内置 DNS 继承节点的解析路径。沙盒直接访问 `http://host.docker.internal:<API_PORT>`，不固化 Wi-Fi IP；各沙盒保留独立端口空间，避免共用 host 网络时 DSH 固定端口冲突。
+
+迁移前备份 PostgreSQL、部署配置、沙盒元数据及三个沙盒的 `/data`。备份位置由被忽略的 `deploy/private/direct-migration-state.json` 记录。三个已有沙盒保留原容器 ID，迁入新网络；为兼容旧容器创建时固化的 origin，在平台自有 relay 入口覆盖旧地址，该临时覆盖随旧沙盒替换而清除。没有修改原生 DSH 源码。源码服务从当前工作区启动，PID 和日志在 `deploy/private/dev.pid`、`deploy/private/dev.log`。
+
+验证了三个已有沙盒的域名解析、直连授权清单、无凭据拒绝、DSH HTML 与 WebSocket，以及 Cluster 到各沙盒的 HTTP / WebSocket 转发。三个沙盒均为 `ready / current`。原 Fenix 环境未改动。
