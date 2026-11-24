@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createApp } from "./app";
+import { createApp } from "../app";
 
 test("responds to the health probe and documents it", async () => {
   const app = createApp();

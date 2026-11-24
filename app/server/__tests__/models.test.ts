@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { createModelsModule } from "@mothership/models";
-import { createApp } from "./app";
-import { openDatabase } from "./db/database";
+import { createApp } from "../app";
+import { openDatabase } from "../db/database";
 import { enterpriseFixture } from "./enterprise-fixture";
 
 const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;

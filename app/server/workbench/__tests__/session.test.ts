@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createWorkbenchSessions } from "./sessions";
+import { createWorkbenchSessions } from "../sessions";
 
 test("handoffs are single-use and workbench sessions cannot cross workspace hosts", () => {
   const sessions = createWorkbenchSessions();

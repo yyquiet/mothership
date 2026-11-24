@@ -8,6 +8,7 @@ Mothership 是基于原生 DeepSeek Harness 的企业 Agent 控制层。改动�
 - 控制层所有页面遵循[界面规范](docs/ui-guidelines.md)：统一使用 `@mothership/ui` 的深绿、暖白主题、品牌与页面组件；颜色只在 `packages/ui/src/theme.ts` 定义，CSS 用 `--ms-*`，组件用语义状态。不在功能页创建私有主题。界面改动运行 `bun run check:ui` 并检查桌面、手机和浮层；原生 DSH 与独立 Cluster 运维页保持上游样式。
 - Mothership 的资源表统一以 `id` 为主键，API 用同一个 `id` 定位和返回资源。业务唯一字段和外部系统 ID 单独保存。详见[资源 ID 规范](docs/architecture.md#resource-ids)。
 - 使用 TypeScript strict 和 ESM。外部输入在 HTTP、配置或外部服务边界校验。注释解释原因和约束，导出接口清楚说明调用约定。
+- 测试文件统一放在对应模块的 `__tests__/` 目录，禁止与业务 TS 文件混放，也不使用 `tests/` 等其他测试目录名。测试专用夹具和辅助代码一并放入 `__tests__/`；跨包集成测试放在应用侧的 `__tests__/`。
 - 服务端按当前组织和成员做权限与归属检查，前端隐藏入口不能代替授权。敏感配置不得进入仓库、客户端、日志或成员的 DSH 沙盒。
 - [OpenSandbox Cluster 本地源码](packages/opensandbox-cluster/UPSTREAM.md) 保持独立部署、独立锁文件，由控制层经服务 API 调用。DSH 使用原生 Web 和执行引擎，版本适配放在 `packages/dsh-integration/`。不改 DSH 源码，不另做会话 UI。
 - 首期使用邀请制账号；企业 MCP 由平台托管。成员可在自己的 DSH 接入第三方资源，个人接入不改变企业资源权限。

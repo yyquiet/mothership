@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { findUnavailableDependencies } from "../../packages/agents/web/dependencies";
+import { findUnavailableDependencies } from "../../../packages/agents/web/dependencies";
 
 test("identifies the withdrawn model version even when its successor is active", () => {
   expect(findUnavailableDependencies({ model: "old" }, {

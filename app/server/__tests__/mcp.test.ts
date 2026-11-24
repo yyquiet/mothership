@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { createMcpModule } from "@mothership/mcp";
-import { createApp } from "./app";
-import { openDatabase } from "./db/database";
+import { createApp } from "../app";
+import { openDatabase } from "../db/database";
 import { enterpriseFixture } from "./enterprise-fixture";
 
 const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;

@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
-import { createApp } from "./app";
-import { openDatabase } from "./db/database";
+import { createApp } from "../app";
+import { openDatabase } from "../db/database";
 import { createIdentityModule } from "@mothership/identity";
 
 const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;

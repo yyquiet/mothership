@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createWorkbench } from "./gateway";
+import { createWorkbench } from "../gateway";
 import { relayKey } from "@mothership/sandboxes";
 
 test("workbench waits for DSH readiness, authenticates browser connections and closes them after revocation", async () => {

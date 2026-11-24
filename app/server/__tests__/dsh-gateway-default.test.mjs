@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { synchronizeGatewayDefault } from "../../packages/dsh-integration/image/gateway-default.mjs";
+import { synchronizeGatewayDefault } from "../../../packages/dsh-integration/image/gateway-default.mjs";
 
 test("sync uses revision-checked native settings to seed or repair the default, leaving personal settings alone", async () => {
   const stock = { provider: "deepseek-official", model: "deepseek-flash" };

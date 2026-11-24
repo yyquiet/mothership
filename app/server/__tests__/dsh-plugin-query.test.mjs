@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { restorePluginQuery } from "../../packages/dsh-integration/image/plugin-query.mjs";
+import { restorePluginQuery } from "../../../packages/dsh-integration/image/plugin-query.mjs";
 
 test("the relay preserves DSH combo URLs through a key/value proxy", () => {
   const combo = "??@deepseek-ai/dsh-client-modules/client.js,another-plugin/client.js&rev=5292e0603b01";

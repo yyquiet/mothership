@@ -5,7 +5,7 @@
 ```sh
 docker build -t mothership-dsh:dev packages/dsh-integration/image
 docker run --rm --entrypoint node \
-  -v "$PWD/packages/dsh-integration/tests/runtime-hot-sync.mjs:/probe.mjs:ro" \
+  -v "$PWD/packages/dsh-integration/__tests__/runtime-hot-sync.mjs:/probe.mjs:ro" \
   mothership-dsh:dev /probe.mjs
 ```
 

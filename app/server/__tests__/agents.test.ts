@@ -4,8 +4,8 @@ import { createAgentsModule } from "@mothership/agents";
 import { createMcpModule } from "@mothership/mcp";
 import { createModelsModule } from "@mothership/models";
 import { createSkillsModule } from "@mothership/skills";
-import { createApp } from "./app";
-import { openDatabase } from "./db/database";
+import { createApp } from "../app";
+import { openDatabase } from "../db/database";
 import { enterpriseFixture } from "./enterprise-fixture";
 
 const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;

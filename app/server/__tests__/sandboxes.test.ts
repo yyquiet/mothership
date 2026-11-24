@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { createIdentityModule } from "@mothership/identity";
 import { createSandboxesModule, type Cluster } from "@mothership/sandboxes";
-import { openDatabase } from "./db/database";
+import { openDatabase } from "../db/database";
 
 const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;
 const database = url ? openDatabase(url) : undefined;
