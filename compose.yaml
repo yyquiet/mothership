@@ -1,0 +1,59 @@
+include:
+  - path: [compose.dependencies.yaml, deploy/compose.container-network.yaml]
+
+services:
+  migrate:
+    image: ${APP_IMAGE:-mothership:local}
+    build:
+      context: .
+      target: server
+    env_file: ./deploy/app.env
+    environment:
+      DATABASE_URL: postgres://mothership:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mothership}
+    command: [sh, -ec, "bun run db:migrate && bun run admin:bootstrap"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  mothership:
+    image: ${APP_IMAGE:-mothership:local}
+    build:
+      context: .
+      target: server
+    env_file: ./deploy/app.env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      WORKBENCH_PORT: 3001
+      DATABASE_URL: postgres://mothership:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mothership}
+      CLUSTER_URL: http://cluster:8080
+      LITELLM_URL: http://gateway:4000/v1/
+      MOTHERSHIP_MCP_ENDPOINTS: ${CONTAINER_MCP_ENDPOINTS:?run scripts/stack configure}
+    restart: unless-stopped
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      cluster-init: { condition: service_completed_successfully }
+      gateway: { condition: service_healthy }
+    ports:
+      - "${APP_BIND:-127.0.0.1}:${API_PORT:-3000}:3000"
+      - "${APP_BIND:-127.0.0.1}:${WORKBENCH_PORT:-3001}:3001"
+    healthcheck:
+      test: [CMD, bun, -e, "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  web:
+    image: ${WEB_IMAGE:-mothership-web:local}
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    depends_on:
+      mothership: { condition: service_healthy }
+    ports: ["${APP_BIND:-127.0.0.1}:${WEB_PORT:-5173}:80"]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1/health]
+      interval: 5s
+      timeout: 3s
+      retries: 15

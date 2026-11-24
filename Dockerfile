@@ -1,0 +1,22 @@
+FROM oven/bun:1.4.3 AS dependencies
+WORKDIR /app
+COPY package.json bun.lock ./
+COPY app/package.json ./app/package.json
+COPY packages ./packages
+RUN bun install --frozen-lockfile
+
+FROM dependencies AS web-build
+COPY app/web ./app/web
+RUN bun run --cwd app build:web
+
+FROM dependencies AS server
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000
+COPY app/server ./app/server
+COPY app/drizzle ./app/drizzle
+EXPOSE 3000 3001
+USER bun
+CMD ["bun", "app/server/main.ts"]
+
+FROM nginx:1.28-alpine AS web
+COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=web-build /app/app/web/dist /usr/share/nginx/html

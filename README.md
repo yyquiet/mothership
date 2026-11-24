@@ -6,12 +6,14 @@
 
 [功能设计](docs/design/v1.md) · [页面线框](docs/design/wireframes.html) · [目录架构](docs/architecture.md) · [开发问题、决策和验收记录](docs/development-decisions.md)
 
-## 本地启动
+## Docker Compose 部署
 
-1. 运行 `bun install --frozen-lockfile`。准备专用 PostgreSQL 数据库，复制 [.env.example](.env.example) 为 `.env` 并填写 `DATABASE_URL`、随机的 `BETTER_AUTH_SECRET` 和 `MOTHERSHIP_URL=http://localhost:5173`。
-2. 运行 `bun run db:migrate`。通过环境变量 `ADMIN_EMAIL`、`ADMIN_PASSWORD` 提供首位管理员账号，再运行 `bun run admin:bootstrap`。后续账号从后台发邀请，由管理员复制链接分享。
-3. 运行 `bun run dev`（API 默认监听 `127.0.0.1:3000`）；另一个终端运行 `bun run --cwd app dev:web`，打开 [管理后台](http://localhost:5173)。不配置沙盒时仍可管理组织、成员和资源。
-4. 要接 DSH，使用下文的独立 Cluster、默认镜像和工作台域名配置。纯本机测试可设 `WORKBENCH_DOMAIN=localhost`、`WORKBENCH_HTTP=true`、`WORKBENCH_PUBLIC_PORT=3001`，并让浏览器通过 `<workspace-id>.localhost:3001` 访问。
+详见 [部署文档](docs/deployment.md)。提供两种模式，依赖共用同一份配置：
+
+- 完整部署：`./scripts/stack init` → 编辑私有上游配置 → `./scripts/stack configure` → `./scripts/stack up all`。
+- 本地开发：`./scripts/stack init --demo` → `./scripts/stack up deps` → `bun install --frozen-lockfile` → `bun run dev:stack`。已有配置时跳过 init。
+
+默认控制台 http://localhost:5173。账号和随机密码保存在被 Git 忽略的 `deploy/app.env`；演示模式不调用付费模型。当前本机体验保留 http://localhost:39225。
 
 ## 工作台部署
 

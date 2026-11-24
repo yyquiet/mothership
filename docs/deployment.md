@@ -1,0 +1,86 @@
+# Docker Compose 部署
+
+提供两套入口，共用同一组依赖定义：
+
+| 入口 | 运行内容 | 使用场景 |
+| --- | --- | --- |
+| `compose.yaml` | 以下所有依赖 + Mothership API / 工作台代理 + Nginx 静态前端 + 数据迁移 / 管理员初始化 | 完整部署 |
+| `compose.dependencies.yaml` | PostgreSQL 16、OpenSandbox Cluster、OpenSandbox DinD 节点、LiteLLM、节点注册任务；可选演示上游 | 本地开发 |
+
+主机需要 Docker Engine / Docker Desktop 和 Compose **2.20.0+**（使用 `include`），支持 Linux privileged DinD。源码开发另外需要 Bun。两个入口针对同一套状态，不能同时启动；切换前停止另一种模式的主服务。未引入 Redis、FRP 或邮件服务；内置节点使用 direct 连接，不使用 FRP。
+
+## 首次完整部署
+
+在项目根目录执行：
+
+```sh
+./scripts/stack init
+# 编辑 deploy/private/compose.env，至少配置模型供应商 MODEL_API_KEY、管理员邮箱和密码
+./scripts/stack configure
+./scripts/stack up all
+./scripts/stack status all
+```
+
+打开 `http://localhost:5173`，账号查看本机 `deploy/app.env` 中的 `ADMIN_EMAIL` / `ADMIN_PASSWORD`。初始密码随机生成，不输出到终端。后续账号通过管理页邀请。默认上游是 DeepSeek；要使用其他供应商，修改 `MODEL_ALIAS`、`MODEL_ID`、`MODEL_API_BASE`、`MODEL_API_KEY`，或扩展 `deploy/litellm.yaml`。`MODEL_ID` 使用 LiteLLM 的 provider/model 格式。多个模型同时调整 `LITELLM_MODELS` 和 LiteLLM model_list；可在私有配置设置逗号分隔的 `LITELLM_MODELS`；默认使用 `MODEL_ALIAS` 单模型目录。
+
+零费用体验或本地验证可以用 `./scripts/stack init --demo`，其余命令相同。该模式启用 `demo` profile：LiteLLM 转发固定回复的 `preview/assistant`，并提供一个演示 MCP；它不代表真实模型能力或真实企业 MCP。正式接入时关闭 `COMPOSE_PROFILES` 的 `demo`、填写真实上游，删除演示 MCP 配置，再 configure 和重启。
+
+启动脚本负责：构建 Cluster / 主服务（完整模式）、构建 DSH 镜像、启动依赖并等待健康、把 DSH 镜像导入节点内部独立的 Docker daemon、幂等注册资源池与节点，最后执行迁移、管理员初始化和主服务启动。首次构建需要联网下载依赖和镜像。DSH 使用已固定的上游版本，定义在 `packages/dsh-integration/image/Dockerfile`。只在宿主 Docker 中构建镜像不能让节点使用它，因此镜像导入不能省略。已在宿主机准备好匹配源码的预构建 DSH 镜像时，可以用 `DSH_BUILD=false ./scripts/stack up all`（或 deps）跳过 DSH 构建；节点中已有相同 image ID 则跳过导入。
+
+`init` 不覆盖已有配置。私有文件 `deploy/private/compose.env`、`deploy/app.env`、`deploy/sandbox.toml`、`deploy/daemon.json` 被 Git 和构建上下文排除。修改私有配置的格式为 `KEY='value'`，再运行 `configure` 派生配置。不要只改生成的 app.env 或 TOML；下次 configure 会重写。保留已有 `BETTER_AUTH_SECRET`、`CLUSTER_ENCRYPTION_KEY` 和各服务密钥，否则现有会话、沙盒凭据和节点加密数据无法继续使用。
+
+## 本地源码开发
+
+```sh
+./scripts/stack init --demo   # 已配置时跳过
+./scripts/stack up deps
+bun install --frozen-lockfile
+bun run dev:stack
+```
+
+`dev:stack` 加载 `deploy/app.env`，运行迁移和管理员初始化，再同时启动 Bun API watcher 与 Vite。前端同源转发 `/api` 和 `/health`，工作台仍通过独立端口访问。Ctrl+C 停止主服务和 Vite，依赖继续运行。保留原有 `bun run dev` 供自行管理环境变量的开发方式。
+
+| 本机入口 | 默认端口 | 内容 |
+| --- | --- | --- |
+| 控制台 | 5173 | 完整模式 Nginx；开发模式 Vite |
+| API | 3000 | 本地开发或内部资源接口 |
+| 成员工作台 | 3001 | `<workspace-id>.localhost:3001`，包含 WebSocket |
+| PostgreSQL | 15432 | 数据库 mothership，用户 mothership |
+| Cluster | 19228 | 运维 API，Bearer 鉴权 |
+| OpenSandbox 节点 | 19229 | 节点 API，独立凭据 |
+| LiteLLM | 14000 | 模型网关，服务密钥 |
+| 演示上游 | 39224 | 仅 demo profile |
+| 节点端口池 | 19230–19330 | 内部沙盒映射，应用经 Cluster 访问 |
+
+依赖端口只绑定主机 `127.0.0.1`。完整模式容器用服务名访问 PostgreSQL / Cluster / 网关；源码主服务使用映射端口。OpenSandbox 返回节点 DNS 名 `node`，Cluster 能在 Compose 网络中解析。沙盒通过节点内的 runtime-proxy 回调，仅转发 `/api/runtime/`，端口不发布到主机。默认 DinD 网关 `172.30.0.1:3002` 由 `SANDBOX_BRIDGE_CIDR` 配置；完整模式代理到容器主服务，开发模式代理到主机。Docker Desktop 使用 `host.docker.internal`，Linux 在私有配置设 `DEV_HOST_ADDRESS` 为节点容器可访问的主机 IP。开发 API 绑定 `0.0.0.0` 以接收节点代理请求；开发机应使用受控网络。生产可以用可达的 HTTPS `MOTHERSHIP_RESOURCE_ORIGIN` 直接访问对外资源 API。不要使用沙盒内的 localhost。
+
+## 域名、网关与企业 MCP
+
+发布前在私有配置设置：
+
+- `MOTHERSHIP_URL=https://console.example.com`：控制台的真实 origin；反向代理到 Web 端口。
+- `WORKBENCH_DOMAIN=workbench.example.com`、`WORKBENCH_HTTP=false`、`WORKBENCH_PUBLIC_PORT=443`：为 `*.workbench.example.com` 配置 DNS/TLS。`WORKBENCH_PORT` 仍用内部主机监听端口，例如 3001。工作台反向代理到该端口，保留原始 `Host`，允许 WebSocket Upgrade，关闭响应缓冲。
+- `MOTHERSHIP_RESOURCE_ORIGIN=https://console.example.com`、`MOTHERSHIP_INTERNAL_HTTP=false`：沙盒通过受鉴权的 API 获取四类资源和调用网关；此域名必须能从沙盒解析并访问。
+- `MOTHERSHIP_MCP_ENDPOINTS`：源码模式可访问的已批准上游 JSON；`CONTAINER_MCP_ENDPOINTS`：容器模式能访问的同等端点。加入对应 `MOTHERSHIP_MCP_KEY_*` 后 configure 会传给主服务。凭据留在控制层，不下发企业上游密钥。自有 MCP 容器可用 Compose override 加入相同网络；不要把主机 localhost 写成容器里的 localhost。
+
+默认绑定适用于主机上的 TLS 反向代理。入口代理要覆盖客户端伪造的转发 IP 头。只运行一个 Mothership 实例；当前 MCP 会话保存在单进程内存中，尚不支持多副本共享会话。升级前备份数据库和节点数据；生产可设置 `APP_IMAGE`、`WEB_IMAGE`、`CLUSTER_IMAGE`、`DSH_IMAGE` 为自己的版本标签并发布到镜像仓库，逐环境验证后使用 digest 固定。此方案是单机部署，容量不等价于多节点高可用。
+
+## 数据、停止和更新
+
+五个具名卷分别保存 PostgreSQL、Cluster SQLite、节点 `/var/lib/docker`、节点 OpenSandbox SQLite 和 `/workspace`。卷名由 `POSTGRES_VOLUME`、`CLUSTER_VOLUME`、`DOCKER_VOLUME`、`OPENSANDBOX_VOLUME`、`WORKSPACE_VOLUME` 覆盖；同机第二套环境必须使用不同的项目名、卷名和端口。
+
+```sh
+./scripts/stack stop deps       # 或 stop all；停止，不删除数据
+./scripts/stack logs deps       # 或 logs all
+./scripts/stack up deps         # 或 up all；重新构建和启动
+# 原生 Compose，配置文件不要省略
+# docker compose --env-file deploy/private/compose.env -f compose.yaml ps -a
+```
+
+禁止在保留数据的环境执行 `down -v`。节点数据不再保存在容器可写层，重新创建节点容器后保留内部 Docker 数据；这不等于删除/重建成员沙盒后保留数据。默认 `SANDBOX_VERIFIED_PERSISTENCE=false`，沿用现有分配规则。启用该开关前必须为每个工作台准备可写且可重新挂载的 `/workspace/mothership/<workspace-id>`，验证 UID 1000 权限和停止/恢复。多节点还需要共享存储或明确的持久调度方案。
+
+备份 PostgreSQL 可使用 `docker compose ... exec -T postgres pg_dump -U mothership -Fc <数据库名>`。Cluster SQLite 和 OpenSandbox SQLite 使用在线一致性备份，或停止写入后连同其 WAL 一起复制；节点 Docker 数据必须先停止节点，再备份整个 Docker 卷和工作区卷。恢复时同时还原数据库、节点 Docker 数据、OpenSandbox SQLite 与原密钥，避免逻辑绑定指向已不存在的容器。
+
+## 当前本机体验
+
+本机迁移结果和回滚位置记录在 `docs/development-decisions.md`。账号不进入文档或 Git。入口继续使用 `http://localhost:39225`，工作台 39226，源码 API 39227；依赖使用 Compose，主服务通过 `bun run dev:stack` 运行。

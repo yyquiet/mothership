@@ -50,3 +50,18 @@
 独立 PostgreSQL 上 `bun test app` 通过 13 个用例（含插件 URL 回归测试），`bun run typecheck` 和 `bun run --cwd app build:web` 通过。浏览器验证管理员进入管理页，普通成员进入原生 DSH、选择项目助手与体验模型，确认模型请求含 Agent 指令和 Skill 目录、MCP 工具实际调用、回复显示在会话中。
 
 首批体验验证手选模型后才发消息，漏掉了标准会话的首次默认选择。新成员的授权清单和 DSH 模型列表已含网关模型，但原厂默认仍是未配置的 `deepseek-official/deepseek-flash`。中继在开放工作台前通过原生设置接口初始化无偏好的成员，跳过已保存偏好或可用的原厂默认，继续保留定制 Agent 和已有会话的模型选择。这样成员可以继续使用原生模型选择和保存功能。
+
+## 2026-11-24 Compose 部署
+
+| 问题 | 决策 |
+| --- | --- |
+| 主服务和 Cluster 从源码启动，PostgreSQL / 节点各自手工运行，缺少完整交付入口 | `compose.dependencies.yaml` 集中管理依赖；`compose.yaml` 通过 include 复用，增加 API、迁移 / 管理员初始化和 Nginx 前端。源代码开发只启动依赖，再用 `bun run dev:stack` 运行主服务。 |
+| 主服务没有静态前端托管，且工作台需要独立的 Cookie 和 WebSocket | 完整部署用 Nginx 服务 Vite 产物，同源 `/api` 转到 API；工作台保留独立监听器和域名，不修改 DSH。开发使用 Vite 的同源 API 代理。 |
+| DSH 在宿主 Docker 中构建后，DinD 节点仍看不到镜像 | 启动脚本比较两个 daemon 的 image ID，按需保存 / 导入镜像，再注册资源池和节点。可通过 `DSH_BUILD=false` 使用已经匹配源码的预构建镜像；本机热更新镜像的 10 个受维护 mjs 文件哈希与当前源码完全相同，因此沿用该镜像，没有顺便升级 DSH 或 Node 基础镜像。 |
+| Compose 网络下，嵌套沙盒把 `host.docker.internal` 经本机 DNS 解析到不可达地址 | 增加节点网络中的 runtime-proxy，沙盒通过固定的 DinD 网关访问，仅转发受平台鉴权的 `/api/runtime/`，不发布该端口。完整模式上游是容器 API，源码模式是 Docker Desktop 主机；生产可显式使用可达 HTTPS origin。 |
+| 体验模型和 MCP 目前是宿主临时脚本，直接删除会破坏已有演示资源 | 将固定回复模型与演示 MCP 放入可选 demo profile；真实 LiteLLM 成为统一依赖。保留现有别名和凭据，成员体验无需付费模型。正式部署配置真实 provider，并可关闭 demo。 |
+| 旧节点把约 29 GB 的 DinD 数据放在可写层，沙盒没有 `/data` 持久挂载 | 停止写入后完整迁移 Docker root、OpenSandbox SQLite 和工作区到具名卷；保留三个 provider ID。沿用原 vfs driver 与 172.17.0.1/16 bridge，避免新节点自动切换 driver 后看不到原容器。`SANDBOX_VERIFIED_PERSISTENCE` 保持 false，不把节点持久卷误称为成员重建持久化。 |
+| 节点停止后，原内部容器 restart policy 为 no | 迁移前把当前三个运行中的沙盒设为 unless-stopped，确保节点 daemon 恢复时重新启动。未改变平台停止 / 删除语义；新建沙盒的节点重启恢复仍须按实际节点策略验收。 |
+| 迁移不应重置账号、组织、发布资源或凭据 | 备份并恢复 PostgreSQL 与 Cluster SQLite，保留 Better Auth secret、Cluster 加密密钥、节点及上游凭据；原容器停止保留用于回滚。账号、秘密和备份只放被忽略的本机私有目录。 |
+
+部署命令、配置、TLS、持久化边界和备份要求见 [部署说明](deployment.md)。本机最终验收和回滚记录在迁移完成后补充。

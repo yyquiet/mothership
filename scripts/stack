@@ -33,14 +33,14 @@ case "$action" in
     local_id=$(docker image inspect --format "{{.Id}}" "$dsh_image")
     node_id=$(compose exec -T node docker image inspect --format "{{.Id}}" "$dsh_image" 2>/dev/null || true)
     if [ "$local_id" != "$node_id" ]; then
-    archive=$(mktemp "${TMPDIR:-/tmp}/mothership-dsh.XXXXXX")
-    trap 'rm -f "$archive"' EXIT HUP INT TERM
-    docker image save -o "$archive" "$dsh_image"
-    compose cp "$archive" node:/tmp/mothership-dsh.tar
-    compose exec -T node docker load -i /tmp/mothership-dsh.tar
-    compose exec -T node rm /tmp/mothership-dsh.tar
-    rm -f "$archive"
-    trap - EXIT HUP INT TERM
+      archive=$(mktemp "${TMPDIR:-/tmp}/mothership-dsh.XXXXXX")
+      trap 'rm -f "$archive"' EXIT HUP INT TERM
+      docker image save -o "$archive" "$dsh_image"
+      compose cp "$archive" node:/tmp/mothership-dsh.tar
+      compose exec -T node docker load -i /tmp/mothership-dsh.tar
+      compose exec -T node rm /tmp/mothership-dsh.tar
+      rm -f "$archive"
+      trap - EXIT HUP INT TERM
     fi
     compose up -d --wait
     ;;
