@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PageHeader } from "@mothership/ui";
 
 export { LoginPage } from "./login";
+export { ChangePasswordModal } from "./change-password";
 
 type Api = <T>(path: string, method?: string, value?: unknown) => Promise<T>;
 export type Organization = { id: string; name: string; active: boolean; role: "admin" | "member" };

@@ -40,7 +40,7 @@ mothership/
 
 | 包 | 业务归属 | 外部依赖 |
 | --- | --- | --- |
-| `identity` | 拥有账号、邀请、组织和成员关系；提供当前组织与角色的可信查询。组织管理和成员管理都属于此包 | Better Auth、PostgreSQL |
+| `identity` | 拥有账号、密码修改、邀请、组织和成员关系；提供当前组织与角色的可信查询。组织管理和成员管理都属于此包 | Better Auth、PostgreSQL |
 | `ui` | 浏览器专用主题、品牌和页面组件；根 Provider 统一控制登录、邀请、后台、成员入口及浮层，遵循[界面规范](../developer/ui-guidelines.md) | React、Ant Design、Ant Design Icons |
 | `sandboxes` | 拥有每个组织成员的逻辑环境、镜像分配和状态；判断成员可访问哪个实例，区分计算资源状态与 DSH 就绪 | opensandbox-cluster，通过包内 HTTP 客户端 |
 | `publications` | 拥有资源 ID、不可变发布版本、受众和成功的发布操作记录；功能包负责各自定义校验和授权接入 | PostgreSQL |

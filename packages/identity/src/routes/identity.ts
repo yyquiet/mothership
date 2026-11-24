@@ -20,10 +20,10 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
       if (error instanceof IdentityError) return status(error.status, { error: error.message });
     })
     .all("/api/auth/*", ({ request, status }) => {
-      // Expose only the session endpoints. New accounts are created inside invitation transactions.
+      // Expose only session and authenticated password changes; account creation stays invitation-only.
       const path = new URL(request.url).pathname;
       if (!(
-        (request.method === "POST" && ["/api/auth/sign-in/email", "/api/auth/sign-out"].includes(path)) ||
+        (request.method === "POST" && ["/api/auth/sign-in/email", "/api/auth/sign-out", "/api/auth/change-password"].includes(path)) ||
         (request.method === "GET" && path === "/api/auth/get-session")
       )) return status(404, { error: "Not found" });
       return auth.handler(request);

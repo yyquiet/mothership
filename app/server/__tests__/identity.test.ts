@@ -54,3 +54,46 @@ test.skipIf(!database)("invite-only accounts and tenant-scoped administration", 
   const members = await (await send(`/api/organizations/${first.id}/members`, undefined, cookie)).json() as { id: string }[];
   expect((await send(`/api/organizations/${first.id}/members/${members[0]!.id}`, { active: false }, rootCookie, "PATCH")).status).toBe(409);
 });
+
+test.skipIf(!database)("self-service password changes verify credentials and replace sessions", async () => {
+  if (!database) return;
+  const identity = createIdentityModule({ db: database.db, baseURL: "http://localhost", secret });
+  const app = createApp(identity.plugin);
+  const suffix = crypto.randomUUID();
+  const email = `password-member+${suffix}@example.test`;
+  const root = `password-root+${suffix}@example.test`;
+  const password = "original test password";
+  const newPassword = "replacement test password";
+  // Separate clients keep rate limiting from masking the credential validation cases.
+  let clientAddress = 10;
+  const send = (path: string, body?: unknown, cookie?: string, origin = "http://localhost") => app.handle(new Request(`http://localhost${path}`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { Origin: origin, "Content-Type": "application/json", "X-Forwarded-For": `192.0.2.${clientAddress++}`, ...(cookie ? { Cookie: cookie } : {}) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }));
+  const cookies = (response: Response) => response.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
+  await identity.bootstrapAdmin({ email: root, name: "Root", password });
+  const rootCookie = cookies(await send("/api/auth/sign-in/email", { email: root, password }));
+  const org = await (await send("/api/organizations", { name: "Password changes" }, rootCookie)).json() as { id: string };
+  const invitation = await (await send(`/api/organizations/${org.id}/invitations`, { email, role: "member" }, rootCookie)).json() as { token: string };
+  expect((await send("/api/invitations/accept", { token: invitation.token, name: "Member", password })).status).toBe(200);
+  const cookie = cookies(await send("/api/auth/sign-in/email", { email, password }));
+  const otherCookie = cookies(await send("/api/auth/sign-in/email", { email, password }));
+  const change = { currentPassword: password, newPassword, revokeOtherSessions: true };
+  expect((await send("/api/auth/change-password", change)).status).toBe(401);
+  expect((await send("/api/auth/change-password", { ...change, currentPassword: "incorrect password" }, cookie)).status).toBe(400);
+  for (const invalid of ["short", "p".repeat(129)]) {
+    expect((await send("/api/auth/change-password", { ...change, newPassword: invalid }, cookie)).status).toBe(400);
+  }
+  expect((await send("/api/auth/change-password", change, cookie, "https://untrusted.example")).status).toBe(403);
+  const updated = await send("/api/auth/change-password", change, cookie);
+  expect(updated.status).toBe(200);
+  expect((await send("/api/me", undefined, cookies(updated))).status).toBe(200);
+  expect((await send("/api/me", undefined, cookie)).status).toBe(401);
+  expect((await send("/api/me", undefined, otherCookie)).status).toBe(401);
+  expect((await send("/api/auth/sign-in/email", { email, password })).status).toBe(401);
+  expect((await send("/api/auth/sign-in/email", { email, password: newPassword })).status).toBe(200);
+  expect((await send("/api/auth/sign-in/email", { email: root, password })).status).toBe(200);
+  expect((await send("/api/auth/change-password", undefined, rootCookie)).status).toBe(404);
+  expect((await send("/api/auth/reset-password", { newPassword }, rootCookie)).status).toBe(404);
+});

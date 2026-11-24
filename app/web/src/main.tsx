@@ -3,14 +3,14 @@ import { McpPage } from "@mothership/mcp/web";
 import { SkillsPage } from "@mothership/skills/web";
 import { ModelsPage } from "@mothership/models/web";
 import { createRoot } from "react-dom/client";
-import { Alert, Button, Card, Drawer, Form, Input, Layout, Menu, Select, Space, Spin, Typography } from "antd";
+import { Alert, Button, Card, Drawer, Dropdown, Form, Input, Layout, Menu, Select, Space, Spin, Typography } from "antd";
 import { ThemeProvider, Brand, ApartmentOutlined, TeamOutlined, CloudServerOutlined, ApiOutlined, ReadOutlined,
-  LinkOutlined, RobotOutlined, ArrowUpOutlined, LogoutOutlined, MenuOutlined, UserOutlined } from "@mothership/ui";
+  LinkOutlined, RobotOutlined, ArrowUpOutlined, LogoutOutlined, MenuOutlined, UserOutlined, SettingOutlined, LockOutlined } from "@mothership/ui";
 import zhCN from "antd/locale/zh_CN";
 import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useNavigate, useRouterState } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { LoginPage, MembersPage, OrganizationsPage, type Organization } from "@mothership/identity/web";
+import { ChangePasswordModal, LoginPage, MembersPage, OrganizationsPage, type Organization } from "@mothership/identity/web";
 import { SandboxesPage } from "@mothership/sandboxes/web";
 import { ApiError, request } from "./api";
 import "./style.css";
@@ -124,6 +124,7 @@ function Workbench({ organizationId, enterAfterStart = false }: { organizationId
   </Card>;
 }
 
+/** Shares one console layout while showing role-specific navigation and content. */
 function Console({ page }: { page: Page }) {
   const client = useQueryClient();
   const navigate = useNavigate();
@@ -131,10 +132,11 @@ function Console({ page }: { page: Page }) {
   const organizations = useQuery({ queryKey: ["organizations"], queryFn: () => request<Organization[]>("/api/organizations"), enabled: !!actor.data });
   const [selection, setSelection] = useState(() => sessionStorage.getItem("mothership-organization"));
   const [menuOpen, setMenuOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const org = organizations.data?.find((item) => item.id === selection) ??
     (organizations.data?.length === 1 ? organizations.data[0] : undefined);
   const admin = actor.data?.platformAdmin || org?.role === "admin";
-  const current = actor.data?.platformAdmin && page === "/" && !org ? "/organizations" : page;
+  const current = !admin ? "/workbench" : actor.data?.platformAdmin && page === "/" && !org ? "/organizations" : page;
   const signOut = async () => {
     await request("/api/auth/sign-out", "POST", {});
     client.clear();
@@ -145,40 +147,40 @@ function Console({ page }: { page: Page }) {
   const selector = <Select className="organization-selector" aria-label="选择组织" placeholder="选择组织" value={org?.id}
     options={organizations.data?.map((item) => ({ value: item.id, label: item.name }))}
     onChange={(value) => { setSelection(value); sessionStorage.setItem("mothership-organization", value); }}/>;
-  if (!admin) return <main className="member">
-    <header className="member-header"><Brand/><Space wrap>{selector}<Button icon={<LogoutOutlined/>} onClick={() => void signOut()}>退出</Button></Space></header>
-    <div className="member-intro"><p className="shell-eyebrow">个人控制台</p><Typography.Title level={1}>开始你的下一步。</Typography.Title>
-      <Typography.Paragraph type="secondary">查看工作台状态，准备好后进入你的专属工作空间。</Typography.Paragraph></div>
-    {organizations.error && <Alert type="error" title={organizations.error.message}/>}
-    {org ? <Workbench key={org.id} organizationId={org.id} enterAfterStart/> :
-      <Alert type="info" title={organizations.data?.length ? "请选择组织" : "当前没有可访问的组织"}/>}
-  </main>;
-  const navigation = <Menu theme="dark" mode="inline" selectedKeys={[current]} onClick={({ key }) => {
+  const navigation = admin ? <Menu theme="dark" mode="inline" selectedKeys={[current]} onClick={({ key }) => {
     setMenuOpen(false); void navigate({ to: key as Page });
   }} items={[
     { type: "group", label: "组织与访问", children: (["/organizations", "/members", "/"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
     { type: "group", label: "企业资源", children: (["/models", "/skills", "/mcp", "/agents"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
-  ]}/>;
+  ]}/> : null;
   const sidebar = <><div className="sidebar-brand"><Brand/><span>企业 Agent 平台</span></div>
-    <nav aria-label="主导航">{navigation}</nav><div className="sidebar-note"><span className="sidebar-note-dot"/>共享能力 · 专属空间</div></>;
+    {admin && <nav aria-label="主导航">{navigation}</nav>}<div className="sidebar-note"><span className="sidebar-note-dot"/>共享能力 · 专属空间</div></>;
   return <Layout className="shell">
     <Layout.Sider className="shell-sidebar" width={240}>
       {sidebar}
     </Layout.Sider>
     <Drawer rootClassName="mobile-navigation" title={<Brand/>} placement="left" open={menuOpen} onClose={() => setMenuOpen(false)} size={268}>
-      <nav aria-label="手机导航">{navigation}</nav><div className="sidebar-note">共享能力 · 专属空间</div>
+      {admin && <nav aria-label="手机导航">{navigation}</nav>}<div className="sidebar-note">共享能力 · 专属空间</div>
     </Drawer>
     <Layout className="shell-main">
       <Layout.Header className="header"><div className="header-context"><Button className="mobile-menu-toggle" type="text" icon={<MenuOutlined/>}
-        aria-label="打开导航" onClick={() => setMenuOpen(true)}/><span className="header-breadcrumb">管理控制台<span>/</span><strong>{labels[current]}</strong></span></div>
+        aria-label="打开导航" onClick={() => setMenuOpen(true)}/><span className="header-breadcrumb">{admin ? "管理控制台" : "个人控制台"}<span>/</span><strong>{labels[current]}</strong></span></div>
         <div className="header-actions">{selector}<Button className="workbench-link" icon={<ArrowUpOutlined/>} onClick={() => void navigate({ to: "/workbench" })}>我的工作台</Button>
           <span className="header-account"><UserOutlined/><span title={actor.data.email}>{actor.data.email}</span></span>
-          <Button type="text" icon={<LogoutOutlined/>} aria-label="退出登录" onClick={() => void signOut()}/></div>
+          <Dropdown trigger={["click"]} placement="bottomRight" menu={{ items: [
+            { key: "password", label: "修改密码", icon: <LockOutlined/> },
+            { key: "sign-out", label: "退出登录", icon: <LogoutOutlined/> },
+          ], onClick: ({ key }) => { if (key === "password") setPasswordOpen(true); else if (key === "sign-out") void signOut(); } }}>
+            <Button type="text" icon={<SettingOutlined/>} aria-label="账号设置"/>
+          </Dropdown></div>
       </Layout.Header>
+      {passwordOpen && <ChangePasswordModal api={request} onClose={() => setPasswordOpen(false)}/>}
       <div className="shell-intro"><span className="shell-eyebrow">{org?.name ?? "团队与组织"}</span><p>{descriptions[current]}</p></div>
       <Layout.Content className="content">
         {organizations.error && <Alert type="error" title={organizations.error.message}/>}
-        {current === "/organizations" ? <OrganizationsPage api={request} organizations={
+        {!admin ? org ? <Workbench key={org.id} organizationId={org.id} enterAfterStart/> :
+          <Alert type="info" title={organizations.data?.length ? "请选择组织" : "当前没有可访问的组织"}/> :
+          current === "/organizations" ? <OrganizationsPage api={request} organizations={
           actor.data.platformAdmin ? organizations.data ?? [] : org ? [org] : []} platformAdmin={actor.data.platformAdmin}/> :
           !org ? <Alert type="info" title="请先选择组织"/> :
             !org.active && current !== "/members" ? <Alert type="warning" title="当前组织已停用"/> :

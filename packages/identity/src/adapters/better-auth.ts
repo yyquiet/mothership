@@ -9,6 +9,7 @@ export function createAuthFactory({ baseURL, secret }: Omit<IdentityDependencies
   return (connection: PostgresJsDatabase) => betterAuth({
     baseURL, secret, emailAndPassword: { enabled: true }, rateLimit: { enabled: true },
     database: drizzleAdapter(connection, { provider: "pg", schema: { user, session, account, verification } }),
-    advanced: { database: { generateId: () => crypto.randomUUID() } },
+    // Better Auth otherwise skips origin validation in test runtimes.
+    advanced: { disableOriginCheck: false, database: { generateId: () => crypto.randomUUID() } },
   });
 }
