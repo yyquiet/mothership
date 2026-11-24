@@ -1,0 +1,10 @@
+model_list:
+  - model_name: os.environ/MODEL_ALIAS
+    litellm_params:
+      model: os.environ/MODEL_ID
+      api_base: os.environ/MODEL_API_BASE
+      api_key: os.environ/MODEL_API_KEY
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+litellm_settings:
+  drop_params: true

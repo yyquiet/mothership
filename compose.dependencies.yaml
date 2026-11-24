@@ -1,0 +1,146 @@
+name: ${COMPOSE_PROJECT_NAME:-mothership}
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mothership
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack init}
+      POSTGRES_DB: ${POSTGRES_DB:-mothership}
+    ports: ["127.0.0.1:${POSTGRES_PORT:-15432}:5432"]
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U mothership -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  cluster:
+    image: ${CLUSTER_IMAGE:-mothership-cluster:local}
+    build: ./packages/opensandbox-cluster
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8080
+      DATABASE_PATH: /data/cluster.sqlite
+      CLUSTER_SERVICE_API_KEY: ${CLUSTER_KEY:?run scripts/stack init}
+      SERVER_API_KEY_ENCRYPTION_KEY: ${CLUSTER_ENCRYPTION_KEY:?run scripts/stack init}
+      FRP_PUBLIC_ADDRESS: localhost
+      FRP_TOKEN: ${FRP_TOKEN:?run scripts/stack init}
+      LOG_FORMAT: json
+      LOG_DIR: /data/logs
+    ports: ["127.0.0.1:${CLUSTER_PORT:-19228}:8080"]
+    volumes: ["cluster:/data"]
+    healthcheck:
+      test: [CMD, bun, -e, "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  node:
+    image: ghcr.io/yyquiet/opensandbox-server:v0.3.0
+    privileged: true
+    cgroup: host
+    command: [opensandbox-server, --config, /etc/opensandbox/sandbox.toml]
+    restart: unless-stopped
+    stop_grace_period: 60s
+    ports:
+      - "127.0.0.1:${NODE_PORT:-19229}:8080"
+      - "127.0.0.1:${SANDBOX_PORT_MIN:-19230}-${SANDBOX_PORT_MAX:-19330}:${SANDBOX_PORT_MIN:-19230}-${SANDBOX_PORT_MAX:-19330}"
+    volumes:
+      - docker:/var/lib/docker
+      - opensandbox:/root/.opensandbox
+      - workspace:/workspace
+      - ./deploy/daemon.json:/etc/docker/daemon.json:ro
+      - ./deploy/sandbox.toml:/etc/opensandbox/sandbox.toml:ro
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    healthcheck:
+      test: [CMD-SHELL, "curl -fsS http://127.0.0.1:8080/health >/dev/null && docker info >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 15s
+
+  gateway:
+    image: ghcr.io/berriai/litellm:v1.93.0
+    command: [--config, /app/config.yaml, --port, "4000", --num_workers, "1"]
+    restart: unless-stopped
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_API_KEY:?run scripts/stack init}
+      MODEL_ALIAS: ${MODEL_ALIAS:-enterprise/assistant}
+      MODEL_ID: ${MODEL_ID:-deepseek/deepseek-chat}
+      MODEL_API_BASE: ${MODEL_API_BASE:-https://api.deepseek.com/v1}
+      MODEL_API_KEY: ${MODEL_API_KEY:-}
+      LITELLM_TELEMETRY: "False"
+    ports: ["127.0.0.1:${GATEWAY_PORT:-14000}:4000"]
+    volumes: ["./deploy/litellm.yaml:/app/config.yaml:ro"]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  demo:
+    profiles: [demo]
+    image: oven/bun:1.4.3
+    restart: unless-stopped
+    command: [bun, /demo/upstream.ts]
+    environment:
+      DEMO_KEY: ${MODEL_API_KEY:-}
+      MCP_KEY: ${MOTHERSHIP_MCP_KEY_PREVIEW:-}
+    ports: ["127.0.0.1:${DEMO_PORT:-39224}:8080"]
+    volumes: ["./deploy/demo-upstream.ts:/demo/upstream.ts:ro"]
+    healthcheck:
+      test: [CMD, bun, -e, "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  runtime-proxy:
+    image: oven/bun:1.4.3
+    restart: unless-stopped
+    network_mode: service:node
+    depends_on:
+      node: { condition: service_healthy }
+    command: [bun, /proxy/runtime-proxy.ts]
+    environment:
+      RUNTIME_UPSTREAM: http://${DEV_HOST_ADDRESS:-host.docker.internal}:${API_PORT:-3000}
+    volumes: ["./deploy/runtime-proxy.ts:/proxy/runtime-proxy.ts:ro"]
+    healthcheck:
+      test: [CMD, bun, -e, "fetch('http://127.0.0.1:3002/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  cluster-init:
+    image: oven/bun:1.4.3
+    restart: "no"
+    depends_on:
+      cluster: { condition: service_healthy }
+      node: { condition: service_healthy }
+    command: [bun, /init/cluster-init.ts]
+    environment:
+      CLUSTER_URL: http://cluster:8080
+      CLUSTER_KEY: ${CLUSTER_KEY}
+      CLUSTER_POOL: ${CLUSTER_POOL:-default}
+      NODE_ID: ${NODE_ID:-local-node}
+      NODE_KEY: ${NODE_KEY:?run scripts/stack init}
+      NODE_URL: http://node:8080
+      NODE_CPU: ${NODE_CPU:-8}
+      NODE_MEMORY_MB: ${NODE_MEMORY_MB:-16384}
+      NODE_DISK_GB: ${NODE_DISK_GB:-100}
+    volumes: ["./deploy/cluster-init.ts:/init/cluster-init.ts:ro"]
+
+volumes:
+  postgres:
+    name: ${POSTGRES_VOLUME:-mothership-postgres}
+  cluster:
+    name: ${CLUSTER_VOLUME:-mothership-cluster}
+  docker:
+    name: ${DOCKER_VOLUME:-mothership-docker}
+  opensandbox:
+    name: ${OPENSANDBOX_VOLUME:-mothership-opensandbox}
+  workspace:
+    name: ${WORKSPACE_VOLUME:-mothership-workspace}

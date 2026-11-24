@@ -3,12 +3,23 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "types": ["bun"],
+    "types": [
+      "bun"
+    ],
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
     "jsx": "react-jsx"
   },
-  "include": ["app/**/*.ts", "app/**/*.tsx", "packages/*/src/**/*.ts", "packages/*/web/**/*.tsx"],
-  "exclude": ["packages/opensandbox-cluster", "**/node_modules"]
+  "include": [
+    "app/**/*.ts",
+    "app/**/*.tsx",
+    "packages/*/src/**/*.ts",
+    "packages/*/web/**/*.tsx",
+    "deploy/*.ts"
+  ],
+  "exclude": [
+    "packages/opensandbox-cluster",
+    "**/node_modules"
+  ]
 }

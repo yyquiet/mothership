@@ -7,3 +7,7 @@ coverage/
 .env.*
 !.env.example
 node_modules
+deploy/private/
+deploy/app.env
+deploy/sandbox.toml
+deploy/daemon.json
