@@ -65,3 +65,34 @@
 | 迁移不应重置账号、组织、发布资源或凭据 | 备份并恢复 PostgreSQL 与 Cluster SQLite，保留 Better Auth secret、Cluster 加密密钥、节点及上游凭据；原容器停止保留用于回滚。账号、秘密和备份只放被忽略的本机私有目录。 |
 
 部署命令、配置、TLS、持久化边界和备份要求见 [部署说明](deployment.md)。本机最终验收和回滚记录在迁移完成后补充。
+
+### 部署验收与本机切换结果
+
+2026-11-24，本机已切换到仅依赖 Compose 模式，入口保留 `http://localhost:39225`，工作台 39226、源码 API 39227。Bun watcher 与 Vite 由 `bun run dev:stack` 同等脚本启动，后台进程 PID 保存在原体验目录的 `compose-dev.pid`。原账号与新生成配置的管理员身份一致；体验账号文件已复制到被 Git 忽略的 `deploy/private/体验账号.md`。
+
+- 六个依赖容器（PostgreSQL、Cluster、OpenSandbox 节点、LiteLLM、demo、runtime-proxy）均健康；未运行容器版主服务或 Nginx。旧 `mothership-preview-postgres` / `mothership-preview-node` 已停止，保留用于回滚；Fenix 服务未改动。
+- 恢复后仍有 4 个账号、2 个组织、3 个工作台，三个 provider ID 均未变化。三个 DSH 诊断均为 ready / current，清单均有 1 个模型、1 个 Skill、1 个 MCP 和 2 个 Agent。普通成员重新登录、原生模型目录、Agent 目录及 HTTP / WebSocket 均通过。
+- 从原成员沙盒经新 runtime-proxy、源码 API、真实 LiteLLM 容器完成固定回复的 SSE 请求、MCP 初始化和工具调用；无凭据的清单请求被拒绝，代理不能访问组织管理 API。没有调用付费模型。
+- 使用隔离的空白数据卷、默认 172.30.0.1 网桥和独立端口验证完整 Compose：迁移、管理员、前端、新组织邀请、新成员沙盒、DSH 交接、HTML、WebSocket 和资源回调均通过。构建了 API / Web / Cluster 镜像；DSH 使用与源码哈希一致的预构建热更新镜像。两个临时验收项目及其卷已清理。
+- `bun run typecheck`、`bun run --cwd app build:web`、两种 `docker compose config --quiet`、Shell 语法与 diff 检查通过。在 Compose PostgreSQL 的独立 `mothership_compose_test` 库运行迁移和 `bun test app`，17 pass / 0 fail。Vite 仍有既有首包体积提醒。
+
+验收中修正了两个启动问题：Bun 的 `--cwd app` 会影响相对 env 文件路径，因此开发脚本统一使用绝对路径；依赖模式没有长期服务依赖初始化任务，Compose `--wait` 会把已成功退出的任务当作未运行，因此先以 `run --rm` 执行注册，再等待长期服务。迁入的五个已有卷设置 `EXTERNAL_VOLUMES=true`，避免误删和重复创建。
+
+### 本机备份与回滚
+
+备份目录由 `deploy/private/backup-current` 指向，包含 PostgreSQL 迁移前最终 dump、Cluster 最终 SQLite、原部署密钥和三个沙盒的 `/data` 压缩包。原节点容器还保留完整旧 DinD 数据，因此当前额外保留约 29 GB 的旧副本。新运行数据在 `mothership-postgres`、`mothership-cluster`、`mothership-docker`、`mothership-opensandbox`、`mothership-workspace` 中。私有配置及备份均未提交 Git。
+
+回滚前先备份新环境：切换后的新操作只在新 PostgreSQL 中，直接启动旧库会回到切换时的状态。停止源码进程和新依赖后，才能启用旧容器，避免端口和同一沙盒实例同时运行：
+
+```sh
+preview=$(cat /private/tmp/mothership-preview-current)
+kill -TERM "$(cat "$preview/compose-dev.pid")"
+./scripts/stack stop deps
+docker start mothership-preview-postgres mothership-preview-node
+# 若切换后有新业务数据，先把最新 dump 恢复到旧 PostgreSQL，再启动旧主服务。
+node "$preview/launch.cjs" "$preview" cluster "$PWD/packages/opensandbox-cluster" "$(command -v bun)" --env-file="$preview/cluster.env" src/index.ts
+node "$preview/launch.cjs" "$preview" api "$PWD" "$(command -v bun)" --env-file="$preview/demo.env" app/server/main.ts
+node "$preview/launch.cjs" "$preview" upstream "$PWD" "$(command -v bun)" --env-file="$preview/demo.env" "$preview/preview.ts"
+```
+
+正常继续使用新方案无需执行回滚。依赖启动 `./scripts/stack up deps`，主服务启动 `bun run dev:stack`；已有匹配镜像可用 `DSH_BUILD=false` 跳过重复构建。Node daemon 的备份和恢复必须保持同一 storage driver；卷持久化不替代成员沙盒的重建 / 租期和节点重启恢复策略。
