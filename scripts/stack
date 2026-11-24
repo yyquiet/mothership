@@ -9,8 +9,11 @@ compose_file=compose.dependencies.yaml
 if [ "$mode" = all ]; then compose_file=compose.yaml; fi
 compose() { docker compose --env-file "$STACK_ENV" -f "$compose_file" "$@"; }
 configure() {
+  # Resolve on the outer daemon; nested Docker DNS may not preserve this special name.
+  export STACK_DEV_HOST_ADDRESS
+  STACK_DEV_HOST_ADDRESS=$(docker run --rm --add-host host.docker.internal:host-gateway oven/bun:1.4.3 bun -e 'import {lookup} from "node:dns/promises"; console.log((await lookup("host.docker.internal",{family:4})).address)')
   if command -v bun >/dev/null 2>&1; then bun deploy/configure.ts "$@";
-  else docker run --rm --user "$(id -u):$(id -g)" -e STACK_ENV -v "$PWD:/repo" -w /repo oven/bun:1.4.3 bun deploy/configure.ts "$@"; fi
+  else docker run --rm --user "$(id -u):$(id -g)" -e STACK_ENV -e STACK_DEV_HOST_ADDRESS -v "$PWD:/repo" -w /repo oven/bun:1.4.3 bun deploy/configure.ts "$@"; fi
 }
 case "$action" in
   init) shift; configure "$@" ;;
@@ -18,17 +21,18 @@ case "$action" in
   up)
     if [ "$mode" != deps ] && [ "$mode" != all ]; then echo 'Use up deps or up all' >&2; exit 1; fi
     compose config --quiet
-    compose build
+    if [ "${STACK_BUILD:-true}" = true ]; then compose build; fi
     # Read a single non-secret value without evaluating operator-owned env as shell code.
     dsh_image=$(sed -n "s/^DSH_IMAGE='\([^']*\)'$/\1/p" "$STACK_ENV")
     test -n "$dsh_image"
-    if [ "${DSH_BUILD:-true}" = true ]; then
+    if [ "${DSH_BUILD:-${STACK_BUILD:-true}}" = true ]; then
       docker build -t "$dsh_image" packages/dsh-integration/image
     else
       docker image inspect "$dsh_image" >/dev/null
     fi
     compose up -d --wait postgres node cluster gateway
-    if docker compose --env-file "$STACK_ENV" -f "$compose_file" config --services | grep -q '^demo$'; then compose up -d --wait demo; fi
+    demo_service=
+    if docker compose --env-file "$STACK_ENV" -f "$compose_file" config --services | grep -q '^demo$'; then compose up -d --wait demo; demo_service=demo; fi
     # Transfer across the separate DinD daemon; a host image is invisible inside the node.
     local_id=$(docker image inspect --format "{{.Id}}" "$dsh_image")
     node_id=$(compose exec -T node docker image inspect --format "{{.Id}}" "$dsh_image" 2>/dev/null || true)
@@ -42,7 +46,12 @@ case "$action" in
       rm -f "$archive"
       trap - EXIT HUP INT TERM
     fi
-    compose up -d --wait
+    if [ "$mode" = deps ]; then
+      compose run --rm cluster-init
+      compose up -d --wait --remove-orphans postgres node cluster gateway runtime-proxy ${demo_service:+demo}
+    else
+      compose up -d --wait --remove-orphans
+    fi
     ;;
   status) compose ps -a ;;
   stop) compose stop ;;

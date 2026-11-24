@@ -135,12 +135,17 @@ services:
 
 volumes:
   postgres:
+    external: ${EXTERNAL_VOLUMES:-false}
     name: ${POSTGRES_VOLUME:-mothership-postgres}
   cluster:
+    external: ${EXTERNAL_VOLUMES:-false}
     name: ${CLUSTER_VOLUME:-mothership-cluster}
   docker:
+    external: ${EXTERNAL_VOLUMES:-false}
     name: ${DOCKER_VOLUME:-mothership-docker}
   opensandbox:
+    external: ${EXTERNAL_VOLUMES:-false}
     name: ${OPENSANDBOX_VOLUME:-mothership-opensandbox}
   workspace:
+    external: ${EXTERNAL_VOLUMES:-false}
     name: ${WORKSPACE_VOLUME:-mothership-workspace}

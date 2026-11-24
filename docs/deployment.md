@@ -21,11 +21,11 @@
 ./scripts/stack status all
 ```
 
-打开 `http://localhost:5173`，账号查看本机 `deploy/app.env` 中的 `ADMIN_EMAIL` / `ADMIN_PASSWORD`。初始密码随机生成，不输出到终端。后续账号通过管理页邀请。默认上游是 DeepSeek；要使用其他供应商，修改 `MODEL_ALIAS`、`MODEL_ID`、`MODEL_API_BASE`、`MODEL_API_KEY`，或扩展 `deploy/litellm.yaml`。`MODEL_ID` 使用 LiteLLM 的 provider/model 格式。多个模型同时调整 `LITELLM_MODELS` 和 LiteLLM model_list；可在私有配置设置逗号分隔的 `LITELLM_MODELS`；默认使用 `MODEL_ALIAS` 单模型目录。
+打开 `http://localhost:5173`，账号查看本机 `deploy/app.env` 中的 `ADMIN_EMAIL` / `ADMIN_PASSWORD`。初始密码随机生成，不输出到终端。后续账号通过管理页邀请。登录后创建组织、授权模型目录、发布企业资源并分配成员沙盒；部署本身不会自动创建组织或开放资源。默认上游是 DeepSeek；要使用其他供应商，修改 `MODEL_ALIAS`、`MODEL_ID`、`MODEL_API_BASE`、`MODEL_API_KEY`，或扩展 `deploy/litellm.yaml`。`MODEL_ID` 使用 LiteLLM 的 provider/model 格式。默认使用 `MODEL_ALIAS` 单模型目录。多个模型需要同时扩展 LiteLLM model_list，并在私有配置设置逗号分隔的 `LITELLM_MODELS`。
 
 零费用体验或本地验证可以用 `./scripts/stack init --demo`，其余命令相同。该模式启用 `demo` profile：LiteLLM 转发固定回复的 `preview/assistant`，并提供一个演示 MCP；它不代表真实模型能力或真实企业 MCP。正式接入时关闭 `COMPOSE_PROFILES` 的 `demo`、填写真实上游，删除演示 MCP 配置，再 configure 和重启。
 
-启动脚本负责：构建 Cluster / 主服务（完整模式）、构建 DSH 镜像、启动依赖并等待健康、把 DSH 镜像导入节点内部独立的 Docker daemon、幂等注册资源池与节点，最后执行迁移、管理员初始化和主服务启动。首次构建需要联网下载依赖和镜像。DSH 使用已固定的上游版本，定义在 `packages/dsh-integration/image/Dockerfile`。只在宿主 Docker 中构建镜像不能让节点使用它，因此镜像导入不能省略。已在宿主机准备好匹配源码的预构建 DSH 镜像时，可以用 `DSH_BUILD=false ./scripts/stack up all`（或 deps）跳过 DSH 构建；节点中已有相同 image ID 则跳过导入。
+启动脚本负责：构建 Cluster / 主服务（完整模式）、构建 DSH 镜像、启动依赖并等待健康、把 DSH 镜像导入节点内部独立的 Docker daemon、幂等注册资源池与节点，最后执行迁移、管理员初始化和主服务启动。首次构建需要联网下载依赖和镜像。DSH 使用已固定的上游版本，定义在 `packages/dsh-integration/image/Dockerfile`。只在宿主 Docker 中构建镜像不能让节点使用它，因此镜像导入不能省略。已准备好全部预构建镜像时，用 `STACK_BUILD=false ./scripts/stack up all` 跳过构建（镜像须先 pull / load）。只准备好匹配源码的预构建 DSH 镜像时，可以用 `DSH_BUILD=false ./scripts/stack up all`（或 deps）跳过 DSH 构建；节点中已有相同 image ID 则跳过导入。
 
 `init` 不覆盖已有配置。私有文件 `deploy/private/compose.env`、`deploy/app.env`、`deploy/sandbox.toml`、`deploy/daemon.json` 被 Git 和构建上下文排除。修改私有配置的格式为 `KEY='value'`，再运行 `configure` 派生配置。不要只改生成的 app.env 或 TOML；下次 configure 会重写。保留已有 `BETTER_AUTH_SECRET`、`CLUSTER_ENCRYPTION_KEY` 和各服务密钥，否则现有会话、沙盒凭据和节点加密数据无法继续使用。
 
@@ -52,7 +52,7 @@ bun run dev:stack
 | 演示上游 | 39224 | 仅 demo profile |
 | 节点端口池 | 19230–19330 | 内部沙盒映射，应用经 Cluster 访问 |
 
-依赖端口只绑定主机 `127.0.0.1`。完整模式容器用服务名访问 PostgreSQL / Cluster / 网关；源码主服务使用映射端口。OpenSandbox 返回节点 DNS 名 `node`，Cluster 能在 Compose 网络中解析。沙盒通过节点内的 runtime-proxy 回调，仅转发 `/api/runtime/`，端口不发布到主机。默认 DinD 网关 `172.30.0.1:3002` 由 `SANDBOX_BRIDGE_CIDR` 配置；完整模式代理到容器主服务，开发模式代理到主机。Docker Desktop 使用 `host.docker.internal`，Linux 在私有配置设 `DEV_HOST_ADDRESS` 为节点容器可访问的主机 IP。开发 API 绑定 `0.0.0.0` 以接收节点代理请求；开发机应使用受控网络。生产可以用可达的 HTTPS `MOTHERSHIP_RESOURCE_ORIGIN` 直接访问对外资源 API。不要使用沙盒内的 localhost。
+依赖端口只绑定主机 `127.0.0.1`。完整模式容器用服务名访问 PostgreSQL / Cluster / 网关；源码主服务使用映射端口。OpenSandbox 返回节点 DNS 名 `node`，Cluster 能在 Compose 网络中解析。沙盒通过节点内的 runtime-proxy 回调，仅转发 `/api/runtime/`，端口不发布到主机。默认 DinD 网关 `172.30.0.1:3002` 由 `SANDBOX_BRIDGE_CIDR` 配置；完整模式代理到容器主服务，开发模式代理到主机。配置脚本通过外层 Docker 的 host-gateway 解析主机地址并保存到 `DEV_HOST_ADDRESS`，避免嵌套 DNS 差异。主机网络变化时可手动修改该值并 configure；Linux 也可使用节点容器可访问的主机 LAN 地址。开发 API 绑定 `0.0.0.0` 以接收节点代理请求；开发机应使用受控网络。生产可以用可达的 HTTPS `MOTHERSHIP_RESOURCE_ORIGIN` 直接访问对外资源 API。不要使用沙盒内的 localhost。
 
 ## 域名、网关与企业 MCP
 
@@ -67,7 +67,7 @@ bun run dev:stack
 
 ## 数据、停止和更新
 
-五个具名卷分别保存 PostgreSQL、Cluster SQLite、节点 `/var/lib/docker`、节点 OpenSandbox SQLite 和 `/workspace`。卷名由 `POSTGRES_VOLUME`、`CLUSTER_VOLUME`、`DOCKER_VOLUME`、`OPENSANDBOX_VOLUME`、`WORKSPACE_VOLUME` 覆盖；同机第二套环境必须使用不同的项目名、卷名和端口。
+五个具名卷分别保存 PostgreSQL、Cluster SQLite、节点 `/var/lib/docker`、节点 OpenSandbox SQLite 和 `/workspace`。卷名由 `POSTGRES_VOLUME`、`CLUSTER_VOLUME`、`DOCKER_VOLUME`、`OPENSANDBOX_VOLUME`、`WORKSPACE_VOLUME` 覆盖；同机第二套环境必须使用不同的项目名、卷名和端口。接管已存在的五个卷时设置 `EXTERNAL_VOLUMES=true`，卷须事先准备好；默认由 Compose 创建卷。
 
 ```sh
 ./scripts/stack stop deps       # 或 stop all；停止，不删除数据

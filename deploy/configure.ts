@@ -6,7 +6,7 @@ export async function configure(input: Record<string, string> = {}) {
   const secret = () => crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
   const demo = input.COMPOSE_PROFILES === "demo";
   const values: Record<string, string> = {
-    COMPOSE_PROJECT_NAME: "mothership", COMPOSE_PROFILES: "", APP_BIND: "127.0.0.1",
+    DEV_HOST_ADDRESS: process.env.STACK_DEV_HOST_ADDRESS ?? "host.docker.internal", COMPOSE_PROJECT_NAME: "mothership", COMPOSE_PROFILES: "", APP_BIND: "127.0.0.1",
     WEB_PORT: "5173", API_PORT: "3000", WORKBENCH_PORT: "3001", WORKBENCH_PUBLIC_PORT: "3001", POSTGRES_PORT: "15432",
     CLUSTER_PORT: "19228", NODE_PORT: "19229", GATEWAY_PORT: "14000", DEMO_PORT: "39224",
     SANDBOX_BRIDGE_CIDR: "172.30.0.1/24", SANDBOX_PORT_MIN: "19230", SANDBOX_PORT_MAX: "19330",
