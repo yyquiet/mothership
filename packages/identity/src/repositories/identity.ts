@@ -41,6 +41,10 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
     async accountByEmail(email: string) {
       return (await db.select().from(user).where(eq(user.email, email)))[0];
     },
+    async updateAccountName(id: string, name: string) {
+      return (await db.update(user).set({ name, updatedAt: new Date() }).where(eq(user.id, id))
+        .returning({ id: user.id, name: user.name }))[0];
+    },
     addPlatformAdmin: (userId: string) => db.insert(platformAdmin).values({ userId }),
     allOrganizations: () => db.select({ ...organizationFields, role: sql<Role>`'admin'` }).from(organization),
     organizationsFor(userId: string) {

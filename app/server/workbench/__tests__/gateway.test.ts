@@ -33,7 +33,7 @@ test("workbench waits for DSH readiness, authenticates browser connections and c
   await listen.stop(true);
   const workbench = createWorkbench({
     identity: { actor: async (headers) => !suspended && headers.get("cookie") === "session=member" ?
-      { userId: "member", email: "member@example.test", platformAdmin: false } : null },
+      { userId: "member", email: "member@example.test", name: "Member", platformAdmin: false } : null },
     workspaces: {
       ownedTarget: async (_, org, workspace) => org === orgId && workspace === id ? target : null,
       adminTarget: async () => { throw new Error("Admin actions not used in a member handoff"); },

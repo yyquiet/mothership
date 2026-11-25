@@ -1,0 +1,32 @@
+import { Alert, Form, Input, Modal } from "antd";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+
+/** Renames the signed-in account and refreshes its name in the console and member lists. */
+export function ChangeNameModal({ api, name, onClose }: {
+  api: <T>(path: string, method?: string, data?: unknown) => Promise<T>;
+  name: string;
+  onClose: () => void;
+}) {
+  const client = useQueryClient();
+  const change = useMutation({
+    mutationFn: ({ name }: { name: string }) => api("/api/me", "PATCH", { name: name.trim() }),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["me"] }),
+        client.invalidateQueries({ queryKey: ["members"] }),
+      ]);
+      onClose();
+    },
+  });
+  return <Modal open title="修改姓名" onCancel={onClose} okText="保存" confirmLoading={change.isPending}
+    okButtonProps={{ form: "change-name", htmlType: "submit" }} cancelButtonProps={{ disabled: change.isPending }}
+    closable={!change.isPending} mask={{ closable: !change.isPending }} keyboard={!change.isPending}>
+    <Form<{ name: string }> id="change-name" name="change-name" layout="vertical" initialValues={{ name }}
+      disabled={change.isPending} onFinish={(values) => change.mutate(values)}>
+      <Form.Item name="name" label="姓名" rules={[{ required: true, whitespace: true, message: "请输入姓名" }]}>
+        <Input maxLength={120} autoComplete="name" autoFocus/>
+      </Form.Item>
+      {change.error && <Alert type="error" role="alert" title="修改未成功" description={change.error.message}/>}
+    </Form>
+  </Modal>;
+}

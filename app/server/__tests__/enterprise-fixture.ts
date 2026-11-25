@@ -35,7 +35,10 @@ export async function enterpriseFixture(db: PostgresJsDatabase) {
     body: { token, name: "Subscriber", password },
   })).json() as { id: string };
   const signInMember = async () => {
-    const response = await request(identity.plugin, "/api/auth/sign-in/email", { body: { email: subscriber, password } });
+    // Separate login clients keep credential throttling from masking session assertions.
+    const response = await request(identity.plugin, "/api/auth/sign-in/email", {
+      body: { email: subscriber, password }, headers: { "X-Forwarded-For": `198.51.100.${client++}` },
+    });
     if (!response.ok) throw new Error("Test member sign-in failed: " + response.status);
     return response.headers.getSetCookie().map((line) => line.split(";")[0]).join("; ");
   };

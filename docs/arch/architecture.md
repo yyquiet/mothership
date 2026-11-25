@@ -40,7 +40,7 @@ mothership/
 
 | 包 | 业务归属 | 外部依赖 |
 | --- | --- | --- |
-| `identity` | 拥有账号、密码修改、邀请、组织和成员关系；提供当前组织与角色的可信查询。组织管理和成员管理都属于此包 | Better Auth、PostgreSQL |
+| `identity` | 拥有账号、姓名与密码修改、邀请、组织和成员关系；提供当前组织与角色的可信查询。组织管理和成员管理都属于此包 | Better Auth、PostgreSQL |
 | `ui` | 浏览器专用主题、品牌和页面组件；根 Provider 统一控制登录、邀请、后台、成员入口及浮层，遵循[界面规范](../developer/ui-guidelines.md) | React、Ant Design、Ant Design Icons |
 | `sandboxes` | 拥有每个组织成员的逻辑环境、镜像分配和状态；判断成员可访问哪个实例，区分计算资源状态与 DSH 就绪 | opensandbox-cluster，通过包内 HTTP 客户端 |
 | `publications` | 拥有资源 ID、不可变发布版本、受众和成功的发布操作记录；功能包负责各自定义校验和授权接入 | PostgreSQL |
@@ -59,3 +59,7 @@ mothership/
 - 平台服务和 DSH 分开运行。DSH 的版本适配、企业资源清单和镜像集成由 `dsh-integration` 负责；企业上游密钥留在控制层与网关侧。
 
 模块装配、服务端分层、资源 ID 和测试约定见[开发规范](../developer/development.md)，运行配置见[部署与运维](../operations/deployment.md)。
+
+## 邀请与成员
+
+账号在平台内共享，成员关系归属组织。生成邀请时，服务端拒绝重复邀请已有成员；已停用的成员应在成员列表恢复。邀请页面通过有效令牌预览受邀邮箱、组织与账号状态：新用户创建账号并加入，已有账号登录后加入，已登录受邀账号可直接确认加入。切换账号保留邀请链接，不需要另开标签页。

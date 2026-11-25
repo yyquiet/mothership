@@ -3,14 +3,14 @@ import { McpPage } from "@mothership/mcp/web";
 import { SkillsPage } from "@mothership/skills/web";
 import { ModelsPage } from "@mothership/models/web";
 import { createRoot } from "react-dom/client";
-import { Alert, Button, Card, Drawer, Dropdown, Form, Input, Layout, Menu, Select, Space, Spin, Typography } from "antd";
+import { Alert, Button, Card, Drawer, Dropdown, Layout, Menu, Select, Space, Spin, Typography } from "antd";
 import { ThemeProvider, Brand, ApartmentOutlined, TeamOutlined, CloudServerOutlined, ApiOutlined, ReadOutlined,
   LinkOutlined, RobotOutlined, ArrowUpOutlined, LogoutOutlined, MenuOutlined, UserOutlined, SettingOutlined, LockOutlined } from "@mothership/ui";
 import zhCN from "antd/locale/zh_CN";
 import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useNavigate, useRouterState } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { ChangePasswordModal, LoginPage, MembersPage, OrganizationsPage, type Organization } from "@mothership/identity/web";
+import { ChangeNameModal, ChangePasswordModal, InvitationPage, LoginPage, MembersPage, OrganizationsPage, type Organization } from "@mothership/identity/web";
 import { SandboxesPage } from "@mothership/sandboxes/web";
 import { ApiError, request } from "./api";
 import "./style.css";
@@ -28,7 +28,7 @@ const descriptions: Record<keyof typeof labels, string> = {
 const icons = { "/organizations": <ApartmentOutlined/>, "/members": <TeamOutlined/>, "/": <CloudServerOutlined/>,
   "/models": <ApiOutlined/>, "/skills": <ReadOutlined/>, "/mcp": <LinkOutlined/>, "/agents": <RobotOutlined/>, "/workbench": <ArrowUpOutlined/> };
 type Page = keyof typeof labels;
-type Actor = { userId: string; email: string; platformAdmin: boolean };
+type Actor = { userId: string; email: string; name: string; platformAdmin: boolean };
 
 function Login() {
   const client = useQueryClient();
@@ -36,24 +36,7 @@ function Login() {
 }
 
 function Invitation() {
-  const [token] = useState(() => location.hash.slice(1));
-  const [accepted, setAccepted] = useState(false);
-  const actor = useQuery({ queryKey: ["me"], queryFn: () => request<Actor>("/api/me"), retry: false });
-  const invite = useMutation({ mutationFn: (input: { name?: string; password?: string }) =>
-    request("/api/invitations/accept", "POST", { token, ...input }),
-    onSuccess: () => { history.replaceState(null, "", "/invite"); setAccepted(true); } });
-  return <main className="auth-page"><header className="auth-brand"><Brand/></header><Card className="auth" title="接受组织邀请">
-    {accepted ? <Alert type="success" title="已加入组织" action={<Button href="/">进入平台</Button>}/> :
-      !token ? <Alert type="warning" title="邀请链接无效"/> : <Form layout="vertical" onFinish={(values) => invite.mutate(values)}>
-        {actor.data ? <Typography.Paragraph>使用当前账号 {actor.data.email} 加入。</Typography.Paragraph> : <>
-          <Form.Item name="name" label="姓名" rules={[{ required: true }]}><Input/></Form.Item>
-          <Form.Item name="password" label="设置密码" rules={[{ required: true, min: 8 }]}><Input.Password autoComplete="new-password"/></Form.Item>
-        </>}
-        {invite.error && <Alert type="error" title={invite.error.message}/>}
-        <Button type="primary" htmlType="submit" loading={invite.isPending} block>接受邀请</Button>
-        {!actor.data && <Typography.Paragraph>已有账号时，请在另一个标签页登录后刷新此页。</Typography.Paragraph>}
-      </Form>}
-  </Card></main>;
+  return <InvitationPage api={request}/>;
 }
 
 /** Keeps workspace launch explicit, optionally completing a member's handoff after startup. */
@@ -133,6 +116,7 @@ function Console({ page }: { page: Page }) {
   const [selection, setSelection] = useState(() => sessionStorage.getItem("mothership-organization"));
   const [menuOpen, setMenuOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
+  const [nameOpen, setNameOpen] = useState(false);
   const org = organizations.data?.find((item) => item.id === selection) ??
     (organizations.data?.length === 1 ? organizations.data[0] : undefined);
   const admin = actor.data?.platformAdmin || org?.role === "admin";
@@ -166,15 +150,21 @@ function Console({ page }: { page: Page }) {
       <Layout.Header className="header"><div className="header-context"><Button className="mobile-menu-toggle" type="text" icon={<MenuOutlined/>}
         aria-label="打开导航" onClick={() => setMenuOpen(true)}/><span className="header-breadcrumb">{admin ? "管理控制台" : "个人控制台"}<span>/</span><strong>{labels[current]}</strong></span></div>
         <div className="header-actions">{selector}<Button className="workbench-link" icon={<ArrowUpOutlined/>} onClick={() => void navigate({ to: "/workbench" })}>我的工作台</Button>
-          <span className="header-account"><UserOutlined/><span title={actor.data.email}>{actor.data.email}</span></span>
+          <span className="header-account"><UserOutlined/><span title={`${actor.data.name} (${actor.data.email})`}>{actor.data.name || actor.data.email}</span></span>
           <Dropdown trigger={["click"]} placement="bottomRight" menu={{ items: [
+            { key: "name", label: "修改姓名", icon: <UserOutlined/> },
             { key: "password", label: "修改密码", icon: <LockOutlined/> },
             { key: "sign-out", label: "退出登录", icon: <LogoutOutlined/> },
-          ], onClick: ({ key }) => { if (key === "password") setPasswordOpen(true); else if (key === "sign-out") void signOut(); } }}>
+          ], onClick: ({ key }) => {
+            if (key === "name") setNameOpen(true);
+            else if (key === "password") setPasswordOpen(true);
+            else if (key === "sign-out") void signOut();
+          } }}>
             <Button type="text" icon={<SettingOutlined/>} aria-label="账号设置"/>
           </Dropdown></div>
       </Layout.Header>
       {passwordOpen && <ChangePasswordModal api={request} onClose={() => setPasswordOpen(false)}/>}
+      {nameOpen && <ChangeNameModal api={request} name={actor.data.name} onClose={() => setNameOpen(false)}/>}
       <div className="shell-intro"><span className="shell-eyebrow">{org?.name ?? "团队与组织"}</span><p>{descriptions[current]}</p></div>
       <Layout.Content className="content">
         {organizations.error && <Alert type="error" title={organizations.error.message}/>}

@@ -12,7 +12,7 @@ button, input, textarea, select { font: inherit; }
 .ms-page-heading h2.ant-typography { margin: 0 0 8px; font-size: 28px; font-weight: 600; letter-spacing: -.7px; }
 .ms-page-heading .ant-typography-secondary { max-width: 800px; margin-bottom: 0; line-height: 1.9; }
 .ms-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
-.ms-toolbar.ant-form-inline { row-gap: 12px; }
+.ms-toolbar.ant-form-inline { align-items: flex-start; row-gap: 12px; }
 .ms-toolbar.ant-form-inline .ant-form-item { margin: 0; }
 .ms-toolbar .ant-select { min-width: 138px; }
 .ms-subheading.ant-typography { margin: 6px 0 0; font-size: 17px; }
@@ -41,7 +41,6 @@ button, input, textarea, select { font: inherit; }
   .ms-page { gap: 20px; }
   .ms-page-heading { padding-bottom: 18px; }
   .ms-page-heading h2.ant-typography { font-size: 24px; }
-  .ms-toolbar.ant-form-inline { align-items: stretch; }
   .ms-toolbar.ant-form-inline .ant-form-item { flex: 1 1 200px; }
   .ms-toolbar.ant-form-inline .ant-select { width: 100% !important; }
   .ms-page .ant-table-tbody > tr > td { padding: 14px 12px; }

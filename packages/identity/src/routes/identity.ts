@@ -7,6 +7,7 @@ const id = t.String({ format: "uuid" });
 const name = t.String({ minLength: 1, maxLength: 120 });
 const role = t.Union([t.Literal("member"), t.Literal("admin")]);
 const email = t.String({ format: "email", maxLength: 254 });
+const invitationToken = t.String({ minLength: 1, maxLength: 128 });
 
 /** Binds tenant administration and the supported session endpoints to HTTP. */
 export function createIdentityRoutes(service: ReturnType<typeof createIdentityService>, auth: ReturnType<ReturnType<typeof createAuthFactory>>) {
@@ -29,6 +30,9 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
       return auth.handler(request);
     }, { detail: { hide: true } })
     .get("/api/me", async ({ request }) => actor(request))
+    .patch("/api/me", async ({ request, body }) => service.updateProfile(await actor(request), body), {
+      body: t.Object({ name }),
+    })
     .get("/api/organizations", async ({ request }) => service.listOrganizations(await actor(request)))
     .post("/api/organizations", async ({ request, body }) => service.createOrg(await actor(request), body.name), {
       body: t.Object({ name }),
@@ -57,10 +61,13 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
       service.revokeInvitation(await actor(request), params.organizationId, params.invitationId), {
       params: t.Object({ organizationId: id, invitationId: id }),
     })
+    .post("/api/invitations/preview", ({ body }) => service.previewInvitation(body.token), {
+      body: t.Object({ token: invitationToken }),
+    })
     .post("/api/invitations/accept", async ({ request, body }) =>
       service.accept(await service.actor(request.headers), body), {
       body: t.Object({
-        token: t.String({ minLength: 1, maxLength: 128 }),
+        token: invitationToken,
         name: t.Optional(name),
         password: t.Optional(t.String({ minLength: 8, maxLength: 128 })),
       }),
