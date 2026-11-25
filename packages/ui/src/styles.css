@@ -29,6 +29,15 @@ button, input, textarea, select { font: inherit; }
 .ms-section-error { margin-bottom: 16px; }
 .ms-file-input { max-width: 100%; font-size: 12px; color: var(--ms-muted); }
 .ms-file-input::file-selector-button { margin-right: 10px; padding: 8px 12px; border: 1px solid var(--ms-border); border-radius: 8px; background: var(--ms-paper); color: var(--ms-ink); cursor: pointer; }
+.identity-user-list, .identity-user-details { width: 100%; min-width: 0; }
+.identity-user-search { width: 100%; max-width: 340px; }
+.identity-organization-filter { min-width: 180px; }
+.identity-role-filter { min-width: 150px; }
+.identity-user-cell { display: flex; align-items: center; gap: 12px; }
+.identity-user-cell > div { min-width: 0; }
+.identity-user-email { display: block; overflow-wrap: anywhere; font-size: 12px; }
+.identity-membership-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+.identity-membership-heading h5.ant-typography { margin: 0; }
 .ant-drawer-body { overflow-wrap: anywhere; }
 .ant-modal .ant-modal-title, .ant-drawer .ant-drawer-title { font-weight: 600; }
 

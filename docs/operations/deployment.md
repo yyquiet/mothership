@@ -21,7 +21,7 @@
 ./scripts/stack status all
 ```
 
-打开 `http://localhost:5173`，账号查看本机 `deploy/app.env` 中的 `ADMIN_EMAIL` / `ADMIN_PASSWORD`。初始密码随机生成，不输出到终端。后续账号通过管理页邀请。登录后创建组织、授权模型目录、发布企业资源并分配成员沙盒；部署本身不会自动创建组织或开放资源。默认上游是 DeepSeek；要使用其他供应商，修改 `MODEL_ALIAS`、`MODEL_ID`、`MODEL_API_BASE`、`MODEL_API_KEY`，或扩展 `deploy/litellm.yaml`。`MODEL_ID` 使用 LiteLLM 的 provider/model 格式。默认使用 `MODEL_ALIAS` 单模型目录。多个模型需要同时扩展 LiteLLM model_list，并在私有配置设置逗号分隔的 `LITELLM_MODELS`。
+打开 `http://localhost:5173`，账号查看本机 `deploy/app.env` 中的 `ADMIN_EMAIL` / `ADMIN_PASSWORD`。初始密码随机生成，不输出到终端。系统管理员通过「用户管理」邀请注册，可暂不分配组织或同时加入一个组织；组织管理员通过「成员管理」邀请加入本组织。邀请链接手工分享，未配置邮件发送服务。登录后创建组织、授权模型目录、发布企业资源并分配成员沙盒；部署本身不会自动创建组织或开放资源。默认上游是 DeepSeek；要使用其他供应商，修改 `MODEL_ALIAS`、`MODEL_ID`、`MODEL_API_BASE`、`MODEL_API_KEY`，或扩展 `deploy/litellm.yaml`。`MODEL_ID` 使用 LiteLLM 的 provider/model 格式。默认使用 `MODEL_ALIAS` 单模型目录。多个模型需要同时扩展 LiteLLM model_list，并在私有配置设置逗号分隔的 `LITELLM_MODELS`。
 
 部署不包含模拟模型或演示 MCP。模型供应商凭据由部署者配置，MCP 端点初始为空；可以先启动平台，后续填写模型和 MCP 配置，再运行 `./scripts/stack configure` 并重启相关服务。沿用旧演示环境时，清理私有配置中的 `COMPOSE_PROFILES`、`DEMO_PORT` 和演示 MCP 配置，将模型参数改为真实上游。
 

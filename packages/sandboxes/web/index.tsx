@@ -43,12 +43,12 @@ export function SandboxesPage({ api, organizationId }: { api: Api; organizationI
       { title: "状态", render: (_, row) => <Tag color={row.state === "ready" ? "success" : row.state === "failed" ? "error" : ["starting", "stopping"].includes(row.state) ? "processing" : "default"}>{labels[row.state] ?? row.state}</Tag> },
       { title: "镜像", dataIndex: "image" },
       { title: "到期", render: (_, row) => row.expiresAt ? new Date(row.expiresAt).toLocaleString() : "—" },
-      { title: "操作", render: (_, row) => <Space>
-        <Button disabled={["ready", "stopping"].includes(row.state)} onClick={() => command.mutate({ id: row.id, action: "start" })}>
+      { title: "操作", fixed: "right", width: 144, render: (_, row) => <Space size={8} wrap>
+        <Button type="link" disabled={["ready", "stopping"].includes(row.state)} onClick={() => command.mutate({ id: row.id, action: "start" })}>
           {row.state === "starting" ? "查看进度" : "启动"}
         </Button>
-        <Button disabled={!row.persistent || row.state !== "ready"} onClick={() => command.mutate({ id: row.id, action: "stop" })}>停止并保留数据</Button>
-        <Button onClick={() => setDetails(row.id)}>诊断</Button>
+        <Button type="link" disabled={!row.persistent || row.state !== "ready"} onClick={() => command.mutate({ id: row.id, action: "stop" })}>停止并保留数据</Button>
+        <Button type="link" onClick={() => setDetails(row.id)}>诊断</Button>
       </Space> },
     ]}/>
     <Drawer title="工作台诊断" open={!!details} onClose={() => setDetails(undefined)} extra={<Button onClick={() => void diagnostic.refetch()}>刷新</Button>}>

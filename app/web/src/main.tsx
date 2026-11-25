@@ -10,22 +10,24 @@ import zhCN from "antd/locale/zh_CN";
 import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useNavigate, useRouterState } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { ChangeNameModal, ChangePasswordModal, InvitationPage, LoginPage, MembersPage, OrganizationsPage, type Organization } from "@mothership/identity/web";
+import { ChangeNameModal, ChangePasswordModal, InvitationPage, LoginPage, MembersPage, OrganizationsPage, UserManagementPage, type Organization } from "@mothership/identity/web";
 import { SandboxesPage } from "@mothership/sandboxes/web";
 import { ApiError, request } from "./api";
 import "./style.css";
 
 const labels = {
+  "/users": "用户管理",
   "/": "成员沙盒", "/organizations": "组织管理", "/members": "成员管理", "/models": "模型网关",
   "/skills": "Skill", "/mcp": "MCP", "/agents": "定制 Agent", "/workbench": "我的工作台",
 } as const;
 const descriptions: Record<keyof typeof labels, string> = {
+  "/users": "了解每个账号，以及他们所属的组织。",
   "/": "为每位成员准备独立的 Agent 工作空间。", "/organizations": "管理团队组织与访问权限。",
   "/members": "邀请团队成员，共享企业能力。", "/models": "统一分配与发布团队使用的模型。",
   "/skills": "沉淀团队知识，让经验成为可复用的能力。", "/mcp": "连接企业工具与服务。",
   "/agents": "组合模型、知识与工具，构建团队专属助手。", "/workbench": "连接你的专属 Agent 工作空间。",
 };
-const icons = { "/organizations": <ApartmentOutlined/>, "/members": <TeamOutlined/>, "/": <CloudServerOutlined/>,
+const icons = { "/users": <TeamOutlined/>, "/organizations": <ApartmentOutlined/>, "/members": <TeamOutlined/>, "/": <CloudServerOutlined/>,
   "/models": <ApiOutlined/>, "/skills": <ReadOutlined/>, "/mcp": <LinkOutlined/>, "/agents": <RobotOutlined/>, "/workbench": <ArrowUpOutlined/> };
 type Page = keyof typeof labels;
 type Actor = { userId: string; email: string; name: string; platformAdmin: boolean };
@@ -120,7 +122,7 @@ function Console({ page }: { page: Page }) {
   const org = organizations.data?.find((item) => item.id === selection) ??
     (organizations.data?.length === 1 ? organizations.data[0] : undefined);
   const admin = actor.data?.platformAdmin || org?.role === "admin";
-  const current = !admin ? "/workbench" : actor.data?.platformAdmin && page === "/" && !org ? "/organizations" : page;
+  const current = page === "/users" ? page : !admin ? "/workbench" : actor.data?.platformAdmin && page === "/" && !org ? "/organizations" : page;
   const signOut = async () => {
     await request("/api/auth/sign-out", "POST", {});
     client.clear();
@@ -128,12 +130,14 @@ function Console({ page }: { page: Page }) {
   };
   if (actor.isPending) return <Spin fullscreen/>;
   if (!actor.data) return <Login/>;
-  const selector = <Select className="organization-selector" aria-label="选择组织" placeholder="选择组织" value={org?.id}
+  const selector = current === "/users" ? <span className="header-scope"><ApartmentOutlined/>平台范围 · 全部组织</span> :
+    <Select className="organization-selector" aria-label="选择组织" placeholder="选择组织" value={org?.id}
     options={organizations.data?.map((item) => ({ value: item.id, label: item.name }))}
     onChange={(value) => { setSelection(value); sessionStorage.setItem("mothership-organization", value); }}/>;
   const navigation = admin ? <Menu theme="dark" mode="inline" selectedKeys={[current]} onClick={({ key }) => {
     setMenuOpen(false); void navigate({ to: key as Page });
   }} items={[
+    ...(actor.data.platformAdmin ? [{ type: "group" as const, label: "系统管理", children: [{ key: "/users", label: labels["/users"], icon: icons["/users"] }] }] : []),
     { type: "group", label: "组织与访问", children: (["/organizations", "/members", "/"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
     { type: "group", label: "企业资源", children: (["/models", "/skills", "/mcp", "/agents"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
   ]}/> : null;
@@ -165,11 +169,14 @@ function Console({ page }: { page: Page }) {
       </Layout.Header>
       {passwordOpen && <ChangePasswordModal api={request} onClose={() => setPasswordOpen(false)}/>}
       {nameOpen && <ChangeNameModal api={request} name={actor.data.name} onClose={() => setNameOpen(false)}/>}
-      <div className="shell-intro"><span className="shell-eyebrow">{org?.name ?? "团队与组织"}</span><p>{descriptions[current]}</p></div>
+      <div className="shell-intro"><span className="shell-eyebrow">{current === "/users" ? "平台用户与访问" : org?.name ?? "团队与组织"}</span><p>{descriptions[current]}</p></div>
       <Layout.Content className="content">
         {organizations.error && <Alert type="error" title={organizations.error.message}/>}
-        {!admin ? org ? <Workbench key={org.id} organizationId={org.id} enterAfterStart/> :
-          <Alert type="info" title={organizations.data?.length ? "请选择组织" : "当前没有可访问的组织"}/> :
+        {current === "/users" ? actor.data.platformAdmin ? <UserManagementPage api={request} organizations={organizations.data ?? []}/> :
+          <Alert type="error" title="此页面仅限系统管理员访问" description="组织管理员可在成员管理中管理本组织成员。"/> :
+          !admin ? organizations.isPending ? <Spin aria-label="正在加载组织"/> : org ? <Workbench key={org.id} organizationId={org.id} enterAfterStart/> :
+          <Alert type="info" title={organizations.data?.length ? "请选择组织" : "暂未加入组织"}
+            description={organizations.data?.length ? "请选择一个组织，进入你的工作台。" : "账号已可使用。联系组织管理员获取加入邀请后，即可使用工作台；姓名和密码可在右上角账号设置中修改。"}/> :
           current === "/organizations" ? <OrganizationsPage api={request} organizations={
           actor.data.platformAdmin ? organizations.data ?? [] : org ? [org] : []} platformAdmin={actor.data.platformAdmin}/> :
           !org ? <Alert type="info" title="请先选择组织"/> :

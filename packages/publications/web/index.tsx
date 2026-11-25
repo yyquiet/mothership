@@ -83,7 +83,7 @@ export function PublicationPage<T extends object>({ api, organizationId, segment
               url: `${path}/${selected.id}/versions/${entry.id}${entry.withdrawnAt ? "/restore" : ""}`,
               method: entry.withdrawnAt ? "POST" : "DELETE",
             })}>
-            <Button danger={!entry.withdrawnAt} disabled={mutation.isPending} size="small">{entry.withdrawnAt ? "恢复上架" : "下架"}</Button>
+            <Button type="link" danger={!entry.withdrawnAt} disabled={mutation.isPending} size="small">{entry.withdrawnAt ? "恢复上架" : "下架"}</Button>
           </Popconfirm>}
         </Space>
         <details><summary>预览定义 · {entry.id}</summary><pre>{JSON.stringify(entry.definition, null, 2)}</pre></details>

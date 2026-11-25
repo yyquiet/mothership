@@ -14,6 +14,7 @@ export function ChangeNameModal({ api, name, onClose }: {
       await Promise.all([
         client.invalidateQueries({ queryKey: ["me"] }),
         client.invalidateQueries({ queryKey: ["members"] }),
+        client.invalidateQueries({ queryKey: ["users"] }),
       ]);
       onClose();
     },

@@ -21,6 +21,7 @@
 .header-account { display: flex; align-items: center; gap: 8px; color: var(--ms-muted); font-size: 12px; min-width: 0; }
 .header-account > span:last-child { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .header-account .anticon { color: var(--ms-brand); }
+.header-scope { display: inline-flex; align-items: center; gap: 8px; color: var(--ms-muted); font-size: 12px; }
 .shell-intro { margin: 32px 34px 22px; }
 .shell-eyebrow { color: var(--ms-muted); font-size: 11px; letter-spacing: 1.5px; }
 .shell-intro p { margin: 10px 0 0; color: var(--ms-ink); font-size: 16px; font-weight: 500; }

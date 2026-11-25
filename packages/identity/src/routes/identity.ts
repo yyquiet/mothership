@@ -33,6 +33,15 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
     .patch("/api/me", async ({ request, body }) => service.updateProfile(await actor(request), body), {
       body: t.Object({ name }),
     })
+    .get("/api/users", async ({ request }) => service.listUsers(await actor(request)))
+    .get("/api/invitations", async ({ request }) => service.listGlobalInvitations(await actor(request)))
+    .post("/api/invitations", async ({ request, body }) => service.inviteGlobally(await actor(request), body), {
+      body: t.Object({ email, organizationId: t.Optional(id), role: t.Optional(role) }),
+    })
+    .delete("/api/invitations/:invitationId", async ({ request, params }) =>
+      service.revokeGlobalInvitation(await actor(request), params.invitationId), {
+      params: t.Object({ invitationId: id }),
+    })
     .get("/api/organizations", async ({ request }) => service.listOrganizations(await actor(request)))
     .post("/api/organizations", async ({ request, body }) => service.createOrg(await actor(request), body.name), {
       body: t.Object({ name }),

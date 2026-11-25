@@ -1,4 +1,5 @@
-import { boolean, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { boolean, check, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).defaultNow().notNull();
 const updatedAt = () => timestamp("updated_at", { withTimezone: true }).defaultNow().notNull();
@@ -59,11 +60,16 @@ export const member = pgTable("members", {
 }, (table) => [unique().on(table.organizationId, table.userId)]);
 export const invitation = pgTable("invitations", {
   id: uuid().primaryKey().defaultRandom(),
-  organizationId: uuid("organization_id").notNull().references(() => organization.id),
-  email: text().notNull(), role: text({ enum: ["admin", "member"] }).notNull(),
+  organizationId: uuid("organization_id").references(() => organization.id),
+  email: text().notNull(), role: text({ enum: ["admin", "member"] }),
+  inviterId: text("inviter_id").references(() => user.id, { onDelete: "set null" }),
+  requiresRegistration: boolean("requires_registration"),
   tokenHash: text("token_hash").notNull().unique(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   usedAt: timestamp("used_at", { withTimezone: true }),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
   createdAt: createdAt(),
-});
+}, (table) => [check("invitations_organization_role_check", sql`
+  (${table.organizationId} is null and ${table.role} is null) or
+  (${table.organizationId} is not null and ${table.role} is not null and ${table.role} in ('admin', 'member'))
+`)]);

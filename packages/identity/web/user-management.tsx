@@ -1,0 +1,73 @@
+import { Avatar, Alert, Button, Input, Select, Space, Table, Tabs, Tag, Typography } from "antd";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { PageHeader } from "@mothership/ui";
+import { InviteUserModal } from "./invite-user";
+import { UserDetailsDrawer } from "./user-details";
+import { PlatformInvitationsTable } from "./user-invitations";
+import type { IdentityApi, InvitationPreset, ManagementOrganization, PlatformInvitation, PlatformUser } from "./user-management-types";
+
+/** Shows platform accounts and invitations independently of the console's selected organization. */
+export function UserManagementPage({ api, organizations }: { api: IdentityApi; organizations: ManagementOrganization[] }) {
+  const users = useQuery({ queryKey: ["users"], queryFn: () => api<PlatformUser[]>("/api/users") });
+  const invitations = useQuery({ queryKey: ["platform-invitations"], queryFn: () => api<PlatformInvitation[]>("/api/invitations"), refetchInterval: 60_000 });
+  const [tab, setTab] = useState("users");
+  const [search, setSearch] = useState("");
+  const [organizationFilter, setOrganizationFilter] = useState("all");
+  const [roleFilter, setRoleFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const [selectedId, setSelectedId] = useState<string>();
+  const [inviting, setInviting] = useState<InvitationPreset>();
+  const selected = users.data?.find((user) => user.id === selectedId);
+  const query = search.trim().toLocaleLowerCase();
+  const filtered = users.data?.filter((user) =>
+    (!query || `${user.name} ${user.email}`.toLocaleLowerCase().includes(query)) &&
+    (organizationFilter === "all" || (organizationFilter === "none" ? user.organizations.length === 0 : user.organizations.some((org) => org.id === organizationFilter))) &&
+    (roleFilter === "all" || (roleFilter === "admin" ? user.platformAdmin : !user.platformAdmin)));
+  const issue = users.error ?? invitations.error;
+  const invite = (preset: InvitationPreset) => { setSelectedId(undefined); setInviting(preset); };
+
+  return <section className="ms-page">
+    <PageHeader title="用户管理" description="查看平台用户与组织归属，邀请新用户注册。"
+      extra={<Button type="primary" disabled={users.isPending} onClick={() => invite({})}>邀请注册</Button>}/>
+    {issue && <Alert type="error" title={issue.message} action={<Button onClick={() => { void users.refetch(); void invitations.refetch(); }}>重试</Button>}/>}
+    <Tabs activeKey={tab} onChange={setTab} items={[
+      { key: "users", label: `全部用户（${users.data?.length ?? 0}）`, children: <Space orientation="vertical" size={20} className="identity-user-list">
+        <div className="ms-toolbar">
+          <Input className="identity-user-search" aria-label="搜索姓名或邮箱" placeholder="搜索姓名或邮箱" allowClear value={search}
+            onChange={(event) => { setSearch(event.target.value); setPage(1); }}/>
+          <Select aria-label="筛选所属组织" value={organizationFilter} className="identity-organization-filter"
+            onChange={(value) => { setOrganizationFilter(value); setPage(1); }} options={[
+              { value: "all", label: "全部组织归属" }, { value: "none", label: "未加入组织" },
+              ...organizations.map((organization) => ({ value: organization.id, label: organization.name + (organization.active ? "" : "（已停用）") })),
+            ]}/>
+          <Select aria-label="筛选系统角色" value={roleFilter} className="identity-role-filter"
+            onChange={(value) => { setRoleFilter(value); setPage(1); }} options={[
+              { value: "all", label: "全部系统角色" }, { value: "admin", label: "系统管理员" }, { value: "user", label: "普通用户" },
+            ]}/>
+        </div>
+        <Table<PlatformUser> rowKey="id" loading={users.isPending} dataSource={filtered} scroll={{ x: 900 }}
+          pagination={{ current: page, pageSize: 10, onChange: setPage, showSizeChanger: false, showTotal: (total) => `共 ${total} 位用户` }} columns={[
+            { title: "用户", width: 260, render: (_, user) => <div className="identity-user-cell">
+              <Avatar>{user.name.slice(-1)}</Avatar><div><Typography.Text strong>{user.name}</Typography.Text>
+                <Typography.Text className="identity-user-email" type="secondary">{user.email}</Typography.Text></div>
+            </div> },
+            { title: "系统角色", width: 130, render: (_, user) => <Tag color={user.platformAdmin ? "success" : "default"}>{user.platformAdmin ? "系统管理员" : "普通用户"}</Tag> },
+            { title: "所属组织", width: 280, render: (_, user) => user.organizations.length ? <Space wrap size={[4, 6]}>
+              {user.organizations.slice(0, 2).map((org) => <Tag key={org.id} color={org.memberActive && org.active ? "default" : "warning"}>
+                {org.name}{!org.active ? " · 组织已停用" : !org.memberActive ? " · 成员已停用" : ""}
+              </Tag>)}
+              {user.organizations.length > 2 && <Tag>+{user.organizations.length - 2}</Tag>}
+            </Space> : <Typography.Text type="secondary">未加入组织</Typography.Text> },
+            { title: "注册时间", width: 120, dataIndex: "createdAt", render: (value: string) => new Date(value).toLocaleDateString("zh-CN") },
+            { title: "操作", fixed: "right", width: 110, render: (_, user) => <Button type="link" aria-label={`查看${user.name}的用户详情`} onClick={() => setSelectedId(user.id)}>查看详情</Button> },
+          ]}/>
+      </Space> },
+      { key: "invitations", label: `邀请记录（${invitations.data?.length ?? 0}）`, children:
+        <PlatformInvitationsTable api={api} records={invitations.data ?? []} loading={invitations.isPending} onInvite={invite}/> },
+    ]}/>
+    {selected && <UserDetailsDrawer user={selected} onClose={() => setSelectedId(undefined)} onInvite={(email) => invite({ email })}/>}
+    {inviting && <InviteUserModal api={api} users={users.data ?? []} organizations={organizations} preset={inviting}
+      onClose={() => setInviting(undefined)} onShowInvitations={() => { setInviting(undefined); setTab("invitations"); }}/>}
+  </section>;
+}

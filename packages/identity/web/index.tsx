@@ -8,6 +8,7 @@ export { LoginPage } from "./login";
 export { ChangePasswordModal } from "./change-password";
 export { ChangeNameModal } from "./change-name";
 export { InvitationPage } from "./invitation";
+export { UserManagementPage } from "./user-management";
 
 type Api = <T>(path: string, method?: string, value?: unknown) => Promise<T>;
 export type Organization = { id: string; name: string; active: boolean; role: "admin" | "member" };
@@ -36,9 +37,9 @@ export function OrganizationsPage({ api, organizations, platformAdmin }: {
     {(create.error ?? update.error) && <Alert type="error" title={(create.error ?? update.error)?.message}/>}
     <Table rowKey="id" scroll={{ x: 460 }} dataSource={organizations} columns={[
       { title: "组织", dataIndex: "name" }, { title: "状态", render: (_, row) => <Tag color={row.active ? "success" : "default"}>{row.active ? "启用" : "停用"}</Tag> },
-      ...(platformAdmin ? [{ title: "操作", render: (_: unknown, row: Organization) => <Space>
-        <Button onClick={() => setEditing(row)}>修改</Button>
-        <Button onClick={() => update.mutate({ id: row.id, active: !row.active })}>{row.active ? "停用" : "恢复"}</Button>
+      ...(platformAdmin ? [{ title: "操作", fixed: "right" as const, width: 128, render: (_: unknown, row: Organization) => <Space size={8} wrap>
+        <Button type="link" onClick={() => setEditing(row)}>修改</Button>
+        <Button type="link" onClick={() => update.mutate({ id: row.id, active: !row.active })}>{row.active ? "停用" : "恢复"}</Button>
       </Space> }] : []),
     ]}/>
     {editing && <EditOrganizationModal api={api} organization={editing} onClose={() => setEditing(undefined)}/>}
@@ -76,14 +77,14 @@ export function MembersPage({ api, organizationId }: { api: Api; organizationId:
       { title: "角色", render: (_, row) => <Select value={row.role} style={{ width: 138 }} onChange={(role) => change.mutate({ id: row.id, role })}
         options={[{ value: "member", label: "成员" }, { value: "admin", label: "组织管理员" }]}/> },
       { title: "状态", render: (_, row) => <Tag color={row.active ? "success" : "default"}>{row.active ? "启用" : "停用"}</Tag> },
-      { title: "操作", render: (_, row) => <Button onClick={() => change.mutate({ id: row.id, active: !row.active })}>{row.active ? "停用" : "恢复"}</Button> },
+      { title: "操作", fixed: "right", width: 96, render: (_, row) => <Button type="link" onClick={() => change.mutate({ id: row.id, active: !row.active })}>{row.active ? "停用" : "恢复"}</Button> },
     ]}/>
     <Typography.Title className="ms-subheading" level={4}>邀请记录</Typography.Title>
     <Table rowKey="id" scroll={{ x: 460 }} loading={invites.isPending} dataSource={invites.data} columns={[
       { title: "邮箱", dataIndex: "email" }, { title: "状态", render: (_, row) =>
         row.usedAt ? "已接受" : row.revokedAt ? "已撤回" : Date.parse(row.expiresAt) < Date.now() ? "已过期" : "待接受" },
-      { title: "操作", render: (_, row) => !row.usedAt && !row.revokedAt &&
-        <Button onClick={() => revoke.mutate(row.id)}>撤回</Button> },
+      { title: "操作", fixed: "right", width: 96, render: (_, row) => !row.usedAt && !row.revokedAt &&
+        <Button type="link" onClick={() => revoke.mutate(row.id)}>撤回</Button> },
     ]}/>
   </section>;
 }

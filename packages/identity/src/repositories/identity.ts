@@ -1,14 +1,20 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { platformAdmin, member, organization, invitation, user } from "../../db/schema";
 import type { Role } from "../types";
 
 const publicInvitation = {
-  id: invitation.id, email: invitation.email, role: invitation.role, expiresAt: invitation.expiresAt,
+  id: invitation.id, email: invitation.email, organizationId: invitation.organizationId, role: invitation.role,
+  requiresRegistration: invitation.requiresRegistration, inviterId: invitation.inviterId,
+  createdAt: invitation.createdAt, expiresAt: invitation.expiresAt,
   usedAt: invitation.usedAt, revokedAt: invitation.revokedAt,
 };
+const globalInvitation = { ...publicInvitation,
+  organization: { id: organization.id, name: organization.name, active: organization.active },
+  inviter: { id: user.id, name: user.name },
+};
 const organizationFields = { id: organization.id, name: organization.name, active: organization.active };
-type NewInvitation = Pick<typeof invitation.$inferInsert, "organizationId" | "email" | "role" | "expiresAt" | "tokenHash">;
+type NewInvitation = Pick<typeof invitation.$inferInsert, "organizationId" | "email" | "role" | "expiresAt" | "tokenHash" | "inviterId" | "requiresRegistration">;
 type MemberPatch = Partial<Pick<typeof member.$inferSelect, "role" | "active">>;
 
 /** Reads identities and persists tenant records on the supplied connection. */
@@ -38,14 +44,24 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
       )))[0];
     },
     bootstrapLock: () => db.execute(sql`select pg_advisory_xact_lock(161605, 1)`),
+    /** Serializes account checks and creation even when invitations belong to different organizations. */
+    emailLock: (email: string) => db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'mothership.identity.email:' + email}, 0))`),
     async accountByEmail(email: string) {
-      return (await db.select().from(user).where(eq(user.email, email)))[0];
+      return (await db.select().from(user).where(sql`lower(${user.email}) = ${email.trim().toLowerCase()}`))[0];
     },
     async updateAccountName(id: string, name: string) {
       return (await db.update(user).set({ name, updatedAt: new Date() }).where(eq(user.id, id))
         .returning({ id: user.id, name: user.name }))[0];
     },
     addPlatformAdmin: (userId: string) => db.insert(platformAdmin).values({ userId }),
+    /** Selects safe account fields and every membership in one query, including disabled rows. */
+    platformUsers: () => db.select({ id: user.id, name: user.name, email: user.email,
+      platformAdmin: sql<boolean>`${platformAdmin.id} is not null`, createdAt: user.createdAt, updatedAt: user.updatedAt,
+      organization: { id: organization.id, name: organization.name, active: organization.active,
+        memberId: member.id, role: member.role, memberActive: member.active },
+    }).from(user).leftJoin(platformAdmin, eq(platformAdmin.userId, user.id))
+      .leftJoin(member, eq(member.userId, user.id)).leftJoin(organization, eq(member.organizationId, organization.id))
+      .orderBy(user.createdAt, user.id, organization.name, organization.id),
     allOrganizations: () => db.select({ ...organizationFields, role: sql<Role>`'admin'` }).from(organization),
     organizationsFor(userId: string) {
       return db.select({ ...organizationFields, role: member.role }).from(member)
@@ -74,12 +90,30 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
       return (await db.update(member).set(patch).where(eq(member.id, id)).returning())[0]!;
     },
     invitations: (organizationId: string) => db.select(publicInvitation).from(invitation).where(eq(invitation.organizationId, organizationId)),
+    globalInvitations: () => db.select(globalInvitation).from(invitation)
+      .leftJoin(organization, eq(invitation.organizationId, organization.id)).leftJoin(user, eq(invitation.inviterId, user.id))
+      .orderBy(invitation.createdAt, invitation.id),
+    async globalInvitation(id: string) {
+      return (await db.select(globalInvitation).from(invitation)
+        .leftJoin(organization, eq(invitation.organizationId, organization.id)).leftJoin(user, eq(invitation.inviterId, user.id))
+        .where(eq(invitation.id, id)))[0];
+    },
+    async pendingInvitation(email: string, organizationId: string | null) {
+      return (await db.select({ id: invitation.id }).from(invitation).where(and(
+        sql`lower(${invitation.email}) = ${email}`,
+        organizationId === null ? isNull(invitation.organizationId) : eq(invitation.organizationId, organizationId),
+        isNull(invitation.usedAt), isNull(invitation.revokedAt), gt(invitation.expiresAt, new Date()),
+      )).limit(1))[0];
+    },
     async createInvitation(input: NewInvitation) {
       return (await db.insert(invitation).values(input).returning(publicInvitation))[0]!;
     },
-    async revokeInvitation(organizationId: string, id: string) {
+    async revokeInvitation(id: string) {
       return (await db.update(invitation).set({ revokedAt: new Date() })
-        .where(and(eq(invitation.organizationId, organizationId), eq(invitation.id, id))).returning(publicInvitation))[0];
+        .where(eq(invitation.id, id)).returning(publicInvitation))[0]!;
+    },
+    async invitation(id: string) {
+      return (await db.select().from(invitation).where(eq(invitation.id, id)))[0];
     },
     async invitationByHash(hash: string) {
       return (await db.select().from(invitation).where(eq(invitation.tokenHash, hash)))[0];
