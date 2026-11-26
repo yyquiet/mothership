@@ -14,9 +14,11 @@ export type Workspace = WorkspaceConfig & {
   operation: "start" | "stop" | "restart" | "retain" | "delete" | null; pendingConfig: WorkspaceConfig | null; error: string | null;
 };
 type Allocation = { capacity: Resources; allocated: Resources; reservedDiskGb: number; inventoryComplete: boolean };
+/** protected identifies a built-in resource that cannot be deleted; editing remains available. */
 type RuntimeResource = { id: string; name: string; mode: "count" | "resources"; protected: boolean; active: boolean; allocatedCount: number; countInventoryComplete: boolean };
 /** Platform pool summary with separate count and resource inventory completeness. */
 export type Pool = RuntimeResource & {
+  tags: string[];
   defaultLeaseSeconds: number; maxLeaseSeconds: number; nodeCount: number; availableNodeCount: number;
   capacityCount: number; resources?: Allocation;
 };
@@ -54,6 +56,11 @@ export function leaseText(seconds: number) {
   return seconds + " 秒";
 }
 export const modeText = { count: "数量模式 · 支持超卖", resources: "资源模式 · 按配额分配" };
+
+/** Describes allocation state without claiming that the DSH application is ready. */
+export function instanceStateText(state: string | null) {
+  return ({ active:"已分配", creating:"创建中", uncertain:"创建待确认", releasing:"回收中", released:"已释放", expired:"已到期", failed:"失败" } as Record<string,string>)[state ?? ""] ?? state ?? "未知";
+}
 
 /** Give scheduling guidance only for an authoritative admission error. */
 export function admissionHelp(error: unknown, pool: Pool | undefined, assigned: boolean) {

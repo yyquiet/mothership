@@ -18,17 +18,17 @@ import "./style.css";
 
 const labels = {
   "/users": "用户管理",
-  "/runtime": "运行资源", "/": "成员工作台", "/organizations": "组织管理", "/members": "成员管理", "/models": "模型网关",
+  "/runtime": "工作台资源", "/sandbox-resources": "沙盒资源", "/": "成员工作台", "/organizations": "组织管理", "/members": "成员管理", "/models": "模型网关",
   "/skills": "Skill", "/mcp": "MCP", "/agents": "定制 Agent", "/workbench": "我的工作台",
 } as const;
 const descriptions: Record<keyof typeof labels, string> = {
-  "/runtime": "管理全平台的资源池、节点与实例。", "/users": "了解每个账号，以及他们所属的组织。",
+  "/runtime": "管理成员工作台的资源池、节点与实例。", "/sandbox-resources": "管理 Agent 执行工具所用的独立沙盒资源。", "/users": "了解每个账号，以及他们所属的组织。",
   "/": "为每位成员准备独立的 Agent 工作空间。", "/organizations": "管理团队组织与访问权限。",
   "/members": "邀请团队成员，共享企业能力。", "/models": "统一分配与发布团队使用的模型。",
   "/skills": "沉淀团队知识，让经验成为可复用的能力。", "/mcp": "连接企业工具与服务。",
   "/agents": "组合模型、知识与工具，构建团队专属助手。", "/workbench": "连接你的专属 Agent 工作空间。",
 };
-const icons = { "/runtime": <CloudServerOutlined/>, "/users": <TeamOutlined/>, "/organizations": <ApartmentOutlined/>, "/members": <TeamOutlined/>, "/": <CloudServerOutlined/>,
+const icons = { "/sandbox-resources": <CloudServerOutlined/>, "/runtime": <CloudServerOutlined/>, "/users": <TeamOutlined/>, "/organizations": <ApartmentOutlined/>, "/members": <TeamOutlined/>, "/": <CloudServerOutlined/>,
   "/models": <ApiOutlined/>, "/skills": <ReadOutlined/>, "/mcp": <LinkOutlined/>, "/agents": <RobotOutlined/>, "/workbench": <ArrowUpOutlined/> };
 type Page = keyof typeof labels;
 type Actor = { userId: string; email: string; name: string; platformAdmin: boolean };
@@ -55,7 +55,7 @@ function Console({ page }: { page: Page }) {
   const org = organizations.data?.find((item) => item.id === selection) ??
     (organizations.data?.length === 1 ? organizations.data[0] : undefined);
   const admin = actor.data?.platformAdmin || org?.role === "admin";
-  const platformPage = page === "/users" || page === "/runtime";
+  const platformPage = page === "/users" || page === "/runtime" || page === "/sandbox-resources";
   const current = platformPage ? page : !admin ? "/workbench" : actor.data?.platformAdmin && page === "/" && !org ? "/organizations" : page;
   const memberWorkspaces = useQuery({ queryKey: ["sandboxes",org?.id], enabled: !!org && !!admin && current === "/members",
     queryFn: () => request<Workspace[]>("/api/organizations/" + org!.id + "/sandboxes"), refetchInterval: current === "/members" ? 10000 : false });
@@ -73,7 +73,7 @@ function Console({ page }: { page: Page }) {
   const navigation = admin ? <Menu theme="dark" mode="inline" selectedKeys={[current]} onClick={({ key }) => {
     setMenuOpen(false); void navigate({ to: key as Page });
   }} items={[
-    ...(actor.data.platformAdmin ? [{ type: "group" as const, label: "系统管理", children: (["/users","/runtime"] as const).map(key => ({ key, label: labels[key], icon: icons[key] })) }] : []),
+    ...(actor.data.platformAdmin ? [{ type: "group" as const, label: "系统管理", children: (["/users","/runtime","/sandbox-resources"] as const).map(key => ({ key, label: labels[key], icon: icons[key] })) }] : []),
     { type: "group", label: "组织与访问", children: (["/organizations", "/members", "/"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
     { type: "group", label: "企业资源", children: (["/models", "/skills", "/mcp", "/agents"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
   ]}/> : null;
@@ -108,7 +108,7 @@ function Console({ page }: { page: Page }) {
       <div className="shell-intro"><span className="shell-eyebrow">{platformPage ? "平台范围" : org?.name ?? "团队与组织"}</span><p>{descriptions[current]}</p></div>
       <Layout.Content className="content">
         {organizations.error && <Alert type="error" title={organizations.error.message}/>}
-        {current === "/runtime" ? actor.data.platformAdmin ? <RuntimePage api={request}/> : <Alert type="error" title="此页面仅限系统管理员访问"/> :
+        {current === "/runtime" || current === "/sandbox-resources" ? actor.data.platformAdmin ? <RuntimePage api={request} kind={current === "/runtime" ? "workspace" : "tool"}/> : <Alert type="error" title="此页面仅限系统管理员访问"/> :
           current === "/users" ? actor.data.platformAdmin ? <UserManagementPage api={request} organizations={organizations.data ?? []}/> :
           <Alert type="error" title="此页面仅限系统管理员访问" description="组织管理员可在成员管理中管理本组织成员。"/> :
           !admin ? organizations.isPending ? <Spin aria-label="正在加载组织"/> : org ? <Workbench key={org.id} organizationId={org.id} enterAfterStart/> :
