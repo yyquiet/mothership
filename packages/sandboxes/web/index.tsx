@@ -1,67 +1,85 @@
 import { useState } from "react";
-import { Alert, Button, Drawer, Form, Popconfirm, Select, Space, Table, Tag } from "antd";
+import { Alert, Button, Input, Modal, Select, Space, Table, Tag } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PageHeader } from "@mothership/ui";
-type Api = <T>(path: string, method?: string, value?: unknown) => Promise<T>;
-type Workspace = { id: string; memberId: string; image: string; state: string; expiresAt: string | null; persistent: boolean };
-type Member = { id: string; name: string; email: string; active: boolean };
-const labels: Record<string, string> = {
-  assigned: "已分配", starting: "启动中", ready: "运行中", stopping: "停止中", stopped: "已停止", failed: "失败", expired: "已到期",
+import { admissionHelp, dateText, expired, workspaceStatus, type Api, type Member, type Workspace, type WorkspaceOptions } from "./types";
+import { WorkspaceDetails } from "./workspace-details";
+import { WorkspaceForm } from "./workspace-form";
+export { RuntimePage } from "./runtime-page";
+export { expired, workspaceStatus, type Workspace } from "./types";
+
+type Action = "start" | "restart" | "stop" | "delete" | "retry";
+const confirms = {
+  restart: ["重启工作台", "当前任务会中断，原节点上的工作台文件会保留。"],
+  stop: ["停止工作台", "当前任务会中断，工作台文件会保留。"],
+  delete: ["移除工作台", "将删除工作台及全部数据，此操作无法恢复。成员仍保留组织资格。"],
 };
 
-/** Lists member assignments and lets administrators manage the workspace lifecycle. */
+/** Manages workspaces for a single organization, including retained and pending rows. */
 export function SandboxesPage({ api, organizationId }: { api: Api; organizationId: string }) {
-  const base = `/api/organizations/${organizationId}`;
-  const query = useQueryClient();
+  const org = "/api/organizations/" + organizationId, base = org + "/sandboxes";
+  const client = useQueryClient();
+  const [form, setForm] = useState<Workspace | "new">();
   const [details, setDetails] = useState<string>();
-  const members = useQuery({ queryKey: ["members", organizationId], queryFn: () => api<Member[]>(base + "/members") });
-  const items = useQuery({ queryKey: ["sandboxes", organizationId], queryFn: () => api<Workspace[]>(base + "/sandboxes"), refetchInterval: 10_000 });
-  const assign = useMutation({ mutationFn: (memberId: string) => api(base + "/sandboxes", "POST", { memberId }),
-    onSuccess: () => query.invalidateQueries({ queryKey: ["sandboxes", organizationId] }) });
-  const diagnosticPath = `${base}/sandboxes/${details}/diagnostic`;
-  const diagnostic = useQuery({ queryKey: [diagnosticPath], enabled: !!details,
-    queryFn: () => api<{ workspace: Workspace; dsh: string; sync: string }>(diagnosticPath) });
-  const command = useMutation({ mutationFn: ({ id, action }: { id: string; action: "start" | "stop" | "restart" }) =>
-    api(`${base}/sandboxes/${id}/${action}`, "POST"),
-    onSuccess: async () => {
-      await query.invalidateQueries({ queryKey: ["sandboxes", organizationId] });
-      if (details) await diagnostic.refetch();
-    } });
-  const names = new Map(members.data?.map((member) => [member.id, member.name]) ?? []);
-  const assigned = new Set(items.data?.map((item) => item.memberId));
-  const issue = members.error ?? items.error ?? assign.error ?? command.error;
+  const [confirm, setConfirm] = useState<{ w: Workspace; action: keyof typeof confirms }>();
+  const [filter, setFilter] = useState("all");
+  const [search, setSearch] = useState("");
+  const key = ["sandboxes", organizationId];
+  const members = useQuery({ queryKey: ["members", organizationId], queryFn: () => api<Member[]>(org + "/members") });
+  const options = useQuery({ queryKey: ["workspace-options", organizationId], queryFn: () => api<WorkspaceOptions>(org + "/workspace-options") });
+  const items = useQuery({ queryKey: key, queryFn: () => api<Workspace[]>(base),
+    refetchInterval: q => q.state.data?.some(w => w.operation) ? 2500 : 10000 });
+  const refresh = () => Promise.all([client.invalidateQueries({ queryKey: key }), client.invalidateQueries({ queryKey: ["workspace-options", organizationId] })]);
+  const command = useMutation({ mutationFn: ({ w, action }: { w: Workspace; action: Action }) =>
+    api<Workspace | null>(base + "/" + w.id + (action === "delete" ? "" : "/" + action), action === "delete" ? "DELETE" : "POST"),
+    onSuccess: async (result) => { setConfirm(undefined); if (result?.operation && result.error) setDetails(result.id); await refresh(); } });
+  const assigned = new Set(items.data?.map(w => w.memberId));
+  const candidates = members.data?.filter(m => m.active && !assigned.has(m.id)) ?? [];
+  const poolName = (w: Workspace) => options.data?.pools.find(p => p.id === w.poolId)?.name ?? w.poolId ?? "历史归属未记录";
+  const shown = items.data?.filter(w => (filter === "all" || filter === (w.operation ? "pending" : w.retained ? "retained" : expired(w) ? "expired" : w.state)) &&
+    (w.member?.name + " " + w.member?.email).toLowerCase().includes(search.trim().toLowerCase()));
+  const selected = items.data?.find(w => w.id === details);
+  const issue = items.error ?? options.error ?? members.error ?? (!confirm && command.error);
+  const commandHelp = admissionHelp(command.error, options.data?.pools.find(p => p.id === command.variables?.w.poolId), true);
+  function actions(w: Workspace) {
+    const pending = !!w.operation || ["starting","stopping"].includes(w.state);
+    const canManageRuntime = w.persistent && !!w.poolId;
+    const active = w.member?.active;
+    function ask(action: keyof typeof confirms) { command.reset(); setConfirm({ w, action }); }
+    return <Space size={8} wrap>
+      {pending ? <><Button type="link" onClick={() => setDetails(w.id)}>查看进度</Button>
+        {w.operation && w.error && <Button type="link" onClick={() => command.mutate({ w, action: "retry" })}>重试</Button>}</> : <>
+        {active && canManageRuntime && !expired(w) && (w.state === "ready" ? <>
+          <Button type="link" onClick={() => ask("restart")}>重启</Button><Button type="link" onClick={() => ask("stop")}>停止</Button></> :
+          <Button type="link" onClick={() => command.mutate({ w, action: "start" })}>{w.retained ? "恢复" : w.state === "failed" ? "重试启动" : "启动"}</Button>)}
+      </>}
+      {w.actions.edit && <Button type="link" disabled={!options.data} onClick={() => setForm(w)}>{expired(w) ? "延长到期" : "修改"}</Button>}
+      {w.actions.remove && <Button type="link" danger onClick={() => ask("delete")}>移除</Button>}
+      {!pending && <Button type="link" onClick={() => setDetails(w.id)}>诊断</Button>}
+    </Space>;
+  }
   return <section className="ms-page">
-    <PageHeader title="成员沙盒" description="分配独立工作台，查看运行状态与企业资源的同步情况。"/>
-    <Form className="ms-toolbar" layout="inline" onFinish={({ memberId }) => assign.mutate(memberId)}>
-      <Form.Item name="memberId" rules={[{ required: true }]}><Select placeholder="选择成员" style={{ width: 250 }}
-        options={members.data?.filter((member) => member.active && !assigned.has(member.id)).map((member) => ({ value: member.id, label: member.name + " · " + member.email }))}/></Form.Item>
-      <Button type="primary" htmlType="submit" loading={assign.isPending}>分配默认工作台</Button>
-    </Form>
-    {issue && <Alert type="error" title={issue.message}/>}
-    <Table rowKey="id" scroll={{ x: 1100 }} loading={items.isPending} dataSource={items.data} columns={[
-      { title: "成员", render: (_, row) => names.get(row.memberId) ?? row.memberId },
-      { title: "状态", render: (_, row) => <Tag color={row.state === "ready" ? "success" : row.state === "failed" ? "error" : ["starting", "stopping"].includes(row.state) ? "processing" : "default"}>{labels[row.state] ?? row.state}</Tag> },
-      { title: "镜像", dataIndex: "image" },
-      { title: "到期", render: (_, row) => row.expiresAt ? new Date(row.expiresAt).toLocaleString() : "—" },
-      { title: "操作", fixed: "right", width: 144, render: (_, row) => <Space size={8} wrap>
-        <Button type="link" disabled={["ready", "stopping"].includes(row.state)} onClick={() => command.mutate({ id: row.id, action: "start" })}>
-          {row.state === "starting" ? "查看进度" : "启动"}
-        </Button>
-        <Button type="link" disabled={!row.persistent || row.state !== "ready"} onClick={() => command.mutate({ id: row.id, action: "stop" })}>停止并保留数据</Button>
-        <Button type="link" onClick={() => setDetails(row.id)}>诊断</Button>
-      </Space> },
+    <PageHeader title="成员工作台" description="分配运行环境，管理配置、生命周期与成员工作台数据。"
+      extra={<Button type="primary" disabled={!options.data || !members.data || !items.data} onClick={() => setForm("new")}>分配工作台</Button>}/>
+    <div className="ms-toolbar"><Input allowClear className="identity-user-search" aria-label="搜索成员姓名或邮箱" placeholder="搜索成员姓名或邮箱" value={search} onChange={e => setSearch(e.target.value)}/>
+      <Select aria-label="工作台状态" value={filter} onChange={setFilter} options={Object.entries({ all:"全部工作台", ready:"运行中", stopped:"已停止", retained:"已保留", pending:"处理中", expired:"已到期" }).map(([value,label]) => ({ value,label }))}/></div>
+    {issue && <Alert type="error" title={issue.message} description={issue === command.error ? commandHelp : undefined}/>}
+    <Table rowKey="id" scroll={{ x: 1120 }} dataSource={shown} loading={items.isPending} columns={[
+      { title: "成员", width: 205, render: (_,w) => <><strong>{w.member?.name ?? w.memberId}</strong><small className="ms-cell-note">{w.member?.email}</small>
+        {!w.member?.active && <small className="ms-cell-note">{w.member?.removedAt ? (w.retained && !w.operation ? "已移出组织 · 重新加入后可恢复" : "已移出组织") : "成员已停用"}</small>}</> },
+      { title: "状态", width: 125, render: (_,w) => <><Tag color={w.error ? "error" : w.operation ? "processing" : w.state === "ready" && !expired(w) ? "success" : "default"}>{workspaceStatus(w)}</Tag>
+        {w.migrationRequired && <small className="ms-cell-note"><Tag color="warning" title="历史工作台尚未验证持久化位置，停止、重启或修改前需先迁移数据。">待迁移</Tag></small>}
+        {w.error && <small className="ms-cell-note">{w.error}</small>}</> },
+      { title: "资源池", render: (_,w) => poolName(w) }, { title: "资源配置", render: (_,w) => <>{w.cpu} 核 / {w.memoryMb} MiB<small className="ms-cell-note">存储预留 {w.diskGb} GiB</small></> },
+      { title: "镜像", dataIndex: "image" }, { title: "到期时间", render: (_,w) => dateText(w.expiresAt) },
+      { title: "操作", fixed: "right", width: 136, render: (_,w) => <fieldset className="ms-row-actions" disabled={command.isPending}>{actions(w)}</fieldset> },
     ]}/>
-    <Drawer title="工作台诊断" open={!!details} onClose={() => setDetails(undefined)} extra={<Button onClick={() => void diagnostic.refetch()}>刷新</Button>}>
-      {diagnostic.error && <Alert type="error" title={diagnostic.error.message}/>}
-      {diagnostic.data && <Space orientation="vertical">
-        <div>诊断编号：{diagnostic.data.workspace.id}</div>
-        <div>Cluster：{labels[diagnostic.data.workspace.state]}</div>
-        <div>DSH：{{ ready: "可访问", failed: "启动失败", starting: "启动中", unavailable: "不可访问" }[diagnostic.data.dsh]}</div>
-        <div>企业资源：{{ current: "已同步", pending: "待同步", disabled: "未配置", unknown: "未知" }[diagnostic.data.sync]}</div>
-        <Popconfirm title="重启会中断正在运行的任务" onConfirm={() => details && command.mutate({ id: details, action: "restart" })}>
-          <Button disabled={diagnostic.data.workspace.state !== "ready"} loading={command.isPending}>重启 DSH 并同步配置</Button>
-        </Popconfirm>
-      </Space>}
-    </Drawer>
+    {form && options.data && <WorkspaceForm api={api} base={base} members={candidates} options={options.data} workspace={form === "new" ? undefined : form} onClose={() => setForm(undefined)}
+      onSaved={result => { setForm(undefined); if (result.operation && result.error) setDetails(result.id); void refresh(); }}/>}
+    {selected && <WorkspaceDetails workspace={selected} api={api} base={base} poolName={poolName(selected)} busy={command.isPending} onClose={() => setDetails(undefined)}
+      onRetry={() => command.mutate({ w: selected, action: "retry" })}/>}
+    {confirm && <Modal open title={confirms[confirm.action][0]} okText={confirms[confirm.action][0]} okButtonProps={{ danger: true }} confirmLoading={command.isPending}
+      onOk={() => command.mutate({ w: confirm.w, action: confirm.action })} onCancel={() => { if (!command.isPending) { setConfirm(undefined); command.reset(); } }}>
+      <p>{confirm.w.member?.name} · {confirms[confirm.action][1]}</p>{command.error && <Alert type="error" title={command.error.message} description={commandHelp}/>}</Modal>}
   </section>;
 }

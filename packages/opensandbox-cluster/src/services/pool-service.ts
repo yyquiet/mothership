@@ -1,14 +1,17 @@
+import { and, eq, isNull } from "drizzle-orm";
 import type { ClusterDatabase } from "../db/client";
+import { opensandboxServer, sandboxPool } from "../db/schema";
 import { BindingRepository } from "../repositories/binding-repository";
 import { PoolRepository } from "../repositories/pool-repository";
 import { ServerRepository } from "../repositories/server-repository";
+import { defaultManagedLease, maximumManagedLease } from "./resource-allocation";
 
 export class PoolService {
   private readonly pools: PoolRepository;
   private readonly servers: ServerRepository;
   private readonly bindings: BindingRepository;
 
-  constructor(db: ClusterDatabase) {
+  constructor(private readonly db: ClusterDatabase) {
     this.pools = new PoolRepository(db);
     this.servers = new ServerRepository(db);
     this.bindings = new BindingRepository(db);
@@ -16,6 +19,44 @@ export class PoolService {
 
   list() {
     return this.pools.list().map((pool) => this.withCapacity(pool));
+  }
+
+  /** Trusted bootstrap may convert a populated pool; bindings keep their original lifecycle and identity. */
+  initializeDefault(poolId: string) {
+    const settings = {
+      schedulingMode: "count",
+      defaultLeaseSeconds: defaultManagedLease,
+      maxLeaseSeconds: maximumManagedLease,
+      defaultMaxSandboxes: 10,
+    };
+    this.db.transaction(
+      (tx) => {
+        const now = Date.now();
+        tx.insert(sandboxPool)
+          .values({ id: poolId, name: poolId, createdAt: now, updatedAt: now, ...settings })
+          .onConflictDoUpdate({ target: sandboxPool.id, set: settings })
+          .run();
+        tx.update(opensandboxServer)
+          .set({
+            maxSandboxes: 10,
+            cpuCapacity: null,
+            memoryCapacityMb: null,
+            diskCapacityGb: null,
+            gpuCapacity: null,
+            updatedAt: now,
+          })
+          .where(and(eq(opensandboxServer.poolId, poolId), isNull(opensandboxServer.maxSandboxes)))
+          .run();
+      },
+      { behavior: "immediate" },
+    );
+    return {
+      pool_id: poolId,
+      scheduling_mode: "count" as const,
+      default_lease_seconds: defaultManagedLease,
+      max_lease_seconds: maximumManagedLease,
+      default_max_sandboxes: 10,
+    };
   }
 
   findById(id: string) {

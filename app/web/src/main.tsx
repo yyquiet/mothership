@@ -3,31 +3,32 @@ import { McpPage } from "@mothership/mcp/web";
 import { SkillsPage } from "@mothership/skills/web";
 import { ModelsPage } from "@mothership/models/web";
 import { createRoot } from "react-dom/client";
-import { Alert, Button, Card, Drawer, Dropdown, Layout, Menu, Select, Space, Spin, Typography } from "antd";
+import { Alert, Button, Drawer, Dropdown, Layout, Menu, Select, Spin } from "antd";
 import { ThemeProvider, Brand, ApartmentOutlined, TeamOutlined, CloudServerOutlined, ApiOutlined, ReadOutlined,
   LinkOutlined, RobotOutlined, ArrowUpOutlined, LogoutOutlined, MenuOutlined, UserOutlined, SettingOutlined, LockOutlined } from "@mothership/ui";
 import zhCN from "antd/locale/zh_CN";
 import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useNavigate, useRouterState } from "@tanstack/react-router";
-import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { ChangeNameModal, ChangePasswordModal, InvitationPage, LoginPage, MembersPage, OrganizationsPage, UserManagementPage, type Organization } from "@mothership/identity/web";
-import { SandboxesPage } from "@mothership/sandboxes/web";
-import { ApiError, request } from "./api";
+import { SandboxesPage, RuntimePage, workspaceStatus, type Workspace } from "@mothership/sandboxes/web";
+import { Workbench } from "./workbench";
+import { request } from "./api";
 import "./style.css";
 
 const labels = {
   "/users": "用户管理",
-  "/": "成员沙盒", "/organizations": "组织管理", "/members": "成员管理", "/models": "模型网关",
+  "/runtime": "运行资源", "/": "成员工作台", "/organizations": "组织管理", "/members": "成员管理", "/models": "模型网关",
   "/skills": "Skill", "/mcp": "MCP", "/agents": "定制 Agent", "/workbench": "我的工作台",
 } as const;
 const descriptions: Record<keyof typeof labels, string> = {
-  "/users": "了解每个账号，以及他们所属的组织。",
+  "/runtime": "管理全平台的资源池、节点与实例。", "/users": "了解每个账号，以及他们所属的组织。",
   "/": "为每位成员准备独立的 Agent 工作空间。", "/organizations": "管理团队组织与访问权限。",
   "/members": "邀请团队成员，共享企业能力。", "/models": "统一分配与发布团队使用的模型。",
   "/skills": "沉淀团队知识，让经验成为可复用的能力。", "/mcp": "连接企业工具与服务。",
   "/agents": "组合模型、知识与工具，构建团队专属助手。", "/workbench": "连接你的专属 Agent 工作空间。",
 };
-const icons = { "/users": <TeamOutlined/>, "/organizations": <ApartmentOutlined/>, "/members": <TeamOutlined/>, "/": <CloudServerOutlined/>,
+const icons = { "/runtime": <CloudServerOutlined/>, "/users": <TeamOutlined/>, "/organizations": <ApartmentOutlined/>, "/members": <TeamOutlined/>, "/": <CloudServerOutlined/>,
   "/models": <ApiOutlined/>, "/skills": <ReadOutlined/>, "/mcp": <LinkOutlined/>, "/agents": <RobotOutlined/>, "/workbench": <ArrowUpOutlined/> };
 type Page = keyof typeof labels;
 type Actor = { userId: string; email: string; name: string; platformAdmin: boolean };
@@ -39,74 +40,6 @@ function Login() {
 
 function Invitation() {
   return <InvitationPage api={request}/>;
-}
-
-/** Keeps workspace launch explicit, optionally completing a member's handoff after startup. */
-function Workbench({ organizationId, enterAfterStart = false }: { organizationId: string; enterAfterStart?: boolean }) {
-  const base = `/api/organizations/${organizationId}/sandboxes`;
-  const [automatic, setAutomatic] = useState(false);
-  const [attempted, setAttempted] = useState<Set<string>>(new Set());
-  const [issue, setIssue] = useState<string>();
-  const [retries, setRetries] = useState(0);
-  const [waiting, setWaiting] = useState(false);
-  const workspace = useQuery({
-    queryKey: ["mine", organizationId],
-    queryFn: () => request<{ id: string; state: string } | null>(base + "/mine"),
-    refetchInterval: (query) => query.state.data?.state === "starting" ? 2500 : false,
-  });
-  const command = useMutation({
-    mutationFn: (id: string) => request(base + "/" + id + "/start", "POST"),
-    onSuccess: () => workspace.refetch(), onError: (error) => { setAutomatic(false); setIssue(error.message); },
-  });
-  const connect = useMutation({
-    mutationFn: (id: string) => request<{ url: string }>(base + "/" + id + "/connect", "POST"),
-    onError: (error) => {
-      if (automatic && error instanceof ApiError && error.status === 425 && retries < 15) setWaiting(true);
-      else { setAutomatic(false); setIssue(error.message); }
-    },
-  });
-  // Per-call callbacks are discarded when switching organizations unmounts this workbench.
-  const handoff = { onSuccess: ({ url }: { url: string }) => location.assign(url) };
-  const item = workspace.data;
-  /** Records the member's explicit request before starting or waiting for their workspace. */
-  const enter = () => {
-    setIssue(undefined);
-    setRetries(0);
-    setAttempted(new Set());
-    setAutomatic(true);
-    if (item && !["ready", "starting"].includes(item.state)) command.mutate(item.id);
-  };
-  useEffect(() => {
-    if (!waiting || !item) return;
-    const timer = setTimeout(() => {
-      setWaiting(false);
-      setRetries((value) => value + 1);
-      setAttempted((previous) => new Set([...previous].filter((key) => key !== item.id + ":ready")));
-    }, 2000);
-    return () => clearTimeout(timer);
-  }, [waiting, item]);
-  useEffect(() => {
-    if (!automatic || !item || command.isPending) return;
-    if (["failed", "stopped", "expired"].includes(item.state)) { setAutomatic(false); return; }
-    if (item.state !== "ready") return;
-    const operation = item.id + ":" + item.state;
-    if (attempted.has(operation)) return;
-    connect.mutate(item.id, handoff);
-    setAttempted((previous) => new Set([...previous, operation]));
-  }, [item, automatic, attempted, command, connect]);
-  return <Card title="我的工作台" className="workbench">
-    <Space orientation="vertical">
-      {(issue || workspace.error) && <Alert type="error" title={issue || workspace.error?.message}/>}
-      {workspace.isPending || command.isPending || connect.isPending || waiting ? <Spin/> :
-        !item ? <Alert type="info" title="管理员尚未为你分配工作台"/> :
-          item.state === "ready" ? <Button type="primary" onClick={enterAfterStart ? enter : () => { setIssue(undefined); connect.mutate(item.id, handoff); }}>进入 DSH 工作台</Button> :
-            item.state === "starting" ? <><Alert type="info" title="正在准备工作台"/>
-              {enterAfterStart && !automatic && <Button type="primary" onClick={enter}>进入 DSH 工作台</Button>}</> :
-              item.state === "stopping" ? <Alert type="info" title="工作台正在停止"/> :
-                <Button type={enterAfterStart ? "primary" : "default"} onClick={enterAfterStart ? enter : () => command.mutate(item.id)}>
-                  {item.state === "failed" ? "重试启动" : enterAfterStart ? "进入 DSH 工作台" : "启动工作台"}</Button>}
-    </Space>
-  </Card>;
 }
 
 /** Shares one console layout while showing role-specific navigation and content. */
@@ -122,7 +55,10 @@ function Console({ page }: { page: Page }) {
   const org = organizations.data?.find((item) => item.id === selection) ??
     (organizations.data?.length === 1 ? organizations.data[0] : undefined);
   const admin = actor.data?.platformAdmin || org?.role === "admin";
-  const current = page === "/users" ? page : !admin ? "/workbench" : actor.data?.platformAdmin && page === "/" && !org ? "/organizations" : page;
+  const platformPage = page === "/users" || page === "/runtime";
+  const current = platformPage ? page : !admin ? "/workbench" : actor.data?.platformAdmin && page === "/" && !org ? "/organizations" : page;
+  const memberWorkspaces = useQuery({ queryKey: ["sandboxes",org?.id], enabled: !!org && !!admin && current === "/members",
+    queryFn: () => request<Workspace[]>("/api/organizations/" + org!.id + "/sandboxes"), refetchInterval: current === "/members" ? 10000 : false });
   const signOut = async () => {
     await request("/api/auth/sign-out", "POST", {});
     client.clear();
@@ -130,14 +66,14 @@ function Console({ page }: { page: Page }) {
   };
   if (actor.isPending) return <Spin fullscreen/>;
   if (!actor.data) return <Login/>;
-  const selector = current === "/users" ? <span className="header-scope"><ApartmentOutlined/>平台范围 · 全部组织</span> :
+  const selector = platformPage ? <span className="header-scope"><ApartmentOutlined/>平台范围 · 全部组织</span> :
     <Select className="organization-selector" aria-label="选择组织" placeholder="选择组织" value={org?.id}
     options={organizations.data?.map((item) => ({ value: item.id, label: item.name }))}
     onChange={(value) => { setSelection(value); sessionStorage.setItem("mothership-organization", value); }}/>;
   const navigation = admin ? <Menu theme="dark" mode="inline" selectedKeys={[current]} onClick={({ key }) => {
     setMenuOpen(false); void navigate({ to: key as Page });
   }} items={[
-    ...(actor.data.platformAdmin ? [{ type: "group" as const, label: "系统管理", children: [{ key: "/users", label: labels["/users"], icon: icons["/users"] }] }] : []),
+    ...(actor.data.platformAdmin ? [{ type: "group" as const, label: "系统管理", children: (["/users","/runtime"] as const).map(key => ({ key, label: labels[key], icon: icons[key] })) }] : []),
     { type: "group", label: "组织与访问", children: (["/organizations", "/members", "/"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
     { type: "group", label: "企业资源", children: (["/models", "/skills", "/mcp", "/agents"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
   ]}/> : null;
@@ -169,10 +105,11 @@ function Console({ page }: { page: Page }) {
       </Layout.Header>
       {passwordOpen && <ChangePasswordModal api={request} onClose={() => setPasswordOpen(false)}/>}
       {nameOpen && <ChangeNameModal api={request} name={actor.data.name} onClose={() => setNameOpen(false)}/>}
-      <div className="shell-intro"><span className="shell-eyebrow">{current === "/users" ? "平台用户与访问" : org?.name ?? "团队与组织"}</span><p>{descriptions[current]}</p></div>
+      <div className="shell-intro"><span className="shell-eyebrow">{platformPage ? "平台范围" : org?.name ?? "团队与组织"}</span><p>{descriptions[current]}</p></div>
       <Layout.Content className="content">
         {organizations.error && <Alert type="error" title={organizations.error.message}/>}
-        {current === "/users" ? actor.data.platformAdmin ? <UserManagementPage api={request} organizations={organizations.data ?? []}/> :
+        {current === "/runtime" ? actor.data.platformAdmin ? <RuntimePage api={request}/> : <Alert type="error" title="此页面仅限系统管理员访问"/> :
+          current === "/users" ? actor.data.platformAdmin ? <UserManagementPage api={request} organizations={organizations.data ?? []}/> :
           <Alert type="error" title="此页面仅限系统管理员访问" description="组织管理员可在成员管理中管理本组织成员。"/> :
           !admin ? organizations.isPending ? <Spin aria-label="正在加载组织"/> : org ? <Workbench key={org.id} organizationId={org.id} enterAfterStart/> :
           <Alert type="info" title={organizations.data?.length ? "请选择组织" : "暂未加入组织"}
@@ -181,7 +118,7 @@ function Console({ page }: { page: Page }) {
           actor.data.platformAdmin ? organizations.data ?? [] : org ? [org] : []} platformAdmin={actor.data.platformAdmin}/> :
           !org ? <Alert type="info" title="请先选择组织"/> :
             !org.active && current !== "/members" ? <Alert type="warning" title="当前组织已停用"/> :
-              current === "/members" ? <MembersPage key={org.id} api={request} organizationId={org.id}/> :
+              current === "/members" ? <MembersPage key={org.id} api={request} organizationId={org.id} workspaces={memberWorkspaces.isSuccess ? memberWorkspaces.data.map(w => ({ memberId: w.memberId, status: workspaceStatus(w), persistent: w.persistent })) : undefined}/> :
                 current === "/" ? <SandboxesPage key={org.id} api={request} organizationId={org.id}/> :
                   current === "/workbench" ? <Workbench key={org.id} organizationId={org.id}/> :
                     current === "/models" ? <ModelsPage key={org.id} api={request} organizationId={org.id} platformAdmin={actor.data.platformAdmin}/> :

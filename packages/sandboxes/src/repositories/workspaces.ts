@@ -1,37 +1,142 @@
-import { and, eq, gt, inArray, isNull } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { MemberLifecycle } from "@mothership/identity";
 import { sandbox } from "../../db/schema";
-import type { SandboxDependencies, Workspace } from "../types";
+import { WorkspaceError, type SandboxDependencies, type Workspace } from "../types";
 
-type Assignment = Pick<Workspace, "organizationId" | "memberId" | "image" | "persistent">;
-type AllocationPatch = Partial<Pick<Workspace, "state" | "instanceId" | "providerId" | "expiresAt">>;
+/** The identity package calls this inside the authorized, organization-locked membership transaction. */
+export const planMemberWorkspaces: MemberLifecycle = async (tx, orgId, memberId, action) => {
+  await tx
+    .update(sandbox)
+    .set({
+      operation: action,
+      retained: action === "retain" ? true : sandbox.retained,
+      error: null,
+      revision: sql`${sandbox.revision}+1`,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(sandbox.organizationId, orgId),
+        eq(sandbox.memberId, memberId),
+        action === "delete" ? undefined : or(isNull(sandbox.operation), ne(sandbox.operation, "delete")),
+        action === "stop" ? or(isNull(sandbox.operation), ne(sandbox.operation, "retain")) : undefined,
+      ),
+    );
+};
 
-/** Persists a workspace and updates its allocation only if the previous attempt is still current. */
-export function createWorkspaceRepository(db: SandboxDependencies["db"]) {
-  const byMember = async (organizationId: string, memberId: string) =>
-    (await db.select().from(sandbox).where(and(eq(sandbox.organizationId, organizationId), eq(sandbox.memberId, memberId))))[0];
+/** A session lock spans separate committed intent writes and Cluster calls without opening a SQL transaction. */
+export function createRuntimeLock(db: SandboxDependencies["db"]) {
+  let tail = Promise.resolve();
+  return function exclusive<T>(run: () => Promise<T>): Promise<T> {
+    const result = tail.then(async () => {
+      const session = await db.$client.reserve();
+      try {
+        const [lock] = await session`select pg_try_advisory_lock(946270, 1) as ok`;
+        if (!lock?.ok) throw new WorkspaceError(409, "运行资源正在处理其他操作，请重试。");
+        try {
+          return await run();
+        } finally {
+          await session`select pg_advisory_unlock(946270, 1)`;
+        }
+      } finally {
+        session.release();
+      }
+    });
+    tail = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  };
+}
+
+/** Reads logical ownership and uses a durable revision for every lifecycle transition. */
+export function createWorkspaceRepository(db: PostgresJsDatabase) {
+  const byMember = async (org: string, id: string) =>
+    (
+      await db
+        .select()
+        .from(sandbox)
+        .where(and(eq(sandbox.organizationId, org), eq(sandbox.memberId, id)))
+    )[0];
   return {
     byMember,
-    async read(id: string, organizationId: string) {
-      return (await db.select().from(sandbox).where(and(eq(sandbox.id, id), eq(sandbox.organizationId, organizationId))))[0];
+    async read(id: string, org: string) {
+      return (
+        await db
+          .select()
+          .from(sandbox)
+          .where(and(eq(sandbox.id, id), eq(sandbox.organizationId, org)))
+      )[0];
     },
-    async byInstance(instanceId: string) {
-      return (await db.select().from(sandbox).where(eq(sandbox.instanceId, instanceId)))[0];
+    async byInstance(id: string) {
+      return (await db.select().from(sandbox).where(eq(sandbox.instanceId, id)))[0];
     },
-    list: (organizationId: string) => db.select().from(sandbox).where(eq(sandbox.organizationId, organizationId)),
-    async assign(input: Assignment) {
-      const [inserted] = await db.insert(sandbox).values(input).onConflictDoNothing().returning();
-      return inserted ?? (await byMember(input.organizationId, input.memberId))!;
+    list: (org: string) => db.select().from(sandbox).where(eq(sandbox.organizationId, org)),
+    onNode: (id: string) => db.select().from(sandbox).where(eq(sandbox.nodeId, id)),
+    inPool: (id: string) => db.select({ id: sandbox.id }).from(sandbox).where(eq(sandbox.poolId, id)).limit(1),
+    async assign(input: typeof sandbox.$inferInsert) {
+      return (await db.insert(sandbox).values(input).returning())[0]!;
     },
-    async updateIfCurrent(row: Workspace, patch: AllocationPatch) {
-      return (await db.update(sandbox).set({ ...patch, updatedAt: new Date() })
-        .where(and(eq(sandbox.id, row.id), eq(sandbox.state, row.state),
-          row.instanceId ? eq(sandbox.instanceId, row.instanceId) : isNull(sandbox.instanceId))).returning())[0];
+    async update(row: Workspace, patch: Partial<typeof sandbox.$inferInsert>) {
+      const [next] = await db
+        .update(sandbox)
+        .set({ ...patch, revision: row.revision + 1, updatedAt: new Date() })
+        .where(and(eq(sandbox.id, row.id), eq(sandbox.revision, row.revision)))
+        .returning();
+      if (!next) throw new WorkspaceError(409, "工作台状态已变更，请刷新后再试。");
+      return next;
     },
-    suspensionCandidates(after: string | undefined, limit: number) {
-      return db.select().from(sandbox).where(and(
-        eq(sandbox.persistent, true), inArray(sandbox.state, ["starting", "ready", "stopping"]),
-        after ? gt(sandbox.id, after) : undefined,
-      )).orderBy(sandbox.id).limit(limit);
+    /** A definitive rejection belongs to its instance attempt, even if identity has since replaced its intent. */
+    async rejectAttempt(row: Workspace) {
+      const [next] = await db
+        .update(sandbox)
+        .set({
+          instanceId: null,
+          providerId: null,
+          createPending: false,
+          createLeaseSeconds: null,
+          state: "failed",
+          revision: sql`${sandbox.revision}+1`,
+          updatedAt: new Date(),
+          error: sql`case when ${sandbox.operation} in ('start','restart') then '运行节点拒绝了创建，请检查容量与镜像后重试。' else null end`,
+        })
+        .where(and(eq(sandbox.id, row.id), eq(sandbox.instanceId, row.instanceId!), eq(sandbox.createPending, true)))
+        .returning();
+      if (next) return next;
+      return (await db.select().from(sandbox).where(eq(sandbox.id, row.id)))[0] ?? null;
+    },
+    async erase(row: Workspace) {
+      const [removed] = await db
+        .delete(sandbox)
+        .where(and(eq(sandbox.id, row.id), eq(sandbox.revision, row.revision), eq(sandbox.operation, "delete")))
+        .returning({ id: sandbox.id });
+      if (!removed) throw new WorkspaceError(409, "工作台状态已变更，请刷新后再试。");
+    },
+    candidates(after?: string) {
+      return db
+        .select()
+        .from(sandbox)
+        .where(
+          and(
+            after ? gt(sandbox.id, after) : undefined,
+            or(
+              isNotNull(sandbox.operation),
+              isNotNull(sandbox.releasedHistory),
+              and(eq(sandbox.state, "stopped"), eq(sandbox.persistent, true), isNotNull(sandbox.instanceId), isNotNull(sandbox.providerId)),
+              inArray(sandbox.state, ["ready", "starting", "stopping"]),
+              and(
+                ne(sandbox.state, "expired"),
+                or(sql`${sandbox.expiresAt} <= now()`, sql`${sandbox.nativeExpiresAt} <= now()`),
+              ),
+            ),
+          ),
+        )
+        .orderBy(sandbox.id)
+        .limit(32);
     },
   };
 }
+
+export type Workspaces = ReturnType<typeof createWorkspaceRepository>;

@@ -1,129 +1,573 @@
 import type { Actor } from "@mothership/identity";
 import { ClusterError, type Allocation } from "../adapters/cluster";
-import type { createWorkspaceRepository } from "../repositories/workspaces";
+import { createWorkspaceRepository, type createRuntimeLock, type Workspaces } from "../repositories/workspaces";
+import type { RuntimeService } from "./runtime";
 import { WorkspaceError, type SandboxDependencies, type Workspace } from "../types";
 
-const batchSize = 32;
+export interface WorkspaceInput {
+  poolId?: string;
+  image?: string;
+  cpu?: number;
+  memoryMb?: number;
+  diskGb?: number;
+  expiresAt?: string;
+  startNow?: boolean;
+}
+type Operation = NonNullable<Workspace["operation"]>;
+const migration = "历史工作台缺少已验证的持久化位置，请先迁移数据。";
+const withdrawnImage = "此镜像已从可信目录撤下，请管理员选择可用镜像后再启动。";
+const conflict = (message: string): never => {
+  throw new WorkspaceError(409, message);
+};
+const safeError = (error: unknown) =>
+  error instanceof WorkspaceError ? error.message : "运行服务未确认操作结果，可重试。";
+const lease = (until: Date) => Math.ceil((until.getTime() - Date.now()) / 1000);
+/** Configuration staged for the replacement remains separate from the last confirmed running configuration. */
+const desired = (w: Workspace) =>
+  w.pendingConfig ? { ...w, ...w.pendingConfig, expiresAt: new Date(w.pendingConfig.expiresAt) } : w;
+const expiry = (w: Workspace) => {
+  if (!w.nativeExpiresAt) return w.expiresAt;
+  return !w.expiresAt || w.nativeExpiresAt < w.expiresAt ? w.nativeExpiresAt : w.expiresAt;
+};
 
-/** Excludes instance credentials and provider IDs from the workspace response. */
-export const present = ({ id, memberId, image, state, expiresAt, updatedAt, persistent }: Workspace) => ({
-  id, memberId, image, state, expiresAt, updatedAt, persistent,
-});
+/** Native cutoffs and previously confirmed early expiry remain binding across ordinary stops. */
+function expired(w: Workspace) {
+  const until = expiry(w);
+  return w.state === "expired" || (!!until && until <= new Date());
+}
+/** Only an explicit renewal staged by an administrator can replace a previously expired native allocation. */
+function launchDeadline(w: Workspace) {
+  return w.pendingConfig?.renewLease ? new Date(w.pendingConfig.expiresAt) : expiry(desired(w));
+}
+function launchExpired(w: Workspace) {
+  const until = launchDeadline(w);
+  return (!w.pendingConfig?.renewLease && w.state === "expired") || (!!until && until <= new Date());
+}
+/** Keeps the internal renewal decision out of the public configuration DTO and workspace columns. */
+function publicPending(w: Workspace) {
+  if (!w.pendingConfig) return null;
+  const { renewLease: _, ...config } = w.pendingConfig;
+  return config;
+}
 
-/** Owns logical workspaces and durable Cluster allocation attempts. */
-export function createWorkspaceService({ identity, cluster, image, persistent }: Omit<SandboxDependencies, "db">, repository: ReturnType<typeof createWorkspaceRepository>) {
-  const { read } = repository;
-  const authorized = async (actor: Actor, orgId: string, id: string, admin = false) => {
-    const org = await identity.requireOrg(actor, orgId, admin);
-    if (!org.active) throw new WorkspaceError(409, "Organization is suspended");
-    const row = await read(id, orgId);
-    const access = await identity.membership(orgId, actor.userId);
-    if (!row || (!actor.platformAdmin && access?.role !== "admin" && access?.id !== row.memberId))
-      throw new WorkspaceError(404, "Workspace not found");
-    return row;
-  };
-  const apply = async (row: Workspace, allocation: Allocation | null) => {
-    if (!row.instanceId || !allocation) return row;
-    const state = allocation.state === "active" && allocation.providerId ? "ready"
-      : allocation.state === "expired" ? "expired"
-      : allocation.state === "released" ? "stopped"
-      : allocation.state === "failed" ? "failed"
-      : allocation.state === "releasing" ? "stopping" : "starting";
-    return (await repository.updateIfCurrent(row, {
-      state, providerId: allocation.providerId, expiresAt: allocation.expiresAt,
-    })) ??
-      (await read(row.id, row.organizationId)) ?? row;
-  };
-  const reconcile = async (row: Workspace) => {
-    if (!row.instanceId || !["starting", "ready", "stopping"].includes(row.state)) return row;
-    if (row.state === "stopping") {
-      if (!(await cluster.remove(row.instanceId))) return row;
-      return (await repository.updateIfCurrent(row, { state: "stopped" })) ?? row;
-    }
-    return apply(row, await cluster.get(row.instanceId));
-  };
-  const liveTarget = (row: Workspace) => row.state === "ready" && row.instanceId && row.providerId &&
-    row.expiresAt && row.expiresAt > new Date()
-    ? { instanceId: row.instanceId, providerId: row.providerId, expiresAt: row.expiresAt, memberId: row.memberId }
-    : null;
+const pinnedStorage = (w: Workspace) => !!(w.persistent && w.poolId && w.nodeId && w.nodeRoot && w.nodeTarget);
+/** These state flags describe a new admin command; route authorization and remote validation still apply. */
+function actions(w: Workspace, memberActive: boolean) {
+  const failedLaunch = !!w.error && !w.instanceId && (w.operation === "start" || w.operation === "restart");
+  const withdrawnReplacement = w.state === "ready" && w.operation === "restart" && w.error === withdrawnImage;
   return {
-    /** Releases verified-persistent workspaces after an organization or member loses access. */
-    async reconcileSuspensions(after?: string) {
-      const rows = await repository.suspensionCandidates(after, batchSize);
-      let failed = 0;
-      for (const original of rows) {
-        try {
-          if (original.state === "stopping") { await reconcile(original); continue; }
-          if (await identity.activeMember(original.organizationId, original.memberId)) continue;
-          const row = original.state === "starting" ? await reconcile(original) : original;
-          if (row.state !== "ready" || !row.instanceId) continue;
-          const stopping = await repository.updateIfCurrent(row, { state: "stopping" });
-          if (stopping) await reconcile(stopping);
-        } catch { failed++; }
-      }
-      return { after: rows.length === batchSize ? rows.at(-1)?.id : undefined, failed };
-    },
-    /** Retrieves status without granting access to a member session. */
-    async adminTarget(actor: Actor, orgId: string, id: string) {
-      const row = await reconcile(await authorized(actor, orgId, id, true));
-      return { workspace: present(row), target: liveTarget(row) };
-    },
-    /** Resolves a verified instance credential to its current organization and member. */
-    async runtimeScope(instanceId: string) {
-      const row = await repository.byInstance(instanceId);
-      if (!row || !["starting", "ready"].includes(row.state) ||
-        (row.expiresAt && row.expiresAt <= new Date()) || (row.state === "ready" && !row.expiresAt) ||
-        !(await identity.activeMember(row.organizationId, row.memberId))) return null;
-      return { organizationId: row.organizationId, memberId: row.memberId };
-    },
-    async list(actor: Actor, orgId: string) {
-      await identity.requireOrg(actor, orgId, true);
-      return repository.list(orgId);
-    },
-    async assign(actor: Actor, orgId: string, memberId: string) {
-      const org = await identity.requireOrg(actor, orgId, true);
-      if (!org.active) throw new WorkspaceError(409, "Organization is suspended");
-      const assignee = await identity.activeMember(orgId, memberId);
-      if (!assignee) throw new WorkspaceError(404, "Active member not found");
-      return repository.assign({ organizationId: orgId, memberId, image, persistent });
-    },
-    async mine(actor: Actor, orgId: string) {
-      await identity.requireOrg(actor, orgId);
-      const access = await identity.membership(orgId, actor.userId);
-      if (!access) return null;
-      const row = await repository.byMember(orgId, access.id);
-      return row ? reconcile(row) : null;
-    },
-    async get(actor: Actor, orgId: string, id: string) { return reconcile(await authorized(actor, orgId, id)); },
-    async start(actor: Actor, orgId: string, id: string) {
-      const row = await authorized(actor, orgId, id);
-      if (!(await identity.activeMember(orgId, row.memberId))) throw new WorkspaceError(409, "Member is suspended");
-      if (!["assigned", "stopped", "expired", "failed"].includes(row.state)) return reconcile(row);
-      const instanceId = crypto.randomUUID();
-      const pending = await repository.updateIfCurrent(row, {
-        instanceId, providerId: null, state: "starting", expiresAt: null,
+    edit: pinnedStorage(w) && memberActive && !w.createPending && (!w.operation || failedLaunch || withdrawnReplacement),
+    remove: !w.createPending && (!w.operation || (!!w.error && w.operation !== "delete")),
+  };
+}
+
+/** Owns organization-scoped access, durable operation intents and remote lifecycle reconciliation. */
+export function createWorkspaceService(
+  deps: Omit<SandboxDependencies, "db">,
+  repo: Workspaces,
+  runtime: RuntimeService,
+  exclusive: ReturnType<typeof createRuntimeLock>,
+) {
+  const { identity, cluster } = deps;
+  function trustImage(w: Workspace) {
+    if (!runtime.images.includes(desired(w).image)) conflict(withdrawnImage);
+  }
+  /** Keep proof across remote success and a lost local commit; the conditional DELETE can be replayed. */
+  async function forgetReleased(w: Workspace) {
+    if (!w.releasedHistory) return w;
+    await cluster.forgetReleased(w.releasedHistory);
+    return repo.update(w, { releasedHistory: null });
+  }
+  async function recordRelease(w: Workspace, a: Allocation) {
+    if (!pinnedStorage(w) || !w.instanceId || !w.providerId || w.providerId !== a.providerId || w.nodeId !== a.nodeId || w.poolId !== a.poolId)
+      return conflict("释放回执与原实例不一致，需要运维核实。");
+    const cutoff = a.expiresAt && (!w.nativeExpiresAt || a.expiresAt < w.nativeExpiresAt) ? a.expiresAt : w.nativeExpiresAt;
+    return repo.update(w, { releasedHistory: { instanceId: w.instanceId, nodeId: a.nodeId, poolId: a.poolId, providerId: w.providerId },
+      state: "stopped", instanceId: null, providerId: null, nativeExpiresAt: cutoff });
+  }
+  async function current(id: string, org: string) {
+    const w = await repo.read(id, org);
+    if (!w) throw new WorkspaceError(404, "工作台不存在。");
+    return w;
+  }
+  async function authorized(actor: Actor, org: string, id: string, admin = false) {
+    const organization = await identity.requireOrg(actor, org, admin);
+    if (!organization.active) conflict("组织已停用。");
+    const row = await current(id, org);
+    const member = await identity.membership(org, actor.userId);
+    if (!actor.platformAdmin && member?.role !== "admin" && row.memberId !== member?.id)
+      throw new WorkspaceError(404, "工作台不存在。");
+    return row;
+  }
+  async function view(w: Workspace, organizationActive = true) {
+    const member = await identity.workspaceMember(w.organizationId, w.memberId);
+    const {
+      id,
+      memberId,
+      image,
+      state,
+      persistent,
+      expiresAt,
+      updatedAt,
+      poolId,
+      nodeId,
+      cpu,
+      memoryMb,
+      diskGb,
+      retained,
+      operation,
+      error,
+    } = w;
+    return {
+      id,
+      memberId,
+      image,
+      state,
+      persistent,
+      expiresAt,
+      updatedAt,
+      poolId,
+      nodeId,
+      cpu,
+      memoryMb,
+      diskGb,
+      retained,
+      operation,
+      pendingConfig: publicPending(w),
+      migrationRequired: !pinnedStorage(w),
+      error,
+      member,
+      actions: organizationActive ? actions(w, !!member?.active && !member.removedAt) : { edit: false, remove: false },
+    };
+  }
+  async function configuration(input: WorkspaceInput, previous?: Workspace) {
+    if (previous && input.poolId !== undefined) throw new WorkspaceError(400, "工作台资源池不可修改。");
+    const pool = await runtime.getPool(previous?.poolId ?? input.poolId ?? runtime.defaultPoolId);
+    const base = previous && desired(previous);
+    const image = input.image ?? base?.image ?? deps.image;
+    const cpu = input.cpu ?? base?.cpu ?? runtime.defaults.cpu;
+    const memoryMb = input.memoryMb ?? base?.memoryMb ?? runtime.defaults.memoryMb;
+    const diskGb = input.diskGb ?? base?.diskGb ?? runtime.defaults.diskGb;
+    const expiresAt =
+      input.expiresAt !== undefined
+        ? new Date(input.expiresAt)
+        : (base?.expiresAt ?? new Date(Date.now() + (pool.defaultLeaseSeconds ?? 2592000) * 1000));
+    if (
+      !runtime.images.includes(image) ||
+      !Number.isFinite(cpu) ||
+      cpu <= 0 ||
+      !Number.isSafeInteger(memoryMb) ||
+      memoryMb <= 0 ||
+      memoryMb > 2147483647 ||
+      !Number.isSafeInteger(diskGb) ||
+      diskGb <= 0 ||
+      diskGb > 2147483647 ||
+      (previous && diskGb < previous.diskGb)
+    )
+      throw new WorkspaceError(400, "镜像或资源配置无效，存储仅可扩容。");
+    if (
+      !Number.isFinite(expiresAt.getTime()) ||
+      lease(expiresAt) < 60 ||
+      lease(expiresAt) > (pool.maxLeaseSeconds ?? 94608000)
+    )
+      throw new WorkspaceError(400, "到期时间需在资源池允许的租期内，至少保留 60 秒。");
+    const resources = { cpu, memoryMb, diskGb };
+    const pinned =
+      previous && previous.state !== "ready"
+        ? await runtime.validateStored(pool, resources, previous)
+        : await runtime.select(pool, resources, previous);
+    return { poolId: pool.id, image, cpu, memoryMb, diskGb, expiresAt, ...pinned };
+  }
+  function protect(w: Workspace) {
+    if (!pinnedStorage(w)) conflict(migration);
+  }
+  const liveTarget = (row: Workspace) => {
+    const until = expiry(row);
+    return !row.operation &&
+      !row.retained &&
+      row.state === "ready" &&
+      row.instanceId &&
+      row.providerId &&
+      until &&
+      until > new Date()
+      ? { instanceId: row.instanceId, providerId: row.providerId, memberId: row.memberId, expiresAt: until }
+      : null;
+  };
+  /** Read the current binding before a command discards its expiry evidence between worker ticks. */
+  async function observeExpiry(w: Workspace) {
+    if (!w.nodeId || !w.instanceId || w.createPending || !["ready", "stopped"].includes(w.state)) return w;
+    const a = await cluster.get(w.instanceId);
+    if (a?.state === "released") return recordRelease(w, a);
+    if (w.state === "stopped") return conflict("历史实例未获匹配的释放回执，请运维核实。");
+    if (!a) return w;
+    if (a.nodeId !== w.nodeId || a.poolId !== w.poolId || (a.state === "active" && a.providerId !== w.providerId))
+      conflict("实例与原节点不一致，需要运维核实。");
+    if (a.state === "expired")
+      return repo.update(w, {
+        state: "expired",
+        providerId: null,
+        nativeExpiresAt: new Date(
+          Math.min(expiry(w)?.getTime() ?? Infinity, a.expiresAt?.getTime() ?? Infinity, Date.now()),
+        ),
       });
-      if (!pending) return reconcile((await read(id, orgId)) ?? row);
-      try {
-        return apply(pending, await cluster.create({ instanceId, workspaceId: id, image: row.image, persistent: row.persistent }));
-      } catch (error) {
-        if (!(error instanceof ClusterError) || !error.definitive) return reconcile(pending).catch(() => pending);
-        return apply(pending, { state: "failed", providerId: null, expiresAt: null });
+    if (a.state === "active" && a.expiresAt && (!w.nativeExpiresAt || a.expiresAt < w.nativeExpiresAt))
+      return repo.update(w, { nativeExpiresAt: a.expiresAt });
+    return w;
+  }
+  const active = (w: Workspace) => identity.activeMember(w.organizationId, w.memberId);
+  async function resolveCreate(w: Workspace, allocation: Allocation | null) {
+    if (!allocation) conflict("尚未查到原创建请求，已保留原实例标识和节点，请重试对账。");
+    const a = allocation!;
+    if (a.nodeId !== w.nodeId || a.poolId !== w.poolId) conflict("实例与原节点不一致，需要运维核实。");
+    if (a.state === "uncertain" || a.state === "creating" || a.state === "releasing") return w;
+    if (a.state === "active" && (!a.providerId || !a.expiresAt)) conflict("实例信息不完整，等待对账。");
+    const launching = w.operation === "start" || w.operation === "restart";
+    const deadline = new Date(Math.min(a.expiresAt?.getTime() ?? Infinity, launchDeadline(w)?.getTime() ?? Infinity));
+    if (a.state === "expired" || (a.state === "active" && deadline <= new Date()))
+      return repo.update(w, {
+        state: "expired",
+        operation: launching ? (a.state === "active" ? "stop" : null) : w.operation,
+        nativeExpiresAt: new Date(Math.min(Date.now(), a.expiresAt?.getTime() ?? Infinity)),
+        createPending: false,
+        providerId: a.providerId,
+        pendingConfig: null,
+        error: null,
+      });
+    if (a.state !== "active") {
+      return repo.update(w, {
+        createPending: false,
+        providerId: null,
+        state: "failed",
+        error: "原实例未成功运行，可重试。",
+      });
+    }
+    return repo.update(w, {
+      createPending: false,
+      providerId: a.providerId,
+      nativeExpiresAt: deadline,
+      ...(launching && w.pendingConfig
+        ? { ...publicPending(w), expiresAt: new Date(w.pendingConfig.expiresAt), pendingConfig: null }
+        : {}),
+      state: "ready",
+      operation: launching ? null : w.operation,
+      retained: launching ? false : w.retained,
+      error: null,
+    });
+  }
+  const createAttempt = (w: Workspace) => {
+    trustImage(w);
+    const config = desired(w);
+    return cluster.create({
+      instanceId: w.instanceId!,
+      workspaceId: w.id,
+      image: config.image,
+      persistent: true,
+      poolId: w.poolId!,
+      nodeId: w.nodeId!,
+      leaseSeconds: w.createLeaseSeconds!,
+      cpu: config.cpu,
+      memoryMb: config.memoryMb,
+      diskGb: config.diskGb,
+    });
+  };
+  async function submit(w: Workspace) {
+    let allocation;
+    try {
+      allocation = await createAttempt(w);
+    } catch (e) {
+      if (e instanceof ClusterError && e.definitive) return repo.rejectAttempt(w);
+      throw e;
+    }
+    return resolveCreate(w, allocation);
+  }
+  /** The instance ID is committed before the first POST. An unknown creation never becomes a successful delete. */
+  async function advance(original: Workspace): Promise<Workspace | null> {
+    let w = original;
+    try {
+      if (!w.persistent && w.operation === "delete") {
+        if (!w.nodeId) {
+          if (w.state === "assigned" && !w.instanceId && !w.providerId) {
+            // The former assignment path created only this row, without contacting Cluster or mounting a directory.
+            await repo.erase(w);
+            return null;
+          }
+          const a = w.instanceId ? await cluster.get(w.instanceId) : null;
+          if (
+            !a ||
+            a.state !== "active" ||
+            !a.expiresAt ||
+            a.expiresAt <= new Date() ||
+            !w.providerId ||
+            a.providerId !== w.providerId
+          )
+            conflict("无法核实历史实例归属，请运维核实后重试。");
+          w = await repo.update(w, await runtime.legacyLocation(a!.nodeId, a!.poolId, w.instanceId!, w.providerId!));
+        }
+      } else protect(w);
+      if (w.persistent || w.operation !== "delete") w = await observeExpiry(w);
+      if (w.releasedHistory && !w.instanceId && !w.createPending && w.operation === "stop" && expired(w)) {
+        // A verified exit completes the expiry stop even if Cluster cannot yet forget its history.
+        w = await repo.update(w, { state: "expired", operation: null, pendingConfig: null, error: null });
       }
+      w = await forgetReleased(w);
+      if ((w.operation === "start" || w.operation === "restart") && launchExpired(w))
+        w = await repo.update(w, { operation: "stop" });
+      if (w.createPending && w.instanceId) {
+        const allocation = await cluster.get(w.instanceId);
+        // A crash between committing the outbox ID and sending POST is recovered using its immutable idempotency parameters.
+        if (
+          !allocation &&
+          (w.operation === "start" || w.operation === "restart") &&
+          w.createLeaseSeconds &&
+          (await active(w)) &&
+          launchDeadline(w)! > new Date()
+        ) {
+          await runtime.verifyLocation(w);
+          return await submit(w);
+        }
+        w = await resolveCreate(w, allocation);
+        if (w.createPending || !w.operation) return w;
+        if (w.error && (w.operation === "start" || w.operation === "restart")) return w;
+      }
+      if (!w.operation) return w;
+      await runtime.verifyLocation(w);
+      if (w.instanceId) {
+        // Re-check a staged restart after worker downtime before dismantling the last running configuration.
+        if (w.operation === "restart" && w.state === "ready") {
+          trustImage(w);
+          const config = desired(w);
+          if (!launchDeadline(w) || lease(launchDeadline(w)!) < 60) conflict("请先延长工作台租期。");
+          await runtime.select(await runtime.getPool(w.poolId!), config, w);
+        }
+        if (!(await cluster.remove(w.instanceId))) return w;
+        w = await repo.update(w, {
+          instanceId: null,
+          providerId: null,
+          state: expired(w) ? "expired" : "stopped",
+          error: null,
+        });
+      }
+      if (w.operation === "delete") {
+        if (!(await cluster.runtime.cleanup(w.nodeId!, w.id, deps.image))) return w;
+        await repo.erase(w);
+        return null;
+      }
+      if (w.operation === "retain" || w.operation === "stop") {
+        return repo.update(w, {
+          state: expired(w) ? "expired" : "stopped",
+          operation: null,
+          pendingConfig: null,
+          error: null,
+        });
+      }
+      if (!(await active(w))) conflict("成员或组织已停用。");
+      trustImage(w);
+      const config = desired(w);
+      const end = launchDeadline(w);
+      if (!end || lease(end) < 60) conflict("租期已结束或不足 60 秒，请延长到期时间。");
+      const pool = await runtime.getPool(w.poolId!);
+      await runtime.select(pool, config, w);
+      const instanceId = crypto.randomUUID();
+      w = await repo.update(w, {
+        state: "starting",
+        instanceId,
+        providerId: null,
+        createPending: true,
+        createLeaseSeconds: lease(end!),
+        error: null,
+      });
+      return await submit(w);
+    } catch (e) {
+      const latest = await repo.read(w.id, w.organizationId);
+      if (!latest || latest.revision !== w.revision) return latest ?? null;
+      const message = safeError(e);
+      return latest.error === message ? latest : repo.update(latest, { error: message });
+    }
+  }
+  async function perform(actor: Actor, org: string, id: string, op: Operation | "retry") {
+    return exclusive(async () => {
+      let w = await authorized(actor, org, id, op !== "start");
+      if (op !== "delete" && !(op === "retry" && w.operation === "delete")) {
+        protect(w);
+        // Stop revokes access on commit. Its remote expiry check belongs to the durable operation in advance().
+        if (op === "start" || op === "restart") w = await observeExpiry(w);
+      }
+      if (op === "retry") return w.operation ? advance(await repo.update(w, { error: null })) : w;
+      if (op === "delete" && w.operation !== "delete") {
+        if (!actions(w, false).remove) conflict("请先对账当前操作。");
+        return advance(await repo.update(w, { operation: "delete", error: null }));
+      }
+      if (w.operation && w.operation !== op) conflict("已有操作正在处理。");
+      if (w.operation) return advance(w);
+      if (
+        (op === "restart" || op === "start") &&
+        (!(await active(w)) || expired(w) || !expiry(w) || lease(expiry(w)!) < 60)
+      )
+        conflict("成员已停用或租期已结束。");
+      if (op === "start" && w.state === "ready" && !w.retained) return w;
+      if (op === "restart" && w.state !== "ready") conflict("只有运行中的工作台可以重启。");
+      if (op === "start" || op === "restart") {
+        trustImage(w);
+        const p = await runtime.getPool(w.poolId!);
+        await runtime.select(p, w, w);
+      }
+      w = await repo.update(w, { operation: op, error: null });
+      return advance(w);
+    });
+  }
+  return {
+    view,
+    perform,
+    async list(actor: Actor, org: string) {
+      const organization = await identity.requireOrg(actor, org, true);
+      return Promise.all((await repo.list(org)).map((w) => view(w, organization.active)));
     },
-    async stop(actor: Actor, orgId: string, id: string) {
-      const row = await authorized(actor, orgId, id, true);
-      if (!row.persistent) throw new WorkspaceError(409, "Persistent storage is not configured");
-      if (!row.instanceId || row.state === "stopped") return row;
-      if (row.state === "starting") throw new WorkspaceError(409, "Wait for the pending start to resolve");
-      const stopping = await repository.updateIfCurrent(row, { state: "stopping" });
-      return reconcile(stopping ?? (await read(id, orgId)) ?? row);
+    async assign(actor: Actor, org: string, memberId: string, input: WorkspaceInput = {}) {
+      return exclusive(async () => {
+        await identity.requireOrg(actor, org, true);
+        if (!(await identity.activeMember(org, memberId))) throw new WorkspaceError(404, "有效成员不存在。");
+        const old = await repo.byMember(org, memberId);
+        if (old) {
+          if (old.operation === "delete") conflict("旧工作台仍在清理。");
+          return old;
+        }
+        if (!deps.persistent) conflict("部署尚未验证持久化挂载。");
+        const config = await configuration(input);
+        const w = await identity.withActiveAssignee(actor, org, memberId, (tx) =>
+          createWorkspaceRepository(tx).assign({
+            ...config,
+            organizationId: org,
+            memberId,
+            persistent: true,
+            operation: input.startNow ? "start" : null,
+          }),
+        );
+        return input.startNow ? ((await advance(w)) ?? w) : w;
+      });
     },
-    async ownedTarget(actor: Actor, orgId: string, id: string) {
-      await identity.requireOrg(actor, orgId);
-      const access = await identity.membership(orgId, actor.userId);
-      const row = await read(id, orgId);
+    async patch(actor: Actor, org: string, id: string, input: WorkspaceInput) {
+      return exclusive(async () => {
+        let w = await authorized(actor, org, id, true);
+        protect(w);
+        w = await observeExpiry(w);
+        if (!actions(w, !!(await active(w))).edit) conflict("当前成员或工作台状态不允许修改配置。");
+        const renewLease = input.expiresAt !== undefined || !!w.pendingConfig?.renewLease;
+        if (expired(w) && (!renewLease || (input.expiresAt !== undefined && new Date(input.expiresAt) <= new Date())))
+          conflict("工作台已到期，请指定新的到期时间。");
+        const config = await configuration(input, w);
+        const row =
+          w.state === "ready"
+            ? await repo.update(w, {
+                operation: "restart",
+                error: null,
+                pendingConfig: {
+                  image: config.image,
+                  cpu: config.cpu,
+                  memoryMb: config.memoryMb,
+                  diskGb: config.diskGb,
+                  expiresAt: config.expiresAt.toISOString(),
+                  renewLease,
+                },
+              })
+            : await repo.update(w, {
+                ...config,
+                pendingConfig: null,
+                error: null,
+                operation: null,
+                state: w.state === "expired" ? "stopped" : w.state,
+                nativeExpiresAt: renewLease ? null : w.nativeExpiresAt,
+              });
+        return row.operation ? ((await advance(row)) ?? row) : row;
+      });
+    },
+    async mine(actor: Actor, org: string) {
+      await identity.requireOrg(actor, org);
+      const member = await identity.membership(org, actor.userId);
+      return member ? ((await repo.byMember(org, member.id)) ?? null) : null;
+    },
+    async get(actor: Actor, org: string, id: string) {
+      return authorized(actor, org, id);
+    },
+    async start(actor: Actor, org: string, id: string) {
+      return (await perform(actor, org, id, "start"))!;
+    },
+    async stop(actor: Actor, org: string, id: string) {
+      return (await perform(actor, org, id, "stop"))!;
+    },
+    async ownedTarget(actor: Actor, org: string, id: string) {
+      await identity.requireOrg(actor, org);
+      const access = await identity.membership(org, actor.userId);
+      const row = await repo.read(id, org);
       return row && access?.id === row.memberId ? liveTarget(row) : null;
+    },
+    async adminTarget(actor: Actor, org: string, id: string) {
+      const row = await authorized(actor, org, id, true);
+      return { workspace: await view(row), target: (await active(row)) ? liveTarget(row) : null };
+    },
+    async runtimeScope(id: string) {
+      const w = await repo.byInstance(id);
+      if (!w) return null;
+      const bootstrapping =
+        w.state === "starting" && w.createPending && (w.operation === "start" || w.operation === "restart");
+      const until = bootstrapping && w.pendingConfig?.renewLease ? launchDeadline(w) : expiry(w);
+      // The new instance may request its manifest during bootstrap; a previous instance is never authorized after intent changes.
+      if (
+        w.retained ||
+        (w.operation && !bootstrapping) ||
+        !["ready", "starting"].includes(w.state) ||
+        (until && until <= new Date()) ||
+        (w.state === "ready" && !until) ||
+        !(await active(w))
+      )
+        return null;
+      return { organizationId: w.organizationId, memberId: w.memberId };
+    },
+    async reconcileSuspensions(after?: string) {
+      const rows = await repo.candidates(after);
+      let failed = 0;
+      for (const r of rows) {
+        try {
+          await exclusive(async () => {
+            let w = await repo.read(r.id, r.organizationId);
+            if (!w) return;
+            const due = launchExpired(w);
+            if (due && ["stopped", "expired"].includes(w.state) && !w.operation && !w.instanceId && !w.createPending && pinnedStorage(w)) {
+              if (w.state !== "expired") w = await repo.update(w, { state: "expired" });
+              if (w.releasedHistory) await forgetReleased(w);
+              return;
+            }
+            if ((!w.operation || w.operation === "start" || w.operation === "restart") && (due || !(await active(w)))) {
+              if (!w.persistent || !w.nodeId) {
+                if (w.error !== migration) await repo.update(w, { error: migration });
+                return;
+              }
+              w = await repo.update(w, { operation: "stop", error: null });
+            }
+            if (!w.operation && w.releasedHistory) w = await forgetReleased(w);
+            if (w.operation) {
+              const result = await advance(w);
+              if (result?.error) failed++;
+            } else if (!w.poolId && w.state === "starting" && w.instanceId) {
+              const binding = await cluster.get(w.instanceId);
+              if (binding?.state === "active" && binding.providerId && binding.expiresAt)
+                await repo.update(w, { state: "ready", providerId: binding.providerId, expiresAt: binding.expiresAt });
+            } else if (pinnedStorage(w) && ["ready", "stopped"].includes(w.state) && w.instanceId && !w.createPending) {
+              const a = await cluster.get(w.instanceId);
+              if (!a || a.nodeId !== w.nodeId || a.poolId !== w.poolId) return;
+              if (a.state === "released") {
+                await forgetReleased(await recordRelease(w, a));
+              } else if (w.state === "ready" && (a.state === "expired" || a.state === "failed"))
+                await repo.update(w, {
+                  state: a.state,
+                  providerId: null,
+                });
+            }
+          });
+        } catch {
+          failed++;
+        }
+      }
+      return { after: rows.length === 32 ? rows.at(-1)?.id : undefined, failed };
     },
   };
 }

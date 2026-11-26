@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { sandboxBinding } from "../db/schema";
 import { ReconciliationWorker } from "../services/sandbox-lifecycle-service";
+import { WorkspaceCleanupService } from "../services/workspace-cleanup-service";
 import { fixture, input } from "./managed-fixture";
 
 // 同批协调中的写库故障不能提前结束 drain，其他节点查询仍须完成并持久化结果。
@@ -17,6 +18,11 @@ test("worker drains sibling resource lookups after a retry write fails", async (
   });
   await lifecycle.create("p", input("a"));
   await lifecycle.create("p", input("b"));
+  const attemptId = db
+    .select()
+    .from(sandboxBinding)
+    .all()
+    .find((row) => row.sandboxId === "b")!.attemptId;
   db.update(sandboxBinding).set({ state: "uncertain", providerSandboxId: null, nextRetryAt: 0 }).run();
   sqlite.exec(`CREATE TRIGGER block_retry BEFORE UPDATE ON sandbox_binding
     WHEN NEW.last_error IS NOT NULL BEGIN SELECT RAISE(ABORT, 'retry database unavailable'); END`);
@@ -31,7 +37,10 @@ test("worker drains sibling resource lookups after a retry write fails", async (
   } finally {
     sqlite.exec("DROP TRIGGER block_retry");
     releaseSecond.resolve(
-      Response.json({ items: [{ id: "native-second" }], pagination: { totalItems: 1, hasNextPage: false } }),
+      Response.json({
+        items: [{ id: "native-second", metadata: { "opensandbox.cluster.attempt_id": attemptId } }],
+        pagination: { totalItems: 1, hasNextPage: false },
+      }),
     );
     await (stopping ?? worker.stop());
     for (let i = 0; i < 100 && lifecycle.find("b")?.provider_sandbox_id !== "native-second"; i++) await Bun.sleep(1);
@@ -51,4 +60,38 @@ test("resource reconciliation preserves retry write errors after draining", asyn
   await expect(lifecycle.reconcileDue()).rejects.toMatchObject({
     errors: [expect.objectContaining({ message: "retry database unavailable" })],
   });
+});
+
+test("a stalled cleanup batch cannot delay the next managed lease expiry", async () => {
+  const f = fixture(async (_url, init) =>
+    init?.method === "POST" ? Response.json({ id: "native" }) : new Response(null, { status: 404 }),
+  );
+  await f.lifecycle.create("p", input("healthy-node"));
+  const cleanup = new WorkspaceCleanupService(f.db, f.config, f.servers);
+  const blocked = Promise.withResolvers<void>();
+  const cleanupBatch = spyOn(cleanup, "reconcileDue").mockReturnValue(blocked.promise);
+  const interval = spyOn(globalThis, "setInterval");
+  const worker = new ReconciliationWorker(f.lifecycle, undefined, cleanup);
+  try {
+    worker.start();
+    const tick = interval.mock.calls[0]![0] as () => void;
+    await Bun.sleep(0);
+    f.db.update(sandboxBinding).set({ expiresAt: 0 }).run();
+    tick();
+    await Bun.sleep(0);
+    expect(f.lifecycle.find("healthy-node")?.state).toBe("expired");
+    expect(cleanupBatch).toHaveBeenCalledTimes(1);
+    let drained = false;
+    const stopping = worker.stop().then(() => {
+      drained = true;
+    });
+    await Bun.sleep(0);
+    expect(drained).toBe(false);
+    blocked.resolve();
+    await stopping;
+  } finally {
+    blocked.resolve();
+    await worker.stop();
+    interval.mockRestore();
+  }
 });

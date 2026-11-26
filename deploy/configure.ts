@@ -11,7 +11,7 @@ export async function configure(input: Record<string, string> = {}) {
     SANDBOX_BRIDGE_CIDR: "172.30.0.1/24", SANDBOX_PORT_MIN: "19230", SANDBOX_PORT_MAX: "19330",
     POSTGRES_DB: "mothership", POSTGRES_PASSWORD: secret(), BETTER_AUTH_SECRET: secret(),
     CLUSTER_KEY: secret(), CLUSTER_ENCRYPTION_KEY: secret().slice(0, 32), NODE_KEY: secret(), FRP_TOKEN: secret(),
-    CLUSTER_POOL: "default", NODE_ID: "local-node", NODE_CPU: "8", NODE_MEMORY_MB: "16384", NODE_DISK_GB: "100",
+    CLUSTER_POOL: "default", NODE_ID: "local-node", DSH_ALLOWED_IMAGES: "", SANDBOX_CPU: "1", SANDBOX_MEMORY_MB: "1024", SANDBOX_DISK_GB: "5",
     DSH_IMAGE: "mothership-dsh:local", ADMIN_EMAIL: "admin@example.com", ADMIN_PASSWORD: secret().slice(0, 24),
     LITELLM_API_KEY: `sk-${secret()}`, MODEL_ALIAS: "enterprise/assistant",
     MODEL_ID: "deepseek/deepseek-chat", MODEL_API_BASE: "https://api.deepseek.com/v1", MODEL_API_KEY: "",
@@ -44,7 +44,8 @@ export async function configure(input: Record<string, string> = {}) {
     LITELLM_URL: `http://127.0.0.1:${values.GATEWAY_PORT}/v1/`, LITELLM_API_KEY: values.LITELLM_API_KEY!, LITELLM_MODELS: values.LITELLM_MODELS ?? values.MODEL_ALIAS!,
     MOTHERSHIP_MCP_ENDPOINTS: values.MOTHERSHIP_MCP_ENDPOINTS ?? "{}",
     ADMIN_EMAIL: values.ADMIN_EMAIL!, ADMIN_PASSWORD: values.ADMIN_PASSWORD!,
-    SANDBOX_VERIFIED_PERSISTENCE: values.SANDBOX_VERIFIED_PERSISTENCE!,
+    SANDBOX_VERIFIED_PERSISTENCE: values.SANDBOX_VERIFIED_PERSISTENCE!, DSH_ALLOWED_IMAGES: values.DSH_ALLOWED_IMAGES!,
+    SANDBOX_CPU: values.SANDBOX_CPU!, SANDBOX_MEMORY_MB: values.SANDBOX_MEMORY_MB!, SANDBOX_DISK_GB: values.SANDBOX_DISK_GB!,
   };
   for (const [key, value] of Object.entries(values)) if (key.startsWith("MOTHERSHIP_MCP_KEY_")) app[key] = value;
   const encode = (record: Record<string, string>) => Object.entries(record).map(([key, value]) => {

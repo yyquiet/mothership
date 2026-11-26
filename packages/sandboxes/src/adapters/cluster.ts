@@ -1,73 +1,147 @@
+import { z } from "zod";
+import { createRuntimeClient, type RuntimeClient } from "./runtime";
 import { resourceKey } from "./resource-key";
 import { relayKey } from "./relay-key";
 
 const clusterStates = ["creating", "uncertain", "active", "releasing", "released", "expired", "failed"] as const;
-type ClusterState = "creating" | "uncertain" | "active" | "releasing" | "released" | "expired" | "failed";
-export interface Allocation { state: ClusterState; providerId: string | null; expiresAt: Date | null }
+type ClusterState = (typeof clusterStates)[number];
+export interface Allocation {
+  nodeId: string;
+  poolId: string;
+  state: ClusterState;
+  providerId: string | null;
+  expiresAt: Date | null;
+}
 export interface Cluster {
-  create(input: { instanceId: string; workspaceId: string; image: string; persistent: boolean }): Promise<Allocation>;
+  runtime: RuntimeClient;
+  create(input: {
+    poolId?: string;
+    nodeId?: string;
+    leaseSeconds?: number;
+    cpu?: number;
+    memoryMb?: number;
+    diskGb?: number;
+    instanceId: string;
+    workspaceId: string;
+    image: string;
+    persistent: boolean;
+  }): Promise<Allocation>;
   get(instanceId: string): Promise<Allocation | null>;
+  forgetReleased(proof: { instanceId: string; providerId: string; poolId: string; nodeId: string }): Promise<void>;
   remove(instanceId: string): Promise<boolean>;
 }
 export class ClusterError extends Error {
-  constructor(readonly definitive: boolean) { super("Sandbox cluster request failed"); }
+  constructor(
+    readonly definitive: boolean,
+    readonly status = 502,
+  ) {
+    super("Sandbox cluster request failed");
+  }
 }
 
-/** Creates the resource-mode client; secrets are sent only to the configured Cluster endpoint. */
+/** Creates the managed lifecycle client; secrets are sent only to the configured Cluster endpoint. */
 export function createCluster(options: {
-  url: URL; key: string; poolId: string; cpu: number; memoryMb: number; diskGb: number; relaySecret: string; leaseSeconds?: number; resourceOrigin?: URL;
+  url: URL;
+  key: string;
+  poolId: string;
+  cpu: number;
+  memoryMb: number;
+  diskGb: number;
+  relaySecret: string;
+  leaseSeconds?: number;
+  resourceOrigin?: URL;
 }): Cluster {
   const request = async (path: string, init?: RequestInit) => {
     return fetch(new URL(path, options.url), {
-      ...init, headers: { Authorization: `Bearer ${options.key}`, "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(15_000), redirect: "error",
+      ...init,
+      headers: { Authorization: `Bearer ${options.key}`, "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(15_000),
+      redirect: "error",
+    }).catch(() => {
+      throw new ClusterError(false);
     });
   };
-  const parse = async (response: Response): Promise<Allocation> => {
-    const result: unknown = await response.json();
-    if (!result || typeof result !== "object" || !("state" in result) ||
-      !clusterStates.some((state) => state === result.state) || !("provider_sandbox_id" in result) ||
-      (result.provider_sandbox_id !== null && typeof result.provider_sandbox_id !== "string") ||
-      !("expires_at" in result) || (result.expires_at !== null && typeof result.expires_at !== "number"))
-      throw new ClusterError(false);
+  const allocation = z.object({
+    sandbox_id: z.string().min(1),
+    pool_id: z.string().min(1),
+    server_id: z.string().min(1),
+    state: z.enum(clusterStates),
+    provider_sandbox_id: z.string().min(1).nullable(),
+    expires_at: z.number().int().nonnegative().max(8640000000000000).nullable(),
+  });
+  const parse = async (response: Response, id: string): Promise<Allocation> => {
+    const parsed = allocation.safeParse(await response.json().catch(() => null));
+    if (!parsed.success || parsed.data.sandbox_id !== id) throw new ClusterError(false);
+    const { pool_id, server_id, state, provider_sandbox_id, expires_at } = parsed.data;
     return {
-      state: result.state as ClusterState, providerId: result.provider_sandbox_id,
-      expiresAt: result.expires_at === null ? null : new Date(result.expires_at),
+      poolId: pool_id,
+      nodeId: server_id,
+      state,
+      providerId: provider_sandbox_id,
+      expiresAt: expires_at === null ? null : new Date(expires_at),
     };
   };
   const path = (id: string) => `/api/v2/sandboxes/${encodeURIComponent(id)}`;
   return {
-    async create({ instanceId, workspaceId, image, persistent }) {
-      const response = await request(`/api/v2/pools/${encodeURIComponent(options.poolId)}/sandboxes`, {
-        method: "POST", body: JSON.stringify({
-          sandbox_id: instanceId, lease_seconds: options.leaseSeconds,
+    runtime: createRuntimeClient(request),
+    async create({ instanceId, workspaceId, image, persistent, poolId, nodeId, leaseSeconds, cpu, memoryMb, diskGb }) {
+      const response = await request(`/api/v2/pools/${encodeURIComponent(poolId ?? options.poolId)}/sandboxes`, {
+        method: "POST",
+        body: JSON.stringify({
+          sandbox_id: instanceId,
+          server_id: nodeId,
+          lease_seconds: leaseSeconds ?? options.leaseSeconds,
           resources: {
-            cpu: options.cpu, memoryMb: options.memoryMb, diskGb: options.diskGb, gpuCount: 0,
+            cpu: cpu ?? options.cpu,
+            memoryMb: memoryMb ?? options.memoryMb,
+            diskGb: diskGb ?? options.diskGb,
+            gpuCount: 0,
             environment: {
               MOTHERSHIP_RELAY_KEY: relayKey(options.relaySecret, instanceId),
-              ...(options.resourceOrigin ? {
-                MOTHERSHIP_RESOURCE_ORIGIN: options.resourceOrigin.origin,
-                MOTHERSHIP_RESOURCE_TOKEN: resourceKey(options.relaySecret, instanceId),
-              } : {}),
+              ...(options.resourceOrigin
+                ? {
+                    MOTHERSHIP_RESOURCE_ORIGIN: options.resourceOrigin.origin,
+                    MOTHERSHIP_RESOURCE_TOKEN: resourceKey(options.relaySecret, instanceId),
+                  }
+                : {}),
             },
-            volumes: persistent ? [{ name: "dsh-home", source: `mothership/${workspaceId}`, target: "/data" }] : undefined,
+            volumes: persistent
+              ? [{ name: "dsh-home", source: `mothership/${workspaceId}`, target: "/data" }]
+              : undefined,
           },
           // OpenSandbox requires the command explicitly even when the image defines ENTRYPOINT.
-          sandbox: { image: { uri: image }, entrypoint: ["node", "/opt/mothership/relay.mjs"] },
+          sandbox: { image: { uri: image }, entrypoint: ["node", "/opt/mothership/bootstrap.mjs"] },
         }),
       });
-      if (!response.ok) throw new ClusterError(response.status >= 400 && response.status < 500);
-      return parse(response);
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        const code = body?.error?.code;
+        const definitive =
+          (response.status === 400 && code === "INVALID_REQUEST") ||
+          (response.status === 404 && code === "NOT_FOUND") ||
+          (response.status === 409 && (code === "NO_CAPACITY" || code === "CREATE_FAILED")) ||
+          (response.status === 502 && code === "CREATE_FAILED");
+        throw new ClusterError(definitive, response.status);
+      }
+      return parse(response, instanceId);
     },
     async get(id) {
       const response = await request(path(id));
-      if (response.status === 404) return null;
+      if (response.status === 404 && (await response.json().catch(() => null))?.error?.code === "NOT_FOUND")
+        return null;
       if (!response.ok) throw new ClusterError(false);
-      return parse(response);
+      return parse(response, id);
+    },
+    async forgetReleased(proof) {
+      const response = await request(path(proof.instanceId) + "/released-history", { method: "DELETE",
+        body: JSON.stringify({ provider_id: proof.providerId, pool_id: proof.poolId, server_id: proof.nodeId }) });
+      if (response.status !== 204) throw new ClusterError(false);
     },
     async remove(id) {
       const response = await request(path(id), { method: "DELETE" });
-      if (response.status === 204 || response.status === 404) return true;
+      if (response.status === 204) return true;
+      if (response.status === 404 && (await response.json().catch(() => null))?.error?.code === "NOT_FOUND")
+        return true;
       if (response.status === 202) return false;
       throw new ClusterError(false);
     },

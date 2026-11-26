@@ -17,11 +17,15 @@
 ./scripts/stack init
 # 编辑 deploy/private/compose.env，至少配置模型供应商 MODEL_API_KEY、管理员邮箱和密码
 ./scripts/stack configure
+./scripts/stack up deps
+./scripts/stack verify-persistence
+# 验证成功后，在私有配置设置 SANDBOX_VERIFIED_PERSISTENCE='true'
+./scripts/stack configure
 ./scripts/stack up all
 ./scripts/stack status all
 ```
 
-打开 `http://localhost:5173`，账号查看本机 `deploy/app.env` 中的 `ADMIN_EMAIL` / `ADMIN_PASSWORD`。初始密码随机生成，不输出到终端。系统管理员通过「用户管理」邀请注册，可暂不分配组织或同时加入一个组织；组织管理员通过「成员管理」邀请加入本组织。邀请链接手工分享，未配置邮件发送服务。登录后创建组织、授权模型目录、发布企业资源并分配成员沙盒；部署本身不会自动创建组织或开放资源。默认上游是 DeepSeek；要使用其他供应商，修改 `MODEL_ALIAS`、`MODEL_ID`、`MODEL_API_BASE`、`MODEL_API_KEY`，或扩展 `deploy/litellm.yaml`。`MODEL_ID` 使用 LiteLLM 的 provider/model 格式。默认使用 `MODEL_ALIAS` 单模型目录。多个模型需要同时扩展 LiteLLM model_list，并在私有配置设置逗号分隔的 `LITELLM_MODELS`。
+打开 `http://localhost:5173`，账号查看本机 `deploy/app.env` 中的 `ADMIN_EMAIL` / `ADMIN_PASSWORD`。初始密码随机生成，不输出到终端。系统管理员通过「用户管理」邀请注册，可暂不分配组织或同时加入一个组织；组织管理员通过「成员管理」邀请加入本组织。邀请链接手工分享，未配置邮件发送服务。登录后创建组织、授权模型目录、发布企业资源并分配成员工作台；部署本身不会自动创建组织或开放资源。默认上游是 DeepSeek；要使用其他供应商，修改 `MODEL_ALIAS`、`MODEL_ID`、`MODEL_API_BASE`、`MODEL_API_KEY`，或扩展 `deploy/litellm.yaml`。`MODEL_ID` 使用 LiteLLM 的 provider/model 格式。默认使用 `MODEL_ALIAS` 单模型目录。多个模型需要同时扩展 LiteLLM model_list，并在私有配置设置逗号分隔的 `LITELLM_MODELS`。
 
 部署不包含模拟模型或演示 MCP。模型供应商凭据由部署者配置，MCP 端点初始为空；可以先启动平台，后续填写模型和 MCP 配置，再运行 `./scripts/stack configure` 并重启相关服务。沿用旧演示环境时，清理私有配置中的 `COMPOSE_PROFILES`、`DEMO_PORT` 和演示 MCP 配置，将模型参数改为真实上游。
 
@@ -29,13 +33,16 @@
 
 `init` 不覆盖已有配置。私有文件 `deploy/private/compose.env`、`deploy/app.env`、`deploy/sandbox.toml`、`deploy/daemon.json` 被 Git 和构建上下文排除。修改私有配置的格式为 `KEY='value'`，再运行 `configure` 派生配置。不要只改生成的 app.env 或 TOML；下次 configure 会重写。保留已有 `BETTER_AUTH_SECRET`、`CLUSTER_ENCRYPTION_KEY` 和各服务密钥，否则现有会话、沙盒凭据和节点加密数据无法继续使用。
 
-从旧服务名 `cluster` / `node` / `gateway` 升级时，先用旧配置停止服务，更新后运行 `./scripts/stack configure` 再启动。这会将节点返回地址更新为 `sandbox-node`；现有具名卷继续复用。
+从旧服务名 `cluster` / `node` / `gateway` 升级时，先用旧配置停止服务，更新后运行 `./scripts/stack configure` 再启动。核实原地址、目录和持久卷后再迁移节点。初始化遇到已有节点位置不一致会停止，请保留原绑定。
 
 ## 本地源码开发
 
 ```sh
 ./scripts/stack init   # 已配置时跳过
 ./scripts/stack up deps
+./scripts/stack verify-persistence
+# 验证成功后，在私有配置设置 SANDBOX_VERIFIED_PERSISTENCE='true'
+./scripts/stack configure
 bun install --frozen-lockfile
 bun run dev:stack
 ```
@@ -78,7 +85,13 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 
 手动部署静态前端时，运行 `bun run --cwd app build:web` 生成 `app/web/dist`。反向代理在控制台域名服务静态文件，前端路由回退到 `index.html`，同源 `/api/` 转发给控制层 API。控制台与成员工作台使用独立域名，工作台代理保留原始 `Host`，开启 WebSocket Upgrade，关闭响应缓冲。
 
-沙盒默认每 5 秒检查企业模型、Skill、MCP 和 Agent 的更新。管理员可在「成员沙盒 → 诊断」查看同步状态，成员刷新 DSH 页面可读取最新预设。正常发布无需重启；「重启 DSH 并同步配置」用于故障恢复。
+沙盒默认每 5 秒检查企业模型、Skill、MCP 和 Agent 的更新。成员刷新 DSH 页面可读取最新预设。管理员在「成员工作台 → 诊断」查看计算实例、DSH 就绪情况与操作错误。运行中保存新配置会重启工作台并中断当前任务。停止的工作台下次启动时应用配置。
+
+系统管理员在「运行资源」查看全平台资源池、节点和运行实例。默认资源统一命名为「内置池」「内置节点」，保持只读；按数量调度，默认 30 天、最长 3 年，内置节点容量 10 个。自建数量池可超卖计算资源；资源模式按节点核算 CPU、内存和存储预留，停止或保留工作台仍占存储。Docker 节点的存储预留用于分配与扩容，硬写入上限需要底层文件系统配额。节点清单不可用时显示已知数量下界，恢复连接后重新检查。
+
+暂停资源池或节点后不再接收新计算分配；已有工作台仍可访问、停止和清理。平台暂停节点对应 Cluster 的 `draining`。原节点恢复调度后，可在同一数据位置重新启动。
+
+`DSH_IMAGE` 是默认镜像。`DSH_ALLOWED_IMAGES` 可追加逗号分隔的可信兼容镜像，须逐个部署到可调度节点并验证同一 UID 1000 引导、挂载和 DSH 服务。内置脚本仅导入默认镜像。`SANDBOX_CPU`、`SANDBOX_MEMORY_MB`、`SANDBOX_DISK_GB` 配置分配表单默认值。远程节点设置的原生最长租期须覆盖池的最长使用期限。
 
 管理员可在资源的版本详情中下架或恢复指定版本。恢复保留原版本 ID、配置、发布范围与授权，引用该版本的 Agent 在所有依赖有效时重新可用；恢复历史版本不会将其设为默认版本。
 
@@ -94,9 +107,17 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 # docker compose --env-file deploy/private/compose.env -f compose.yaml ps -a
 ```
 
-禁止在保留数据的环境执行 `down -v`。节点数据不再保存在容器可写层，重新创建节点容器后保留内部 Docker 数据；这不等于删除/重建成员沙盒后保留数据。默认 `SANDBOX_VERIFIED_PERSISTENCE=false`，沿用现有分配规则，租期到期会丢失容器内数据。仅在确认池中所有可调度节点能回挂同一份持久存储后启用该开关：为每个工作台提供节点侧 `<workspace_root>/mothership/<workspace-id>`（内置节点为 `/workspace/mothership/<workspace-id>`），让沙盒用户 UID/GID 1000 可写，该目录挂载在 `/data`；验证停止与恢复。多节点还需要共享存储或明确的持久调度方案。
+保留数据的环境须保留五个具名卷。首次部署默认关闭 `SANDBOX_VERIFIED_PERSISTENCE`；关闭时服务端拒绝新分配。运行 `./scripts/stack verify-persistence` 在内置节点独占创建随机 UUID 目录，使用已导入的默认 DSH 镜像在两个独立容器间以 UID 1000 写入并读取 home、workspace、agents 三个目录的标记，再清理该探测目录。通过后在私有配置启用开关，执行 `./scripts/stack configure` 并重新加载控制层。每个远程节点须单独验证实际持久卷、容器重建与删除回执后才允许调度。
+
+节点根目录及其 mothership 父目录由运维独占，使用真实目录、root:root、0755。清理助手将整个节点根目录作为只读见证，其下不得有任何子挂载，包括其他 UUID 或无关分支的只读挂载。每个远程节点启用前须检查原生服务挂载命名空间的 `/proc/self/mountinfo`，并验证实际清理回执。有子挂载时助手拒绝确认清理，工作台记录保留；运维应核实挂载用途，安全迁出或卸载子挂载后重试。
+
+启动脚本仅设置节点根目录与 mothership 目录元数据。成员容器只挂载其自身 UUID 到 /data；仅可信清理助手可挂载受控父目录，验证指定 UUID 的清理结果。停止、重启、到期及移出保留固定在原数据节点，节点离线时恢复连接后重试。移出时立即收回该组织访问，保留的工作台可在原账号重新加入后手动启动；选择删除会清理数据。显示处理中或报错时仍需读取进度或重试，收到原节点清理确认后记录才消失。
+
+升级前备份数据库、Cluster 和节点卷及私有配置，安排维护窗口。保留现有密钥与卷标识，执行 `./scripts/stack configure`。重建匹配当前源码的 Cluster 和 DSH 镜像、导入节点并初始化默认数量池（ `./scripts/stack up deps`），复验持久化。完整模式运行 `./scripts/stack up all`；源码模式运行 `bun run dev:stack`，两者均执行数据库迁移。升级保留已有工作台标识和持久化标记。历史未验证挂载的工作台须先备份文件并核实迁移；直接重建、停止或修改运行配置可能丢失历史容器内数据。仅在明确决定删除并确认归属后移除。
 
 备份 PostgreSQL 可使用 `docker compose ... exec -T postgres pg_dump -U mothership -Fc <数据库名>`。Cluster SQLite 和 OpenSandbox SQLite 使用在线一致性备份，或停止写入后连同其 WAL 一起复制；节点 Docker 数据必须先停止节点，再备份整个 Docker 卷和工作区卷。恢复时同时还原数据库、节点 Docker 数据、OpenSandbox SQLite 与原密钥，避免逻辑绑定指向已不存在的容器。
+
+资源归属与数据持久化分别核实：Cluster 知道实例所在节点，不代表控制层已记录归属，也不代表实例已有持久化挂载。若实际没有外部数据挂载，补齐数据库字段无法迁移容器内文件。当前没有一键迁移入口；应先暂停工作台内的写入任务，导出并验证备份，再在维护窗口重建持久化工作台、恢复数据并验证重启后文件仍在。
 
 ## 当前本机体验
 

@@ -5,6 +5,7 @@ import { type SandboxBinding, sandboxBinding } from "../db/schema";
 import { createLogger } from "../logging/logger";
 import type { ClusterConfig } from "../types";
 import type { AllocationService } from "./allocation-service";
+import { uniqueNativeAttemptId } from "./native-attempt";
 import type { ServerService } from "./server-service";
 import { ServerTargetResolver } from "./server-target-resolver";
 
@@ -64,6 +65,7 @@ export class CountRecoveryService {
       .where(
         and(
           eq(sandboxBinding.allocationMode, "count"),
+          isNull(sandboxBinding.requestHash),
           inArray(sandboxBinding.state, ["creating", "uncertain"]),
           isNull(sandboxBinding.providerSandboxId),
           isNotNull(sandboxBinding.attemptId),
@@ -105,7 +107,7 @@ export class CountRecoveryService {
       );
       if (!response.ok) throw new Error(`native count lookup HTTP ${response.status}`);
       const result: unknown = await response.json();
-      const providerId = this.uniqueProviderId(result, row.attemptId!);
+      const providerId = uniqueNativeAttemptId(result, COUNT_ATTEMPT_METADATA_KEY, row.attemptId!);
       if (!providerId) {
         this.retry(row, "native count association unresolved");
         return;
@@ -129,43 +131,6 @@ export class CountRecoveryService {
         });
       }
     }
-  }
-
-  private uniqueProviderId(result: unknown, attemptId: string): string | undefined {
-    if (
-      !result ||
-      typeof result !== "object" ||
-      !("items" in result) ||
-      !Array.isArray(result.items) ||
-      result.items.length !== 1 ||
-      !("pagination" in result)
-    )
-      return;
-    const pagination = result.pagination;
-    if (
-      !pagination ||
-      typeof pagination !== "object" ||
-      !("totalItems" in pagination) ||
-      pagination.totalItems !== 1 ||
-      !("hasNextPage" in pagination) ||
-      pagination.hasNextPage !== false
-    )
-      return;
-    const item: unknown = result.items[0];
-    if (
-      !item ||
-      typeof item !== "object" ||
-      !("id" in item) ||
-      typeof item.id !== "string" ||
-      !item.id ||
-      !("metadata" in item) ||
-      !item.metadata ||
-      typeof item.metadata !== "object" ||
-      !(COUNT_ATTEMPT_METADATA_KEY in item.metadata) ||
-      item.metadata[COUNT_ATTEMPT_METADATA_KEY] !== attemptId
-    )
-      return;
-    return item.id;
   }
 
   private retry(row: SandboxBinding, lastError: string): void {

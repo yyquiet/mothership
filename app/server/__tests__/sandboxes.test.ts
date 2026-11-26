@@ -32,9 +32,16 @@ test.skipIf(!database)("a concurrent start uses one allocation and a different m
   let attempts = 0;
   let releases = 0;
   const cluster: Cluster = {
-    async create() { attempts++; await Bun.sleep(10); return { state: "active", providerId: "native", expiresAt: new Date(Date.now() + 60000) }; },
-    async get() { return { state: "active", providerId: "native", expiresAt: new Date(Date.now() + 60000) }; },
+    runtime: {
+      async initialize() {}, async pools() { return [{id:"default", name:"Default", status:"active", schedulingMode:"count", defaultLeaseSeconds:2592000, maxLeaseSeconds:94608000}]; },
+      async nodes() { return [await this.node("sandbox-test-node")]; }, async node(id) { return { id, name:id, poolId:"default", status:"active", healthStatus:"healthy",
+        transportMode:"direct", baseUrl:"http://test-node",workspaceRoot:"/workspace",maxSandboxes:10,cpuCapacity:null,memoryCapacityMb:null,diskCapacityGb:null}; },
+      async runningProvider() { return true; }, async inventory() { return {bindings:[],unbound:[]}; },async cleanup() {return true;},async mutate() {},
+    },
+    async create() { attempts++; await Bun.sleep(10); return { state: "active", nodeId:"sandbox-test-node", poolId:"default", providerId: "native", expiresAt: new Date(Date.now() + 60000) }; },
+    async get() { return { state: "active", nodeId:"sandbox-test-node", poolId:"default", providerId: "native", expiresAt: new Date(Date.now() + 60000) }; },
     async remove() { releases++; return true; },
+    async forgetReleased() { throw new Error("Unexpected release receipt"); },
   };
   const sandboxes = createSandboxesModule({
     db: database.db, identity, cluster, image: "example/dsh:test", persistent: true,

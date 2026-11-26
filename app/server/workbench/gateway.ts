@@ -38,37 +38,30 @@ export function createWorkbench(options: {
     })
     .get(workspacePath + "/diagnostic", async ({ request, params }) => {
       const { workspace, target } = await workspaces.adminTarget(await requireActor(request), params.organizationId, params.id);
-      if (!target) return { workspace, dsh: "unavailable", sync: "unknown" };
+      if (!target) return { workspace, dsh: "unavailable" };
       try {
         const response = await sendRelay(target, "/__mothership/diagnostic", "GET", 12_000);
         if (response.ok) {
           const result: unknown = await response.json();
-          if (result && typeof result === "object" && "dsh" in result && "sync" in result &&
-            ["ready", "failed", "starting"].some((state) => state === result.dsh) &&
-            ["current", "disabled", "pending", "unknown"].some((state) => state === result.sync)) {
-            return { workspace, dsh: result.dsh, sync: result.sync };
+          if (result && typeof result === "object" && "dsh" in result &&
+            ["ready", "failed", "starting"].some((state) => state === result.dsh)) {
+            return { workspace, dsh: result.dsh };
           }
         }
       } catch { /* The separate Cluster state remains available when the relay is unreachable. */ }
-      return { workspace, dsh: "unavailable", sync: "unknown" };
-    }, { params })
-    .post(workspacePath + "/restart", async ({ request, params, status }) => {
-      const { target } = await workspaces.adminTarget(await requireActor(request), params.organizationId, params.id);
-      if (!target) return status(409, { error: "Workspace is not running" });
-      try {
-        const response = await sendRelay(target, "/__mothership/restart", "POST", 20_000);
-        if (response.status === 409) return status(409, { error: "DSH restart already in progress" });
-        if (!response.ok) return status(502, { error: "DSH restart request failed" });
-        for (const [key, item] of dshCookies) if (item.instance === target.instanceId) dshCookies.delete(key);
-        return status(202, { state: "starting" });
-      } catch { return status(502, { error: "DSH restart outcome is uncertain; check diagnostics" }); }
+      return { workspace, dsh: "unavailable" };
     }, { params })
     .post(workspacePath + "/connect",
     async ({ request, params, status }) => {
       const actor = await identity.actor(request.headers);
       const cookie = request.headers.get("cookie");
       if (!actor || !cookie) return status(401, { error: "Sign in required" });
-      const target = await workspaces.ownedTarget(actor, params.organizationId, params.id).catch(() => null);
+      let target;
+      try { target = await workspaces.ownedTarget(actor, params.organizationId, params.id); }
+      catch (error) {
+        if (!((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status)))
+          return status(503, { error: "Workspace lookup is temporarily unavailable" });
+      }
       if (!target) return status(404, { error: "Workspace is not available" });
       try {
         if (!(await sendRelay(target, "/__mothership/ready", "GET", 4000)).ok)

@@ -1,13 +1,13 @@
-import { createIdentityModule } from "@mothership/identity";
+import { createIdentityModule, type MemberLifecycle } from "@mothership/identity";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { AnyElysia } from "elysia";
 
 let client = 20;
 
 /** Creates a dedicated authenticated administrator, organization and subscriber in the integration database. */
-export async function enterpriseFixture(db: PostgresJsDatabase) {
+export async function enterpriseFixture(db: PostgresJsDatabase, memberLifecycle?: MemberLifecycle) {
   const secret = "integration-fixture-local-secret";
-  const identity = createIdentityModule({ db, baseURL: "http://localhost", secret });
+  const identity = createIdentityModule({ db, baseURL: "http://localhost", secret, memberLifecycle });
   const email = `enterprise-${crypto.randomUUID()}@example.test`;
   const password = "unique integration password";
   const userId = await identity.bootstrapAdmin({ email, name: "Publisher", password });

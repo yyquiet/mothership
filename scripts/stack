@@ -48,8 +48,13 @@ case "$action" in
       compose up -d --wait --remove-orphans
     fi
     ;;
+  verify-persistence)
+    dsh_image=$(sed -n "s/^DSH_IMAGE='\([^']*\)'$/\1/p" "$STACK_ENV")
+    test -n "$dsh_image"
+    compose exec -T sandbox-node sh -s -- "$dsh_image" < deploy/verify-persistence.sh
+    ;;
   status) compose ps -a ;;
   stop) compose stop ;;
   logs) compose logs --tail=100 -f ;;
-  *) echo 'Usage: scripts/stack init | configure | up [all|deps] | status [all|deps] | stop [all|deps] | logs [all|deps]' ;;
+  *) echo 'Usage: scripts/stack init | configure | up [all|deps] | verify-persistence | status [all|deps] | stop [all|deps] | logs [all|deps]' ;;
 esac

@@ -12,8 +12,11 @@ export function sandboxConfig() {
   }
   const url = new URL(CLUSTER_URL);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("Invalid CLUSTER_URL");
+  const images = [...new Set([DSH_IMAGE, ...(process.env.DSH_ALLOWED_IMAGES ?? "").split(",").map(s => s.trim()).filter(Boolean)])];
+  if (images.some(image => image.length>512 || !/^[a-zA-Z0-9][a-zA-Z0-9.:_@/-]*$/.test(image))) throw new Error("Invalid DSH compatible image reference");
   return {
     url, key: CLUSTER_KEY, poolId: CLUSTER_POOL, image: DSH_IMAGE,
+    images,
     cpu: positive("SANDBOX_CPU", 1), memoryMb: positive("SANDBOX_MEMORY_MB", 1024), diskGb: positive("SANDBOX_DISK_GB", 5),
     persistent: process.env.SANDBOX_VERIFIED_PERSISTENCE === "true",
   };

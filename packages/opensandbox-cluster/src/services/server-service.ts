@@ -1,4 +1,5 @@
 import type { ClusterDatabase } from "../db/client";
+import type { NewOpenSandboxServer } from "../db/schema";
 import { createLogger } from "../logging/logger";
 import { BindingRepository } from "../repositories/binding-repository";
 import { PoolRepository } from "../repositories/pool-repository";
@@ -99,7 +100,7 @@ export class ServerService {
       throw new Error("base_url is required for direct transport");
     }
     const capacity = this.capacity(input, input.pool_id ?? current.poolId, current);
-    const row = this.servers.update(id, {
+    const row = this.updateTarget(id, {
       ...capacity,
       ...(input.pool_id ? { poolId: input.pool_id } : {}),
       ...(input.name ? { name: input.name } : {}),
@@ -111,6 +112,21 @@ export class ServerService {
       updatedAt: Date.now(),
     });
     return row ? this.publicRow(row) : undefined;
+  }
+
+  /** Apply the offline tunnel migration and pin its destination while an erase receipt is outstanding. */
+  setTunnelRoute(id: string, routeHost: string, updatedAt: number) {
+    this.updateTarget(id, { transportMode: "tunnel", routeHost, updatedAt });
+  }
+
+  private updateTarget(id: string, value: Partial<NewOpenSandboxServer>) {
+    const targetFields = ["poolId", "workspaceRoot", "baseUrl", "transportMode", "routeHost"] as const;
+    if (targetFields.some((key) => value[key] !== undefined) && this.servers.hasPendingCleanup(id)) {
+      const current = this.servers.findById(id);
+      if (current && targetFields.some((key) => value[key] !== undefined && value[key] !== current[key]))
+        throw new ConflictError("server has pending workspace cleanup");
+    }
+    return this.servers.update(id, value);
   }
 
   /** Reject tunnel migration while a direct Server is still reachable. */
@@ -128,6 +144,7 @@ export class ServerService {
   }
 
   delete(id: string) {
+    if (this.servers.hasPendingCleanup(id)) throw new ConflictError("server has pending workspace cleanup");
     if (this.bindings.hasServerReferences(id)) throw new ConflictError("server has active sandbox bindings");
     return this.servers.delete(id);
   }
@@ -180,7 +197,7 @@ export class ServerService {
     const pool = this.pools.findById(poolId);
     if (!pool) throw new Error("pool not found");
     if (pool.schedulingMode === "count") {
-      const max = input.max_sandboxes ?? current?.maxSandboxes;
+      const max = input.max_sandboxes ?? current?.maxSandboxes ?? pool.defaultMaxSandboxes;
       // 旧更新接口允许空闲节点缩容到 0；仅首次注册要求正整数。
       if (max === null || max === undefined || !Number.isInteger(max) || max < (current ? 0 : 1))
         throw new Error(`max_sandboxes must be a ${current ? "non-negative" : "positive"} integer`);

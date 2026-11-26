@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { ClusterDatabase } from "../db/client";
 import { opensandboxServer, type SandboxBinding, sandboxBinding, sandboxPool } from "../db/schema";
+import { BindingRepository } from "../repositories/binding-repository";
 import type { ClusterConfig } from "../types";
 import { dimensions, type Resources, resourceFits, sumResources, validateResources } from "./resource-accounting";
 import { ServerTargetResolver } from "./server-target-resolver";
@@ -15,6 +16,12 @@ export class LifecycleError extends Error {
   }
 }
 export const terminalStates = ["released", "expired", "failed"];
+export const defaultManagedLease = 2592000;
+export const maximumManagedLease = 94608000;
+/** Legacy v1 count allocations have no request fingerprint or managed lease. */
+export function isManaged(row: SandboxBinding): boolean {
+  return row.requestHash !== null;
+}
 /** Recover resource reservations without counting retained terminal history. */
 export function allocated(db: ClusterDatabase, serverId: string): Resources {
   return sumResources(reservations(db, serverId));
@@ -47,6 +54,7 @@ export function reserve(
   resources: Resources,
   hash: string,
   lease?: number,
+  serverId?: string,
 ): SandboxBinding {
   validateResources(resources);
   const existing = db.select().from(sandboxBinding).where(eq(sandboxBinding.sandboxId, id)).get();
@@ -61,10 +69,9 @@ export function reserve(
   }
   const pool = db.select().from(sandboxPool).where(eq(sandboxPool.id, poolId)).get();
   if (!pool) throw new LifecycleError("NOT_FOUND", 404, "pool not found");
-  if (pool.schedulingMode !== "resources" || pool.status !== "active")
-    throw new LifecycleError("INVALID_REQUEST", 400, "active resources pool required");
-  const seconds = lease ?? pool.defaultLeaseSeconds!;
-  if (!Number.isInteger(seconds) || seconds < 60 || seconds > pool.maxLeaseSeconds!)
+  if (pool.status !== "active") throw new LifecycleError("INVALID_REQUEST", 400, "active pool required");
+  const seconds = lease ?? pool.defaultLeaseSeconds ?? defaultManagedLease;
+  if (!Number.isSafeInteger(seconds) || seconds < 60 || seconds > (pool.maxLeaseSeconds ?? maximumManagedLease))
     throw new LifecycleError("INVALID_REQUEST", 400, "invalid lease_seconds");
   const resolver = new ServerTargetResolver(db, config);
   const nodes = db
@@ -73,7 +80,7 @@ export function reserve(
     .where(eq(opensandboxServer.poolId, poolId))
     .all()
     .filter((s) => {
-      if (s.status !== "active") return false;
+      if (s.status !== "active" || (serverId !== undefined && s.id !== serverId)) return false;
       try {
         resolver.resolve(s.id);
         return true;
@@ -81,19 +88,24 @@ export function reserve(
         return false;
       }
     })
-    .map((server) => {
+    .flatMap((server) => {
+      if (pool.schedulingMode === "count") {
+        const used = new BindingRepository(db).countByServer(server.id);
+        const slots = server.maxSandboxes ?? 0;
+        return used < slots ? [{ server, score: (used + 1) / slots }] : [];
+      }
       const requests = [...reservations(db, server.id), resources];
       const total = sumResources(requests);
       const budget = capacity(server);
-      return {
-        server,
-        total,
-        budget,
-        requests,
-        score: Math.max(...dimensions.filter((k) => budget[k] > 0).map((k) => total[k] / budget[k])),
-      };
+      return resourceFits(budget, requests)
+        ? [
+            {
+              server,
+              score: Math.max(...dimensions.filter((k) => budget[k] > 0).map((k) => total[k] / budget[k])),
+            },
+          ]
+        : [];
     })
-    .filter((n) => resourceFits(n.budget, n.requests))
     .sort((a, b) => a.score - b.score || a.server.id.localeCompare(b.server.id));
   const server = nodes[0]?.server;
   if (!server) throw new LifecycleError("NO_CAPACITY", 409, "no node has sufficient resources");
@@ -104,7 +116,7 @@ export function reserve(
       sandboxId: id,
       poolId,
       serverId: server.id,
-      allocationMode: "resources",
+      allocationMode: pool.schedulingMode,
       state: "creating",
       ...resources,
       attemptId: crypto.randomUUID(),

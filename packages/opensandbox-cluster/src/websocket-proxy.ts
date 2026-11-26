@@ -50,8 +50,7 @@ export function startClusterApi(
 
       const row = binding(id!);
       if (!row) return problem(404, "sandbox binding not found");
-      if (row.allocationMode !== "resources" || !row.providerSandboxId)
-        return problem(403, "managed sandbox binding required");
+      if (row.requestHash === null || !row.providerSandboxId) return problem(403, "managed sandbox binding required");
       if ((row.expiresAt ?? 0) <= Date.now() || row.state === "released")
         return problem(410, "sandbox allocation ended");
       if (row.state !== "active") return problem(409, "sandbox allocation is not active");

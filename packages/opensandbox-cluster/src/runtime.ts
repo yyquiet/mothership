@@ -8,6 +8,7 @@ import { FrpPluginService } from "./services/frp-plugin-service";
 import { ReconciliationWorker, SandboxLifecycleService } from "./services/sandbox-lifecycle-service";
 import { ServerConnectionMonitor } from "./services/server-connection-monitor";
 import { ServerService } from "./services/server-service";
+import { WorkspaceCleanupService } from "./services/workspace-cleanup-service";
 import type { ClusterConfig } from "./types";
 import { startClusterApi } from "./websocket-proxy";
 
@@ -36,13 +37,15 @@ export function createClusterRuntime(config: ClusterConfig): ClusterRuntime {
     servers,
     new AllocationService(db, sqlite, config, lifecycle),
   );
-  const worker = new ReconciliationWorker(lifecycle, countRecovery);
+  const cleanup = new WorkspaceCleanupService(db, config, servers);
+  const worker = new ReconciliationWorker(lifecycle, countRecovery, cleanup);
   const apiApp = createAppWithDatabase(
     config,
     db,
     sqlite,
     {
       lifecycle,
+      cleanup,
       countRecovery,
       recoverTunnel: async (serverId) => (await monitor.checkServer(serverId)) === "healthy",
       healthCheck: (serverId) => monitor.checkServer(serverId),

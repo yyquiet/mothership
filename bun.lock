@@ -129,6 +129,7 @@
         "@mothership/ui": "workspace:*",
         "drizzle-orm": "0.45.2",
         "elysia": "1.4.28",
+        "zod": "4.6.7",
       },
       "peerDependencies": {
         "@tanstack/react-query": "^5",

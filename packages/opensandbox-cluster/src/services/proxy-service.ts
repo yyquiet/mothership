@@ -7,7 +7,7 @@ import type { ClusterConfig } from "../types";
 import type { AllocationService } from "./allocation-service";
 import { COUNT_ATTEMPT_METADATA_KEY, type CountRecoveryService } from "./count-recovery-service";
 import { type NativeResources, nativeResources } from "./native-resources";
-import { LifecycleError } from "./resource-allocation";
+import { isManaged, LifecycleError } from "./resource-allocation";
 import { isSandboxCreateRequest, SandboxVolumeRewriteError } from "./sandbox-volume-rewriter";
 import type { ServerService } from "./server-service";
 import type { ServerTarget } from "./server-target-resolver";
@@ -51,8 +51,8 @@ export class ProxyService {
     const create = sandboxId && isSandboxCreateRequest(request.method, path);
     const conditional = create && request.headers.get("if-none-match") === "*";
     const original = create ? this.allocations.binding(sandboxId) : undefined;
-    if (!conditional || original?.allocationMode !== "count") {
-      const complete = original?.allocationMode === "count" ? this.countRecovery?.begin(original) : undefined;
+    if (!conditional || !original || isManaged(original)) {
+      const complete = original && !isManaged(original) ? this.countRecovery?.begin(original) : undefined;
       try {
         return await this.forward(request, path, serverId, sandboxId);
       } finally {
@@ -136,7 +136,7 @@ export class ProxyService {
     if (!resolvedServerId) throw new ProxyError(404, "proxy target not found");
     const credentials = this.servers.getCredentials(resolvedServerId);
     const managed = sandboxId ? this.allocations.binding(sandboxId) : undefined;
-    if (managed?.allocationMode === "resources") {
+    if (managed && isManaged(managed)) {
       if (
         !/^\/?v1\/sandboxes\//.test(path) ||
         /[\\]|%2f|%5c/i.test(path) ||

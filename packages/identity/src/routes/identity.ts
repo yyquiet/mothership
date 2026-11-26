@@ -55,6 +55,11 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
     })
     .get("/api/organizations/:organizationId/members", async ({ request, params }) =>
       service.listMembers(await actor(request), params.organizationId), { params: t.Object({ organizationId: id }) })
+    .delete("/api/organizations/:organizationId/members/:memberId", async ({ request, params, body }) =>
+      service.removeMember(await actor(request), params.organizationId, params.memberId, body.generation, body.workspace ?? "retain"), {
+      params: t.Object({ organizationId: id, memberId: id }),
+      body: t.Object({ generation: id, workspace: t.Optional(t.Union([t.Literal("retain"), t.Literal("delete")])) }),
+    })
     .patch("/api/organizations/:organizationId/members/:memberId", async ({ request, params, body }) =>
       service.updateMember(await actor(request), params.organizationId, params.memberId, body), {
       params: t.Object({ organizationId: id, memberId: id }),

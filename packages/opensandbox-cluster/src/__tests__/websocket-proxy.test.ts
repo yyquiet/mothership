@@ -4,7 +4,10 @@ import { opensandboxServer, sandboxBinding } from "../db/schema";
 import { startClusterApi } from "../websocket-proxy";
 import { fixture, input } from "./managed-fixture";
 
-test("binds an authenticated WebSocket to the assigned native sandbox and preserves frames", async () => {
+test.each([
+  "count",
+  "resources",
+])("binds an authenticated %s WebSocket to the assigned native sandbox and preserves frames", async (mode) => {
   const credentials: string[] = [];
   const node = Bun.serve({
     hostname: "127.0.0.1",
@@ -22,9 +25,12 @@ test("binds an authenticated WebSocket to the assigned native sandbox and preser
       },
     },
   });
-  const { db, sqlite, config, servers, lifecycle } = fixture();
+  const { db, sqlite, config, servers, lifecycle, pools } = fixture();
+  if (mode === "count") pools.initializeDefault("p");
   db.update(opensandboxServer).set({ baseUrl: node.url.origin }).run();
   await lifecycle.create("p", input("member-instance"));
+  servers.update("n", { status: "draining" });
+  pools.update("p", { status: "disabled" });
   const app = createAppWithDatabase(config, db, sqlite, { lifecycle });
   const api = startClusterApi(config, app, db, servers, { hostname: "127.0.0.1", port: 0 });
   const path = "/api/v1/sandboxes/member-instance/ws/3080/api/remote.mux";

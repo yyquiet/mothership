@@ -6,7 +6,7 @@ import { BindingRepository } from "../repositories/binding-repository";
 import type { ClusterConfig } from "../types";
 import type { NativeResources } from "./native-resources";
 import { decimalSum, dimensions, sumResources } from "./resource-accounting";
-import { allocated, capacity, LifecycleError } from "./resource-allocation";
+import { allocated, capacity, isManaged, LifecycleError } from "./resource-allocation";
 import type { SandboxLifecycleService } from "./sandbox-lifecycle-service";
 import { SchedulerLock } from "./scheduler-lock";
 
@@ -79,6 +79,7 @@ export class AllocationService {
 
       const pool = this.db.select().from(sandboxPool).where(eq(sandboxPool.id, poolId)).get();
       if (!pool) throw new Error("pool not found");
+      if (pool.status !== "active") throw new AllocationError("pool is not active");
       if (pool.schedulingMode !== "count") throw new AllocationError("resource pools require v2 managed create");
       const connections = new Map(
         this.db
@@ -135,6 +136,7 @@ export class AllocationService {
       const current = this.binding(id);
       if (
         current?.allocationMode !== "count" ||
+        isManaged(current) ||
         current.state !== "active" ||
         !current.attemptId ||
         current.providerSandboxId ||
@@ -212,13 +214,13 @@ export class AllocationService {
     if (expectedEtag !== undefined) {
       return this.lock.run(() => {
         const current = this.bindings.findBySandboxId(sandboxId);
-        if (current?.allocationMode !== "count" || this.etag(current) !== expectedEtag)
+        if (!current || isManaged(current) || this.etag(current) !== expectedEtag)
           throw new LifecycleError("ALLOCATION_CHANGED", 409, "allocation changed; refresh before releasing");
         return this.bindings.deleteBySandboxId(sandboxId);
       });
     }
     const binding = this.binding(sandboxId);
-    if (binding?.allocationMode === "resources") {
+    if (binding && isManaged(binding)) {
       if (!this.lifecycle) throw new Error("lifecycle unavailable");
       return this.lifecycle.release(sandboxId);
     }

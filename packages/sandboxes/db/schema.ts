@@ -1,4 +1,4 @@
-import { boolean, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
+import { boolean, doublePrecision, integer, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 import { member, organization } from "@mothership/identity/db";
 
 export const sandbox = pgTable("workspaces", {
@@ -8,9 +8,25 @@ export const sandbox = pgTable("workspaces", {
   image: text().notNull(),
   instanceId: uuid("instance_id").unique(),
   providerId: text("provider_id"),
+  releasedHistory: jsonb("released_history").$type<{ instanceId: string; providerId: string; poolId: string; nodeId: string }>(),
   state: text({ enum: ["assigned", "starting", "ready", "stopping", "stopped", "failed", "expired"] })
     .notNull().default("assigned"),
   persistent: boolean().notNull(),
+  poolId: text("pool_id"),
+  nodeId: text("node_id"),
+  nodeRoot: text("node_root"),
+  nodeTarget: text("node_target"),
+  cpu: doublePrecision().notNull().default(1),
+  memoryMb: integer("memory_mb").notNull().default(1024),
+  diskGb: integer("disk_gb").notNull().default(5),
+  retained: boolean().notNull().default(false),
+  operation: text({ enum: ["start", "stop", "restart", "retain", "delete"] }),
+  pendingConfig: jsonb("pending_config").$type<{image:string;cpu:number;memoryMb:number;diskGb:number;expiresAt:string; renewLease?:boolean}>(),
+  createLeaseSeconds: integer("create_lease_seconds"),
+  createPending: boolean("create_pending").notNull().default(false),
+  nativeExpiresAt: timestamp("native_expires_at", { withTimezone: true }),
+  error: text(),
+  revision: integer().notNull().default(0),
   expiresAt: timestamp("expires_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [unique().on(table.organizationId, table.memberId)]);

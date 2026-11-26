@@ -4,6 +4,7 @@
   "type": "module",
   "description": "成员沙盒分配、生命周期及访问归属",
   "dependencies": {
+    "zod": "4.6.7",
     "@mothership/identity": "workspace:*",
     "drizzle-orm": "0.45.2",
     "elysia": "1.4.28",

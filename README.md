@@ -8,8 +8,9 @@ Mothership 是基于 DeepSeek Harness（DSH）的企业 Agent 控制层，为团
 
 ## 能力说明
 
-- **组织与成员管理**：邀请制账号、组织角色和成员权限管理。
-- **独立工作台**：通过 OpenSandbox Cluster 分配成员沙盒，按需启动和进入原生 DSH。
+- **组织与成员管理**：邀请制账号、组织角色、停用与恢复；移出组织时可保留或删除工作台。
+- **独立工作台**：选择资源池、镜像、计算配额、存储预留与期限，按需进入原生 DSH；持久化工作台在停止、重启及到期后保留文件。
+- **运行资源**：系统管理员按资源池、节点和运行实例查看分配情况，可接入数量或资源配额模式的自建节点。
 - **企业模型接入**：通过 LiteLLM 接入模型供应商，按组织授权并向成员发布可用模型。
 - **企业资源发布**：统一发布 Skill、平台托管的 MCP 和定制 Agent，支持全组织或指定成员使用。
 - **版本与权限管理**：保留资源版本，支持下架、恢复与配置同步；企业资源调用在服务端校验当前授权。
@@ -25,7 +26,15 @@ Mothership 是基于 DeepSeek Harness（DSH）的企业 Agent 控制层，为团
 ./scripts/stack init
 ```
 
-编辑 `deploy/private/compose.env`，配置模型供应商以及管理员邮箱和密码，然后生成运行配置并启动全部服务：
+编辑 `deploy/private/compose.env`，配置模型供应商以及管理员邮箱和密码，先启动依赖并验证本地工作台存储：
+
+```sh
+./scripts/stack configure
+./scripts/stack up deps
+./scripts/stack verify-persistence
+```
+
+验证成功后，将私有配置中的 `SANDBOX_VERIFIED_PERSISTENCE` 设为 `true`，再启动完整服务。
 
 ```sh
 ./scripts/stack configure

@@ -59,6 +59,7 @@ export class OpenSandboxHttpClient {
     }
     const response = await this.fetchImpl(target, {
       method: incoming.method,
+      redirect: incoming.redirect,
       headers,
       body: body as RequestInit["body"],
       signal: timeout,

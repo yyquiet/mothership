@@ -1,16 +1,30 @@
 import type { createIdentityModule } from "@mothership/identity";
-import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { sandbox } from "../db/schema";
 import type { Cluster } from "./adapters/cluster";
 
 export interface SandboxDependencies {
-  db: PostgresJsDatabase;
-  identity: Pick<ReturnType<typeof createIdentityModule>, "membership" | "activeMember" | "requireOrg" | "actor">;
+  db: import("drizzle-orm/postgres-js").PostgresJsDatabase &
+    Pick<ReturnType<typeof import("drizzle-orm/postgres-js").drizzle>, "$client">;
+  identity: Pick<
+    ReturnType<typeof createIdentityModule>,
+    "membership" | "activeMember" | "workspaceMember" | "withActiveAssignee" | "requireOrg" | "actor"
+  >;
   cluster: Cluster;
   image: string;
+  poolId?: string;
+  images?: string[];
+  cpu?: number;
+  memoryMb?: number;
+  diskGb?: number;
   persistent: boolean;
 }
 export class WorkspaceError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code?: "NO_ELIGIBLE_NODE",
+  ) {
+    super(message);
+  }
 }
 export type Workspace = typeof sandbox.$inferSelect;

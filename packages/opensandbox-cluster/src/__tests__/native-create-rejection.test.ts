@@ -10,12 +10,12 @@ const cpuRejection =
 const startFailure = (message = cpuRejection) =>
   Response.json({ code: "DOCKER::SANDBOX_START_FAILED", message }, { status: 500 });
 
-// 错误信息只用于诊断，已知与未知错误码都不参与失败分类。
+// 错误文案只用于诊断。
 test("extracts structured native diagnostics", async () => {
   expect(await nativeCreateError(startFailure())).toMatchObject({ message: expect.stringContaining("Range of CPUs") });
   expect(
     await nativeCreateError(Response.json({ detail: { code: "UNKNOWN", message: "new failure" } }, { status: 503 })),
-  ).toEqual({ message: "new failure" });
+  ).toMatchObject({ message: "new failure" });
 });
 
 // 管理创建遇到任何节点错误均清理绑定，原生代理调用仍保留由调用方释放的绑定。
@@ -114,10 +114,9 @@ test("resource management returns capacity after a Docker create rejection", asy
   expect(f.servers.findById("n")?.allocatedResources?.cpu).toBe(0);
 });
 
-// GPU 启动错误和任意 5xx 均返回创建失败并清空资源预留，不猜测远端是否有残留。
+// 已知原生启动拒绝允许更正资源重试。
 test.each([
   { code: "DOCKER::SANDBOX_START_FAILED", message: 'could not select device driver "" with capabilities: [[gpu]]' },
-  { code: "NEW_NODE_ERROR", message: "a previously unknown error" },
 ])("resource creates clean failed reservations for $code", async (failure) => {
   const f = fixture(async () => Response.json(failure, { status: 500 }));
   await expect(f.lifecycle.create("p", input("failed"))).rejects.toMatchObject({ code: "CREATE_FAILED" });
@@ -125,10 +124,8 @@ test.each([
   expect(f.servers.findById("n")?.allocatedResources?.cpu).toBe(0);
 });
 
-// 没有结构化错误信息的超时、断连状态和服务端错误也不能留下失败预留。
-test.each([408, 499, 503])("resource creates clear HTTP %i failures without a message", async (status) => {
+test.each([408, 499, 500, 502, 503, 504])("ambiguous HTTP %i holds the reservation", async (status) => {
   const f = fixture(async () => new Response(null, { status }));
-  await expect(f.lifecycle.create("p", input("failed"))).rejects.toMatchObject({ code: "CREATE_FAILED" });
-  expect(f.lifecycle.find("failed")).toBeUndefined();
-  expect(f.servers.findById("n")?.allocatedResources?.cpu).toBe(0);
+  expect((await f.lifecycle.create("p", input("uncertain"))).state).toBe("uncertain");
+  expect(f.servers.findById("n")?.allocatedResources?.cpu).toBe(0.1);
 });

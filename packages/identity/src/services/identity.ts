@@ -1,6 +1,6 @@
 import type { createAuthFactory } from "../adapters/better-auth";
 import type { createIdentityRepository, createIdentityTransaction } from "../repositories/identity";
-import { IdentityError, type Actor, type Role } from "../types";
+import { IdentityError, type Actor, type Role, type MemberLifecycle } from "../types";
 import { createInvitationService } from "./invitations";
 
 type Repository = ReturnType<typeof createIdentityRepository>;
@@ -14,7 +14,7 @@ const sluglessName = (name: string) => {
 
 /** Provides server-side identities and tenant administration. */
 export function createIdentityService(auth: ReturnType<ReturnType<typeof createAuthFactory>>,
-  authFor: ReturnType<typeof createAuthFactory>, repository: Repository, transaction: ReturnType<typeof createIdentityTransaction>) {
+  authFor: ReturnType<typeof createAuthFactory>, repository: Repository, transaction: ReturnType<typeof createIdentityTransaction>, lifecycle?: MemberLifecycle) {
   const actor = async (headers: Headers): Promise<(Actor & { name: string }) | null> => {
     const current = await auth.api.getSession({ headers });
     if (!current) return null;
@@ -45,7 +45,15 @@ export function createIdentityService(auth: ReturnType<ReturnType<typeof createA
     return org;
   }
   return {
-    actor, membership, activeMember: repository.activeMember, requireOrg,
+    actor, membership, activeMember: repository.activeMember, workspaceMember: repository.workspaceMember, requireOrg,
+    /** Serializes assignment against removal and invitations, sharing the connection with the workspace insert. */
+    withActiveAssignee<T>(current: Actor, id: string, memberId: string, run: (tx: import("drizzle-orm/postgres-js").PostgresJsDatabase) => Promise<T>) {
+      return transaction(async (tx, connection) => {
+        const org = await lockOrg(tx, id, current);
+        if (!org.active || !await tx.activeMember(id, memberId)) throw new IdentityError(409, "Member or organization is suspended");
+        return run(connection);
+      });
+    },
     ...createInvitationService(authFor, repository, transaction, requireOrg, lockOrg),
     /** Aggregates all organization memberships without exposing account credentials or sessions. */
     async listUsers(current: Actor) {
@@ -103,7 +111,7 @@ export function createIdentityService(auth: ReturnType<ReturnType<typeof createA
       return repository.members(id);
     },
     async updateMember(current: Actor, id: string, memberId: string, patch: { role?: Role; active?: boolean }) {
-      return transaction(async (tx) => {
+      return transaction(async (tx, connection) => {
         await lockOrg(tx, id, current);
         const existing = await tx.member(id, memberId);
         if (!existing) throw new IdentityError(404, "Member not found");
@@ -111,7 +119,20 @@ export function createIdentityService(auth: ReturnType<ReturnType<typeof createA
         if (existing.role === "admin" && existing.active && (next.role !== "admin" || !next.active)) {
           if (!(await tx.hasMultipleAdministrators(id))) throw new IdentityError(409, "Organization must retain an active administrator");
         }
+        if (existing.active && !next.active) await lifecycle?.(connection, id, memberId, "stop");
         return tx.updateMember(memberId, next);
+      });
+    },
+    async removeMember(current: Actor, id: string, memberId: string, generation: string, action: "retain" | "delete") {
+      return transaction(async (tx, connection) => {
+        await lockOrg(tx, id, current);
+        const existing = await tx.member(id, memberId);
+        if (!existing) throw new IdentityError(404, "Member not found");
+        if (existing.generation !== generation) throw new IdentityError(409, "该成员已重新加入，请刷新列表后重新确认。");
+        if (existing.active && existing.role === "admin" && !await tx.hasMultipleAdministrators(id))
+          throw new IdentityError(409, "Organization must retain an active administrator");
+        await lifecycle?.(connection, id, memberId, action);
+        return tx.updateMember(memberId, { active: false, removedAt: new Date() });
       });
     },
   };

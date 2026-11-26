@@ -4,7 +4,7 @@ import { createMcpModule } from "@mothership/mcp";
 import { createSkillsModule } from "@mothership/skills";
 import { createModelsModule } from "@mothership/models";
 import { createWorkbench } from "./workbench/gateway";
-import { credentialInstance, createCluster, createSandboxesModule } from "@mothership/sandboxes";
+import { credentialInstance, planMemberWorkspaces, createCluster, createSandboxesModule } from "@mothership/sandboxes";
 import { mcpEndpoints, modelGatewayConfig, runtimeOrigin, sandboxConfig } from "./config";
 import { createIdentityModule } from "@mothership/identity";
 import { createApp } from "./app";
@@ -17,7 +17,7 @@ if (!DATABASE_URL || !BETTER_AUTH_SECRET || !MOTHERSHIP_URL) {
   throw new Error("DATABASE_URL, BETTER_AUTH_SECRET, and MOTHERSHIP_URL are required");
 }
 const { db, client } = openDatabase(DATABASE_URL);
-const identity = createIdentityModule({ db, secret: BETTER_AUTH_SECRET, baseURL: MOTHERSHIP_URL });
+const identity = createIdentityModule({ db, memberLifecycle: planMemberWorkspaces, secret: BETTER_AUTH_SECRET, baseURL: MOTHERSHIP_URL });
 const settings = sandboxConfig();
 const resourceOrigin = runtimeOrigin();
 const sandboxes = settings ? createSandboxesModule({ db, identity, ...settings, cluster: createCluster({ ...settings, relaySecret: BETTER_AUTH_SECRET, resourceOrigin }) }) : null;
@@ -44,9 +44,9 @@ console.info("Mothership listening on %s", app.server?.url);
 const workbenchServer = workbench?.start({ hostname: process.env.HOST ?? "127.0.0.1", port: webPort });
 let after: string | undefined;
 let reconciliation: Promise<void> | undefined;
-const worker = settings?.persistent && sandboxes ? setInterval(() => {
+const worker = sandboxes ? setInterval(() => {
   if (reconciliation) return;
-  reconciliation = sandboxes.service.reconcileSuspensions(after).then((result) => {
+  reconciliation = sandboxes.initialize().then(() => sandboxes.service.reconcileSuspensions(after)).then((result) => {
     after = result.after;
     if (result.failed) console.warn("Workspace suspension reconciliation will retry %d cases", result.failed);
   }, () => console.warn("Workspace suspension reconciliation unavailable")).finally(() => { reconciliation = undefined; });

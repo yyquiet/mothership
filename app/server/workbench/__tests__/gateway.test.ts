@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createWorkbench } from "../gateway";
 import { relayKey } from "@mothership/sandboxes";
+import { IdentityError } from "@mothership/identity";
 
 test("workbench waits for DSH readiness, authenticates browser connections and closes them after revocation", async () => {
   const id = crypto.randomUUID();
@@ -8,6 +9,7 @@ test("workbench waits for DSH readiness, authenticates browser connections and c
   const secret = "workbench-gateway-integration";
   let ready = false;
   let suspended = false;
+  let lookupError: Error | undefined;
   const target = { instanceId: crypto.randomUUID(), providerId: "native", memberId: crypto.randomUUID(), expiresAt: new Date(Date.now() + 60_000) };
   const cluster = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -35,7 +37,10 @@ test("workbench waits for DSH readiness, authenticates browser connections and c
     identity: { actor: async (headers) => !suspended && headers.get("cookie") === "session=member" ?
       { userId: "member", email: "member@example.test", name: "Member", platformAdmin: false } : null },
     workspaces: {
-      ownedTarget: async (_, org, workspace) => org === orgId && workspace === id ? target : null,
+      ownedTarget: async (_, org, workspace) => {
+        if (lookupError) throw lookupError;
+        return org === orgId && workspace === id ? target : null;
+      },
       adminTarget: async () => { throw new Error("Admin actions not used in a member handoff"); },
     },
     cluster: { url: cluster.url, key: "fixture" }, port, domain: "localhost", secure: false, relaySecret: secret,
@@ -46,6 +51,11 @@ test("workbench waits for DSH readiness, authenticates browser connections and c
     const connect = () => workbench.plugin.handle(new Request(`http://localhost/api/organizations/${orgId}/sandboxes/${id}/connect`, {
       method: "POST", headers: { Cookie: "session=member" },
     }));
+    lookupError = new Error("lookup failed");
+    expect((await connect()).status).toBe(503);
+    lookupError = new IdentityError(403, "member disabled");
+    expect((await connect()).status).toBe(404);
+    lookupError = undefined;
     expect((await connect()).status).toBe(425);
     ready = true;
     const response = await connect();

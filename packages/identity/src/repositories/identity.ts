@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { platformAdmin, member, organization, invitation, user } from "../../db/schema";
 import type { Role } from "../types";
@@ -15,7 +15,7 @@ const globalInvitation = { ...publicInvitation,
 };
 const organizationFields = { id: organization.id, name: organization.name, active: organization.active };
 type NewInvitation = Pick<typeof invitation.$inferInsert, "organizationId" | "email" | "role" | "expiresAt" | "tokenHash" | "inviterId" | "requiresRegistration">;
-type MemberPatch = Partial<Pick<typeof member.$inferSelect, "role" | "active">>;
+type MemberPatch = Partial<Pick<typeof member.$inferSelect, "role" | "active" | "removedAt">>;
 
 /** Reads identities and persists tenant records on the supplied connection. */
 export function createIdentityRepository(db: PostgresJsDatabase) {
@@ -26,12 +26,12 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
     async membership(organizationId: string, userId: string) {
       return (await db.select({ member, active: organization.active }).from(member)
         .innerJoin(organization, eq(member.organizationId, organization.id))
-        .where(and(eq(member.organizationId, organizationId), eq(member.userId, userId))))[0];
+        .where(and(eq(member.organizationId, organizationId), eq(member.userId, userId), isNull(member.removedAt))))[0];
     },
     async activeMember(organizationId: string, id: string) {
       const [row] = await db.select({ id: member.id }).from(member)
         .innerJoin(organization, eq(member.organizationId, organization.id))
-        .where(and(eq(member.organizationId, organizationId), eq(member.id, id), eq(member.active, true), eq(organization.active, true)));
+        .where(and(eq(member.organizationId, organizationId), eq(member.id, id), isNull(member.removedAt), eq(member.active, true), eq(organization.active, true)));
       return row ?? null;
     },
     async organization(id: string, lock = false) {
@@ -40,7 +40,7 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
     },
     async activeMembership(organizationId: string, userId: string) {
       return (await db.select().from(member).where(and(
-        eq(member.organizationId, organizationId), eq(member.userId, userId), eq(member.active, true),
+        eq(member.organizationId, organizationId), eq(member.userId, userId), eq(member.active, true), isNull(member.removedAt),
       )))[0];
     },
     bootstrapLock: () => db.execute(sql`select pg_advisory_xact_lock(161605, 1)`),
@@ -60,13 +60,13 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
       organization: { id: organization.id, name: organization.name, active: organization.active,
         memberId: member.id, role: member.role, memberActive: member.active },
     }).from(user).leftJoin(platformAdmin, eq(platformAdmin.userId, user.id))
-      .leftJoin(member, eq(member.userId, user.id)).leftJoin(organization, eq(member.organizationId, organization.id))
+      .leftJoin(member, and(eq(member.userId, user.id), isNull(member.removedAt))).leftJoin(organization, eq(member.organizationId, organization.id))
       .orderBy(user.createdAt, user.id, organization.name, organization.id),
     allOrganizations: () => db.select({ ...organizationFields, role: sql<Role>`'admin'` }).from(organization),
     organizationsFor(userId: string) {
       return db.select({ ...organizationFields, role: member.role }).from(member)
         .innerJoin(organization, eq(member.organizationId, organization.id))
-        .where(and(eq(member.userId, userId), eq(member.active, true), eq(organization.active, true)));
+        .where(and(eq(member.userId, userId), isNull(member.removedAt), eq(member.active, true), eq(organization.active, true)));
     },
     async createOrganization(name: string) {
       return (await db.insert(organization).values({ name }).returning())[0]!;
@@ -76,14 +76,21 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
     },
     members(organizationId: string) {
       return db.select({ id: member.id, userId: user.id, name: user.name, email: user.email, role: member.role,
-        active: member.active }).from(member).innerJoin(user, eq(user.id, member.userId)).where(eq(member.organizationId, organizationId));
+        active: member.active, generation: member.generation, removedAt: member.removedAt }).from(member).innerJoin(user, eq(user.id, member.userId))
+        .where(and(eq(member.organizationId, organizationId), isNull(member.removedAt)));
+    },
+    /** Includes tombstones for administrators managing retained workspace data. */
+    async workspaceMember(organizationId: string, id: string) {
+      return (await db.select({ id: member.id, name: user.name, email: user.email, active: member.active, removedAt: member.removedAt })
+        .from(member).innerJoin(user, eq(user.id, member.userId))
+        .where(and(eq(member.organizationId, organizationId), eq(member.id, id))))[0];
     },
     async member(organizationId: string, id: string) {
-      return (await db.select().from(member).where(and(eq(member.organizationId, organizationId), eq(member.id, id))))[0];
+      return (await db.select().from(member).where(and(eq(member.organizationId, organizationId), eq(member.id, id), isNull(member.removedAt))))[0];
     },
     async hasMultipleAdministrators(organizationId: string) {
       const rows = await db.select({ id: member.id }).from(member)
-        .where(and(eq(member.organizationId, organizationId), eq(member.role, "admin"), eq(member.active, true))).limit(2);
+        .where(and(eq(member.organizationId, organizationId), eq(member.role, "admin"), eq(member.active, true), isNull(member.removedAt))).limit(2);
       return rows.length === 2;
     },
     async updateMember(id: string, patch: MemberPatch) {
@@ -122,7 +129,9 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
       return (await db.select().from(invitation).where(eq(invitation.id, id)).for("update"))[0];
     },
     async join(organizationId: string, userId: string, role: Role) {
-      return (await db.insert(member).values({ organizationId, userId, role }).onConflictDoNothing().returning())[0];
+      return (await db.insert(member).values({ organizationId, userId, role }).onConflictDoUpdate({
+        target: [member.organizationId, member.userId], set: { role, removedAt: null, active: true, generation: crypto.randomUUID() }, setWhere: isNotNull(member.removedAt),
+      }).returning())[0];
     },
     consumeInvitation: (id: string) => db.update(invitation).set({ usedAt: new Date() }).where(eq(invitation.id, id)),
   };

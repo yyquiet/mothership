@@ -58,3 +58,10 @@ button, input, textarea, select { font: inherit; }
   .ant-drawer-header { flex-wrap: wrap; row-gap: 12px; }
   .ant-drawer-extra { margin-inline-start: 0; }
 }
+
+.ms-cell-note { display: block; color: var(--ms-muted); font-size: 12px; font-weight: normal; line-height: 1.6; }
+.ms-full-width { width: 100%; }
+.ms-row-actions { min-width: 0; border: 0; padding: 0; margin: 0; }
+.ms-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 12px; }
+.ms-form-grid .ant-input-number { width: 100%; }
+.ant-drawer-body .ant-alert + .ant-form-item, .ant-modal-body .ant-radio-group + .ant-alert { margin-top: 16px; }

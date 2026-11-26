@@ -7,15 +7,19 @@ import {
 } from "../schemas/managed-schemas";
 import { isValidClusterApiKey } from "../security/api-auth";
 import type { AllocationService } from "../services/allocation-service";
+import type { PoolService } from "../services/pool-service";
 import { LifecycleError } from "../services/resource-allocation";
 import type { SandboxLifecycleService } from "../services/sandbox-lifecycle-service";
 import { SandboxVolumeRewriteError } from "../services/sandbox-volume-rewriter";
+import type { WorkspaceCleanupService } from "../services/workspace-cleanup-service";
 import type { ClusterConfig } from "../types";
 /** Managed lifecycle and resource statistics retain the raw Cluster response contract. */
 export function createManagedRoutes(
   config: ClusterConfig,
   allocations: AllocationService,
   lifecycle: SandboxLifecycleService,
+  pools: PoolService,
+  cleanup: WorkspaceCleanupService,
 ) {
   return new Elysia({ name: "managed-sandboxes" })
     .onBeforeHandle(({ request, set }) => {
@@ -36,6 +40,44 @@ export function createManagedRoutes(
       };
     })
     .post(
+      "/api/v2/platform/default-pool",
+      ({ request, body }) => {
+        requireServiceRequest(request);
+        return pools.initializeDefault(body.pool_id);
+      },
+      {
+        headers: managedHeaders,
+        body: t.Object({ pool_id: t.String({ minLength: 1 }) }, { additionalProperties: false }),
+        response: {
+          200: t.Object({
+            pool_id: t.String(),
+            scheduling_mode: t.Literal("count"),
+            default_lease_seconds: t.Integer(),
+            max_lease_seconds: t.Integer(),
+            default_max_sandboxes: t.Integer(),
+          }),
+          ...managedErrorResponses,
+        },
+        detail: { tags: ["平台"], summary: "初始化默认数量池" },
+      },
+    )
+    .delete(
+      "/api/v2/servers/:serverId/workspaces/:workspaceId/data",
+      async ({ request, params, body, set }) => {
+        requireServiceRequest(request);
+        if (await cleanup.remove(params.serverId, params.workspaceId, body.image))
+          return new Response(null, { status: 204 });
+        set.status = 202;
+        return { state: "pending" as const };
+      },
+      {
+        headers: managedHeaders,
+        body: t.Object({ image: t.String({ minLength: 1 }) }, { additionalProperties: false }),
+        response: { 202: t.Object({ state: t.Literal("pending") }), 204: t.Void(), ...managedErrorResponses },
+        detail: { tags: ["平台"], summary: "在指定节点验证并清理一个工作台的数据" },
+      },
+    )
+    .post(
       "/api/v2/pools/:poolId/sandboxes",
       async ({ params, body, set }) => {
         const result = await lifecycle.create(params.poolId, body);
@@ -50,6 +92,7 @@ export function createManagedRoutes(
         body: t.Object(
           {
             sandbox_id: t.String({ minLength: 1 }),
+            server_id: t.Optional(t.String({ minLength: 1 })),
             lease_seconds: t.Optional(t.Integer({ minimum: 60 })),
             resources: t.Object({
               cpu: t.Number({ exclusiveMinimum: 0 }),
@@ -84,9 +127,9 @@ export function createManagedRoutes(
         ),
         detail: {
           tags: ["沙盒"],
-          summary: "创建资源模式沙盒",
+          summary: "创建受管沙盒",
           description:
-            "预留同一节点的 CPU（核）、内存（MB）、硬盘（GB）和 GPU（数量）。创建失败返回错误并清理本次预留；可能残留的原生沙盒通过节点对账处理。lease_seconds 省略时使用池默认租期，重试不会延长租期。",
+            "按池模式预留一个节点名额或资源。可用 server_id 固定节点；未确认的创建保留预留并对账，重试不会延长租期。",
         },
       },
     )
@@ -103,9 +146,30 @@ export function createManagedRoutes(
         response: { 200: managedSandboxSchema, ...managedErrorResponses },
         detail: {
           tags: ["沙盒"],
-          summary: "查询资源模式沙盒",
+          summary: "查询受管沙盒",
           description: "返回 Cluster 生命周期与预留资源。原生运行状态通过 proxy_url 查询。",
         },
+      },
+    )
+    .delete(
+      "/api/v2/sandboxes/:sandboxId/released-history",
+      ({ request, params, body }) => {
+        requireServiceRequest(request);
+        lifecycle.forgetReleased(params.sandboxId, body);
+        return new Response(null, { status: 204 });
+      },
+      {
+        headers: managedHeaders,
+        body: t.Object(
+          {
+            pool_id: t.String({ minLength: 1 }),
+            server_id: t.String({ minLength: 1 }),
+            provider_id: t.String({ minLength: 1 }),
+          },
+          { additionalProperties: false },
+        ),
+        response: { 204: t.Void(), ...managedErrorResponses },
+        detail: { tags: ["沙盒"], summary: "按回执删除已释放的受管绑定历史" },
       },
     )
     .delete(
@@ -125,7 +189,7 @@ export function createManagedRoutes(
         response: { 202: managedSandboxSchema, 204: t.Void(), ...managedErrorResponses },
         detail: {
           tags: ["沙盒"],
-          summary: "销毁资源模式沙盒并删除记录",
+          summary: "销毁受管沙盒并删除记录",
           description: "确认远端销毁后归还资源并删除记录，完成返回 204；回收中返回 202。终态记录可直接删除。",
         },
       },
@@ -154,4 +218,10 @@ export function createManagedRoutes(
         description: "按节点返回资源统计；跨节点剩余量不能合并用于单次分配。",
       },
     });
+}
+
+/** Browsers supply an Origin for unsafe cross-origin methods and Fetch Metadata for same-origin fetches. */
+function requireServiceRequest(request: Request) {
+  if (request.headers.has("origin") || request.headers.has("sec-fetch-mode"))
+    throw new LifecycleError("SERVICE_ONLY", 403, "service request required");
 }

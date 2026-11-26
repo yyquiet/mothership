@@ -22,12 +22,14 @@ import { SandboxLifecycleService } from "./services/sandbox-lifecycle-service";
 import { SandboxManagementService } from "./services/sandbox-management-service";
 import { ServerService } from "./services/server-service";
 import { TunnelConfigService } from "./services/tunnel-config-service";
+import { WorkspaceCleanupService } from "./services/workspace-cleanup-service";
 import type { ClusterConfig, HealthResponse } from "./types";
 
 export interface AppDependencies {
   fetch?: typeof fetch;
   recoverTunnel?: (serverId: string) => Promise<boolean>;
   lifecycle?: SandboxLifecycleService;
+  cleanup?: WorkspaceCleanupService;
   countRecovery?: CountRecoveryService;
   healthCheck?: (serverId: string) => Promise<"unknown" | "healthy" | "unhealthy">;
   httpLog?: HttpLogSink;
@@ -78,7 +80,15 @@ export function createAppWithDatabase(
     .use(createAdminRoutes(_config, pools, servers, tunnels, dependencies.healthCheck))
     .use(createTunnelRoutes(_config, tunnels))
     .use(includePlugin ? createFrpPluginRoutes(_config, new FrpPluginService(db)) : new Elysia())
-    .use(createManagedRoutes(_config, allocations, lifecycle))
+    .use(
+      createManagedRoutes(
+        _config,
+        allocations,
+        lifecycle,
+        pools,
+        dependencies.cleanup ?? new WorkspaceCleanupService(db, _config, servers, fetchImpl),
+      ),
+    )
     .use(createNodeReconciliationRoutes(_config, new NodeReconciliationService(db, _config, servers, fetchImpl)))
     .use(createSandboxManagementRoutes(_config, new SandboxManagementService(db, allocations)))
     .use(createAllocationRoutes(_config, allocations))

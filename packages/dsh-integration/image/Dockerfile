@@ -12,7 +12,7 @@ RUN modules="$(npm root -g)/@deepseek-ai/dsh/node_modules" \
       --platform=node --format=esm --outfile=/opt/mothership/pi-ai-config.mjs
 COPY *.mjs /opt/mothership/
 ENV DSH_HOME=/data/home DSH_AGENTS_HOME=/data/agents
-WORKDIR /data/workspace
-USER node
+WORKDIR /opt/mothership
+USER root
 EXPOSE 3080
-ENTRYPOINT ["node", "/opt/mothership/relay.mjs"]
+ENTRYPOINT ["node", "/opt/mothership/bootstrap.mjs"]

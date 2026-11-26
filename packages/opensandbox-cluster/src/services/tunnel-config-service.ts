@@ -33,38 +33,43 @@ export class TunnelConfigService {
   private readonly credentials: ServerCredentialRepository;
 
   constructor(
-    _db: ClusterDatabase,
+    private readonly db: ClusterDatabase,
     private readonly config: ClusterConfig,
     private readonly secretBox: SecretBox,
     private readonly serverService: ServerService,
   ) {
-    this.servers = new ServerRepository(_db);
-    this.credentials = new ServerCredentialRepository(_db);
+    this.servers = new ServerRepository(db);
+    this.credentials = new ServerCredentialRepository(db);
   }
 
   async prepare(serverId: string): Promise<TunnelSummary> {
-    const server = this.servers.findById(serverId);
-    if (!server) throw new Error("server not found");
     await this.serverService.ensureOfflineForTunnel(serverId);
-    const now = Date.now();
-    const routeHost = server.routeHost ?? this.createRouteHost(serverId);
-    if (!server.routeHost) this.servers.update(serverId, { routeHost, updatedAt: now });
-    let credential = this.credentials.findByServerId(serverId);
-    if (!credential) {
-      const token = createNodeRegistrationToken(serverId);
-      credential = this.credentials.insert({
-        serverId,
-        tokenHash: token.hash,
-        tokenCiphertext: this.secretBox.encryptCredential(token.value),
-        tokenPrefix: token.prefix,
-        status: "active",
-        createdAt: now,
-      });
-    }
-    if (server.transportMode !== "tunnel") {
-      this.servers.update(serverId, { transportMode: "tunnel", routeHost, updatedAt: now });
-    }
-    return { serverId, routeHost, credentialStatus: credential.status, tokenPrefix: credential.tokenPrefix };
+    // The route, transport and credential must switch together after the network probe.
+    return this.db.transaction(
+      () => {
+        const server = this.servers.findById(serverId);
+        if (!server) throw new Error("server not found");
+        const now = Date.now();
+        const routeHost = server.routeHost ?? this.createRouteHost(serverId);
+        if (!server.routeHost || server.transportMode !== "tunnel") {
+          this.serverService.setTunnelRoute(serverId, routeHost, now);
+        }
+        let credential = this.credentials.findByServerId(serverId);
+        if (!credential) {
+          const token = createNodeRegistrationToken(serverId);
+          credential = this.credentials.insert({
+            serverId,
+            tokenHash: token.hash,
+            tokenCiphertext: this.secretBox.encryptCredential(token.value),
+            tokenPrefix: token.prefix,
+            status: "active",
+            createdAt: now,
+          });
+        }
+        return { serverId, routeHost, credentialStatus: credential.status, tokenPrefix: credential.tokenPrefix };
+      },
+      { behavior: "immediate" },
+    );
   }
 
   async createTunnelServer(input: CreateTunnelServerInput) {

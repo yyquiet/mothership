@@ -57,6 +57,8 @@ export const member = pgTable("members", {
   userId: text("user_id").notNull().references(() => user.id),
   role: text({ enum: ["admin", "member"] }).notNull(),
   active: boolean().notNull().default(true), createdAt: createdAt(),
+  removedAt: timestamp("removed_at", { withTimezone: true }),
+  generation: uuid().notNull().defaultRandom(),
 }, (table) => [unique().on(table.organizationId, table.userId)]);
 export const invitation = pgTable("invitations", {
   id: uuid().primaryKey().defaultRandom(),

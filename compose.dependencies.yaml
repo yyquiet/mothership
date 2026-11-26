@@ -97,9 +97,6 @@ services:
       NODE_ID: ${NODE_ID:-local-node}
       NODE_KEY: ${NODE_KEY:?run scripts/stack init}
       NODE_URL: http://sandbox-node:8080
-      NODE_CPU: ${NODE_CPU:-8}
-      NODE_MEMORY_MB: ${NODE_MEMORY_MB:-16384}
-      NODE_DISK_GB: ${NODE_DISK_GB:-100}
     volumes: ["./deploy/cluster-init.ts:/init/cluster-init.ts:ro"]
 
 volumes:

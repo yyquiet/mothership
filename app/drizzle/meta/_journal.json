@@ -43,6 +43,20 @@
       "when": 1795573808542,
       "tag": "0005_user_management",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795601190370,
+      "tag": "0006_workspace_management",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795610505932,
+      "tag": "0007_membership_generation_and_release_receipts",
+      "breakpoints": true
     }
   ]
 }

@@ -1,19 +1,21 @@
 import type { Database } from "bun:sqlite";
-import { and, asc, eq, inArray, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, lte, or, sql } from "drizzle-orm";
 import { OpenSandboxHttpClient } from "../clients/opensandbox-http-client";
 import type { ClusterDatabase } from "../db/client";
 import { type SandboxBinding, sandboxBinding } from "../db/schema";
 import { createLogger } from "../logging/logger";
 import { redactLogValue } from "../logging/redact";
 import type { ClusterConfig } from "../types";
-import type { CountRecoveryService } from "./count-recovery-service";
+import { COUNT_ATTEMPT_METADATA_KEY, type CountRecoveryService } from "./count-recovery-service";
+import { uniqueNativeAttemptId } from "./native-attempt";
 import { nativeCreateError } from "./native-create-error";
 import type { Resources } from "./resource-accounting";
-import { LifecycleError, reserve, terminalStates } from "./resource-allocation";
+import { isManaged, LifecycleError, reserve, terminalStates } from "./resource-allocation";
 import { rewriteSandboxCreateBody } from "./sandbox-volume-rewriter";
 import { SchedulerLock } from "./scheduler-lock";
 import type { ServerService } from "./server-service";
 import { ServerTargetResolver } from "./server-target-resolver";
+import type { WorkspaceCleanupService } from "./workspace-cleanup-service";
 
 const logger = createLogger("cluster.lifecycle");
 /** A workspace-relative host mount supplied by the platform. */
@@ -26,6 +28,7 @@ export interface ManagedVolume {
 /** Caller-owned resources are separate from native sandbox runtime options. */
 export interface ManagedCreate {
   sandbox_id: string;
+  server_id?: string;
   lease_seconds?: number;
   resources: Resources & { environment?: Record<string, string>; volumes?: ManagedVolume[] };
   sandbox: { image: unknown; entrypoint?: string[]; metadata?: Record<string, string> };
@@ -112,7 +115,16 @@ export class SandboxLifecycleService {
     let fresh = false;
     const row = this.lock.run(() => {
       fresh = !this.row(input.sandbox_id);
-      return reserve(this.db, this.config, poolId, input.sandbox_id, input.resources, hash, input.lease_seconds);
+      return reserve(
+        this.db,
+        this.config,
+        poolId,
+        input.sandbox_id,
+        input.resources,
+        hash,
+        input.lease_seconds,
+        input.server_id,
+      );
     });
     this.assertLive(row);
     if (!fresh) return this.dto(row);
@@ -129,11 +141,16 @@ export class SandboxLifecycleService {
         env: input.resources.environment,
         volumes,
         timeout: row.leaseSeconds,
-        metadata: { ...input.sandbox.metadata, "opensandbox.cluster.attempt_id": row.attemptId! },
+        metadata: { ...input.sandbox.metadata, [COUNT_ATTEMPT_METADATA_KEY]: row.attemptId! },
       };
       const response = await this.remote(row, "POST", "/v1/sandboxes", body);
       if (!response.ok) {
-        const failure = await nativeCreateError(response, [this.servers.getCredentials(row.serverId)!.apiKey]);
+        const failure = await nativeCreateError(response, [
+          this.servers.getCredentials(row.serverId)!.apiKey,
+          ...Object.values(input.resources.environment ?? {}),
+          this.config.clusterServiceApiKey,
+        ]);
+        if (!failure.definitive) throw new Error("native create result unknown");
         logger.error("native sandbox creation failed", {
           sandboxId: row.sandboxId,
           serverId: row.serverId,
@@ -144,18 +161,19 @@ export class SandboxLifecycleService {
         throw new LifecycleError("CREATE_FAILED", 502, failure.message);
       } else {
         const result = (await response.json()) as { id?: string };
-        if (!result.id) throw new Error("missing native sandbox id");
+        if (typeof result.id !== "string" || !result.id) throw new Error("missing native sandbox id");
         this.patch(row, { providerSandboxId: result.id, state: "active", lastError: null });
       }
     } catch (error) {
-      this.logFailure(row, "create", error);
-      this.deleteAttempt(row);
-      if (error instanceof LifecycleError && error.code === "CREATE_FAILED") throw error;
-      throw new LifecycleError(
-        "CREATE_FAILED",
-        502,
-        "native sandbox creation failed; inspect node reconciliation for leftovers",
-      );
+      if (error instanceof LifecycleError && error.code === "CREATE_FAILED") {
+        this.deleteAttempt(row);
+        throw error;
+      }
+      this.patch(row, {
+        state: "uncertain",
+        nextRetryAt: Date.now() + 5000,
+        lastError: "native create result unknown",
+      });
     } finally {
       this.inFlight.delete(row.sandboxId);
     }
@@ -170,14 +188,29 @@ export class SandboxLifecycleService {
   async release(id: string, reason = "manual") {
     const row = this.row(id);
     if (!row) throw new LifecycleError("NOT_FOUND", 404, "allocation not found");
-    if (row.allocationMode !== "resources")
-      throw new LifecycleError("INVALID_REQUEST", 400, "managed allocation required");
+    if (!isManaged(row)) throw new LifecycleError("INVALID_REQUEST", 400, "managed allocation required");
     if (terminalStates.includes(row.state)) return this.dto(row);
     this.patch(row, { state: "releasing", releaseReason: reason, nextRetryAt: Date.now() });
     await this.reconcile(id);
     return this.find(id) ?? this.dto({ ...row, state: "released" });
   }
   /** Explicit deletion removes history only after the node's destruction is confirmed. */
+  forgetReleased(id: string, proof: { pool_id: string; server_id: string; provider_id: string }) {
+    this.lock.run(() => {
+      const row = this.row(id);
+      if (!row) return;
+      if (
+        !isManaged(row) ||
+        row.state !== "released" ||
+        row.poolId !== proof.pool_id ||
+        row.serverId !== proof.server_id ||
+        row.providerSandboxId !== proof.provider_id
+      )
+        throw new LifecycleError("IDEMPOTENCY_CONFLICT", 409, "released binding does not match receipt");
+      this.db.delete(sandboxBinding).where(eq(sandboxBinding.sandboxId, id)).run();
+    });
+  }
+  /** Destroy an active allocation or consume its terminal record. */
   async remove(id: string) {
     const original = this.row(id);
     if (!original) throw new LifecycleError("NOT_FOUND", 404, "allocation not found");
@@ -197,23 +230,15 @@ export class SandboxLifecycleService {
     try {
       if (!row.providerSandboxId) {
         const query = new URLSearchParams({
-          metadata: new URLSearchParams({ "opensandbox.cluster.attempt_id": row.attemptId! }).toString(),
+          metadata: new URLSearchParams({ [COUNT_ATTEMPT_METADATA_KEY]: row.attemptId! }).toString(),
           page: "1",
           pageSize: "200",
         });
         const res = await this.remote(row, "GET", "/v1/sandboxes?" + query);
         if (!res.ok) throw new Error(`native sandbox lookup HTTP ${res.status}`);
-        const result = (await res.json()) as {
-          items: { id: string }[];
-          pagination?: { hasNextPage?: boolean; totalItems?: number };
-        };
-        // One native POST creates one main sandbox. Multiple matches cannot safely establish ownership.
-        if (
-          result.items.length === 1 &&
-          !result.pagination?.hasNextPage &&
-          (result.pagination?.totalItems ?? 1) === 1
-        ) {
-          this.patch(row, { providerSandboxId: result.items[0]!.id, state: "active" });
+        const providerId = uniqueNativeAttemptId(await res.json(), COUNT_ATTEMPT_METADATA_KEY, row.attemptId!);
+        if (providerId) {
+          this.patch(row, { providerSandboxId: providerId, state: "active" });
           row = this.row(id)!;
         } else {
           this.patch(row, { state: row.releaseReason ? "releasing" : "uncertain", nextRetryAt: Date.now() + 5000 });
@@ -261,7 +286,7 @@ export class SandboxLifecycleService {
       .from(sandboxBinding)
       .where(
         and(
-          eq(sandboxBinding.allocationMode, "resources"),
+          isNotNull(sandboxBinding.requestHash),
           inArray(sandboxBinding.state, ["creating", "active", "uncertain", "releasing"]),
           or(
             and(inArray(sandboxBinding.state, ["creating", "active", "uncertain"]), lte(sandboxBinding.expiresAt, now)),
@@ -345,6 +370,7 @@ export class SandboxLifecycleService {
       server.apiKey,
       new Request("http://cluster" + path, {
         method,
+        redirect: "error",
         headers: { "content-type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
       }),
@@ -375,30 +401,33 @@ export class SandboxLifecycleService {
 /** Runs bounded reconciliation and drains before its database is closed. */
 export class ReconciliationWorker {
   private timer?: ReturnType<typeof setInterval>;
-  private pending?: Promise<void>;
+  private readonly pending = new Map<{ reconcileDue(): Promise<void> }, Promise<void>>();
   constructor(
     private readonly lifecycle: SandboxLifecycleService,
     private readonly countRecovery?: CountRecoveryService,
+    private readonly cleanup?: WorkspaceCleanupService,
   ) {}
   start() {
     const tick = () => {
-      if (!this.pending)
-        this.pending = Promise.allSettled([this.lifecycle.reconcileDue(), this.countRecovery?.reconcileDue()])
-          .then((results) => {
-            for (const result of results)
-              if (result.status === "rejected") logger.error("sandbox reconciliation batch failed", result.reason);
-          })
+      for (const service of [this.lifecycle, this.countRecovery, this.cleanup]) {
+        if (!service || this.pending.has(service)) continue;
+        const batch = service
+          .reconcileDue()
+          .catch((error) => logger.error("sandbox reconciliation batch failed", error))
           .finally(() => {
-            this.pending = undefined;
+            this.pending.delete(service);
           });
+        this.pending.set(service, batch);
+      }
     };
     tick();
     this.timer = setInterval(tick, 5000);
   }
   async stop() {
     clearInterval(this.timer);
-    await this.pending;
+    await Promise.allSettled(this.pending.values());
     await this.lifecycle.drain();
     await this.countRecovery?.drain();
+    await this.cleanup?.drain();
   }
 }

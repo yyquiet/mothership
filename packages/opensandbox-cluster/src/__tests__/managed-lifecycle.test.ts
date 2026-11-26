@@ -83,20 +83,24 @@ test("reserves decimals and the final GPU without overselling", async () => {
   ]);
   expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
 });
-// 超时后返回错误并清理预留，后台不能再尝试创建；修正后可显式重试。
-test("transport failures clean reservations without automatic POST retries", async () => {
+test("transport failures retain reservations and correlate without replaying POST", async () => {
   let posts = 0;
-  const { lifecycle, servers } = fixture(async () => {
+  let metadata = {};
+  const { lifecycle, servers } = fixture(async (_url, init) => {
+    if (init?.method === "GET")
+      return Response.json({
+        items: [{ id: "recovered", metadata }],
+        pagination: { hasNextPage: false, totalItems: 1 },
+      });
+    metadata = JSON.parse(String(init?.body)).metadata;
     posts++;
     throw new Error("timeout");
   });
-  await expect(lifecycle.create("p", input("a"))).rejects.toMatchObject({ code: "CREATE_FAILED" });
-  expect(lifecycle.find("a")).toBeUndefined();
-  expect(servers.findById("n")?.allocatedResources?.cpu).toBe(0);
-  await lifecycle.reconcileDue();
+  expect((await lifecycle.create("p", input("a"))).state).toBe("uncertain");
+  expect(servers.findById("n")?.allocatedResources?.cpu).toBe(0.1);
+  await lifecycle.reconcile("a");
+  expect((await lifecycle.create("p", input("a"))).provider_sandbox_id).toBe("recovered");
   expect(posts).toBe(1);
-  await expect(lifecycle.create("p", input("a"))).rejects.toMatchObject({ code: "CREATE_FAILED" });
-  expect(posts).toBe(2);
 });
 // 已知远端 ID 删除并确认不存在后归还额度，同时保留终态阻止自动重建。
 test("release and expiry finalize only with confirmed absence", async () => {
@@ -181,16 +185,21 @@ test("every resource dimension is independently enforced", async () => {
 test("metadata discovery cannot finalize while original POST remains pending", async () => {
   let complete: (r: Response) => void = () => {};
   let deleted = false;
+  let metadata = {};
   const { lifecycle } = fixture(async (_url, init) => {
-    if (init?.method === "POST")
+    if (init?.method === "POST") {
+      metadata = JSON.parse(String(init.body)).metadata;
       return new Promise<Response>((resolve) => {
         complete = resolve;
       });
+    }
     if (init?.method === "DELETE") {
       deleted = true;
       return new Response(null, { status: 204 });
     }
-    return deleted ? new Response(null, { status: 404 }) : Response.json({ items: [{ id: "late" }] });
+    return deleted
+      ? new Response(null, { status: 404 })
+      : Response.json({ items: [{ id: "late", metadata }], pagination: { hasNextPage: false, totalItems: 1 } });
   });
   const creating = lifecycle.create("p", input("a"));
   await lifecycle.release("a");
