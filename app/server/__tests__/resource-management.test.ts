@@ -191,4 +191,3 @@ test.skipIf(!database)("instance views exclude unbound provider instances and re
     expect((await raw("/api/v2/sandboxes/paused-" + node)).status).toBe(404);
   }
 });
-

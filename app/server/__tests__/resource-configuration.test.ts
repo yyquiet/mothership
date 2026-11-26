@@ -64,4 +64,3 @@ test("application config fixes independent domain defaults and rejects coinciden
   expect((await run({TOOL_CLUSTER_POOL:"default"})).code).not.toBe(0);
   expect((await run({CLUSTER_NODE:"shared",TOOL_CLUSTER_NODE:"shared"})).code).not.toBe(0);
 });
-

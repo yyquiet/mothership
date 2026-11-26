@@ -61,4 +61,3 @@ test("maintenance helper rejects a writable root witness without deleting data",
     expect(fs.readFileSync(join(f.target, "data", "marker"), "utf8")).toBe("erase");
   } finally { f.close(); }
 });
-
