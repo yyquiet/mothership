@@ -28,6 +28,7 @@ interface NodeView {
   countInventoryComplete: boolean;
   configurationLocked: boolean;
 }
+/** Management writes contain caller-owned labels only; the route supplies the immutable purpose. */
 export interface PoolInput {
   name?: string;
   tags?: string[];

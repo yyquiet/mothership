@@ -33,7 +33,7 @@ export function createRuntimeLock(db: SandboxDependencies["db"]) {
       const session = await db.$client.reserve();
       try {
         const [lock] = await session`select pg_try_advisory_lock(946270, 1) as ok`;
-        if (!lock?.ok) throw new WorkspaceError(409, "运行资源正在处理其他操作，请重试。");
+        if (!lock?.ok) throw new WorkspaceError(409, "资源正在处理其他操作，请重试。");
         try {
           return await run();
         } finally {

@@ -16,7 +16,7 @@ test.skipIf(!database)("real workspace data survives compute replacement and bus
     cpu: 0.5, memoryMb: 512, diskGb: 1});
   const {organizationId,memberId} = f.scope;
   const run = async (args: string[]) => {
-    const p = Bun.spawn(["docker","exec","mothership-sandbox-node-1",...args],{stdout:"pipe",stderr:"pipe"});
+    const p = Bun.spawn(["docker","exec",process.env.MOTHERSHIP_TEST_NODE_CONTAINER ?? "mothership-sandbox-node-1",...args],{stdout:"pipe",stderr:"pipe"});
     const out = await new Response(p.stdout).text(), err = await new Response(p.stderr).text();
     if (await p.exited) throw new Error("Live node command failed: " + err);
     return out.trim();

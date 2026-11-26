@@ -14,8 +14,14 @@ export function sandboxConfig() {
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("Invalid CLUSTER_URL");
   const images = [...new Set([DSH_IMAGE, ...(process.env.DSH_ALLOWED_IMAGES ?? "").split(",").map(s => s.trim()).filter(Boolean)])];
   if (images.some(image => image.length>512 || !/^[a-zA-Z0-9][a-zA-Z0-9.:_@/-]*$/.test(image))) throw new Error("Invalid DSH compatible image reference");
+  const nodeId = process.env.CLUSTER_NODE ?? "local-node";
+  const toolPoolId = process.env.TOOL_CLUSTER_POOL ?? "tool-default";
+  const toolNodeId = process.env.TOOL_CLUSTER_NODE ?? "tool-local-node";
+  if ([CLUSTER_POOL,nodeId,toolPoolId,toolNodeId].some(id => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(id)))
+    throw new Error("Invalid resource pool or node identifier");
+  if (CLUSTER_POOL === toolPoolId || nodeId === toolNodeId) throw new Error("Workspace and tool builtin identities must be distinct");
   return {
-    url, key: CLUSTER_KEY, poolId: CLUSTER_POOL, image: DSH_IMAGE,
+    url, key: CLUSTER_KEY, poolId: CLUSTER_POOL, nodeId, toolPoolId, toolNodeId, image: DSH_IMAGE,
     images,
     cpu: positive("SANDBOX_CPU", 1), memoryMb: positive("SANDBOX_MEMORY_MB", 1024), diskGb: positive("SANDBOX_DISK_GB", 5),
     persistent: process.env.SANDBOX_VERIFIED_PERSISTENCE === "true",

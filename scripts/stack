@@ -27,7 +27,7 @@ case "$action" in
     else
       docker image inspect "$dsh_image" >/dev/null
     fi
-    compose up -d --wait postgres sandbox-node sandbox-cluster model-gateway
+    compose up -d --wait postgres sandbox-node tool-sandbox-node sandbox-cluster model-gateway
     # Transfer across the separate DinD daemon; a host image is invisible inside the node.
     local_id=$(docker image inspect --format "{{.Id}}" "$dsh_image")
     node_id=$(compose exec -T sandbox-node docker image inspect --format "{{.Id}}" "$dsh_image" 2>/dev/null || true)
@@ -43,7 +43,7 @@ case "$action" in
     fi
     if [ "$mode" = deps ]; then
       compose run --rm cluster-init
-      compose up -d --wait --remove-orphans postgres sandbox-node sandbox-cluster model-gateway
+      compose up -d --wait --remove-orphans postgres sandbox-node tool-sandbox-node sandbox-cluster model-gateway
     else
       compose up -d --wait --remove-orphans
     fi

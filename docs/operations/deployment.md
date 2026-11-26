@@ -5,7 +5,7 @@
 | 入口 | 运行内容 | 使用场景 |
 | --- | --- | --- |
 | `compose.yaml` | 以下所有依赖 + Mothership API / 工作台代理 + Nginx 静态前端 + 数据迁移 / 管理员初始化 | 完整部署 |
-| `compose.dependencies.yaml` | PostgreSQL 16、OpenSandbox Cluster、OpenSandbox DinD 节点、LiteLLM 和节点注册任务 | 本地开发 |
+| `compose.dependencies.yaml` | PostgreSQL 16、OpenSandbox Cluster、工作台和工具沙盒两个 OpenSandbox DinD 节点、LiteLLM 和节点注册任务 | 本地开发 |
 
 主机需要 Docker Engine / Docker Desktop 和 Compose **2.20.0+**（使用 `include`），支持 Linux privileged DinD。源码开发另外需要 Bun。两个入口针对同一套状态，不能同时启动；切换前停止另一种模式的主服务。未引入 Redis、FRP 或邮件服务；内置节点使用 direct 连接，不使用 FRP。
 
@@ -29,11 +29,11 @@
 
 部署不包含模拟模型或演示 MCP。模型供应商凭据由部署者配置，MCP 端点初始为空；可以先启动平台，后续填写模型和 MCP 配置，再运行 `./scripts/stack configure` 并重启相关服务。沿用旧演示环境时，清理私有配置中的 `COMPOSE_PROFILES`、`DEMO_PORT` 和演示 MCP 配置，将模型参数改为真实上游。
 
-启动脚本负责：构建 Cluster、控制层资源初始化镜像 / 主服务（完整模式）、构建 DSH 镜像、启动依赖并等待健康、把 DSH 镜像导入节点内部独立的 Docker daemon、幂等注册资源池与节点，最后执行迁移、管理员初始化和主服务启动。首次构建需要联网下载依赖和镜像。DSH 使用已固定的上游版本，定义在 `packages/dsh-integration/image/Dockerfile`。只在宿主 Docker 中构建镜像不能让节点使用它，因此镜像导入不能省略。已准备好全部预构建镜像时，用 `STACK_BUILD=false ./scripts/stack up all` 跳过构建（镜像须先 pull / load）。只准备好匹配源码的预构建 DSH 镜像时，可以用 `DSH_BUILD=false ./scripts/stack up all`（或 deps）跳过 DSH 构建；节点中已有相同 image ID 则跳过导入。
+启动脚本负责：构建 Cluster、控制层资源初始化镜像 / 主服务（完整模式）、构建 DSH 镜像、启动依赖并等待健康、把 DSH 镜像导入工作台节点内部独立的 Docker daemon、分别幂等注册两类内置资源池与节点，最后执行迁移、管理员初始化和主服务启动。首次构建需要联网下载依赖和镜像。DSH 使用已固定的上游版本，定义在 `packages/dsh-integration/image/Dockerfile`。只在宿主 Docker 中构建镜像不能让节点使用它，因此镜像导入不能省略。已准备好全部预构建镜像时，用 `STACK_BUILD=false ./scripts/stack up all` 跳过构建（镜像须先 pull / load）。只准备好匹配源码的预构建 DSH 镜像时，可以用 `DSH_BUILD=false ./scripts/stack up all`（或 deps）跳过 DSH 构建；节点中已有相同 image ID 则跳过导入。
 
 `init` 不覆盖已有配置。私有文件 `deploy/private/compose.env`、`deploy/app.env`、`deploy/sandbox.toml`、`deploy/daemon.json` 被 Git 和构建上下文排除。修改私有配置的格式为 `KEY='value'`，再运行 `configure` 派生配置。不要只改生成的 app.env 或 TOML；下次 configure 会重写。保留已有 `BETTER_AUTH_SECRET`、`CLUSTER_ENCRYPTION_KEY` 和各服务密钥，否则现有会话、沙盒凭据和节点加密数据无法继续使用。
 
-从旧服务名 `cluster` / `node` / `gateway` 升级时，先用旧配置停止服务，更新后运行 `./scripts/stack configure` 再启动。核实原地址、目录和持久卷后再迁移节点。初始化遇到已有节点位置不一致会停止，请保留原绑定。
+从旧服务名 `cluster` / `node` / `gateway` 升级时，先用旧配置停止服务，更新后运行 `./scripts/stack configure` 再启动。核实原地址、目录和持久卷后再迁移节点。初始化保留 Cluster 中已有的名称、租期、容量、连接、凭据和启停状态，仅补齐缺失资源；内置用途或节点归属冲突会停止。修改节点连接或凭据时，应同步核实原生服务配置，再通过对应管理页更新，重复部署不会用初始配置覆盖已保存的值。
 
 ## 本地源码开发
 
@@ -56,9 +56,11 @@ bun run dev:stack
 | 成员工作台 | 3001 | `<workspace-id>.localhost:3001`，包含 WebSocket |
 | PostgreSQL | 15432 | 数据库 mothership，用户 mothership |
 | sandbox-cluster | 19228 | 运维 API，Bearer 鉴权 |
-| sandbox-node | 19229 | 节点 API，独立凭据 |
+| sandbox-node | 19229 | 工作台节点 API，独立凭据 |
+| tool-sandbox-node | 19429 | 工具沙盒节点 API，独立凭据 |
 | model-gateway | 14000 | LiteLLM 模型网关，服务密钥 |
-| 节点端口池 | 19230–19330 | 内部沙盒映射，应用经 Cluster 访问 |
+| 工作台节点端口池 | 19230–19330 | 工作台内部沙盒映射，应用经 Cluster 访问 |
+| 工具节点端口池 | 19430–19530 | 工具沙盒映射，与工作台独立 |
 
 依赖端口只绑定主机 `127.0.0.1`。完整模式容器用服务名访问 PostgreSQL / Cluster / 网关；源码主服务使用映射端口。OpenSandbox 返回节点 DNS 名 `sandbox-node`，Cluster 能在 Compose 网络中解析。
 
@@ -87,7 +89,13 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 
 沙盒默认每 5 秒检查企业模型、Skill、MCP 和 Agent 的更新。成员刷新 DSH 页面可读取最新预设。管理员在「成员工作台 → 诊断」查看计算实例、DSH 就绪情况与操作错误。运行中保存新配置会重启工作台并中断当前任务。停止的工作台下次启动时应用配置。
 
-系统管理员在「运行资源」查看全平台资源池、节点和运行实例。默认资源统一命名为「内置池」「内置节点」，保持只读；按数量调度，默认 30 天、最长 3 年，内置节点容量 10 个。自建数量池可超卖计算资源；资源模式按节点核算 CPU、内存和存储预留，停止或保留工作台仍占存储。Docker 节点的存储预留用于分配与扩容，硬写入上限需要底层文件系统配额。节点清单不可用时显示已知数量下界，恢复连接后重新检查。
+系统管理员在「工作台资源」和「沙盒资源」分别管理两类池、节点与实例。各有独立的「内置池」「内置节点」，默认按数量调度、节点容量 10 个；工作台初始租期为 30 天、最长 3 年，工具沙盒为 30 分钟、最长 120 分钟。内置资源可编辑和暂停/恢复新分配，只禁止删除；名称、租期、容量等修改在重复初始化后保留。内置池下新增的普通节点仍可在无引用、清单已核实时移除。自建数量池可超卖计算资源；资源模式按节点核算 CPU、内存和存储预留，停止或保留工作台仍占存储。Docker 节点的存储预留用于分配与扩容，硬写入上限需要底层文件系统配额。节点清单不可用时显示已知数量下界，恢复连接后重新检查。
+
+两类资源通过 `usage:workspace` 和 `usage:tool` 区分，约束只在 sandboxes 实现。自定义标签不能使用整个 `usage:` 前缀（包括大小写和全角变体）；池、节点、实例的两套业务接口双向隔离，跨域 ID 返回 404。未绑定原生实例不在业务清单展示，但其占用仍影响保守容量核算；需要核查时使用独立 Cluster 运维界面。
+
+升级时先重建匹配源码的 Cluster，执行通用 tags 迁移，再启动新控制层。控制层自动将升级前 tags 为 null 的池一次性标为工作台用途；新建空 tags、未知或冲突用途的池不参与业务查询和分配。旧版 Cluster 缺少 tags 协议时控制层会明确报错，不会放宽隔离。
+
+工具内置节点使用 `TOOL_CLUSTER_POOL` / `TOOL_NODE_ID` 和独立的 `TOOL_NODE_KEY`、端口、数据卷；源码主服务通过生成的 `TOOL_CLUSTER_NODE` 识别默认节点。工作台保留 `CLUSTER_POOL` / `NODE_ID`（生成 `CLUSTER_NODE`）。两边的标识不能相同。工具节点的 TOML 与 Docker 配置保存在 `deploy/private/tool-sandbox.toml` 和 `tool-daemon.json`；部署会校验两类端口段不重叠。本期只提供工具沙盒资源管理，不接入 Agent 的申请/执行链路，DSH 镜像仍仅导入工作台节点。
 
 暂停资源池或节点后不再接收新计算分配；已有工作台仍可访问、停止和清理。平台暂停节点对应 Cluster 的 `draining`。原节点恢复调度后，可在同一数据位置重新启动。
 
@@ -99,7 +107,7 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 
 工作台的数据布局与持久化边界以[成员工作台持久化存储](../arch/workspace-storage.md)为准。工作台统一使用 `<workspaceRoot>/workspaces/<workspaces.id>/data` 挂载 `/data`，备份应覆盖整个 `workspaces/<id>/`。目录约定只由控制层 sandboxes 维护；Cluster 提供通用节点代理，不包含工作台业务表或清理接口。复用现有节点时，应先在节点容器内创建并校验 `workspaces/` 父目录为非符号链接的 root:root 0755 目录，再运行持久化验证；不要为更新目录初始化脚本而直接重启承载用户工作台的节点。
 
-五个具名卷分别保存 PostgreSQL、Cluster SQLite、节点 `/var/lib/docker`、节点 OpenSandbox SQLite 和 `/workspace`。卷名由 `POSTGRES_VOLUME`、`CLUSTER_VOLUME`、`DOCKER_VOLUME`、`OPENSANDBOX_VOLUME`、`WORKSPACE_VOLUME` 覆盖；同机第二套环境必须使用不同的项目名、卷名和端口。接管已存在的五个卷时设置 `EXTERNAL_VOLUMES=true`，卷须事先准备好；默认由 Compose 创建卷。
+八个具名卷分别保存 PostgreSQL、Cluster SQLite，以及两类节点各自的 Docker、OpenSandbox SQLite 和数据根目录。工作台卷名由 `DOCKER_VOLUME`、`OPENSANDBOX_VOLUME`、`WORKSPACE_VOLUME` 覆盖，工具节点对应 `TOOL_DOCKER_VOLUME`、`TOOL_OPENSANDBOX_VOLUME`、`TOOL_WORKSPACE_VOLUME`；另外保留 `POSTGRES_VOLUME` 和 `CLUSTER_VOLUME`。同机第二套环境必须使用不同的项目名、全部卷名和端口。设置 `EXTERNAL_VOLUMES=true` 时，八个卷都须事先准备好，包括升级新增的三个工具节点卷；默认由 Compose 创建卷。
 
 ```sh
 ./scripts/stack stop deps       # 或 stop all；停止，不删除数据
@@ -109,13 +117,13 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 # docker compose --env-file deploy/private/compose.env -f compose.yaml ps -a
 ```
 
-保留数据的环境须保留五个具名卷。首次部署默认关闭 `SANDBOX_VERIFIED_PERSISTENCE`；关闭时服务端拒绝新分配。运行 `./scripts/stack verify-persistence` 在内置节点独占创建随机 UUID 目录，使用已导入的默认 DSH 镜像在两个独立容器间以 UID 1000 写入并读取 home、workspace、agents 三个目录的标记，再清理该探测目录。通过后在私有配置启用开关，执行 `./scripts/stack configure` 并重新加载控制层。每个远程节点须单独验证实际持久卷、容器重建与删除回执后才允许调度。
+保留数据的环境须保留八个具名卷。首次部署默认关闭 `SANDBOX_VERIFIED_PERSISTENCE`；关闭时服务端拒绝新分配。运行 `./scripts/stack verify-persistence` 在内置节点独占创建随机 UUID 目录，使用已导入的默认 DSH 镜像在两个独立容器间以 UID 1000 写入并读取 home、workspace、agents 三个目录的标记，再清理该探测目录。通过后在私有配置启用开关，执行 `./scripts/stack configure` 并重新加载控制层。每个远程节点须单独验证实际持久卷、容器重建与删除回执后才允许调度。
 
 节点根目录及其 workspaces 父目录由运维独占，使用真实目录、root:root、0755。清理助手将整个节点根目录作为只读见证，其下不得有任何子挂载，包括其他 UUID 或无关分支的只读挂载。每个远程节点启用前须检查原生服务挂载命名空间的 `/proc/self/mountinfo`，并验证实际清理回执。有子挂载时助手拒绝确认清理，工作台记录保留；运维应核实挂载用途，安全迁出或卸载子挂载后重试。
 
 启动脚本仅设置节点根目录与 workspaces 父目录元数据。成员容器只挂载 `workspaces/<id>/data` 到 `/data`；仅可信清理助手可挂载受控父目录，验证指定 UUID 的清理结果。停止、重启、到期及移出保留固定在原数据节点，节点离线时恢复连接后重试。移出时立即收回该组织访问，保留的工作台可在原账号重新加入后手动启动；选择删除会清理数据。显示处理中或报错时仍需读取进度或重试，收到原节点清理确认后记录才消失。
 
-升级前备份数据库、Cluster 和节点卷及私有配置，安排维护窗口。保留现有密钥与卷标识，执行 `./scripts/stack configure`。重建匹配当前源码的 Cluster 和 DSH 镜像、导入节点并初始化默认数量池（ `./scripts/stack up deps`），复验持久化。完整模式运行 `./scripts/stack up all`；源码模式运行 `bun run dev:stack`，两者均执行数据库迁移。升级保留已有工作台标识及其数据目录。
+升级前备份数据库、Cluster 和节点卷及私有配置，安排维护窗口。保留现有密钥与卷标识，执行 `./scripts/stack configure`。重建匹配当前源码的 Cluster 和 DSH 镜像、导入节点并补齐内置资源（`./scripts/stack up deps`），复验持久化。完整模式运行 `./scripts/stack up all`；源码模式运行 `bun run dev:stack`，两者均执行数据库迁移。升级保留已有工作台标识及其数据目录。
 
 备份 PostgreSQL 可使用 `docker compose ... exec -T postgres pg_dump -U mothership -Fc <数据库名>`。Cluster SQLite 和 OpenSandbox SQLite 使用在线一致性备份，或停止写入后连同其 WAL 一起复制；节点 Docker 数据必须先停止节点，再备份整个 Docker 卷和工作区卷。恢复时同时还原数据库、节点 Docker 数据、OpenSandbox SQLite 与原密钥，避免逻辑绑定指向已不存在的容器。
 

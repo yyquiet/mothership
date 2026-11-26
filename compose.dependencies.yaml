@@ -38,7 +38,7 @@ services:
       timeout: 3s
       retries: 30
 
-  sandbox-node:
+  sandbox-node: &sandbox-node
     image: ghcr.io/yyquiet/opensandbox-server:v0.3.0
     privileged: true
     cgroup: host
@@ -62,6 +62,21 @@ services:
       timeout: 5s
       retries: 60
       start_period: 15s
+
+  tool-sandbox-node:
+    <<: *sandbox-node
+    environment:
+      MOTHERSHIP_NODE_KIND: tool
+    ports:
+      - "127.0.0.1:${TOOL_NODE_PORT:-19429}:8080"
+      - "127.0.0.1:${TOOL_SANDBOX_PORT_MIN:-19430}-${TOOL_SANDBOX_PORT_MAX:-19530}:${TOOL_SANDBOX_PORT_MIN:-19430}-${TOOL_SANDBOX_PORT_MAX:-19530}"
+    volumes:
+      - tool-docker:/var/lib/docker
+      - tool-opensandbox:/root/.opensandbox
+      - tool-workspace:/workspace
+      - ./deploy/private/tool-daemon.json:/etc/docker/daemon.json:ro
+      - ./deploy/private/tool-sandbox.toml:/etc/opensandbox/sandbox.toml:ro
+      - ./deploy/sandbox-node.sh:/etc/opensandbox/start.sh:ro
 
   model-gateway:
     image: ghcr.io/berriai/litellm:v1.93.0
@@ -92,6 +107,7 @@ services:
     depends_on:
       sandbox-cluster: { condition: service_healthy }
       sandbox-node: { condition: service_healthy }
+      tool-sandbox-node: { condition: service_healthy }
     environment:
       CLUSTER_URL: http://sandbox-cluster:8080
       CLUSTER_KEY: ${CLUSTER_KEY}
@@ -99,6 +115,10 @@ services:
       NODE_ID: ${NODE_ID:-local-node}
       NODE_KEY: ${NODE_KEY:?run scripts/stack init}
       NODE_URL: http://sandbox-node:8080
+      TOOL_CLUSTER_POOL: ${TOOL_CLUSTER_POOL:-tool-default}
+      TOOL_NODE_ID: ${TOOL_NODE_ID:-tool-local-node}
+      TOOL_NODE_KEY: ${TOOL_NODE_KEY:?run scripts/stack configure}
+      TOOL_NODE_URL: http://tool-sandbox-node:8080
 
 volumes:
   postgres:
@@ -116,3 +136,12 @@ volumes:
   workspace:
     external: ${EXTERNAL_VOLUMES:-false}
     name: ${WORKSPACE_VOLUME:-mothership-workspace}
+  tool-docker:
+    external: ${EXTERNAL_VOLUMES:-false}
+    name: ${TOOL_DOCKER_VOLUME:-mothership-tool-docker}
+  tool-opensandbox:
+    external: ${EXTERNAL_VOLUMES:-false}
+    name: ${TOOL_OPENSANDBOX_VOLUME:-mothership-tool-opensandbox}
+  tool-workspace:
+    external: ${EXTERNAL_VOLUMES:-false}
+    name: ${TOOL_WORKSPACE_VOLUME:-mothership-tool-workspace}

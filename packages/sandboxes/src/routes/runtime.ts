@@ -7,7 +7,7 @@ const name = t.String({ minLength: 1, maxLength: 120 });
 const mode = t.Union([t.Literal("count"), t.Literal("resources")]);
 const lease = t.Integer({ minimum: 60, maximum: 94608000 });
 const pool = t.Object(
-  { name, mode, defaultLeaseSeconds: lease, maxLeaseSeconds: lease, active: t.Optional(t.Boolean()), tags: t.Optional(t.Array(t.String(), { maxItems: 31 })) },
+  { name, mode, defaultLeaseSeconds: lease, maxLeaseSeconds: lease, active: t.Optional(t.Boolean()), tags: t.Optional(t.Array(t.String(), { maxItems: 31, description: "仅自定义标签，usage: 前缀由系统保留。" })) },
   { additionalProperties: false },
 );
 const node = t.Object(
