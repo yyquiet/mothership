@@ -1,4 +1,4 @@
-import { Elysia } from "elysia";
+import { Elysia, type AnyElysia } from "elysia";
 import { createRuntimeLock, createWorkspaceRepository } from "./repositories/workspaces";
 import { createRuntimeRoutes } from "./routes/runtime";
 import { createWorkspaceRoutes } from "./routes/workspaces";
@@ -18,8 +18,13 @@ export function createSandboxesModule({ db, ...deps }: SandboxDependencies) {
   const repo = createWorkspaceRepository(db);
   const exclusive = createRuntimeLock(db);
   const runtime = createRuntimeService(deps, repo, exclusive);
+  const toolRuntime = createRuntimeService(deps, repo, exclusive, "tool");
+  if (runtime.defaultPoolId === toolRuntime.defaultPoolId || runtime.defaultNodeId === toolRuntime.defaultNodeId)
+    throw new Error("工作台和工具沙盒的内置池及节点必须使用独立标识。");
   const service = createWorkspaceService(deps, repo, runtime, exclusive);
   const routes = createWorkspaceRoutes(deps.identity, service, runtime);
-  const plugin = new Elysia().use(routes.plugin).use(createRuntimeRoutes(routes.actor, runtime));
-  return { plugin, service, initialize: runtime.initialize };
+  const plugins: AnyElysia[] = [routes.plugin, createRuntimeRoutes(routes.actor, runtime),
+    createRuntimeRoutes(routes.actor, toolRuntime, "/api/sandbox-resources")];
+  const plugin = new Elysia().use(plugins);
+  return { plugin, service, initialize: async () => { await runtime.initialize(); await toolRuntime.initialize(); } };
 }

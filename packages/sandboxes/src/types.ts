@@ -12,6 +12,9 @@ export interface SandboxDependencies {
   cluster: Cluster;
   image: string;
   poolId?: string;
+  nodeId?: string;
+  toolPoolId?: string;
+  toolNodeId?: string;
   images?: string[];
   cpu?: number;
   memoryMb?: number;
@@ -22,7 +25,7 @@ export class WorkspaceError extends Error {
   constructor(
     readonly status: number,
     message: string,
-    readonly code?: "NO_ELIGIBLE_NODE",
+    readonly code?: "NO_ELIGIBLE_NODE" | "INVALID_CUSTOM_TAG",
   ) {
     super(message);
   }

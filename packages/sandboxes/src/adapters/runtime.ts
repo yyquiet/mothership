@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ClusterError } from "./cluster";
 import { ensureBuiltinPool } from "./builtin-runtime";
+import type { RuntimeKind } from "../services/runtime-policy";
 
 const name = z.string().min(1);
 const quota = z.number().finite().nonnegative().nullable();
@@ -8,6 +9,7 @@ const resources = z.object({ cpu: quota, memoryMb: quota, diskGb: quota });
 const pool = z.object({
   id: name,
   name,
+  tags: z.array(z.string()).nullable(),
   status: name,
   schedulingMode: z.enum(["count", "resources"]),
   defaultLeaseSeconds: z.number().int().positive().nullable(),
@@ -32,6 +34,8 @@ const node = z.object({
 });
 const binding = z.object({
   sandbox_id: name,
+  pool_id: name,
+  server_id: name,
   created_at: z.number().int().nonnegative().optional(),
   provider_sandbox_id: name.nullable(),
   state: name,
@@ -62,8 +66,8 @@ export function createRuntimeClient(request: Requester) {
     return result.data;
   }
   return {
-    async initialize(id: string) {
-      await ensureBuiltinPool(request, id);
+    async initialize(id: string, kind: RuntimeKind = "workspace") {
+      await ensureBuiltinPool(request, id, kind);
     },
     pools: () => read("/api/v1/pools", z.array(pool)),
     nodes: (poolId: string) => read("/api/v1/servers?pool_id=" + part(poolId), z.array(node)),

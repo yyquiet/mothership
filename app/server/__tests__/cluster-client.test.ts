@@ -32,21 +32,21 @@ test("Mothership initializes its built-in policy through generic Cluster CRUD", 
     const client = createCluster({url: upstream.url, key: "test", poolId: "default", cpu: 1, memoryMb: 1024, diskGb: 5, relaySecret: "test"});
     await client.runtime.initialize("default");
     expect(writes).toEqual([{path: "/api/v1/pools", body: {
-      id: "default", name: "内置池", scheduling_mode: "count", default_lease_seconds: 2592000, max_lease_seconds: 94608000,
+      id: "default", name: "内置池", tags: ["usage:workspace"], scheduling_mode: "count", default_lease_seconds: 2592000, max_lease_seconds: 94608000,
     }}]);
   } finally { await upstream.stop(true); }
 });
 
 test("concurrent built-in initialization accepts a matching pool created by another caller", async () => {
   const ready=Promise.withResolvers<void>();let reads=0;
-  let pool: {id:string;schedulingMode:string;defaultLeaseSeconds:number;maxLeaseSeconds:number}|undefined;
+  let pool: {id:string;tags:string[];schedulingMode:string;defaultLeaseSeconds:number;maxLeaseSeconds:number}|undefined;
   const upstream=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
     if(req.method==="GET"){
       if(pool)return Response.json([pool]);
       if(++reads===2)ready.resolve();await ready.promise;return Response.json([]);
     }
     if(pool)return new Response(null,{status:409});
-    pool={id:"default",schedulingMode:"count",defaultLeaseSeconds:2592000,maxLeaseSeconds:94608000};
+    pool={id:"default",tags:["usage:workspace"],schedulingMode:"count",defaultLeaseSeconds:2592000,maxLeaseSeconds:94608000};
     return Response.json({});
   }});
   try{
@@ -75,4 +75,28 @@ test("OpenSandbox receives the native DSH entrypoint and an instance-scoped cred
   } finally {
     await upstream.stop(true);
   }
+});
+
+test("legacy classification is one-time and never claims newly untagged or unknown-purpose pools", async () => {
+  const pools = [
+    {id:"default",tags:null as string[]|null,schedulingMode:"count",defaultLeaseSeconds:3600,maxLeaseSeconds:7200},
+    {id:"legacy-custom",tags:null as string[]|null,schedulingMode:"resources",defaultLeaseSeconds:60,maxLeaseSeconds:600},
+    {id:"new-untagged",tags:[] as string[]|null,schedulingMode:"count",defaultLeaseSeconds:60,maxLeaseSeconds:600},
+    {id:"other-purpose",tags:["usage:future"] as string[]|null,schedulingMode:"count",defaultLeaseSeconds:60,maxLeaseSeconds:600},
+  ];
+  let writes=0;
+  const upstream=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
+    if(req.method==="GET")return Response.json(pools);
+    const id=new URL(req.url).pathname.split("/").at(-1),pool=pools.find(p=>p.id===id);
+    if(!pool)return new Response(null,{status:404});
+    writes++;Object.assign(pool,await req.json());return Response.json(pool);
+  }});
+  try{
+    const client=createCluster({url:upstream.url,key:"test",poolId:"default",cpu:1,memoryMb:1024,diskGb:5,relaySecret:"test"});
+    await client.runtime.initialize("default");
+    expect(pools.map(p=>p.tags)).toEqual([["usage:workspace"],["usage:workspace"],[],["usage:future"]]);
+    expect(pools[0]).toMatchObject({defaultLeaseSeconds:3600,maxLeaseSeconds:7200});
+    await client.runtime.initialize("default");
+    expect(writes).toBe(2);
+  }finally{await upstream.stop(true);}
 });

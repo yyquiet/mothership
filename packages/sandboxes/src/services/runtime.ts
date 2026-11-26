@@ -2,6 +2,7 @@ import type { Actor } from "@mothership/identity";
 import type { Pool, RuntimeNode } from "../adapters/runtime";
 import type { createRuntimeLock, Workspaces } from "../repositories/workspaces";
 import { WorkspaceError, type SandboxDependencies, type Workspace } from "../types";
+import { poolPurpose, poolTags, runtimePolicies, type RuntimeKind } from "./runtime-policy";
 
 export interface Dimensions {
   cpu: number;
@@ -29,6 +30,7 @@ interface NodeView {
 }
 export interface PoolInput {
   name?: string;
+  tags?: string[];
   mode?: "count" | "resources";
   defaultLeaseSeconds?: number;
   maxLeaseSeconds?: number;
@@ -84,31 +86,38 @@ export function createRuntimeService(
   deps: Omit<SandboxDependencies, "db">,
   repo: Workspaces,
   exclusive: ReturnType<typeof createRuntimeLock>,
+  kind: RuntimeKind = "workspace",
 ) {
   const api = deps.cluster.runtime;
-  const defaultPoolId = deps.poolId ?? "default";
+  const defaultPoolId = kind === "workspace" ? deps.poolId ?? "default" : deps.toolPoolId ?? "tool-default";
+  const defaultNodeId = kind === "workspace" ? deps.nodeId ?? "local-node" : deps.toolNodeId ?? "tool-local-node";
+  const policy = runtimePolicies[kind];
   const defaults = { cpu: deps.cpu ?? 1, memoryMb: deps.memoryMb ?? 1024, diskGb: deps.diskGb ?? 5 };
   const images = [...new Set([deps.image, ...(deps.images ?? [])])];
   let initialization: Promise<void> | undefined;
   const initialize = () =>
-    (initialization ??= api.initialize(defaultPoolId).catch((e) => {
+    (initialization ??= api.initialize(defaultPoolId, kind).catch((e) => {
       initialization = undefined;
       throw e;
     }));
   const pools = async () => {
     await initialize();
-    return api.pools();
+    return (await api.pools()).filter(p => poolPurpose(p.tags) === kind);
   };
-  const getPool = async (id: string) => (await pools()).find((p) => p.id === id) ?? fail("资源池不存在。");
-  const guard = (poolId: string) => {
-    if (poolId === defaultPoolId) fail("默认资源池及其节点只读。");
+  const missing = (): never => { throw new WorkspaceError(404, "资源不存在。"); };
+  const getPool = async (id: string) => (await pools()).find((p) => p.id === id) ?? missing();
+  const getNode = async (id: string) => {
+    await initialize();
+    const node = await api.node(id);
+    await getPool(node.poolId);
+    return node;
   };
   const verifyNode = (n: RuntimeNode, w: Workspace) => {
     if (n.id !== w.nodeId || n.poolId !== w.poolId || n.workspaceRoot !== w.nodeRoot || fixedTarget(n) !== w.nodeTarget)
       fail("原节点或持久化目录已变更，需要运维核实。");
   };
   async function usage(n: RuntimeNode, skip?: Workspace, strict = false) {
-    const logical = (await repo.onNode(n.id)).filter((w) => w.id !== skip?.id);
+    const logical = (kind === "workspace" ? await repo.onNode(n.id) : []).filter((w) => w.id !== skip?.id);
     const healthy = n.healthStatus === "healthy";
     let countInventoryComplete = healthy || strict;
     let complete = countInventoryComplete;
@@ -168,16 +177,16 @@ export function createRuntimeService(
   });
   async function nodes(pool: Pool): Promise<NodeView[]> {
     return Promise.all(
-      (await api.nodes(pool.id)).map(async (n) => {
+      (await api.nodes(pool.id)).filter(n => n.poolId === pool.id).map(async (n) => {
         const u = await usage(n);
         return {
           id: n.id,
           poolId: pool.id,
-          name: pool.id === defaultPoolId ? "内置节点" : n.name,
+          name: n.name,
           mode: pool.schedulingMode,
           active: n.status === "active",
           healthy: n.healthStatus === "healthy",
-          protected: pool.id === defaultPoolId,
+          protected: n.id === defaultNodeId,
           baseUrl: displayUrl(n.baseUrl),
           workspaceRoot: n.workspaceRoot,
           allocatedCount: u.allocatedCount,
@@ -219,12 +228,13 @@ export function createRuntimeService(
     allocated.cpu = decimalTotal(ns.map(n => n.allocated?.cpu ?? 0)).value;
     return {
       id: p.id,
-      name: p.id === defaultPoolId ? "内置池" : p.name,
+      name: p.name,
+      tags: p.tags!,
       mode: p.schedulingMode,
       active: p.status === "active",
       protected: p.id === defaultPoolId,
-      defaultLeaseSeconds: p.defaultLeaseSeconds ?? 2592000,
-      maxLeaseSeconds: p.maxLeaseSeconds ?? 94608000,
+      defaultLeaseSeconds: p.defaultLeaseSeconds ?? policy.leaseSeconds,
+      maxLeaseSeconds: p.maxLeaseSeconds ?? policy.maxLeaseSeconds,
       nodeCount: ns.length,
       availableNodeCount: p.status === "active" ? ns.filter(available).length : 0,
       countInventoryComplete: ns.every((n) => n.countInventoryComplete),
@@ -244,8 +254,10 @@ export function createRuntimeService(
   };
   /** Never choose another node once the assignment has recorded a data location. */
   async function select(pool: Pool, resources: Dimensions, previous?: Workspace) {
-    if (pool.status !== "active") fail("资源池已停用。");
+    if (poolPurpose(pool.tags) !== kind) missing();
+    if (pool.status !== "active") fail("资源池已暂停新分配。");
     for (const n of await api.nodes(pool.id)) {
+      if (n.poolId !== pool.id) continue;
       if (previous && n.id !== previous.nodeId) continue;
       if (previous) verifyNode(n, previous);
       if (n.status !== "active" || n.healthStatus !== "healthy") continue;
@@ -288,16 +300,18 @@ export function createRuntimeService(
     return { nodeId: n.id, nodeRoot: n.workspaceRoot, nodeTarget: fixedTarget(n) };
   }
   return {
+    kind,
     defaults,
     validateStored,
     images,
     defaultPoolId,
+    defaultNodeId,
     getPool,
     select,
     initialize,
     async verifyLocation(w: Workspace) {
-      if (!w.nodeId) fail("工作台缺少数据节点配置，请检查运行资源。");
-      verifyNode(await api.node(w.nodeId!), w);
+      if (!w.nodeId) fail("工作台缺少数据节点配置，请检查工作台资源。");
+      verifyNode(await getNode(w.nodeId!), w);
     },
     async options(a: Actor, org: string) {
       await deps.identity.requireOrg(a, org, true);
@@ -320,12 +334,12 @@ export function createRuntimeService(
     async writePool(a: Actor, id: string | null, input: PoolInput) {
       platform(a);
       return exclusive(async () => {
-        if (id) guard(id);
         const p = id ? await getPool(id) : null;
         if (p && input.mode && p.schedulingMode !== input.mode) bad("资源池模式不可变更。");
         const name = safeName(input.name) ?? p?.name;
-        const def = input.defaultLeaseSeconds ?? p?.defaultLeaseSeconds ?? 2592000;
-        const max = input.maxLeaseSeconds ?? p?.maxLeaseSeconds ?? 94608000;
+        const def = input.defaultLeaseSeconds ?? p?.defaultLeaseSeconds ?? policy.leaseSeconds;
+        const max = input.maxLeaseSeconds ?? p?.maxLeaseSeconds ?? policy.maxLeaseSeconds;
+        const tags = input.tags === undefined ? p?.tags ?? [policy.tag] : poolTags(kind, input.tags);
         if (
           !name ||
           !Number.isSafeInteger(def) ||
@@ -339,6 +353,7 @@ export function createRuntimeService(
         await api.mutate(id ? "pools/" + encodeURIComponent(id) : "pools", id ? "PUT" : "POST", {
           id: newId,
           name,
+          tags,
           scheduling_mode: input.mode ?? p?.schedulingMode,
           default_lease_seconds: def,
           max_lease_seconds: max,
@@ -349,8 +364,9 @@ export function createRuntimeService(
     },
     async deletePool(a: Actor, id: string) {
       platform(a);
-      guard(id);
       return exclusive(async () => {
+        await getPool(id);
+        if (id === defaultPoolId) fail("内置资源池不可删除。");
         if ((await repo.inPool(id)).length || (await api.nodes(id)).length) fail("资源池仍有关联节点或工作台。");
         await api.mutate("pools/" + encodeURIComponent(id), "DELETE");
       });
@@ -358,10 +374,8 @@ export function createRuntimeService(
     async writeNode(a: Actor, id: string | null, input: NodeInput) {
       platform(a);
       return exclusive(async () => {
-        const n = id ? await api.node(id) : null;
-        if (n) guard(n.poolId);
+        const n = id ? await getNode(id) : null;
         const poolId = input.poolId ?? n?.poolId ?? bad("请选择资源池。");
-        guard(poolId);
         const p = await getPool(poolId);
         const name = safeName(input.name) ?? n?.name;
         const baseUrl = input.baseUrl ?? n?.baseUrl;
@@ -385,6 +399,11 @@ export function createRuntimeService(
             u.pathname !== "/"
           )
             bad("节点连接地址无效。");
+          if (baseUrl !== n?.baseUrl) {
+            for (const candidate of await api.pools())
+              if ((await api.nodes(candidate.id)).some(other => other.id !== n?.id && displayUrl(other.baseUrl) === displayUrl(baseUrl!)))
+                fail("节点连接地址已登记，请为不同资源池使用独立节点。");
+          }
         }
         if (
           (!n && !input.apiKey) ||
@@ -448,7 +467,8 @@ export function createRuntimeService(
     async deleteNode(a: Actor, id: string) {
       platform(a);
       return exclusive(async () => {
-        guard((await api.node(id)).poolId);
+        await getNode(id);
+        if (id === defaultNodeId) fail("内置节点不可删除。");
         if ((await repo.onNode(id)).length) fail("节点仍有关联工作台。");
         const inventory = await api.inventory(id);
         if (inventory.unbound.length || inventory.bindings.some((b) => !terminal.has(b.state)))
@@ -458,20 +478,21 @@ export function createRuntimeService(
     },
     async check(a: Actor, id: string) {
       platform(a);
-      const n = await api.node(id);
-      guard(n.poolId);
+      const n = await getNode(id);
       await api.mutate("servers/" + encodeURIComponent(id) + "/health-check", "POST");
       return (await nodes(await getPool(n.poolId))).find((n) => n.id === id);
     },
     async instances(a: Actor, id: string) {
       platform(a);
-      const n = await api.node(id);
+      const n = await getNode(id);
       const inventory = await api.inventory(id);
       const rows = await Promise.all(
         inventory.bindings
-          .filter((b) => !terminal.has(b.state))
+          .filter((b) => !terminal.has(b.state) && b.pool_id === n.poolId && b.server_id === n.id)
           .map(async (b) => {
-            const w = await repo.byInstance(b.sandbox_id);
+            // Only our logical workspaces use UUID allocation IDs; generic Cluster callers may use arbitrary strings.
+            const w = kind === "workspace" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(b.sandbox_id)
+              ? await repo.byInstance(b.sandbox_id) : undefined;
             return {
               id: b.provider_sandbox_id ?? b.sandbox_id,
               instanceId: b.sandbox_id,
@@ -492,17 +513,7 @@ export function createRuntimeService(
             };
           }),
       );
-      return [
-        ...rows,
-        ...inventory.unbound.map((b) => ({
-          id: b.provider_sandbox_id,
-          state: b.state,
-          poolId: n.poolId,
-          nodeId: id,
-          expiresAt: b.expires_at,
-          resources: b.resources,
-        })),
-      ];
+      return rows;
     },
   };
 }

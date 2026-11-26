@@ -15,6 +15,7 @@ async function fixture(lifecycle = planMemberWorkspaces) {
   const pools = ["default", "budget"].map((id) => ({
     id,
     name: id,
+    tags: ["usage:workspace"],
     status: "active",
     schedulingMode: id === "default" ? "count" : "resources",
     defaultLeaseSeconds: 2592000,
@@ -108,6 +109,7 @@ async function fixture(lifecycle = planMemberWorkspaces) {
         pools.push({
           id: b.id,
           name: b.name,
+          tags: b.tags ?? [],
           status: b.status ?? "active",
           schedulingMode: b.scheduling_mode,
           defaultLeaseSeconds: b.default_lease_seconds,
@@ -221,6 +223,7 @@ async function fixture(lifecycle = planMemberWorkspaces) {
     image: "trusted",
     persistent: true,
     poolId: "default",
+    nodeId: "default-node",
     images: ["trusted", "trusted:2"],
   });
   const root = "/api/organizations/" + f.scope.organizationId;
@@ -265,7 +268,7 @@ test.skipIf(!database)(
         capacityCount: 1,
       });
       expect((await f.call("/api/runtime/pools/default", "DELETE")).status).toBe(409);
-      expect((await f.call("/api/runtime/nodes/default-node", "PATCH", { active: false })).status).toBe(409);
+      expect((await f.call("/api/runtime/nodes/default-node", "PATCH", { active: false })).status).toBe(200);
       expect(
         (
           await f.call("/api/runtime/nodes", "POST", {
@@ -277,7 +280,7 @@ test.skipIf(!database)(
             maxSandboxes: 1,
           })
         ).status,
-      ).toBe(409);
+      ).toBe(200);
     } finally {
       await f.stop();
     }
@@ -646,7 +649,7 @@ test.skipIf(!database)(
         },
       ]);
       const inventory = await (await f.call("/api/runtime/nodes/" + n.id + "/instances")).json();
-      expect(inventory).toMatchObject([{ id: "outside", poolId: pool.id, nodeId: n.id }]);
+      expect(inventory).toEqual([]);
       expect(JSON.stringify(inventory)).not.toContain("native-private-value");
       expect((await f.call("/api/runtime/nodes/" + n.id, "DELETE")).status).toBe(409);
       const p = f.root + "/sandboxes";

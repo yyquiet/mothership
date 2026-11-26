@@ -1,0 +1,34 @@
+import { WorkspaceError } from "../types";
+
+/** Fixed control-plane resource purpose; never accepted from management requests. */
+export type RuntimeKind = "workspace" | "tool";
+
+/** Bootstrap defaults belong to the application, not the generic Cluster service. */
+export const runtimePolicies = {
+  workspace: { tag: "usage:workspace", leaseSeconds: 2592000, maxLeaseSeconds: 94608000 },
+  tool: { tag: "usage:tool", leaseSeconds: 1800, maxLeaseSeconds: 7200 },
+} as const;
+
+const canonical = (tag: string) => tag.normalize("NFKC").trim();
+const reserved = (tag: string) => {
+  const value = canonical(tag).toLowerCase();
+  return value === "usage" || value.startsWith("usage:");
+};
+
+/** Unknown, conflicting and noncanonical purpose tags fail closed. */
+export function poolPurpose(tags: readonly string[] | null): RuntimeKind | null {
+  if (!tags) return null;
+  const system = tags.filter(reserved);
+  if (system.length !== 1) return null;
+  return system[0] === runtimePolicies.workspace.tag ? "workspace" : system[0] === runtimePolicies.tool.tag ? "tool" : null;
+}
+
+/** Replaces caller-owned labels while the service supplies the one immutable purpose tag. */
+export function poolTags(kind: RuntimeKind, input: readonly string[]): string[] {
+  const tags = input.map(canonical);
+  if (tags.length > 31 || tags.some(tag => !tag || tag.length > 64 || reserved(tag) ||
+    [...tag].some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127))) {
+    throw new WorkspaceError(400, "自定义标签不能为空、超过 64 个字符或使用系统保留的 usage: 前缀，最多添加 31 个。", "INVALID_CUSTOM_TAG");
+  }
+  return [runtimePolicies[kind].tag, ...new Set(tags)];
+}

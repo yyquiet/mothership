@@ -7,7 +7,7 @@ const name = t.String({ minLength: 1, maxLength: 120 });
 const mode = t.Union([t.Literal("count"), t.Literal("resources")]);
 const lease = t.Integer({ minimum: 60, maximum: 94608000 });
 const pool = t.Object(
-  { name, mode, defaultLeaseSeconds: lease, maxLeaseSeconds: lease, active: t.Optional(t.Boolean()) },
+  { name, mode, defaultLeaseSeconds: lease, maxLeaseSeconds: lease, active: t.Optional(t.Boolean()), tags: t.Optional(t.Array(t.String(), { maxItems: 31 })) },
   { additionalProperties: false },
 );
 const node = t.Object(
@@ -27,8 +27,8 @@ const node = t.Object(
 );
 
 /** Platform-scoped resource management never uses the browser's selected organization. */
-export function createRuntimeRoutes(actor: (headers: Headers) => Promise<Actor>, service: RuntimeService) {
-  return new Elysia({ name: "mothership.runtime", prefix: "/api/runtime" })
+export function createRuntimeRoutes(actor: (headers: Headers) => Promise<Actor>, service: RuntimeService, prefix: "/api/runtime" | "/api/sandbox-resources" = "/api/runtime") {
+  return new Elysia({ name: "mothership.resources." + service.kind, prefix })
     .onError(routeError)
     .get("/pools", async ({ request }) => service.pools(await actor(request.headers)))
     .post("/pools", async ({ request, body }) => service.writePool(await actor(request.headers), null, body), {
