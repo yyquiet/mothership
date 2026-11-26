@@ -1,7 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import { sandboxBinding } from "../db/schema";
+import { AllocationService } from "../services/allocation-service";
+import { CountRecoveryService } from "../services/count-recovery-service";
 import { ReconciliationWorker } from "../services/sandbox-lifecycle-service";
-import { WorkspaceCleanupService } from "../services/workspace-cleanup-service";
 import { fixture, input } from "./managed-fixture";
 
 // 同批协调中的写库故障不能提前结束 drain，其他节点查询仍须完成并持久化结果。
@@ -62,16 +63,21 @@ test("resource reconciliation preserves retry write errors after draining", asyn
   });
 });
 
-test("a stalled cleanup batch cannot delay the next managed lease expiry", async () => {
+test("a stalled association recovery batch cannot delay the next managed lease expiry", async () => {
   const f = fixture(async (_url, init) =>
     init?.method === "POST" ? Response.json({ id: "native" }) : new Response(null, { status: 404 }),
   );
   await f.lifecycle.create("p", input("healthy-node"));
-  const cleanup = new WorkspaceCleanupService(f.db, f.config, f.servers);
+  const recovery = new CountRecoveryService(
+    f.db,
+    f.config,
+    f.servers,
+    new AllocationService(f.db, f.sqlite, f.config, f.lifecycle),
+  );
   const blocked = Promise.withResolvers<void>();
-  const cleanupBatch = spyOn(cleanup, "reconcileDue").mockReturnValue(blocked.promise);
+  const recoveryBatch = spyOn(recovery, "reconcileDue").mockReturnValue(blocked.promise);
   const interval = spyOn(globalThis, "setInterval");
-  const worker = new ReconciliationWorker(f.lifecycle, undefined, cleanup);
+  const worker = new ReconciliationWorker(f.lifecycle, recovery);
   try {
     worker.start();
     const tick = interval.mock.calls[0]![0] as () => void;
@@ -80,7 +86,7 @@ test("a stalled cleanup batch cannot delay the next managed lease expiry", async
     tick();
     await Bun.sleep(0);
     expect(f.lifecycle.find("healthy-node")?.state).toBe("expired");
-    expect(cleanupBatch).toHaveBeenCalledTimes(1);
+    expect(recoveryBatch).toHaveBeenCalledTimes(1);
     let drained = false;
     const stopping = worker.stop().then(() => {
       drained = true;

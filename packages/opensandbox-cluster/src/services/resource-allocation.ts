@@ -16,8 +16,6 @@ export class LifecycleError extends Error {
   }
 }
 export const terminalStates = ["released", "expired", "failed"];
-export const defaultManagedLease = 2592000;
-export const maximumManagedLease = 94608000;
 /** Legacy v1 count allocations have no request fingerprint or managed lease. */
 export function isManaged(row: SandboxBinding): boolean {
   return row.requestHash !== null;
@@ -70,8 +68,14 @@ export function reserve(
   const pool = db.select().from(sandboxPool).where(eq(sandboxPool.id, poolId)).get();
   if (!pool) throw new LifecycleError("NOT_FOUND", 404, "pool not found");
   if (pool.status !== "active") throw new LifecycleError("INVALID_REQUEST", 400, "active pool required");
-  const seconds = lease ?? pool.defaultLeaseSeconds ?? defaultManagedLease;
-  if (!Number.isSafeInteger(seconds) || seconds < 60 || seconds > (pool.maxLeaseSeconds ?? maximumManagedLease))
+  const seconds = lease ?? pool.defaultLeaseSeconds;
+  if (
+    seconds === null ||
+    !Number.isSafeInteger(seconds) ||
+    seconds < 60 ||
+    (pool.maxLeaseSeconds !== null && seconds > pool.maxLeaseSeconds) ||
+    Date.now() + seconds * 1000 > 8640000000000000
+  )
     throw new LifecycleError("INVALID_REQUEST", 400, "invalid lease_seconds");
   const resolver = new ServerTargetResolver(db, config);
   const nodes = db

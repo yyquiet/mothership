@@ -20,7 +20,7 @@ http.createServer((request, response) => {
     checkBind(root, 'ro');
     checkBind(mount, 'rw');
     // Resolve each directory entry beneath the operator-owned root without accepting symlinks.
-    const base = root + '/mothership';
+    const base = root + '/workspaces';
     if (!fs.lstatSync(base).isDirectory()) throw Error();
     const expected = fs.lstatSync(base + '/' + workspace, { bigint: true });
     const actual = fs.lstatSync(mount, { bigint: true });

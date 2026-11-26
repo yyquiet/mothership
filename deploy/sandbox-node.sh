@@ -2,7 +2,7 @@
 set -eu
 
 # Harden the exclusive parent before opening its child. Never traverse a member volume.
-for parent in /workspace /workspace/mothership; do
+for parent in /workspace /workspace/workspaces; do
   [ ! -L "$parent" ] || { echo "Workspace parent is a symbolic link" >&2; exit 1; }
   if [ ! -e "$parent" ]; then mkdir -m 0755 "$parent"; fi
   [ -d "$parent" ] || { echo "Workspace parent is not a directory" >&2; exit 1; }

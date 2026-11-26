@@ -8,7 +8,7 @@ export type Member = { id: string; name: string; email: string; active: boolean;
 export type WorkspaceConfig = Resources & { image: string; expiresAt: string | null };
 /** Logical workspace survives replacement of its compute instance. */
 export type Workspace = WorkspaceConfig & {
-  id: string; memberId: string; member: Member; state: string; persistent: boolean; retained: boolean; migrationRequired: boolean;
+  id: string; memberId: string; member: Member; state: string; persistent: boolean; retained: boolean;
   poolId: string | null; nodeId: string | null; updatedAt: string;
   actions: { edit: boolean; remove: boolean };
   operation: "start" | "stop" | "restart" | "retain" | "delete" | null; pendingConfig: WorkspaceConfig | null; error: string | null;

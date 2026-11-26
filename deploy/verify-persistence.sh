@@ -2,13 +2,15 @@
 # Executed inside the Compose node. Probe only a fresh UUID owned by this invocation.
 set -eu
 image=${1:?Expected the deployed DSH image}
-for parent in /workspace /workspace/mothership; do
+for parent in /workspace /workspace/workspaces; do
   [ ! -L "$parent" ] && [ -d "$parent" ] && [ "$(stat -c '%u:%g:%a' "$parent")" = "0:0:755" ] ||
     { echo "Workspace parent must be a real, operator-owned directory (root:root 0755)" >&2; exit 1; }
 done
 uuid=$(cat /proc/sys/kernel/random/uuid)
 echo "$uuid" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
-probe=/workspace/mothership/$uuid
+workspace=/workspace/workspaces/$uuid
+mkdir -m 0700 "$workspace"
+probe=$workspace/data
 mkdir -m 0700 "$probe"
 cleanup() {
   # Remove only the probe's known files and empty directories, including on failed verification.
@@ -19,6 +21,7 @@ cleanup() {
     fi
   done
   rmdir "$probe"
+  rmdir "$workspace"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM

@@ -12,7 +12,6 @@ export const sandboxPool = sqliteTable(
     id: text("id").primaryKey(),
     schedulingMode: text("scheduling_mode").notNull().default("count"),
     defaultLeaseSeconds: integer("default_lease_seconds"),
-    defaultMaxSandboxes: integer("default_max_sandboxes"),
     maxLeaseSeconds: integer("max_lease_seconds"),
     name: text("name").notNull(),
     status: text("status").notNull().default("active"),
@@ -61,24 +60,6 @@ export const opensandboxServer = sqliteTable(
       sql`max_sandboxes IS NOT NULL OR (cpu_capacity IS NOT NULL AND cpu_capacity > 0 AND memory_capacity_mb IS NOT NULL AND memory_capacity_mb > 0 AND disk_capacity_gb IS NOT NULL AND disk_capacity_gb > 0 AND gpu_capacity IS NOT NULL AND gpu_capacity >= 0 AND typeof(gpu_capacity) = 'integer')`,
     ),
   ],
-);
-
-/** Durable receipt; completed rows prevent replay against a previously erased workspace. */
-export const workspaceCleanup = sqliteTable(
-  "workspace_cleanup",
-  {
-    serverId: text("server_id")
-      .notNull()
-      .references(() => opensandboxServer.id, { onDelete: "cascade" }),
-    workspaceId: text("workspace_id").notNull(),
-    workspaceRoot: text("workspace_root").notNull(),
-    image: text("image").notNull(),
-    attemptId: text("attempt_id").notNull(),
-    providerId: text("provider_id"),
-    phase: text("phase").$type<"new" | "locating" | "ready" | "verified" | "done">().notNull(),
-    nextRetryAt: integer("next_retry_at"),
-  },
-  (table) => [uniqueIndex("workspace_cleanup_identity").on(table.serverId, table.workspaceId)],
 );
 
 export const opensandboxServerCredential = sqliteTable(

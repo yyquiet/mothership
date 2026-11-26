@@ -77,7 +77,6 @@ export function Workbench({ organizationId, enterAfterStart = false }: { organiz
     } });
   }
   const item = denied ? null : workspace.data;
-  const legacyRunning = item?.state === "ready" && item.migrationRequired && !expired(item) && !item.retained;
   /** Records the member's explicit request before starting or waiting for their workspace. */
   const enter = () => {
     if (!item || access.current.signal.aborted) return;
@@ -103,7 +102,7 @@ export function Workbench({ organizationId, enterAfterStart = false }: { organiz
   useEffect(() => {
     if (!target || command.isPending) return;
     if (!item || item.id !== target || access.current.signal.aborted) { setTarget(undefined); return; }
-    if ((item.error && !legacyRunning) || expired(item) || (item.operation && item.operation !== "start")) { setTarget(undefined); return; }
+    if (item.error || expired(item) || (item.operation && item.operation !== "start")) { setTarget(undefined); return; }
     if (item.operation || item.retained) return;
     if (["failed", "stopped", "expired"].includes(item.state)) { setTarget(undefined); return; }
     if (item.state !== "ready") return;
@@ -111,7 +110,7 @@ export function Workbench({ organizationId, enterAfterStart = false }: { organiz
     if (attempted.has(operation)) return;
     handoff(item.id);
     setAttempted((previous) => new Set([...previous, operation]));
-  }, [item, legacyRunning, target, attempted, command, connect]);
+  }, [item, target, attempted, command, connect]);
   function content() {
     if (denied) return null;
     if (workspace.isPending || command.isPending || connect.isPending || waiting) return <Spin/>;
@@ -119,9 +118,7 @@ export function Workbench({ organizationId, enterAfterStart = false }: { organiz
     if (item.operation && (item.operation !== "start" || item.error))
       return <Alert type={item.error ? "error" : "info"} title={workspaceStatus(item)} description={item.error}/>;
     if (expired(item)) return <Alert type="warning" title="工作台已到期，请联系管理员延长期限" description={item.error}/>;
-    if (item.migrationRequired && !legacyRunning)
-      return <Alert type="warning" title="历史工作台需要迁移，请联系管理员"/>;
-    if (item.error && !legacyRunning && (item.state !== "failed" || !item.persistent || !item.poolId))
+    if (item.error && (item.state !== "failed" || !item.persistent || !item.poolId))
       return <Alert type="error" title={item.error}/>;
     const start = enterAfterStart ? enter : () => command.mutate({ id: item.id, signal: access.current.signal });
     if (item.retained && !item.operation) return <Button type="primary" onClick={start}>恢复工作台</Button>;
@@ -133,9 +130,8 @@ export function Workbench({ organizationId, enterAfterStart = false }: { organiz
     return <Button type={enterAfterStart ? "primary" : "default"} onClick={start}>
       {item.state === "failed" ? "重试启动" : enterAfterStart ? "进入 DSH 工作台" : "启动工作台"}</Button>;
   }
-  const warning = item?.error && !item.operation && (legacyRunning || (item.state === "failed" && item.persistent && item.poolId));
+  const warning = item?.error && !item.operation && (item.state === "failed" && item.persistent && item.poolId);
   return <Card title="我的工作台" className="workbench"><Space orientation="vertical">
-    {legacyRunning && !item?.operation && <Alert type="warning" title="历史工作台需要迁移" description="当前可继续使用；停止、重启或修改前需先迁移数据。"/>}
     {warning && <Alert type="warning" title={item?.error}/>}
     {(denied || issue || workspace.error) && <Alert type="error" title={denied?.message || issue || workspace.error?.message}/>}
     {content()}

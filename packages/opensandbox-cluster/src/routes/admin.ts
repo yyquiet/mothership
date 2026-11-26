@@ -98,14 +98,12 @@ export function createAdminRoutes(
       return (await servers.healthCheck(server.id)) ?? server;
     })
     .get("/servers", ({ query }) => servers.list(query.pool_id))
-    .get(
-      "/servers/:serverId",
-      ({ params }) =>
-        servers.findById(params.serverId) ??
-        (() => {
-          throw new Error("server not found");
-        })(),
-    )
+    .get("/servers/:serverId", ({ params, set }) => {
+      const server = servers.findById(params.serverId);
+      if (!server) throw new Error("server not found");
+      set.headers.etag = servers.configurationEtag(params.serverId)!;
+      return server;
+    })
     .put("/servers/:serverId", ({ params, body }) => servers.update(params.serverId, bodyOf(body)))
     .delete("/servers/:serverId", ({ params }) => servers.delete(params.serverId))
     .post("/servers/:serverId/health-check", async ({ params }) => {

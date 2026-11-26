@@ -65,8 +65,9 @@ async function fixture(lifecycle = planMemberWorkspaces) {
     historyAvailable: true,
     lostHistoryResponse: false,
     beforeCreate: undefined as undefined | ((instanceId: string) => Promise<Response | undefined>),
-    nativeProof: true,
   };
+  const helpers = new Map<string, {attempt: string; nodeId: string}>();
+  const nodeTag = (n: typeof nodes[number]) => `"${new Bun.CryptoHasher("sha256").update(JSON.stringify([n.id,n.poolId,n.baseUrl,n.workspaceRoot])).digest("hex")}"`;
   let cleanup = 202;
   let uncertain = false;
   const server = Bun.serve({
@@ -75,7 +76,33 @@ async function fixture(lifecycle = planMemberWorkspaces) {
     async fetch(req) {
       const u = new URL(req.url);
       const p = u.pathname;
-      if (p.endsWith("/default-pool")) return Response.json({ pool_id: "default", scheduling_mode: "count" });
+      const native = p.match(/^\/api\/v1\/servers\/([^/]+)\/proxy(\/v1\/sandboxes.*)$/);
+      if (native) {
+        const n = nodes.find(n => n.id === native[1]);
+        if (!n || req.headers.get("if-match") !== nodeTag(n)) return new Response(null, {status: 412});
+        const path = native[2]!;
+        if (path === "/v1/sandboxes" && req.method === "POST") {
+          const body = await req.json();
+          const id = crypto.randomUUID();
+          helpers.set(id, {attempt: body.metadata["mothership.cleanup_attempt"], nodeId: n.id});
+          return Response.json({id});
+        }
+        if (path === "/v1/sandboxes" && req.method === "GET") {
+          const attempt = new URLSearchParams(u.searchParams.get("metadata") ?? "").get("mothership.cleanup_attempt");
+          const items = [...helpers].filter(([,h]) => h.attempt === attempt && h.nodeId === n.id).map(([id,h]) => ({id,metadata:{"mothership.cleanup_attempt":h.attempt}}));
+          return Response.json({items,pagination:{hasNextPage:false,totalItems:items.length}});
+        }
+        const id = path.split("/")[3]!;
+        const helper = helpers.get(id);
+        if (req.method === "POST") {
+          controls.cleanupCalls++;
+          if (cleanup === 202) return new Response(null,{status:503});
+          if (cleanup !== 204) return new Response(null,{status:cleanup});
+          return Response.json({attempt_id:helper?.attempt,empty:true});
+        }
+        if (req.method === "DELETE") { helpers.delete(id); return new Response(null,{status:204}); }
+        return new Response(null,{status:helper && cleanup !== 404 ? 200 : 404});
+      }
       if (p === "/api/v1/pools" && req.method === "POST") {
         const b = await req.json();
         pools.push({
@@ -138,17 +165,7 @@ async function fixture(lifecycle = planMemberWorkspaces) {
         if (body.cpu_capacity) node.cpuCapacity = body.cpu_capacity;
         return Response.json(node);
       }
-      if (p.startsWith("/api/v1/servers/")) return Response.json(nodes.find((n) => p.endsWith(n.id)) ?? {});
-      if (p.endsWith("/data")) {
-        controls.cleanupCalls++;
-        return new Response(null, { status: cleanup });
-      }
-      if (p.includes("/proxy/v1/sandboxes/")) {
-        const b = instances.get(p.split("/")[4]!);
-        return controls.nativeProof && b && p.endsWith("/" + b.provider_sandbox_id)
-          ? Response.json({ id: b.provider_sandbox_id, status: { state: "Running" } })
-          : new Response(null, { status: 404 });
-      }
+      if (p.startsWith("/api/v1/servers/")) { const n = nodes.find(n => p.endsWith(n.id)); return Response.json(n ?? {}, {headers: n ? {etag:nodeTag(n)} : {}}); }
       if (p.endsWith("/sandboxes") && req.method === "POST") {
         const b = await req.json();
         const override = await controls.beforeCreate?.(b.sandbox_id);
@@ -504,7 +521,7 @@ test.skipIf(!database)(
 );
 
 test.skipIf(!database)(
-  "expiry releases the original instance and requires an explicit lease extension; historical disks remain untouched",
+  "expiry releases the original instance and requires an explicit lease extension; incomplete storage configuration remains protected",
   async () => {
     const f = await fixture();
     const { sandbox } = await import("@mothership/sandboxes/db");
@@ -538,9 +555,8 @@ test.skipIf(!database)(
         .where(eq(sandbox.id, w.id));
       expect(await (await f.call(path)).json()).toMatchObject({
         state: "ready",
-        migrationRequired: true,
         error: null,
-        actions: { edit: false, remove: true },
+        actions: { edit: false, remove: false },
       });
       expect((await f.call(path + "/stop", "POST")).status).toBe(409);
       expect((await f.call(path + "/restart", "POST")).status).toBe(409);
@@ -556,7 +572,7 @@ test.skipIf(!database)(
       expect(await (await f.call(path)).json()).toMatchObject({
         persistent: false,
         nodeId: null,
-        error: expect.stringContaining("迁移"),
+        error: expect.stringContaining("配置"),
       });
     } finally {
       await f.stop();
@@ -654,7 +670,7 @@ test.skipIf(!database)(
 );
 
 test.skipIf(!database)(
-  "explicit deletion of a legacy ephemeral workspace verifies original provider ownership and waits for cleanup",
+  "incomplete storage configuration rejects lifecycle operations without inferring a former location",
   async () => {
     const f = await fixture();
     const { sandbox } = await import("@mothership/sandboxes/db");
@@ -662,36 +678,19 @@ test.skipIf(!database)(
     try {
       const p = f.root + "/sandboxes";
       const w = await (await f.call(p, "POST", { memberId: f.scope.memberId, startNow: true })).json();
-      const b = [...f.instances.values()][0]!;
-      await database!.db
-        .update(sandbox)
-        .set({ persistent: false, poolId: null, nodeId: null, nodeRoot: null, nodeTarget: null })
-        .where(eq(sandbox.id, w.id));
+      await database!.db.update(sandbox).set({ persistent: false, poolId: null, nodeId: null, nodeRoot: null, nodeTarget: null }).where(eq(sandbox.id, w.id));
       const path = p + "/" + w.id;
-      f.instances.set(b.sandbox_id, { ...b, provider_sandbox_id: "different-native" });
-      expect((await f.call(path, "DELETE")).status).toBe(202);
+      for (const op of ["start", "stop", "restart", "retry"]) expect((await f.call(path + "/" + op, "POST")).status).toBe(409);
+      expect((await f.call(path, "DELETE")).status).toBe(409);
+      expect((await f.call(path, "PATCH", { cpu: 2 })).status).toBe(409);
+      const current = await (await f.call(path)).json();
+      expect(current).toMatchObject({ operation: null, nodeId: null, actions: { edit: false, remove: false } });
+      expect(current).not.toHaveProperty("migrationRequired");
       expect(f.instances.size).toBe(1);
-      expect(await (await f.call(path)).json()).toMatchObject({
-        operation: "delete",
-        error: expect.any(String),
-        nodeId: null,
-      });
-      f.instances.set(b.sandbox_id, b);
-      expect((await f.call(path + "/retry", "POST")).status).toBe(202);
-      expect(f.instances.size).toBe(0);
-      expect(await (await f.call(path)).json()).toMatchObject({
-        operation: "delete",
-        persistent: false,
-        nodeId: "default-node",
-      });
-      f.setCleanup(204);
-      expect((await f.call(path + "/retry", "POST")).status).toBe(204);
-    } finally {
-      await f.stop();
-    }
+      expect(f.controls.cleanupCalls).toBe(0);
+    } finally { await f.stop(); }
   },
 );
-
 test.skipIf(!database)(
   "a stopped workspace can extend its lease while other instances occupy the original count slot",
   async () => {
@@ -727,48 +726,6 @@ async function interruptedLifecycle() {
   return { ...f, paths, assign };
 }
 
-test.skipIf(!database)(
-  "review: a historical binding must prove its creation location and its running native instance",
-  async () => {
-    const f = await interruptedLifecycle();
-    const { sandbox } = await import("@mothership/sandboxes/db");
-    const { eq } = await import("drizzle-orm");
-    try {
-      const w = await f.assign(),
-        path = f.paths + "/" + w.id;
-      const b = [...f.instances.values()][0]!,
-        node = f.nodes[0]!;
-      await database!.db
-        .update(sandbox)
-        .set({ persistent: false, poolId: null, nodeId: null, nodeRoot: null, nodeTarget: null })
-        .where(eq(sandbox.id, w.id));
-      f.setCleanup(204);
-      node.workspaceRoot = "/another-root";
-      node.baseUrl = "http://other-physical-node";
-      node.updatedAt = 70;
-      for (const state of ["expired", "released", "failed", "active"]) {
-        f.instances.set(b.sandbox_id, { ...b, state });
-        expect((await f.call(path, "DELETE")).status).toBe(202);
-        expect(f.controls.cleanupCalls).toBe(0);
-        expect(await (await f.call(path)).json()).toMatchObject({
-          nodeId: null,
-          operation: "delete",
-          error: expect.any(String),
-        });
-      }
-      node.updatedAt = 1;
-      node.workspaceRoot = "/workspace";
-      node.baseUrl = "http://node:8080";
-      f.controls.nativeProof = false;
-      expect((await f.call(path + "/retry", "POST")).status).toBe(202);
-      expect(f.controls.cleanupCalls).toBe(0);
-      f.controls.nativeProof = true;
-      expect((await f.call(path + "/retry", "POST")).status).toBe(204);
-    } finally {
-      await f.stop();
-    }
-  },
-);
 
 test.skipIf(!database)("review: stop and retain preserve early native expiry until an explicit renewal", async () => {
   const f = await interruptedLifecycle();
@@ -1113,49 +1070,6 @@ test.skipIf(!database)(
   },
 );
 
-test.skipIf(!database)(
-  "contract: failed historical retain permits explicit removal with separate cleanup verification",
-  async () => {
-    const f = await interruptedLifecycle();
-    const { sandbox } = await import("@mothership/sandboxes/db"),
-      { eq } = await import("drizzle-orm");
-    try {
-      const w = await f.assign(),
-        path = f.paths + "/" + w.id;
-      await database!.db
-        .update(sandbox)
-        .set({ persistent: false, nodeId: null, nodeRoot: null, nodeTarget: null, poolId: null })
-        .where(eq(sandbox.id, w.id));
-      expect(
-        (
-          await f.request(f.identity.plugin, f.root + "/members/" + f.scope.memberId, {
-            cookie: f.cookie,
-            method: "DELETE",
-            body: { generation: await f.generation(), workspace: "retain" },
-          })
-        ).status,
-      ).toBe(200);
-      await f.module.service.reconcileSuspensions();
-      expect(await (await f.call(path)).json()).toMatchObject({
-        actions: { edit: false, remove: true },
-        operation: "retain",
-        retained: true,
-        error: expect.any(String),
-      });
-      expect((await f.call(path, "PATCH", { cpu: 2 })).status).toBe(409);
-      expect(f.controls.cleanupCalls).toBe(0);
-      expect(await (await f.call(path, "DELETE")).json()).toMatchObject({
-        actions: { edit: false, remove: false },
-        operation: "delete",
-      });
-      expect(f.controls.cleanupCalls).toBe(1);
-      f.setCleanup(204);
-      expect((await f.call(path + "/retry", "POST")).status).toBe(204);
-    } finally {
-      await f.stop();
-    }
-  },
-);
 
 test.skipIf(!database)("contract: scheduler refusal identifies initial pool versus original data node", async () => {
   const f = await interruptedLifecycle();

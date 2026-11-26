@@ -10,16 +10,18 @@ Cluster 是独立进程，使用自己的 Bun 锁文件和 SQLite。从此目录
 
 升级时，以记录的基线比较上游改动，合入后保留 Mothership 补丁，并更新本文的基线和差异。不要把本地运行数据、凭据或依赖目录一并导入。
 
-本地增加资源模式 WebSocket 入口：`GET /api/v1/sandboxes/:sandboxId/ws/:port/*`。它要求 Cluster 服务 Bearer 凭据，从绑定查找真实沙盒 ID；租期到期或绑定失效后关闭连接。Mothership 负责浏览器和成员授权。已验证本地回显节点及 OpenSandbox Server v0.3.0 direct 节点的真实 DSH 会话 WebSocket；FRP 部署仍需独立端到端验证。
+## 通用本地扩展
 
-本地扩展的 `POST /api/v2/pools/:poolId/sandboxes` 同时支持数量池和资源池，可用 `server_id` 固定节点。数量池在事务内按 `max_sandboxes` 扣减名额，`resources` 仍传给原生执行端作为单实例限制。v2 创建的数量实例沿用受管 GET、DELETE、代理、WebSocket 和固定租期；旧 v1 数量绑定沿用原协议。原生明确拒绝创建才释放预留；断连、网关超时、未识别的 5xx 或无有效 ID 时保持 `uncertain`，仅在原生返回一个 ID、该项的 attempt metadata 匹配、分页 totalItems 为 1 且 hasNextPage 为 false 时绑定该实例。其余情况继续保留名额，等待对账，不重发 POST。
+- `POST /api/v2/pools/:poolId/sandboxes` 同时支持数量和资源调度，`server_id` 可固定节点。原生单实例限制与池的容量预留分别处理；明确拒绝才释放预留，未知结果通过 attempt 元数据恢复，不盲目重发。租期由请求或池配置提供，没有应用专属的默认容量、默认时长或使用期限上限。
+- `DELETE /api/v2/sandboxes/:sandboxId/released-history` 只消费与 pool/server/provider 四元组匹配的 released 记录，不联系原生节点；服务调用不能带浏览器 Origin 或 Fetch Metadata。
+- `GET /api/v1/sandboxes/:sandboxId/ws/:port/*` 提供通用 WebSocket 帧转发，按当前绑定、租期和节点凭据限制目标。应用请求头按通用代理规则传递，剥离控制服务凭据、Cookie、跳跃头和握手专用头，不识别应用协议头名称。
 
-下列接口须使用 Cluster 服务 Bearer，不接受浏览器 Origin 或 Fetch Metadata 请求：
+## 定向节点管理
 
-- `DELETE /api/v2/sandboxes/:sandboxId/released-history`，请求 `{ "pool_id": "…", "server_id": "…", "provider_id": "…" }`。只消费与凭据匹配的 `released` 受管历史，不联系原生节点。记录已不存在仍返回 204；仍在运行、非受管或不匹配则返回 409 并保留记录。
-- `POST /api/v2/platform/default-pool`，请求 `{ "pool_id": "default" }`。创建或原地转换数量池，设置默认租期 2592000 秒、上限 94608000 秒、新节点默认容量 10；保留现有数量节点容量、已有节点与全部绑定。原生节点配置的最大 TTL 需允许所请求的租期。
-- `DELETE /api/v2/servers/:serverId/workspaces/:workspaceId/data`，请求 `{ "image": "<部署者信任的 DSH 镜像>" }`。调用方必须先停止并确认销毁所有访问该工作台的实例，锁住并终结该 UUID，不得在删除后复用。维护镜像由服务端配置，不能采用成员自填镜像。Cluster 仅允许规范的小写 UUID，受信维护实例使用两个固定的 bind mount。运维独占且稳定的 `workspace_root` 以只读方式挂载，`workspace_root/mothership/<uuid>` 是唯一可写的数据挂载。调用者无法传入路径或其他挂载，没有业务环境变量。镜像须提供 Linux、Node.js、`/proc/self/mountinfo` 和清除目录内容所需权限；原生节点须启用 bind mount 和已鉴权的沙盒端口代理，路径来源无法验证时返回错误。
+`GET /api/v1/servers/:serverId` 返回节点配置 ETag。标签覆盖节点、池、连接、凭据、存储根与传输模式，不受名称或健康探测时间影响，不暴露原始凭据。
 
-维护实例通过原生 `POST /v1/sandboxes` 创建、原生 `/v1/sandboxes/:id/proxy/3080/…` 触发清理，验证两个挂载点的只读/可写标记，拒绝嵌套挂载。对只读根下的 `mothership`、UUID 两级逐项 lstat 并拒绝符号链接，比较目标目录与可写挂载的设备号和 inode；清除（含隐藏文件，符号链接不跟随）后重新读取目录，返回与尝试匹配的空目录回执。仅在保存回执且确认维护实例已销毁后返回 204；202 `{ "state": "pending" }` 表示继续轮询同一个 DELETE。502/503 不能当作成功，持久化任务支持后台恢复和相同请求重试。保留 UUID 的空挂载目录和 SQLite 完成回执。维护实例不占成员名额（因此池满仍能清理），使用 300 秒原生自清理租期，每个工作台同一时间只推进一个操作。当前协调部署仍为单 Cluster 进程。
+在已有 `/api/v1/servers/:serverId/proxy/*` 上，自动化管理调用可显式发送 `X-Cluster-Native-Admin: true` 和精确的 `If-Match` ETag。它仍要求 Cluster 服务 Bearer，禁止浏览器 Origin / Fetch Metadata；配置变化返回 412。该通道可在任意调度模式下调用原生节点，不占受管实例名额，调用者负责原生实例的超时、回收和业务状态。普通无绑定的资源节点代理仍被拒绝，受管创建仍走池的容量和租期规则。控制头不会传给原生节点。
 
-清理任务未完成时，节点的目录根、池、direct 地址、传输模式和 tunnel 路由均受锁保护，节点不能删除。控制层须从工作台首次使用节点时就保留物理节点和目录根，直到清理完成。清理、受管租期和旧数量关联的定时任务独立推进，关闭时等待所有已接受操作。
+原生 HTTP 代理将重定向响应原样交给调用方，不自动跟随，避免节点凭据被带到其他地址。
+
+Cluster 不拥有工作台、组织、成员、数据目录约定、业务清理状态或应用内置资源策略；这些由消费方持有，并通过上述通用能力实现。独立服务的测试也不使用消费方的目录或镜像约定。

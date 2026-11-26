@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createAppWithDatabase } from "../app";
-import { opensandboxServer, sandboxBinding } from "../db/schema";
+import { opensandboxServer, sandboxBinding, sandboxPool } from "../db/schema";
 import { startClusterApi } from "../websocket-proxy";
 import { fixture, input } from "./managed-fixture";
 
@@ -16,6 +16,8 @@ test.each([
       if (new URL(request.url).pathname !== "/v1/sandboxes/native-1/proxy/3080/api/remote.mux")
         return new Response(null, { status: 404 });
       if (request.headers.get("Authorization")) return new Response(null, { status: 400 });
+      expect(request.headers.get("x-application-session")).toBe("application-session");
+      expect(request.headers.get("cookie")).toBeNull();
       credentials.push(request.headers.get("OPEN-SANDBOX-API-KEY") ?? "");
       if (!server.upgrade(request)) return new Response(null, { status: 400 });
     },
@@ -26,7 +28,12 @@ test.each([
     },
   });
   const { db, sqlite, config, servers, lifecycle, pools } = fixture();
-  if (mode === "count") pools.initializeDefault("p");
+  if (mode === "count") {
+    db.update(sandboxPool).set({ schedulingMode: "count" }).run();
+    db.update(opensandboxServer)
+      .set({ maxSandboxes: 10, cpuCapacity: null, memoryCapacityMb: null, diskCapacityGb: null, gpuCapacity: null })
+      .run();
+  }
   db.update(opensandboxServer).set({ baseUrl: node.url.origin }).run();
   await lifecycle.create("p", input("member-instance"));
   servers.update("n", { status: "draining" });
@@ -48,7 +55,9 @@ test.each([
       ).status,
     ).toBe(404);
     expect((await fetch(new URL(path, api.url), { headers: authorization })).status).toBe(426);
-    const ws = new WebSocket(socketUrl, { headers: authorization });
+    const ws = new WebSocket(socketUrl, {
+      headers: { ...authorization, "x-application-session": "application-session", Cookie: "control-session=private" },
+    });
     ws.binaryType = "arraybuffer";
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => {

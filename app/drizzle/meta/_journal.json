@@ -57,6 +57,13 @@
       "when": 1795610505932,
       "tag": "0007_membership_generation_and_release_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795666590307,
+      "tag": "0008_workspace_cleanup",
+      "breakpoints": true
     }
   ]
 }

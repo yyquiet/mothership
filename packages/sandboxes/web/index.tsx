@@ -68,7 +68,6 @@ export function SandboxesPage({ api, organizationId }: { api: Api; organizationI
       { title: "成员", width: 205, render: (_,w) => <><strong>{w.member?.name ?? w.memberId}</strong><small className="ms-cell-note">{w.member?.email}</small>
         {!w.member?.active && <small className="ms-cell-note">{w.member?.removedAt ? (w.retained && !w.operation ? "已移出组织 · 重新加入后可恢复" : "已移出组织") : "成员已停用"}</small>}</> },
       { title: "状态", width: 125, render: (_,w) => <><Tag color={w.error ? "error" : w.operation ? "processing" : w.state === "ready" && !expired(w) ? "success" : "default"}>{workspaceStatus(w)}</Tag>
-        {w.migrationRequired && <small className="ms-cell-note"><Tag color="warning" title="历史工作台尚未验证持久化位置，停止、重启或修改前需先迁移数据。">待迁移</Tag></small>}
         {w.error && <small className="ms-cell-note">{w.error}</small>}</> },
       { title: "资源池", render: (_,w) => poolName(w) }, { title: "资源配置", render: (_,w) => <>{w.cpu} 核 / {w.memoryMb} MiB<small className="ms-cell-note">存储预留 {w.diskGb} GiB</small></> },
       { title: "镜像", dataIndex: "image" }, { title: "到期时间", width: 132, render: (_,w) => <TableDateTime value={w.expiresAt}/> },

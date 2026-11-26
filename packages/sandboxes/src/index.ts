@@ -11,6 +11,7 @@ export { WorkspaceError } from "./types";
 export { createCluster, type Cluster } from "./adapters/cluster";
 export { credentialInstance, resourceKey } from "./adapters/resource-key";
 export { relayKey } from "./adapters/relay-key";
+export { initializeBuiltinPool, initializeBuiltinResources } from "./adapters/builtin-runtime";
 
 /** Assembles the durable lifecycle worker and its organization and platform APIs. */
 export function createSandboxesModule({ db, ...deps }: SandboxDependencies) {

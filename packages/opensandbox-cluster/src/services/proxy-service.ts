@@ -135,6 +135,9 @@ export class ProxyService {
     }
     if (!resolvedServerId) throw new ProxyError(404, "proxy target not found");
     const credentials = this.servers.getCredentials(resolvedServerId);
+    const nodeAdministration = !!serverId && request.headers.get("x-cluster-native-admin") === "true";
+    if (nodeAdministration && request.headers.get("if-match") !== this.servers.configurationEtag(resolvedServerId))
+      throw new ProxyError(412, "node configuration changed", "PRECONDITION_FAILED");
     const managed = sandboxId ? this.allocations.binding(sandboxId) : undefined;
     if (managed && isManaged(managed)) {
       if (
@@ -159,7 +162,7 @@ export class ProxyService {
         !(suffix.startsWith("/proxy/") || (request.method === "POST" && ["/pause", "/resume"].includes(suffix)))
       )
         throw new ProxyError(403, "managed lifecycle mutation forbidden");
-    } else if (credentials?.schedulingMode === "resources") {
+    } else if (credentials?.schedulingMode === "resources" && !nodeAdministration) {
       throw new ProxyError(403, "resource nodes require a sandbox binding");
     }
     if (!credentials) throw new ProxyError(404, "OpenSandbox Server not found");
@@ -193,6 +196,8 @@ export class ProxyService {
       }
     }
     // Tunnel recovery can yield while a management create claims this binding.
+    if (nodeAdministration && request.headers.get("if-match") !== this.servers.configurationEtag(resolvedServerId))
+      throw new ProxyError(412, "node configuration changed", "PRECONDITION_FAILED");
     this.assertCountCreateAvailable(request, path, sandboxId);
     if (managed?.allocationMode === "count" && isSandboxCreateRequest(request.method, path))
       this.assertCountBinding(managed);

@@ -11,6 +11,7 @@ Mothership 是基于原生 DeepSeek Harness 的企业 Agent 控制层。改动�
 - 测试文件统一放在对应模块的 `__tests__/` 目录，禁止与业务 TS 文件混放，也不使用 `tests/` 等其他测试目录名。测试专用夹具和辅助代码一并放入 `__tests__/`；跨包集成测试放在应用侧的 `__tests__/`。
 - 服务端按当前组织和成员做权限与归属检查，前端隐藏入口不能代替授权。敏感配置不得进入仓库、客户端、日志或成员的 DSH 沙盒。
 - [OpenSandbox Cluster 本地源码](packages/opensandbox-cluster/UPSTREAM.md) 保持独立部署、独立锁文件，由控制层经服务 API 调用。DSH 使用原生 Web 和执行引擎，版本适配放在 `packages/dsh-integration/`。不改 DSH 源码，不另做会话 UI。
+- OpenSandbox Cluster 必须保持业务无关，只提供通用资源池、节点、沙盒、租期和传输能力。工作台目录与挂载约定、数据清理任务及状态、内置池策略和 DSH 专属协议适配由 `sandboxes` 等控制层功能包负责，禁止写入 Cluster 的接口、表或实现。详见[独立基础服务边界](docs/developer/development.md#independent-services)。
 - 首期使用邀请制账号；企业 MCP 由平台托管。成员可在自己的 DSH 接入第三方资源，个人接入不改变企业资源权限。
 - `docs/arch/` 记录当前真实架构与模块边界；`docs/developer/` 记录开发、测试和模块创建规范；`docs/operations/` 记录部署、升级、迁移、备份和排障；`docs/design/` 仅保存尚未完成或待评审的设计，不是真相来源。实现落地后，将有效结论同步到对应的当前文档，详见[文档维护规则](docs/README.md)。
 - superpowers 生成的设计、计划等文档统一留在 `docs/superpowers/`，由 Git 忽略，不纳入提交，也不作为当前架构或开发规范的依据。已有跟踪文件停止跟踪并保留本地副本。

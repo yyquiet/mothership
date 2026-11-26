@@ -45,6 +45,8 @@ export function WorkspaceForm({ api, base, options, members, workspace: w, onClo
       {!w && !defaultPool && <Alert type="warning" title="没有可分配节点，请检查资源池容量与节点连接"/>}
       {w?.pendingConfig && <Alert type="info" title="修改上次未能应用的候选配置，当前工作台仍保留已生效配置。"/>}
       {running && <Alert type="warning" title="保存将重启工作台并中断当前任务，工作台文件会保留。"/>}
+      <Form.Item><Alert type="info" showIcon title="/data 为持久化目录"
+        description="请将需要保留的数据放在 /data 目录下，建议使用 /data/workspace。停止、重启和到期后会保留；移除工作台会删除这些数据。"/></Form.Item>
       <Form.Item name="memberId" label="成员" rules={required}><Select disabled={!!w} placeholder="选择成员" options={(w ? [w.member] : members).map(m => ({ value: m.id, label: m.name + " · " + m.email }))}/></Form.Item>
       <Form.Item name="poolId" label="资源池" rules={required} extra={w ? "工作台始终使用原资源池与数据节点。" : undefined}><Select disabled={!!w} placeholder="选择资源池"
         options={[...options.pools.map(p => ({ value: p.id, label: p.name, disabled: !p.availableNodeCount })), ...(w?.poolId && !pool ? [{ value: w.poolId, label: w.poolId }] : [])]}

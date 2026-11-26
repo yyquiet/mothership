@@ -20,6 +20,15 @@ export function handleProxyRequest(
       { status: 401 },
     );
   }
+  if (
+    serverMatch &&
+    request.headers.get("x-cluster-native-admin") === "true" &&
+    (request.headers.has("origin") || [...request.headers.keys()].some((name) => name.startsWith("sec-fetch-")))
+  )
+    return Response.json(
+      { error: { code: "FORBIDDEN", message: "node administration requires a service request" } },
+      { status: 403 },
+    );
   const target = serverMatch ?? sandboxMatch;
   let id: string;
   try {

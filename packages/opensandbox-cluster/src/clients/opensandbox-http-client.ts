@@ -39,6 +39,8 @@ export class OpenSandboxHttpClient {
     for (const header of HOP_BY_HOP_HEADERS) headers.delete(header);
     headers.delete("authorization");
     headers.delete("open-sandbox-api-key");
+    if (headers.get("x-cluster-native-admin") === "true") headers.delete("if-match");
+    headers.delete("x-cluster-native-admin");
     if (hostHeader) headers.set("host", hostHeader);
     headers.set("OPEN-SANDBOX-API-KEY", apiKey);
     const timeout = AbortSignal.timeout(this.responseTimeoutMs);
@@ -59,7 +61,8 @@ export class OpenSandboxHttpClient {
     }
     const response = await this.fetchImpl(target, {
       method: incoming.method,
-      redirect: incoming.redirect,
+      // Return redirects to the caller; never carry node credentials to another destination.
+      redirect: "manual",
       headers,
       body: body as RequestInit["body"],
       signal: timeout,

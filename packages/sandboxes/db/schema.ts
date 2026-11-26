@@ -1,6 +1,15 @@
 import { boolean, doublePrecision, integer, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 import { member, organization } from "@mothership/identity/db";
 
+/** Durable, private erasure intent for this workspace's original data node. */
+export interface WorkspaceCleanupState {
+  attemptId: string;
+  image: string;
+  nodeEtag: string;
+  providerId: string | null;
+  phase: "new" | "locating" | "ready" | "verified" | "done";
+}
+
 export const sandbox = pgTable("workspaces", {
   id: uuid().primaryKey().defaultRandom(),
   organizationId: uuid("organization_id").notNull().references(() => organization.id),
@@ -26,6 +35,7 @@ export const sandbox = pgTable("workspaces", {
   createPending: boolean("create_pending").notNull().default(false),
   nativeExpiresAt: timestamp("native_expires_at", { withTimezone: true }),
   error: text(),
+  cleanup: jsonb().$type<WorkspaceCleanupState>(),
   revision: integer().notNull().default(0),
   expiresAt: timestamp("expires_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

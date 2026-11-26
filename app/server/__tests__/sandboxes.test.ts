@@ -35,8 +35,8 @@ test.skipIf(!database)("a concurrent start uses one allocation and a different m
     runtime: {
       async initialize() {}, async pools() { return [{id:"default", name:"Default", status:"active", schedulingMode:"count", defaultLeaseSeconds:2592000, maxLeaseSeconds:94608000}]; },
       async nodes() { return [await this.node("sandbox-test-node")]; }, async node(id) { return { id, name:id, poolId:"default", status:"active", healthStatus:"healthy",
-        transportMode:"direct", baseUrl:"http://test-node",workspaceRoot:"/workspace",maxSandboxes:10,cpuCapacity:null,memoryCapacityMb:null,diskCapacityGb:null}; },
-      async runningProvider() { return true; }, async inventory() { return {bindings:[],unbound:[]}; },async cleanup() {return true;},async mutate() {},
+        configurationEtag:'"test-config"', transportMode:"direct", baseUrl:"http://test-node",workspaceRoot:"/workspace",maxSandboxes:10,cpuCapacity:null,memoryCapacityMb:null,diskCapacityGb:null}; },
+      async inventory() { return {bindings:[],unbound:[]}; },async native() { return new Response(null,{status:204}); },async mutate() {},
     },
     async create() { attempts++; await Bun.sleep(10); return { state: "active", nodeId:"sandbox-test-node", poolId:"default", providerId: "native", expiresAt: new Date(Date.now() + 60000) }; },
     async get() { return { state: "active", nodeId:"sandbox-test-node", poolId:"default", providerId: "native", expiresAt: new Date(Date.now() + 60000) }; },

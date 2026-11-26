@@ -3,6 +3,7 @@ import { ClusterError, type Allocation } from "../adapters/cluster";
 import { createWorkspaceRepository, type createRuntimeLock, type Workspaces } from "../repositories/workspaces";
 import type { RuntimeService } from "./runtime";
 import { WorkspaceError, type SandboxDependencies, type Workspace } from "../types";
+import { cleanupWorkspace } from "./workspace-cleanup";
 
 export interface WorkspaceInput {
   poolId?: string;
@@ -14,7 +15,7 @@ export interface WorkspaceInput {
   startNow?: boolean;
 }
 type Operation = NonNullable<Workspace["operation"]>;
-const migration = "历史工作台缺少已验证的持久化位置，请先迁移数据。";
+const invalidStorage = "工作台持久化配置不完整，请检查数据节点配置。";
 const withdrawnImage = "此镜像已从可信目录撤下，请管理员选择可用镜像后再启动。";
 const conflict = (message: string): never => {
   throw new WorkspaceError(409, message);
@@ -57,7 +58,7 @@ function actions(w: Workspace, memberActive: boolean) {
   const withdrawnReplacement = w.state === "ready" && w.operation === "restart" && w.error === withdrawnImage;
   return {
     edit: pinnedStorage(w) && memberActive && !w.createPending && (!w.operation || failedLaunch || withdrawnReplacement),
-    remove: !w.createPending && (!w.operation || (!!w.error && w.operation !== "delete")),
+    remove: pinnedStorage(w) && !w.createPending && (!w.operation || (!!w.error && w.operation !== "delete")),
   };
 }
 
@@ -134,7 +135,6 @@ export function createWorkspaceService(
       retained,
       operation,
       pendingConfig: publicPending(w),
-      migrationRequired: !pinnedStorage(w),
       error,
       member,
       actions: organizationActive ? actions(w, !!member?.active && !member.removedAt) : { edit: false, remove: false },
@@ -179,7 +179,7 @@ export function createWorkspaceService(
     return { poolId: pool.id, image, cpu, memoryMb, diskGb, expiresAt, ...pinned };
   }
   function protect(w: Workspace) {
-    if (!pinnedStorage(w)) conflict(migration);
+    if (!pinnedStorage(w)) conflict(invalidStorage);
   }
   const liveTarget = (row: Workspace) => {
     const until = expiry(row);
@@ -284,27 +284,8 @@ export function createWorkspaceService(
   async function advance(original: Workspace): Promise<Workspace | null> {
     let w = original;
     try {
-      if (!w.persistent && w.operation === "delete") {
-        if (!w.nodeId) {
-          if (w.state === "assigned" && !w.instanceId && !w.providerId) {
-            // The former assignment path created only this row, without contacting Cluster or mounting a directory.
-            await repo.erase(w);
-            return null;
-          }
-          const a = w.instanceId ? await cluster.get(w.instanceId) : null;
-          if (
-            !a ||
-            a.state !== "active" ||
-            !a.expiresAt ||
-            a.expiresAt <= new Date() ||
-            !w.providerId ||
-            a.providerId !== w.providerId
-          )
-            conflict("无法核实历史实例归属，请运维核实后重试。");
-          w = await repo.update(w, await runtime.legacyLocation(a!.nodeId, a!.poolId, w.instanceId!, w.providerId!));
-        }
-      } else protect(w);
-      if (w.persistent || w.operation !== "delete") w = await observeExpiry(w);
+      protect(w);
+      w = await observeExpiry(w);
       if (w.releasedHistory && !w.instanceId && !w.createPending && w.operation === "stop" && expired(w)) {
         // A verified exit completes the expiry stop even if Cluster cannot yet forget its history.
         w = await repo.update(w, { state: "expired", operation: null, pendingConfig: null, error: null });
@@ -348,7 +329,7 @@ export function createWorkspaceService(
         });
       }
       if (w.operation === "delete") {
-        if (!(await cluster.runtime.cleanup(w.nodeId!, w.id, deps.image))) return w;
+        if (!(await cleanupWorkspace(cluster.runtime, w, deps.image, async cleanup => { w = await repo.update(w, { cleanup }); }))) return w;
         await repo.erase(w);
         return null;
       }
@@ -387,11 +368,9 @@ export function createWorkspaceService(
   async function perform(actor: Actor, org: string, id: string, op: Operation | "retry") {
     return exclusive(async () => {
       let w = await authorized(actor, org, id, op !== "start");
-      if (op !== "delete" && !(op === "retry" && w.operation === "delete")) {
-        protect(w);
-        // Stop revokes access on commit. Its remote expiry check belongs to the durable operation in advance().
-        if (op === "start" || op === "restart") w = await observeExpiry(w);
-      }
+      protect(w);
+      // Stop revokes access on commit; expiry is observed before start or restart.
+      if (op === "start" || op === "restart") w = await observeExpiry(w);
       if (op === "retry") return w.operation ? advance(await repo.update(w, { error: null })) : w;
       if (op === "delete" && w.operation !== "delete") {
         if (!actions(w, false).remove) conflict("请先对账当前操作。");
@@ -538,7 +517,7 @@ export function createWorkspaceService(
             }
             if ((!w.operation || w.operation === "start" || w.operation === "restart") && (due || !(await active(w)))) {
               if (!w.persistent || !w.nodeId) {
-                if (w.error !== migration) await repo.update(w, { error: migration });
+                if (w.error !== invalidStorage) await repo.update(w, { error: invalidStorage });
                 return;
               }
               w = await repo.update(w, { operation: "stop", error: null });
@@ -547,10 +526,6 @@ export function createWorkspaceService(
             if (w.operation) {
               const result = await advance(w);
               if (result?.error) failed++;
-            } else if (!w.poolId && w.state === "starting" && w.instanceId) {
-              const binding = await cluster.get(w.instanceId);
-              if (binding?.state === "active" && binding.providerId && binding.expiresAt)
-                await repo.update(w, { state: "ready", providerId: binding.providerId, expiresAt: binding.expiresAt });
             } else if (pinnedStorage(w) && ["ready", "stopped"].includes(w.state) && w.instanceId && !w.createPending) {
               const a = await cluster.get(w.instanceId);
               if (!a || a.nodeId !== w.nodeId || a.poolId !== w.poolId) return;

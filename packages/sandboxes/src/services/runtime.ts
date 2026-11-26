@@ -295,29 +295,8 @@ export function createRuntimeService(
     getPool,
     select,
     initialize,
-    /** Pins a positively identified historical ephemeral instance before its explicit deletion. */
-    async legacyLocation(nodeId: string, poolId: string, instanceId: string, providerId: string) {
-      const inventory = await api.inventory(nodeId, false);
-      const binding = inventory.bindings.find(
-        (b) => b.sandbox_id === instanceId && b.provider_sandbox_id === providerId && b.state === "active",
-      );
-      const error = "无法证明历史实例的原物理节点和目录，请先迁移或由运维核实。";
-      if (!binding?.created_at || !(await api.runningProvider(instanceId, providerId).catch(() => false))) fail(error);
-      // Registration revisions include health updates. Missing or later revisions cannot prove the original root.
-      const n = await api.node(nodeId);
-      if (
-        n.id !== nodeId ||
-        n.poolId !== poolId ||
-        n.createdAt === undefined ||
-        n.updatedAt === undefined ||
-        n.createdAt > n.updatedAt ||
-        n.updatedAt >= binding!.created_at!
-      )
-        fail(error);
-      return { poolId, nodeId, nodeRoot: n.workspaceRoot, nodeTarget: fixedTarget(n) };
-    },
     async verifyLocation(w: Workspace) {
-      if (!w.nodeId) fail("缺少已验证的数据归属，需要迁移。");
+      if (!w.nodeId) fail("工作台缺少数据节点配置，请检查运行资源。");
       verifyNode(await api.node(w.nodeId!), w);
     },
     async options(a: Actor, org: string) {

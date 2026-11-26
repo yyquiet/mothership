@@ -52,9 +52,12 @@ export function createCluster(options: {
   resourceOrigin?: URL;
 }): Cluster {
   const request = async (path: string, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    headers.set("Authorization", `Bearer ${options.key}`);
+    headers.set("Content-Type", "application/json");
     return fetch(new URL(path, options.url), {
       ...init,
-      headers: { Authorization: `Bearer ${options.key}`, "Content-Type": "application/json" },
+      headers,
       signal: AbortSignal.timeout(15_000),
       redirect: "error",
     }).catch(() => {
@@ -106,7 +109,7 @@ export function createCluster(options: {
                 : {}),
             },
             volumes: persistent
-              ? [{ name: "dsh-home", source: `mothership/${workspaceId}`, target: "/data" }]
+              ? [{ name: "dsh-home", source: `workspaces/${workspaceId}/data`, target: "/data" }]
               : undefined,
           },
           // OpenSandbox requires the command explicitly even when the image defines ENTRYPOINT.

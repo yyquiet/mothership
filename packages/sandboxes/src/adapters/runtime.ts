@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ClusterError } from "./cluster";
+import { ensureBuiltinPool } from "./builtin-runtime";
 
 const name = z.string().min(1);
 const quota = z.number().finite().nonnegative().nullable();
@@ -62,20 +63,16 @@ export function createRuntimeClient(request: Requester) {
   }
   return {
     async initialize(id: string) {
-      await read("/api/v2/platform/default-pool", z.object({ pool_id: name, scheduling_mode: z.literal("count") }), {
-        method: "POST",
-        body: JSON.stringify({ pool_id: id }),
-      });
+      await ensureBuiltinPool(request, id);
     },
     pools: () => read("/api/v1/pools", z.array(pool)),
     nodes: (poolId: string) => read("/api/v1/servers?pool_id=" + part(poolId), z.array(node)),
-    node: (id: string) => read("/api/v1/servers/" + part(id), node),
-    async runningProvider(instanceId: string, providerId: string) {
-      const r = await read(
-        "/api/v1/sandboxes/" + part(instanceId) + "/proxy/v1/sandboxes/" + part(providerId),
-        z.object({ id: name, status: z.object({ state: name }) }),
-      );
-      return r.id === providerId && r.status.state.toLowerCase() === "running";
+    async node(id: string) {
+      const response = await request("/api/v1/servers/" + part(id));
+      if (!response.ok) throw new ClusterError(false, response.status);
+      const result = node.safeParse(await response.json().catch(() => null));
+      if (!result.success) throw new ClusterError(false);
+      return { ...result.data, configurationEtag: response.headers.get("etag") ?? undefined };
     },
     async inventory(id: string, includeNative = true) {
       const bindings: z.infer<typeof binding>[] = [];
@@ -105,14 +102,11 @@ export function createRuntimeClient(request: Requester) {
       });
       if (!response.ok) throw new ClusterError(false, response.status);
     },
-    async cleanup(nodeId: string, workspaceId: string, image: string) {
-      const response = await request("/api/v2/servers/" + part(nodeId) + "/workspaces/" + part(workspaceId) + "/data", {
-        method: "DELETE",
-        body: JSON.stringify({ image }),
+    native(nodeId: string, path: string, init: RequestInit, configurationEtag: string) {
+      if (!path.startsWith("/v1/sandboxes") || /[\\\u0000-\u001f]/.test(path)) throw new ClusterError(false, 400);
+      return request("/api/v1/servers/" + part(nodeId) + "/proxy" + path, {
+        ...init, headers: { "X-Cluster-Native-Admin": "true", "If-Match": configurationEtag },
       });
-      if (response.status === 204) return true;
-      if (response.status === 202) return false;
-      throw new ClusterError(false, response.status);
     },
   };
 }

@@ -5,6 +5,15 @@ COPY app/package.json ./app/package.json
 COPY packages ./packages
 RUN bun install --frozen-lockfile
 
+FROM dependencies AS cluster-init-build
+COPY deploy/cluster-init.ts ./deploy/cluster-init.ts
+RUN bun build deploy/cluster-init.ts --target=bun --outfile=/init.js
+
+FROM oven/bun:1.4.3 AS cluster-init
+COPY --from=cluster-init-build /init.js /init.js
+USER bun
+CMD ["bun", "/init.js"]
+
 FROM dependencies AS web-build
 COPY app/web ./app/web
 RUN bun run --cwd app build:web

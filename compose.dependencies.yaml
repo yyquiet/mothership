@@ -84,12 +84,14 @@ services:
       start_period: 30s
 
   cluster-init:
-    image: oven/bun:1.4.3
+    image: ${CLUSTER_INIT_IMAGE:-mothership-cluster-init:local}
+    build:
+      context: .
+      target: cluster-init
     restart: "no"
     depends_on:
       sandbox-cluster: { condition: service_healthy }
       sandbox-node: { condition: service_healthy }
-    command: [bun, /init/cluster-init.ts]
     environment:
       CLUSTER_URL: http://sandbox-cluster:8080
       CLUSTER_KEY: ${CLUSTER_KEY}
@@ -97,7 +99,6 @@ services:
       NODE_ID: ${NODE_ID:-local-node}
       NODE_KEY: ${NODE_KEY:?run scripts/stack init}
       NODE_URL: http://sandbox-node:8080
-    volumes: ["./deploy/cluster-init.ts:/init/cluster-init.ts:ro"]
 
 volumes:
   postgres:

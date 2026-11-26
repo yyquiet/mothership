@@ -15,7 +15,6 @@ import { rewriteSandboxCreateBody } from "./sandbox-volume-rewriter";
 import { SchedulerLock } from "./scheduler-lock";
 import type { ServerService } from "./server-service";
 import { ServerTargetResolver } from "./server-target-resolver";
-import type { WorkspaceCleanupService } from "./workspace-cleanup-service";
 
 const logger = createLogger("cluster.lifecycle");
 /** A workspace-relative host mount supplied by the platform. */
@@ -405,11 +404,10 @@ export class ReconciliationWorker {
   constructor(
     private readonly lifecycle: SandboxLifecycleService,
     private readonly countRecovery?: CountRecoveryService,
-    private readonly cleanup?: WorkspaceCleanupService,
   ) {}
   start() {
     const tick = () => {
-      for (const service of [this.lifecycle, this.countRecovery, this.cleanup]) {
+      for (const service of [this.lifecycle, this.countRecovery]) {
         if (!service || this.pending.has(service)) continue;
         const batch = service
           .reconcileDue()
@@ -428,6 +426,5 @@ export class ReconciliationWorker {
     await Promise.allSettled(this.pending.values());
     await this.lifecycle.drain();
     await this.countRecovery?.drain();
-    await this.cleanup?.drain();
   }
 }

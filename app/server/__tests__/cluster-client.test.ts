@@ -1,6 +1,61 @@
 import { expect, test } from "bun:test";
 import { createCluster } from "@mothership/sandboxes";
 
+test("workspace data always binds its data child and cleanup has no layout selector", async () => {
+  const requests: {path: string; body: any}[] = [];
+  const instanceId = crypto.randomUUID(), workspaceId = crypto.randomUUID();
+  const upstream = Bun.serve({hostname: "127.0.0.1", port: 0, async fetch(req) {
+    requests.push({path: new URL(req.url).pathname, body: await req.json()});
+    if (req.method === "DELETE") return new Response(null, {status: 204});
+    return Response.json({sandbox_id: instanceId, pool_id: "pool", server_id: "node", state: "active", provider_sandbox_id: "native", expires_at: Date.now() + 60_000});
+  }});
+  try {
+    const client = createCluster({url: upstream.url, key: "test", poolId: "pool", cpu: 1, memoryMb: 1024, diskGb: 5, relaySecret: "test"});
+    await client.create({instanceId, workspaceId, image: "trusted:test", persistent: true});
+    expect(requests[0]!.body.resources.volumes).toEqual([{name: "dsh-home", source: `workspaces/${workspaceId}/data`, target: "/data"}]);
+    await client.runtime.native("node", "/v1/sandboxes/helper", {method: "DELETE", body: JSON.stringify({image: "trusted:test"})}, '"node-config"');
+    expect(requests[1]!.body).toEqual({image: "trusted:test"});
+    expect(requests[1]!.path).toBe("/api/v1/servers/node/proxy/v1/sandboxes/helper");
+    await client.create({instanceId, workspaceId, image: "trusted:test", persistent: true});
+    expect(requests[2]!.body.resources.volumes[0].source).toBe(`workspaces/${workspaceId}/data`);
+  } finally { await upstream.stop(true); }
+});
+
+test("Mothership initializes its built-in policy through generic Cluster CRUD", async () => {
+  const writes: {path: string; body: unknown}[] = [];
+  const upstream = Bun.serve({hostname: "127.0.0.1", port: 0, async fetch(req) {
+    if (req.method === "GET") return Response.json([]);
+    writes.push({path: new URL(req.url).pathname, body: await req.json()});
+    return Response.json({});
+  }});
+  try {
+    const client = createCluster({url: upstream.url, key: "test", poolId: "default", cpu: 1, memoryMb: 1024, diskGb: 5, relaySecret: "test"});
+    await client.runtime.initialize("default");
+    expect(writes).toEqual([{path: "/api/v1/pools", body: {
+      id: "default", name: "内置池", scheduling_mode: "count", default_lease_seconds: 2592000, max_lease_seconds: 94608000,
+    }}]);
+  } finally { await upstream.stop(true); }
+});
+
+test("concurrent built-in initialization accepts a matching pool created by another caller", async () => {
+  const ready=Promise.withResolvers<void>();let reads=0;
+  let pool: {id:string;schedulingMode:string;defaultLeaseSeconds:number;maxLeaseSeconds:number}|undefined;
+  const upstream=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
+    if(req.method==="GET"){
+      if(pool)return Response.json([pool]);
+      if(++reads===2)ready.resolve();await ready.promise;return Response.json([]);
+    }
+    if(pool)return new Response(null,{status:409});
+    pool={id:"default",schedulingMode:"count",defaultLeaseSeconds:2592000,maxLeaseSeconds:94608000};
+    return Response.json({});
+  }});
+  try{
+    const client=createCluster({url:upstream.url,key:"test",poolId:"default",cpu:1,memoryMb:1024,diskGb:5,relaySecret:"test"});
+    await Promise.all([client.runtime.initialize("default"),client.runtime.initialize("default")]);
+    expect(pool?.id).toBe("default");
+  }finally{await upstream.stop(true);}
+});
+
 test("OpenSandbox receives the native DSH entrypoint and an instance-scoped credential", async () => {
   let body: { sandbox: { image: { uri: string }; entrypoint: string[] }; resources: { environment: Record<string, string> } } | undefined;
   const id = crypto.randomUUID();
