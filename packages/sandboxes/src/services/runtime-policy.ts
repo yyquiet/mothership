@@ -9,6 +9,13 @@ export const runtimePolicies = {
   tool: { tag: "usage:tool", leaseSeconds: 1800, maxLeaseSeconds: 7200 },
 } as const;
 
+/** Compares registered endpoints by canonical HTTP origin and omits credentials and URL paths from DTOs. */
+export function nodeConnectionOrigin(value: string): string {
+  if (!URL.canParse(value)) return "";
+  const url = new URL(value);
+  return ["http:", "https:"].includes(url.protocol) ? url.origin : "";
+}
+
 const canonical = (tag: string) => tag.normalize("NFKC").trim();
 const reserved = (tag: string) => {
   const value = canonical(tag).toLowerCase();

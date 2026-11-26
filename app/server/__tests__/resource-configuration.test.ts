@@ -49,6 +49,18 @@ test("deployment rejects overlapping domain identities or node port ranges", asy
     await expect(configured(invalid,async()=>{})).rejects.toThrow();
 });
 
+test("deployment rejects shared volumes across the two node storage boundaries", async () => {
+  const inputs: Record<string, string>[] = [
+    { TOOL_WORKSPACE_VOLUME: "mothership-workspace" },
+    { TOOL_DOCKER_VOLUME: "mothership-docker" },
+    { TOOL_OPENSANDBOX_VOLUME: "mothership-opensandbox" },
+    { WORKSPACE_VOLUME: "shared-data", TOOL_WORKSPACE_VOLUME: "shared-data" },
+    { TOOL_DOCKER_VOLUME: "mothership-workspace" },
+  ];
+  for (const input of inputs) await expect(configured(input, async () => {})).rejects.toThrow("volume");
+  await configured({ WORKSPACE_VOLUME: "workspace-data", TOOL_WORKSPACE_VOLUME: "tool-data" }, async () => {});
+});
+
 test("application config fixes independent domain defaults and rejects coincident builtin identities", async () => {
   const run=async(extra:Record<string,string>)=>{
     const child=Bun.spawn([process.execPath,"-e","const {sandboxConfig}=await import(process.argv[1]);console.log(JSON.stringify(sandboxConfig()));",configUrl],{

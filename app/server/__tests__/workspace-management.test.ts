@@ -62,6 +62,8 @@ async function fixture(lifecycle = planMemberWorkspaces) {
   const controls = {
     cleanupCalls: 0,
     inventoryAvailable: true,
+    nativeInventoryReads: 0,
+    unfilteredBindings: false,
     bindingAvailable: true,
     historyAvailable: true,
     lostHistoryResponse: false,
@@ -153,10 +155,11 @@ async function fixture(lifecycle = planMemberWorkspaces) {
         );
       if (p.endsWith("/sandbox-allocations")) {
         const items = [...instances.values()].filter(
-          (x) => !u.searchParams.has("server_id") || x.server_id === u.searchParams.get("server_id"),
+          (x) => controls.unfilteredBindings || !u.searchParams.has("server_id") || x.server_id === u.searchParams.get("server_id"),
         );
         return Response.json({ items: items.map((x) => ({ ...x, created_at: 60 })), total: items.length });
       }
+      if (p.endsWith("/unbound-sandboxes")) controls.nativeInventoryReads++;
       if (p.endsWith("/unbound-sandboxes") && !controls.inventoryAvailable) return new Response(null, { status: 502 });
       if (p.endsWith("/unbound-sandboxes"))
         return Response.json({ items: unbound.get(p.split("/")[4]!) ?? [], hasNextPage: false });
@@ -251,6 +254,25 @@ async function fixture(lifecycle = planMemberWorkspaces) {
     },
   };
 }
+
+test.skipIf(!database)("offline instance views use matching Cluster bindings without contacting the native inventory", async () => {
+  const f = await fixture();
+  try {
+    const node = f.nodes[0]!;
+    node.healthStatus = "unhealthy";
+    const binding = { sandbox_id: "valid-binding", pool_id: node.poolId, server_id: node.id, state: "active",
+      provider_sandbox_id: "valid-native", expires_at: Date.now() + 60000, resources: { cpu: 1, memoryMb: 1024, diskGb: 5 } };
+    f.instances.set(binding.sandbox_id, binding);
+    f.instances.set("wrong-pool", { ...binding, sandbox_id: "wrong-pool", pool_id: "tool-default" });
+    f.instances.set("wrong-node", { ...binding, sandbox_id: "wrong-node", server_id: "other-node" });
+    f.controls.unfilteredBindings = true;
+    f.controls.inventoryAvailable = false;
+    const response = await f.call("/api/runtime/nodes/" + node.id + "/instances");
+    expect(response.status).toBe(200);
+    expect((await response.json()).map((instance: {instanceId:string}) => instance.instanceId)).toEqual(["valid-binding"]);
+    expect(f.controls.nativeInventoryReads).toBe(0);
+  } finally { await f.stop(); }
+});
 
 test.skipIf(!database)(
   "platform resources and catalog enforce distinct server-side scopes and protect the default pool",

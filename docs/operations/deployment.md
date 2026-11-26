@@ -33,7 +33,7 @@
 
 `init` 不覆盖已有配置。私有文件 `deploy/private/compose.env`、`deploy/app.env`、`deploy/sandbox.toml`、`deploy/daemon.json` 被 Git 和构建上下文排除。修改私有配置的格式为 `KEY='value'`，再运行 `configure` 派生配置。不要只改生成的 app.env 或 TOML；下次 configure 会重写。保留已有 `BETTER_AUTH_SECRET`、`CLUSTER_ENCRYPTION_KEY` 和各服务密钥，否则现有会话、沙盒凭据和节点加密数据无法继续使用。
 
-从旧服务名 `cluster` / `node` / `gateway` 升级时，先用旧配置停止服务，更新后运行 `./scripts/stack configure` 再启动。核实原地址、目录和持久卷后再迁移节点。初始化保留 Cluster 中已有的名称、租期、容量、连接、凭据和启停状态，仅补齐缺失资源；内置用途或节点归属冲突会停止。修改节点连接或凭据时，应同步核实原生服务配置，再通过对应管理页更新，重复部署不会用初始配置覆盖已保存的值。
+从旧服务名 `cluster` / `node` / `gateway` 升级时，先用旧配置停止服务，更新后运行 `./scripts/stack configure` 再启动。核实原地址、目录和持久卷后再迁移节点。初始化保留 Cluster 中已有的名称、租期、容量、连接、凭据和启停状态，仅补齐缺失资源；允许保留同用途的合法迁池，内置用途冲突或重复登记节点连接会停止。修改节点连接或凭据时，应同步核实原生服务配置，再通过对应管理页更新，重复部署不会用初始配置覆盖已保存的值。旧密钥失效时仍可单独更新密钥；真实容量调整继续核实原生清单。
 
 ## 本地源码开发
 
@@ -91,7 +91,7 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 
 系统管理员在「工作台资源」和「沙盒资源」分别管理两类池、节点与实例。各有独立的「内置池」「内置节点」，默认按数量调度、节点容量 10 个；工作台初始租期为 30 天、最长 3 年，工具沙盒为 30 分钟、最长 120 分钟。内置资源可编辑和暂停/恢复新分配，只禁止删除；名称、租期、容量等修改在重复初始化后保留。内置池下新增的普通节点仍可在无引用、清单已核实时移除。自建数量池可超卖计算资源；资源模式按节点核算 CPU、内存和存储预留，停止或保留工作台仍占存储。Docker 节点的存储预留用于分配与扩容，硬写入上限需要底层文件系统配额。节点清单不可用时显示已知数量下界，恢复连接后重新检查。
 
-两类资源通过 `usage:workspace` 和 `usage:tool` 区分，约束只在 sandboxes 实现。自定义标签不能使用整个 `usage:` 前缀（包括大小写和全角变体）；池、节点、实例的两套业务接口双向隔离，跨域 ID 返回 404。未绑定原生实例不在业务清单展示，但其占用仍影响保守容量核算；需要核查时使用独立 Cluster 运维界面。
+两类资源通过 `usage:workspace` 和 `usage:tool` 区分，约束只在 sandboxes 实现。自定义标签不能使用整个 `usage:` 前缀（包括大小写和全角变体）；池、节点、实例的两套业务接口双向隔离，跨域 ID 返回 404。实例列表直接读取匹配的 Cluster 绑定，节点离线仍可查看已知记录；未绑定原生实例不在业务清单展示，但其占用仍影响保守容量核算；需要核查时使用独立 Cluster 运维界面。
 
 升级时先重建匹配源码的 Cluster，执行通用 tags 迁移，再启动新控制层。控制层自动将升级前 tags 为 null 的池一次性标为工作台用途；新建空 tags、未知或冲突用途的池不参与业务查询和分配。旧版 Cluster 缺少 tags 协议时控制层会明确报错，不会放宽隔离。
 
@@ -107,7 +107,7 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 
 工作台的数据布局与持久化边界以[成员工作台持久化存储](../arch/workspace-storage.md)为准。工作台统一使用 `<workspaceRoot>/workspaces/<workspaces.id>/data` 挂载 `/data`，备份应覆盖整个 `workspaces/<id>/`。目录约定只由控制层 sandboxes 维护；Cluster 提供通用节点代理，不包含工作台业务表或清理接口。复用现有节点时，应先在节点容器内创建并校验 `workspaces/` 父目录为非符号链接的 root:root 0755 目录，再运行持久化验证；不要为更新目录初始化脚本而直接重启承载用户工作台的节点。
 
-八个具名卷分别保存 PostgreSQL、Cluster SQLite，以及两类节点各自的 Docker、OpenSandbox SQLite 和数据根目录。工作台卷名由 `DOCKER_VOLUME`、`OPENSANDBOX_VOLUME`、`WORKSPACE_VOLUME` 覆盖，工具节点对应 `TOOL_DOCKER_VOLUME`、`TOOL_OPENSANDBOX_VOLUME`、`TOOL_WORKSPACE_VOLUME`；另外保留 `POSTGRES_VOLUME` 和 `CLUSTER_VOLUME`。同机第二套环境必须使用不同的项目名、全部卷名和端口。设置 `EXTERNAL_VOLUMES=true` 时，八个卷都须事先准备好，包括升级新增的三个工具节点卷；默认由 Compose 创建卷。
+八个具名卷分别保存 PostgreSQL、Cluster SQLite，以及两类节点各自的 Docker、OpenSandbox SQLite 和数据根目录。工作台卷名由 `DOCKER_VOLUME`、`OPENSANDBOX_VOLUME`、`WORKSPACE_VOLUME` 覆盖，工具节点对应 `TOOL_DOCKER_VOLUME`、`TOOL_OPENSANDBOX_VOLUME`、`TOOL_WORKSPACE_VOLUME`；另外保留 `POSTGRES_VOLUME` 和 `CLUSTER_VOLUME`。配置会按 Compose 的实际默认值检查八个卷名不可重复。同机第二套环境必须使用不同的项目名、全部卷名和端口。设置 `EXTERNAL_VOLUMES=true` 时，八个卷都须事先准备好，包括升级新增的三个工具节点卷；默认由 Compose 创建卷。
 
 ```sh
 ./scripts/stack stop deps       # 或 stop all；停止，不删除数据

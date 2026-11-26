@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { poolPurpose, runtimePolicies, type RuntimeKind } from "../services/runtime-policy";
+import { nodeConnectionOrigin, poolPurpose, runtimePolicies, type RuntimeKind } from "../services/runtime-policy";
 import { WorkspaceError } from "../types";
 
 type Requester = (path: string, init?: RequestInit) => Promise<Response>;
@@ -71,10 +71,14 @@ export async function initializeBuiltinResources(options: BuiltinPoolOptions & {
     if (!response.ok) throw new Error("无法初始化内置节点：HTTP " + response.status);
     return response.json();
   };
-  const nodesSchema = z.array(z.object({ id: z.string(), poolId: z.string() }));
+  const nodesSchema = z.array(z.object({ id: z.string(), poolId: z.string(), baseUrl: z.string() }));
   let nodes = nodesSchema.parse(await api("/api/v1/servers"));
   let current = nodes.find(node => node.id === options.nodeId);
   if (!current) {
+    const origin = nodeConnectionOrigin(options.nodeUrl);
+    if (!origin) throw new WorkspaceError(400, "内置节点连接地址无效。");
+    if (nodes.some(node => nodeConnectionOrigin(node.baseUrl) === origin))
+      throw new WorkspaceError(409, "内置节点连接地址已登记，请核实节点标识和部署配置。");
     try {
       await api("/api/v1/servers", "POST", { id: options.nodeId, pool_id: options.poolId, name: "内置节点",
         base_url: options.nodeUrl, api_key: options.nodeKey, workspace_root: options.workspaceRoot, max_sandboxes: 10 });
@@ -84,7 +88,11 @@ export async function initializeBuiltinResources(options: BuiltinPoolOptions & {
       if (!current) throw new Error("无法初始化内置节点。");
     }
   }
-  if (current && current.poolId !== options.poolId) throw new WorkspaceError(409, "内置节点归属不匹配，请核实部署配置。");
+  if (current && current.poolId !== options.poolId) {
+    const pools = poolsSchema.parse(await api("/api/v1/pools"));
+    if (poolPurpose(pools.find(pool => pool.id === current.poolId)?.tags ?? null) !== (options.kind ?? "workspace"))
+      throw new WorkspaceError(409, "内置节点用途不匹配，请核实部署配置。");
+  }
   const health = z.object({ healthStatus: z.string() }).parse(await api("/api/v1/servers/" + encodeURIComponent(options.nodeId) + "/health-check", "POST"));
   if (health.healthStatus !== "healthy") throw new Error("内置节点健康检查未通过。");
 }

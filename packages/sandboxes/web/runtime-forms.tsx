@@ -63,9 +63,16 @@ export function NodeForm({ api, kind, pools, initialPool, node, onClose, onSaved
   const locked = node?.configurationLocked;
   const save = useMutation({ mutationFn: (v: Record<string, string | number>) => {
     const { name, poolId, baseUrl, apiKey, workspaceRoot, maxSandboxes, cpuCapacity, memoryCapacityMb, diskCapacityGb } = v;
-    return api(view.base + "/nodes" + (node ? "/" + encodeURIComponent(node.id) : ""), node ? "PATCH" : "POST", {
-      name, poolId, ...(baseUrl !== node?.baseUrl ? { baseUrl } : {}), workspaceRoot, ...(apiKey ? { apiKey } : {}),
+    const fields = {
+      name, poolId, baseUrl, workspaceRoot,
       ...(pool.mode === "count" ? { maxSandboxes } : { cpuCapacity, memoryCapacityMb, diskCapacityGb }),
+    };
+    const previous: Record<string, string | number | undefined> = node ? { name: node.name, poolId: node.poolId, baseUrl: node.baseUrl,
+      workspaceRoot: node.workspaceRoot, maxSandboxes: node.maxSandboxes, cpuCapacity: node.capacity?.cpu,
+      memoryCapacityMb: node.capacity?.memoryMb, diskCapacityGb: node.capacity?.diskGb } : {};
+    const changes = Object.fromEntries(Object.entries(fields).filter(([key, value]) => value !== undefined && (!node || value !== previous[key])));
+    return api(view.base + "/nodes" + (node ? "/" + encodeURIComponent(node.id) : ""), node ? "PATCH" : "POST", {
+      ...changes, ...(apiKey ? { apiKey } : {}),
     });
   }, onSuccess: onSaved });
   return <Modal title={node ? "修改节点" : "接入节点"} open width={520} onCancel={save.isPending ? undefined : onClose}

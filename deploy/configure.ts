@@ -38,6 +38,11 @@ export async function configure(input: Record<string, string> = {}) {
   if ((toolStart <= workspaceEnd && workspaceStart <= toolEnd) || (toolPort >= workspaceStart && toolPort <= workspaceEnd) ||
     existingPorts.some(value => value === toolPort || (value >= toolStart && value <= toolEnd)) || (toolPort >= toolStart && toolPort <= toolEnd))
     throw new Error("Workspace and tool node ports must not overlap");
+  const volumeDefaults = { POSTGRES_VOLUME: "mothership-postgres", CLUSTER_VOLUME: "mothership-cluster",
+    DOCKER_VOLUME: "mothership-docker", OPENSANDBOX_VOLUME: "mothership-opensandbox", WORKSPACE_VOLUME: "mothership-workspace",
+    TOOL_DOCKER_VOLUME: "mothership-tool-docker", TOOL_OPENSANDBOX_VOLUME: "mothership-tool-opensandbox", TOOL_WORKSPACE_VOLUME: "mothership-tool-workspace" };
+  const volumeNames = Object.entries(volumeDefaults).map(([key, fallback]) => values[key] || fallback);
+  if (new Set(volumeNames).size !== volumeNames.length) throw new Error("Resource data volumes must have distinct names");
   if (new TextEncoder().encode(values.CLUSTER_ENCRYPTION_KEY).length !== 32) throw new Error("Cluster encryption key must be 32 bytes");
   // These values are interpolated into PostgreSQL URLs and TOML, so keep them URL-safe.
   for (const key of ["POSTGRES_PASSWORD", "POSTGRES_DB", "NODE_KEY", "TOOL_NODE_KEY"])

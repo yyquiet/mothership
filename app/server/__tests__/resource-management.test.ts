@@ -18,10 +18,12 @@ let upstream: URL;
 function nativeNode() {
   const items = new Map<string, any>();
   let reads = 0;
+  let apiKey: string | undefined;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === "/health") return Response.json({ status: "healthy" });
     if (request.method === "GET") reads++;
+    if (apiKey && request.headers.get("OPEN-SANDBOX-API-KEY") !== apiKey) return new Response(null, { status: 401 });
     if (path === "/v1/sandboxes" && request.method === "GET")
       return Response.json({ items: [...items.values()], pagination: { hasNextPage: false, totalItems: items.size } });
     if (path === "/v1/sandboxes" && request.method === "POST") {
@@ -34,7 +36,7 @@ function nativeNode() {
     if (request.method === "DELETE") { items.delete(id); return new Response(null, { status: 204 }); }
     return items.has(id) ? Response.json(items.get(id)) : new Response(null, { status: 404 });
   }});
-  return { server, items, reads: () => reads };
+  return { server, items, reads: () => reads, authorize: (key: string) => { apiKey = key; } };
 }
 
 /** Sends the generic Cluster protocol over a separate process, never importing its internals. */
@@ -156,6 +158,69 @@ test.skipIf(!database)("ordinary nodes in built-in pools remain removable and du
   expect((await call("/api/runtime/nodes", "POST", { poolId: "default", name: "Duplicate",
     baseUrl: provider.server.url.origin, workspaceRoot: "/workspace", apiKey: "test-provider", maxSandboxes: 2 })).status).toBe(409);
   expect((await call("/api/sandbox-resources/nodes/" + node.id, "DELETE")).status).toBe(204);
+});
+
+test.skipIf(!database)("builtin initialization preserves an empty node moved to another pool of the same purpose", async () => {
+  const poolId = "moved-builtin-pool", nodeId = "moved-builtin-node";
+  const provider = nativeNode(); providers.push(provider);
+  const cluster = createCluster({ url: upstream, key: "resource-integration-key", poolId: "default", cpu: 1, memoryMb: 1024, diskGb: 5, relaySecret: "test" });
+  const movable = createSandboxesModule({ db: database!.db, identity: f.identity, cluster, image: "trusted", persistent: true, poolId: "default", nodeId });
+  const edit = (method: string, body?: unknown) => f.request(movable.plugin, "/api/runtime/nodes/" + nodeId, { method, body, cookie: f.cookie });
+  expect((await raw("/api/v1/pools", "POST", { id: poolId, name: "Moved", tags: ["usage:workspace"],
+    scheduling_mode: "count", default_lease_seconds: 1800, max_lease_seconds: 7200 })).status).toBe(200);
+  expect((await raw("/api/v1/servers", "POST", { id: nodeId, pool_id: "default", name: "Moved built-in", base_url: provider.server.url.origin,
+    workspace_root: "/workspace", api_key: "test", max_sandboxes: 4 })).status).toBe(200);
+  try {
+    expect((await edit("PATCH", { poolId })).status).toBe(200);
+    await initializeBuiltinResources({ url: upstream, key: "resource-integration-key", poolId: "default", nodeId,
+      nodeUrl: "http://obsolete.example", nodeKey: "obsolete", workspaceRoot: "/obsolete" });
+    expect(await (await raw("/api/v1/servers/" + nodeId)).json()).toMatchObject({ poolId, name: "Moved built-in", maxSandboxes: 4 });
+    expect((await edit("DELETE")).status).toBe(409);
+    expect((await raw("/api/v1/servers/" + nodeId, "PUT", { pool_id: "tool-default" })).status).toBe(200);
+    await expect(initializeBuiltinResources({ url: upstream, key: "resource-integration-key", poolId: "default", nodeId,
+      nodeUrl: "http://obsolete.example", nodeKey: "obsolete", workspaceRoot: "/obsolete" })).rejects.toThrow("用途");
+  } finally {
+    await raw("/api/v1/servers/" + nodeId, "DELETE");
+    await raw("/api/v1/pools/" + poolId, "DELETE");
+  }
+});
+
+for (const [kind, poolId] of [["workspace", "default"], ["tool", "tool-default"]] as const) {
+  test.skipIf(!database)("builtin initialization rejects a duplicate connection in " + kind, async () => {
+    const nodeId = "duplicate-bootstrap-" + kind;
+    const before = providers[0]!.reads();
+    try {
+      await expect(initializeBuiltinResources({ url: upstream, key: "resource-integration-key", poolId, kind, nodeId,
+        nodeUrl: providers[0]!.server.url.origin + "/", nodeKey: "provider-test", workspaceRoot: "/workspace" })).rejects.toThrow("连接地址");
+      expect((await raw("/api/v1/servers/" + nodeId)).status).toBe(404);
+      expect(providers[0]!.reads()).toBe(before);
+    } finally { await raw("/api/v1/servers/" + nodeId, "DELETE"); }
+  });
+}
+
+test.skipIf(!database)("rotated credentials can be repaired with unchanged capacities while actual shrinking stays guarded", async () => {
+  const provider = nativeNode(); providers.push(provider); provider.authorize("original-key");
+  const nodeId = "credential-repair-node", instanceId = "credential-repair-instance";
+  expect((await raw("/api/v1/servers", "POST", { id: nodeId, pool_id: "tool-default", name: "Credential repair",
+    base_url: provider.server.url.origin, workspace_root: "/workspace", api_key: "original-key", max_sandboxes: 2 })).status).toBe(200);
+  try {
+    expect((await raw("/api/v2/pools/tool-default/sandboxes", "POST", { sandbox_id: instanceId, server_id: nodeId,
+      resources: { cpu: 1, memoryMb: 1024, diskGb: 5, gpuCount: 0 }, sandbox: { image: { uri: "test" } } })).status).toBe(201);
+    provider.authorize("rotated-key");
+    const repaired = await call("/api/sandbox-resources/nodes/" + nodeId, "PATCH", { name: "Credential repair", poolId: "tool-default",
+      baseUrl: provider.server.url.origin, workspaceRoot: "/workspace", apiKey: "rotated-key", maxSandboxes: 2 });
+    expect(repaired.status).toBe(200);
+    expect(await repaired.json()).toMatchObject({ maxSandboxes: 2, allocatedCount: 1 });
+    const before = provider.reads();
+    expect((await call("/api/sandbox-resources/nodes/" + nodeId, "PATCH", { maxSandboxes: 0 })).status).toBe(409);
+    expect(provider.reads()).toBeGreaterThan(before);
+    expect(await (await raw("/api/v1/servers/" + nodeId)).json()).toMatchObject({ maxSandboxes: 2 });
+  } finally {
+    provider.authorize("original-key");
+    await raw("/api/v1/servers/" + nodeId, "PUT", { api_key: "original-key" });
+    await raw("/api/v2/sandboxes/" + instanceId, "DELETE");
+    await raw("/api/v1/servers/" + nodeId, "DELETE");
+  }
 });
 
 test.skipIf(!database)("unclassified and conflicting pools are hidden and member workspaces reject tool pools", async () => {

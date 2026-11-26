@@ -2,7 +2,7 @@ import type { Actor } from "@mothership/identity";
 import type { Pool, RuntimeNode } from "../adapters/runtime";
 import type { createRuntimeLock, Workspaces } from "../repositories/workspaces";
 import { WorkspaceError, type SandboxDependencies, type Workspace } from "../types";
-import { poolPurpose, poolTags, runtimePolicies, type RuntimeKind } from "./runtime-policy";
+import { nodeConnectionOrigin, poolPurpose, poolTags, runtimePolicies, type RuntimeKind } from "./runtime-policy";
 
 export interface Dimensions {
   cpu: number;
@@ -72,11 +72,6 @@ const bad = (message: string): never => {
   throw new WorkspaceError(400, message);
 };
 const fixedTarget = (n: RuntimeNode) => JSON.stringify([n.transportMode, n.baseUrl, n.routeHost ?? null]);
-const displayUrl = (value: string) => {
-  if (!URL.canParse(value)) return "";
-  const url = new URL(value);
-  return ["http:", "https:"].includes(url.protocol) ? url.origin : "";
-};
 const safeName = (s?: string) => (s === undefined ? undefined : s.trim() || bad("名称不能为空。"));
 function platform(actor: Actor) {
   if (!actor.platformAdmin) throw new WorkspaceError(403, "需要系统管理员权限。");
@@ -188,7 +183,7 @@ export function createRuntimeService(
           active: n.status === "active",
           healthy: n.healthStatus === "healthy",
           protected: n.id === defaultNodeId,
-          baseUrl: displayUrl(n.baseUrl),
+          baseUrl: nodeConnectionOrigin(n.baseUrl),
           workspaceRoot: n.workspaceRoot,
           allocatedCount: u.allocatedCount,
           countInventoryComplete: u.countInventoryComplete,
@@ -402,7 +397,7 @@ export function createRuntimeService(
             bad("节点连接地址无效。");
           if (baseUrl !== n?.baseUrl) {
             for (const candidate of await api.pools())
-              if ((await api.nodes(candidate.id)).some(other => other.id !== n?.id && displayUrl(other.baseUrl) === displayUrl(baseUrl!)))
+              if ((await api.nodes(candidate.id)).some(other => other.id !== n?.id && nodeConnectionOrigin(other.baseUrl) === nodeConnectionOrigin(baseUrl!)))
                 fail("节点连接地址已登记，请为不同资源池使用独立节点。");
           }
         }
@@ -418,8 +413,8 @@ export function createRuntimeService(
             fail("有运行实例的节点无法更改数据位置。");
           if (baseUrl !== n.baseUrl && !input.apiKey) bad("更换节点地址时必须重新提供凭据。");
         }
-        const resizing = [input.cpuCapacity, input.memoryCapacityMb, input.diskCapacityGb, input.maxSandboxes].some(
-          (v) => v !== undefined,
+        const resizing = (["cpuCapacity", "memoryCapacityMb", "diskCapacityGb", "maxSandboxes"] as const).some(
+          key => input[key] !== undefined && input[key] !== n?.[key],
         );
         const u =
           n && resizing
@@ -486,7 +481,7 @@ export function createRuntimeService(
     async instances(a: Actor, id: string) {
       platform(a);
       const n = await getNode(id);
-      const inventory = await api.inventory(id);
+      const inventory = await api.inventory(id, false);
       const rows = await Promise.all(
         inventory.bindings
           .filter((b) => !terminal.has(b.state) && b.pool_id === n.poolId && b.server_id === n.id)
