@@ -1,6 +1,7 @@
 export interface PoolInput {
   id: string;
   name: string;
+  tags?: string[];
   scheduling_mode?: string;
   default_lease_seconds?: number;
   max_lease_seconds?: number;

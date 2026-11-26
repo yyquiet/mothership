@@ -26,6 +26,7 @@ export class PoolService {
   create(input: {
     id: string;
     name: string;
+    tags?: string[];
     status?: string;
     scheduling_mode?: string;
     default_lease_seconds?: number;
@@ -39,6 +40,7 @@ export class PoolService {
       maxLeaseSeconds: input.max_lease_seconds,
       id: input.id,
       name: input.name,
+      tags: input.tags === undefined ? [] : poolTags(input.tags),
       status: input.status ?? "active",
       createdAt: now,
       updatedAt: now,
@@ -49,6 +51,7 @@ export class PoolService {
     id: string,
     input: {
       name?: string;
+      tags?: string[];
       status?: string;
       scheduling_mode?: string;
       default_lease_seconds?: number;
@@ -70,6 +73,7 @@ export class PoolService {
     });
     return this.pools.update(id, {
       name: input.name,
+      tags: input.tags === undefined ? undefined : poolTags(input.tags),
       status: input.status,
       schedulingMode: input.scheduling_mode,
       defaultLeaseSeconds: input.default_lease_seconds,
@@ -115,4 +119,21 @@ export class PoolService {
 
 export class ConflictError extends Error {
   readonly code = "CONFLICT";
+}
+
+/** Bounds generic caller-owned labels without interpreting namespaces or values. */
+function poolTags(value: unknown): string[] {
+  if (
+    !Array.isArray(value) ||
+    value.length > 32 ||
+    value.some(
+      (tag) =>
+        typeof tag !== "string" ||
+        !tag.trim() ||
+        tag.length > 64 ||
+        [...tag].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127),
+    )
+  )
+    throw new Error("tags must contain at most 32 non-empty strings of up to 64 characters without control characters");
+  return [...new Set(value as string[])];
 }

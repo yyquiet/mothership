@@ -14,6 +14,8 @@ export const sandboxPool = sqliteTable(
     defaultLeaseSeconds: integer("default_lease_seconds"),
     maxLeaseSeconds: integer("max_lease_seconds"),
     name: text("name").notNull(),
+    // Null identifies records created before tags were supported; new API records use an explicit array.
+    tags: text("tags", { mode: "json" }).$type<string[]>(),
     status: text("status").notNull().default("active"),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),

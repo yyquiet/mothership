@@ -36,6 +36,7 @@ export function createAdminRoutes(
       return pools.create({
         id: requireString(input.id, "id"),
         name: requireString(input.name, "name"),
+        tags: input.tags,
         scheduling_mode: input.scheduling_mode,
         default_lease_seconds: input.default_lease_seconds,
         max_lease_seconds: input.max_lease_seconds,
@@ -55,6 +56,7 @@ export function createAdminRoutes(
       const input = bodyOf<Partial<PoolInput>>(body);
       return pools.update(params.poolId, {
         name: input.name ? requireString(input.name, "name") : undefined,
+        tags: input.tags,
         scheduling_mode: input.scheduling_mode,
         default_lease_seconds: input.default_lease_seconds,
         max_lease_seconds: input.max_lease_seconds,

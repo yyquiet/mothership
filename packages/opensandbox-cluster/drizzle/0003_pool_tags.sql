@@ -1,0 +1,1 @@
+ALTER TABLE `sandbox_pool` ADD `tags` text;

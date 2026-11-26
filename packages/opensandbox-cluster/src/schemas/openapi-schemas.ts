@@ -11,6 +11,7 @@ const times = { createdAt: number, updatedAt: number };
 const pool: Properties = {
   id: text,
   name: text,
+  tags: { type: "array", items: { type: "string", maxLength: 64 }, maxItems: 32, nullable: true },
   status: text,
   schedulingMode: { type: "string", enum: ["count", "resources"] },
   defaultLeaseSeconds: nullableNumber,
@@ -20,6 +21,7 @@ const pool: Properties = {
 const poolInput: Properties = {
   id: text,
   name: text,
+  tags: { type: "array", items: { type: "string", minLength: 1, maxLength: 64 }, maxItems: 32 },
   status: { type: "string", enum: ["active", "disabled"] },
   scheduling_mode: { type: "string", enum: ["count", "resources"], default: "count" },
   default_lease_seconds: { type: "integer", minimum: 60 },

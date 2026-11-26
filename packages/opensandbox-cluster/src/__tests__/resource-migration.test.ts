@@ -53,6 +53,7 @@ test("resource migration upgrades populated legacy schema without losing relatio
     });
     expect(sqlite.query("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(sqlite.query("SELECT scheduling_mode FROM sandbox_pool").get()).toEqual({ scheduling_mode: "count" });
+    expect(sqlite.query("SELECT tags FROM sandbox_pool").get()).toEqual({ tags: null });
     expect(sqlite.query("SELECT max_sandboxes FROM opensandbox_server WHERE id = 'drained'").get()).toEqual({
       max_sandboxes: 0,
     });
