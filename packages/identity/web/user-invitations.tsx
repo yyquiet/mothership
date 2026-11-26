@@ -1,6 +1,7 @@
 import { Alert, Button, Descriptions, Input, Modal, Select, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { TableDateTime } from "@mothership/ui";
 import { InvitationOrganization, InvitationTypeTag } from "./invitation-content";
 import type { IdentityApi, InvitationPreset, PlatformInvitation } from "./user-management-types";
 
@@ -78,7 +79,7 @@ export function PlatformInvitationsTable({ api, records, loading, onInvite }: {
         { title: "组织内角色", width: 120, render: (_, record) => record.organizationId
           ? record.role === "admin" ? "组织管理员" : record.role === "member" ? "成员" : "未知" : "—" },
         { title: "状态", width: 100, render: (_, record) => renderStatus(record) },
-        { title: "有效期至", dataIndex: "expiresAt", width: 170, render: (value: string) => new Date(value).toLocaleString("zh-CN") },
+        { title: "有效期至", dataIndex: "expiresAt", width: 170, render: (value: string) => <TableDateTime value={value}/> },
         { title: "邀请人", width: 130, render: (_, record) => record.inviter?.name ?? "未知" },
         { title: "操作", fixed: "right", width: 144, render: (_, record) => {
           const status = invitationStatus(record, now);

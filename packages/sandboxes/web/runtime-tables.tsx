@@ -1,5 +1,6 @@
 import { Button, Space, Table, Tag } from "antd";
-import { dateText, leaseText, modeText, type Instance, type Pool, type RuntimeNode } from "./types";
+import { TableDateTime } from "@mothership/ui";
+import { leaseText, modeText, type Instance, type Pool, type RuntimeNode } from "./types";
 
 export type RuntimeAction = "edit" | "toggle" | "delete" | "check";
 type TableProps<T> = { data?: T[]; loading: boolean; onView: (r: T) => void; onAction: (r: T, action: RuntimeAction) => void; busy: boolean };
@@ -44,6 +45,6 @@ export function InstanceTable({ data, loading, onView }: Pick<TableProps<Instanc
   return <Table rowKey="id" dataSource={data} loading={loading} scroll={{ x: 820 }} columns={[
     { title:"成员工作台 / 实例",render:(_,i) => <>{i.member?.name ?? (i.workspaceId ? "已关联工作台" : "未关联工作台")}<small className="ms-cell-note">{i.id}</small></> },
     { title:"状态",render:(_,i) => i.state ?? "未知" },{ title:"资源配置",render:(_,i) => <>{i.resources?.cpu ?? "未知"} 核 / {i.resources?.memoryMb ?? "未知"} MiB<small className="ms-cell-note">存储预留 {i.resources?.diskGb ?? "未知"} GiB</small></> },
-    { title:"到期时间",render:(_,i) => dateText(i.expiresAt) },{ title:"操作",fixed:"right",width:94,render:(_,i) => <Button type="link" onClick={() => onView(i)}>查看详情</Button> },
+    { title:"到期时间",width:132,render:(_,i) => <TableDateTime value={i.expiresAt}/> },{ title:"操作",fixed:"right",width:94,render:(_,i) => <Button type="link" onClick={() => onView(i)}>查看详情</Button> },
   ]}/>;
 }

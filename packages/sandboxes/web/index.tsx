@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Alert, Button, Input, Modal, Select, Space, Table, Tag } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PageHeader } from "@mothership/ui";
-import { admissionHelp, dateText, expired, workspaceStatus, type Api, type Member, type Workspace, type WorkspaceOptions } from "./types";
+import { PageHeader, TableDateTime } from "@mothership/ui";
+import { admissionHelp, expired, workspaceStatus, type Api, type Member, type Workspace, type WorkspaceOptions } from "./types";
 import { WorkspaceDetails } from "./workspace-details";
 import { WorkspaceForm } from "./workspace-form";
 export { RuntimePage } from "./runtime-page";
@@ -71,7 +71,7 @@ export function SandboxesPage({ api, organizationId }: { api: Api; organizationI
         {w.migrationRequired && <small className="ms-cell-note"><Tag color="warning" title="历史工作台尚未验证持久化位置，停止、重启或修改前需先迁移数据。">待迁移</Tag></small>}
         {w.error && <small className="ms-cell-note">{w.error}</small>}</> },
       { title: "资源池", render: (_,w) => poolName(w) }, { title: "资源配置", render: (_,w) => <>{w.cpu} 核 / {w.memoryMb} MiB<small className="ms-cell-note">存储预留 {w.diskGb} GiB</small></> },
-      { title: "镜像", dataIndex: "image" }, { title: "到期时间", render: (_,w) => dateText(w.expiresAt) },
+      { title: "镜像", dataIndex: "image" }, { title: "到期时间", width: 132, render: (_,w) => <TableDateTime value={w.expiresAt}/> },
       { title: "操作", fixed: "right", width: 136, render: (_,w) => <fieldset className="ms-row-actions" disabled={command.isPending}>{actions(w)}</fieldset> },
     ]}/>
     {form && options.data && <WorkspaceForm api={api} base={base} members={candidates} options={options.data} workspace={form === "new" ? undefined : form} onClose={() => setForm(undefined)}

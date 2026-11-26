@@ -20,6 +20,7 @@ button, input, textarea, select { font: inherit; }
 .ms-page .ant-table-container { border: 1px solid var(--ms-divider); border-radius: 12px; overflow: hidden; }
 .ms-page .ant-table-thead > tr > th { font-size: 12px; font-weight: 500; white-space: nowrap; }
 .ms-page .ant-table-cell { overflow-wrap: anywhere; }
+.ms-table-date-time { display: inline-flex; flex-direction: column; white-space: nowrap; overflow-wrap: normal; }
 .ms-page .ant-table-cell .ant-btn-link { height: auto; padding: 0; text-align: left; white-space: normal; }
 .ms-page .ant-tag { border-radius: 5px; }
 .ms-version { margin-bottom: 16px; padding: 18px; border: 1px solid var(--ms-divider); border-radius: 12px; background: var(--ms-paper); }
