@@ -11,7 +11,8 @@
   "dependencies": {
     "@mothership/publications": "workspace:*",
     "elysia": "1.4.28",
-    "@mothership/ui": "workspace:*"
+    "@mothership/ui": "workspace:*",
+    "react-markdown": "10.1.0"
   },
   "peerDependencies": {
     "react": "^19",

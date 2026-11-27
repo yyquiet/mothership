@@ -1,0 +1,108 @@
+import { Alert, Button, Input, Modal, Space, Spin, Tag, Typography } from "antd";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { OrganizationScope, PublicationSummary, type ResourcePageProps } from "@mothership/publications/web";
+import type { AgentVersion } from "./details";
+import type { AgentEntry } from "./editor";
+import { findUnavailableDependencies, type AgentDependencyCatalog } from "./dependencies";
+import { DependencyChanges } from "./presentation";
+
+export type AgentAction = { type: "publish" | "discard" | "history" } | { type: "enabled"; enabled: boolean } |
+  { type: "copy" | "withdraw" | "restore"; version: AgentVersion };
+
+const actionTitle = (action: AgentAction, entry: AgentEntry) => {
+  switch (action.type) {
+    case "publish": return "发布前确认";
+    case "copy": return "复制为草稿";
+    case "discard": return entry.versions.length ? "丢弃草稿" : "删除未发布资源";
+    case "enabled": return action.enabled ? "启用资源" : "停用资源";
+    case "restore": return "恢复版本";
+    case "withdraw": return "撤回版本";
+  }
+};
+
+/** Confirms each Agent lifecycle action against the observed resource revision. */
+export function AgentActionModal({ api, path, entry, action, catalog, initialNotes, onClose, onBack, onSaved }: {
+  api: ResourcePageProps["api"]; path: string; entry: AgentEntry; action: AgentAction; catalog: AgentDependencyCatalog;
+  initialNotes?: string; onClose: () => void; onBack: (notes: string) => void;
+  onSaved: (result: unknown) => void | Promise<void>;
+}) {
+  const base = `${path}/${entry.id}`;
+  const publishing = action.type === "publish";
+  const [notes, setNotes] = useState(initialNotes ?? "");
+  const check = useQuery({
+    queryKey: [path, entry.id, "publish-check", entry.revision], enabled: publishing, staleTime: 0,
+    queryFn: () => api<{ issues: string[] }>(base + "/publish-check"),
+  });
+  const mutation = useMutation({
+    mutationFn: async () => {
+      const body = { revision: entry.revision };
+      switch (action.type) {
+        case "publish": return api(base + "/publish", "POST", { ...body, notes });
+        case "discard": return api(base + "/draft", "DELETE", body);
+        case "enabled": return api(base + "/enabled", "PATCH", { ...body, enabled: action.enabled });
+        case "withdraw": return api(`${base}/versions/${action.version.id}`, "DELETE", body);
+        case "restore": return api(`${base}/versions/${action.version.id}/restore`, "POST", body);
+        case "copy": return api(`${base}/versions/${action.version.id}/copy-draft`, "POST", body);
+      }
+    },
+    onSuccess: onSaved,
+  });
+  const title = actionTitle(action, entry);
+  const pending = mutation.isPending;
+  const disable = action.type === "enabled" && !action.enabled;
+  const activeVersions = entry.versions.filter(({ withdrawnAt }) => !withdrawnAt);
+  const impacted = action.type === "withdraw" ? [action.version] : disable ? activeVersions : [];
+  const reactivating = action.type === "restore" ? [action.version]
+    : action.type === "enabled" && action.enabled ? activeVersions : [];
+  const issues = [...new Set(reactivating.flatMap(({ definition }) => findUnavailableDependencies(definition, catalog, entry.organizationIds)))];
+  const publishIssues = check.data?.issues ?? [];
+  const publishBlocked = publishing && (!check.data || check.isFetching || !!check.error || !!publishIssues.length);
+  const draft = entry.draft?.definition;
+  return <Modal open title={`${title} · ${entry.name}${"version" in action ? ` · v${action.version.number}` : ""}`}
+    onCancel={() => { if (!pending) publishing ? onBack(notes) : onClose(); }} closable={!pending} confirmLoading={pending}
+    okText={publishing ? "确认发布" : title} cancelText={publishing ? "返回继续编辑" : "取消"}
+    okButtonProps={{ danger: disable || action.type === "discard" || action.type === "withdraw", disabled: publishBlocked || issues.length > 0 }}
+    onOk={() => mutation.mutate()}>
+    <Space orientation="vertical" size={16} className="ms-full-width">
+      {mutation.error && <Alert type="error" showIcon title={mutation.error.message}/>}
+      {publishing && <>
+        {check.error && <Alert type="error" showIcon title={check.error.message}
+          action={<Button size="small" onClick={() => void check.refetch()}>重试检查</Button>}/>}
+        {publishIssues.length > 0 && <Alert type="warning" showIcon title="发布检查未通过" description={<>
+          <ul className="agent-change-list">{publishIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul>
+          <div>草稿已保留，可返回继续编辑。</div>
+        </>}/>}
+        <PublicationSummary api={api} organizationIds={entry.organizationIds} enabled={entry.enabled}
+          checks={<Space wrap>{check.isFetching ? <Spin size="small"/> : <Tag color={publishBlocked ? "error" : "success"}>
+            {publishBlocked ? "未通过" : "通过"}
+          </Tag>}系统指令与固定依赖版本</Space>}
+          impact="切换当前发布。新会话使用新版本，已有会话保留原设置。"/>
+        {draft?.pins && draft.previousPins && <Alert type="info" title="依赖版本更新"
+          description={<DependencyChanges previousPins={draft.previousPins} pins={draft.pins} catalog={catalog}/>}/>}
+        <label htmlFor="agent-publish-notes" className="agent-publication-notes">
+          <Typography.Text strong>更新说明（可选）</Typography.Text>
+          <Input.TextArea id="agent-publish-notes" value={notes} onChange={(event) => setNotes(event.target.value)}
+            disabled={pending} maxLength={2000} showCount rows={3} placeholder="写下本次版本的主要变更"/>
+        </label>
+      </>}
+      {impacted.length > 0 && <Alert type="warning" showIcon title="受影响的 Agent 版本与组织" description={<>
+        <div>{impacted.map(({ number }) => `v${number}`).join("、")}</div>
+        <OrganizationScope api={api} organizationIds={entry.organizationIds}/>
+      </>}/>}
+      {issues.length > 0 && <Alert type="warning" showIcon title="依赖检查未通过"
+        description={<ul className="agent-change-list">{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul>}/>}
+      {action.type === "discard" && <Typography.Text>{entry.versions.length
+        ? "丢弃当前草稿后，可从历史版本重新复制一份草稿。"
+        : "此资源从未发布，删除后草稿配置无法恢复。"}</Typography.Text>}
+      {action.type === "copy" && <>
+        <Typography.Text>复制 v{action.version.number} 的指令和固定依赖为草稿。</Typography.Text>
+        {entry.draft && <Alert type="warning" showIcon title="已有草稿将被替换"/>}
+      </>}
+      {action.type === "enabled" && action.enabled && !issues.length && <Typography.Text>启用时检查有效发布版本的固定依赖及组织覆盖。</Typography.Text>}
+      {disable && <Typography.Text>停用后，组织成员将无法在工作台使用此 Agent。</Typography.Text>}
+      {action.type === "restore" && !issues.length && <Typography.Text>核对固定依赖和组织覆盖后，恢复 v{action.version.number} 的可用状态。</Typography.Text>}
+      {action.type === "withdraw" && <Typography.Text>撤回 v{action.version.number} 将中止该版本的后续授权访问。</Typography.Text>}
+    </Space>
+  </Modal>;
+}

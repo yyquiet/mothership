@@ -15,6 +15,6 @@ export function createAgentCheckRoutes({ db, identity }: SystemPublicationDepend
       if (!actor) throw new PublicationError(401, "Sign in required");
       const entry = await store.get(actor, id);
       if (!entry) throw new PublicationError(404, "Resource not found");
-      return rules.check(entry, db);
+      return rules.check(entry, { actor, connection: db });
     }, { params: t.Object({ id: uuid }) });
 }
