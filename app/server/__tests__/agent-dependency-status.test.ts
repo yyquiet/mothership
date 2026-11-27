@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { findUnavailableDependencies, toAgentDraft, type DependencyResource } from "../../../packages/agents/web/dependencies";
+import { dependencyUpdates, findUnavailableDependencies, hasUnverifiedDependencies, preferredAgentVersion, toAgentDraft, uncoveredOrganizations,
+  type DependencyResource } from "../../../packages/agents/web/dependencies";
 
 const catalog: { skills: DependencyResource[]; mcp: DependencyResource[] } = {
   skills: [{
@@ -35,4 +36,36 @@ test("editing a published Agent retains a withdrawn pin and its resource selecti
   expect(toAgentDraft({ description: "用途", instructions: "指令", skills: ["old"], mcp: [] }, catalog)).toEqual({
     description: "用途", instructions: "指令", skills: ["guides"], mcp: [], pins: { skills: { guides: "old" }, mcp: {} },
   });
+});
+
+test("Agent detail previews the current publication by default while still allowing draft preview", () => {
+  const entry = { currentVersionId: "current", draft: {} };
+  expect(preferredAgentVersion(entry)).toBe("current");
+  expect(preferredAgentVersion(entry, "draft")).toBe("draft");
+  expect(preferredAgentVersion({ currentVersionId: null, draft: {} })).toBe("draft");
+});
+
+test("dependency upgrade suggestions only use a newer, usable current publication", () => {
+  const resource = catalog.skills[0]!;
+  const pins = (id: string) => ({ skills: { guides: id }, mcp: {} });
+  expect(dependencyUpdates(pins("old"), { skills: [resource] })).toHaveLength(1);
+  expect(dependencyUpdates(pins("old"), { skills: [{ ...resource, enabled: false }] })).toEqual([]);
+  expect(dependencyUpdates(pins("new"), { skills: [{ ...resource, currentVersionId: "old",
+    versions: [resource.versions[0]!, { id: "old", number: 1, withdrawnAt: null }],
+  }] })).toEqual([]);
+  expect(dependencyUpdates(pins("old"), { skills: [{ ...resource, versions: [
+    { id: "new", number: 2, withdrawnAt: "2026-11-25" }, resource.versions[1]!,
+  ] }] })).toEqual([]);
+});
+
+test("all-organization Agents identify current and future gaps for a partially granted dependency", () => {
+  expect(uncoveredOrganizations(["org"], null, ["org", "blocked"])).toEqual(["blocked"]);
+  expect(uncoveredOrganizations(["org"], null, ["org"])).toEqual([]);
+  expect(uncoveredOrganizations(["org"], null)).toBeNull();
+});
+
+test("an Agent with pinned dependencies needs their catalogs before access can be confirmed", () => {
+  expect(hasUnverifiedDependencies({ skills: ["old"] }, {})).toBe(true);
+  expect(hasUnverifiedDependencies({ skills: ["old"] }, { skills: [] })).toBe(false);
+  expect(hasUnverifiedDependencies({ mcp: [] }, {})).toBe(false);
 });

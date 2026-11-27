@@ -1,5 +1,5 @@
-import type { createSystemPublications, ResourceScope, SystemPublicationContext } from "@mothership/publications";
-import type { ResourceImpactProposal } from "@mothership/publications/contracts";
+import type { createSystemPublications, ResourceScope, SystemPublicationContext, SystemPublicationDependencies } from "@mothership/publications";
+import type { ResourceImpactProposal, ResourceReference } from "@mothership/publications/contracts";
 import type { AgentDefinition, AgentDraft, AgentDependencyImpact, AgentDependencyReference } from "../../contracts";
 import { presentAgentDefinition, resolveVisibleDependencies, type AgentResources } from "./dependencies";
 
@@ -39,31 +39,35 @@ export function createAgentRuntime(resources: AgentResources, store: AgentStore)
 }
 
 /** Reports which Agent drafts and available versions refer to the proposed dependency changes. */
-export function createAgentImpact(resources: AgentResources, store: AgentStore) {
-  async function references(actor: Context["actor"], kind: Kind, versionIds: readonly string[], connection?: Context["connection"]) {
-    const key = kind === "skill" ? "skills" : "mcp";
+export function createAgentImpact(resources: AgentResources & Pick<SystemPublicationDependencies, "identity">, store: AgentStore) {
+  async function references(actor: Context["actor"], keys: ("skills" | "mcp")[], versionIds: readonly string[],
+    includeWithdrawn: boolean, connection?: Context["connection"]) {
     const targets = new Set(versionIds);
     const refs: AgentDependencyReference[] = [];
     for (const entry of await store.list(actor, connection)) {
       for (const version of entry.versions) {
-        if (version.withdrawnAt) continue;
-        const ids = version.definition[key]?.filter((id) => targets.has(id));
-        if (ids?.length) refs.push({ agentId: entry.id, agentName: version.name, agentVersionId: version.id, agentVersionNumber: version.number,
+        if (!includeWithdrawn && version.withdrawnAt) continue;
+        const ids = keys.flatMap((key) => (version.definition[key] ?? []).filter((id) => targets.has(id)));
+        if (ids.length) refs.push({ agentId: entry.id, agentName: version.name, agentVersionId: version.id, agentVersionNumber: version.number,
           organizationIds: entry.organizationIds, dependencyVersionIds: ids });
       }
       const draft = entry.draft;
-      const ids = Object.values(draft?.definition.pins?.[key] ?? {}).filter((id) => targets.has(id));
+      const ids = keys.flatMap((key) => Object.values(draft?.definition.pins?.[key] ?? {}).filter((id) => targets.has(id)));
       if (draft && ids.length) refs.push({ agentId: entry.id, agentName: draft.name, agentVersionId: null, agentVersionNumber: null,
         organizationIds: entry.organizationIds, dependencyVersionIds: ids });
     }
     return refs;
   }
   return {
-    references,
+    /** Lists every persisted reference without applying the proposal's impact or policy filters. */
+    async dependencyReferences(actor: Context["actor"], versionIds: readonly string[], connection?: Context["connection"]): Promise<ResourceReference[]> {
+      const refs = await references(actor, ["skills", "mcp"], versionIds, true, connection);
+      return refs;
+    },
     async dependencyImpact(actor: Context["actor"], kind: Kind, versionIds: readonly string[], proposed: ResourceImpactProposal,
       connection?: Context["connection"]): Promise<AgentDependencyImpact[]> {
       const versions = proposed.withdrawnVersionId ? versionIds.filter((id) => id === proposed.withdrawnVersionId) : versionIds;
-      const refs = await references(actor, kind, versions, connection);
+      const refs = await references(actor, [kind === "skill" ? "skills" : "mcp"], versions, false, connection);
       if (proposed.withdrawnVersionId) return refs.map((ref) => ({ ...ref, reason: "withdrawn" }));
       if (proposed.enabled === false) return refs.map((ref) => ({ ...ref, reason: "disabled" }));
       const allowed = proposed.organizationIds;
@@ -74,13 +78,22 @@ export function createAgentImpact(resources: AgentResources, store: AgentStore) 
         const publication = await dependencies.publishedVersion(id, connection);
         return [id, publication ? publication.resource.organizationIds : []] as const;
       })));
+      const wasUniversal = (ref: AgentDependencyReference) => ref.dependencyVersionIds.some((id) => previous.get(id) === null);
+      const needsDirectory = refs.some((ref) => ref.organizationIds === null && wasUniversal(ref));
+      const directory = needsDirectory ? await resources.identity.directory?.organizations(actor) : undefined;
+      const currentOrganizations = directory?.filter(({ active }) => active).map(({ id }) => id) ?? [];
+      const retained = new Set(allowed);
       return refs.flatMap((ref) => {
-        const before = ref.dependencyVersionIds.map((id) => previous.get(id) ?? []);
+        const before = ref.dependencyVersionIds.map((id) => previous.get(id));
         const scope = ref.organizationIds;
-        const affected = scope === null
-          ? before.some((ids) => ids === null) ? null : [...new Set(before.flatMap((ids) => ids ?? []))].filter((id) => !allowed.includes(id))
-          : scope.filter((id) => !allowed.includes(id) && before.some((ids) => ids === null || ids.includes(id)));
-        return affected?.length === 0 ? [] : [{ ...ref, organizationIds: affected, reason: "organization" }];
+        const universal = wasUniversal(ref);
+        const futureOrganizations = scope === null && universal;
+        const previousIds = new Set(before.flatMap((ids) => ids ?? []));
+        const previousScope = scope ?? (universal ? currentOrganizations : [...previousIds]);
+        const affected = previousScope.filter((id) => !retained.has(id) && (universal || previousIds.has(id)));
+        return affected.length || futureOrganizations ? [
+          { ...ref, organizationIds: affected, reason: "organization", ...(futureOrganizations && { futureOrganizations }) },
+        ] : [];
       });
     },
   };

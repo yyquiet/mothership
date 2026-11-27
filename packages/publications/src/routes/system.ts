@@ -54,8 +54,10 @@ export function createSystemPublicationRoutes<Schema extends TSchema, Definition
     .get(path, async ({ request }) => (await store.list(await actor(request))).map(show))
     .get(path + "/:id", async ({ request, params: { id } }) => show(await get(request, id)), { params })
     .delete(path + "/:id/draft", async ({ request, params: { id }, body }) => store.removeDraft(await actor(request), id, body.revision), { params, body: revisionBody })
-    .post(path + "/:id/publish", async ({ request, params: { id }, body }) => showVersion(await store.publishDraft(await actor(request), id, body.revision)),
-      { params, body: revisionBody })
+    .post(path + "/:id/publish", async ({ request, params: { id }, body }) => showVersion(await store.publishDraft(await actor(request), id, body.revision, body.notes)),
+      { params, body: t.Object({ revision, notes: t.Optional(t.String({ maxLength: 2000 })) }) })
+    .post(path + "/:id/versions/:versionId/copy-draft", async ({ request, params: { id, versionId }, body }) =>
+      show(await store.copyVersionToDraft(await actor(request), id, versionId, body.revision)), { params: versionParams, body: revisionBody })
     .patch(path + "/:id/organizations", async ({ request, params: { id }, body }) =>
       show(await store.setOrganizations(await actor(request), id, body.organizationIds, body.revision)),
     { params, body: t.Object({ organizationIds: t.Nullable(t.Array(uuid, { maxItems: 10000 })), revision }) })

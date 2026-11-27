@@ -49,13 +49,14 @@ test.skipIf(!database)("publishes a tested tool snapshot with private credential
   const agentId = crypto.randomUUID();
   const mcp = createMcpModule({ db, identity, secret: "test encryption secret",
     access: async (req: Request) => ["Bearer device1", "Bearer device2"].includes(req.headers.get("Authorization") ?? "") ? scope : null,
+    dependencyReferences: async (_actor, ids) => ids.map(versionId => ({ agentId, agentName: "固定版本测试", agentVersionId: versionId, agentVersionNumber: 1, organizationIds: [] })),
     authorizeAgent: async (_scope: typeof scope, agentVersionId: string) => agentVersionId === agentId && agentAllowed,
   });
   const app = createApp(identity.plugin, mcp.plugin);
   const path = "/api/mcp";
   const auth = { cookie };
   const definition = { transport: "http", url: new URL("/mcp", upstream.url).href, bearer: credential,
-    headers: { "X-Service-Token": "a-private-custom-header" } };
+    headers: { "X-Service-Token": "a-private-custom-header", "X-Legacy-Credential": "retired-private" } };
   const create = { key: "issues-" + crypto.randomUUID(), name: "Issues", definition };
   try {
     expect((await request(app, path, { cookie: await signInMember(), body: create })).status).toBe(403);
@@ -66,7 +67,7 @@ test.skipIf(!database)("publishes a tested tool snapshot with private credential
     expect(entry.organizationIds).toEqual([]);
     expect(JSON.stringify(entry)).not.toContain(credential);
     expect(JSON.stringify(entry)).not.toContain("a-private-custom-header");
-    expect(entry.draft.definition).toMatchObject({ transport: "http", hasBearer: true, headerNames: ["X-Service-Token"] });
+    expect(entry.draft.definition).toMatchObject({ transport: "http", hasBearer: true, headerNames: ["X-Legacy-Credential", "X-Service-Token"] });
     const configPath = path + "/" + entry.id;
     const publish = (revision: number) => request(app, configPath + "/publish", { ...auth, body: { revision } });
     expect((await publish(entry.revision)).status).toBe(409);
@@ -117,7 +118,7 @@ test.skipIf(!database)("publishes a tested tool snapshot with private credential
     expect(sessions.size).toBe(1);
 
     const savedResponse = await request(app, configPath + "/draft", { ...auth, method: "PUT",
-      body: { name: "Issues updated", definition: { ...definition, bearer: "", headers: { "X-Service-Token": "" } }, revision: granted.revision } });
+      body: { name: "Issues updated", definition: { ...definition, bearer: "", headers: { "X-Service-Token": "", "X-Legacy-Credential": null } }, revision: granted.revision } });
     expect(savedResponse.status).toBe(200);
     const saved = await savedResponse.json();
     expect((await publish(saved.revision)).status).toBe(409);
@@ -134,7 +135,18 @@ test.skipIf(!database)("publishes a tested tool snapshot with private credential
       await sdk.connect(transport);
       expect((await sdk.listTools()).tools.map(tool => tool.name)).toContain("later_tool");
       expect((await sdk.callTool({ name: "later_tool" })).content).toEqual([{ type: "text", text: "upstream result" }]);
-      await transport.terminateSession();
+      const sessionsPath = (id: string) => configPath + "/versions/" + id + "/sessions";
+      const refs = await (await request(app, configPath + "/references?versionId=" + second.id, auth)).json();
+      expect(refs).toHaveLength(1);
+      expect(refs[0].agentVersionId).toBe(second.id);
+      expect((await request(app, configPath + "/references", { cookie: await signInMember() })).status).toBe(403);
+      expect((await request(app, configPath + "/references?versionId=" + crypto.randomUUID(), auth)).status).toBe(404);
+      expect((await request(app, sessionsPath(crypto.randomUUID()), { ...auth, method: "DELETE" })).status).toBe(404);
+      expect(await (await request(app, sessionsPath(version.id), auth)).json()).toMatchObject({ sessions: 1 });
+      expect((await request(app, sessionsPath(version.id), { cookie: await signInMember(), method: "DELETE" })).status).toBe(403);
+      expect((await request(app, sessionsPath(second.id), { ...auth, method: "DELETE" })).status).toBe(200);
+      expect(await (await request(app, sessionsPath(second.id), auth)).json()).toMatchObject({ sessions: 0 });
+      expect((await request(app, runtime, { ...owner, body: list })).status).toBe(200);
     } finally { await sdk.close(); }
     const history = await (await request(app, configPath + "/history", auth)).text();
     expect(history).not.toContain(credential);
@@ -143,6 +155,19 @@ test.skipIf(!database)("publishes a tested tool snapshot with private credential
       body: { organizationIds: [], revision: saved.revision + 1 } })).status).toBe(200);
     expect((await request(app, runtime, { ...owner, body: list })).status).toBe(403);
     expect(sessions.size).toBe(0);
+    const beforeCopy = await (await request(app, configPath, auth)).json();
+    const copyResponse = await request(app, configPath + "/versions/" + version.id + "/copy-draft", { ...auth, body: { revision: beforeCopy.revision } });
+    expect(copyResponse.status).toBe(200);
+    const copied = await copyResponse.json();
+    expect(copied.currentVersionId).toBe(second.id);
+    expect(copied.draft.definition.hasBearer).toBe(true);
+    expect(copied.draft.definition.headers).toContainEqual({ name: "X-Legacy-Credential", sensitive: true, configured: false });
+    expect((await (await request(app, configPath + "/versions/" + version.id + "/credentials", auth)).json()).state).toBe("replaced");
+    expect(JSON.stringify(copied)).not.toContain(credential);
+    expect(await (await request(app, configPath + "/test", auth)).json()).toBeNull();
+    expect((await publish(copied.revision)).status).toBe(409);
+    const incomplete = await (await request(app, configPath + "/test", { ...auth, body: { revision: copied.draft.revision } })).json();
+    expect(incomplete).toMatchObject({ state: "failed", stages: { connection: "failed", initialize: "pending", discovery: "pending" } });
   } finally {
     if ("close" in mcp && typeof mcp.close === "function") await mcp.close();
     await upstream.stop(true);

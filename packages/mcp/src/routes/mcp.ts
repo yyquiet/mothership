@@ -1,11 +1,13 @@
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { IdentityError, type Actor } from "@mothership/identity";
 import { createSystemPublicationRoutes, PublicationError, requireSystemPublicationAdmin, uuid, type SystemPublicationDependencies } from "@mothership/publications";
-import { systemResourceKeyPattern, type ResourceDependencyImpact, type ResourceImpactProposal, type SystemResourceEntry } from "@mothership/publications/contracts";
+import { systemResourceKeyPattern, type ResourceDependencyImpact, type ResourceImpactProposal, type ResourceReference, type SystemResourceEntry } from "@mothership/publications/contracts";
 import { Elysia, t } from "elysia";
 import { z } from "zod";
-import { isManaged, mcpConfigInput, presentVersion, type McpDefinition, type McpDraft } from "../definition";
+import { isManaged, mcpConfigInput, presentConnection, presentVersion, type McpDefinition, type McpDraft } from "../definition";
 import type { createMcpService } from "../services/mcp";
-import { readMcpJson, type createMcpRuntime } from "../services/runtime";
+import { readMcpJson } from "../adapters/json";
+import type { createMcpRuntime } from "../services/runtime";
 
 const path = "/api/mcp";
 const params = t.Object({ id: uuid });
@@ -18,7 +20,7 @@ const impactInput = t.Object({
   revision: t.Integer({ minimum: 1 }), enabled: t.Optional(t.Boolean()), withdrawnVersionId: t.Optional(uuid),
   organizationIds: t.Optional(t.Nullable(t.Array(uuid, { maxItems: 10_000 }))),
 });
-const presentDraft = (draft: McpDraft) => "connection" in draft ? draft.connection : null;
+const presentDraft = (draft: McpDraft) => "connection" in draft ? presentConnection(draft.connection) : null;
 const presentEntry = (entry: SystemResourceEntry<McpDraft, McpDefinition, Date>) => ({
   ...entry, draft: entry.draft && { ...entry.draft, definition: presentDraft(entry.draft.definition) },
   versions: entry.versions.map(version => ({ ...version, definition: presentVersion(version.definition) })),
@@ -28,9 +30,11 @@ type Identity = SystemPublicationDependencies["identity"];
 export type McpDependencyImpact = (actor: Actor, kind: "mcp", versionIds: string[],
   proposed: ResourceImpactProposal) => Promise<ResourceDependencyImpact[]>;
 
+export type McpDependencyReferences = (actor: Actor, versionIds: string[], connection?: PostgresJsDatabase) => Promise<ResourceReference[]>;
+
 /** Assembles administration routes and suppresses validation echoes from write-only credential inputs. */
 export function createMcpRoutes(identity: Identity, service: ReturnType<typeof createMcpService>,
-  runtime: ReturnType<typeof createMcpRuntime>, dependencyImpact?: McpDependencyImpact) {
+  runtime: ReturnType<typeof createMcpRuntime>, dependencyImpact?: McpDependencyImpact, dependencyReferences?: McpDependencyReferences) {
   const actor = async (request: Request) => {
     const current = await identity.actor(request.headers);
     if (!current) throw new PublicationError(401, "Sign in required");
@@ -44,6 +48,10 @@ export function createMcpRoutes(identity: Identity, service: ReturnType<typeof c
     return parsed.data as z.infer<Schema>;
   };
 
+  const requireVersion = async (request: Request, id: string, versionId: string) => {
+    const entry = await service.entry(await actor(request), id);
+    if (!entry.versions.some(version => version.id === versionId)) throw new PublicationError(404, "Version not found");
+  };
   const shared = createSystemPublicationRoutes({ identity, kind: "mcp", path, store: service.store, draftWrites: false,
     schema: t.Unsafe<McpDraft>({}), presentDraft, presentVersion,
   });
@@ -61,10 +69,29 @@ export function createMcpRoutes(identity: Identity, service: ReturnType<typeof c
       Response.json(await service.candidateStatus(await actor(request), id)), { params })
     .post(path + "/:id/test", async ({ request, params: { id }, body }) =>
       service.test(await actor(request), id, body.revision), { params, body: revision })
+    .get(path + "/:id/versions/:versionId/credentials", async ({ request, params: { id, versionId } }) =>
+      service.credentialStatus(await actor(request), id, versionId), { params: versions })
     .get(path + "/:id/versions/:versionId/diagnostic", async ({ request, params: { id, versionId } }) =>
       Response.json(await service.diagnosticStatus(await actor(request), id, versionId)), { params: versions })
     .post(path + "/:id/versions/:versionId/diagnostic", async ({ request, params: { id, versionId } }) =>
       service.diagnose(await actor(request), id, versionId), { params: versions })
+    .get(path + "/runtime-summary", async ({ request }) => (await service.currentDiagnostics(await actor(request)))
+      .map(row => ({ ...row, sessions: runtime.sessionCount(row.versionId) })))
+    .get(path + "/:id/references", async ({ request, params: { id }, query: { versionId } }) => {
+      const admin = await actor(request);
+      const entry = await service.entry(admin, id);
+      const ids = entry.versions.map(version => version.id);
+      if (versionId && !ids.includes(versionId)) throw new PublicationError(404, "Version not found");
+      return await dependencyReferences?.(admin, versionId ? [versionId] : ids) ?? [];
+    }, { params, query: t.Object({ versionId: t.Optional(uuid) }) })
+    .get(path + "/:id/versions/:versionId/sessions", async ({ request, params: { id, versionId } }) => {
+      await requireVersion(request, id, versionId);
+      return { sessions: runtime.sessionCount(versionId) };
+    }, { params: versions })
+    .delete(path + "/:id/versions/:versionId/sessions", async ({ request, params: { id, versionId } }) => {
+      await requireVersion(request, id, versionId);
+      return runtime.stopSessions(versionId);
+    }, { params: versions })
     .post(path + "/:id/impact", async ({ request, params: { id }, body }) => {
       const current = await actor(request);
       const entry = await service.entry(current, id);

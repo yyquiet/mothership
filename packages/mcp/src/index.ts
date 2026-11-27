@@ -2,7 +2,7 @@ import type { ResourceAccess, ResourceScope, SystemPublicationDependencies } fro
 import type { ToolSandboxRuntime } from "@mothership/sandboxes";
 import { createMcpSandboxLeases } from "./adapters/tool-sandbox";
 import { createMcpRepository } from "./repositories/mcp";
-import { createMcpRoutes, type McpDependencyImpact } from "./routes/mcp";
+import { createMcpRoutes, type McpDependencyImpact, type McpDependencyReferences } from "./routes/mcp";
 import { createMcpService } from "./services/mcp";
 import { createMcpRuntime } from "./services/runtime";
 
@@ -16,12 +16,13 @@ export function createMcpModule(deps: SystemPublicationDependencies & {
   toolRuntime?: ToolSandboxRuntime;
   runnerImage?: string;
   authorizeAgent?: (scope: ResourceScope, agentVersionId: string, mcpVersionId: string) => Promise<boolean>;
+  dependencyReferences?: McpDependencyReferences;
   dependencyImpact?: McpDependencyImpact;
 }) {
   const repo = createMcpRepository(deps.db), leases = createMcpSandboxLeases(deps.toolRuntime, repo);
   const service = createMcpService({ ...deps, runnerImage: deps.runnerImage ?? "mothership-mcp-runner:1.0.0" }, repo, leases);
   const runtime = createMcpRuntime(deps, service, leases);
-  const plugin = createMcpRoutes(deps.identity, service, runtime, deps.dependencyImpact);
+  const plugin = createMcpRoutes(deps.identity, service, runtime, deps.dependencyImpact, deps.dependencyReferences);
   const { current, visible, published, publishedVersion, currentVersion, publishedForResource, publishedTo } = service;
   return { plugin, current, visible, published, publishedVersion, currentVersion, publishedForResource, publishedTo,
     list: service.store.list, reconcile: runtime.reconcile, close: runtime.close };

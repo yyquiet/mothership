@@ -36,6 +36,7 @@ const skills = createSkillsModule({ db, identity, access, artifactRoot: resource
   allowRuntimeVersion: (scope, versionId): Promise<boolean> => agents.canUseSkillVersion(scope, versionId),
   dependencyImpact: (actor, versionIds, proposed, connection): Promise<ResourceDependencyImpact[]> =>
     agents.dependencyImpact(actor, "skill", versionIds, proposed, connection),
+  dependencyReferences: (actor, versionIds, connection) => agents.dependencyReferences(actor, versionIds, connection),
 });
 const toolRuntime = settings ? createToolSandboxRuntime({ url: settings.url, key: settings.key, poolId: settings.toolPoolId }) : undefined;
 const mcp = createMcpModule({ db, identity, access, secret: BETTER_AUTH_SECRET, runnerImage: resources.mcpRunnerImage,
@@ -46,6 +47,7 @@ const mcp = createMcpModule({ db, identity, access, secret: BETTER_AUTH_SECRET, 
   authorizeAgent: (scope, agentVersionId, mcpVersionId): Promise<boolean> => agents.canUseMcp(scope, agentVersionId, mcpVersionId),
   dependencyImpact: (actor, kind, versionIds, proposed): Promise<ResourceDependencyImpact[]> =>
     agents.dependencyImpact(actor, kind, versionIds, proposed),
+  dependencyReferences: (actor, versionIds) => agents.dependencyReferences(actor, versionIds),
 });
 const agents = createAgentsModule({ db, identity, skills, mcp });
 const integration = createDshIntegration({ access, models, skills, mcp, agents });

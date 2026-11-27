@@ -30,6 +30,7 @@ export type SystemVersion<Definition, Stamp = string> = {
   number: number;
   name: string;
   definition: Definition;
+  notes: string | null;
   publishedAt: Stamp;
   withdrawnAt: Stamp | null;
 };
@@ -47,7 +48,16 @@ export type SystemPublication<Definition, Stamp = string> = {
 };
 
 /** Audit operations include legacy audience edits carried over during migration. */
-export type SystemPublicationOperation = "create" | "saveDraft" | "publish" | "organizations" | "enabled" | "withdraw" | "restore" | "deleteDraft" | "audience";
+export type SystemPublicationOperation = "create" | "saveDraft" | "copyDraft" | "publish" | "organizations" | "enabled" | "withdraw" | "restore" | "deleteDraft" | "audience";
+
+/** Non-secret facts captured at the time of an administrative change, never reconstructed from current policy. */
+export type SystemPublicationEventDetails = {
+  actorEmail: string;
+  organizationIds?: OrganizationIds;
+  enabled?: boolean;
+  versionNumber?: number;
+  draftRevision?: number;
+};
 
 /** An administrative action recorded against the stable resource ID. */
 export type SystemPublicationEvent<Stamp = string> = {
@@ -56,6 +66,7 @@ export type SystemPublicationEvent<Stamp = string> = {
   versionId: string | null;
   userId: string;
   operation: SystemPublicationOperation;
+  details: SystemPublicationEventDetails | null;
   at: Stamp;
 };
 
@@ -75,4 +86,9 @@ export type ResourceDependencyImpact = {
   dependencyVersionIds: string[];
   organizationIds: OrganizationIds;
   reason: "organization" | "disabled" | "withdrawn";
+  futureOrganizations?: boolean;
 };
+
+/** Fixed references include drafts and ungranted Agents, independently of policy-change impact. */
+export type ResourceReference = Pick<ResourceDependencyImpact,
+  "agentId" | "agentName" | "agentVersionId" | "agentVersionNumber" | "organizationIds"> & { dependencyVersionIds?: string[] };

@@ -12,6 +12,9 @@ export function createMcpRepository(db: PostgresJsDatabase) {
     async get(id: string, connection?: PostgresJsDatabase) {
       return (await configs(connection).where(eq(mcpConfig.id, id)).limit(1))[0] ?? null;
     },
+    diagnostics(ids: string[]) {
+      return db.select({ id: mcpConfig.id, diagnostic: mcpConfig.diagnostic }).from(mcpConfig).where(inArray(mcpConfig.id, ids));
+    },
     async lock(id: string, connection: PostgresJsDatabase) {
       return (await configs(connection).where(eq(mcpConfig.id, id)).for("update"))[0] ?? null;
     },

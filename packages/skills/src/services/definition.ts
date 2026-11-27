@@ -2,11 +2,10 @@ import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { PublicationError } from "@mothership/publications";
 import { isMap, parseDocument } from "yaml";
-import { isSkillManifest, legacySkillEntrypoint, type SkillDefinition, type SkillFile, type SkillManifest } from "../../contracts";
+import { isSkillArtifactName, isSkillManifest, legacySkillEntrypoint, type SkillDefinition, type SkillFile, type SkillManifest } from "../../contracts";
 
 const mib = 1024 * 1024;
 export const skillLimits = { file: 20 * mib, package: 50 * mib, batch: 200 * mib, files: 1000, packages: 50 };
-const skillName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const sha256 = /^[0-9a-f]{64}$/;
 const reserved = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
 const invalidPathChars = /[\x00-\x1f\x7f\\:*?"<>|]/;
@@ -56,7 +55,7 @@ export function skillMetadata(entrypoint: Buffer, directory?: string) {
     if (yaml.errors.length || !isMap(yaml.contents)) throw new Error();
     const fields = yaml.toJS({ maxAliasCount: 100 }) as Record<string, unknown>;
     const { name, description } = fields;
-    if (typeof name !== "string" || !skillName.test(name) || name.length > 64)
+    if (typeof name !== "string" || !isSkillArtifactName(name))
       throw new PublicationError(422, "SKILL.md 的 name 必须是最多 64 个字符的小写字母、数字和连字符");
     if (typeof description !== "string" || !description.trim() || description.length > 1024 || description.includes("\0"))
       throw new PublicationError(422, "SKILL.md 的 description 必须包含 1 至 1024 个字符");
@@ -91,7 +90,7 @@ export function skillManifest(metadata: Pick<SkillManifest, "name" | "descriptio
 
 /** Ensures an artifact reference and its manifest cannot diverge. */
 export function validateManifest(value: SkillManifest, key?: string) {
-  if (value.format !== 1 || !skillName.test(value.name) || value.name.length > 64 ||
+  if (value.format !== 1 || typeof value.name !== "string" || !isSkillArtifactName(value.name) ||
       (key !== undefined && value.name !== key) ||
       typeof value.description !== "string" || !value.description.trim() || value.description.length > 1024 ||
       !Array.isArray(value.files) || !value.files.length || value.files.length > skillLimits.files ||

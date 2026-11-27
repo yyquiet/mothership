@@ -1,78 +1,62 @@
-import { Alert, Button, Card, Collapse, Descriptions, Empty, Space, Tag, Typography } from "antd";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ResourcePageProps } from "@mothership/publications/web";
-import type { McpConnection, McpPublishedConfig, McpTestReport, McpTestStage } from "../contracts";
+import { Alert, Button, Descriptions, Empty, Modal, Space, Tag, Typography } from "antd";
+import { useState } from "react";
+import type { McpConnection, McpField, McpPublishedConfig, McpTestReport, McpTestStage } from "../contracts";
 
 const phases: { key: McpTestStage; label: string }[] = [
-  { key: "connection", label: "连接 / 启动" }, { key: "initialize", label: "初始化" }, { key: "discovery", label: "工具发现" },
+  { key: "connection", label: "连接 / 进程启动" }, { key: "initialize", label: "MCP 初始化" }, { key: "discovery", label: "工具发现" },
 ];
-const phaseState = { pending: { color: "default", text: "待执行" }, passed: { color: "success", text: "通过" },
-  failed: { color: "error", text: "失败" } };
+const phaseState = { pending: { color: "default", text: "待执行" }, passed: { color: "success", text: "通过" }, failed: { color: "error", text: "失败" } };
 
-export function ToolList({ tools }: { tools: Extract<McpTestReport, { state: "passed" }>["tools"] }) {
-  if (!tools.length) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有发现工具"/>;
-  return <Collapse items={tools.map(tool => ({ key: tool.name,
-    label: <Typography.Text strong style={{ overflowWrap: "anywhere" }}>{tool.title || tool.name}</Typography.Text>,
-    children: <>
-      {tool.title && tool.title !== tool.name && <Typography.Paragraph code>{tool.name}</Typography.Paragraph>}
-      {tool.description && <Typography.Paragraph style={{ overflowWrap: "anywhere" }}>{tool.description}</Typography.Paragraph>}
-      <Typography.Text strong>输入 Schema</Typography.Text>
-      <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(tool.inputSchema, null, 2)}</pre>
-      {tool.outputSchema && <><Typography.Text strong>输出 Schema</Typography.Text>
-        <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(tool.outputSchema, null, 2)}</pre></>}
-    </>,
-  }))}/>;
+/** Displays a handshake report without offering to execute discovered tools. */
+export function TestStages({ result, running }: { result?: McpTestReport | null; running?: boolean }) {
+  return <Alert type={running ? "info" : result?.state === "passed" ? "success" : result?.state === "failed" ? "error" : "info"} showIcon
+    title={running || result?.state === "running" ? "正在测试配置…" : result?.state === "passed" ? "连接测试通过" : "连接测试失败"}
+    description={<div className="ms-mcp-stack"><Space wrap>{phases.map(({ key, label }) => {
+      const state = phaseState[result?.stages[key] ?? "pending"];
+      return <Tag key={key} color={state.color}>{label} · {state.text}</Tag>;
+    })}</Space>{result?.state === "failed" ? result.message : result?.state === "passed" ? `发现 ${result.tools.length} 个工具。` : "只进行握手和工具发现。"}</div>}/>;
 }
 
+/** Shows a fixed tool snapshot, with its schema in a read-only modal. */
+export function ToolList({ tools }: { tools: Extract<McpTestReport, { state: "passed" }>["tools"] }) {
+  const [selected, setSelected] = useState<string>();
+  const tool = tools.find(item => item.name === selected);
+  return <div className="ms-mcp-stack">
+    <Alert type="info" showIcon title="工具来自所选修订的测试快照。上游新增工具需要重新测试并发布。"/>
+    {tools.length ? tools.map(item => <div key={item.name} className="ms-mcp-tool">
+      <div><Typography.Text strong>{item.name}</Typography.Text><div>{item.description}</div></div>
+      <Button type="link" onClick={() => setSelected(item.name)}>详情</Button></div>)
+      : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚未发现工具"/>}
+    <Modal open={!!tool} title={`工具详情 · ${tool?.name ?? ""}`} onCancel={() => setSelected(undefined)}
+      footer={<Button onClick={() => setSelected(undefined)}>关闭</Button>}>
+      <p>{tool?.description}</p><Typography.Title level={5}>输入 Schema · 只读</Typography.Title>
+      <pre className="ms-mcp-wrap">{JSON.stringify(tool?.inputSchema, null, 2)}</pre>
+      {tool?.outputSchema && <><Typography.Title level={5}>输出 Schema</Typography.Title><pre className="ms-mcp-wrap">{JSON.stringify(tool.outputSchema, null, 2)}</pre></>}
+    </Modal></div>;
+}
+
+function displayFields(fields?: McpField[], legacy?: string[]) {
+  if (!fields) return legacy?.map(key => <div key={key}><code>{key}</code> <Tag>敏感值已配置</Tag></div>) ?? "—";
+  return fields.length ? fields.map((field, index) => <div key={field.name + index} className="ms-mcp-wrap"><code>{field.name}</code> · {
+    field.sensitive ? <Tag>{field.configured ? "敏感值已配置" : "敏感值未配置"}</Tag> : field.value}</div>) : "—";
+}
+
+/** Read-only connection summary, preserving old write-only projections. */
 export function ConnectionDetails({ config }: { config: McpConnection | McpPublishedConfig }) {
   if (config.transport === "unconfigured") return <Alert type="warning" showIcon title={config.message}/>;
   const rows = config.transport === "http" ? [
-    { label: "连接方式", children: "Streamable HTTP" },
-    { label: "端点", children: <span style={{ overflowWrap: "anywhere" }}>{config.url}{config.hasQuery && "（查询参数已隐藏）"}</span> },
-    { label: "Bearer 令牌", children: config.hasBearer ? "已配置" : "未配置" },
-    { label: "自定义请求头", children: config.headerNames.join("、") || "—" },
+    { label: "连接类型", children: "HTTP · Streamable HTTP" },
+    { label: "MCP 地址", children: <code className="ms-mcp-wrap">{config.url}</code> },
+    { label: "身份认证", children: config.auth === "bearer" || config.hasBearer ? `Bearer Token · ${config.hasBearer ? "已配置" : "未配置"}` : config.auth === "headers" ? "自定义请求头" : "无认证" },
+    { label: "其他请求头", children: displayFields(config.headers, config.headerNames) },
+    { label: "URL 参数", children: !config.query && config.hasQuery ? "敏感参数已配置" : displayFields(config.query) },
   ] : [
-    { label: "连接方式", children: "stdio（平台工具沙盒）" },
-    { label: "镜像", children: <span style={{ overflowWrap: "anywhere" }}>{config.image}</span> },
-    { label: "命令", children: <span style={{ overflowWrap: "anywhere" }}>{config.command}</span> },
-    { label: "参数数量", children: config.argumentCount },
-    { label: "环境变量", children: config.envNames.join("、") || "—" },
+    { label: "连接类型", children: "stdio · 平台工具沙盒" },
+    { label: "运行环境", children: config.environment === "default" ? "平台标准环境 · Node.js + Python / uv" : config.image },
+    { label: "启动命令", children: <code className="ms-mcp-wrap">{config.command}</code> },
+    { label: "参数", children: config.argsSensitive === false ? <code className="ms-mcp-wrap">{config.args?.join("\n") || "—"}</code> :
+      config.argumentCount ? `敏感参数已配置 · ${config.argumentCount} 项` : "未配置" },
+    { label: "环境变量", children: displayFields(config.env, config.envNames) },
   ];
-  return <Descriptions size="small" column={1} items={rows.map(row => ({ ...row, key: row.label }))}/>;
-}
-
-export function useMcpReport(api: ResourcePageProps["api"], path: string, revision?: number) {
-  const client = useQueryClient();
-  const key = [path, "mcp-report", revision];
-  const run = useMutation({ mutationFn: () => api<McpTestReport>(path, "POST", revision === undefined ? undefined : { revision }),
-    onSuccess: report => client.setQueryData(key, report), onSettled: () => client.invalidateQueries({ queryKey: key }),
-  });
-  const current = useQuery({ queryKey: key, queryFn: () => api<McpTestReport | null>(path),
-    refetchInterval: query => run.isPending || query.state.data?.state === "running" ? 1200 : false,
-  });
-  return { run, current };
-}
-
-/** Shows the last real handshake and discovered tool definitions for a candidate or version. */
-export function McpReport({ title, label, retryLabel, query, showTools = false }: {
-  title: string; label: string; retryLabel: string; query: ReturnType<typeof useMcpReport>; showTools?: boolean;
-}) {
-  const { run, current } = query;
-  const result = current.data, failure = run.error ?? current.error;
-  const busy = run.isPending || result?.state === "running";
-  return <Card size="small" title={title}>
-    <Space orientation="vertical" size={12} style={{ width: "100%" }}>
-      <Space size={8} wrap>
-        {phases.map(({ key, label: stage }) => {
-          const status = phaseState[result?.stages[key] ?? "pending"];
-          return <Tag key={key} color={status.color}>{stage} · {status.text}</Tag>;
-        })}
-      </Space>
-      {failure && <Alert type="error" showIcon title={failure.message}/>}
-      {result?.state === "failed" && <Alert type="error" showIcon title={result.message}/>}
-      {result?.state === "passed" && <Typography.Text type="secondary">发现 {result.tools.length} 个工具</Typography.Text>}
-      {showTools && result?.state === "passed" && <ToolList tools={result.tools}/>}
-      <Button loading={busy} onClick={() => run.mutate()}>{result?.state === "failed" ? retryLabel : label}</Button>
-    </Space>
-  </Card>;
+  return <Descriptions column={1} items={[...rows, { label: "服务凭据", children: "由平台托管，成员 DSH 只获得平台代理地址和工作台凭据。" }].map(row => ({ ...row, key: row.label }))}/>;
 }

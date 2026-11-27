@@ -1,10 +1,10 @@
 import type { Actor } from "@mothership/identity";
 import { createSystemPublications, PublicationError, type ResourceScope, type SystemPublicationDependencies } from "@mothership/publications";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import type { McpTestReport, McpTestStage, McpTestStages } from "../../contracts";
+import type { McpProcessReport, McpTestReport, McpTestStage, McpTestStages } from "../../contracts";
 import { connectMcp, discoverTools, McpUpstreamError } from "../adapters/streamable-http";
 import type { createMcpSandboxLeases } from "../adapters/tool-sandbox";
-import { isManaged, prepareConfig, summarize, type McpDefinition, type McpDraft } from "../definition";
+import { copyConfig, hasMissingValues, isManaged, prepareConfig, recoverPublicConfig, summarize, type McpConfig, type McpDefinition, type McpDraft, type McpStoredDraft } from "../definition";
 import type { createMcpRepository } from "../repositories/mcp";
 import { mcpSecrets } from "./secrets";
 
@@ -17,20 +17,39 @@ const noop = () => undefined;
 export function createMcpService(deps: SystemPublicationDependencies & { secret: string; runnerImage: string },
   repo: ReturnType<typeof createMcpRepository>, leases: ReturnType<typeof createMcpSandboxLeases>) {
   const secrets = mcpSecrets(deps.secret);
+  /** A missing ciphertext can supply public editing defaults, never previously stored secrets. */
+  async function readConfig(reference: McpStoredDraft, resourceId: string, connection: PostgresJsDatabase) {
+    const row = await repo.get(reference.configId, connection);
+    if (!row) return recoverPublicConfig(reference.connection);
+    if (row.resourceId !== resourceId) throw missingConfig();
+    return secrets.open(row.id, row.ciphertext);
+  }
+  /** Replaces only the old candidate inside the common publication transaction. */
+  async function saveConfig(config: McpConfig, resourceId: string, revision: number, connection: PostgresJsDatabase, candidate?: McpDraft) {
+    const id = crypto.randomUUID();
+    await repo.put({ id, resourceId, draftRevision: revision, ciphertext: secrets.seal(id, config) }, connection);
+    if (candidate && "configId" in candidate) await repo.removeConfig(candidate.configId, connection);
+    return { configId: id, connection: summarize(config) };
+  }
   const store = createSystemPublications<McpDraft, McpDefinition>({
     ...deps, kind: "mcp",
-    async prepareDraft(input, { resourceId, revision, entry, connection }) {
+    async copyVersionToDraft({ resourceId, revision, entry, connection }, version) {
+      if (!isManaged(version.definition)) throw missingConfig();
+      const source = await readConfig(version.definition, resourceId, connection);
+      const active = entry?.versions.find(item => item.id === entry.currentVersionId);
+      const current = active && !active.withdrawnAt && isManaged(active.definition)
+        ? await readConfig(active.definition, resourceId, connection) : undefined;
+      return saveConfig(copyConfig(source, current), resourceId, revision, connection, entry?.draft?.definition);
+    },
+    async prepareDraft(input, { resourceId, revision, entry, connection, operation }) {
+      // The converter has created an independent untested encrypted row in this transaction.
+      if (operation === "copyDraft" && "configId" in input) return input;
       if (!("transport" in input)) throw new PublicationError(422, "MCP connection settings are invalid");
       const candidate = entry?.draft?.definition;
       const active = entry?.versions.find(version => version.id === entry.currentVersionId)?.definition;
       const previousReference = candidate && "configId" in candidate ? candidate : isManaged(active) ? active : undefined;
-      const previous = previousReference ? await repo.get(previousReference.configId, connection) : null;
-      if (previous && previous.resourceId !== resourceId) throw missingConfig();
-      const config = prepareConfig(input, previous ? secrets.open(previous.id, previous.ciphertext) : undefined, deps.runnerImage);
-      const id = crypto.randomUUID();
-      await repo.put({ id, resourceId, draftRevision: revision, ciphertext: secrets.seal(id, config) }, connection);
-      if (candidate && "configId" in candidate) await repo.removeConfig(candidate.configId, connection);
-      return { configId: id, connection: summarize(config) };
+      const previous = previousReference && await readConfig(previousReference, resourceId, connection);
+      return saveConfig(prepareConfig(input, previous, deps.runnerImage), resourceId, revision, connection, candidate);
     },
     async preparePublish(draft, { resourceId, revision, connection }) {
       if (!("configId" in draft)) throw missingConfig();
@@ -60,7 +79,9 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
     const row = await repo.get(configId);
     if (!row) throw staleTest();
     const stages: McpTestStages = { connection: "pending", initialize: "pending", discovery: "pending" };
-    const base = { attemptId: crypto.randomUUID(), revision };
+    const previousReport = row[field];
+    const retries = previousReport?.state === "failed" ? (previousReport.retries ?? 0) + 1 : 0;
+    const base = { retries, attemptId: crypto.randomUUID(), revision };
     const report = () => ({ ...base, stages: { ...stages }, updatedAt: new Date().toISOString() });
     if (!await repo.report(configId, field, { ...report(), state: "running" })) throw staleTest();
     // The immutable connection ID cannot change under a test; a newer attempt may supersede this result.
@@ -75,9 +96,11 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
     const signal = AbortSignal.timeout(testTimeout);
     let connection: Awaited<ReturnType<typeof connectMcp>> | undefined;
     let result: McpTestReport;
+    let processReport: McpProcessReport | undefined;
     try {
       const config = secrets.open(configId, row.ciphertext);
-      connection = await connectMcp(config, leases, signal, advance);
+      if (hasMissingValues(config)) throw new McpUpstreamError("connection", "请重新填写缺失的服务凭据或参数，或明确移除该配置项。");
+      connection = await connectMcp(config, leases, signal, advance, report => { processReport = report; });
       const tools = await discoverTools(connection.client, config, signal);
       stages.discovery = "passed";
       result = { ...report(), state: "passed", tools };
@@ -86,6 +109,7 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
       stages[failed.stage] = "failed";
       result = { ...report(), state: "failed", message: failed.message };
     } finally { await connection?.close().catch(noop); }
+    if (processReport) result.process = processReport;
     await verify();
     if (!await writes || !await repo.report(configId, field, result, base.attemptId)) throw staleTest();
     return result;
@@ -100,6 +124,15 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
     item && isManaged(item.version.definition) ? item : null;
   return {
     store, entry,
+    async currentDiagnostics(actor: Actor) {
+      const entries = await store.list(actor);
+      const targets = entries.flatMap(entry => {
+        const version = entry.versions.find(item => item.id === entry.currentVersionId);
+        return version && isManaged(version.definition) ? [{ versionId: version.id, configId: version.definition.configId }] : [];
+      });
+      const reports = new Map((await repo.diagnostics(targets.map(item => item.configId))).map(row => [row.id, timely(row.diagnostic)]));
+      return targets.map(({ versionId, configId }) => ({ versionId, state: reports.get(configId)?.state ?? null }));
+    },
     async candidateStatus(actor: Actor, id: string) {
       const draft = (await entry(actor, id)).draft;
       return draft && "configId" in draft.definition ? timely((await repo.get(draft.definition.configId))?.tested ?? null) : null;
@@ -119,6 +152,19 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
       const row = await repo.get(configId);
       if (!row) throw missingConfig();
       return runTest(configId, row.draftRevision, "diagnostic", async () => undefined);
+    },
+    async credentialStatus(actor: Actor, id: string, versionId: string) {
+      const resource = await entry(actor, id);
+      const version = resource.versions.find(item => item.id === versionId);
+      if (!version) throw new PublicationError(404, "Version not found");
+      if (!isManaged(version.definition)) return { state: "unconfigured" };
+      const row = await repo.get(version.definition.configId);
+      if (!row || row.resourceId !== id) return { state: "unavailable" };
+      if (version.id === resource.currentVersionId) return { state: "configured" };
+      const current = resource.versions.find(item => item.id === resource.currentVersionId);
+      const live = current && isManaged(current.definition) ? await repo.get(current.definition.configId) : null;
+      const copy = copyConfig(secrets.open(row.id, row.ciphertext), live?.resourceId === id ? secrets.open(live.id, live.ciphertext) : undefined);
+      return { state: hasMissingValues(copy) ? "replaced" : "configured" };
     },
     async diagnosticStatus(actor: Actor, id: string, versionId: string) {
       const item = (await entry(actor, id)).versions.find(version => version.id === versionId);

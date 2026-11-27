@@ -80,6 +80,8 @@ DSH 沙盒运行在 `sandbox-node` 内部的 Docker 网络中。节点启动脚�
 - `MOTHERSHIP_SKILL_ARTIFACT_DIR`：源码模式的持久制品路径，默认 `data/skills`；完整模式固定挂载 Skill 具名卷到 `/data/skills`。反向代理的请求体上限须至少 256 MiB，覆盖 200 MiB 批量文件及封装开销。
 - `MOTHERSHIP_MCP_RUNNER_IMAGE`：默认 `mothership-mcp-runner:1.0.0`，由 `packages/mcp/runner` 构建，内置 Node 与 uv。脚本将默认镜像导入工具节点；自定义环境须保留同一 runner 启动协议并预先导入所有工具节点。HTTP 端点、认证、stdio 命令/参数/环境变量在系统管理页配置。不要把主机 localhost 写为容器内可访问的上游地址。
 
+运行与诊断页的退出码、有限 stderr 类别依赖匹配当前源码的 runner `/diagnostics` 协议。升级时重建并导入所有工具节点，只有宿主上构建镜像还不够；现有旧实例不会自动变更。自定义/旧 runner 缺少该诊断协议时，连接握手仍可工作，界面显示无退出码或诊断记录。结束运行会话不等于停用 MCP；阻止后续使用需要停用或撤权。
+
 默认绑定适用于主机上的 TLS 反向代理。入口代理要覆盖客户端伪造的转发 IP 头。只运行一个 Mothership 实例；当前 MCP 会话保存在单进程内存中，尚不支持多副本共享会话。升级前备份数据库和节点数据；生产可设置 `APP_IMAGE`、`WEB_IMAGE`、`CLUSTER_IMAGE`、`CLUSTER_INIT_IMAGE`、`DSH_IMAGE` 为自己的版本标签并发布到镜像仓库，逐环境验证后使用 digest 固定。此方案是单机部署，容量不等价于多节点高可用。
 
 ## 工作台与企业资源
@@ -132,7 +134,7 @@ LiteLLM 固定使用 1.93.0，Compose 同时只读挂载 `deploy/litellm.yaml` �
 
 备份 LiteLLM 可使用 `docker compose ... exec -T litellm-db pg_dump -U litellm -Fc litellm`；供应商配置与 Key 在数据库中加密，私有密钥需独立安全保存。连接、流式回复和用量计费均可从「模型网关」测试，测试通过后台的系统身份执行，产生的供应商费用归系统测试，不消耗个人配额；DSH 正常调用前需在个人配额设置预算；暂停 / 预算不足时优先检查账号预算和同步错误。LiteLLM 费用及日志异步入账，短时间并发或正在执行的请求可能超出预算；不要将界面余额解释为精确预扣费。
 
-Skill 制品必须与控制层 PostgreSQL 协调停写并同时备份、恢复，不能仅恢复摘要清单。完整模式备份 `SKILL_ARTIFACT_VOLUME`，源码模式备份 `MOTHERSHIP_SKILL_ARTIFACT_DIR`。迁移 `0013` 将原组织资源转为系统资源并保守收窄授权；`0014` 增加 MCP 加密配置与持久租约。升级后核查原指定成员资源（默认无授权），旧 MCP 需重新配置；key 冲突及版本兼容见[系统资源](../arch/system-resources.md)。
+Skill 制品必须与控制层 PostgreSQL 协调停写并同时备份、恢复，不能仅恢复摘要清单。完整模式备份 `SKILL_ARTIFACT_VOLUME`，源码模式备份 `MOTHERSHIP_SKILL_ARTIFACT_DIR`。迁移 `0013` 将原组织资源转为系统资源并保守收窄授权；`0014` 增加 MCP 加密配置与持久租约；`0015` 为版本增加可空更新说明；`0016` 为新的操作记录保存操作者及目标版本、授权或启停摘要，旧记录保留未知详情。旧 MCP 私密配置不会因新增普通/敏感分类自动公开，历史复制仍需检查凭据并重新测试。升级后核查原指定成员资源（默认无授权），旧 MCP 需重新配置；key 冲突及版本兼容见[系统资源](../arch/system-resources.md)。
 
 备份 PostgreSQL 可使用 `docker compose ... exec -T postgres pg_dump -U mothership -Fc <数据库名>`。Cluster SQLite 和 OpenSandbox SQLite 使用在线一致性备份，或停止写入后连同其 WAL 一起复制；节点 Docker 数据必须先停止节点，再备份整个 Docker 卷和工作区卷。恢复时同时还原数据库、节点 Docker 数据、OpenSandbox SQLite 与原密钥，避免逻辑绑定指向已不存在的容器。
 

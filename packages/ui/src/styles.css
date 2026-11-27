@@ -66,3 +66,24 @@ button, input, textarea, select { font: inherit; }
 .ms-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 12px; }
 .ms-form-grid .ant-input-number { width: 100%; }
 .ant-drawer-body .ant-alert + .ant-form-item, .ant-modal-body .ant-radio-group + .ant-alert { margin-top: 16px; }
+
+.ms-resource-drawer .ant-drawer-body { padding: 0; }
+.ms-resource-detail-heading { display: flex; align-items: flex-start; gap: 24px; padding: 24px; border-bottom: 1px solid var(--ms-divider); }
+.ms-resource-detail-title { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.ms-resource-detail-title .ant-typography { margin: 0; }
+.ms-resource-detail-actions { justify-content: flex-end; }
+.ms-resource-detail-content { padding: 0 24px 24px; }
+.ms-resource-detail-content > .ant-tabs > .ant-tabs-nav { margin-bottom: 24px; }
+.ms-resource-summary { display: flex; flex-wrap: wrap; gap: 32px; margin: 24px 0; }
+.ms-resource-summary strong { display: block; font-size: 24px; font-weight: 600; }
+.ms-resource-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.ms-resource-history-entry { display: flex; gap: 20px; align-items: flex-start; padding-bottom: 12px; border-bottom: 1px solid var(--ms-divider); }
+.ms-resource-instructions { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
+.ms-resource-grant-organizations { display: flex; flex-wrap: wrap; gap: 12px 20px; width: 100%; }
+@media (max-width: 760px) {
+  .ms-resource-detail-heading { flex-wrap: wrap; gap: 16px; padding: 16px; }
+  .ms-resource-detail-actions { width: 100%; justify-content: flex-start; }
+  .ms-resource-detail-content { padding: 0 16px 16px; }
+  .ms-resource-columns { grid-template-columns: 1fr; }
+  .ms-resource-summary { gap: 20px; }
+}

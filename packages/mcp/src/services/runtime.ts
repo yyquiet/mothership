@@ -1,3 +1,4 @@
+import { readMcpJson } from "../adapters/json";
 import { createHash } from "node:crypto";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -34,29 +35,6 @@ const forbidden = () => Response.json({ error: "MCP resource not available" }, {
 const missing = () => Response.json({ error: "MCP session not found" }, { status: 404 });
 const unavailable = () => Response.json({ error: "MCP service unavailable" }, { status: 502 });
 const digest = (input: string) => createHash("sha256").update(input).digest("hex");
-
-/** Reads an initialization message without allowing an unbounded body before allocating a sandbox. */
-export async function readMcpJson(request: Request, limit: number) {
-  const reader = request.body?.getReader();
-  if (!reader) throw new Error("JSON body required");
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  const pieces: string[] = [];
-  let bytes = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > limit) {
-        void reader.cancel().catch(() => undefined);
-        throw new Error("Body too large");
-      }
-      pieces.push(decoder.decode(value, { stream: true }));
-    }
-    pieces.push(decoder.decode());
-    return JSON.parse(pieces.join("")) as unknown;
-  } finally { reader.releaseLock(); }
-}
 
 /** Mediates private upstream MCP sessions and continuously applies current workspace and Agent permissions. */
 export function createMcpRuntime({ access, authorizeAgent }: Dependencies, service: ReturnType<typeof createMcpService>,
@@ -115,6 +93,12 @@ export function createMcpRuntime({ access, authorizeAgent }: Dependencies, servi
 
   return {
     reconcile,
+    sessionCount: (versionId: string) => [...sessions.values()].filter(session => session.versionId === versionId).length,
+    async stopSessions(versionId: string) {
+      const selected = [...sessions.values()].filter(session => session.versionId === versionId);
+      await Promise.all(selected.map(end));
+      return { ended: selected.length };
+    },
     async close() {
       stopped = true;
       for (const pending of initializing.keys()) pending.abort();

@@ -46,3 +46,30 @@ test("private authentication values remain protected when supplied in compound f
   expect(containsSecrets({ transport: "stdio", environment: "default", image: "trusted:1", command: "node",
     args: ["-H", "Authorization: Bearer dummy-private-secret"], env: {} }, { text: "dummy-private-secret" })).toBeTrue();
 });
+
+test("HTTP authentication rejection records a reachable endpoint and hides the upstream error body", async () => {
+  const phases: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("example-private-upstream-error", { status: 401 }) });
+  try {
+    await expect(connectMcp({ transport: "http", url: server.url.href, headers: {} },
+      {} as ReturnType<typeof createMcpSandboxLeases>, new AbortController().signal, stage => phases.push(stage)))
+      .rejects.toMatchObject({ stage: "initialize", message: "上游拒绝认证，请核对服务凭据与访问权限。" });
+    expect(phases).toEqual(["connection"]);
+  } finally { await server.stop(true); }
+});
+
+test("explicit none omits stored credentials from an actual HTTP handshake", async () => {
+  let sent: Headers | undefined;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    sent = request.headers;
+    return new Response(null, { status: 401 });
+  } });
+  try {
+    await expect(connectMcp({ transport: "http", url: server.url.href, auth: "none", bearer: "obsolete",
+      headers: { "X-API-Key": "old", "X-Tenant": "east" } }, {} as ReturnType<typeof createMcpSandboxLeases>,
+      new AbortController().signal)).rejects.toThrow();
+    expect(sent?.get("authorization")).toBeNull();
+    expect(sent?.get("x-api-key")).toBeNull();
+    expect(sent?.get("x-tenant")).toBe("east");
+  } finally { await server.stop(true); }
+});

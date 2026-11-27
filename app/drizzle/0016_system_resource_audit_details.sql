@@ -1,0 +1,1 @@
+ALTER TABLE "system_publication_events" ADD COLUMN "details" jsonb;

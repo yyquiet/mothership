@@ -21,6 +21,16 @@ export type LegacySkillDefinition = {
 /** Both artifact packages and read-only legacy publications can be consumed by DSH. */
 export type SkillDefinition = SkillManifest | LegacySkillDefinition;
 
+/** Native DSH package names accept single hyphens between alphanumeric components. */
+export function isSkillArtifactName(name: string) {
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && name.length <= 64;
+}
+
+/** Migration-era resource keys can be broader than native Skill package names. */
+export function skillArtifactName(key: string, resourceId: string) {
+  return isSkillArtifactName(key) ? key : "legacy-" + resourceId.replaceAll("-", "");
+}
+
 /** Detects artifact publications without importing server code into the UI. */
 export function isSkillManifest(definition: SkillDefinition): definition is SkillManifest {
   return "format" in definition && definition.format === 1;
@@ -38,7 +48,7 @@ export type SkillInspection = {
     id: string;
     name: string;
     manifest: SkillManifest;
-    existing: { id: string; revision: number } | null;
+    existing: { id: string; revision: number; hasDraft: boolean } | null;
     diff: { added: string[]; changed: string[]; removed: string[] };
     unchanged: boolean;
   }[];
@@ -48,5 +58,5 @@ export type SkillInspection = {
 /** Independent result for one explicitly selected package. */
 export type SkillImportResult = { id: string } & (
   { status: "created" | "updated" | "unchanged"; resourceId: string } |
-  { status: "failed"; error: string }
+  { status: "failed"; error: string; reinspectionRequired?: boolean }
 );

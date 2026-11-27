@@ -1,0 +1,1 @@
+ALTER TABLE "system_resource_versions" ADD COLUMN "notes" text;
