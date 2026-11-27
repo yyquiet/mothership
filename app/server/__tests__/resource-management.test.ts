@@ -148,6 +148,28 @@ test.skipIf(!database)("repeated initialization preserves edited defaults, crede
   await call("/api/runtime/nodes/default-node", "PATCH", { active: true });
 });
 
+test.skipIf(!database)("default tool node is named tools-sandbox-node and preserves its editable builtin identity", async () => {
+  const provider = nativeNode(); providers.push(provider);
+  const cluster = createCluster({ url: upstream, key: "resource-integration-key", poolId: "default", cpu: 1, memoryMb: 1024, diskGb: 5, relaySecret: "test" });
+  const defaults = createSandboxesModule({ db: database!.db, identity: f.identity, cluster, image: "trusted", persistent: true,
+    poolId: "default", nodeId: "default-node" });
+  const request = (path: string, method = "GET", body?: unknown) => f.request(defaults.plugin, path, { method, body, cookie: f.cookie });
+  const options = { url: upstream, key: "resource-integration-key", kind: "tool" as const, poolId: "tool-default", nodeId: "tool-local-node",
+    nodeUrl: provider.server.url.origin, nodeKey: "provider-test", workspaceRoot: "/workspace" };
+  try {
+    await initializeBuiltinResources(options);
+    const nodes = await (await request("/api/sandbox-resources/pools/tool-default/nodes")).json();
+    expect(nodes.find((node: any) => node.id === options.nodeId)).toMatchObject({ name: "tools-sandbox-node", protected: true, maxSandboxes: 10 });
+    expect((await request("/api/runtime/nodes/" + options.nodeId + "/instances")).status).toBe(404);
+    expect((await request("/api/sandbox-resources/nodes/" + options.nodeId, "DELETE")).status).toBe(409);
+    const edited = await request("/api/sandbox-resources/nodes/" + options.nodeId, "PATCH", { name: "Edited tools node", maxSandboxes: 7, active: false });
+    expect(edited.status).toBe(200);
+    expect(await edited.json()).toMatchObject({ protected: true, name: "Edited tools node", maxSandboxes: 7, active: false });
+    await initializeBuiltinResources(options);
+    expect(await (await raw("/api/v1/servers/" + options.nodeId)).json()).toMatchObject({ name: "Edited tools node", maxSandboxes: 7, status: "draining" });
+  } finally { await raw("/api/v1/servers/" + options.nodeId, "DELETE"); }
+});
+
 test.skipIf(!database)("ordinary nodes in built-in pools remain removable and duplicate connections cannot cross pools", async () => {
   const provider = nativeNode(); providers.push(provider);
   const created = await call("/api/sandbox-resources/nodes", "POST", { poolId: "tool-default", name: "Additional node",

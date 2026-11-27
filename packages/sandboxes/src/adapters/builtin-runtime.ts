@@ -80,7 +80,7 @@ export async function initializeBuiltinResources(options: BuiltinPoolOptions & {
     if (nodes.some(node => nodeConnectionOrigin(node.baseUrl) === origin))
       throw new WorkspaceError(409, "内置节点连接地址已登记，请核实节点标识和部署配置。");
     try {
-      await api("/api/v1/servers", "POST", { id: options.nodeId, pool_id: options.poolId, name: "内置节点",
+      await api("/api/v1/servers", "POST", { id: options.nodeId, pool_id: options.poolId, name: runtimePolicies[options.kind ?? "workspace"].nodeName,
         base_url: options.nodeUrl, api_key: options.nodeKey, workspace_root: options.workspaceRoot, max_sandboxes: 10 });
     } catch {
       nodes = nodesSchema.parse(await api("/api/v1/servers"));

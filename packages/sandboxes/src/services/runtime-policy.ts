@@ -5,8 +5,8 @@ export type RuntimeKind = "workspace" | "tool";
 
 /** Bootstrap defaults belong to the application, not the generic Cluster service. */
 export const runtimePolicies = {
-  workspace: { tag: "usage:workspace", leaseSeconds: 2592000, maxLeaseSeconds: 94608000 },
-  tool: { tag: "usage:tool", leaseSeconds: 1800, maxLeaseSeconds: 7200 },
+  workspace: { tag: "usage:workspace", nodeName: "内置节点", leaseSeconds: 2592000, maxLeaseSeconds: 94608000 },
+  tool: { tag: "usage:tool", nodeName: "tools-sandbox-node", leaseSeconds: 1800, maxLeaseSeconds: 7200 },
 } as const;
 
 /** Compares registered endpoints by canonical HTTP origin and omits credentials and URL paths from DTOs. */
