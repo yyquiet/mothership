@@ -59,6 +59,8 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
       return publicModel(row);
     },
     async update(actor: Actor, id: string, input: { name?: string; config?: GatewayModelConfig; apiKey?: string; organizationIds?: string[] | null; enabled?: boolean }) {
+      if (input.organizationIds !== undefined && [input.name, input.config, input.apiKey, input.enabled].some((value) => value !== undefined))
+        throw new GatewayError(422, "组织授权必须单独保存。请刷新页面后再编辑模型配置。");
       const ids = input.organizationIds === undefined ? undefined : await scope(actor, input.organizationIds);
       let result = await repository.locked(["model:" + id], async tx => {
         const row = await tx.model(id); if (!row) throw new GatewayError(404, "模型不存在。");

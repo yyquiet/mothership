@@ -1,9 +1,10 @@
 import { afterAll, expect, test } from "bun:test";
 import { createModelsModule } from "@mothership/models";
+import type { GatewayModel, QuotaAccount } from "@mothership/models/contracts";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { enterpriseFixture } from "./enterprise-fixture";
-import { gatewayModel } from "../../../packages/models/db/schema";
+import { gatewayCredential, gatewayModel } from "../../../packages/models/db/schema";
 import { eq } from "drizzle-orm";
 
 const database = process.env.MOTHERSHIP_TEST_DATABASE_URL ? openDatabase(process.env.MOTHERSHIP_TEST_DATABASE_URL) : null;
@@ -54,28 +55,91 @@ test.skipIf(!database)("system model creation encrypts write-only credentials an
   expect((await fixture.request(app, `/api/model-gateway/models/${record.id}/enable`, { cookie: fixture.cookie, body: {} })).status).toBe(409);
 });
 
-test.skipIf(!database)("a model defaults to no authorization and explicit removal preserves the active tested revision", async () => {
+test.skipIf(!database)("enabled models with no grants reject valid workspace credentials until authorized", async () => {
   if (!database) return;
   const fixture = await enterpriseFixture(database.db);
-  const models = createModelsModule({ db: database.db, identity: fixture.identity, access: async () => null,
-    gateway: null, management: { secret: "test-configuration-encryption-secret", directory: fixture.identity.directory,
-      runtimeReference: () => null, runtimeScope: async () => null } });
-  const app = createApp(fixture.identity.plugin, models.plugin);
-  const cookie = fixture.cookie;
-  const created = await fixture.request(app, "/api/model-gateway/models", { cookie, body: {
-    name: "Ungranted", alias: "ungranted-" + crypto.randomUUID(), config: configuration, apiKey: "provider-secret",
+  const workspace = "model-test-workspace-" + crypto.randomUUID();
+  const alias = "ungranted-" + crypto.randomUUID();
+  const completions: string[] = [];
+  const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/v2/user/info") return Response.json({ user_id: url.searchParams.get("user_id"), spend: 0 });
+    if (url.pathname === "/spend/logs/v2") return Response.json({ data: [], page: 1, page_size: 100, total: 0, total_is_capped: false });
+    if (url.pathname === "/key/generate") return Response.json({ key: "sk-fixture-" + crypto.randomUUID() });
+    if (url.pathname === "/v1/chat/completions") {
+      const body = await request.json() as { model: string; stream?: boolean };
+      completions.push(body.model);
+      if (body.stream) return new Response('data: {"choices":[{"delta":{"content":"OK"}}]}\n\n' +
+        'data: {"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\ndata: [DONE]\n\n', {
+        headers: { "Content-Type": "text/event-stream" },
+      });
+      return Response.json({ choices: [{ message: { content: "OK" } }], usage: { prompt_tokens: 3, completion_tokens: 1 } });
+    }
+    if (["/model/new", "/model/delete", "/key/delete", "/user/update", "/key/update"].includes(url.pathname)) return Response.json({});
+    return new Response(null, { status: 404 });
   } });
-  expect(created.status).toBe(200);
-  const record = await created.json() as { id: string; organizationIds: string[] };
-  expect(record.organizationIds).toEqual([]);
-  const [row] = await database.db.select().from(gatewayModel).where(eq(gatewayModel.id, record.id));
-  await database.db.update(gatewayModel).set({ enabled: true, activeConfig: row!.config, activeRevision: row!.revision, testedRevision: row!.revision })
-    .where(eq(gatewayModel.id, record.id));
-  expect(await models.visible(fixture.scope, record.id)).toBeNull();
-  const cleared = await fixture.request(app, `/api/model-gateway/models/${record.id}/organizations`, { cookie, method: "PATCH", body: { organizationIds: [] } });
-  expect(cleared.status).toBe(200);
-  const [updated] = await database.db.select().from(gatewayModel).where(eq(gatewayModel.id, record.id));
-  expect(updated).toMatchObject({ organizationIds: [], enabled: true, activeRevision: row!.revision, testedRevision: row!.revision });
+  try {
+    const models = createModelsModule({ db: database.db, identity: fixture.identity, access: async () => null,
+      gateway: { baseURL: new URL("/v1/", proxy.url), key: "sk-test-management", aliases: new Set() },
+      management: { secret: "test-configuration-encryption-secret", directory: fixture.identity.directory,
+        runtimeReference: (request) => request.headers.get("X-Test-Workspace"),
+        runtimeScope: async (reference) => reference === workspace ? fixture.scope : null },
+    });
+    const app = createApp(fixture.identity.plugin, models.plugin);
+    const cookie = fixture.cookie;
+    const create = await fixture.request(app, "/api/model-gateway/models", { cookie, body: {
+      name: "Ungranted", alias, config: configuration, apiKey: "provider-secret",
+    } });
+    expect(create.status).toBe(200);
+    const record = await create.json() as GatewayModel;
+    expect(record.organizationIds).toEqual([]);
+    const path = `/api/model-gateway/models/${record.id}`;
+    const tested = await fixture.request(app, path + "/test", { cookie, body: {} });
+    expect(tested.status).toBe(200);
+    expect(await tested.json()).toMatchObject({ ok: true });
+    const enabled = await fixture.request(app, path + "/enable", { cookie, body: {} });
+    expect(enabled.status).toBe(200);
+    expect(await enabled.json()).toMatchObject({ organizationIds: [], enabled: true, activeRevision: record.revision, testStatus: "verified" });
+
+    const mine = await fixture.request(app, "/api/model-gateway/mine", { cookie: await fixture.signInMember() });
+    expect(mine.status).toBe(200);
+    const { quota } = await mine.json() as { quota: QuotaAccount };
+    expect((await fixture.request(app, "/api/model-gateway/quotas/batch", { cookie, method: "PATCH", body: { ids: [quota.id], budget: 10 } })).status).toBe(200);
+    const { key } = await models.runtime!(fixture.scope, new Request("http://localhost/runtime", { headers: { "X-Test-Workspace": workspace } }));
+    const complete = () => fixture.request(app, `/api/runtime/models/${record.id}/chat/completions`, { bearer: key,
+      body: { model: record.alias, messages: [{ role: "user", content: "OK" }] } });
+    const patch = (suffix: string, body: unknown) => fixture.request(app, path + suffix, { cookie, method: "PATCH", body });
+    const denied = async (callCount: number) => {
+      const result = await complete();
+      expect(result.status).toBe(403);
+      expect(await result.json()).toMatchObject({ error: expect.stringContaining("未向当前组织授权") });
+      expect(completions).toHaveLength(callCount);
+    };
+    const before = completions.length;
+    await denied(before);
+    expect((await patch("/organizations", { organizationIds: [fixture.scope.organizationId] })).status).toBe(200);
+    const granted = await complete();
+    expect(granted.status).toBe(200);
+    expect(await granted.text()).toContain("OK");
+    expect(completions).toHaveLength(before + 1);
+    const cleared = await patch("/organizations", { organizationIds: [] });
+    expect(cleared.status).toBe(200);
+    expect(await cleared.json()).toMatchObject({ organizationIds: [], enabled: true, activeRevision: record.revision,
+      revision: record.revision, testStatus: "verified" });
+    await denied(before + 1);
+
+    for (const stale of [{ name: "Stale name" }, { config: configuration }, { apiKey: "" }, { enabled: false }]) {
+      expect((await patch("", { ...stale, organizationIds: null })).status).toBe(422);
+    }
+    const renamed = await patch("", { name: "Configuration only" });
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).toMatchObject({ name: "Configuration only", organizationIds: [], enabled: true, testStatus: "verified" });
+    await denied(before + 1);
+  } finally {
+    proxy.stop(true);
+    await database.db.delete(gatewayCredential).where(eq(gatewayCredential.workspaceRef, workspace));
+    await database.db.delete(gatewayModel).where(eq(gatewayModel.alias, alias));
+  }
 });
 
 test.skipIf(!database)("aggregate reporting validates dates and forbids personal query impersonation before contacting LiteLLM", async () => {
