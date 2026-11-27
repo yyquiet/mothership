@@ -4,8 +4,9 @@ import { createMcpModule } from "@mothership/mcp";
 import { createSkillsModule } from "@mothership/skills";
 import { createModelsModule } from "@mothership/models";
 import { createWorkbench } from "./workbench/gateway";
-import { credentialInstance, planMemberWorkspaces, createCluster, createSandboxesModule } from "@mothership/sandboxes";
-import { mcpEndpoints, modelGatewayConfig, runtimeOrigin, sandboxConfig } from "./config";
+import { credentialInstance, planMemberWorkspaces, createCluster, createSandboxesModule, createToolSandboxRuntime } from "@mothership/sandboxes";
+import type { ResourceDependencyImpact } from "@mothership/publications/contracts";
+import { modelGatewayConfig, runtimeOrigin, sandboxConfig, systemResourceConfig } from "./config";
 import { createIdentityModule } from "@mothership/identity";
 import { createApp } from "./app";
 import { openDatabase } from "./db/database";
@@ -19,6 +20,7 @@ if (!DATABASE_URL || !BETTER_AUTH_SECRET || !MOTHERSHIP_URL) {
 const { db, client } = openDatabase(DATABASE_URL);
 const identity = createIdentityModule({ db, memberLifecycle: planMemberWorkspaces, secret: BETTER_AUTH_SECRET, baseURL: MOTHERSHIP_URL });
 const settings = sandboxConfig();
+const resources = systemResourceConfig();
 const resourceOrigin = runtimeOrigin();
 const sandboxes = settings ? createSandboxesModule({ db, identity, ...settings, cluster: createCluster({ ...settings, relaySecret: BETTER_AUTH_SECRET, resourceOrigin }) }) : null;
 const access = async (request: Request) => {
@@ -30,9 +32,22 @@ const models = createModelsModule({ db, identity, access, gateway: modelGatewayC
   runtimeReference: request => credentialInstance(BETTER_AUTH_SECRET, request.headers.get("Authorization")),
   runtimeScope: async reference => sandboxes ? sandboxes.service.runtimeScope(reference) : null,
 } });
-const skills = createSkillsModule({ db, identity });
-const mcp = createMcpModule({ db, identity, access, endpoints: mcpEndpoints() });
-const agents = createAgentsModule({ db, identity, models, skills, mcp });
+const skills = createSkillsModule({ db, identity, access, artifactRoot: resources.artifactRoot,
+  allowRuntimeVersion: (scope, versionId): Promise<boolean> => agents.canUseSkillVersion(scope, versionId),
+  dependencyImpact: (actor, versionIds, proposed, connection): Promise<ResourceDependencyImpact[]> =>
+    agents.dependencyImpact(actor, "skill", versionIds, proposed, connection),
+});
+const toolRuntime = settings ? createToolSandboxRuntime({ url: settings.url, key: settings.key, poolId: settings.toolPoolId }) : undefined;
+const mcp = createMcpModule({ db, identity, access, secret: BETTER_AUTH_SECRET, runnerImage: resources.mcpRunnerImage,
+  toolRuntime: toolRuntime && { ...toolRuntime, async launch(input) {
+    await sandboxes!.initialize();
+    return toolRuntime.launch(input);
+  } },
+  authorizeAgent: (scope, agentVersionId, mcpVersionId): Promise<boolean> => agents.canUseMcp(scope, agentVersionId, mcpVersionId),
+  dependencyImpact: (actor, kind, versionIds, proposed): Promise<ResourceDependencyImpact[]> =>
+    agents.dependencyImpact(actor, kind, versionIds, proposed),
+});
+const agents = createAgentsModule({ db, identity, skills, mcp });
 const integration = createDshIntegration({ access, models, skills, mcp, agents });
 const domain = process.env.WORKBENCH_DOMAIN;
 const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
@@ -43,7 +58,8 @@ const workbench = domain && sandboxes && settings ? createWorkbench({
   relaySecret: BETTER_AUTH_SECRET,
 }) : null;
 const app = createApp(identity.plugin, models.plugin, skills.plugin, mcp.plugin, agents.plugin, integration, ...(sandboxes ? [sandboxes.plugin] : []),
-  ...(workbench ? [workbench.plugin] : [])).listen({ hostname: process.env.HOST ?? "127.0.0.1", port });
+  ...(workbench ? [workbench.plugin] : [])).listen({ hostname: process.env.HOST ?? "127.0.0.1", port,
+    maxRequestBodySize: resources.maxRequestBodySize });
 console.info("Mothership listening on %s", app.server?.url);
 const workbenchServer = workbench?.start({ hostname: process.env.HOST ?? "127.0.0.1", port: webPort });
 let after: string | undefined;
@@ -63,10 +79,20 @@ const modelWorker = setInterval(() => {
     .finally(() => { modelReconciliation = undefined; });
 }, 10_000);
 modelWorker.unref();
+let mcpReconciliation: Promise<void> | undefined;
+const mcpWorker = setInterval(() => {
+  if (mcpReconciliation) return;
+  mcpReconciliation = mcp.reconcile().catch(() => console.warn("MCP sandbox reconciliation will retry"))
+    .finally(() => { mcpReconciliation = undefined; });
+}, 10_000);
+mcpWorker.unref();
 const stop = async () => {
   if (worker) clearInterval(worker);
   clearInterval(modelWorker);
-  await Promise.all([reconciliation, modelReconciliation, app.stop(), workbenchServer?.stop()]);
+  clearInterval(mcpWorker);
+  // Closing MCP ends SSE streams that the HTTP server otherwise waits for during shutdown.
+  const mcpClosing = mcp.close();
+  await Promise.all([reconciliation, modelReconciliation, mcpReconciliation, mcpClosing, app.stop(), workbenchServer?.stop()]);
   await client.end();
 };
 process.once("SIGTERM", stop);

@@ -5,14 +5,13 @@
   "description": "定制 Agent 定义、版本及依赖校验",
   "exports": {
     ".": "./src/index.ts",
-    "./web": "./web/index.tsx"
+    "./web": "./web/index.tsx",
+    "./contracts": "./contracts.ts"
   },
   "dependencies": {
-    "@mothership/models": "workspace:*",
-    "@mothership/mcp": "workspace:*",
-    "@mothership/skills": "workspace:*",
     "@mothership/publications": "workspace:*",
-    "elysia": "1.4.28"
+    "elysia": "1.4.28",
+    "@mothership/ui": "workspace:*"
   },
   "peerDependencies": {
     "react": "^19",

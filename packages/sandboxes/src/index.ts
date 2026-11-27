@@ -8,7 +8,8 @@ import type { SandboxDependencies } from "./types";
 
 export { planMemberWorkspaces } from "./repositories/workspaces";
 export { WorkspaceError } from "./types";
-export { createCluster, type Cluster } from "./adapters/cluster";
+export { createCluster, ClusterError, type Cluster } from "./adapters/cluster";
+export { createToolSandboxRuntime, type ToolSandboxAllocation, type ToolSandboxRuntime } from "./adapters/tool-sandbox";
 export { credentialInstance, resourceKey } from "./adapters/resource-key";
 export { relayKey } from "./adapters/relay-key";
 export { initializeBuiltinPool, initializeBuiltinResources } from "./adapters/builtin-runtime";

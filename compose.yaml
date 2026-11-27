@@ -28,7 +28,10 @@ services:
       DATABASE_URL: postgres://mothership:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mothership}
       CLUSTER_URL: http://sandbox-cluster:8080
       LITELLM_URL: http://model-gateway:4000/v1/
-      MOTHERSHIP_MCP_ENDPOINTS: ${CONTAINER_MCP_ENDPOINTS:?run scripts/stack configure}
+      MOTHERSHIP_SKILL_ARTIFACT_DIR: /data/skills
+      MOTHERSHIP_MCP_RUNNER_IMAGE: ${MOTHERSHIP_MCP_RUNNER_IMAGE:-mothership-mcp-runner:1.0.0}
+    volumes:
+      - skill-artifacts:/data/skills
     restart: unless-stopped
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -57,3 +60,8 @@ services:
       interval: 5s
       timeout: 3s
       retries: 15
+
+volumes:
+  skill-artifacts:
+    external: ${SKILL_ARTIFACT_EXTERNAL_VOLUME:-false}
+    name: ${SKILL_ARTIFACT_VOLUME:-${COMPOSE_PROJECT_NAME:-mothership}-skills}

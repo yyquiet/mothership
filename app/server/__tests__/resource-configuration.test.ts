@@ -29,6 +29,8 @@ test("deployment config provides distinct builtin node identities, credentials, 
     NODE_KEY:"workspace_test_key",TOOL_NODE_KEY:"tool_test_key" }, async directory => {
     const app=envValues(await Bun.file(join(directory,"deploy/app.env")).text());
     expect(app).toMatchObject({CLUSTER_POOL:"workspaces",CLUSTER_NODE:"workspace-node",TOOL_CLUSTER_POOL:"tools",TOOL_CLUSTER_NODE:"tool-node"});
+    expect(app).toMatchObject({MOTHERSHIP_SKILL_ARTIFACT_DIR:"data/skills",MOTHERSHIP_MCP_RUNNER_IMAGE:"mothership-mcp-runner:1.0.0"});
+    expect(app).not.toHaveProperty("MOTHERSHIP_MCP_ENDPOINTS");
     expect(app).not.toHaveProperty("TOOL_NODE_KEY");
     const tool=await Bun.file(join(directory,"deploy/private/tool-sandbox.toml")).text();
     expect(tool).toContain('api_key = "tool_test_key"');

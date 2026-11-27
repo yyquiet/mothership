@@ -1,3 +1,15 @@
+import { resolve } from "node:path";
+
+/** Resolves persistent resource storage and the trusted stdio runner image before startup. */
+export function systemResourceConfig(input: Record<string, string | undefined> = process.env) {
+  const artifactPath = input.MOTHERSHIP_SKILL_ARTIFACT_DIR ?? "data/skills";
+  const mcpRunnerImage = input.MOTHERSHIP_MCP_RUNNER_IMAGE ?? "mothership-mcp-runner:1.0.0";
+  if (!artifactPath.trim() || artifactPath.includes("\0")) throw new Error("Invalid MOTHERSHIP_SKILL_ARTIFACT_DIR");
+  if (mcpRunnerImage.length > 512 || mcpRunnerImage.includes("://") || !/^[a-zA-Z0-9][a-zA-Z0-9.:_@/-]*$/.test(mcpRunnerImage))
+    throw new Error("Invalid MOTHERSHIP_MCP_RUNNER_IMAGE");
+  return { artifactRoot: resolve(artifactPath), mcpRunnerImage, maxRequestBodySize: 256 * 1024 * 1024 };
+}
+
 const positive = (key: string, fallback: number) => {
   const value = Number(process.env[key] ?? fallback);
   if (!Number.isFinite(value) || value <= 0) throw new Error(`${key} must be positive`);
@@ -49,24 +61,4 @@ export function modelGatewayConfig() {
   const aliases = new Set((LITELLM_MODELS ?? "").split(",").map((value) => value.trim()).filter(Boolean));
   if ([...aliases].some((value) => !/^[A-Za-z0-9_.:/-]{1,150}$/.test(value))) throw new Error("Invalid LITELLM_MODELS");
   return { baseURL, key: LITELLM_API_KEY, aliases };
-}
-
-/** Resolves a fixed set of operator-approved MCP URLs and server-side credentials. */
-export function mcpEndpoints(): ReadonlyMap<string, import("@mothership/mcp").McpEndpoint> {
-  const raw: unknown = JSON.parse(process.env.MOTHERSHIP_MCP_ENDPOINTS ?? "{}");
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("MCP endpoint config must be an object");
-  return new Map(Object.entries(raw).map(([id, input]: [string, unknown]) => {
-    if (!/^[a-z][a-z0-9_-]{0,49}$/.test(id) || !input || typeof input !== "object" ||
-      !("url" in input) || typeof input.url !== "string" || !("organizations" in input) ||
-      !Array.isArray(input.organizations) || input.organizations.length === 0 ||
-      !input.organizations.every((value) => typeof value === "string" && (value === "*" || /^[0-9a-f-]{36}$/.test(value))))
-      throw new Error("Invalid MCP endpoint configuration");
-    const url = new URL(input.url);
-    if ((url.protocol !== "https:" && !(url.protocol === "http:" && process.env.MOTHERSHIP_INTERNAL_HTTP === "true")) ||
-      url.username || url.password || url.search || url.hash) throw new Error("Invalid MCP endpoint URL");
-    const key = "keyEnv" in input ? input.keyEnv : undefined;
-    if (key !== undefined && (typeof key !== "string" || !/^MOTHERSHIP_MCP_KEY_[A-Z0-9_]+$/.test(key) || !process.env[key]))
-      throw new Error("MCP service credential is not configured");
-    return [id, { url, bearer: key ? process.env[key] : undefined, organizations: new Set<string>(input.organizations) }];
-  }));
 }

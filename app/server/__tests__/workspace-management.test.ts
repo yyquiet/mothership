@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { createCluster, createSandboxesModule, planMemberWorkspaces } from "@mothership/sandboxes";
 import { enterpriseFixture } from "./enterprise-fixture";
+import { temporaryDatabase } from "./temporary-database";
 import { openDatabase } from "../db/database";
 
 const database = process.env.MOTHERSHIP_TEST_DATABASE_URL
@@ -10,7 +11,8 @@ afterAll(() => database?.client.end());
 
 /** Serves the Cluster wire protocol while PostgreSQL and both HTTP modules run normally. */
 async function fixture(lifecycle = planMemberWorkspaces) {
-  const db = database!.db;
+  const isolated = await temporaryDatabase(process.env.MOTHERSHIP_TEST_DATABASE_URL!, database!.client);
+  const db = isolated.db;
   const f = await enterpriseFixture(db, lifecycle);
   const pools = ["default", "budget"].map((id) => ({
     id,
@@ -234,6 +236,7 @@ async function fixture(lifecycle = planMemberWorkspaces) {
     f.request(module.plugin, path, { method, body, cookie });
   return {
     ...f,
+    db,
     async generation() {
       const members = await (await f.request(f.identity.plugin, root + "/members", { cookie: f.cookie })).json();
       return members.find((m: { id: string }) => m.id === f.scope.memberId)?.generation;
@@ -245,7 +248,7 @@ async function fixture(lifecycle = planMemberWorkspaces) {
     nodes,
     instances,
     unbound,
-    stop: () => server.stop(true),
+    async stop() { await server.stop(true); await isolated[Symbol.asyncDispose](); },
     setCleanup: (v: number) => {
       cleanup = v;
     },
@@ -564,7 +567,7 @@ test.skipIf(!database)(
       expect(
         (await f.call("/api/organizations/" + foreign.id + "/sandboxes/" + w.id + "/restart", "POST")).status,
       ).toBe(404);
-      await database!.db
+      await f.db
         .update(sandbox)
         .set({ expiresAt: new Date(Date.now() - 1000) })
         .where(eq(sandbox.id, w.id));
@@ -574,7 +577,7 @@ test.skipIf(!database)(
       expect((await f.call(path + "/start", "POST")).status).toBe(409);
       await f.call(path, "PATCH", { expiresAt: new Date(Date.now() + 86400000).toISOString() });
       expect(await (await f.call(path + "/start", "POST")).json()).toMatchObject({ state: "ready" });
-      await database!.db
+      await f.db
         .update(sandbox)
         .set({ persistent: false, nodeId: null, nodeRoot: null, nodeTarget: null, poolId: null })
         .where(eq(sandbox.id, w.id));
@@ -703,7 +706,7 @@ test.skipIf(!database)(
     try {
       const p = f.root + "/sandboxes";
       const w = await (await f.call(p, "POST", { memberId: f.scope.memberId, startNow: true })).json();
-      await database!.db.update(sandbox).set({ persistent: false, poolId: null, nodeId: null, nodeRoot: null, nodeTarget: null }).where(eq(sandbox.id, w.id));
+      await f.db.update(sandbox).set({ persistent: false, poolId: null, nodeId: null, nodeRoot: null, nodeTarget: null }).where(eq(sandbox.id, w.id));
       const path = p + "/" + w.id;
       for (const op of ["start", "stop", "restart", "retry"]) expect((await f.call(path + "/" + op, "POST")).status).toBe(409);
       expect((await f.call(path, "DELETE")).status).toBe(409);
@@ -788,7 +791,7 @@ test.skipIf(!database)(
     try {
       const w = await f.assign(),
         path = f.paths + "/" + w.id;
-      await database!.db
+      await f.db
         .update(sandbox)
         .set({ nativeExpiresAt: new Date(Date.now() - 5000) })
         .where(eq(sandbox.id, w.id));
@@ -872,8 +875,8 @@ test.skipIf(!database)("residual: expiry before first release receipt allows ren
     const w = await f.assign(), path = f.paths + "/" + w.id;
     const original = [...f.instances.values()][0]!;
     const proof = { instanceId: original.sandbox_id, providerId: original.provider_sandbox_id, poolId: w.poolId, nodeId: w.nodeId };
-    const saved = async () => (await database!.db.select().from(sandbox).where(eq(sandbox.id, w.id)))[0];
-    await database!.db.update(sandbox).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(sandbox.id, w.id));
+    const saved = async () => (await f.db.select().from(sandbox).where(eq(sandbox.id, w.id)))[0];
+    await f.db.update(sandbox).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(sandbox.id, w.id));
     original.state = "released";
     f.controls.historyAvailable = false;
     for (let scan = 0; scan < 2; scan++) {
@@ -911,7 +914,7 @@ test.skipIf(!database)("final review: withdrawn image blocks fresh, staged and u
   const { sandbox } = await import("@mothership/sandboxes/db"), { eq } = await import("drizzle-orm");
   try {
     const w = await f.assign(false), path = f.paths + "/" + w.id;
-    const seed = (patch: Partial<typeof sandbox.$inferInsert>) => database!.db.update(sandbox).set(patch).where(eq(sandbox.id, w.id));
+    const seed = (patch: Partial<typeof sandbox.$inferInsert>) => f.db.update(sandbox).set(patch).where(eq(sandbox.id, w.id));
     let posts = 0;
     f.controls.beforeCreate = async () => { posts++; return undefined; };
     await seed({ image: "withdrawn" });
@@ -933,7 +936,7 @@ test.skipIf(!database)("final review: withdrawn image blocks fresh, staged and u
     await seed({ state: "starting", operation: "start", instanceId: unknown, createPending: true, createLeaseSeconds: 300, image: "withdrawn" });
     await f.call(path + "/retry", "POST");
     expect(posts).toBe(2);
-    const [saved] = await database!.db.select().from(sandbox).where(eq(sandbox.id, w.id));
+    const [saved] = await f.db.select().from(sandbox).where(eq(sandbox.id, w.id));
     expect(saved).toMatchObject({ instanceId: unknown, createPending: true, error: expect.stringContaining("可信目录") });
   } finally { await f.stop(); }
 });
@@ -944,14 +947,14 @@ test.skipIf(!database)("final review: durable released history survives a lost D
   try {
     const w = await (await f.call(f.paths, "POST", { memberId: f.scope.memberId, poolId: "budget", startNow: true })).json(), path = f.paths + "/" + w.id;
     const binding = [...f.instances.values()][0]!;
-    const saved = async () => (await database!.db.select().from(sandbox).where(eq(sandbox.id, w.id)))[0];
-    await database!.db.update(sandbox).set({ state: "stopped" }).where(eq(sandbox.id, w.id));
+    const saved = async () => (await f.db.select().from(sandbox).where(eq(sandbox.id, w.id)))[0];
+    await f.db.update(sandbox).set({ state: "stopped" }).where(eq(sandbox.id, w.id));
     binding.state = "released";
     f.controls.historyAvailable = false;
     await f.module.service.reconcileSuspensions();
     expect(await saved()).toMatchObject({ releasedHistory: { instanceId: binding.sandbox_id, providerId: binding.provider_sandbox_id, poolId: "budget", nodeId: w.nodeId }, instanceId: null });
     expect(f.instances.has(binding.sandbox_id)).toBe(true);
-    await database!.db.update(sandbox).set({ nativeExpiresAt: new Date(Date.now() - 1000) }).where(eq(sandbox.id, w.id));
+    await f.db.update(sandbox).set({ nativeExpiresAt: new Date(Date.now() - 1000) }).where(eq(sandbox.id, w.id));
     f.nodes[1]!.healthStatus = "unhealthy";
     await f.module.service.reconcileSuspensions();
     expect(await saved()).toMatchObject({ state: "expired", operation: null, releasedHistory: { instanceId: binding.sandbox_id } });
@@ -1021,14 +1024,14 @@ test.skipIf(!database)(
       await f.module.service.reconcileSuspensions();
       expect(await (await f.call(path)).json()).toMatchObject({ state: "stopped", operation: null });
       expect(f.instances.has(binding.sandbox_id)).toBe(false);
-      const [row] = await database!.db.select().from(sandbox).where(eq(sandbox.id, w.id));
+      const [row] = await f.db.select().from(sandbox).where(eq(sandbox.id, w.id));
       expect(row).toMatchObject({
         instanceId: null,
         providerId: null,
         nativeExpiresAt: new Date(binding.expires_at),
         nodeId: w.nodeId,
       });
-      await database!.db
+      await f.db
         .update(sandbox)
         .set({ nativeExpiresAt: new Date(Date.now() - 1000) })
         .where(eq(sandbox.id, w.id));
@@ -1202,7 +1205,7 @@ for (const retained of [false, true])
           await f.module.service.reconcileSuspensions();
         } else await f.call(path + "/stop", "POST");
         expect(await (await f.call(path)).json()).toMatchObject({ state: "stopped", retained, operation: null });
-        await database!.db
+        await f.db
           .update(sandbox)
           .set({ nativeExpiresAt: new Date(Date.now() - 1000) })
           .where(eq(sandbox.id, w.id));
@@ -1232,7 +1235,7 @@ test.skipIf(!database)(
       const w = await f.assign(),
         path = f.paths + "/" + w.id,
         old = [...f.instances.keys()][0]!;
-      await database!.db
+      await f.db
         .update(sandbox)
         .set({ nativeExpiresAt: new Date(Date.now() - 1000) })
         .where(eq(sandbox.id, w.id));
@@ -1269,7 +1272,7 @@ test.skipIf(!database)(
         path = f.paths + "/" + w.id;
       let scopeWithoutRenewal, replacement: string | undefined;
       f.controls.beforeCreate = async (id) => {
-        await database!.db
+        await f.db
           .update(sandbox)
           .set({ nativeExpiresAt: new Date(Date.now() - 1000) })
           .where(eq(sandbox.id, w.id));
@@ -1289,14 +1292,14 @@ test.skipIf(!database)(
       f.setUncertain(true);
       await f.call(path, "PATCH", { expiresAt: new Date(Date.now() + 2 * 86400000).toISOString() });
       expect(await f.module.service.runtimeScope(replacement!)).toEqual(f.scope);
-      const [row] = await database!.db.select().from(sandbox).where(eq(sandbox.id, w.id));
+      const [row] = await f.db.select().from(sandbox).where(eq(sandbox.id, w.id));
       const candidate = row!.pendingConfig!;
-      await database!.db
+      await f.db
         .update(sandbox)
         .set({ pendingConfig: { ...candidate, expiresAt: new Date(0).toISOString() } })
         .where(eq(sandbox.id, w.id));
       expect(await f.module.service.runtimeScope(replacement!)).toBeNull();
-      await database!.db.update(sandbox).set({ pendingConfig: candidate }).where(eq(sandbox.id, w.id));
+      await f.db.update(sandbox).set({ pendingConfig: candidate }).where(eq(sandbox.id, w.id));
       const setActive = (url: string, active: boolean) =>
         f.request(f.identity.plugin, url, { method: "PATCH", cookie: f.cookie, body: { active } });
       expect((await setActive(f.root, false)).status).toBe(200);
@@ -1403,7 +1406,7 @@ test.skipIf(!database)(
       const w = await f.assign(),
         path = f.paths + "/" + w.id;
       const end = Date.now() + 300_000;
-      await database!.db
+      await f.db
         .update(sandbox)
         .set({ nativeExpiresAt: new Date(end) })
         .where(eq(sandbox.id, w.id));
@@ -1453,7 +1456,7 @@ test.skipIf(!database)(
       const stopped = await f.call(path + "/stop", "POST");
       expect(stopped.status).toBe(202);
       expect(await stopped.json()).toMatchObject({ operation: "stop", error: expect.any(String) });
-      const [pending] = await database!.db.select().from(sandbox).where(eq(sandbox.id, workspace.id));
+      const [pending] = await f.db.select().from(sandbox).where(eq(sandbox.id, workspace.id));
       expect(pending).toMatchObject({ instanceId, operation: "stop", error: expect.any(String) });
       expect(f.instances.has(instanceId!)).toBe(true);
       expect(await f.module.service.runtimeScope(instanceId!)).toBeNull();

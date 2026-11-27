@@ -1,0 +1,162 @@
+import { IdentityError } from "@mothership/identity";
+import { PublicationError, requireSystemPublicationAdmin, uuid } from "@mothership/publications";
+import { Elysia, t } from "elysia";
+import { isSkillManifest, type SkillDefinition } from "../../contracts";
+import type { SkillsDependencies } from "..";
+import type { SkillArtifacts } from "../repositories/artifacts";
+import { skillZip } from "../services/archive";
+import { legacyFiles, requireSkillPath, skillLimits } from "../services/definition";
+import type { createSkillPackages } from "../services/packages";
+import type { createSkillPublications } from "../services/publications";
+
+const path = "/api/skills";
+const resourceParams = t.Object({ id: uuid });
+const versionParams = t.Object({ id: uuid, versionId: uuid });
+const runtimeParams = t.Object({ versionId: uuid });
+const fileQuery = t.Object({ path: t.String({ minLength: 1, maxLength: 1024 }), preview: t.Optional(t.Literal("image")) });
+const baseHeaders = {
+  "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'",
+};
+
+function disposition(name: string, inline = false) {
+  const encoded = encodeURIComponent(name).replace(/['()*]/g, (char) => "%" + char.charCodeAt(0).toString(16).toUpperCase());
+  return (inline ? "inline" : "attachment") + "; filename*=UTF-8''" + encoded;
+}
+
+const imageTypes: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif",
+};
+
+function fileResponse(filename: string, bytes: Buffer, image: boolean) {
+  const type = image ? imageTypes[filename.split(".").at(-1)!.toLowerCase()] : undefined;
+  return new Response(new Uint8Array(bytes), { headers: { ...baseHeaders,
+    "Content-Type": type ?? "application/octet-stream", "Content-Length": String(bytes.length),
+    "Content-Disposition": disposition(filename.split("/").at(-1)!, !!type) } });
+}
+
+async function multipart(request: Request) {
+  const contentType = request.headers.get("Content-Type");
+  if (!contentType?.startsWith("multipart/form-data;") || !request.body)
+    throw new PublicationError(422, "请选择文件夹或 ZIP");
+  // Multipart adds file headers and path metadata beyond the enforced file-byte limit.
+  const maxBody = skillLimits.batch + 56 * 1024 * 1024;
+  const tooLarge = () => new PublicationError(413, "一次上传最多 200 MiB");
+  if (Number(request.headers.get("Content-Length")) > maxBody) throw tooLarge();
+  let bytes = 0;
+  const stream = request.body.pipeThrough(new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+    transform(chunk, controller) {
+      bytes += chunk.byteLength;
+      if (bytes > maxBody) throw tooLarge();
+      controller.enqueue(chunk);
+    },
+  }));
+  let form: FormData;
+  try { form = await new Response(stream, { headers: { "Content-Type": contentType } }).formData(); }
+  catch (error) {
+    if (error instanceof PublicationError) throw error;
+    throw new PublicationError(422, "上传表单无效");
+  }
+  const files = form.getAll("files");
+  const pathsField = form.get("paths");
+  let paths: unknown;
+  try { paths = typeof pathsField === "string" ? JSON.parse(pathsField) : null; }
+  catch { throw new PublicationError(422, "文件路径清单无效"); }
+  if (!files.every((file) => file instanceof File) || !Array.isArray(paths) || !paths.every((item) => typeof item === "string"))
+    throw new PublicationError(422, "文件路径清单无效");
+  return { files, paths: paths as string[] };
+}
+
+/** Starts imports and serves read-only package bytes under admin or workspace authorization. */
+export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion, dependencyImpact, store, packages, artifacts }:
+  Pick<SkillsDependencies, "identity" | "access" | "allowRuntimeVersion" | "dependencyImpact"> & {
+  store: ReturnType<typeof createSkillPublications>;
+  packages: ReturnType<typeof createSkillPackages>;
+  artifacts: SkillArtifacts;
+}) {
+  const admin = async (request: Request) => {
+    const actor = await identity.actor(request.headers);
+    if (!actor) throw new PublicationError(401, "Sign in required");
+    requireSystemPublicationAdmin(actor);
+    return actor;
+  };
+  const notFound = () => new PublicationError(404, "找不到 Skill 版本");
+  const definition = async (request: Request, id: string, versionId?: string) => {
+    const entry = await store.get(await admin(request), id);
+    if (!entry) throw notFound();
+    const version = versionId ? entry.versions.find((item) => item.id === versionId) : entry.draft;
+    if (!version) throw notFound();
+    const key = "number" in version ? "enterprise-" + entry.key + "-v" + version.number : entry.key;
+    return { key, definition: version.definition };
+  };
+  const bytesOf = async (value: SkillDefinition, key: string, file: string) => {
+    requireSkillPath(file);
+    if (!isSkillManifest(value)) {
+      const bytes = legacyFiles(value, key).get(file);
+      if (bytes) return bytes;
+    } else {
+      const entry = value.files.find(({ path }) => path === file);
+      if (entry) return artifacts.read(value, entry);
+    }
+    throw new PublicationError(404, "找不到 Skill 文件");
+  };
+  const readFile = async (request: Request, id: string, query: { path: string; preview?: "image" }, versionId?: string) => {
+    const current = await definition(request, id, versionId);
+    return fileResponse(query.path, await bytesOf(current.definition, current.key, query.path), query.preview === "image");
+  };
+  const archive = async (request: Request, id: string, versionId?: string) => {
+    const current = await definition(request, id, versionId);
+    const { definition: value, key } = current;
+    const files: { path: string; bytes: Buffer }[] = [];
+    if (isSkillManifest(value)) {
+      for (const member of value.files) files.push({ path: member.path, bytes: await artifacts.read(value, member) });
+    } else {
+      for (const [path, bytes] of legacyFiles(value, key)) files.push({ path, bytes });
+    }
+    const name = isSkillManifest(value) ? value.name : key;
+    return new Response(skillZip(name, files), { headers: { ...baseHeaders,
+      "Content-Type": "application/zip", "Content-Disposition": disposition(name + ".zip") } });
+  };
+
+  return new Elysia({ name: "mothership.skill-packages" })
+    .onError(({ error, status }) => {
+      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message });
+    })
+    .post(path + "/inspect", async ({ request, query }) => {
+      const actor = await admin(request);
+      const { files, paths } = await multipart(request);
+      return packages.inspect(actor, files, paths, query.target);
+    }, { parse: "none", query: t.Object({ target: t.Optional(uuid) }) })
+    .post(path + "/import", async ({ request, body }) => ({
+      results: await packages.import(await admin(request), body.uploadId, body.selections),
+    }), { body: t.Object({ uploadId: uuid, selections: t.Array(t.Object({ id: uuid }), { minItems: 1, maxItems: skillLimits.packages }) }) })
+    .post(path + "/:id/impact", async ({ request, params, body }) => {
+      const actor = await admin(request);
+      const entry = await store.get(actor, params.id);
+      if (!entry) throw notFound();
+      const { revision, ...proposed } = body;
+      if (entry.revision !== revision) throw new PublicationError(409, "Skill 已有变更，请刷新后重试");
+      const versionIds = entry.versions.map(({ id }) => id);
+      if (proposed.withdrawnVersionId && !versionIds.includes(proposed.withdrawnVersionId)) throw notFound();
+      return await dependencyImpact?.(actor, versionIds, proposed) ?? [];
+    }, { params: resourceParams, body: t.Object({
+      revision: t.Integer({ minimum: 1 }),
+      organizationIds: t.Optional(t.Nullable(t.Array(uuid, { maxItems: 10_000 }))),
+      enabled: t.Optional(t.Boolean()),
+      withdrawnVersionId: t.Optional(uuid),
+    }) })
+    .get(path + "/:id/draft/file", ({ request, params, query }) => readFile(request, params.id, query), { params: resourceParams, query: fileQuery })
+    .get(path + "/:id/draft/archive", ({ request, params }) => archive(request, params.id), { params: resourceParams })
+    .get(path + "/:id/versions/:versionId/file", ({ request, params, query }) => readFile(request, params.id, query, params.versionId),
+      { params: versionParams, query: fileQuery })
+    .get(path + "/:id/versions/:versionId/archive", ({ request, params }) => archive(request, params.id, params.versionId), { params: versionParams })
+    .get("/api/runtime/skills/:versionId/file", async ({ request, params, query, set }) => {
+      set.headers["Cache-Control"] = baseHeaders["Cache-Control"];
+      const scope = await access?.(request);
+      if (!scope) throw new PublicationError(403, "Workspace not authorized");
+      const active = await store.visible(scope, params.versionId);
+      if (!active || active.resource.currentVersionId !== params.versionId && !await allowRuntimeVersion?.(scope, params.versionId))
+        throw notFound();
+      const key = "enterprise-" + active.resource.key + "-v" + active.version.number;
+      return fileResponse(query.path, await bytesOf(active.version.definition, key, query.path), false);
+    }, { params: runtimeParams, query: fileQuery });
+}

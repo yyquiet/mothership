@@ -4,7 +4,7 @@
 
 ## 本地开发
 
-准备 Docker 和 Bun，按[部署文档](../operations/deployment.md)初始化私有配置与依赖，然后运行：
+准备 Docker 和 Bun 1.4.3 或更高版本，按[部署文档](../operations/deployment.md)初始化私有配置与依赖，然后运行：
 
 ```sh
 bun install --frozen-lockfile
@@ -32,11 +32,13 @@ DATABASE_URL='<test-postgres-url>' bun run db:migrate
 MOTHERSHIP_TEST_DATABASE_URL='<test-postgres-url>' bun run test
 ```
 
-将占位符替换为测试库连接地址；未设置 `MOTHERSHIP_TEST_DATABASE_URL` 时，数据库用例会跳过。权限改动覆盖拒绝访问，沙盒改动覆盖重复操作与失败恢复，跨包改动验证端到端行为。
+将占位符替换为测试库连接地址；未设置 `MOTHERSHIP_TEST_DATABASE_URL` 时，数据库用例会跳过。测试账号需要 `CREATEDB`：全局对账与工作台夹具会创建、迁移并删除自己的临时库，避免互相读取或修改其他用例的数据。权限改动覆盖拒绝访问，沙盒改动覆盖重复操作与失败恢复，跨包改动验证端到端行为。
 
 模型网关真实适配测试还需专用的 LiteLLM 1.93.0 实例（连接独立空白数据库），设置 `MOTHERSHIP_TEST_LITELLM_URL` 和 `MOTHERSHIP_TEST_LITELLM_KEY` 后执行同一个测试命令。用例会创建模型、账号和虚拟 Key，并启动受控的本地上游，不使用付费供应商。不要指向业务网关。资源管理测试会启动独立 Cluster，首次运行前执行 `bun install --frozen-lockfile --cwd packages/opensandbox-cluster`。
 
 OpenSandbox Cluster 使用独立的依赖、锁文件和检查命令，见[上游维护说明](../../packages/opensandbox-cluster/UPSTREAM.md)。DSH 镜像的真实运行时测试见[镜像说明](../../packages/dsh-integration/README.md)。
+
+默认测试包含 Skill ZIP/目录和原始文件、MCP HTTP 及本地 stdio 子进程、Agent 固定依赖和工具沙盒适配；本地 stdio 用例需要可执行的 `node`。真实工具节点测试另外设置 `MOTHERSHIP_MCP_LIVE_CLUSTER_URL`、`MOTHERSHIP_MCP_LIVE_CLUSTER_KEY`、`MOTHERSHIP_MCP_LIVE_POOL`、`MOTHERSHIP_MCP_LIVE_IMAGE`，然后运行 `bun run test`。只使用专用的 `usage:tool` 池，事先将匹配源码的 runner 镜像导入该节点；用例会创建和回收真实沙盒。资源数据与运行边界见[系统资源](../arch/system-resources.md)。
 
 ## 创建或修改模块
 

@@ -1,9 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
-import { createDshIntegration } from "@mothership/dsh-integration";
 import { createAgentsModule } from "@mothership/agents";
-import { createMcpModule } from "@mothership/mcp";
-import { createModelsModule } from "@mothership/models";
-import { createSkillsModule } from "@mothership/skills";
+import { createDshIntegration } from "@mothership/dsh-integration";
+import { createSystemPublications } from "@mothership/publications";
+import type { SystemResourceEntry, SystemVersion } from "@mothership/publications/contracts";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { enterpriseFixture } from "./enterprise-fixture";
@@ -12,121 +11,171 @@ const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;
 const database = url ? openDatabase(url) : undefined;
 afterAll(() => database?.client.end());
 
-test.skipIf(!database)("agent sharing never grants dependencies and retained versions stay pinned", async () => {
-  if (!database) return;
-  const { db } = database;
-  const { identity, cookie, request, scope } = await enterpriseFixture(db);
-  const access = async (request: Request) => request.headers.get("Authorization") === "Bearer runtime-fixture" ? scope : null;
-  const models = createModelsModule({ db, identity, access, gateway: {
-    baseURL: new URL("http://localhost/"), key: "fixture", aliases: new Set(["fixture"]),
-  } });
-  const skills = createSkillsModule({ db, identity });
-  const mcp = createMcpModule({ db, identity, access, endpoints: new Map() });
-  const agents = createAgentsModule({ db, identity, models, skills, mcp });
-  const app = createApp(identity.plugin, models.plugin, skills.plugin, mcp.plugin, agents.plugin, createDshIntegration({ access, models, skills, mcp, agents }));
-  const base = "/api/organizations/" + scope.organizationId;
-  async function publish(path: string, key: string, definition: object, audience: string[] | null = null) {
-    const response = await request(app, base + path, { cookie, body: { key, name: key, definition, audience } });
-    expect(response.status).toBe(200);
-    return response.json() as Promise<{ id: string; versions: { id: string }[] }>;
-  }
-  await request(app, base + "/models/catalog", { cookie, body: { alias: "fixture" } });
-  const model = (await publish("/models", "model", { alias: "fixture", contextWindow: 4096 })).versions[0]!.id;
-  const skill = await publish("/skills", "guide", { description: "Guide", instructions: "Read this guide." }, []);
-  const skillId = skill.versions[0]!.id;
-  const definition = { model, skills: [skillId], description: "Test agent", instructions: "Follow the enterprise guide." };
-  const agent = await publish("/agents", "helper", definition);
+type Fields = { description: string; instructions: string; skills?: string[]; mcp?: string[] };
+type AgentEntry = SystemResourceEntry<Fields>;
+const fields: Fields = { description: "Try the helper", instructions: "Use the configured resources." };
+
+async function setup() {
+  const { db } = database!;
+  const { identity, actor, cookie, request, signInMember, scope } = await enterpriseFixture(db);
+  const deps = { db, identity };
+  const skills = createSystemPublications<{ name: string; description: string }>({ ...deps, kind: "skill" });
+  const mcp = createSystemPublications<{ description: string }>({ ...deps, kind: "mcp" });
+  const agents = createAgentsModule({ ...deps, skills, mcp });
+  const access = async (req: Request) => req.headers.get("Authorization") === "Bearer runtime-fixture" ? scope : null;
+  const app = createApp(identity.plugin, agents.plugin, createDshIntegration({ access, models: { current: async () => [] }, skills, mcp, agents }));
+  const call = (path: string, method = "GET", body?: object, auth = cookie) =>
+    request(app, "/api/agents" + path, { method, body, cookie: auth });
+  const write = async <T>(path: string, method: string, body: object) => {
+    const response = await call(path, method, body);
+    expect(response.status, await response.clone().text()).toBe(200);
+    return response.json() as Promise<T>;
+  };
+  const create = (definition: Fields & { refreshDependencies?: boolean }) =>
+    write<AgentEntry>("", "POST", { key: crypto.randomUUID(), name: "Helper", definition });
+  const fresh = (id: string) => (call("/" + id).then((res) => res.json()) as Promise<AgentEntry>);
+  const save = (entry: AgentEntry, definition: Fields & { refreshDependencies?: boolean }) =>
+    write<AgentEntry>(`/${entry.id}/draft`, "PUT", { name: entry.name, definition, revision: entry.revision });
+  const publish = (entry: AgentEntry) =>
+    write<SystemVersion<Fields>>(`/${entry.id}/publish`, "POST", { revision: entry.revision });
+  const grant = (entry: AgentEntry, organizationIds: string[] | null) =>
+    call(`/${entry.id}/organizations`, "PATCH", { organizationIds, revision: entry.revision });
+  const skill = async (name = "guide") => {
+    const entry = await skills.create(actor, { key: crypto.randomUUID(), name: "Guide", definition: { name, description: "How to get started" } });
+    const version = await skills.publishDraft(actor, entry.id, entry.revision);
+    return { entry: (await skills.get(actor, entry.id))!, version };
+  };
+  const remote = async () => {
+    const entry = await mcp.create(actor, { key: crypto.randomUUID(), name: "Tool", definition: { description: "Look up data" } });
+    const version = await mcp.publishDraft(actor, entry.id, entry.revision);
+    return { entry: (await mcp.get(actor, entry.id))!, version };
+  };
+  const manifest = () => request(app, "/api/runtime/manifest", { bearer: "runtime-fixture" }).then((res) => res.json());
+  return { actor, agents, skills, mcp, skill, remote, manifest, call, create, fresh, save, publish, grant, scope, signInMember };
+}
+
+test.skipIf(!database)("only platform administrators maintain Agents; a resource-free Agent is initially private", async () => {
+  const { agents, call, create, fresh, publish, grant, scope, signInMember } = await setup();
+  expect((await call("", "GET", undefined, "")).status).toBe(401);
+  expect((await call("", "GET", undefined, await signInMember())).status).toBe(403);
+  const entry = await create(fields);
+  expect(entry.organizationIds).toEqual([]);
+  const version = await publish(entry);
+  expect(version.definition).toEqual({ ...fields, skills: [], mcp: [] });
   expect(await agents.roster(scope)).toEqual([]);
-  const audience = await request(app, `${base}/skills/${skill.id}/audience`, {
-    method: "PATCH", cookie, body: { audience: [scope.memberId] },
-  });
-  expect(audience.status).toBe(200);
-  const update = await request(app, `${base}/skills/${skill.id}/versions`, { cookie, body: {
-    name: "Guide", definition: { description: "New guide", instructions: "Use the updated instructions." },
-  } });
-  expect(update.status).toBe(200);
-  const roster = await agents.roster(scope);
-  expect(roster[0]?.version.id).toBe(agent.versions[0]!.id);
-  expect(roster[0]?.skills[0]?.version.id).toBe(skillId);
-  expect((await request(app, "/api/runtime/manifest")).status).toBe(403);
-  const manifest = await request(app, "/api/runtime/manifest", { bearer: "runtime-fixture" });
-  expect(manifest.headers.get("Cache-Control")).toBe("no-store");
-  const config = await manifest.json();
-  expect(config.defaultModel).toBe(model);
-  expect(config.models[0]).toMatchObject({ id: model, key: "model", contextWindow: 4096 });
-  expect(config.models[0]).not.toHaveProperty("definition");
-  expect(config.skills.map((item: { id: string }) => item.id)).toContain(skillId);
-  expect(config.agents[0].id).toBe(agent.versions[0]!.id);
-  await request(app, `${base}/skills/${skill.id}/versions/${skillId}`, { method: "DELETE", cookie });
-  expect(await agents.roster(scope)).toEqual([]);
-  const memberWithoutAgent = await (await request(app, "/api/runtime/manifest", { bearer: "runtime-fixture" })).json();
-  expect(memberWithoutAgent.agents).toEqual([]);
-  expect(memberWithoutAgent.defaultModel).toBe(model);
+  const latest = await fresh(entry.id);
+  expect((await grant(latest, [scope.organizationId])).status).toBe(200);
+  expect((await agents.roster(scope)).map(({ version }) => version.id)).toEqual([version.id]);
 });
 
-test.skipIf(!database)("restoring a pinned model version recovers the original Agent without changing the default", async () => {
-  if (!database) return;
-  const { db } = database;
-  const { identity, cookie, request, signInMember, scope } = await enterpriseFixture(db);
-  const access = async (req: Request) => req.headers.get("Authorization") === "Bearer runtime-fixture" ? scope : null;
-  const models = createModelsModule({ db, identity, access, gateway: {
-    baseURL: new URL("http://localhost/"), key: "fixture", aliases: new Set(["fixture"]),
-  } });
-  const skills = createSkillsModule({ db, identity });
-  const mcp = createMcpModule({ db, identity, access, endpoints: new Map() });
-  const agents = createAgentsModule({ db, identity, models, skills, mcp });
-  const app = createApp(identity.plugin, models.plugin, skills.plugin, mcp.plugin, agents.plugin, createDshIntegration({ access, models, skills, mcp, agents }));
-  const base = "/api/organizations/" + scope.organizationId;
-  const write = async (path: string, body: object) => {
-    const response = await request(app, base + path, { cookie, body });
-    expect(response.status).toBe(200);
-    return response.json();
-  };
-  const manifest = async () => {
-    const response = await request(app, "/api/runtime/manifest", { bearer: "runtime-fixture" });
-    expect(response.status).toBe(200);
-    return response.json();
-  };
-  await write("/models/catalog", { alias: "fixture" });
-  const publish = (segment: string, key: string, definition: object) => write("/" + segment, {
-    key, name: key, definition, audience: null,
+test.skipIf(!database)("editing instructions leaves pins in place and only an explicit refresh picks newer versions", async () => {
+  const { actor, skills, skill, create, fresh, save, publish, call } = await setup();
+  const guide = await skill();
+  const initial = await create({ ...fields, skills: [guide.entry.id] });
+  expect((await publish(initial)).definition.skills).toEqual([guide.version.id]);
+
+  const update = await skills.saveDraft(actor, guide.entry.id, {
+    revision: guide.entry.revision, name: guide.entry.name, definition: { name: "guide", description: "New revision" },
   });
-  const model = await publish("models", "model", { alias: "fixture", contextWindow: 4096 });
-  const original = model.versions[0].id;
-  const definition = { model: original, description: "Model upgrade", instructions: "Use the approved model." };
-  const agent = await publish("agents", "helper", definition);
-  const next = await write(`/models/${model.id}/versions`, { name: "Model v2", definition: { alias: "fixture", contextWindow: 8192 } });
-  const upgraded = await manifest();
-  expect(upgraded.defaultModel).toBe(next.id);
-  expect(upgraded.models.map(({ id }: { id: string }) => id)).toEqual([original, next.id].sort());
-  expect(upgraded.agents).toMatchObject([{ id: agent.versions[0].id, definition: { model: original } }]);
+  const next = await skills.publishDraft(actor, guide.entry.id, update.revision);
 
-  const versionPath = `${base}/models/${model.id}/versions/${original}`;
-  expect((await request(app, versionPath, { cookie, method: "DELETE" })).status).toBe(200);
-  const withdrawn = await manifest();
-  expect(withdrawn.defaultModel).toBe(next.id);
-  expect(withdrawn.models.map(({ id }: { id: string }) => id)).toEqual([next.id]);
-  expect(withdrawn.agents).toEqual([]);
+  const edited = await save(await fresh(initial.id), { ...fields, instructions: "Continue using the fixed guide.", skills: [guide.entry.id] });
+  const check = await call(`/${initial.id}/publish-check`);
+  expect(check.status).toBe(200);
+  expect(await check.json()).toEqual({ issues: [] });
+  expect((await publish(edited)).definition.skills).toEqual([guide.version.id]);
 
-  const restore = { method: "POST", cookie };
-  const restored = await request(app, `${versionPath}/restore`, restore);
-  expect(restored.status).toBe(200);
-  expect(await restored.json()).toEqual(model.versions[0]);
-  expect(await manifest()).toEqual(upgraded);
-  expect((await request(app, `${versionPath}/restore`, restore)).status).toBe(200);
-  const history = await (await request(app, `${base}/models/${model.id}/history`, { cookie })).json() as { operation: string; versionId: string }[];
-  expect(history.filter(({ operation }) => operation === "restore")).toMatchObject([{ versionId: original }]);
+  const refreshed = await save(await fresh(initial.id), { ...fields, skills: [guide.entry.id], refreshDependencies: true });
+  expect((await publish(refreshed)).definition.skills).toEqual([next.id]);
+});
 
-  expect((await request(app, versionPath, { cookie, method: "DELETE" })).status).toBe(200);
-  const restorePath = `${versionPath}/restore`;
-  expect((await request(app, restorePath, { method: "POST" })).status).toBe(401);
-  expect((await request(app, restorePath, { ...restore, cookie: await signInMember() })).status).toBe(403);
-  const otherOrg = await (await request(app, "/api/organizations", { cookie, body: { name: "Other organization" } })).json() as { id: string };
-  expect((await request(app, restorePath.replace(scope.organizationId, otherOrg.id), restore)).status).toBe(404);
-  const otherModel = await publish("models", "other-model", { alias: "fixture", contextWindow: 4096 });
-  expect((await request(app, restorePath.replace(model.id, otherModel.id), restore)).status).toBe(404);
-  expect((await manifest()).agents).toEqual([]);
+test.skipIf(!database)("publishing or granting an Agent checks existing authorization and every active historical pin", async () => {
+  const { actor, agents, skills, skill, remote, mcp, create, fresh, save, publish, grant, call, scope } = await setup();
+  const guide = await skill();
+  const service = await remote();
+  const initial = await create({ ...fields, skills: [guide.entry.id], mcp: [service.entry.id] });
+  const old = await publish(initial);
+  let entry = await fresh(initial.id);
+  expect((await grant(entry, [scope.organizationId])).status).toBe(422);
+  expect((await skills.get(actor, guide.entry.id))?.organizationIds).toEqual([]);
+  expect((await mcp.get(actor, service.entry.id))?.organizationIds).toEqual([]);
+  await skills.setOrganizations(actor, guide.entry.id, [scope.organizationId], guide.entry.revision);
+  await mcp.setOrganizations(actor, service.entry.id, null, service.entry.revision);
+  expect((await grant(entry, null)).status).toBe(422);
+  expect((await grant(entry, [scope.organizationId])).status).toBe(200);
+  expect(await agents.canUseMcp(scope, old.id, service.version.id)).toBe(true);
 
-  const rebound = await write(`/agents/${agent.id}/versions`, { name: agent.name, definition: { ...definition, model: next.id } });
-  expect((await manifest()).agents).toMatchObject([{ id: rebound.id, definition: { model: next.id } }]);
+  const unrelated = await remote();
+  const newer = await save(await fresh(entry.id), { ...fields, mcp: [unrelated.entry.id] });
+  expect((await call(`/${entry.id}/publish`, "POST", { revision: newer.revision })).status).toBe(422);
+  await mcp.setOrganizations(actor, unrelated.entry.id, null, unrelated.entry.revision);
+  const next = await publish(newer);
+  expect(await agents.canUseMcp(scope, next.id, service.version.id)).toBe(false);
+  expect(await agents.canUseMcp(scope, next.id, unrelated.version.id)).toBe(true);
+  const currentGuide = (await skills.get(actor, guide.entry.id))!;
+  await skills.setOrganizations(actor, guide.entry.id, [], currentGuide.revision);
+  expect(await agents.canUseMcp(scope, old.id, service.version.id)).toBe(false);
+  entry = await fresh(entry.id);
+  expect((await grant(entry, [scope.organizationId])).status).toBe(422);
+  expect((await call(`/${entry.id}/versions/${old.id}`, "DELETE", { revision: entry.revision })).status).toBe(200);
+  expect((await grant(await fresh(entry.id), [scope.organizationId])).status).toBe(200);
+});
+
+test.skipIf(!database)("Agent publication rejects two Skills with the same original name and a withdrawn pin", async () => {
+  const { actor, skills, skill, create, call, fresh, save, publish } = await setup();
+  const left = await skill("same");
+  const right = await skill("same");
+  const entry = await create({ ...fields, skills: [left.entry.id, right.entry.id] });
+  const publishResponse = await call(`/${entry.id}/publish`, "POST", { revision: entry.revision });
+  expect(publishResponse.status).toBe(422);
+  expect((await publishResponse.json() as { error: string }).error).toContain("same");
+
+  const single = await save(entry, { ...fields, skills: [left.entry.id] });
+  await publish(single);
+  await skills.withdraw(actor, left.entry.id, left.version.id, left.entry.revision);
+  const edited = await save(await fresh(entry.id), { ...fields, skills: [left.entry.id] });
+  expect((await call(`/${entry.id}/publish`, "POST", { revision: edited.revision })).status).toBe(422);
+});
+
+test.skipIf(!database)("the runtime manifest includes historical Agent dependencies separately from the direct Skill catalog", async () => {
+  const { actor, skills, skill, remote, mcp, create, fresh, publish, grant, scope, manifest } = await setup();
+  const guide = await skill();
+  const tool = await remote();
+  const skillGranted = await skills.setOrganizations(actor, guide.entry.id, [scope.organizationId], guide.entry.revision);
+  await mcp.setOrganizations(actor, tool.entry.id, [scope.organizationId], tool.entry.revision);
+  const agent = await create({ ...fields, skills: [guide.entry.id], mcp: [tool.entry.id] });
+  const version = await publish(agent);
+  expect((await grant(await fresh(agent.id), [scope.organizationId])).status).toBe(200);
+  const skillDraft = await skills.saveDraft(actor, guide.entry.id, {
+    revision: skillGranted.revision, name: skillGranted.name, definition: { name: "guide", description: "Changed bytes" },
+  });
+  const newest = await skills.publishDraft(actor, guide.entry.id, skillDraft.revision);
+  const roster = await manifest() as { models: unknown[]; directSkillIds: string[]; skills: { id: string }[]; agents: unknown[] };
+  expect(roster.models).toEqual([]);
+  expect(roster.directSkillIds).toEqual([newest.id]);
+  expect(roster.skills.map(({ id }) => id).sort()).toEqual([guide.version.id, newest.id].sort());
+  expect(roster.agents).toMatchObject([{ id: version.id, current: true, mcp: [{ id: tool.version.id }],
+    definition: { ...fields, skills: [guide.version.id], mcp: [tool.version.id] } }]);
+});
+
+test.skipIf(!database)("dependency impact distinguishes removed organization access from an expanded grant", async () => {
+  const { actor, agents, skills, skill, create, fresh, save, publish, grant, scope } = await setup();
+  const guide = await skill();
+  await skills.setOrganizations(actor, guide.entry.id, [scope.organizationId], guide.entry.revision);
+  const initial = await create({ ...fields, skills: [guide.entry.id] });
+  const version = await publish(initial);
+  expect((await grant(await fresh(initial.id), [scope.organizationId])).status).toBe(200);
+  await save(await fresh(initial.id), { ...fields, skills: [guide.entry.id] });
+  const ids = [guide.version.id];
+  expect(await agents.dependencyImpact(actor, "skill", ids, { organizationIds: null })).toEqual([]);
+  expect(await agents.dependencyImpact(actor, "skill", ids, { organizationIds: [] })).toEqual([
+    { agentId: initial.id, agentName: "Helper", agentVersionId: version.id, agentVersionNumber: 1,
+      dependencyVersionIds: ids, organizationIds: [scope.organizationId], reason: "organization" },
+    { agentId: initial.id, agentName: "Helper", agentVersionId: null, agentVersionNumber: null,
+      dependencyVersionIds: ids, organizationIds: [scope.organizationId], reason: "organization" },
+  ]);
+  expect(await agents.dependencyImpact(actor, "skill", ids, { withdrawnVersionId: crypto.randomUUID() })).toEqual([]);
+  const currentGuide = (await skills.get(actor, guide.entry.id))!;
+  await skills.setOrganizations(actor, guide.entry.id, [], currentGuide.revision);
+  expect(await agents.dependencyImpact(actor, "skill", ids, { organizationIds: [] })).toEqual([]);
 });

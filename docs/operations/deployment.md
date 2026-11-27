@@ -27,9 +27,9 @@
 
 打开 `http://localhost:5173`，账号查看本机 `deploy/app.env` 中的 `ADMIN_EMAIL` / `ADMIN_PASSWORD`。初始密码随机生成，不输出到终端。系统管理员通过「用户管理」邀请注册，可暂不分配组织或同时加入一个组织；组织管理员通过「成员管理」邀请加入本组织。邀请链接手工分享，未配置邮件发送服务。登录后创建组织，在系统管理「模型网关」接入模型、测试通过后启用并授权组织，再设置账号预算、发布企业资源和分配成员工作台。模型目录初始为空，默认费用预算为 0；部署不会自动创建组织、模型或开放额度。接入只支持 OpenAI 兼容 Chat Completions 和 Anthropic Messages，供应商地址、模型 ID、密钥及 USD / 百万 Tokens 单价都在管理页维护。
 
-部署不包含模拟模型或演示 MCP。旧 `MODEL_*` 配置不再生成静态 LiteLLM 模型，`LITELLM_MODELS` 仅供旧模块兼容，不控制系统目录。沿用旧演示环境时清理 `COMPOSE_PROFILES`、`DEMO_PORT` 和演示 MCP 配置，运行 configure 后按管理页重新接入真实模型。旧 Agent 的模型版本只有在系统目录存在同名且已启用、已授权的真实别名时才能继续使用；`preview/`、`demo/` 别名不可创建，不自动迁移为真实供应商。MCP 端点仍在私有部署配置维护。
+部署不包含模拟模型或演示 MCP。旧 `MODEL_*` 配置不再生成静态 LiteLLM 模型，`LITELLM_MODELS` 仅供旧模块兼容，不控制系统目录。沿用旧演示环境时清理 `COMPOSE_PROFILES`、`DEMO_PORT` 和演示 MCP 配置，运行 configure 后按管理页重新接入真实模型。定制 Agent 不再选择或覆盖模型，沿用 DSH 当前模型。`preview/`、`demo/` 模型别名不可创建。MCP 在系统资源管理页在线配置，旧静态端点配置不再使用；旧 MCP 需重新保存、测试和发布后才能调用。
 
-启动脚本负责：构建 Cluster、控制层资源初始化镜像 / 主服务（完整模式）、构建 DSH 镜像、启动依赖并等待健康、把 DSH 镜像导入工作台节点内部独立的 Docker daemon、分别幂等注册两类内置资源池与节点，最后执行迁移、管理员初始化和主服务启动。首次构建需要联网下载依赖和镜像。DSH 使用已固定的上游版本，定义在 `packages/dsh-integration/image/Dockerfile`。只在宿主 Docker 中构建镜像不能让节点使用它，因此镜像导入不能省略。已准备好全部预构建镜像时，用 `STACK_BUILD=false ./scripts/stack up all` 跳过构建（镜像须先 pull / load）。只准备好匹配源码的预构建 DSH 镜像时，可以用 `DSH_BUILD=false ./scripts/stack up all`（或 deps）跳过 DSH 构建；节点中已有相同 image ID 则跳过导入。
+启动脚本负责：构建 Cluster、控制层资源初始化镜像 / 主服务（完整模式）、构建 DSH 与 stdio MCP runner 镜像、启动依赖并等待健康、分别把镜像导入工作台节点与工具节点内部独立的 Docker daemon、分别幂等注册两类内置资源池与节点，最后执行迁移、管理员初始化和主服务启动。首次构建需要联网下载依赖和镜像。DSH 使用已固定的上游版本，定义在 `packages/dsh-integration/image/Dockerfile`。只在宿主 Docker 中构建镜像不能让节点使用它，因此镜像导入不能省略。已准备好全部预构建镜像时，用 `STACK_BUILD=false ./scripts/stack up all` 跳过构建（镜像须先 pull / load）。只准备好匹配源码的预构建 DSH 镜像时，可以用 `DSH_BUILD=false ./scripts/stack up all`（或 deps）跳过 DSH 构建；节点中已有相同 image ID 则跳过导入。匹配当前源码的 runner 镜像可通过 `MCP_RUNNER_BUILD=false` 跳过构建；`STACK_BUILD=false` 会同时跳过这两类构建。
 
 `init` 不覆盖已有配置。私有文件 `deploy/private/compose.env`、`deploy/app.env`、`deploy/sandbox.toml`、`deploy/daemon.json` 被 Git 和构建上下文排除。修改私有配置的格式为 `KEY='value'`，再运行 `configure` 派生配置。不要只改生成的 app.env 或 TOML；下次 configure 会重写。保留已有 `BETTER_AUTH_SECRET`、`CLUSTER_ENCRYPTION_KEY`、`LITELLM_SALT_KEY`、`LITELLM_DB_PASSWORD` 和各服务密钥，否则现有会话、沙盒凭据和节点加密数据无法继续使用。
 
@@ -77,7 +77,8 @@ DSH 沙盒运行在 `sandbox-node` 内部的 Docker 网络中。节点启动脚�
 - `MOTHERSHIP_URL=https://console.example.com`：控制台的真实 origin；反向代理到 Web 端口。
 - `WORKBENCH_DOMAIN=workbench.example.com`、`WORKBENCH_HTTP=false`、`WORKBENCH_PUBLIC_PORT=443`：为 `*.workbench.example.com` 配置 DNS/TLS。`WORKBENCH_PORT` 仍用内部主机监听端口，例如 3001。工作台反向代理到该端口，保留原始 `Host`，允许 WebSocket Upgrade，关闭响应缓冲。
 - `MOTHERSHIP_RESOURCE_ORIGIN=https://console.example.com`、`MOTHERSHIP_INTERNAL_HTTP=false`：沙盒通过受鉴权的 API 获取四类资源和调用网关；此域名必须能从沙盒解析并访问。
-- `MOTHERSHIP_MCP_ENDPOINTS`：源码模式可访问的已批准上游 JSON；`CONTAINER_MCP_ENDPOINTS`：容器模式能访问的同等端点。加入对应 `MOTHERSHIP_MCP_KEY_*` 后 configure 会传给主服务。凭据留在控制层，不下发企业上游密钥。自有 MCP 容器可用 Compose override 加入相同网络；不要把主机 localhost 写成容器里的 localhost。
+- `MOTHERSHIP_SKILL_ARTIFACT_DIR`：源码模式的持久制品路径，默认 `data/skills`；完整模式固定挂载 Skill 具名卷到 `/data/skills`。反向代理的请求体上限须至少 256 MiB，覆盖 200 MiB 批量文件及封装开销。
+- `MOTHERSHIP_MCP_RUNNER_IMAGE`：默认 `mothership-mcp-runner:1.0.0`，由 `packages/mcp/runner` 构建，内置 Node 与 uv。脚本将默认镜像导入工具节点；自定义环境须保留同一 runner 启动协议并预先导入所有工具节点。HTTP 端点、认证、stdio 命令/参数/环境变量在系统管理页配置。不要把主机 localhost 写为容器内可访问的上游地址。
 
 默认绑定适用于主机上的 TLS 反向代理。入口代理要覆盖客户端伪造的转发 IP 头。只运行一个 Mothership 实例；当前 MCP 会话保存在单进程内存中，尚不支持多副本共享会话。升级前备份数据库和节点数据；生产可设置 `APP_IMAGE`、`WEB_IMAGE`、`CLUSTER_IMAGE`、`CLUSTER_INIT_IMAGE`、`DSH_IMAGE` 为自己的版本标签并发布到镜像仓库，逐环境验证后使用 digest 固定。此方案是单机部署，容量不等价于多节点高可用。
 
@@ -95,7 +96,7 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 
 升级时先重建匹配源码的 Cluster，执行通用 tags 迁移，再启动新控制层。控制层自动将升级前 tags 为 null 的池一次性标为工作台用途；新建空 tags、未知或冲突用途的池不参与业务查询和分配。旧版 Cluster 缺少 tags 协议时控制层会明确报错，不会放宽隔离。
 
-工具内置节点使用 `TOOL_CLUSTER_POOL` / `TOOL_NODE_ID` 和独立的 `TOOL_NODE_KEY`、端口、数据卷；源码主服务通过生成的 `TOOL_CLUSTER_NODE` 识别默认节点。工作台保留 `CLUSTER_POOL` / `NODE_ID`（生成 `CLUSTER_NODE`）。两边的标识不能相同。工具节点的 TOML 与 Docker 配置保存在 `deploy/private/tool-sandbox.toml` 和 `tool-daemon.json`；部署会校验两类端口段不重叠。本期只提供工具沙盒资源管理，不接入 Agent 的申请/执行链路，DSH 镜像仍仅导入工作台节点。
+工具内置节点使用 `TOOL_CLUSTER_POOL` / `TOOL_NODE_ID` 和独立的 `TOOL_NODE_KEY`、端口、数据卷；源码主服务通过生成的 `TOOL_CLUSTER_NODE` 识别默认节点。工作台保留 `CLUSTER_POOL` / `NODE_ID`（生成 `CLUSTER_NODE`）。两边的标识不能相同。工具节点的 TOML 与 Docker 配置保存在 `deploy/private/tool-sandbox.toml` 和 `tool-daemon.json`；部署会校验两类端口段不重叠。stdio MCP 的测试及每个运行会话使用工具池独立分配，不挂载成员目录；DSH 镜像仅导入工作台节点，MCP runner 镜像仅导入工具节点。会话空闲 5 分钟或授权失效后回收，控制层每 10 秒重试未确认的回收；进程重启后依据持久租约清理遗留分配。
 
 暂停资源池或节点后不再接收新计算分配；已有工作台仍可访问、停止和清理。平台暂停节点对应 Cluster 的 `draining`。原节点恢复调度后，可在同一数据位置重新启动。
 
@@ -107,7 +108,7 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 
 工作台的数据布局与持久化边界以[成员工作台持久化存储](../arch/workspace-storage.md)为准。工作台统一使用 `<workspaceRoot>/workspaces/<workspaces.id>/data` 挂载 `/data`，备份应覆盖整个 `workspaces/<id>/`。目录约定只由控制层 sandboxes 维护；Cluster 提供通用节点代理，不包含工作台业务表或清理接口。复用现有节点时，应先在节点容器内创建并校验 `workspaces/` 父目录为非符号链接的 root:root 0755 目录，再运行持久化验证；不要为更新目录初始化脚本而直接重启承载用户工作台的节点。
 
-九个具名卷分别保存控制层 PostgreSQL、LiteLLM 专用 PostgreSQL、Cluster SQLite，以及两类节点各自的 Docker、OpenSandbox SQLite 和数据根目录。工作台卷名由 `DOCKER_VOLUME`、`OPENSANDBOX_VOLUME`、`WORKSPACE_VOLUME` 覆盖，工具节点对应 `TOOL_DOCKER_VOLUME`、`TOOL_OPENSANDBOX_VOLUME`、`TOOL_WORKSPACE_VOLUME`；另外保留 `POSTGRES_VOLUME`、`CLUSTER_VOLUME` 和 `LITELLM_DB_VOLUME`。配置会按 Compose 的实际默认值检查九个卷名不可重复。同机第二套环境必须使用不同的项目名、全部卷名和端口。设置 `EXTERNAL_VOLUMES=true` 时，原有八个卷须事先准备好；LiteLLM 独立使用 `LITELLM_DB_EXTERNAL_VOLUME=true`，启用时也须预建对应卷。默认由 Compose 创建卷。
+十个具名卷分别保存控制层 PostgreSQL、LiteLLM 专用 PostgreSQL、Cluster SQLite，以及两类节点各自的 Docker、OpenSandbox SQLite 和数据根目录，另有 Skill 原始文件制品卷。工作台卷名由 `DOCKER_VOLUME`、`OPENSANDBOX_VOLUME`、`WORKSPACE_VOLUME` 覆盖，工具节点对应 `TOOL_DOCKER_VOLUME`、`TOOL_OPENSANDBOX_VOLUME`、`TOOL_WORKSPACE_VOLUME`；另外保留 `POSTGRES_VOLUME`、`CLUSTER_VOLUME` 和 `LITELLM_DB_VOLUME`。Skill 卷通过 `SKILL_ARTIFACT_VOLUME` 指定，默认 `<COMPOSE_PROJECT_NAME>-skills`。配置会按 Compose 的实际默认值检查全部卷名不可重复。同机第二套环境必须使用不同的项目名、全部卷名和端口。设置 `EXTERNAL_VOLUMES=true` 时，原有八个卷须事先准备好；LiteLLM 独立使用 `LITELLM_DB_EXTERNAL_VOLUME=true`，启用时也须预建对应卷。Skill 独立使用 `SKILL_ARTIFACT_EXTERNAL_VOLUME=true`，启用时须预建制品卷；默认由 Compose 创建卷。
 
 ```sh
 ./scripts/stack stop deps       # 或 stop all；停止，不删除数据
@@ -117,19 +118,21 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 # docker compose --env-file deploy/private/compose.env -f compose.yaml ps -a
 ```
 
-保留数据的环境须保留九个具名卷。首次部署默认关闭 `SANDBOX_VERIFIED_PERSISTENCE`；关闭时服务端拒绝新分配。运行 `./scripts/stack verify-persistence` 在内置节点独占创建随机 UUID 目录，使用已导入的默认 DSH 镜像在两个独立容器间以 UID 1000 写入并读取 home、workspace、agents 三个目录的标记，再清理该探测目录。通过后在私有配置启用开关，执行 `./scripts/stack configure` 并重新加载控制层。每个远程节点须单独验证实际持久卷、容器重建与删除回执后才允许调度。
+保留数据的环境须保留全部十个具名卷。首次部署默认关闭 `SANDBOX_VERIFIED_PERSISTENCE`；关闭时服务端拒绝新分配。运行 `./scripts/stack verify-persistence` 在内置节点独占创建随机 UUID 目录，使用已导入的默认 DSH 镜像在两个独立容器间以 UID 1000 写入并读取 home、workspace、agents 三个目录的标记，再清理该探测目录。通过后在私有配置启用开关，执行 `./scripts/stack configure` 并重新加载控制层。每个远程节点须单独验证实际持久卷、容器重建与删除回执后才允许调度。
 
 节点根目录及其 workspaces 父目录由运维独占，使用真实目录、root:root、0755。清理助手将整个节点根目录作为只读见证，其下不得有任何子挂载，包括其他 UUID 或无关分支的只读挂载。每个远程节点启用前须检查原生服务挂载命名空间的 `/proc/self/mountinfo`，并验证实际清理回执。有子挂载时助手拒绝确认清理，工作台记录保留；运维应核实挂载用途，安全迁出或卸载子挂载后重试。
 
 启动脚本仅设置节点根目录与 workspaces 父目录元数据。成员容器只挂载 `workspaces/<id>/data` 到 `/data`；仅可信清理助手可挂载受控父目录，验证指定 UUID 的清理结果。停止、重启、到期及移出保留固定在原数据节点，节点离线时恢复连接后重试。移出时立即收回该组织访问，保留的工作台可在原账号重新加入后手动启动；选择删除会清理数据。显示处理中或报错时仍需读取进度或重试，收到原节点清理确认后记录才消失。
 
-升级前备份数据库、Cluster 和节点卷及私有配置，安排维护窗口。保留现有密钥与卷标识，执行 `./scripts/stack configure`。重建匹配当前源码的 Cluster 和 DSH 镜像、导入节点并补齐内置资源（`./scripts/stack up deps`），复验持久化。完整模式运行 `./scripts/stack up all`；源码模式运行 `bun run dev:stack`，两者均执行数据库迁移。升级保留已有工作台标识及其数据目录。
+升级前备份数据库、Skill 制品、Cluster 和节点卷及私有配置，安排维护窗口。保留现有密钥与卷标识，执行 `./scripts/stack configure`。重建匹配当前源码的 Cluster、DSH 和 MCP runner 镜像、导入节点并补齐内置资源（`./scripts/stack up deps`），复验持久化。完整模式运行 `./scripts/stack up all`；源码模式运行 `bun run dev:stack`，两者均执行数据库迁移。升级保留已有工作台标识及其数据目录。
 
 LiteLLM 固定使用 1.93.0，由独立 `litellm-db` 保存模型、虚拟 Key、账号累计费用和用量日志；数据库不映射主机端口。升级此网关需先运行 configure 生成缺失的数据库密码和加密盐，再启动新数据库、网关，执行控制层迁移并重建 DSH 镜像。不要只升级控制层代码。禁止清空 LiteLLM 的累计 spend 或只恢复一边数据库：额度重置使用控制层基线与原生累计值相减，原生计数回退时服务会拒绝发放额度。备份和恢复须协调停写、同时包含控制层 PostgreSQL、LiteLLM PostgreSQL 及原 `BETTER_AUTH_SECRET` / `LITELLM_SALT_KEY` / 数据库凭据。
 
 客户端断开或撤权只停止模型结果交付，已接受请求由后台继续读取并结算，最多等待上游 10 分钟；此期间仍可能产生费用。维护停机前应安排已接受模型请求完成，以免平台进程中断时无法取得终结用量。故障期间的缺失用量需与供应商账单核对。
 
 备份 LiteLLM 可使用 `docker compose ... exec -T litellm-db pg_dump -U litellm -Fc litellm`；供应商配置与 Key 在数据库中加密，私有密钥需独立安全保存。连接、流式回复和用量计费均可从「模型网关」测试；暂停 / 预算不足时优先检查账号预算和同步错误。LiteLLM 费用及日志异步入账，短时间并发或正在执行的请求可能超出预算；不要将界面余额解释为精确预扣费。
+
+Skill 制品必须与控制层 PostgreSQL 协调停写并同时备份、恢复，不能仅恢复摘要清单。完整模式备份 `SKILL_ARTIFACT_VOLUME`，源码模式备份 `MOTHERSHIP_SKILL_ARTIFACT_DIR`。迁移 `0012` 将原组织资源转为系统资源并保守收窄授权；`0013` 增加 MCP 加密配置与持久租约。升级后核查原指定成员资源（默认无授权），旧 MCP 需重新配置；key 冲突及版本兼容见[系统资源](../arch/system-resources.md)。
 
 备份 PostgreSQL 可使用 `docker compose ... exec -T postgres pg_dump -U mothership -Fc <数据库名>`。Cluster SQLite 和 OpenSandbox SQLite 使用在线一致性备份，或停止写入后连同其 WAL 一起复制；节点 Docker 数据必须先停止节点，再备份整个 Docker 卷和工作区卷。恢复时同时还原数据库、节点 Docker 数据、OpenSandbox SQLite 与原密钥，避免逻辑绑定指向已不存在的容器。
 

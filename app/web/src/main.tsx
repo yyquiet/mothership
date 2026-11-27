@@ -26,7 +26,7 @@ const descriptions: Record<keyof typeof labels, string> = {
   "/": "为每位成员准备独立的 Agent 工作空间。", "/organizations": "管理团队组织与访问权限。",
   "/members": "邀请团队成员，共享企业能力。", "/models": "统一接入企业模型、配置个人额度与查看平台用量。",
   "/skills": "沉淀团队知识，让经验成为可复用的能力。", "/mcp": "连接企业工具与服务。",
-  "/agents": "组合模型、知识与工具，构建团队专属助手。", "/workbench": "连接你的专属 Agent 工作空间。",
+  "/agents": "组合指令、Skill 与 MCP，使用工作台当前模型运行专属助手。", "/workbench": "连接你的专属 Agent 工作空间。",
   "/model-usage": "查看你的企业模型额度与跨组织用量。",
 };
 const icons = { "/sandbox-resources": <CloudServerOutlined/>, "/runtime": <CloudServerOutlined/>, "/users": <TeamOutlined/>, "/organizations": <ApartmentOutlined/>, "/members": <TeamOutlined/>, "/": <CloudServerOutlined/>,
@@ -56,7 +56,8 @@ function Console({ page }: { page: Page }) {
   const org = organizations.data?.find((item) => item.id === selection) ??
     (organizations.data?.length === 1 ? organizations.data[0] : undefined);
   const admin = actor.data?.platformAdmin || org?.role === "admin";
-  const platformPage = page === "/users" || page === "/runtime" || page === "/sandbox-resources" || page === "/models";
+  const systemResourcePage = page === "/skills" || page === "/mcp" || page === "/agents";
+  const platformPage = page === "/users" || page === "/runtime" || page === "/sandbox-resources" || page === "/models" || systemResourcePage;
   const personalUsage = page === "/model-usage";
   const current = platformPage || personalUsage ? page : !admin ? "/workbench" : actor.data?.platformAdmin && page === "/" && !org ? "/organizations" : page;
   const memberWorkspaces = useQuery({ queryKey: ["sandboxes",org?.id], enabled: !!org && !!admin && current === "/members",
@@ -76,10 +77,12 @@ function Console({ page }: { page: Page }) {
   const navigation = <Menu theme="dark" mode="inline" selectedKeys={[current]} onClick={({ key }) => {
     setMenuOpen(false); void navigate({ to: key as Page });
   }} items={[
-    ...(actor.data.platformAdmin ? [{ type: "group" as const, label: "系统管理", children: (["/users", "/runtime", "/sandbox-resources", "/models"] as const).map(key => ({ key, label: labels[key], icon: icons[key] })) }] : []),
+    ...(actor.data.platformAdmin ? [
+      { type: "group" as const, label: "系统管理", children: (["/users", "/runtime", "/sandbox-resources"] as const).map(key => ({ key, label: labels[key], icon: icons[key] })) },
+      { type: "group" as const, label: "系统资源", children: (["/models", "/skills", "/mcp", "/agents"] as const).map(key => ({ key, label: labels[key], icon: icons[key] })) },
+    ] : []),
     ...(admin ? [
       { type: "group" as const, label: "组织与访问", children: (["/organizations", "/members", "/"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
-      { type: "group" as const, label: "企业资源", children: (["/skills", "/mcp", "/agents"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
     ] : []),
     { type: "group", label: "个人", children: (["/workbench", "/model-usage"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
   ]}/>;
@@ -115,6 +118,8 @@ function Console({ page }: { page: Page }) {
       <Layout.Content className="content">
         {current !== "/models" && !personalUsage && organizations.error && <Alert type="error" title={organizations.error.message}/>}
         {personalUsage ? <MyModelUsagePage api={request}/> :
+          systemResourcePage ? actor.data.platformAdmin ? current === "/skills" ? <SkillsPage api={request}/> :
+            current === "/mcp" ? <McpPage api={request}/> : <AgentsPage api={request}/> : <Alert type="error" title="此页面仅限系统管理员访问"/> :
           current === "/models" ? actor.data.platformAdmin ? <ModelsPage api={request}/> : <Alert type="error" title="此页面仅限系统管理员访问"/> :
           current === "/runtime" || current === "/sandbox-resources" ? actor.data.platformAdmin ? <RuntimePage api={request} kind={current === "/runtime" ? "workspace" : "tool"}/> : <Alert type="error" title="此页面仅限系统管理员访问"/> :
           current === "/users" ? actor.data.platformAdmin ? <UserManagementPage api={request} organizations={organizations.data ?? []}/> :
@@ -128,10 +133,7 @@ function Console({ page }: { page: Page }) {
             !org.active && current !== "/members" ? <Alert type="warning" title="当前组织已停用"/> :
               current === "/members" ? <MembersPage key={org.id} api={request} organizationId={org.id} workspaces={memberWorkspaces.isSuccess ? memberWorkspaces.data.map(w => ({ memberId: w.memberId, status: workspaceStatus(w), persistent: w.persistent })) : undefined}/> :
                 current === "/" ? <SandboxesPage key={org.id} api={request} organizationId={org.id}/> :
-                  current === "/workbench" ? <Workbench key={org.id} organizationId={org.id}/> :
-                    current === "/skills" ? <SkillsPage key={org.id} api={request} organizationId={org.id}/> :
-                    current === "/mcp" ? <McpPage key={org.id} api={request} organizationId={org.id}/> :
-                    <AgentsPage key={org.id} api={request} organizationId={org.id}/>}
+                  <Workbench key={org.id} organizationId={org.id}/>}
       </Layout.Content>
     </Layout>
   </Layout>;

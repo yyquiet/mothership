@@ -1,37 +1,80 @@
-import { IdentityError } from "@mothership/identity";
+import { IdentityError, type Actor } from "@mothership/identity";
+import { createSystemPublicationRoutes, PublicationError, requireSystemPublicationAdmin, uuid, type SystemPublicationDependencies } from "@mothership/publications";
+import { systemResourceKeyPattern, type ResourceDependencyImpact, type ResourceImpactProposal, type SystemResourceEntry } from "@mothership/publications/contracts";
 import { Elysia, t } from "elysia";
-import { PublicationError, uuid, type PublicationDependencies, type ResourceAccess } from "@mothership/publications";
-import { endpoint } from "../definition";
-import type { createMcpTransport } from "../adapters/streamable-http";
+import { z } from "zod";
+import { isManaged, mcpConfigInput, presentVersion, type McpDefinition, type McpDraft } from "../definition";
 import type { createMcpService } from "../services/mcp";
+import { readMcpJson, type createMcpRuntime } from "../services/runtime";
 
-export const mcpPath = "/api/organizations/:organizationId/mcp";
-const org = t.Object({ organizationId: uuid });
+const path = "/api/mcp";
+const params = t.Object({ id: uuid });
+const versions = t.Object({ id: uuid, versionId: uuid });
+const revision = t.Object({ revision: t.Integer({ minimum: 1 }) });
+const name = z.string().trim().min(1).max(120);
+const createInput = z.strictObject({ key: z.string().regex(new RegExp(systemResourceKeyPattern)), name, definition: mcpConfigInput });
+const saveInput = z.strictObject({ name, definition: mcpConfigInput, revision: z.number().int().min(1) });
+const impactInput = t.Object({
+  revision: t.Integer({ minimum: 1 }), enabled: t.Optional(t.Boolean()), withdrawnVersionId: t.Optional(uuid),
+  organizationIds: t.Optional(t.Nullable(t.Array(uuid, { maxItems: 10_000 }))),
+});
+const presentDraft = (draft: McpDraft) => "connection" in draft ? draft.connection : null;
+const presentEntry = (entry: SystemResourceEntry<McpDraft, McpDefinition, Date>) => ({
+  ...entry, draft: entry.draft && { ...entry.draft, definition: presentDraft(entry.draft.definition) },
+  versions: entry.versions.map(version => ({ ...version, definition: presentVersion(version.definition) })),
+});
 
-/** Binds approved endpoint administration and runtime MCP requests to HTTP. */
-export function createMcpRoutes(identity: PublicationDependencies["identity"], access: ResourceAccess,
-  service: ReturnType<typeof createMcpService>, forward: ReturnType<typeof createMcpTransport>) {
+type Identity = SystemPublicationDependencies["identity"];
+export type McpDependencyImpact = (actor: Actor, kind: "mcp", versionIds: string[],
+  proposed: ResourceImpactProposal) => Promise<ResourceDependencyImpact[]>;
+
+/** Assembles administration routes and suppresses validation echoes from write-only credential inputs. */
+export function createMcpRoutes(identity: Identity, service: ReturnType<typeof createMcpService>,
+  runtime: ReturnType<typeof createMcpRuntime>, dependencyImpact?: McpDependencyImpact) {
   const actor = async (request: Request) => {
     const current = await identity.actor(request.headers);
     if (!current) throw new PublicationError(401, "Sign in required");
+    requireSystemPublicationAdmin(current);
     return current;
   };
-  return new Elysia({ name: "mothership.mcp.config" })
-    .onError(({ error, status }) => {
+  const input = async <Schema extends typeof createInput | typeof saveInput>(request: Request, schema: Schema): Promise<z.infer<Schema>> => {
+    const value = await readMcpJson(request, 512 * 1024).catch(() => null);
+    const parsed = schema.safeParse(value);
+    if (!parsed.success) throw new PublicationError(422, "MCP configuration is invalid");
+    return parsed.data as z.infer<Schema>;
+  };
+
+  const shared = createSystemPublicationRoutes({ identity, kind: "mcp", path, store: service.store, draftWrites: false,
+    schema: t.Unsafe<McpDraft>({}), presentDraft, presentVersion,
+  });
+  return new Elysia({ name: "mothership.mcp" })
+    .onError(({ error, status, code }) => {
       if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message });
+      if (code === "VALIDATION") return status(422, { error: "MCP request is invalid" });
+      return status(503, { error: "MCP operation unavailable" });
     })
-    .get(mcpPath + "/endpoints", async ({ request, params: { organizationId } }) =>
-      service.endpoints(await actor(request), organizationId), { params: org })
-    .post(mcpPath + "/probe", async ({ request, params: { organizationId }, body }) =>
-      service.inspect(await actor(request), organizationId, body.endpoint), { params: org, body: t.Object({ endpoint }) })
-    .all("/api/runtime/mcp/:id", async ({ request, params: { id } }) => {
-      if (!["GET", "POST", "DELETE"].includes(request.method)) return new Response(null, { status: 405 });
-      const scope = await access(request);
-      const entry = scope && await service.target(scope, id);
-      if (!entry) return Response.json({ error: "MCP resource not available" }, { status: 403 });
-      return forward(request, id, entry, async () => {
-        const currentScope = await access(request);
-        return !!currentScope && !!(await service.visible(currentScope, id));
-      });
-    }, { params: t.Object({ id: uuid }), parse: "none" });
+    .post(path, async ({ request }) =>
+      presentEntry(await service.store.create(await actor(request), await input(request, createInput))), { parse: "none" })
+    .put(path + "/:id/draft", async ({ request, params: { id } }) =>
+      presentEntry(await service.store.saveDraft(await actor(request), id, await input(request, saveInput))), { params, parse: "none" })
+    .get(path + "/:id/test", async ({ request, params: { id } }) =>
+      Response.json(await service.candidateStatus(await actor(request), id)), { params })
+    .post(path + "/:id/test", async ({ request, params: { id }, body }) =>
+      service.test(await actor(request), id, body.revision), { params, body: revision })
+    .get(path + "/:id/versions/:versionId/diagnostic", async ({ request, params: { id, versionId } }) =>
+      Response.json(await service.diagnosticStatus(await actor(request), id, versionId)), { params: versions })
+    .post(path + "/:id/versions/:versionId/diagnostic", async ({ request, params: { id, versionId } }) =>
+      service.diagnose(await actor(request), id, versionId), { params: versions })
+    .post(path + "/:id/impact", async ({ request, params: { id }, body }) => {
+      const current = await actor(request);
+      const entry = await service.entry(current, id);
+      const { revision: observed, ...proposal } = body;
+      if (observed !== entry.revision) throw new PublicationError(409, "Resource revision changed; reload and retry");
+      if (proposal.withdrawnVersionId && !entry.versions.some(version => version.id === proposal.withdrawnVersionId))
+        throw new PublicationError(404, "Version not found");
+      const candidates = entry.versions.filter(version => !version.withdrawnAt && isManaged(version.definition));
+      return await dependencyImpact?.(current, "mcp", candidates.map(version => version.id), proposal) ?? [];
+    }, { params, body: impactInput })
+    .all("/api/runtime/mcp/:id", ({ request, params: { id } }) => runtime.request(request, id), { params, parse: "none" })
+    .use(shared);
 }

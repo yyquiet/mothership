@@ -22,6 +22,7 @@ export type SystemPublicationPresentation<Draft, Definition> = {
 export function createSystemPublicationRoutes<Schema extends TSchema, Definition = Static<Schema>>(options:
   Pick<PublicationDependencies, "identity"> & SystemPublicationPresentation<Static<Schema>, Definition> & {
     kind: SystemResourceKind; path: string; schema: Schema;
+    draftWrites?: boolean;
     store: ReturnType<typeof createSystemPublicationService<Static<Schema>, Definition>>;
   }) {
   const { identity, kind, path, schema, store, presentDraft, presentVersion } = options;
@@ -40,16 +41,18 @@ export function createSystemPublicationRoutes<Schema extends TSchema, Definition
     if (!entry) throw new PublicationError(404, "Resource not found");
     return entry;
   };
-  return new Elysia({ name: `mothership.system-publication.${kind}` })
+  const plugin = new Elysia({ name: `mothership.system-publication.${kind}` })
     .onError(({ error, status }) => {
       if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message });
-    })
-    .get(path, async ({ request }) => (await store.list(await actor(request))).map(show))
+    });
+  if (options.draftWrites !== false) plugin
     .post(path, async ({ request, body }) => show(await store.create(await actor(request),
       body as { key: string; name: string; definition: Static<Schema> })), { body: t.Object({ key, name, definition: schema }) })
-    .get(path + "/:id", async ({ request, params: { id } }) => show(await get(request, id)), { params })
     .put(path + "/:id/draft", async ({ request, params: { id }, body }) => show(await store.saveDraft(await actor(request), id,
-      body as { name: string; definition: Static<Schema>; revision: number })), { params, body: t.Object({ name, definition: schema, revision }) })
+      body as { name: string; definition: Static<Schema>; revision: number })), { params, body: t.Object({ name, definition: schema, revision }) });
+  return plugin
+    .get(path, async ({ request }) => (await store.list(await actor(request))).map(show))
+    .get(path + "/:id", async ({ request, params: { id } }) => show(await get(request, id)), { params })
     .delete(path + "/:id/draft", async ({ request, params: { id }, body }) => store.removeDraft(await actor(request), id, body.revision), { params, body: revisionBody })
     .post(path + "/:id/publish", async ({ request, params: { id }, body }) => showVersion(await store.publishDraft(await actor(request), id, body.revision)),
       { params, body: revisionBody })

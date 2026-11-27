@@ -5,7 +5,7 @@ export type OrganizationIds = string[] | null;
 export type SystemResourceKind = "skill" | "mcp" | "agent";
 
 /** System resource keys are URL and filesystem friendly; domains may impose stricter rules. */
-export const systemResourceKeyPattern = "^[a-z][a-z0-9_-]{0,63}$";
+export const systemResourceKeyPattern = "^[a-z0-9][a-z0-9_-]{0,63}$";
 
 /** Stable identity and current policy of a platform resource. */
 export type SystemResource<Stamp = string> = {
@@ -57,4 +57,22 @@ export type SystemPublicationEvent<Stamp = string> = {
   userId: string;
   operation: SystemPublicationOperation;
   at: Stamp;
+};
+
+/** Proposed access change used to preview references before a resource is changed. */
+export type ResourceImpactProposal = {
+  organizationIds?: OrganizationIds;
+  enabled?: boolean;
+  withdrawnVersionId?: string;
+};
+
+/** An Agent version or draft affected by a dependency's proposed policy. */
+export type ResourceDependencyImpact = {
+  agentId: string;
+  agentName: string;
+  agentVersionId: string | null;
+  agentVersionNumber: number | null;
+  dependencyVersionIds: string[];
+  organizationIds: OrganizationIds;
+  reason: "organization" | "disabled" | "withdrawn";
 };

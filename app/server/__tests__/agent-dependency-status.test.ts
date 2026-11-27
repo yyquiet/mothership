@@ -1,22 +1,38 @@
 import { expect, test } from "bun:test";
-import { findUnavailableDependencies } from "../../../packages/agents/web/dependencies";
+import { findUnavailableDependencies, toAgentDraft, type DependencyResource } from "../../../packages/agents/web/dependencies";
 
-test("identifies the withdrawn model version even when its successor is active", () => {
-  expect(findUnavailableDependencies({ model: "old" }, {
-    models: [{ name: "模型默认", versions: [
+const catalog: { skills: DependencyResource[]; mcp: DependencyResource[] } = {
+  skills: [{
+    id: "guides", name: "代码指南", enabled: true, currentVersionId: "new", organizationIds: ["org"],
+    versions: [
       { id: "new", number: 2, withdrawnAt: null },
       { id: "old", number: 1, withdrawnAt: "2026-11-22" },
-    ] }],
-  })).toEqual(["模型「模型默认 · v1」已下架"]);
-  expect(findUnavailableDependencies({ model: "new", skills: ["guide"] }, {
-    models: [{ name: "模型默认", versions: [{ id: "new", number: 2, withdrawnAt: null }] }],
-  })).toEqual([]);
+    ],
+  }],
+  mcp: [{
+    id: "tool", name: "服务", enabled: false, currentVersionId: "deactivated", organizationIds: null,
+    versions: [{ id: "deactivated", number: 1, withdrawnAt: null }],
+  }],
+};
+
+test("a successor does not remove the withdrawn dependency warning", () => {
+  expect(findUnavailableDependencies({ skills: ["old"], mcp: ["deactivated"] }, catalog)).toEqual([
+    "Skill「代码指南 · v1」已撤回", "MCP「服务 · v1」已停用",
+  ]);
+  expect(findUnavailableDependencies({ skills: ["old"] }, {})).toEqual([]);
 });
 
-test("reports a removed gateway grant without inferring anything about member audiences", () => {
-  expect(findUnavailableDependencies({ model: "model", mcp: ["tool"] }, {
-    models: [{ name: "默认", versions: [{ id: "model", number: 1, withdrawnAt: null, definition: { alias: "fixture" } }] }],
-    mcp: [],
-    grantedAliases: new Set(),
-  })).toEqual(["模型「默认 · v1」的网关授权不可用", "引用的 MCP 版本不存在"]);
+test("agent authorization checks named organizations without treating an ungranted Agent as unhealthy", () => {
+  const refs = { skills: ["new"], mcp: ["missing"] };
+  expect(findUnavailableDependencies(refs, catalog, ["another-org"])).toEqual([
+    "Skill「代码指南 · v2」的授权未覆盖 Agent", "引用的 MCP 版本不存在",
+  ]);
+  expect(findUnavailableDependencies({ skills: ["new"] }, catalog, [])).toEqual([]);
+  expect(findUnavailableDependencies({ skills: ["new"] }, catalog, null)).toEqual(["Skill「代码指南 · v2」的授权未覆盖 Agent"]);
+});
+
+test("editing a published Agent retains a withdrawn pin and its resource selection", () => {
+  expect(toAgentDraft({ description: "用途", instructions: "指令", skills: ["old"], mcp: [] }, catalog)).toEqual({
+    description: "用途", instructions: "指令", skills: ["guides"], mcp: [], pins: { skills: { guides: "old" }, mcp: {} },
+  });
 });

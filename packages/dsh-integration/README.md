@@ -7,6 +7,9 @@ docker build -t mothership-dsh:dev packages/dsh-integration/image
 docker run --rm --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__/runtime-hot-sync.mjs:/probe.mjs:ro" \
   mothership-dsh:dev /probe.mjs
+docker run --rm --user 1000:1000 --entrypoint node \
+  -v "$PWD/packages/dsh-integration/__tests__/runtime-scoped-resources.mjs:/probe.mjs:ro" \
+  mothership-dsh:dev /probe.mjs
 docker run --rm --network none --user 1000:1000 --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__/runtime-subprocess.mjs:/probe.mjs:ro" \
   mothership-dsh:dev /probe.mjs
@@ -16,11 +19,11 @@ docker run --rm --network none --user 1000:1000 --entrypoint node \
 
 将镜像发布到 Cluster 节点可读的仓库，并以 digest 配置 `DSH_IMAGE`。DSH_ALLOWED_IMAGES 可用逗号列出具备相同启动约定的可信镜像，默认仅 DSH_IMAGE。历史工作台应先备份并迁移数据，再重建实例。无企业配置时仍可运行原生 DSH。
 
-配置企业资源后，沙盒通过成员授权清单增量同步模型、Skill、MCP 和 Agent，默认每 5 秒检查一次。镜像的 `MOTHERSHIP_SYNC_INTERVAL_MS` 可设为 1000–60000。新 Agent 的模型、Skill、MCP 就绪后才可选；单个资源失败会重试，诊断保持「待同步」。控制层临时不可用时保留已加载配置，诊断显示「未知」。刷新 DSH 页面可取得最新预设目录。
+配置企业资源后，沙盒通过成员授权清单增量同步模型、Skill、MCP 和 Agent，默认每 5 秒检查一次。镜像的 `MOTHERSHIP_SYNC_INTERVAL_MS` 可设为 1000–60000。新 Agent 的 Skill、MCP 就绪后才可选，选中 Agent 不覆盖当前模型；单个资源失败会重试，诊断保持「待同步」。控制层临时不可用时保留已加载配置，诊断显示「未知」。刷新 DSH 页面可取得最新预设目录。
 
 企业模型清单为当前工作台自动下发代理凭据，服务端映射到真实的 LiteLLM 受限虚拟 Key，仅能访问本账号、本组织和当前工作台已授权的模型；共享同一平台账号的费用预算。原生 LiteLLM Key 只保存在服务端，沙盒凭据不能直连 LiteLLM 绕过权限及计费归属校验。模型调用仍经控制层核验当前成员和工作台状态，再转给 LiteLLM。暂停、撤权或轮换后旧 Key 失效，个人第三方模型配置保持原生行为。供应商密钥和网关主密钥不进入沙盒；更新此能力需重建并导入 DSH 镜像，已有工作台在安排重启后加载新适配。
 
-模型复用 DSH 的 pi-ai 适配器，构建时从固定发行版随包的源码打包模型配置解析器；升级 DSH 时运行上述真实镜像测试。Skill 同步到独立于个人设置的目录。工作台以原生设置保存首个可用网关默认模型，并替换失效的企业默认模型；个人模型、仍可用的默认模型，以及既有会话记录的模型选择都保留。
+模型复用 DSH 的 pi-ai 适配器，构建时从固定发行版随包的源码打包模型配置解析器；升级 DSH 时运行上述真实镜像测试。Skill 原始文件按版本下载和校验摘要，安装到独立于个人设置的目录；同名不同版本各有目录。定制 Agent 的作用域只挂载发布时固定的系统 Skill/MCP，普通和个人预设加载当前直接授权目录，个人资源维持原生设置。预设声明只传版本 ID，运行插件从进程环境读取平台连接凭据，不把 bearer 序列化到浏览器。MCP 冷启动允许 75 秒，覆盖平台工具沙盒启动与握手预算。工作台以原生设置保存首个可用网关默认模型，并替换失效的企业默认模型；个人模型、仍可用的默认模型，以及既有会话记录的模型选择都保留。
 
 会话已绑定的 Agent 指令不会随发布改写。仍获授权的历史版本保留在选择器中；撤权后无法再用对应预设新建或恢复会话。服务端继续直接校验模型、MCP 调用权限。已经进入会话或被复制的文本无法远程收回。
 

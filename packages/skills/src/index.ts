@@ -1,15 +1,39 @@
-import { publicationRoutes, type PublicationDependencies } from "@mothership/publications";
-import { skillSchema } from "./routes/definition";
-import { prepareSkillDefinition } from "./services/definition";
+import { createSystemPublicationRoutes, type ResourceAccess, type ResourceScope, type SystemPublicationContext,
+  type SystemPublicationDependencies } from "@mothership/publications";
+import type { ResourceDependencyImpact, ResourceImpactProposal } from "@mothership/publications/contracts";
+import { Elysia, t } from "elysia";
+import type { SkillManifest } from "../contracts";
+import { createSkillArtifacts } from "./repositories/artifacts";
+import { createSkillPackageRoutes } from "./routes/packages";
+import { createSkillPackages } from "./services/packages";
+import { createSkillPublications } from "./services/publications";
 
-export type { SkillDefinition } from "./definition";
-export { validateSkill } from "./services/definition";
+export type { LegacySkillDefinition, SkillDefinition, SkillFile, SkillManifest } from "../contracts";
+export { isSkillManifest } from "../contracts";
 
-/** Publishes text-only, versioned Skill bundles to authorized workspace manifests. */
-export function createSkillsModule(deps: PublicationDependencies) {
-  const { plugin, store } = publicationRoutes({
-    ...deps, kind: "skill", path: "/api/organizations/:organizationId/skills", schema: skillSchema,
-    prepare: prepareSkillDefinition,
+/** Skill storage and credential verification are supplied by the host application. */
+export type SkillsDependencies = SystemPublicationDependencies & {
+  artifactRoot?: string;
+  access?: ResourceAccess;
+  allowRuntimeVersion?: (scope: ResourceScope, versionId: string) => Promise<boolean>;
+  dependencyImpact?: (actor: SystemPublicationContext<SkillManifest>["actor"], versionIds: readonly string[],
+    proposed: ResourceImpactProposal, connection?: SystemPublicationContext<SkillManifest>["connection"]) => Promise<ResourceDependencyImpact[]>;
+};
+
+/** Assembles import, version administration, and authorized package distribution. */
+export function createSkillsModule(deps: SkillsDependencies) {
+  const artifacts = createSkillArtifacts(deps.artifactRoot ?? process.env.MOTHERSHIP_SKILL_ARTIFACT_DIR ?? "./data/skills");
+  const store = createSkillPublications(deps, artifacts);
+  const publication = createSystemPublicationRoutes({
+    identity: deps.identity, kind: "skill", path: "/api/skills", schema: t.Unsafe<SkillManifest>({}),
+    store, draftWrites: false,
   });
-  return { plugin, current: store.current, visible: store.visible, published: store.published };
+  const packages = createSkillPackages(store, artifacts);
+  const plugin = new Elysia({ name: "mothership.skills" })
+    .use(createSkillPackageRoutes({ ...deps, store, artifacts, packages }))
+    .use(publication);
+  return { plugin, list: store.list, get: store.get,
+    current: store.current, visible: store.visible, currentVersion: store.currentVersion, publishedVersion: store.publishedVersion,
+    publishedForResource: store.publishedForResource, publishedTo: store.publishedTo,
+  };
 }

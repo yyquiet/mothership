@@ -1,85 +1,159 @@
-import { createHash } from "node:crypto";
+import Ajv from "ajv";
+import Ajv2020 from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { guardedUpstream, PublicationError } from "@mothership/publications";
-import type { McpEndpoint } from "../definition";
+import { LATEST_PROTOCOL_VERSION, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { McpTestStage } from "../../contracts";
+import type { McpConfig } from "../definition";
+import type { createMcpSandboxLeases } from "./tool-sandbox";
 
-const sessionHeader = "mcp-session-id";
-const passHeaders = ["accept", "content-type", "mcp-protocol-version", "last-event-id"];
-const sessionLimit = 4096;
-const idlePeriod = 2 * 60 * 60 * 1000;
+export class McpUpstreamError extends Error {
+  constructor(readonly stage: McpTestStage, message: string) { super(message); }
+}
+const stageMessage = {
+  connection: "无法连接 MCP 端点或启动工具沙盒。",
+  initialize: "MCP 初始化失败，请核对配置和服务凭据。",
+  discovery: "MCP 工具列表读取失败，请检查上游服务。",
+};
+const maxPages = 100, maxTools = 1000, maxToolBytes = 1_048_576;
+const requestTimeout = 60_000;
+type UpstreamFetch = (url: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
-type Session = { upstream: string; workspace: string; versionId: string; idleUntil: number };
+const validatorOptions = { strict: false, addUsedSchema: false, logger: false } as const;
+const defaultValidator = addFormats(new Ajv(validatorOptions));
+const validator2020 = addFormats(new Ajv2020(validatorOptions));
 
-function credentials(entry: McpEndpoint) {
-  return entry.bearer ? { Authorization: `Bearer ${entry.bearer}` } : undefined;
+/** Compiles a published JSON Schema with local references only. */
+export function toolValidator(tool: Tool) {
+  const schema = tool.inputSchema;
+  return (schema.$schema === "https://json-schema.org/draft/2020-12/schema" ? validator2020 : defaultValidator).compile(schema);
 }
 
-/** Discovers tools exposed by a platform-configured endpoint. */
-export async function probe(entry: McpEndpoint) {
-  const signal = AbortSignal.timeout(8000);
-  const client = new Client({ name: "mothership-admin-probe", version: "1.0.0" });
-  const transport = new StreamableHTTPClientTransport(entry.url, {
-    requestInit: { headers: credentials(entry) },
-    fetch: (url, init) => fetch(url, { ...init, redirect: "error", signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }),
+/** Detects credential echo in tool metadata and responses before exposing them to a caller. */
+export function containsSecrets(config: McpConfig, value: unknown) {
+  const secrets = config.transport === "http" ? [config.bearer, ...Object.values(config.headers), ...new URL(config.url).searchParams.values()] :
+    [...Object.values(config.env), ...config.args.flatMap(argument => {
+      if (/^--?[^=]+$/.test(argument)) return [];
+      const option = /^--?[^=]+=(.+)$/.exec(argument);
+      return option ? [argument, option[1]] : [argument];
+    })];
+  const values = secrets.filter((item): item is string => !!item).flatMap(item => {
+    const credential = /^(?:(?:authorization|proxy-authorization):\s*)?(?:bearer|basic)\s+(\S+)$/i.exec(item);
+    return credential ? [item, credential[1]!] : [item];
   });
+  const inspect = (item: unknown): boolean => {
+    if (typeof item === "string") return values.some(secret => item.includes(secret));
+    if (Array.isArray(item)) return item.some(inspect);
+    if (typeof item === "object" && item !== null) return Object.entries(item).some(([key, entry]) => inspect(key) || inspect(entry));
+    return false;
+  };
+  return values.length > 0 && inspect(value);
+}
+
+function upstreamFetch(fetcher: UpstreamFetch, onConnect: () => void): UpstreamFetch {
+  return async (url, init) => {
+    // A slow SSE stream has its own lifetime. The deadline here only covers obtaining headers.
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), init?.method === "DELETE" ? 3000 : requestTimeout);
+    const signal = init?.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;
+    try {
+      const response = await fetcher(url, { ...init, signal, redirect: "error" });
+      if (response.ok) onConnect();
+      return response;
+    } finally { clearTimeout(timer); }
+  };
+}
+
+/** Performs an independent upstream initialize handshake with platform-owned credentials. */
+export async function connectMcp(config: McpConfig, leases: ReturnType<typeof createMcpSandboxLeases>, signal: AbortSignal,
+  onStage: (stage: McpTestStage) => void = () => undefined) {
+  let stage: McpTestStage = "connection";
+  let sandbox: Awaited<ReturnType<typeof leases.open>> | undefined;
+  let transport: StreamableHTTPClientTransport | undefined;
+  let closing: Promise<void> | undefined;
+  let disconnected = false;
+  let sessionId: string | undefined;
+  let endpoint: URL | undefined;
+  let fetcher: UpstreamFetch = fetch;
+  const headers = new Headers();
+  const client = new Client({ name: "mothership-mcp", version: "1.0.0" });
+  client.onclose = () => { disconnected = true; };
+  const close = () => closing ??= (async () => {
+    try {
+      let terminated = false;
+      if (transport?.sessionId) {
+        try { await transport.terminateSession(); terminated = true; } catch { /* Fall back after the SDK aborts its transport. */ }
+      }
+      // The SDK aborts its transport before rejecting a malformed initialize result.
+      // Cleanup uses a separate deadline so even that partially initialized session is released.
+      if (!terminated && sessionId && endpoint) {
+        const cleanupHeaders = new Headers(headers);
+        cleanupHeaders.set("Mcp-Session-Id", sessionId);
+        cleanupHeaders.set("Mcp-Protocol-Version", transport?.protocolVersion ?? LATEST_PROTOCOL_VERSION);
+        await fetcher(endpoint, { method: "DELETE", headers: cleanupHeaders, signal: AbortSignal.timeout(3000), redirect: "error" })
+          .then(response => response.body?.cancel()).catch(() => undefined);
+      }
+      await client.close().catch(() => undefined);
+    } finally { await sandbox?.close(); }
+  })();
+  const connected = () => {
+    if (stage !== "connection") return;
+    stage = "initialize";
+    onStage("connection");
+  };
   try {
-    await client.connect(transport, { signal });
-    const list = await client.listTools({}, { signal });
-    return list.tools.slice(0, 200).map(({ name }) => name.slice(0, 160));
-  } catch {
-    throw new PublicationError(502, "MCP tool discovery failed; verify the endpoint and service credential");
-  } finally {
-    if (transport.sessionId) await transport.terminateSession().catch(() => undefined);
-    await client.close().catch(() => undefined);
+    if (config.transport === "http") {
+      for (const [key, value] of Object.entries(config.headers)) headers.set(key, value);
+      if (config.bearer) headers.set("Authorization", "Bearer " + config.bearer);
+    } else {
+      sandbox = await leases.open(config, signal);
+      fetcher = sandbox.request;
+      connected();
+    }
+    endpoint = sandbox?.url ?? new URL(config.transport === "http" ? config.url : "http://mcp.invalid");
+    const request = upstreamFetch(fetcher, connected);
+    transport = new StreamableHTTPClientTransport(endpoint, {
+      requestInit: { headers }, fetch: async (url, init) => {
+        const response = await request(url, init);
+        sessionId = response.headers.get("Mcp-Session-Id") ?? sessionId;
+        return response;
+      },
+    });
+    await client.connect(transport, { signal, timeout: requestTimeout });
+    connected();
+    onStage("initialize");
+    return { client, close, get disconnected() { return disconnected; }, expiresAt: sandbox?.expiresAt ?? null };
+  } catch (error) {
+    await close().catch(() => undefined);
+    if (error instanceof McpUpstreamError) throw error;
+    throw new McpUpstreamError(stage, stageMessage[stage]);
   }
 }
 
-
-/** Proxies Streamable HTTP and keeps upstream session IDs private and workspace-specific. */
-export function createMcpTransport() {
-  const sessions = new Map<string, Session>();
-  return async (request: Request, id: string, entry: McpEndpoint, authorized: () => Promise<boolean>) => {
-    const workspace = createHash("sha256").update(request.headers.get("Authorization") ?? "").digest("hex");
-    const key = request.headers.get(sessionHeader);
-    const session = key ? sessions.get(key) : undefined;
-    if (key && (!session || session.idleUntil < Date.now() || session.workspace !== workspace || session.versionId !== id))
-      return Response.json({ error: "MCP session not found" }, { status: 404 });
-    const headers = new Headers(credentials(entry));
-    for (const name of passHeaders) {
-      const value = request.headers.get(name);
-      if (value) headers.set(name, value);
+/** Fetches the complete snapshot within explicit bounds and never exercises a business tool. */
+export async function discoverTools(client: Client, config: McpConfig, signal: AbortSignal) {
+  const cursors = new Set<string>(), toolNames = new Set<string>(), tools: Tool[] = [];
+  let cursor: string | undefined, bytes = 0;
+  for (let page = 0; page < maxPages; page++) {
+    const result = await client.listTools(cursor ? { cursor } : {}, { signal, timeout: requestTimeout }).catch(() => {
+      throw new McpUpstreamError("discovery", stageMessage.discovery);
+    });
+    for (const tool of result.tools) {
+      if (toolNames.has(tool.name)) throw new McpUpstreamError("discovery", "MCP 工具列表包含重复名称。");
+      if (containsSecrets(config, tool)) throw new McpUpstreamError("discovery", "MCP 工具定义包含服务凭据。");
+      bytes += Buffer.byteLength(JSON.stringify(tool));
+      if (tools.length >= maxTools || bytes > maxToolBytes)
+        throw new McpUpstreamError("discovery", "MCP 工具列表超过 1000 个工具或 1 MiB 的容量上限。");
+      try { toolValidator(tool); }
+      catch { throw new McpUpstreamError("discovery", "MCP 工具包含无效或不受支持的输入 Schema。"); }
+      toolNames.add(tool.name);
+      tools.push(tool);
     }
-    if (session) {
-      headers.set(sessionHeader, session.upstream);
-      session.idleUntil = Date.now() + idlePeriod;
-    }
-    // No query parameters or caller headers can redirect the request or replace the service identity.
-    return guardedUpstream(request, authorized, async (signal) => {
-      const response = await fetch(entry.url, {
-        method: request.method, signal, headers, redirect: "error",
-        body: request.method === "POST" ? request.body : undefined,
-      });
-      if (key && (request.method === "DELETE" || response.status === 404)) sessions.delete(key);
-      if (response.status >= 400) {
-        await response.body?.cancel();
-        return Response.json({ error: "MCP upstream rejected request" }, { status: response.status });
-      }
-      const outgoing = new Headers(response.headers);
-      outgoing.delete(sessionHeader);
-      const issued = response.headers.get(sessionHeader);
-      if (request.method === "POST" && !key && issued) {
-        if (sessions.size >= sessionLimit) for (const [id, value] of sessions) if (value.idleUntil < Date.now()) sessions.delete(id);
-        if (sessions.size >= sessionLimit) {
-          await response.body?.cancel();
-          return Response.json({ error: "MCP session capacity reached" }, { status: 503 });
-        }
-        const local = crypto.randomUUID();
-        sessions.set(local, { upstream: issued, workspace, versionId: id, idleUntil: Date.now() + idlePeriod });
-        outgoing.set(sessionHeader, local);
-      }
-      return new Response(response.body, { status: response.status, headers: outgoing });
-    }, ["content-type", sessionHeader, "mcp-protocol-version"]);
-
-  };
+    cursor = result.nextCursor;
+    if (cursor === undefined) return tools;
+    if (!cursor || cursors.has(cursor)) throw new McpUpstreamError("discovery", "MCP 工具列表返回重复或无效的分页游标。");
+    cursors.add(cursor);
+  }
+  throw new McpUpstreamError("discovery", "MCP 工具列表超过 100 页的分页上限。");
 }

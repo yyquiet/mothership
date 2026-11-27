@@ -122,3 +122,6 @@ export function PublicationPage<T extends object>({ api, organizationId, segment
     </Modal>
   </section>;
 }
+
+export { DependencyImpactList, OrganizationGrantModal, resourceScopeLabel } from "./organization-grant";
+export type { OrganizationGrantEntry } from "./organization-grant";

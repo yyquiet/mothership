@@ -37,7 +37,7 @@ function modelRow({ resource, version }) {
   return { id: version.id, key: resource.key, name: resource.name, number: version.number, contextWindow: 64000 };
 }
 
-test("authenticated manifests issue one virtual key for current and Agent-pinned models", async () => {
+test("authenticated manifests issue one virtual key only for current models", async () => {
   const current = modelPublication("default-model");
   const pinned = modelPublication("pinned-model");
   const preset = publication("agent", "agent", { model: pinned.version.id, description: "Agent", instructions: "Test instructions" });
@@ -56,21 +56,19 @@ test("authenticated manifests issue one virtual key for current and Agent-pinned
   expect(calls[0][1]).toBe(request);
   const manifest = await response.json();
   expect(manifest.defaultModel).toBe(current.version.id);
-  expect(manifest.models).toEqual([current, pinned]
-    .map((model) => ({ ...modelRow(model), credential: virtualKey }))
-    .sort((first, second) => first.id.localeCompare(second.id)));
-  expect(manifest.agents[0].definition.model).toBe(pinned.version.id);
+  expect(manifest.models).toEqual([{ ...modelRow(current), credential: virtualKey }]);
+  expect(manifest.agents[0].definition).toEqual({ description: "Agent", instructions: "Test instructions", skills: [], mcp: [] });
 });
 
-test("an Agent-pinned model receives a virtual key without becoming the native default", async () => {
+test("an obsolete Agent model pin cannot obtain a virtual key", async () => {
   const pinned = modelPublication("pinned-model");
   const preset = publication("agent", "agent", { model: pinned.version.id, description: "Agent", instructions: "Test instructions" });
-  const app = createManifestApp({ current: async () => [], runtime: async () => ({ key: virtualKey }) },
+  const app = createManifestApp({ current: async () => [], runtime: async () => { throw new Error("Unexpected key issuance"); } },
     async () => [{ ...preset, current: false, model: pinned, skills: [], mcp: [] }]);
 
   const manifest = await (await app.handle(manifestRequest())).json();
   expect(manifest.defaultModel).toBeNull();
-  expect(manifest.models).toEqual([{ ...modelRow(pinned), credential: virtualKey }]);
+  expect(manifest.models).toEqual([]);
 });
 
 test("denied and empty manifests do not request credentials, and legacy models do not gain a credential field", async () => {
@@ -78,7 +76,7 @@ test("denied and empty manifests do not request credentials, and legacy models d
   expect((await app.handle(manifestRequest("invalid-token"))).status).toBe(403);
   const empty = await app.handle(manifestRequest());
   expect(empty.status).toBe(200);
-  expect(await empty.json()).toEqual({ format: 1, defaultModel: null, models: [], skills: [], mcp: [], agents: [] });
+  expect(await empty.json()).toEqual({ format: 1, defaultModel: null, models: [], directSkillIds: [], skills: [], mcp: [], agents: [] });
 
   const legacyModel = modelPublication("legacy-model");
   const legacy = await createManifestApp({ current: async () => [legacyModel] }).handle(manifestRequest());
@@ -98,5 +96,28 @@ test("reads legacy and virtual model rows but rejects malformed bearer credentia
       manifest.models = [{ ...row, credential }];
       await expect(read()).rejects.toThrow("Invalid model credential");
     }
+  } finally { await upstream.stop(true); }
+});
+
+test("manifest parsing never promotes historical Skills or MCP versions into the direct directory", async () => {
+  const direct = modelRow(publication("direct", "skill", {}));
+  const historical = modelRow(publication("historical", "skill", {}));
+  const remote = modelRow(publication("tool", "mcp", {}));
+  const profile = { ...modelRow(publication("agent", "agent", {})), current: false, mcp: [remote],
+    definition: { description: "Historical agent", instructions: "Test", skills: [historical.id],
+      mcp: [remote.id], model: crypto.randomUUID() } };
+  const manifest = { format: 1, defaultModel: null, models: [], skills: [direct, historical],
+    directSkillIds: [direct.id], mcp: [], agents: [profile] };
+  const upstream = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(manifest) });
+  const read = async () => (await readManifest(upstream.url, workspaceToken, AbortSignal.timeout(1000))).manifest;
+  try {
+    expect((await read()).directSkillIds).toEqual([direct.id]);
+    expect((await read()).mcp).toEqual([]);
+    expect((await read()).agents[0].definition).not.toHaveProperty("model");
+    manifest.directSkillIds = [crypto.randomUUID()];
+    await expect(read()).rejects.toThrow("Invalid direct Skill roster");
+    manifest.directSkillIds = [];
+    profile.definition.mcp = [];
+    await expect(read()).rejects.toThrow("Invalid Agent definition");
   } finally { await upstream.stop(true); }
 });

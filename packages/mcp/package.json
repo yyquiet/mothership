@@ -5,13 +5,20 @@
   "description": "企业 MCP 目录、发布和托管调用",
   "exports": {
     ".": "./src/index.ts",
-    "./web": "./web/index.tsx"
+    "./web": "./web/index.tsx",
+    "./contracts": "./contracts.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@mothership/identity": "workspace:*",
     "@mothership/publications": "workspace:*",
-    "@modelcontextprotocol/sdk": "1.32.2",
-    "elysia": "1.4.28"
+    "@mothership/sandboxes": "workspace:*",
+    "@mothership/ui": "workspace:*",
+    "ajv": "8.20.0",
+    "drizzle-orm": "0.45.2",
+    "elysia": "1.4.28",
+    "zod": "4.6.7",
+    "ajv-formats": "3.0.1"
   },
   "peerDependencies": {
     "react": "^19",

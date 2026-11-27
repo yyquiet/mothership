@@ -9,3 +9,5 @@ deploy/app.env
 deploy/sandbox.toml
 coverage
 deploy/daemon.json
+docs/superpowers
+data

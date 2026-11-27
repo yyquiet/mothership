@@ -1,0 +1,171 @@
+import { PublicationError, requireSystemPublicationAdmin, type SystemPublicationContext } from "@mothership/publications";
+import type { SystemResourceEntry } from "@mothership/publications/contracts";
+import { isSkillManifest, type SkillDefinition, type SkillFile, type SkillImportResult, type SkillInspection, type SkillManifest } from "../../contracts";
+import type { SkillArtifacts } from "../repositories/artifacts";
+import { openSkillZip, type UploadFile } from "./archive";
+import { digestBytes, legacyFiles, requireSkillPath, skillLimits, skillManifest, skillMetadata, validateManifest, validatePaths } from "./definition";
+
+type Entry = SystemResourceEntry<SkillManifest, SkillDefinition, Date>;
+type Actor = SystemPublicationContext<SkillManifest, SkillDefinition>["actor"];
+type Store = {
+  list: (actor: Actor) => Promise<Entry[]>;
+  get: (actor: Actor, id: string) => Promise<Entry | null>;
+  create: (actor: Actor, input: { key: string; name: string; definition: SkillManifest }) => Promise<Entry>;
+  saveDraft: (actor: Actor, id: string, input: { name: string; definition: SkillManifest; revision: number }) => Promise<Entry>;
+};
+
+function compare(manifest: SkillManifest, sameName?: Entry) {
+  const release = sameName?.versions.find(({ id }) => id === sameName.currentVersionId);
+  // Reimporting the live bytes is a no-op even if a different replacement draft is pending.
+  const matchesRelease = release && isSkillManifest(release.definition) && release.definition.digest === manifest.digest;
+  const base = matchesRelease ? release.definition : sameName?.draft?.definition ?? release?.definition;
+  const previous = new Map(!base ? [] : isSkillManifest(base)
+    ? base.files.map(({ path, sha256 }) => [path, sha256] as const)
+    : [...legacyFiles(base, "enterprise-" + sameName!.key + "-v" + release!.number)]
+      .map(([path, content]) => [path, digestBytes(content)] as const));
+  const diff: SkillInspection["packages"][number]["diff"] = { added: [], changed: [], removed: [] };
+  for (const file of manifest.files) {
+    const digest = previous.get(file.path);
+    if (digest === undefined) diff.added.push(file.path);
+    else if (digest !== file.sha256) diff.changed.push(file.path);
+    previous.delete(file.path);
+  }
+  diff.removed = [...previous.keys()].sort();
+  return { diff, existing: sameName ? { id: sameName.id, revision: sameName.revision } : null,
+    unchanged: !!base && isSkillManifest(base) && base.digest === manifest.digest };
+}
+
+function partition(entries: UploadFile[]) {
+  const files = entries.filter(({ directory }) => !directory);
+  const candidates = files.filter(({ path }) => path === "SKILL.md" || path.endsWith("/SKILL.md"))
+    .map(({ path }) => path.slice(0, -"SKILL.md".length)).sort((a, b) => a.length - b.length);
+  const roots: string[] = [];
+  for (const candidate of candidates) if (!roots.some((root) => candidate.startsWith(root))) {
+    roots.push(candidate);
+    if (roots.length > skillLimits.packages) throw new PublicationError(413, "一次最多上传 50 个 Skill");
+  }
+  if (!roots.length) throw new PublicationError(422, "找不到根文件 SKILL.md");
+  const byRoot = new Map(roots.map((root) => [root, [] as UploadFile[]]));
+  const outside = new Set<string>();
+  for (const file of files) {
+    const root = roots.find((candidate) => file.path.startsWith(candidate));
+    if (root !== undefined) {
+      const path = file.path.slice(root.length);
+      byRoot.get(root)!.push({ ...file, path });
+    } else {
+      // Parent folders can hold multiple packages. Report unrelated content without associating it with a package.
+      const segments = file.path.split("/");
+      const branch = segments.findIndex((_, index) => !roots.some((candidate) =>
+        candidate.startsWith(segments.slice(0, index + 1).join("/") + "/")));
+      outside.add(segments.slice(0, branch + 1).join("/"));
+    }
+  }
+  return { byRoot, outside: [...outside].sort() };
+}
+
+/** Validates and compares packages before applying any publication change. */
+export function createSkillPackages(store: Store, artifacts: SkillArtifacts) {
+  return {
+    async inspect(actor: Actor, files: File[], paths: string[], target?: string): Promise<SkillInspection> {
+      requireSystemPublicationAdmin(actor);
+      if (!files.length || paths.length !== files.length || files.length > skillLimits.files * skillLimits.packages)
+        throw new PublicationError(422, "上传的文件数量或路径不匹配");
+      if (files.reduce((sum, file) => sum + file.size, 0) > skillLimits.batch) throw new PublicationError(413, "一次上传最多 200 MiB");
+      const zip = files.length === 1 && /\.zip$/i.test(paths[0]!);
+      if (zip) requireSkillPath(paths[0]!);
+      const archive = zip ? await openSkillZip(files[0]!) : null;
+      let uploadId: string | undefined;
+      try {
+        const members = archive?.files ?? files.map((file, index) => ({
+          path: paths[index]!, size: file.size, bytes: async () => Buffer.from(await file.arrayBuffer()),
+        }));
+        validatePaths(members);
+        const { byRoot, outside } = partition(members);
+        const existing = new Map((await store.list(actor)).map((entry) => [entry.key, entry]));
+        const targetEntry = target ? await store.get(actor, target) : null;
+        if (target && !targetEntry) throw new PublicationError(404, "找不到要覆盖的 Skill");
+        uploadId = await artifacts.start();
+        const inspection: SkillInspection = { uploadId, packages: [],
+          failures: outside.map((name) => ({ name, error: "此路径不在任何包含 SKILL.md 的目录中" })) };
+        const seen = new Set<string>();
+        for (const [root, packageFiles] of byRoot) {
+          const id = crypto.randomUUID();
+          const directory = root.split("/").at(-2);
+          const label = directory ?? paths[0]!;
+          try {
+            if (packageFiles.length > skillLimits.files || packageFiles.reduce((sum, item) => sum + item.size, 0) > skillLimits.package)
+              throw new PublicationError(413, "单个 Skill 最多 1000 个文件和 50 MiB");
+            const oversized = packageFiles.find(({ size }) => size > skillLimits.file);
+            if (oversized) throw new PublicationError(413, "单个文件最多 20 MiB：" + oversized.path);
+            const entrypoint = packageFiles.find(({ path }) => path === "SKILL.md")!;
+            const source = await entrypoint.bytes();
+            const metadata = skillMetadata(source, directory);
+            if (targetEntry && metadata.name !== targetEntry.key)
+              throw new PublicationError(422, "上传的 Skill 名称必须与当前资源一致");
+            if (seen.has(metadata.name)) throw new PublicationError(422, "同一批次内的 Skill 名称重复");
+            const manifestFiles: SkillFile[] = [];
+            for (const file of packageFiles) {
+              const bytes = file === entrypoint ? source : await file.bytes();
+              const sha256 = digestBytes(bytes);
+              await artifacts.stageFile(uploadId, id, sha256, bytes);
+              manifestFiles.push({ path: file.path, size: bytes.length, sha256 });
+            }
+            const manifest = skillManifest(metadata, manifestFiles);
+            seen.add(metadata.name);
+            inspection.packages.push({ id, name: metadata.name, manifest, ...compare(manifest, existing.get(metadata.name)) });
+          } catch (error) {
+            await artifacts.dropPackage(uploadId, id);
+            inspection.failures.push({ name: label, error: error instanceof PublicationError ? error.message : "Skill 制品暂时无法保存" });
+          }
+        }
+        await artifacts.savePreview(inspection, actor.userId);
+        return inspection;
+      } catch (error) {
+        if (uploadId) await artifacts.drop(uploadId);
+        throw error;
+      } finally { archive?.close(); }
+    },
+    async import(actor: Actor, uploadId: string, selections: { id: string }[]): Promise<SkillImportResult[]> {
+      requireSystemPublicationAdmin(actor);
+      const preview = await artifacts.loadPreview(uploadId, actor.userId);
+      const checked = new Map(preview.packages.map((entry) => [entry.id, entry]));
+      if (new Set(selections.map(({ id }) => id)).size !== selections.length || selections.some(({ id }) => !checked.has(id)))
+        throw new PublicationError(422, "请选择本次检查中的 Skill");
+      const results: SkillImportResult[] = [];
+      for (const { id } of selections) {
+        const item = checked.get(id)!;
+        try {
+          const previous = item.existing && await store.get(actor, item.existing.id);
+          if (item.existing && previous?.revision !== item.existing.revision)
+            throw new PublicationError(409, "Skill 已有变更，请重新上传检查");
+          if (item.unchanged && previous) {
+            results.push({ id, resourceId: previous.id, status: "unchanged" });
+            continue;
+          }
+          await artifacts.promote(uploadId, id, item.manifest.digest);
+          const input = { name: item.name, definition: item.manifest };
+          const saved = previous
+            ? await store.saveDraft(actor, previous.id, { ...input, revision: previous.revision })
+            : await store.create(actor, { ...input, key: item.name });
+          results.push({ id, resourceId: saved.id, status: previous ? "updated" : "created" });
+        } catch (error) {
+          results.push({ id, status: "failed", error: error instanceof PublicationError ? error.message : "Skill 导入失败，请重试" });
+        }
+      }
+      return results;
+    },
+  };
+}
+
+/** Checks manifest integrity, references and original metadata at the publication boundary. */
+export async function verifySkillArtifact(artifacts: SkillArtifacts, definition: SkillManifest, key: string) {
+  const manifest = validateManifest(definition, key);
+  for (const file of manifest.files) {
+    const bytes = await artifacts.read(manifest, file);
+    if (file.path !== "SKILL.md") continue;
+    const metadata = skillMetadata(bytes, manifest.name);
+    if (metadata.description !== manifest.description)
+      throw new PublicationError(422, "Skill 元数据与原始 SKILL.md 不匹配");
+  }
+  return manifest;
+}

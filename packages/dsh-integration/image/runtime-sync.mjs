@@ -5,7 +5,7 @@ import { readManifest } from "./managed.mjs";
 import { createResourceRuntime } from "./resource-runtime.mjs";
 
 export const name = "mothership-managed-resources";
-export const inject = ["llm", "skills", "tools", "agents", "agentPresets", "settings", "agentDefaultModel"];
+export const inject = ["llm", "skills", "tools", "agentPresets", "settings", "agentDefaultModel"];
 
 /** Watches the authorized inventory without reloading DSH's profile or personal settings. */
 export function apply(ctx, { root }) {
@@ -37,12 +37,9 @@ export function apply(ctx, { root }) {
       try {
         const next = await readManifest(origin, credential, signal);
         if (signal.aborted) break;
-        if (next.digest !== applied) {
-          if (lastState !== undefined) await updateStatus("pending");
-          // A partially applied inventory never counts as a completed revision.
-          applied = undefined;
-          if (await runtime.apply(next.manifest)) applied = next.digest;
-        }
+        if (next.digest !== applied) await updateStatus("pending");
+        // Native personal preset generations can change without a manifest revision.
+        applied = await runtime.apply(next.manifest) ? next.digest : undefined;
         sync = applied === next.digest ? "current" : "pending";
       } catch {
         if (signal.aborted) break;

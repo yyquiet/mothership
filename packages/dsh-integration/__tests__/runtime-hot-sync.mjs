@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const empty = { format: 1, defaultModel: null, models: [], skills: [], mcp: [], agents: [] };
+const empty = { format: 1, defaultModel: null, models: [], directSkillIds: [], skills: [], mcp: [], agents: [] };
 const [model, skill, mcp, agent, blockedAgent, reservedMcp] = Array.from({ length: 6 }, () => crypto.randomUUID());
 const modelKey = "example";
 const workspaceToken = "probe-token";
@@ -120,7 +120,7 @@ try {
     skills: [{ ...entry(skill, "hot-probe"), definition: {
       description: "HOT_SYNC_SKILL", instructions: "Read the small artifact", files: [{ path: "notes/info.txt", text: "probe" }],
     } }],
-    mcp: [remote, blocked], agents: [profile(agent, "hot-agent", [remote]), profile(blockedAgent, "blocked-agent", [blocked])],
+    directSkillIds: [skill], mcp: [remote, blocked], agents: [profile(agent, "hot-agent", [remote]), profile(blockedAgent, "blocked-agent", [blocked])],
   };
   const published = manifest;
   await until(catalog, ({ groups }) => groups.some((item) => item.id === modelId && item.models.some((row) => row.id === modelKey)), "hot-added model");
@@ -167,7 +167,7 @@ try {
   }] };
   await until(presets, (rows) => rows.some((item) => item.id === nextPreset && !item.broken) &&
     rows.some((item) => item.id === presetId && item.name.includes("历史版本") && !item.broken), "new and scoped historical presets");
-  manifest = { ...manifest, skills: [], agents: [manifest.agents[1]] };
+  manifest = { ...manifest, directSkillIds: [skill], mcp: [remote], agents: [manifest.agents[1]] };
   await until(presets, (rows) => rows.some((item) => item.id === nextPreset) &&
     !rows.some((item) => item.id === presetId), "withdraw historical Agent and Skill");
   await until(diagnostic, ({ sync }) => sync === "current", "apply release");
@@ -176,7 +176,8 @@ try {
   const nextRequest = await until(() => seen.model.find((call) => JSON.stringify(call.messages).includes("HOT_SYNC_PERSONA_V2")),
     Boolean, "new Agent uses the new composition");
   assert(!JSON.stringify(nextRequest.messages).includes("enterprise-hot-probe-v1"));
-  assert(!nextRequest.tools?.some((entry) => entry.function.name.endsWith("__probe_status")));
+  assert(!nextRequest.tools?.some((entry) => entry.function.name.endsWith("__probe_status")), "an Agent cannot see the ordinary MCP directory");
+  assert(!JSON.stringify(nextRequest.messages).includes("HOT_SYNC_SKILL"), "an Agent cannot see the ordinary Skill directory");
 
   const before = manifestReads;
   failRead = true;

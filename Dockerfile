@@ -19,9 +19,10 @@ COPY app/web ./app/web
 RUN bun run --cwd app build:web
 
 FROM dependencies AS server
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 MOTHERSHIP_SKILL_ARTIFACT_DIR=/data/skills
 COPY app/server ./app/server
 COPY app/drizzle ./app/drizzle
+RUN mkdir -p /data/skills && chown bun:bun /data/skills
 EXPOSE 3000 3001
 USER bun
 CMD ["bun", "app/server/main.ts"]

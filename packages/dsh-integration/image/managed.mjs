@@ -8,7 +8,7 @@ const skillKey = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const bearerToken = /^[a-zA-Z0-9._~+/-]+=*$/;
 
 /** A denied workspace has no authorized resources; transport errors are not denials. */
-export const emptyManifest = { format: 1, defaultModel: null, models: [], skills: [], mcp: [], agents: [] };
+export const emptyManifest = { format: 1, defaultModel: null, models: [], directSkillIds: [], skills: [], mcp: [], agents: [] };
 
 /** Reads and fingerprints the member-specific manifest. */
 export async function readManifest(origin, credential, signal) {
@@ -28,11 +28,17 @@ export async function readManifest(origin, credential, signal) {
   const manifest = JSON.parse(content);
   if (manifest?.format !== 1) throw new Error("Unsupported Mothership runtime manifest");
   const check = (rows) => {
-    if (!Array.isArray(rows) || rows.some((row) => !row || !uuid.test(row.id) ||
+    if (!Array.isArray(rows) || rows.some((row) => !row || typeof row.id !== "string" || !uuid.test(row.id) ||
       typeof row.key !== "string" || typeof row.name !== "string" || !Number.isSafeInteger(row.number)) ||
       new Set(rows.map(({ id }) => id)).size !== rows.length) throw new Error("Invalid resource roster");
   };
   for (const rows of [manifest.models, manifest.skills, manifest.mcp, manifest.agents]) check(rows);
+  const matchesRoster = (ids, allowed) => Array.isArray(ids) && new Set(ids).size === ids.length &&
+    ids.every((id) => allowed.has(id));
+  const skillIds = new Set(manifest.skills.map(({ id }) => id));
+  // An older manifest does not tell us which Skills are eligible for standard presets.
+  if (manifest.directSkillIds === undefined) manifest.directSkillIds = [];
+  if (!matchesRoster(manifest.directSkillIds, skillIds)) throw new Error("Invalid direct Skill roster");
   for (const { credential } of manifest.models) {
     if (credential !== undefined && (typeof credential !== "string" || !bearerToken.test(credential))) {
       throw new Error("Invalid model credential");
@@ -40,12 +46,13 @@ export async function readManifest(origin, credential, signal) {
   }
   for (const agent of manifest.agents) {
     check(agent.mcp);
-    const skills = agent.definition?.skills ?? [];
-    if (!uuid.test(agent.definition?.model) || !Array.isArray(skills) ||
-      skills.some((id) => !uuid.test(id)) || typeof agent.definition.instructions !== "string") {
+    const { description, instructions, skills = [], mcp = [] } = agent.definition ?? {};
+    if (typeof description !== "string" || typeof instructions !== "string" ||
+      typeof agent.current !== "boolean" || !matchesRoster(skills, skillIds) ||
+      !matchesRoster(mcp, new Set(agent.mcp.map(({ id }) => id))) || mcp.length !== agent.mcp.length) {
       throw new Error("Invalid Agent definition");
     }
-    agent.definition.skills = skills;
+    agent.definition = { description, instructions, skills, mcp };
   }
   if (manifest.defaultModel !== null && !manifest.models.some(({ id }) => id === manifest.defaultModel)) {
     throw new Error("Invalid default model");
@@ -72,35 +79,117 @@ export async function prepareManaged(origin, credential) {
   }
 }
 
-/** Materializes a complete version before the live filesystem provider can discover it. */
-export async function installSkill(root, row) {
-  if (!skillKey.test(row.key)) throw new Error("Invalid Skill identity");
-  const name = "enterprise-" + row.key + "-v" + row.number;
+function artifactPath(path) {
+  if (typeof path !== "string" || !path || Buffer.byteLength(path) > 1024 || /[\x00-\x1f\x7f\\:*?"<>|]/.test(path) ||
+      Buffer.from(path, "utf8").toString("utf8") !== path ||
+      path.split("/").some((part) => !part || Buffer.byteLength(part) > 255 || /[. ]$/.test(part) ||
+      /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part))) throw new Error("Invalid Skill artifact path");
+  return path;
+}
+
+const artifactName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const artifactHash = /^[0-9a-f]{64}$/;
+const limit = 20 * 1024 * 1024;
+
+function checkArtifact(definition) {
+  const { name, files, digest, totalBytes } = definition;
+  if (typeof name !== "string" || !artifactName.test(name) || name.length > 64 ||
+      !Array.isArray(files) || !files.length || files.length > 1000) throw new Error("Invalid Skill artifact manifest");
+  const paths = new Map();
+  let total = 0;
+  const canonical = files.map(({ path, size, sha256 }) => {
+    const segments = artifactPath(path).split("/");
+    let prefix = "";
+    for (const [index, segment] of segments.entries()) {
+      prefix += (index === 0 ? "" : "/") + segment;
+      const key = prefix.normalize("NFC").toLowerCase();
+      const file = index === segments.length - 1;
+      const previous = paths.get(key);
+      if (previous && (previous.path !== prefix || previous.file || file)) throw new Error("Conflicting Skill artifact path");
+      paths.set(key, { path: prefix, file });
+    }
+    if (!Number.isSafeInteger(size) || size < 0 || size > limit || typeof sha256 !== "string" || !artifactHash.test(sha256))
+      throw new Error("Invalid Skill artifact file metadata");
+    total += size;
+    return { path, size, sha256 };
+  }).sort((a, b) => a.path < b.path ? -1 : Number(a.path > b.path));
+  if (!canonical.some(({ path }) => path === "SKILL.md") || total !== totalBytes || total > 50 * 1024 * 1024 ||
+      createHash("sha256").update(JSON.stringify(canonical)).digest("hex") !== digest)
+    throw new Error("Invalid Skill artifact manifest digest");
+  return canonical;
+}
+
+async function downloadSkillFile(origin, credential, id, file) {
+  const url = new URL("/api/runtime/skills/" + id + "/file", origin);
+  url.searchParams.set("path", file.path);
+  const response = await fetch(url, { headers: { Authorization: "Bearer " + credential },
+    redirect: "error", signal: AbortSignal.timeout(30_000) });
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw new Error("Skill artifact download unavailable");
+  }
+  let size = 0;
+  const chunks = [];
+  const hash = createHash("sha256");
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > file.size) throw new Error("Skill artifact size does not match its digest");
+    chunks.push(chunk);
+    hash.update(chunk);
+  }
+  if (size !== file.size || hash.digest("hex") !== file.sha256) throw new Error("Skill artifact digest mismatch");
+  return Buffer.concat(chunks, size);
+}
+
+async function writeSkillFiles(directory, entries) {
+  for await (const { path, bytes } of entries) {
+    const target = join(directory, path);
+    await mkdir(dirname(target), { recursive: true, mode: 0o755 });
+    await writeFile(target, bytes, { flag: "wx", mode: 0o444 });
+  }
+}
+
+async function* legacySkill(row, name) {
   const { description, instructions, files = [] } = row.definition;
   if (typeof description !== "string" || typeof instructions !== "string" || !Array.isArray(files)) {
     throw new Error("Invalid Skill definition");
   }
+  yield { path: "SKILL.md", bytes: "---\nname: " + name + "\ndescription: " +
+    JSON.stringify(description) + "\n---\n\n" + instructions + "\n" };
+  for (const file of files) {
+    if (file.path.split("/").some((piece) => !/^[a-z0-9][a-z0-9_.-]*$/i.test(piece)) ||
+      !/\.(md|txt|csv|json)$/i.test(file.path) || /(^|\/)skill\.md$/i.test(file.path))
+      throw new Error("Invalid Skill artifact path");
+    yield { path: file.path, bytes: file.text };
+  }
+}
+
+/** Installs one complete version before its dedicated provider scan root becomes visible. */
+export async function installSkill(root, row, origin, credential) {
+  if (typeof row.id !== "string" || !uuid.test(row.id) || !row.definition) throw new Error("Invalid Skill identity");
+  const artifact = row.definition.format === 1;
+  if (!artifact && (!skillKey.test(row.key) || !Number.isSafeInteger(row.number))) throw new Error("Invalid Skill identity");
+  const name = artifact ? row.definition.name : "enterprise-" + row.key + "-v" + row.number;
+  const files = artifact ? checkArtifact(row.definition) : [];
+  if (artifact && (!origin || typeof credential !== "string" || !bearerToken.test(credential)))
+    throw new Error("Skill workspace credentials unavailable");
   const stage = await mkdtemp(join(root, "skill-"));
-  const destination = join(root, "skills", name);
+  const parentDir = join(root, "skills", row.id);
   try {
-    await writeFile(join(stage, "SKILL.md"), "---\nname: " + name + "\ndescription: " +
-      JSON.stringify(description) + "\n---\n\n" + instructions + "\n", { mode: 0o444 });
-    for (const file of files) {
-      if (file.path.split("/").some((piece) => !/^[a-z0-9][a-z0-9_.-]*$/i.test(piece)) ||
-        !/\.(md|txt|csv|json)$/i.test(file.path) || /(^|\/)skill\.md$/i.test(file.path)) throw new Error("Invalid Skill artifact path");
-      const target = join(stage, file.path);
-      await mkdir(dirname(target), { recursive: true, mode: 0o755 });
-      await writeFile(target, file.text, { flag: "wx", mode: 0o444 });
-    }
-    await rename(stage, destination);
+    const downloaded = async function* () {
+      for (const file of files) yield { path: file.path, bytes: await downloadSkillFile(origin, credential, row.id, file) };
+    };
+    await writeSkillFiles(join(stage, name), artifact ? downloaded() : legacySkill(row, name));
+    await rename(stage, parentDir);
   } catch (error) {
     await rm(stage, { recursive: true, force: true });
     throw error;
   }
-  return { name, dispose: async () => {
+  return { name, root: join(parentDir, name), parentDir, dispose: async () => {
     // Move the whole bundle out of the discovery root before removing its files.
-    const retired = join(root, "retired-" + row.id);
-    await rename(destination, retired);
+    const retired = join(root, "retired-" + crypto.randomUUID());
+    try { await rename(parentDir, retired); }
+    catch (error) { if (error?.code === "ENOENT") return; throw error; }
     await rm(retired, { recursive: true, force: true });
   } };
 }

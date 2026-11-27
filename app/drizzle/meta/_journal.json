@@ -92,6 +92,13 @@
       "when": 1795766859781,
       "tag": "0012_system_publications",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1795768629701,
+      "tag": "0013_mcp_online_config",
+      "breakpoints": true
     }
   ]
 }
