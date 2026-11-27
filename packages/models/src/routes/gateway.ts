@@ -38,8 +38,13 @@ export function createGatewayRoutes(identity: PublicationDependencies["identity"
       params: idParams, body: t.Object({ name: t.Optional(modelName), config: t.Optional(modelConfig),
         apiKey: t.Optional(t.String({ maxLength: 4096 })), organizationIds: t.Optional(scope), enabled: t.Optional(t.Boolean()) }),
     })
-    .patch(path + "/models/:id/organizations", async ({ request, params, body }) => service.catalog.update(await actor(request), params.id, body), {
-      params: idParams, body: t.Object({ organizationIds: scope }),
+    .patch(path + "/models/:id/organizations", async ({ request, params, body }) => {
+      const current = await actor(request);
+      if (Object.keys(body).some((field) => field !== "organizationIds"))
+        throw new GatewayError(422, "组织授权请求只能包含组织范围。");
+      return service.catalog.update(current, params.id, { organizationIds: body.organizationIds });
+    }, {
+      params: idParams, body: t.Object({ organizationIds: scope }, { additionalProperties: true }),
     })
     .post(path + "/models/:id/test", async ({ request, params }) => service.catalog.test(await actor(request), params.id), { params: idParams })
     .post(path + "/models/:id/enable", async ({ request, params }) => service.catalog.enable(await actor(request), params.id), { params: idParams })

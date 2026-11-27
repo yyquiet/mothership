@@ -4,10 +4,12 @@ import type { GatewayModel, QuotaAccount } from "@mothership/models/contracts";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { enterpriseFixture } from "./enterprise-fixture";
-import { gatewayCredential, gatewayModel } from "../../../packages/models/db/schema";
+import { temporaryDatabase } from "./temporary-database";
+import { gatewayModel } from "../../../packages/models/db/schema";
 import { eq } from "drizzle-orm";
 
-const database = process.env.MOTHERSHIP_TEST_DATABASE_URL ? openDatabase(process.env.MOTHERSHIP_TEST_DATABASE_URL) : null;
+const databaseURL = process.env.MOTHERSHIP_TEST_DATABASE_URL;
+const database = databaseURL ? openDatabase(databaseURL) : null;
 afterAll(() => database?.client.end());
 
 test.skipIf(!database)("system model management requires a platform administrator without selecting an organization", async () => {
@@ -56,8 +58,9 @@ test.skipIf(!database)("system model creation encrypts write-only credentials an
 });
 
 test.skipIf(!database)("enabled models with no grants reject valid workspace credentials until authorized", async () => {
-  if (!database) return;
-  const fixture = await enterpriseFixture(database.db);
+  if (!database || !databaseURL) return;
+  await using isolated = await temporaryDatabase(databaseURL, database.client);
+  const fixture = await enterpriseFixture(isolated.db);
   const workspace = "model-test-workspace-" + crypto.randomUUID();
   const alias = "ungranted-" + crypto.randomUUID();
   const completions: string[] = [];
@@ -79,7 +82,7 @@ test.skipIf(!database)("enabled models with no grants reject valid workspace cre
     return new Response(null, { status: 404 });
   } });
   try {
-    const models = createModelsModule({ db: database.db, identity: fixture.identity, access: async () => null,
+    const models = createModelsModule({ db: isolated.db, identity: fixture.identity, access: async () => null,
       gateway: { baseURL: new URL("/v1/", proxy.url), key: "sk-test-management", aliases: new Set() },
       management: { secret: "test-configuration-encryption-secret", directory: fixture.identity.directory,
         runtimeReference: (request) => request.headers.get("X-Test-Workspace"),
@@ -128,18 +131,17 @@ test.skipIf(!database)("enabled models with no grants reject valid workspace cre
       revision: record.revision, testStatus: "verified" });
     await denied(before + 1);
 
-    for (const stale of [{ name: "Stale name" }, { config: configuration }, { apiKey: "" }, { enabled: false }]) {
-      expect((await patch("", { ...stale, organizationIds: null })).status).toBe(422);
+    for (const endpoint of ["", "/organizations"]) {
+      for (const stale of [{ name: "Stale name" }, { config: configuration }, { apiKey: "" }, { enabled: false }]) {
+        expect((await patch(endpoint, { ...stale, organizationIds: null })).status).toBe(422);
+      }
+      await denied(before + 1);
     }
     const renamed = await patch("", { name: "Configuration only" });
     expect(renamed.status).toBe(200);
     expect(await renamed.json()).toMatchObject({ name: "Configuration only", organizationIds: [], enabled: true, testStatus: "verified" });
     await denied(before + 1);
-  } finally {
-    proxy.stop(true);
-    await database.db.delete(gatewayCredential).where(eq(gatewayCredential.workspaceRef, workspace));
-    await database.db.delete(gatewayModel).where(eq(gatewayModel.alias, alias));
-  }
+  } finally { proxy.stop(true); }
 });
 
 test.skipIf(!database)("aggregate reporting validates dates and forbids personal query impersonation before contacting LiteLLM", async () => {

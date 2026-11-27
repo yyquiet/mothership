@@ -33,7 +33,7 @@ export function publicationRoutes<S extends TSchema>(options: PublicationDepende
 /** Assembles one kind of platform-owned system resource. */
 export function createSystemPublications<Draft, Definition = Draft>(options:
   SystemPublicationDependencies & { kind: SystemResourceKind } & SystemPublicationHooks<Draft, Definition>) {
-  return createSystemPublicationService(options);
+  return createSystemPublicationService<Draft, Definition>(options);
 }
 
 /** Assembles a platform resource store and shared administrative routes. */

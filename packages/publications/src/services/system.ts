@@ -7,6 +7,7 @@ import { PublicationError, type PublicationDependencies, type ResourceScope } fr
 
 type Entry<Draft, Definition> = SystemResourceEntry<Draft, Definition, Date>;
 type Version<Definition> = SystemVersion<Definition, Date>;
+type PreparePublish<Draft, Definition> = (draft: Draft, context: SystemPublicationContext<Draft, Definition>) => Definition | Promise<Definition>;
 const keyPattern = new RegExp(systemResourceKeyPattern);
 
 /** Candidate and proposed policy as seen by domain hooks in the publication transaction. */
@@ -21,13 +22,14 @@ export type SystemPublicationContext<Draft, Definition = Draft> = {
   connection: PostgresJsDatabase;
 };
 
-/** Domain rules that run before storing candidate data, a publication or authorization. */
+/** Domain rules for storage and authorization; incompatible published definitions require a conversion. */
 export type SystemPublicationHooks<Draft, Definition = Draft> = {
   prepareDraft?: (draft: Draft, context: SystemPublicationContext<Draft, Definition>) => Draft | Promise<Draft>;
-  preparePublish?: (draft: Draft, context: SystemPublicationContext<Draft, Definition>) => Definition | Promise<Definition>;
   validateOrganizations?: (context: SystemPublicationContext<Draft, Definition>) => void | Promise<void>;
   validateDelete?: (context: SystemPublicationContext<Draft, Definition>) => void | Promise<void>;
-};
+} & ([Draft] extends [Definition]
+  ? { preparePublish?: PreparePublish<Draft, Definition> }
+  : { preparePublish: PreparePublish<Draft, Definition> });
 
 /** Uses the identity directory when available to validate grants in one read. */
 export type SystemPublicationDependencies = Omit<PublicationDependencies, "identity"> & {
