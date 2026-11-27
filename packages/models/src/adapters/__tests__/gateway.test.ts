@@ -119,3 +119,26 @@ test("a provider error inside a successful SSE response is replaced without drop
   expect(text).toContain("LiteLLM completion stream failed");
   expect(text).not.toContain("provider-secret");
 });
+
+test("connection tests explain rate limits safely instead of reporting a generic connection failure", async () => {
+  using server = withProxy((path, request) => {
+    if (request.method === "PATCH") return new Response(null, { status: 404 });
+    if (path === "/proxy/key/generate") return Response.json({ key: "probe-key" });
+    if (path === "/proxy/v1/chat/completions") return Response.json({ error: { message: "provider-secret" } }, { status: 429 });
+    return Response.json({});
+  });
+  const result = await server.client.testModel({ ...model, userId: "account" });
+  expect(result).toMatchObject({ ok: false, checks: [
+    expect.objectContaining({ id: "connection", status: "failed", message: expect.stringContaining("429") }),
+    expect.anything(), expect.anything(), expect.anything(),
+  ] });
+  expect(JSON.stringify(result)).not.toContain("provider-secret");
+});
+
+test("native model removal accepts the pinned missing-row response but preserves other management failures", async () => {
+  let calls = 0;
+  using server = withProxy(() => Response.json({ error: { message: calls++ === 0 ?
+    "{'error': 'Model with id=candidate-id not found in db'}" : "Permission denied" } }, { status: 400 }));
+  await expect(server.client.deleteModel("candidate-id")).resolves.toBeUndefined();
+  await expect(server.client.deleteModel("candidate-id")).rejects.toMatchObject({ status: 400 });
+});

@@ -278,10 +278,11 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
       if (response.status === 400) {
         // This version reports a missing stored deployment as a specific 400 error.
         const detail = object(object(await response.json().catch(() => undefined))?.error)?.message;
-        if (object(detail)?.error === `Model with id=${id} not found in db`) return;
+        const missing = `Model with id=${id} not found in db`;
+        if (object(detail)?.error === missing || detail === `{'error': '${missing}'}`) return;
         throw new GatewayUpstreamError(400, "LiteLLM rejected model removal");
       }
-      await discard(await successful(response));
+      await discard(response.status === 404 ? response : await successful(response));
     },
     async testModel(input) {
       const testedAt = new Date().toISOString();
@@ -308,8 +309,14 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
         update("completion", evidence.completed, "The model returned no completion text");
         update("stream", evidence.streamed, "The model did not finish the completion stream");
         update("usage", evidence.usage, "The model did not report input and output token usage");
-      } catch {
-        update("connection", false, "Could not complete an authenticated request to the model");
+      } catch (error) {
+        const status = error instanceof GatewayUpstreamError ? error.status : undefined;
+        const message = status === 429 ? "请求受限（429）：账号预算已用完或上游触发限流，请检查个人配额后重试。" :
+          status === 401 || status === 403 ? `鉴权失败（${status}），请检查网关配置和上游 API Key。` :
+          status === 400 || status === 422 ? `请求被拒绝（${status}），请检查上游协议、模型 ID 和请求参数。` :
+          status === 504 ? "连接或响应超时，请检查上游地址和网络后重试。" :
+          status ? `模型网关返回错误（${status}），请检查服务状态后重试。` : "无法完成模型请求，请检查网关和上游连接。";
+        update("connection", false, message);
       } finally {
         const cleanup = await Promise.allSettled([client.deleteModel(id), ...(probeKey ? [client.deleteKey(probeKey)] : [])]);
         if (cleanup.some((entry) => entry.status === "rejected")) update("connection", false, "Could not remove temporary model test resources");

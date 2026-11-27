@@ -41,7 +41,12 @@ export function createManagedModelService(deps: PublicationDependencies & { gate
     const found = await lookup(scope.organizationId, id, scope);
     return found ? { model: found.model, key: found.item.resource.key } : null;
   });
-  const catalog = createGatewayCatalog(repository, client, management.directory, secrets, () => runtime.refresh());
+  const catalog = createGatewayCatalog(repository, client, management.directory, secrets, () => runtime.refresh(), actor =>
+    quotas.withAccount(actor.userId, async context => {
+      if (context.row.paused) throw new GatewayError(403, "当前账号的模型访问已暂停，请先在个人配额中恢复访问。");
+      if (context.budget <= 0) throw new GatewayError(403, "当前账号月预算为 0，请先在个人配额中设置预算，再测试模型连接。");
+      if (context.used >= context.budget) throw new GatewayError(429, "当前账号预算已用完，请先调整预算或重置额度，再测试模型连接。");
+    }));
   const usage = createGatewayUsage(repository, client, management.directory);
   return {
     catalog, quotas, usage, runtime,
@@ -67,8 +72,10 @@ export function createManagedModelService(deps: PublicationDependencies & { gate
     },
     /** Reconciles revocations even when the affected DSH no longer polls its manifest. */
     async reconcile() {
-      await runtime.refresh();
-      for (const row of await repository.models()) if (row.lastError === syncMessage()) await repository.updateModel(row.id, { lastError: null });
+      const outcomes = await Promise.allSettled([runtime.refresh(), catalog.reconcileDeletions()]);
+      if (outcomes[0].status === "fulfilled")
+        for (const row of await repository.models()) if (row.lastError === syncMessage()) await repository.updateModel(row.id, { lastError: null });
+      if (outcomes.some(result => result.status === "rejected")) throw new GatewayError(503, syncMessage());
     },
   };
 }

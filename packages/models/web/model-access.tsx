@@ -14,7 +14,7 @@ const checkStates = {
 
 type EditorValues = Pick<CreateGatewayModel, "name" | "alias" | "config" | "apiKey">;
 type ScopeDraft = { mode: "all" | "selected"; selected: string[] };
-type Decision = { action: "test" | "enable" | "disable"; model: GatewayModel };
+type Decision = { action: "test" | "enable" | "disable" | "delete"; model: GatewayModel };
 
 function scopeDraft(organizationIds: string[] | null): ScopeDraft {
   return { mode: organizationIds === null ? "all" : "selected", selected: organizationIds ?? [] };
@@ -102,8 +102,9 @@ function ModelEditor({ model, organizations, api, close }: GatewayPageProps & {
       {model?.enabled && <Alert type="info" title={`当前服务 v${model.activeRevision}。修改连接配置会保存为候选，验证并启用后才切换。`} className="ms-section-error"/>}
       <div className="gateway-form-grid">
         <Form.Item name="name" label="名称" rules={[{ required: true, whitespace: true, message: "请输入模型展示名" }]}><Input maxLength={120}/></Form.Item>
-        <Form.Item name="alias" label="网关标识" rules={[{ required: true, message: "请输入稳定的网关标识" }, { pattern: /^[A-Za-z0-9_.:/-]+$/, message: "只能使用字母、数字及 _ . : / -" }]}>
-          <Input readOnly={!!model} maxLength={150} autoComplete="off"/>
+      <Form.Item name="alias" label="网关标识" extra={model ? "创建后不可修改。使用新标识需重新接入模型。" : undefined}
+        rules={[{ required: true, message: "请输入稳定的网关标识" }, { pattern: /^[A-Za-z0-9_.:/-]+$/, message: "只能使用字母、数字及 _ . : / -" }]}>
+          <Input disabled={!!model} maxLength={150} autoComplete="off"/>
         </Form.Item>
       </div>
       <Form.Item name={["config", "protocol"]} label="上游协议" rules={[{ required: true }]}>
@@ -125,7 +126,7 @@ function ModelEditor({ model, organizations, api, close }: GatewayPageProps & {
         <Form.Item name={["config", "supportsTools"]} label="工具调用" valuePropName="checked"><Switch aria-label="工具调用"/></Form.Item>
         <Form.Item name={["config", "supportsImages"]} label="图片输入" valuePropName="checked"><Switch aria-label="图片输入"/></Form.Item>
       </div>
-      <Typography.Paragraph type="secondary">单价以 USD / 百万 Tokens 计量，用于额度和费用估算。</Typography.Paragraph>
+      <Typography.Paragraph type="secondary">单价单位：元 / 百万 Tokens。按填写数值计费，不做汇率换算。</Typography.Paragraph>
       <div className="gateway-form-grid">
         <Form.Item name={["config", "inputCostPerMillion"]} label="输入单价" rules={[{ required: true, type: "number", min: 0 }]}><InputNumber min={0}/></Form.Item>
         <Form.Item name={["config", "outputCostPerMillion"]} label="输出单价" rules={[{ required: true, type: "number", min: 0 }]}><InputNumber min={0}/></Form.Item>
@@ -169,19 +170,21 @@ export function ModelAccess({ api }: GatewayPageProps) {
   const organizations = listing.data?.organizations ?? [];
   const details = models.find(({ id }) => id === detailsId);
   const configured = listing.data?.configured === true;
-  const change = useMutation({ mutationFn: async ({ action, model }: Decision): Promise<GatewayModel | ModelTestResult> => {
+  const change = useMutation({ mutationFn: async ({ action, model }: Decision): Promise<GatewayModel | ModelTestResult | { deleted: boolean }> => {
     const path = `${modelsPath}/${model.id}`;
     if (action === "test") return api<ModelTestResult>(`${path}/test`, "POST");
     if (action === "enable") return api<GatewayModel>(`${path}/enable`, "POST");
+    if (action === "delete") return api<{ deleted: boolean }>(path, "DELETE");
     return api<GatewayModel>(path, "PATCH", { enabled: false });
   }, onSuccess: (_, { action, model }) => {
     setDecision(undefined);
     if (action === "test") setDetailsId(model.id);
+    if (action === "delete" && detailsId === model.id) setDetailsId(undefined);
   }, onSettled: () => client.invalidateQueries({ queryKey: [modelsPath] }) });
   const ask = (action: Decision["action"], model: GatewayModel) => { change.reset(); setDecision({ action, model }); };
   const scopeLabel = (model: GatewayModel) => model.organizationIds === null ? "全部启用组织" : `${model.organizationIds.length} 个指定组织`;
   const enableLabel = (model: GatewayModel) => !model.enabled ? "启用模型" : model.activeRevision !== model.revision ? "启用候选版本" : "重试启用";
-  const decisionLabel = decision ? { test: "测试连接", enable: enableLabel(decision.model), disable: "停用模型" }[decision.action] : "";
+  const decisionLabel = decision ? { test: "测试连接", enable: enableLabel(decision.model), disable: "停用模型", delete: "删除模型" }[decision.action] : "";
   return <div className="gateway-stack">
     <div className="gateway-toolbar">
       <Select allowClear aria-label="按上游协议筛选" className="gateway-select" placeholder="全部协议" value={protocol} onChange={setProtocol}
@@ -192,7 +195,7 @@ export function ModelAccess({ api }: GatewayPageProps) {
       action={<Button size="small" onClick={() => void listing.refetch()}>重试</Button>}/>}
     {listing.data && !configured && <Alert type="warning" showIcon title="平台模型网关未配置" description="请联系部署管理员确认网关配置。"/>}
     <Table<GatewayModel> rowKey="id" dataSource={protocol ? models.filter((model) => model.config.protocol === protocol) : models}
-      loading={listing.isPending} locale={{ emptyText: listing.error ? "暂时无法加载" : "暂无匹配的模型" }} pagination={{ hideOnSinglePage: true }} scroll={{ x: 960 }}
+      loading={listing.isPending} locale={{ emptyText: listing.error ? "暂时无法加载" : "暂无匹配的模型" }} pagination={{ hideOnSinglePage: true }} scroll={{ x: 1000 }}
       columns={[
         { title: "模型", width: 180, render: (_, model) => <><Button type="link" onClick={() => setDetailsId(model.id)}>{model.name}</Button><span className="ms-cell-note">{model.alias}</span></> },
         { title: "上游协议 / 模型", width: 240, render: (_, model) => <>{protocolLabels[model.config.protocol]}<span className="ms-cell-note">{model.config.model}</span><span className="ms-cell-note">{model.config.baseURL}</span></> },
@@ -203,12 +206,13 @@ export function ModelAccess({ api }: GatewayPageProps) {
         </> },
         { title: "最近测试", width: 110, render: (_, model) => <TableDateTime value={model.testedAt}/> },
         { title: "授权范围", width: 130, render: (_, model) => scopeLabel(model) },
-        { title: "操作", width: 125, fixed: "right", render: (_, model) => <Space size={8} wrap>
+        { title: "操作", width: 150, fixed: "right", render: (_, model) => <Space size={8} wrap>
           <Button type="link" disabled={!configured} onClick={() => setEditor(model)}>配置</Button>
           <Button type="link" disabled={!configured} onClick={() => ask("test", model)}>测试</Button>
           <Button type="link" disabled={!configured} onClick={() => setScope(model)}>授权</Button>
           {canEnableCandidate(model) && <Button type="link" disabled={!configured || change.isPending} onClick={() => ask("enable", model)}>{model.enabled && model.activeRevision !== model.revision ? "切换" : enableLabel(model)}</Button>}
-          {model.enabled && <Button type="link" danger disabled={!configured} onClick={() => ask("disable", model)}>停用</Button>}
+          <Button type="link" danger disabled={!model.enabled || change.isPending} onClick={() => ask("disable", model)}>停用</Button>
+          <Button type="link" danger disabled={change.isPending} onClick={() => ask("delete", model)}>删除</Button>
         </Space> },
       ]}/>
     <Typography.Text type="secondary">测试结果只反映当时的连接和用量回传情况。模型历史用量在停用后保留。</Typography.Text>
@@ -230,11 +234,12 @@ export function ModelAccess({ api }: GatewayPageProps) {
       </div>}
     </Drawer>
     {decision && <Modal open title={`${decisionLabel} · ${decision.model.name}`} okText={decisionLabel}
-      okButtonProps={{ danger: decision.action === "disable" }} confirmLoading={change.isPending} closable={!change.isPending}
+      okButtonProps={{ danger: decision.action === "disable" || decision.action === "delete" }} confirmLoading={change.isPending} closable={!change.isPending}
       cancelButtonProps={{ disabled: change.isPending }} mask={{ closable: false }} onCancel={() => { if (!change.isPending) setDecision(undefined); }} onOk={() => change.mutate(decision)}>
       <div className="gateway-stack">
-        <Typography.Text>{decision.action === "test" ? `测试候选 v${decision.model.revision}，会向真实上游发送少量请求并产生用量。` :
+        <Typography.Text>{decision.action === "test" ? `测试候选 v${decision.model.revision}，会使用当前账号预算向上游发送少量请求。请先在个人配额中配置可用预算。` :
           decision.action === "disable" ? "停用后，获授权的工作台和 Agent 将不能继续调用此模型。正在进行的请求可能中断，历史用量仍保留。" :
+          decision.action === "delete" ? "删除会立即停用此模型，工作台和 Agent 将无法继续调用。该操作无法恢复，历史用量仍保留；重新使用需要重新接入模型。" :
             `启用已验证的 v${decision.model.revision} 后，获授权的工作台可使用该版本。`}</Typography.Text>
         {change.error && <Alert type="error" showIcon title={change.error.message}/>}
       </div>

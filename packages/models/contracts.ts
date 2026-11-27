@@ -64,7 +64,7 @@ export interface QuotaAccount {
 /** Default budget is inherited only by accounts without an explicit configuredBudget. */
 export interface GatewaySettings { id: string; defaultBudget: number }
 
-/** Aggregate metrics contain only settled known usage; pending counts disclose incomplete settlement. */
+/** Settled amounts retain LiteLLM numeric values and display as RMB 1:1; pending counts disclose incomplete settlement. */
 export interface UsageTotals { spend: number; inputTokens: number; outputTokens: number; requests: number; pending: number }
 
 /** One organization, model or platform account bucket in an aggregate report. */

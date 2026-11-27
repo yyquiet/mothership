@@ -1,5 +1,5 @@
 import type { Actor } from "@mothership/identity";
-import type { CreateGatewayModel, GatewayModel, GatewayModelConfig } from "../../contracts";
+import type { CreateGatewayModel, GatewayModel, GatewayModelConfig, ModelTestResult } from "../../contracts";
 import type { LiteLlmClient } from "../adapters/gateway";
 import { GatewayError, type GatewayDirectory } from "../gateway-types";
 import type { ModelRow, createGatewayRepository } from "../repositories/gateway";
@@ -8,7 +8,7 @@ import { modelSecrets, syncMessage, validMoney } from "./gateway-utils";
 /** A revision uses an immutable upstream route so failed candidate activation cannot replace a running route. */
 export const modelRoute = (row: Pick<ModelRow, "id" | "activeRevision">) => `mothership-model-${row.id}-r${row.activeRevision}`;
 export const modelRouteId = (row: Pick<ModelRow, "id" | "activeRevision">) => `${row.id}-r${row.activeRevision}`;
-export const grantedModel = (row: ModelRow, organizationId: string) => row.enabled && !!row.activeConfig &&
+export const grantedModel = (row: ModelRow, organizationId: string) => !row.deletedAt && row.enabled && !!row.activeConfig &&
   (row.organizationIds === null || row.organizationIds.includes(organizationId));
 
 /** Formats only public administration data; neither candidate nor enabled secrets can reach the response. */
@@ -33,10 +33,10 @@ export function validateModelConfig(config: GatewayModelConfig) {
 
 /** Owns platform model candidates, tests, explicit activation and organization scopes. */
 export function createGatewayCatalog(repository: ReturnType<typeof createGatewayRepository>, client: LiteLlmClient,
-  directory: GatewayDirectory, secrets: ReturnType<typeof modelSecrets>, refresh: () => Promise<void>) {
+  directory: GatewayDirectory, secrets: ReturnType<typeof modelSecrets>, refresh: () => Promise<void>, checkTestBudget: (actor: Actor) => Promise<void>) {
   const requireModel = async (id: string) => {
     const row = await repository.model(id);
-    if (!row) throw new GatewayError(404, "模型不存在。");
+    if (!row || row.deletedAt) throw new GatewayError(404, "模型不存在。");
     return row;
   };
   const scope = async (actor: Actor, ids: string[] | null) => {
@@ -45,6 +45,12 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
     if (!distinct.length || distinct.some(id => !known.has(id))) throw new GatewayError(422, "请选择至少一个有效组织。");
     return distinct;
   };
+  const finishDeletion = async (row: ModelRow) => {
+    // Include unconfirmed writes: a native activation may have succeeded before its reply was lost.
+    for (let revision = 1; revision <= row.revision; revision++) await client.deleteModel(`${row.id}-r${revision}`);
+    await repository.updateModel(row.id, { deletionPending: false, lastError: null });
+  };
+  const deletionMessage = "模型已从目录移除，网关清理尚未完成，将自动重试。历史用量保留。";
   return {
     requireModel,
     async list(actor: Actor) { return { configured: true, models: (await repository.models()).map(publicModel), organizations: await directory.organizations(actor) }; },
@@ -59,7 +65,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
     async update(actor: Actor, id: string, input: { name?: string; config?: GatewayModelConfig; apiKey?: string; organizationIds?: string[] | null; enabled?: boolean }) {
       const ids = input.organizationIds === undefined ? undefined : await scope(actor, input.organizationIds);
       let result = await repository.locked(["model:" + id], async tx => {
-        const row = await tx.model(id); if (!row) throw new GatewayError(404, "模型不存在。");
+        const row = await tx.model(id); if (!row || row.deletedAt) throw new GatewayError(404, "模型不存在。");
         if (input.name !== undefined && !input.name.trim()) throw new GatewayError(422, "模型名称不能为空。");
         if (input.enabled === true) throw new GatewayError(409, "请测试候选配置后显式启用模型。");
         const changed = input.config !== undefined || !!input.apiKey;
@@ -80,18 +86,30 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
     },
     async test(actor: Actor, id: string) {
       const row = await requireModel(id);
-      const result = await client.testModel({ id: row.id, alias: row.alias, config: row.config, apiKey: secrets.open(row.apiKey), userId: "mothership:" + actor.userId });
+      let result: ModelTestResult;
+      try {
+        await checkTestBudget(actor);
+        result = await client.testModel({ id: row.id, alias: row.alias, config: row.config, apiKey: secrets.open(row.apiKey), userId: "mothership:" + actor.userId });
+      } catch (error) {
+        if (!(error instanceof GatewayError)) throw error;
+        result = { ok: false, testedAt: new Date().toISOString(), checks: [
+          { id: "connection", status: "failed", message: error.message },
+          { id: "completion", status: "skipped" }, { id: "stream", status: "skipped" }, { id: "usage", status: "skipped" },
+        ] };
+      }
       await repository.locked(["model:" + id], async tx => {
         const current = await tx.model(id);
+        if (!current || current.deletedAt) throw new GatewayError(404, "模型不存在。");
         if (current?.revision !== row.revision) throw new GatewayError(409, "配置已更改，请重新测试。");
-        await tx.updateModel(id, { testedRevision: row.revision, testResult: result, lastError: result.ok ? null : "模型连接验证失败，请检查配置。" });
+        await tx.updateModel(id, { testedRevision: row.revision, testResult: result,
+          lastError: result.ok ? null : result.checks.find(check => check.status === "failed")?.message ?? "模型连接验证失败，请检查配置。" });
       });
       return result;
     },
     async enable(actor: Actor, id: string) {
       const result = await repository.locked(["model:" + id], async tx => {
         const row = await tx.model(id);
-        if (!row) throw new GatewayError(404, "模型不存在。");
+        if (!row || row.deletedAt) throw new GatewayError(404, "模型不存在。");
         if (row.testedRevision !== row.revision || !row.testResult?.ok) throw new GatewayError(409, "请先完成当前配置的连接与用量测试。");
         await client.upsertModel({ id: `${id}-r${row.revision}`, alias: modelRoute({ id, activeRevision: row.revision }),
           config: row.config, apiKey: secrets.open(row.apiKey) });
@@ -100,6 +118,33 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
       try { await refresh(); } catch { await repository.updateModel(id, { lastError: syncMessage() }); throw new GatewayError(503, syncMessage()); }
       await repository.audit(actor.userId, "model.enable", [id], { revision: result.activeRevision });
       return publicModel(result);
+    },
+    async remove(actor: Actor, id: string) {
+      const row = await repository.locked(["model:" + id], async tx => {
+        const current = await tx.model(id);
+        if (!current) throw new GatewayError(404, "模型不存在。");
+        if (current.deletedAt) return current;
+        const removed = await tx.updateModel(id, { enabled: false, deletedAt: new Date(), deletionPending: true,
+          apiKey: "", activeApiKey: null, lastError: null });
+        await tx.audit(actor.userId, "model.delete", [id], { name: current.name, alias: current.alias });
+        return removed;
+      });
+      if (!row.deletionPending) return { deleted: true };
+      // Missing native routes are safe even if an unrelated key's allowlist is still retrying.
+      const [, cleanup] = await Promise.allSettled([refresh(), finishDeletion(row)]);
+      if (cleanup.status === "rejected") {
+        await repository.updateModel(id, { lastError: deletionMessage });
+        throw new GatewayError(503, deletionMessage);
+      }
+      return { deleted: true };
+    },
+    async reconcileDeletions() {
+      let failed = false;
+      for (const row of await repository.models(true)) if (row.deletedAt && row.deletionPending) {
+        try { await finishDeletion(row); }
+        catch { failed = true; await repository.updateModel(row.id, { lastError: deletionMessage }); }
+      }
+      if (failed) throw new GatewayError(503, deletionMessage);
     },
   };
 }

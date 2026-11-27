@@ -40,6 +40,7 @@ export function createGatewayRoutes(identity: PublicationDependencies["identity"
     })
     .post(path + "/models/:id/test", async ({ request, params }) => service.catalog.test(await actor(request), params.id), { params: idParams })
     .post(path + "/models/:id/enable", async ({ request, params }) => service.catalog.enable(await actor(request), params.id), { params: idParams })
+    .delete(path + "/models/:id", async ({ request, params }) => service.catalog.remove(await actor(request), params.id), { params: idParams })
     .get(path + "/quotas", async ({ request }) => service.quotas.list(await actor(request)))
     .patch(path + "/quotas/batch", async ({ request, body }) => service.quotas.update(await actor(request), body.ids, body), {
       body: t.Object({ ids, budget: t.Optional(t.Number({ minimum: 0, maximum: 1_000_000_000 })), paused: t.Optional(t.Boolean()) }),

@@ -32,7 +32,7 @@ export function createGatewayUsage(repository: ReturnType<typeof createGatewayRe
       if (query.accountId && !accountMap.has(query.accountId)) throw new GatewayError(422, "账号不存在。");
       const organizations = personal ? accounts.flatMap(account => account.organizations) : await directory.organizations(actor);
       if (query.organizationId && !organizations.some(org => org.id === query.organizationId)) throw new GatewayError(422, "组织不存在。");
-      const models = await repository.models(), modelMap = new Map(models.map(model => [model.id, model]));
+      const models = await repository.models(true), modelMap = new Map(models.map(model => [model.id, model]));
       if (query.modelId && !modelMap.has(query.modelId)) throw new GatewayError(422, "模型不存在。");
       const accountId = personal ? actor.userId : query.accountId;
       const { window, rows } = await this.rows(query, accountId);
@@ -42,7 +42,9 @@ export function createGatewayUsage(repository: ReturnType<typeof createGatewayRe
         const userId = row.userId.slice("mothership:".length), account = accountMap.get(userId);
         if (!account || query.organizationId && row.organizationId !== query.organizationId) continue;
         const routeId = /^mothership-model-([0-9a-f-]{36})-r\d+$/.exec(row.model)?.[1];
-        const model = routeId ? modelMap.get(routeId) : models.find(model => model.alias === row.model);
+        const started = Date.parse(row.startedAt);
+        const model = routeId ? modelMap.get(routeId) : models.find(model => model.alias === row.model &&
+          model.createdAt.getTime() <= started && (!model.deletedAt || started < model.deletedAt.getTime()));
         if (query.modelId && model?.id !== query.modelId) continue;
         const orgId = row.organizationId ?? "platform";
         const orgName = orgMap.get(orgId)?.name ?? (row.organizationId ? "历史组织" : "系统连接测试");
