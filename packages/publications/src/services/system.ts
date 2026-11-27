@@ -1,6 +1,6 @@
 import { IdentityError, type Actor, type createIdentityModule } from "@mothership/identity";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import { systemResourceKeyPattern, type OrganizationIds, type SystemPublicationOperation, type SystemResourceEntry,
+import { systemResourceKeyPattern, type OrganizationIds, type SystemPublicationEventDetails, type SystemPublicationOperation, type SystemResourceEntry,
   type SystemResourceKind, type SystemVersion } from "../../contracts";
 import { createSystemPublicationRepository, systemPublicationTransaction } from "../repositories/system";
 import { PublicationError, type PublicationDependencies, type ResourceScope } from "../types";
@@ -65,8 +65,9 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     if (revision !== undefined && revision !== entry.revision) throw new PublicationError(409, "Resource revision changed; reload and retry");
     return entry;
   };
-  const record = (store: Repository, actor: Actor, resourceId: string, operation: SystemPublicationOperation, versionId?: string) =>
-    store.event({ userId: actor.userId, resourceId, operation, versionId });
+  const record = (store: Repository, actor: Actor, resourceId: string, operation: SystemPublicationOperation, versionId?: string,
+    details: Omit<SystemPublicationEventDetails, "actorEmail"> = {}) =>
+    store.event({ userId: actor.userId, resourceId, operation, versionId, details: { ...details, actorEmail: actor.email } });
   const activeVersions = (entry: Entry<Draft, Definition>) => entry.versions.filter(({ withdrawnAt }) => withdrawnAt === null);
   const context = (actor: Actor, connection: PostgresJsDatabase, entry: Entry<Draft, Definition>, revision = entry.draft?.revision ?? entry.revision,
     organizationIds = entry.organizationIds, versions = activeVersions(entry)): SystemPublicationContext<Draft, Definition> => ({
@@ -85,7 +86,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
         operation: "restore", versionId });
       await store.setWithdrawn(versionId, changed.withdrawnAt);
       await store.update(id, entry.revision, {});
-      await record(store, actor, id, withdraw ? "withdraw" : "restore", versionId);
+      await record(store, actor, id, withdraw ? "withdraw" : "restore", versionId, { versionNumber: version.number });
       return changed;
     });
   return {
@@ -135,7 +136,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
         await hooks.validateOrganizations?.({ ...latest, operation: "publish", versions: [version, ...latest.versions] });
         await store.addVersion(version);
         await store.update(id, entry.revision, { name: draft.name, currentVersionId: version.id, draft: null });
-        await record(store, actor, id, "publish", version.id);
+        await record(store, actor, id, "publish", version.id, { versionNumber: version.number });
         return version;
       });
     },
@@ -160,7 +161,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
         const entry = await find(store, id, revision);
         await hooks.validateOrganizations?.({ ...context(actor, connection, entry, undefined, organizationIds), operation: "organizations" });
         await store.update(id, entry.revision, { organizationIds });
-        await record(store, actor, id, "organizations");
+        await record(store, actor, id, "organizations", undefined, { organizationIds });
         return find(store, id);
       });
     },
@@ -170,7 +171,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
         if (entry.enabled === enabled) return entry;
         if (enabled) await hooks.validateOrganizations?.({ ...context(actor, connection, entry), operation: "enabled" });
         await store.update(id, entry.revision, { enabled });
-        await record(store, actor, id, "enabled");
+        await record(store, actor, id, "enabled", undefined, { enabled });
         return find(store, id);
       });
     },
@@ -188,7 +189,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
         const converted = await hooks.copyVersionToDraft(latest, source);
         const definition = hooks.prepareDraft ? await hooks.prepareDraft(converted, latest) : converted;
         await store.update(id, entry.revision, { draft: { name: source.name, definition, revision: nextRevision } });
-        await record(store, actor, id, "copyDraft", source.id);
+        await record(store, actor, id, "copyDraft", source.id, { versionNumber: source.number, draftRevision: nextRevision });
         return find(store, id);
       });
     },

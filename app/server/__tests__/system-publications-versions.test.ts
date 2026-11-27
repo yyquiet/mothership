@@ -139,3 +139,25 @@ test.skipIf(!admin)("discarding a published resource's candidate preserves its v
   await store.removeDraft(fixture.actor, unshared.id, unshared.revision);
   expect(await store.get(fixture.actor, unshared.id)).toBeNull();
 });
+
+test.skipIf(!admin)("audit records retain the actual administrator, version and policy at the time of each change", async () => {
+  const fixture = await enterpriseFixture(isolated!.db);
+  const other = await enterpriseFixture(isolated!.db);
+  const { store } = systemPublicationRoutes({ db: isolated!.db, identity: fixture.identity, kind: "skill", path: "/api/skills", schema });
+  const initial = await store.create(fixture.actor, { key: uniqueKey(), name: "Audited", definition: { text: "private-body-123" } });
+  const first = await store.publishDraft(fixture.actor, initial.id, initial.revision);
+  let current = (await store.get(fixture.actor, initial.id))!;
+  current = await store.setOrganizations(fixture.actor, initial.id, [fixture.scope.organizationId], current.revision);
+  current = await store.setEnabled(other.actor, initial.id, false, current.revision);
+  await store.setOrganizations(other.actor, initial.id, [], current.revision);
+  const history = await store.history(fixture.actor, initial.id);
+  expect(history.find((event) => event.operation === "publish")).toMatchObject({ versionId: first.id,
+    userId: fixture.actor.userId, details: { actorEmail: fixture.actor.email, versionNumber: 1 } });
+  expect(history.find((event) => event.operation === "enabled")).toMatchObject({ userId: other.actor.userId,
+    details: { actorEmail: other.actor.email, enabled: false } });
+  expect(history.filter((event) => event.operation === "organizations").map((event) => event.details)).toEqual([
+    { actorEmail: other.actor.email, organizationIds: [] },
+    { actorEmail: fixture.actor.email, organizationIds: [fixture.scope.organizationId] },
+  ]);
+  expect(JSON.stringify(history)).not.toContain("private-body-123");
+});

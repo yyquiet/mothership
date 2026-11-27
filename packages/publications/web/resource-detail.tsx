@@ -21,7 +21,7 @@ export function OrganizationScope({ api, organizationIds }: { api: Api; organiza
 export function SystemResourceDrawer({ title, subtitle, status, actions, onClose, children }: {
   title: ReactNode; subtitle?: ReactNode; status?: ReactNode; actions?: ReactNode; onClose: () => void; children: ReactNode;
 }) {
-  return <Drawer open size={1080} title="资源详情" onClose={onClose} className="ms-resource-drawer"
+  return <Drawer open size={1080} zIndex={900} title="资源详情" onClose={onClose} className="ms-resource-drawer"
     closeIcon={false} extra={<Button onClick={onClose}>返回列表</Button>}>
     <div className="ms-resource-detail-heading">
       <div className="ms-resource-detail-title">
@@ -61,6 +61,13 @@ export function ResourceHistory({ api, path, resourceId }: { api: Api; path: str
   if (!events.data?.length) return <Empty description="暂无操作记录"/>;
   return <Space orientation="vertical" size={12} className="ms-full-width">{events.data.map((event) =>
     <div key={event.id} className="ms-resource-history-entry"><TableDateTime value={event.at}/>
-      <div>{operationNames[event.operation]}<span className="ms-cell-note">系统管理员</span></div>
+      <div>{event.operation === "enabled" && event.details?.enabled !== undefined
+        ? event.details.enabled ? "启用资源" : "停用资源" : operationNames[event.operation]}
+        {event.details?.versionNumber !== undefined ? ` · v${event.details.versionNumber}` : event.versionId ? ` · 版本 ${event.versionId}` : ""}
+        {event.details?.draftRevision !== undefined && ` · 草稿 r${event.details.draftRevision}`}
+        {event.details && "organizationIds" in event.details && <div className="ms-cell-note">调整后授权：<OrganizationScope api={api} organizationIds={event.details.organizationIds ?? null}/></div>}
+        <span className="ms-cell-note">{event.details?.actorEmail ?? `用户 ID：${event.userId}`}</span>
+        {!event.details && <span className="ms-cell-note">历史记录未保存操作详情</span>}
+      </div>
     </div>)}</Space>;
 }

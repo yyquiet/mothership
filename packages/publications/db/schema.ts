@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { type AnyPgColumn, boolean, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { organization, user } from "@mothership/identity/db";
-import type { OrganizationIds, SystemDraft, SystemPublicationOperation, SystemResourceKind } from "../contracts";
+import type { OrganizationIds, SystemDraft, SystemPublicationEventDetails, SystemPublicationOperation, SystemResourceKind } from "../contracts";
 
 export const resource = pgTable("enterprise_resources", {
   id: uuid().primaryKey().defaultRandom(),
@@ -62,5 +62,6 @@ export const systemPublicationEvent = pgTable("system_publication_events", {
   versionId: uuid("version_id").references(() => systemVersion.id),
   userId: text("user_id").notNull().references(() => user.id),
   operation: text().$type<SystemPublicationOperation>().notNull(),
+  details: jsonb().$type<SystemPublicationEventDetails>(),
   at: timestamp({ withTimezone: true }).notNull().defaultNow(),
 }, (table) => [index().on(table.resourceId, table.at)]);

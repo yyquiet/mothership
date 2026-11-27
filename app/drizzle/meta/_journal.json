@@ -113,6 +113,13 @@
       "when": 1795804182835,
       "tag": "0015_system_resource_version_notes",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1795805811353,
+      "tag": "0016_system_resource_audit_details",
+      "breakpoints": true
     }
   ]
 }

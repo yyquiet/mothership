@@ -31,18 +31,21 @@ export function DependencyImpactList({ api, impacts }: { api: ResourcePageProps[
   if (!impacts.length) return null;
   const names = new Map(organizations.data?.map(({ id, name }) => [id, name]));
   return <Alert type="warning" showIcon title="影响的 Agent" description={<ul style={{ paddingInlineStart: 18, marginBlock: "8px 0" }}>
-    {impacts.map(({ agentId, agentName, agentVersionId, agentVersionNumber, organizationIds, reason }) =>
+    {impacts.map(({ agentId, agentName, agentVersionId, agentVersionNumber, organizationIds, reason, futureOrganizations }) =>
       <li key={agentId + agentVersionId + reason}>
         {agentName} · {agentVersionNumber === null ? "草稿" : "v" + agentVersionNumber}
         <Typography.Text type="secondary"> · {organizationIds?.length
           ? organizationIds.map((id) => names.get(id) ?? id).join("、")
-          : resourceScopeLabel(organizationIds)}</Typography.Text>
+          : futureOrganizations ? "当前已有组织的权限保持不变" : resourceScopeLabel(organizationIds)}
+          {futureOrganizations && "；以后新增组织不再自动获得依赖授权"}</Typography.Text>
       </li>)}
   </ul>}/>;
 }
 
-function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, path, entry, onClose, onSaved, checkImpact }:
+function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, path, entry: openedEntry, onClose, onSaved, checkImpact }:
   Omit<GrantProps<Entry>, "open" | "entry"> & { entry: Entry }) {
+  // An open authorization review must never borrow a newer revision from a query refetch.
+  const [entry] = useState(openedEntry);
   const [mode, setMode] = useState<Mode>(entry.organizationIds === null ? "all" : entry.organizationIds.length ? "selected" : "none");
   const [ids, setIds] = useState<string[]>(entry.organizationIds ?? []);
   const [impact, setImpact] = useState<ResourceDependencyImpact[]>();
@@ -73,7 +76,8 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
         onClick={() => save.mutate()}>{impact !== undefined ? "确认调整授权" : "保存授权"}</Button>,
     ]}>
     <Space orientation="vertical" size={16} style={{ width: "100%" }}>
-      {failure && <Alert type="error" showIcon title={failure.message}/>}
+      {failure && <Alert type="error" showIcon title={failure.message}
+        description={save.error ? "当前授权未保存。请关闭后重新打开，核对最新组织范围再提交。" : undefined}/>}
       <Form layout="vertical" disabled={save.isPending}>
         <Form.Item label="授权范围" htmlFor="resource-grant-mode">
           <Radio.Group id="resource-grant-mode" value={mode} onChange={(event) => {
