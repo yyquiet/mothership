@@ -1,5 +1,5 @@
 import { Alert, Button, Descriptions, Dropdown, Empty, Modal, Select, Space, Spin, Table, Tabs, Tag, Typography } from "antd";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ResourceReference } from "@mothership/publications/contracts";
 import { OrganizationScope, ResourceHistory, SystemResourceDrawer } from "@mothership/publications/web";
@@ -7,7 +7,7 @@ import { TableDateTime } from "@mothership/ui";
 import { isSkillManifest } from "../contracts";
 import { SkillFilesView } from "./file-preview";
 import { byteSize } from "./files";
-import { currentSkillVersion, legacySkillName, skillFileBytes, skillPath, skillVersionFiles,
+import { currentSkillVersion, legacySkillName, skillFileBytes, skillPath, skillReferenceCounts, skillVersionFiles,
   type SkillAction, type SkillApi, type SkillEntry, type SkillVersion } from "./resource";
 
 export type SkillTab = "files" | "versions" | "access";
@@ -18,9 +18,7 @@ function versionState(entry: SkillEntry, version?: SkillVersion) {
     version.id === entry.currentVersionId ? { label: "当前发布", color: "success" } : { label: "历史版本", color: "default" };
 }
 
-function SkillReferences({ api, entry, active }: { api: SkillApi; entry: SkillEntry; active: boolean }) {
-  const references = useQuery({ queryKey: ["skill-references", entry.id], enabled: active, retry: false,
-    queryFn: () => api<ResourceReference[]>(`${skillPath}/${entry.id}/references`) });
+function SkillReferences({ api, references }: { api: SkillApi; references: UseQueryResult<ResourceReference[]> }) {
   return <section className="skill-references">
     <Typography.Title level={5}>当前引用{references.data ? ` · ${references.data.length}` : ""}</Typography.Title>
     <Typography.Paragraph type="secondary">包含固定此 Skill 已发布版本的 Agent 版本和草稿。复制或发布新版本不会改写已有引用。</Typography.Paragraph>
@@ -39,6 +37,9 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
   onClose: () => void; onUpload: () => void; onGrant: () => void; onAction: (action: SkillAction) => void;
 }) {
   const [history, setHistory] = useState(false);
+  const references = useQuery({ queryKey: ["skill-references", entry.id], enabled: tab !== "files", retry: false,
+    queryFn: () => api<ResourceReference[]>(`${skillPath}/${entry.id}/references`) });
+  const referenceCounts = skillReferenceCounts(references.data ?? []);
   const published = currentSkillVersion(entry);
   const version = selectedId === "draft" && entry.draft ? undefined : entry.versions.find(({ id }) => id === selectedId) ?? published;
   const selected = version?.id ?? (entry.draft ? "draft" : undefined);
@@ -62,7 +63,7 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
     {published && entry.draft && <Tag color="warning">有待发布草稿</Tag>}
   </>} onClose={onClose} actions={<Space wrap size={8}>
     <Button href={definition ? base + "/archive" : undefined} disabled={!definition}>下载此版本</Button>
-    <Button type="primary" onClick={onUpload}>上传覆盖</Button>
+    <Button onClick={onUpload}>上传覆盖</Button>
     <Dropdown trigger={["click"]} menu={{ items: [
       { key: "enabled", label: entry.enabled ? "停用 Skill" : "启用 Skill", danger: entry.enabled },
       { key: "history", label: "操作记录" },
@@ -103,7 +104,10 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
             return `${listed.length} 个文件 · ${byteSize(skillFileBytes(listed))}`;
           } },
           { title: "更新说明", render: (_, { version }) => <span className="skill-release-notes">{version?.notes ?? "—"}</span> },
-          { title: "发布时间", width: 126, render: (_, { version }) => version ? <TableDateTime value={version.publishedAt}/> : "尚未发布" },
+          { title: "引用 / 发布时间", width: 135, render: (_, { version }) => version ? <>
+            <div>{references.data ? `${referenceCounts.get(version.id) ?? 0} 个引用` : references.isError ? "引用读取失败" : "正在读取引用…"}</div>
+            <Typography.Text type="secondary"><TableDateTime value={version.publishedAt}/></Typography.Text>
+          </> : "尚未发布" },
           { title: "操作", width: 268, render: (_, item) => <Space size={4} wrap>
             <Button size="small" type="link" onClick={() => onNavigate("files", item.id)}>查看文件</Button>
             {item.version ? <>
@@ -117,7 +121,7 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
             </>}
           </Space> },
         ]}/>
-        <SkillReferences api={api} entry={entry} active={tab === "versions"}/>
+        <SkillReferences api={api} references={references}/>
       </Space>,
     }, {
       key: "access", label: "授权与引用", children: <Space orientation="vertical" className="ms-full-width" size={16}>
@@ -127,7 +131,7 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
           { key: "status", label: "资源状态", children: <><Tag color={entry.enabled ? "success" : "default"}>{entry.enabled ? "已启用" : "已停用"}</Tag>启停与授权、发布分别管理。</> },
           { key: "impact", label: "撤权影响", children: "收窄授权前列出失权组织与受影响的 Agent，再由管理员确认。" },
         ]}/>
-        <SkillReferences api={api} entry={entry} active={tab === "access"}/>
+        <SkillReferences api={api} references={references}/>
       </Space>,
     }]}/>
     {history && <Modal open title={`操作记录 · ${entry.name}`} footer={null} width={660} onCancel={() => setHistory(false)}>

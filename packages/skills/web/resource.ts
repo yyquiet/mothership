@@ -1,4 +1,4 @@
-import type { ResourceDependencyImpact, ResourceImpactProposal, SystemResourceEntry, SystemVersion } from "@mothership/publications/contracts";
+import type { ResourceDependencyImpact, ResourceImpactProposal, ResourceReference, SystemResourceEntry, SystemVersion } from "@mothership/publications/contracts";
 import type { ResourcePageProps } from "@mothership/publications/web";
 import type { SkillDefinition, SkillManifest } from "../contracts";
 import { displayFiles, type DisplayFile } from "./files";
@@ -29,6 +29,15 @@ export function skillVersionFiles(entry: SkillEntry, version?: SkillVersion) {
 /** Computes the original file size, excluding artifact or archive overhead. */
 export function skillFileBytes(files: readonly DisplayFile[]) {
   return files.reduce((sum, file) => sum + file.size, 0);
+}
+
+/** Counts each referring Agent draft or release once per Skill version it pins. */
+export function skillReferenceCounts(references: readonly ResourceReference[]) {
+  const counts = new Map<string, number>();
+  for (const reference of references) {
+    for (const id of new Set(reference.dependencyVersionIds)) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return counts;
 }
 
 /** Uses the existing revision guard when previewing a change in effective access. */
