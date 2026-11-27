@@ -51,6 +51,7 @@ export const systemVersion = pgTable("system_resource_versions", {
   number: integer().notNull(),
   name: text().notNull(),
   definition: jsonb().notNull(),
+  notes: text(),
   publishedAt: timestamp("published_at", { withTimezone: true }).notNull().defaultNow(),
   withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
 }, (table) => [unique().on(table.resourceId, table.number)]);

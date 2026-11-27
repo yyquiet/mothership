@@ -1,8 +1,9 @@
-import { Alert, Button, Form, Modal, Radio, Select, Space, Typography } from "antd";
+import { Alert, Button, Checkbox, Form, Modal, Radio, Space, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { OrganizationIds, ResourceDependencyImpact } from "../contracts";
 import type { ResourcePageProps } from "./index";
+import { isScopeReduction, lostOrganizationIds } from "./grant-policy";
 
 export type OrganizationGrantEntry = { id: string; name: string; organizationIds: OrganizationIds; revision: number };
 type Organization = { id: string; name: string; active: boolean };
@@ -47,11 +48,14 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
   const [impact, setImpact] = useState<ResourceDependencyImpact[]>();
   const organizations = useQuery({ queryKey: ["organizations"], queryFn: () => api<Organization[]>("/api/organizations") });
   const next = mode === "all" ? null : mode === "none" ? [] : ids;
+  const narrowed = isScopeReduction(entry.organizationIds, next);
+  const lost = lostOrganizationIds(entry.organizationIds, next, organizations.data?.map(({ id }) => id) ?? []);
+  const names = new Map(organizations.data?.map(({ id, name }) => [id, name]));
   const save = useMutation({
     mutationFn: async () => {
-      if (checkImpact && !impact) {
-        const impacts = await checkImpact(entry, next);
-        if (impacts.length) { setImpact(impacts); return; }
+      if (narrowed && impact === undefined) {
+        setImpact(checkImpact ? await checkImpact(entry, next) : []);
+        return;
       }
       const updated = await api<Entry>(`${path}/${entry.id}/organizations`, "PATCH", { organizationIds: next, revision: entry.revision });
       await onSaved?.(updated);
@@ -61,33 +65,45 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
   const options = (organizations.data ?? []).filter(({ id, active }) => active || ids.includes(id))
     .map(({ id, name, active }) => ({ value: id, label: active ? name : name + "（已停用）" }));
   const failure = save.error ?? organizations.error;
+  const changed = () => { setImpact(undefined); save.reset(); };
   return <Modal open title={"组织授权 · " + entry.name} onCancel={() => { if (!save.isPending) onClose(); }}
     footer={[
-      <Button key="cancel" disabled={save.isPending} onClick={() => impact ? setImpact(undefined) : onClose()}>{impact ? "返回修改" : "取消"}</Button>,
-      <Button key="save" type="primary" loading={save.isPending} disabled={mode === "selected" && !ids.length}
-        onClick={() => save.mutate()}>{impact ? "确认保存授权" : "保存授权"}</Button>,
+      <Button key="cancel" disabled={save.isPending} onClick={onClose}>取消</Button>,
+      <Button key="save" type="primary" loading={save.isPending} disabled={organizations.isPending || organizations.isError || mode === "selected" && !ids.length}
+        onClick={() => save.mutate()}>{impact !== undefined ? "确认调整授权" : "保存授权"}</Button>,
     ]}>
     <Space orientation="vertical" size={16} style={{ width: "100%" }}>
       {failure && <Alert type="error" showIcon title={failure.message}/>}
-      {impact ? <DependencyImpactList api={api} impacts={impact}/> : <Form layout="vertical">
+      <Form layout="vertical" disabled={save.isPending}>
         <Form.Item label="授权范围" htmlFor="resource-grant-mode">
           <Radio.Group id="resource-grant-mode" value={mode} onChange={(event) => {
             setMode(event.target.value as Mode);
-            save.reset();
+            changed();
           }}>
-            <Space orientation="vertical">
-              <Radio value="none">无</Radio>
+            <Space wrap>
+              <Radio value="none">无（默认）</Radio>
               <Radio value="all">全部组织</Radio>
               <Radio value="selected">指定组织</Radio>
             </Space>
           </Radio.Group>
         </Form.Item>
         {mode === "selected" && <Form.Item label="组织" htmlFor="resource-grant-organizations" required>
-          <Select id="resource-grant-organizations" mode="multiple" placeholder="至少选择一个组织" value={ids}
-            showSearch={{ optionFilterProp: "label" }} options={options} loading={organizations.isPending}
-            onChange={(value) => { setIds(value); save.reset(); }}/>
+          <div id="resource-grant-organizations"><Checkbox.Group value={ids} options={options} className="ms-resource-grant-organizations"
+            onChange={(value) => { setIds(value.map(String)); changed(); }}/></div>
+          {!ids.length && <Typography.Text type="warning">至少选择一个组织；不授权请选择“无”。</Typography.Text>}
         </Form.Item>}
-      </Form>}
+        {mode === "none" && <Alert type="info" showIcon title="不授权任何组织" description="系统管理员仍可配置、查看、测试和发布；组织与成员无法使用。"/>}
+        {mode === "all" && <Typography.Paragraph type="secondary">授权全部启用组织，也包含以后新增的启用组织。</Typography.Paragraph>}
+      </Form>
+      {impact !== undefined && <>
+        <Alert type="warning" showIcon title="确认收窄授权" description={<>
+          <div>{lost.length ? lost.map((id) => names.get(id) ?? "组织信息不可用").join("、") + "将失去此资源的使用权。" : "当前已有组织的使用权不变。"}</div>
+          {entry.organizationIds === null && <div>以后新增的组织将不再自动获得授权。</div>}
+          <div>配置、当前发布与启用状态保持原值。</div>
+        </>}/>
+        {impact.length ? <DependencyImpactList api={api} impacts={impact}/> : <Typography.Text type="secondary">暂无受影响的 Agent 引用，失权组织仍将无法使用此资源。</Typography.Text>}
+      </>}
+      <Typography.Text type="secondary">只修改组织授权，不创建内容版本，不自动发布或启用。</Typography.Text>
     </Space>
   </Modal>;
 }

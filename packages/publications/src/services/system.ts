@@ -20,11 +20,14 @@ export type SystemPublicationContext<Draft, Definition = Draft> = {
   entry: Entry<Draft, Definition> | null;
   versions: Version<Definition>[];
   connection: PostgresJsDatabase;
+  operation?: "publish" | "organizations" | "enabled" | "restore" | "copyDraft";
+  versionId?: string;
 };
 
 /** Domain rules for storage and authorization; incompatible published definitions require a conversion. */
 export type SystemPublicationHooks<Draft, Definition = Draft> = {
   prepareDraft?: (draft: Draft, context: SystemPublicationContext<Draft, Definition>) => Draft | Promise<Draft>;
+  copyVersionToDraft?: (context: SystemPublicationContext<Draft, Definition>, source: Version<Definition>) => Draft | Promise<Draft>;
   validateOrganizations?: (context: SystemPublicationContext<Draft, Definition>) => void | Promise<void>;
   validateDelete?: (context: SystemPublicationContext<Draft, Definition>) => void | Promise<void>;
 } & ([Draft] extends [Definition]
@@ -78,7 +81,8 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       if (!version) throw new PublicationError(404, "Version not found");
       if (withdraw === (version.withdrawnAt !== null)) return version;
       const changed = { ...version, withdrawnAt: withdraw ? new Date() : null };
-      if (!withdraw) await hooks.validateOrganizations?.(context(actor, connection, entry, undefined, undefined, [...activeVersions(entry), changed]));
+      if (!withdraw) await hooks.validateOrganizations?.({ ...context(actor, connection, entry, undefined, undefined, [...activeVersions(entry), changed]),
+        operation: "restore", versionId });
       await store.setWithdrawn(versionId, changed.withdrawnAt);
       await store.update(id, entry.revision, {});
       await record(store, actor, id, withdraw ? "withdraw" : "restore", versionId);
@@ -116,7 +120,10 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
         return find(store, id);
       });
     },
-    async publishDraft(actor: Actor, id: string, revision: number) {
+    async publishDraft(actor: Actor, id: string, revision: number, notes?: string) {
+      if (notes !== undefined && (typeof notes !== "string" || notes.length > 2000)) {
+        throw new PublicationError(422, "Publication notes must contain at most 2000 characters");
+      }
       return write(actor, async (store, connection) => {
         const entry = await find(store, id, revision);
         const draft = entry.draft;
@@ -124,8 +131,8 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
         const latest = context(actor, connection, entry);
         const definition = hooks.preparePublish ? await hooks.preparePublish(draft.definition, latest) : draft.definition as unknown as Definition;
         const version: Version<Definition> = { id: crypto.randomUUID(), resourceId: id, number: (entry.versions[0]?.number ?? 0) + 1,
-          name: draft.name, definition, publishedAt: new Date(), withdrawnAt: null };
-        await hooks.validateOrganizations?.({ ...latest, versions: [version, ...latest.versions] });
+          name: draft.name, definition, notes: notes ?? null, publishedAt: new Date(), withdrawnAt: null };
+        await hooks.validateOrganizations?.({ ...latest, operation: "publish", versions: [version, ...latest.versions] });
         await store.addVersion(version);
         await store.update(id, entry.revision, { name: draft.name, currentVersionId: version.id, draft: null });
         await record(store, actor, id, "publish", version.id);
@@ -151,7 +158,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       }
       return write(actor, async (store, connection) => {
         const entry = await find(store, id, revision);
-        await hooks.validateOrganizations?.(context(actor, connection, entry, undefined, organizationIds));
+        await hooks.validateOrganizations?.({ ...context(actor, connection, entry, undefined, organizationIds), operation: "organizations" });
         await store.update(id, entry.revision, { organizationIds });
         await record(store, actor, id, "organizations");
         return find(store, id);
@@ -161,7 +168,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       return write(actor, async (store, connection) => {
         const entry = await find(store, id, revision);
         if (entry.enabled === enabled) return entry;
-        if (enabled) await hooks.validateOrganizations?.(context(actor, connection, entry));
+        if (enabled) await hooks.validateOrganizations?.({ ...context(actor, connection, entry), operation: "enabled" });
         await store.update(id, entry.revision, { enabled });
         await record(store, actor, id, "enabled");
         return find(store, id);
@@ -169,12 +176,28 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     },
     withdraw: (actor: Actor, id: string, versionId: string, revision: number) => changeWithdrawal(actor, id, versionId, revision, true),
     restore: (actor: Actor, id: string, versionId: string, revision: number) => changeWithdrawal(actor, id, versionId, revision, false),
+    async copyVersionToDraft(actor: Actor, id: string, versionId: string, revision: number) {
+      return write(actor, async (store, connection) => {
+        const entry = await find(store, id, revision);
+        const source = entry.versions.find((item) => item.id === versionId);
+        if (!source) throw new PublicationError(404, "Version not found");
+        if (source.withdrawnAt) throw new PublicationError(409, "A withdrawn version cannot be copied");
+        if (!hooks.copyVersionToDraft) throw new PublicationError(409, "This resource does not support converting a version to a draft");
+        const nextRevision = entry.revision + 1;
+        const latest = { ...context(actor, connection, entry, nextRevision), operation: "copyDraft" as const };
+        const converted = await hooks.copyVersionToDraft(latest, source);
+        const definition = hooks.prepareDraft ? await hooks.prepareDraft(converted, latest) : converted;
+        await store.update(id, entry.revision, { draft: { name: source.name, definition, revision: nextRevision } });
+        await record(store, actor, id, "copyDraft", source.id);
+        return find(store, id);
+      });
+    },
     async removeDraft(actor: Actor, id: string, revision: number) {
       return write(actor, async (store, connection) => {
         const entry = await find(store, id, revision);
-        if (entry.versions.length || !entry.draft) throw new PublicationError(409, "Only a never-published draft may be deleted");
+        if (!entry.draft) throw new PublicationError(409, "There is no draft to discard");
         await hooks.validateDelete?.(context(actor, connection, entry));
-        await store.update(id, entry.revision, { draft: null, deletedAt: new Date() });
+        await store.update(id, entry.revision, { draft: null, ...(!entry.versions.length ? { deletedAt: new Date() } : {}) });
         await record(store, actor, id, "deleteDraft");
         return { id };
       });

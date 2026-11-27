@@ -1,0 +1,66 @@
+import { Alert, Button, Descriptions, Drawer, Empty, Space, Spin, Typography } from "antd";
+import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { TableDateTime } from "@mothership/ui";
+import type { OrganizationIds, SystemPublicationEvent, SystemPublicationOperation } from "../contracts";
+import type { ResourcePageProps } from "./index";
+import { resourceScopeLabel } from "./organization-grant";
+
+type Api = ResourcePageProps["api"];
+
+/** Displays organization names consistently in lists, detail pages, and publication reviews. */
+export function OrganizationScope({ api, organizationIds }: { api: Api; organizationIds: OrganizationIds }) {
+  const organizations = useQuery({ queryKey: ["organizations"], enabled: !!organizationIds?.length,
+    queryFn: () => api<{ id: string; name: string }[]>("/api/organizations") });
+  if (!organizationIds?.length) return <>{resourceScopeLabel(organizationIds)}</>;
+  const names = new Map(organizations.data?.map(({ id, name }) => [id, name]));
+  return <>{organizationIds.map((id) => names.get(id) ?? (organizations.isPending ? "加载组织名称…" : "组织信息不可用")).join("、")}</>;
+}
+
+/** Shared resource detail shell; domain pages supply their own actions and tabs. */
+export function SystemResourceDrawer({ title, subtitle, status, actions, onClose, children }: {
+  title: ReactNode; subtitle?: ReactNode; status?: ReactNode; actions?: ReactNode; onClose: () => void; children: ReactNode;
+}) {
+  return <Drawer open size={1080} title="资源详情" onClose={onClose} className="ms-resource-drawer"
+    closeIcon={false} extra={<Button onClick={onClose}>返回列表</Button>}>
+    <div className="ms-resource-detail-heading">
+      <div className="ms-resource-detail-title">
+        <Space wrap><Typography.Title level={4}>{title}</Typography.Title>{status}</Space>
+        {subtitle && <div className="ms-cell-note">{subtitle}</div>}
+      </div>
+      {actions && <Space className="ms-resource-detail-actions" wrap>{actions}</Space>}
+    </div>
+    <div className="ms-resource-detail-content">{children}</div>
+  </Drawer>;
+}
+
+/** Read-only policy and impact summary shown before every resource publication. */
+export function PublicationSummary({ api, organizationIds, checks, impact, enabled = true }: {
+  api: Api; organizationIds: OrganizationIds; checks: ReactNode; impact?: ReactNode; enabled?: boolean;
+}) {
+  return <Descriptions size="small" column={1} items={[
+    { key: "checks", label: "内容检查", children: checks },
+    { key: "scope", label: "当前授权（只读）", children: <OrganizationScope api={api} organizationIds={organizationIds}/> },
+    { key: "availability", label: "组织可用性", children: !enabled ? "资源保持停用；发布不会自动启用或授权。" : organizationIds?.length === 0
+      ? "当前无授权，发布后组织仍不可使用。" : "当前获授权组织可使用；Agent 需满足固定依赖覆盖。" },
+    { key: "impact", label: "影响", children: impact ?? "切换当前发布；已有版本与固定引用保持原内容。" },
+  ]}/>;
+}
+
+const operationNames: Record<SystemPublicationOperation, string> = {
+  create: "创建草稿", saveDraft: "保存草稿", copyDraft: "复制历史为草稿", publish: "发布版本", organizations: "调整组织授权",
+  enabled: "调整启停状态", withdraw: "撤回版本", restore: "恢复版本", deleteDraft: "丢弃草稿", audience: "迁移前调整范围",
+};
+
+/** Loads bounded resource audit history without exposing configuration contents. */
+export function ResourceHistory({ api, path, resourceId }: { api: Api; path: string; resourceId: string }) {
+  const events = useQuery({ queryKey: [path, resourceId, "history"], staleTime: 0,
+    queryFn: () => api<SystemPublicationEvent[]>(`${path}/${resourceId}/history`) });
+  if (events.isPending) return <Spin/>;
+  if (events.error) return <Alert type="error" showIcon title={events.error.message}/>;
+  if (!events.data?.length) return <Empty description="暂无操作记录"/>;
+  return <Space orientation="vertical" size={12} className="ms-full-width">{events.data.map((event) =>
+    <div key={event.id} className="ms-resource-history-entry"><TableDateTime value={event.at}/>
+      <div>{operationNames[event.operation]}<span className="ms-cell-note">系统管理员</span></div>
+    </div>)}</Space>;
+}

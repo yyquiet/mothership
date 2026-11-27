@@ -87,7 +87,7 @@ test.skipIf(!database)("organization grants cover every version and withdrawing 
   await store.setOrganizations(actor, draft.id, [], (await entry()).revision);
   expect(await store.visible(first.scope, initial.id)).toBeNull();
   expect(await store.visible(first.scope, next.id)).toBeNull();
-  await expect(store.removeDraft(actor, draft.id, (await entry()).revision)).rejects.toThrow("published");
+  await expect(store.removeDraft(actor, draft.id, (await entry()).revision)).rejects.toThrow("no draft");
   expect((await store.history(actor, draft.id)).map(({ operation }) => operation)).toEqual(expect.arrayContaining([
     "create", "saveDraft", "publish", "organizations", "enabled", "withdraw", "restore",
   ]));
