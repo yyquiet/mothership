@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { PublicationError } from "@mothership/publications";
-import { privateMcpField, type McpAuth, type McpConfigInput, type McpConnection, type McpField, type McpFieldEdits, type McpPublishedConfig } from "../contracts";
+import { httpAuthMode, privateMcpField, type McpAuth, type McpConfigInput, type McpConnection, type McpField, type McpFieldEdits, type McpPublishedConfig } from "../contracts";
 
 const text = (limit: number) => z.string().max(limit).refine(value => !value.includes("\0"));
 const secretFields = z.record(text(128).min(1), z.union([text(4096).nullable(), z.strictObject({ value: text(4096), sensitive: z.boolean() })]))
@@ -77,19 +77,28 @@ function parseUrl(value: string | undefined) {
   return url;
 }
 
+/** Removes credentials inactive in the selected mode, including stale values in older encrypted records. */
+export function activeHttpConfig(config: Extract<McpConfig, { transport: "http" }>) {
+  const auth = httpAuthMode(config.auth, !!config.bearer, Object.keys(config.headers));
+  return { ...config, auth, bearer: auth === "bearer" ? config.bearer : undefined,
+    headers: auth === "none" ? Object.fromEntries(Object.entries(config.headers).filter(([name]) => !privateMcpField(name))) : config.headers };
+}
+
 /** Merges only a configuration of the same transport and validates all values before storage. */
 export function prepareConfig(input: McpConfigInput, previous: McpConfig | undefined, defaultImage: string): McpConfig {
   const description = input.description ?? previous?.description;
   if (input.transport === "http") {
-    const prior = previous?.transport === "http" ? previous : undefined;
+    const prior = previous?.transport === "http" ? activeHttpConfig(previous) : undefined;
     const url = parseUrl(input.url?.trim() || prior?.url);
-    const auth = input.auth ?? (input.bearer === null ? "none" : input.bearer || prior?.bearer ? "bearer" : prior?.auth ?? "none");
-    const bearer = auth !== "bearer" || input.bearer === null ? undefined : input.bearer?.trim() || prior?.bearer;
-    if (bearer && !/^[A-Za-z0-9._~+\/-]+=*$/.test(bearer)) throw malformed();
     const headers = merge(prior?.headers, prior?.ordinaryHeaders, input.headers, key => key.toLowerCase(), (key, value) => {
       if (!fieldPattern.test(key) || reservedHeaders.has(key.toLowerCase()) || key.toLowerCase().startsWith("x-forwarded-") ||
           (value !== null && /[^\x09\x20-\x7e\x80-\xff]/.test(value))) throw malformed();
     });
+    const storedAuth = previous?.transport === "http" ? previous.auth : undefined;
+    const requested = input.auth ?? (input.bearer === null ? "none" : input.bearer ? "bearer" : storedAuth);
+    const auth = httpAuthMode(requested, !!prior?.bearer, Object.keys(headers.values));
+    const bearer = auth === "bearer" && input.bearer !== null ? input.bearer?.trim() || prior?.bearer : undefined;
+    if (bearer && !/^[A-Za-z0-9._~+\/-]+=*$/.test(bearer)) throw malformed();
     if (bearer && Object.keys(headers.values).some(key => key.toLowerCase() === "authorization")) throw malformed();
     // Classified clients edit URL parameters separately. Preserve repeated query parameters from legacy endpoints.
     const params = input.query !== undefined && !url.search && prior ? new URL(prior.url).searchParams : url.searchParams;
@@ -107,7 +116,7 @@ export function prepareConfig(input: McpConfigInput, previous: McpConfig | undef
     }
     url.search = next.toString();
     if (url.href.length > 16384) throw malformed();
-    return { transport: "http", description, url: url.href, missingLegacyQuery: !!prior?.missingLegacyQuery && !input.clearMissingQuery, auth, bearer, headers: headers.values, ordinaryHeaders: headers.ordinary, ordinaryQuery: query.ordinary };
+    return activeHttpConfig({ transport: "http", description, url: url.href, missingLegacyQuery: !!prior?.missingLegacyQuery && !input.clearMissingQuery, auth, bearer, headers: headers.values, ordinaryHeaders: headers.ordinary, ordinaryQuery: query.ordinary });
   }
 
   const prior = previous?.transport === "stdio" ? previous : undefined;
@@ -130,7 +139,7 @@ export function summarize(config: McpConfig): McpConnection {
     const url = new URL(config.url), hasQuery = url.search !== "";
     const query = fields(url.searchParams, config.ordinaryQuery);
     url.search = "";
-    return { transport: "http", description: config.description, url: url.href, hasQuery, missingLegacyQuery: config.missingLegacyQuery, auth: config.auth ?? (config.bearer ? "bearer" : "none"), query, headers: fields(Object.entries(config.headers), config.ordinaryHeaders), hasBearer: !!config.bearer, headerNames: Object.keys(config.headers).sort() };
+    return presentConnection({ transport: "http", description: config.description, url: url.href, hasQuery, missingLegacyQuery: config.missingLegacyQuery, auth: config.auth, query, headers: fields(Object.entries(config.headers), config.ordinaryHeaders), hasBearer: !!config.bearer, headerNames: Object.keys(config.headers).sort() });
   }
   return { transport: "stdio", environment: config.environment, image: config.image, command: config.command, description: config.description, missingArgs: config.missingArgs, argsSensitive: config.argsSensitive !== false,
     args: config.argsSensitive === false ? config.args : undefined, env: fields(Object.entries(config.env), config.ordinaryEnv),
@@ -141,9 +150,21 @@ export function summarize(config: McpConfig): McpConnection {
 export const isManaged = (value: unknown): value is McpDefinition => !!value && typeof value === "object" &&
   "configId" in value && typeof value.configId === "string" && "connection" in value && "tools" in value;
 
+/** Projects historical HTTP summaries using the same auth mode as the upstream handshake. */
+export function presentConnection(connection: McpConnection): McpConnection {
+  if (connection.transport !== "http") return connection;
+  const auth = httpAuthMode(connection.auth, connection.hasBearer, connection.headerNames);
+  const redact = (field: McpField): McpField => !field.sensitive && privateMcpField(field.name)
+    ? { name: field.name, sensitive: true, configured: !!field.value } : field;
+  return { ...connection, auth, hasBearer: auth === "bearer" && connection.hasBearer,
+    headerNames: connection.headerNames.filter(name => auth !== "none" || !privateMcpField(name)),
+    headers: connection.headers?.filter(({ name }) => auth !== "none" || !privateMcpField(name)).map(redact),
+    query: connection.query?.map(redact) };
+}
+
 /** Hides the private connection reference from administrative API responses. */
 export function presentVersion(definition: McpDefinition): McpPublishedConfig {
-  return isManaged(definition) ? { ...definition.connection, tools: definition.tools } :
+  return isManaged(definition) ? { ...presentConnection(definition.connection), tools: definition.tools } :
     { transport: "unconfigured", tools: [], message: "请重新配置、测试并发布此 MCP。" };
 }
 
@@ -159,15 +180,14 @@ export function hasMissingValues(config: McpConfig) {
 
 /** Rotated or removed historical secrets cannot be carried forward into a new candidate. */
 export function copyConfig(source: McpConfig, current?: McpConfig): McpConfig {
-  const copy = structuredClone(source);
+  const copy = structuredClone(source.transport === "http" ? activeHttpConfig(source) : source);
   function retain(values: Record<string, string>, ordinary: string[] | undefined, live?: Record<string, string>) {
     for (const [key, value] of Object.entries(values)) {
       if ((!ordinary?.includes(key) || privateMcpField(key)) && value !== live?.[key]) values[key] = "";
     }
   }
   if (copy.transport === "http") {
-    const live = current?.transport === "http" ? current : undefined;
-    copy.auth ??= copy.bearer ? "bearer" : "none";
+    const live = current?.transport === "http" ? activeHttpConfig(current) : undefined;
     if (copy.bearer !== live?.bearer) delete copy.bearer;
     retain(copy.headers, copy.ordinaryHeaders, live?.headers);
     const url = new URL(copy.url), liveParams = live && new URL(live.url).searchParams;
@@ -192,7 +212,7 @@ export function recoverPublicConfig(connection: McpConnection): McpConfig {
   const settings = (rows: McpField[] | undefined, names: string[]) => {
     const source: McpField[] = rows ?? names.map(name => ({ name, sensitive: true, configured: false }));
     return {
-      values: Object.fromEntries(source.map(row => [row.name, row.sensitive ? "" : row.value])),
+      values: Object.fromEntries(source.map(row => [row.name, row.sensitive || privateMcpField(row.name) ? "" : row.value])),
       ordinary: source.filter(row => !row.sensitive && !privateMcpField(row.name)).map(row => row.name),
     };
   };
@@ -202,7 +222,7 @@ export function recoverPublicConfig(connection: McpConnection): McpConfig {
     url.search = "";
     for (const [key, value] of Object.entries(query.values)) url.searchParams.set(key, value);
     return { transport: "http", url: url.href, description: connection.description,
-      auth: connection.auth ?? (connection.hasBearer ? "bearer" : "none"), headers: headers.values, ordinaryHeaders: headers.ordinary,
+      auth: httpAuthMode(connection.auth, connection.hasBearer, connection.headerNames), headers: headers.values, ordinaryHeaders: headers.ordinary,
       ordinaryQuery: query.ordinary, missingLegacyQuery: connection.missingLegacyQuery || (connection.hasQuery && !connection.query) };
   }
   const env = settings(connection.env, connection.envNames);

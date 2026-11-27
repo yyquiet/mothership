@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { LATEST_PROTOCOL_VERSION, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { privateMcpField, type McpTestStage, type McpProcessReport } from "../../contracts";
-import type { McpConfig } from "../definition";
+import { activeHttpConfig, type McpConfig } from "../definition";
 import type { createMcpSandboxLeases } from "./tool-sandbox";
 
 export class McpUpstreamError extends Error {
@@ -107,8 +107,9 @@ export async function connectMcp(config: McpConfig, leases: ReturnType<typeof cr
   };
   try {
     if (config.transport === "http") {
-      for (const [key, value] of Object.entries(config.headers)) headers.set(key, value);
-      if (config.bearer) headers.set("Authorization", "Bearer " + config.bearer);
+      const active = activeHttpConfig(config);
+      for (const [key, value] of Object.entries(active.headers)) headers.set(key, value);
+      if (active.bearer) headers.set("Authorization", "Bearer " + active.bearer);
     } else {
       sandbox = await leases.open(config, signal, onDiagnostics);
       fetcher = sandbox.request;

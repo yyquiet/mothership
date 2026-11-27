@@ -5,7 +5,7 @@ import type { ResourceDependencyImpact, ResourceImpactProposal, ResourceReferenc
 import { DependencyImpactList, OrganizationScope, PublicationSummary, ResourceHistory, SystemResourceDrawer, type ResourcePageProps } from "@mothership/publications/web";
 import { TableDateTime } from "@mothership/ui";
 import type { McpPublishedConfig, McpTestReport } from "../contracts";
-import { currentMcpVersion, type McpEntry } from "./config";
+import { currentMcpVersion, type McpEntry } from "./config-fields";
 import { ConnectionDetails, TestStages, ToolList } from "./diagnostics";
 
 const path = "/api/mcp";
@@ -43,7 +43,7 @@ function Runtime({ version, current, report, sessions, busy, onCheck, onStop, pi
   const stdio = version.definition.transport === "stdio";
   return <div className="ms-mcp-stack">
     <Alert type="info" showIcon title="运行会话按组织、工作台和 MCP 版本隔离。每个 stdio 会话使用独立的平台工具沙盒。"/>
-    <Space wrap>{picker}<Button onClick={onCheck} loading={busy}>{stdio ? "启动诊断 / 重新连接" : "检查连接"}</Button>
+    <Space wrap>{picker}<Button onClick={onCheck} loading={busy} disabled={version.definition.transport === "unconfigured"}>{stdio ? "启动诊断 / 重新连接" : "检查连接"}</Button>
       <Button disabled={!sessions} onClick={onStop}>结束此版本运行会话</Button></Space>
     <div className="ms-resource-summary"><div>发布<strong>{version.withdrawnAt ? "已撤回" : current ? "当前发布" : "历史版本"} v{version.number}</strong></div>
       <div>运行<strong>{runtimeLabel(busy ? "running" : report?.state, sessions)}</strong></div><div>当前会话<strong>{sessions ?? "—"}</strong></div></div>
@@ -155,7 +155,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
         {credentials.data?.state === "replaced" && <Alert type="warning" showIcon title="此版本的部分敏感值已在当前发布中更换或移除。复制时需要重新填写，原测试只保留为历史记录。"/>}
         {config && <ConnectionDetails config={config}/>}<section><Typography.Title level={5}>最近测试</Typography.Title>
           {draft ? candidateResult ? <TestStages result={candidateResult}/> : <Tag color="warning">候选未测试</Tag> :
-            <Tag color="success">发布时连接、初始化与工具发现通过</Tag>}
+            version?.definition.transport === "unconfigured" ? <Tag>历史版本未记录测试结果</Tag> : <Tag color="success">发布时连接、初始化与工具发现通过</Tag>}
           <p>连接检查只进行握手和工具发现。已发布版本可在「运行与诊断」查看最近的连接结果。</p></section></div> },
       { key: "tools", label: `工具 · ${tools.length}`, children: <ToolList tools={tools}/> },
       { key: "runtime", label: "运行与诊断", children: version ? <div className="ms-mcp-stack">

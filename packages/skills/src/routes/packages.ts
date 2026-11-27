@@ -1,7 +1,7 @@
 import { IdentityError } from "@mothership/identity";
 import { PublicationError, requireSystemPublicationAdmin, uuid } from "@mothership/publications";
 import { Elysia, t } from "elysia";
-import { isSkillManifest, type SkillDefinition } from "../../contracts";
+import { isSkillManifest, skillArtifactName, type SkillDefinition } from "../../contracts";
 import type { SkillsDependencies } from "..";
 import type { SkillArtifacts } from "../repositories/artifacts";
 import { skillZip } from "../services/archive";
@@ -14,6 +14,7 @@ const resourceParams = t.Object({ id: uuid });
 const versionParams = t.Object({ id: uuid, versionId: uuid });
 const runtimeParams = t.Object({ versionId: uuid });
 const fileQuery = t.Object({ path: t.String({ minLength: 1, maxLength: 1024 }), preview: t.Optional(t.Literal("image")) });
+const draftQuery = t.Object({ revision: t.Optional(t.Integer({ minimum: 1 })) });
 const baseHeaders = {
   "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'",
 };
@@ -81,9 +82,11 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
     return actor;
   };
   const notFound = () => new PublicationError(404, "找不到 Skill 版本");
-  const definition = async (request: Request, id: string, versionId?: string) => {
+  const definition = async (request: Request, id: string, versionId?: string, revision?: number) => {
     const entry = await store.get(await admin(request), id);
     if (!entry) throw notFound();
+    if (revision !== undefined && entry.draft?.revision !== revision)
+      throw new PublicationError(409, "草稿已变更，请刷新后重新查看或下载。");
     const version = versionId ? entry.versions.find((item) => item.id === versionId) : entry.draft;
     if (!version) throw notFound();
     const key = "number" in version ? "enterprise-" + entry.key + "-v" + version.number : entry.key;
@@ -100,12 +103,12 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
     }
     throw new PublicationError(404, "找不到 Skill 文件");
   };
-  const readFile = async (request: Request, id: string, query: { path: string; preview?: "image" }, versionId?: string) => {
-    const current = await definition(request, id, versionId);
+  const readFile = async (request: Request, id: string, query: { path: string; preview?: "image"; revision?: number }, versionId?: string) => {
+    const current = await definition(request, id, versionId, versionId ? undefined : query.revision);
     return fileResponse(query.path, await bytesOf(current.definition, current.key, query.path), query.preview === "image");
   };
-  const archive = async (request: Request, id: string, versionId?: string) => {
-    const current = await definition(request, id, versionId);
+  const archive = async (request: Request, id: string, versionId?: string, revision?: number) => {
+    const current = await definition(request, id, versionId, revision);
     const { definition: value, key } = current;
     const files: { path: string; bytes: Buffer }[] = [];
     if (isSkillManifest(value)) {
@@ -156,11 +159,13 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
       if (!entry?.draft) throw new PublicationError(404, "找不到 Skill 草稿");
       if (entry.revision !== body.revision) throw new PublicationError(409, "Skill 已有变更，请刷新后重试");
       const current = entry.versions.find(({ id }) => id === entry.currentVersionId);
-      const manifest = await checkSkillPublication(artifacts, entry.draft.definition, entry.key, current?.definition);
+      const manifest = await checkSkillPublication(artifacts, entry.draft.definition, skillArtifactName(entry.key, entry.id), current?.definition);
       return { fileCount: manifest.files.length };
     }, { params: resourceParams, body: t.Object({ revision: t.Integer({ minimum: 1 }) }) })
-    .get(path + "/:id/draft/file", ({ request, params, query }) => readFile(request, params.id, query), { params: resourceParams, query: fileQuery })
-    .get(path + "/:id/draft/archive", ({ request, params }) => archive(request, params.id), { params: resourceParams })
+    .get(path + "/:id/draft/file", ({ request, params, query }) => readFile(request, params.id, query),
+      { params: resourceParams, query: t.Object({ ...fileQuery.properties, ...draftQuery.properties }) })
+    .get(path + "/:id/draft/archive", ({ request, params, query }) => archive(request, params.id, undefined, query.revision),
+      { params: resourceParams, query: draftQuery })
     .get(path + "/:id/versions/:versionId/file", ({ request, params, query }) => readFile(request, params.id, query, params.versionId),
       { params: versionParams, query: fileQuery })
     .get(path + "/:id/versions/:versionId/archive", ({ request, params }) => archive(request, params.id, params.versionId), { params: versionParams })

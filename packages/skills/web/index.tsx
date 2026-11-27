@@ -46,9 +46,9 @@ export function SkillsPage({ api }: { api: SkillApi }) {
         onChange={(event) => setSearch(event.target.value)} className="skill-search"/>
       <Typography.Text type="secondary">新资源默认无授权，查看与发布不受授权限制。</Typography.Text>
     </div>
-    {entries.error && <Alert type="error" showIcon title={entries.error.message}/>}
+    {entries.error && <Alert type="error" showIcon title={entries.error.message} action={<Button onClick={() => void entries.refetch()}>重试</Button>}/>}
     <Table<SkillEntry> rowKey="id" dataSource={visible} loading={entries.isPending} scroll={{ x: 820 }}
-      pagination={{ hideOnSinglePage: true }} columns={[
+      locale={{ emptyText: entries.isError ? "列表读取失败" : filter ? "没有匹配的 Skill" : "暂无 Skill" }} pagination={{ hideOnSinglePage: true }} columns={[
         { title: "名称 / 标识", render: (_, entry) => <>
           <Button type="link" className="skill-name-link" onClick={() => setView({ id: entry.id, tab: "files" })}>{entry.name}</Button>
           <small className="ms-cell-note skill-break">{entry.key}</small>

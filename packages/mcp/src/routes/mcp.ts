@@ -4,7 +4,7 @@ import { createSystemPublicationRoutes, PublicationError, requireSystemPublicati
 import { systemResourceKeyPattern, type ResourceDependencyImpact, type ResourceImpactProposal, type ResourceReference, type SystemResourceEntry } from "@mothership/publications/contracts";
 import { Elysia, t } from "elysia";
 import { z } from "zod";
-import { isManaged, mcpConfigInput, presentVersion, type McpDefinition, type McpDraft } from "../definition";
+import { isManaged, mcpConfigInput, presentConnection, presentVersion, type McpDefinition, type McpDraft } from "../definition";
 import type { createMcpService } from "../services/mcp";
 import { readMcpJson } from "../adapters/json";
 import type { createMcpRuntime } from "../services/runtime";
@@ -20,7 +20,7 @@ const impactInput = t.Object({
   revision: t.Integer({ minimum: 1 }), enabled: t.Optional(t.Boolean()), withdrawnVersionId: t.Optional(uuid),
   organizationIds: t.Optional(t.Nullable(t.Array(uuid, { maxItems: 10_000 }))),
 });
-const presentDraft = (draft: McpDraft) => "connection" in draft ? draft.connection : null;
+const presentDraft = (draft: McpDraft) => "connection" in draft ? presentConnection(draft.connection) : null;
 const presentEntry = (entry: SystemResourceEntry<McpDraft, McpDefinition, Date>) => ({
   ...entry, draft: entry.draft && { ...entry.draft, definition: presentDraft(entry.draft.definition) },
   versions: entry.versions.map(version => ({ ...version, definition: presentVersion(version.definition) })),

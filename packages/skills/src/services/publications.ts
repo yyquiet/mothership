@@ -1,5 +1,5 @@
 import { createSystemPublications, PublicationError, type SystemPublicationDependencies } from "@mothership/publications";
-import { isSkillManifest, type SkillDefinition, type SkillManifest } from "../../contracts";
+import { isSkillManifest, skillArtifactName, type SkillDefinition, type SkillManifest } from "../../contracts";
 import type { SkillArtifacts } from "../repositories/artifacts";
 import { materializeLegacySkill, verifySkillArtifact } from "./packages";
 
@@ -14,9 +14,9 @@ export function checkSkillPublication(artifacts: SkillArtifacts, definition: Ski
 export function createSkillPublications(deps: SystemPublicationDependencies, artifacts: SkillArtifacts) {
   return createSystemPublications<SkillManifest, SkillDefinition>({
     ...deps, kind: "skill",
-    prepareDraft: (definition, { key }) => verifySkillArtifact(artifacts, definition, key),
-    copyVersionToDraft: ({ key }, { definition }) => isSkillManifest(definition) ? definition : materializeLegacySkill(artifacts, definition, key),
-    preparePublish: (definition, { key, entry }) => checkSkillPublication(artifacts, definition, key,
+    prepareDraft: (definition, { key, resourceId }) => verifySkillArtifact(artifacts, definition, skillArtifactName(key, resourceId)),
+    copyVersionToDraft: ({ key, resourceId }, { definition }) => isSkillManifest(definition) ? definition : materializeLegacySkill(artifacts, definition, skillArtifactName(key, resourceId)),
+    preparePublish: (definition, { key, resourceId, entry }) => checkSkillPublication(artifacts, definition, skillArtifactName(key, resourceId),
       entry?.versions.find(({ id }) => id === entry.currentVersionId)?.definition),
   });
 }

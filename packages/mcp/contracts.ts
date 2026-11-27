@@ -10,6 +10,11 @@ export function privateMcpField(name: string) {
   return /authorization|cookie|token|api[-_]?key|secret|pass(?:word|wd)|signature|credential|private[-_]?key|(?:^|[-_])(?:auth|key|sig)$/i.test(name);
 }
 
+/** Older records stored credentials before authentication modes existed. */
+export function httpAuthMode(auth: McpAuth | undefined, hasBearer: boolean, headerNames: string[]): McpAuth {
+  return auth ?? (hasBearer ? "bearer" : headerNames.some(privateMcpField) ? "headers" : "none");
+}
+
 /** Additive properties allow old immutable connection summaries to remain readable. */
 export type McpConnection = { description?: string } & ({
   transport: "http"; url: string; hasQuery: boolean; hasBearer: boolean; headerNames: string[];

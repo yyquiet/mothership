@@ -4,9 +4,9 @@ import { useState } from "react";
 import type { ResourceReference } from "@mothership/publications/contracts";
 import { OrganizationScope, ResourceHistory, SystemResourceDrawer } from "@mothership/publications/web";
 import { TableDateTime } from "@mothership/ui";
-import { isSkillManifest } from "../contracts";
-import { SkillFilesView } from "./file-preview";
-import { byteSize } from "./files";
+import { isSkillManifest, skillArtifactName } from "../contracts";
+import { SkillDownload, SkillFilesView } from "./file-preview";
+import { byteSize, skillArchiveUrl } from "./files";
 import { currentSkillVersion, legacySkillName, skillFileBytes, skillPath, skillReferenceCounts, skillVersionFiles,
   type SkillAction, type SkillApi, type SkillEntry, type SkillVersion } from "./resource";
 
@@ -50,19 +50,20 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
   const name = definition && isSkillManifest(definition) ? definition.name : version ? legacySkillName(entry, version) : entry.key;
   const base = `${skillPath}/${entry.id}/${version ? "versions/" + version.id : "draft"}`;
   const draftRevision = version ? undefined : entry.draft?.revision;
+  const artifactName = skillArtifactName(entry.key, entry.id);
   const rows: VersionRow[] = [
     ...(entry.draft ? [{ id: "draft" as const }] : []),
     ...entry.versions.map((item) => ({ id: item.id, version: item })),
   ];
 
   return <SystemResourceDrawer title={entry.name} subtitle={<span className="skill-description">
-    <code>{entry.key}</code>{definition?.description && <> · {definition.description}</>}
+    <code>{entry.key}</code>{artifactName !== entry.key && <> · 上传制品名 <code>{artifactName}</code></>}{definition?.description && <> · {definition.description}</>}
   </span>} status={<>
     {selected && <Tag color={state.color}>{version ? versionTitle + " · " : ""}{state.label}</Tag>}
     <Tag color={entry.enabled ? "success" : "default"}>{entry.enabled ? "资源已启用" : "资源已停用"}</Tag>
     {published && entry.draft && <Tag color="warning">有待发布草稿</Tag>}
   </>} onClose={onClose} actions={<Space wrap size={8}>
-    <Button href={definition ? base + "/archive" : undefined} disabled={!definition}>下载此版本</Button>
+    {definition && <SkillDownload key={base + ":" + draftRevision} url={skillArchiveUrl(base, draftRevision)} filename={name + ".zip"} draft={draftRevision !== undefined}>下载此版本</SkillDownload>}
     <Button onClick={onUpload}>上传覆盖</Button>
     <Dropdown trigger={["click"]} menu={{ items: [
       { key: "enabled", label: entry.enabled ? "停用 Skill" : "启用 Skill", danger: entry.enabled },

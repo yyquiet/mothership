@@ -3,6 +3,16 @@ import { isSkillManifest, legacySkillEntrypoint, type SkillDefinition } from "..
 export type DisplayFile = { path: string; size: number };
 export type FileTreeNode = { key: string; title: string; isLeaf: boolean; children?: FileTreeNode[] };
 
+/** Binds draft bytes to the displayed manifest while immutable releases already have version-specific URLs. */
+export function skillFileUrl(base: string, path: string, revision?: number, preview?: "image") {
+  return base + "/file?" + new URLSearchParams({ path, ...(revision !== undefined && { revision: String(revision) }), ...(preview && { preview }) });
+}
+
+/** Downloads the same package revision shown by the file tree. */
+export function skillArchiveUrl(base: string, revision?: number) {
+  return base + "/archive" + (revision === undefined ? "" : "?revision=" + revision);
+}
+
 /** Supplies the file list for package and migrated textual versions. */
 export function displayFiles(definition: SkillDefinition, name: string): DisplayFile[] {
   if (isSkillManifest(definition)) return definition.files;

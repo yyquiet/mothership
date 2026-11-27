@@ -59,3 +59,44 @@ test("a revoked encrypted row can only seed a candidate from its public settings
   const cleared = prepareConfig({ transport: "http", clearMissingQuery: true }, updated, "");
   expect(hasMissingValues(cleared)).toBe(false);
 });
+
+test("switching legacy credential headers to none clears only candidate authentication", () => {
+  const old = { transport: "http" as const, url: "https://example.test/mcp",
+    headers: { Authorization: "Basic historical", "X-API-Key": "oldkey", "X-Tenant": "east" }, ordinaryHeaders: ["X-Tenant"] };
+  expect(summarize(old)).toMatchObject({ auth: "headers" });
+  expect(JSON.stringify(summarize(old))).not.toMatch(/historical|oldkey/);
+  const candidate = prepareConfig({ transport: "http", auth: "none", headers: {
+    Authorization: { value: "", sensitive: true }, "X-API-Key": { value: "", sensitive: true },
+  } }, old, "");
+  expect(candidate).toMatchObject({ auth: "none", headers: { "X-Tenant": "east" } });
+  expect(Object.keys(candidate.transport === "http" ? candidate.headers : {})).toEqual(["X-Tenant"]);
+  expect(summarize(candidate)).toMatchObject({ headerNames: ["X-Tenant"], hasBearer: false });
+  expect(old.headers.Authorization).toBe("Basic historical");
+});
+
+test("older explicit none records cannot resurrect hidden credentials by switching modes", () => {
+  const old = { transport: "http" as const, auth: "none" as const, bearer: "oldtoken",
+    url: "https://example.test/mcp", headers: { Authorization: "Basic old", Tenant: "east" } };
+  const candidate = prepareConfig({ transport: "http", auth: "headers" }, old, "");
+  expect(candidate).toMatchObject({ headers: { Tenant: "east" } });
+  expect(JSON.stringify(candidate)).not.toContain("Basic old");
+  const bearer = prepareConfig({ transport: "http", auth: "bearer" }, old, "");
+  expect(summarize(bearer)).toMatchObject({ auth: "bearer", hasBearer: false });
+});
+
+test("unclassified HTTP clients can add their first credential header to a legacy endpoint", () => {
+  const old = { transport: "http" as const, url: "https://example.test/mcp", headers: { Tenant: "east" } };
+  const candidate = prepareConfig({ transport: "http", headers: { Authorization: "Basic new" } }, old, "");
+  expect(summarize(candidate)).toMatchObject({ auth: "headers", headers: [
+    { name: "Tenant", sensitive: true, configured: true }, { name: "Authorization", sensitive: true, configured: true },
+  ] });
+});
+
+test("historical public snapshots cannot show or restore known credentials classified as ordinary", async () => {
+  const { presentConnection, recoverPublicConfig } = await import("../definition");
+  const old = { transport: "http" as const, url: "https://example.test/mcp", hasBearer: false, hasQuery: false,
+    headerNames: ["Authorization"], headers: [{ name: "Authorization", sensitive: false as const, value: "old-value" }] };
+  expect(presentConnection(old)).toMatchObject({ auth: "headers", headers: [{ name: "Authorization", sensitive: true, configured: true }] });
+  expect(JSON.stringify(presentConnection(old))).not.toContain("old-value");
+  expect(JSON.stringify(recoverPublicConfig(old))).not.toContain("old-value");
+});

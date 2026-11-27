@@ -4,7 +4,8 @@ import { useState } from "react";
 import { OrganizationGrantModal, OrganizationScope, type ResourcePageProps } from "@mothership/publications/web";
 import { PageHeader } from "@mothership/ui";
 import type { McpTestReport } from "../contracts";
-import { currentMcpVersion, McpEditor, type McpEntry } from "./config";
+import { McpEditor } from "./config";
+import { currentMcpVersion, type McpEntry } from "./config-fields";
 import { McpDetail, runtimeLabel } from "./detail";
 import "./mcp.css";
 

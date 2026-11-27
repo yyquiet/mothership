@@ -217,23 +217,72 @@ test.skipIf(!database)("Skill inspection rejects ambiguous paths and reports inv
     for (const unsafe of ["../escape", "/absolute", "folder\\bad", name + "/nested/../escape"]) {
       expect((await inspect([[name + "/SKILL.md", rootFile(name)], [unsafe, "bad"]])).status).toBe(422);
     }
-    expect((await inspect([[name + "/SKILL.md", rootFile(name)], [name + "/Dir/x.txt", "a"], [name + "/dir/y.txt", "b"]])).status).toBe(422);
+    expect((await inspect([[name + "/SKILL.md", rootFile(name)], [name + "/Dir/x.txt", "a"], [name.toUpperCase() + "/dir/y.txt", "b"]])).status).toBe(422);
     const response = await inspect([
       ["batch/" + name + "/SKILL.md", rootFile(name)],
       ["batch/" + name + "/references/note.md", "---\nname: another-skill\ndescription: Example only\n---\n"],
       ["batch/" + another + "/SKILL.md", rootFile(another)],
       ["batch/invalid-name/SKILL.md", rootFile("directory-mismatch")],
+      ["batch/conflicting/SKILL.md", rootFile("conflicting")],
+      ["batch/conflicting/Logo.png", "a"], ["batch/conflicting/logo.png", "b"],
       ["batch/oversize/SKILL.md", rootFile("oversize")],
       ["batch/oversize/raw.bin", new Uint8Array(20 * 1024 * 1024 + 1)],
     ]);
     expect(response.status).toBe(200);
     const preview = await response.json() as Inspected;
     expect(preview.packages.map(({ name }) => name).sort()).toEqual([another, name]);
-    expect(preview.failures.map(({ name }) => name).sort()).toEqual(["invalid-name", "oversize"]);
+    expect(preview.failures.map(({ name }) => name).sort()).toEqual(["conflicting", "invalid-name", "oversize"]);
     const first = await request(path + "/import", { body: {
       uploadId: preview.uploadId, selections: [{ id: preview.packages[0]!.id }],
     } });
     expect((await first.json() as Imported).results[0]?.status).toBe("created");
     expect((await commit(preview)).results.map(({ status }) => status)).toEqual(["failed", "created"]);
+  } finally { await fixture.cleanup(); }
+});
+
+test.skipIf(!database)("draft bytes and ZIP downloads stay bound to the revision of the displayed manifest", async () => {
+  const fixture = await setup();
+  const { path, request, inspect, commit } = fixture;
+  const name = "snapshot-" + crypto.randomUUID();
+  const upload = async (value: string) => commit(await (await inspect([[name + "/SKILL.md", rootFile(name) + value],
+    [name + "/diagram.svg", value]])).json() as Inspected);
+  try {
+    const entry = (await upload("first")).results[0]!;
+    const url = path + "/" + entry.resourceId;
+    const first = await (await request(url)).json() as { draft: { revision: number } };
+    const firstRevision = first.draft.revision;
+    await upload("second");
+    for (const file of ["file?path=SKILL.md&", "file?path=diagram.svg&preview=image&", "archive?"]) {
+      expect((await request(url + "/draft/" + file + "revision=" + firstRevision)).status).toBe(409);
+      expect((await request(url + "/draft/" + file + "revision=" + (firstRevision + 1))).status).toBe(200);
+    }
+    expect(await (await request(url + "/draft/file?path=diagram.svg")).text()).toBe("second");
+  } finally { await fixture.cleanup(); }
+});
+
+test.skipIf(!database)("migration-era Skill keys keep their resource identity across copy, publish and uploads", async () => {
+  const fixture = await setup();
+  const { path, request, inspect, commit } = fixture;
+  const name = "old-" + crypto.randomUUID(), oldKey = name.replace("old-", "report_writer-");
+  const legacy = { description: "Reporting", instructions: "Create a report." };
+  try {
+    const id = (await commit(await (await inspect([[name + "/SKILL.md", rootFile(name)]])).json() as Inspected)).results[0]!.resourceId!;
+    const artifact = "legacy-" + id.replaceAll("-", "");
+    const url = path + "/" + id;
+    const version = await (await request(url + "/publish", { body: { revision: 1 } })).json() as { id: string };
+    await database!.client`update system_resources set key = ${oldKey} where id = ${id}`;
+    await database!.client`update system_resource_versions set definition = ${JSON.stringify(legacy)}::jsonb where id = ${version.id}`;
+    const copied = await request(url + "/versions/" + version.id + "/copy-draft", { body: { revision: 2 } });
+    expect(copied.status).toBe(200);
+    expect(await copied.json()).toMatchObject({ key: oldKey, draft: { definition: { name: artifact } }, versions: [{ definition: legacy }] });
+    expect((await request(url + "/draft/check", { body: { revision: 3 } })).status).toBe(200);
+    expect((await request(url + "/publish", { body: { revision: 3 } })).status).toBe(200);
+    for (const target of [id, undefined]) {
+      const files: FileInput[] = [[artifact + "/SKILL.md", rootFile(artifact) + String(target)]];
+      const inspected = await (await inspect(files, undefined, target)).json() as Inspected;
+      expect(inspected.packages[0]?.existing?.id).toBe(id);
+      expect((await commit(inspected)).results[0]).toMatchObject({ status: "updated", resourceId: id });
+    }
+    expect(await (await request(url)).json()).toMatchObject({ key: oldKey, draft: { name } });
   } finally { await fixture.cleanup(); }
 });

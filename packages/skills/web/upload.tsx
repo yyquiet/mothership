@@ -2,7 +2,7 @@ import { Alert, Button, Checkbox, Collapse, Empty, Modal, Space, Table, Tag, Typ
 import { useMutation } from "@tanstack/react-query";
 import { useRef, useState, type DragEvent } from "react";
 import type { ResourcePageProps } from "@mothership/publications/web";
-import type { SkillImportResult, SkillInspection } from "../contracts";
+import { skillArtifactName, type SkillImportResult, type SkillInspection } from "../contracts";
 import { byteSize } from "./files";
 import { readSkillDrop, selectedSkillFiles, type SkillUploadFile } from "./upload-files";
 
@@ -160,7 +160,7 @@ export function SkillUploadModal({ api, path, target, onClose, onUseBatch, onImp
         <span className="skill-drop-mark" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
           <path d="M12 16V4m-5 5 5-5 5 5M4 15v5h16v-5" strokeLinecap="round" strokeLinejoin="round"/></svg></span>
         <Typography.Text strong>拖入 Skill 文件夹或 ZIP</Typography.Text>
-        <Typography.Text type="secondary">{target ? `仅接受标识为 ${target.key} 的一个完整包。` : "支持单个 Skill 或包含多个 Skill 的父目录。"} 每包根目录必须有 SKILL.md。</Typography.Text>
+        <Typography.Text type="secondary">{target ? `仅接受制品名为 ${skillArtifactName(target.key, target.id)} 的一个完整包。` : "支持单个 Skill 或包含多个 Skill 的父目录。"} 每包根目录必须有 SKILL.md。</Typography.Text>
         <Space wrap>
           <Button disabled={busy} onClick={() => directory.current?.click()}>选择文件夹</Button>
           <Button disabled={busy} onClick={() => archive.current?.click()}>选择 ZIP</Button>

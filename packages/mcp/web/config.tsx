@@ -1,69 +1,13 @@
 import { Alert, Button, Checkbox, Form, Input, Modal, Radio, Select, Space, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import type { SystemResourceEntry } from "@mothership/publications/contracts";
+import { systemResourceKeyPattern } from "@mothership/publications/contracts";
 import type { ResourcePageProps } from "@mothership/publications/web";
-import { privateMcpField, type McpAuth, type McpConfigInput, type McpConnection, type McpField, type McpFieldEdits, type McpPublishedConfig, type McpTestReport } from "../contracts";
-import { TestStages } from "./diagnostics";
+import { privateMcpField, type McpTestReport } from "../contracts";
+import { configFor, configInput, formValues, reconcileFields, type Fields, type McpEntry, type Row, type RowKind } from "./config-fields";
+import { ConnectionDetails, TestStages } from "./diagnostics";
 
-export type McpEntry = SystemResourceEntry<McpConnection, McpPublishedConfig>;
-type Row = { name: string; value: string; sensitive: boolean; existing?: boolean; configured?: boolean; remove?: boolean };
-type RowKind = "headers" | "query" | "env";
-type Fields = {
-  key: string; name: string; description: string; transport: "http" | "stdio"; url?: string; auth?: McpAuth;
-  bearer?: string; clearMissingQuery?: boolean; dropBearer?: boolean; headers?: Row[]; query?: Row[];
-  environment?: "default" | "custom"; image?: string; command?: string; args?: string;
-  argsSensitive?: boolean; dropArgs?: boolean; env?: Row[];
-};
 type EditorForm = ReturnType<typeof Form.useForm<Fields>>[0];
-
-/** Finds the explicit current release, including when withdrawn. */
-export function currentMcpVersion(entry: McpEntry) {
-  return entry.versions.find(version => version.id === entry.currentVersionId);
-}
-
-function configFor(entry?: McpEntry) {
-  const version = entry && currentMcpVersion(entry);
-  return entry?.draft?.definition ?? (version?.definition.transport === "unconfigured" ? undefined : version?.definition);
-}
-
-/** Older records carry key names only and remain write-only. */
-export function fieldRows(fields?: McpField[], legacy: string[] = []): McpField[] {
-  return fields ?? legacy.map(name => ({ name, sensitive: true, configured: true }));
-}
-
-function formRows(fields?: McpField[], legacy?: string[]): Row[] {
-  // An untouched repeated URL parameter is preserved on the server as a multivalue parameter.
-  return Array.from(new Map(fieldRows(fields, legacy).map(row => [row.name, { ...row, value: row.sensitive ? "" : row.value, existing: true }])).values());
-}
-
-function formValues(entry?: McpEntry): Partial<Fields> {
-  const config = configFor(entry);
-  const resource = { key: entry?.key, name: entry?.draft?.name ?? entry?.name, description: config?.description ?? "",
-    transport: "http" as const, environment: "default" as const, auth: "bearer" as const, argsSensitive: false };
-  if (config?.transport === "http") return { ...resource, url: config.url, auth: config.auth ?? (config.hasBearer ? "bearer" : "none"),
-    headers: formRows(config.headers, config.headerNames), query: formRows(config.query) };
-  if (config?.transport === "stdio") return { ...resource, transport: "stdio", environment: config.environment,
-    image: config.image, command: config.command, args: config.args?.join("\n"), argsSensitive: config.argsSensitive ?? config.argumentCount > 0,
-    env: formRows(config.env, config.envNames) };
-  return resource;
-}
-
-function edits(rows: Row[] = []): McpFieldEdits {
-  return Object.fromEntries(rows.map(row => [row.name.trim(), row.remove ? null : {
-    value: row.value ?? "", sensitive: privateMcpField(row.name) || !!row.sensitive,
-  }]));
-}
-
-function configInput(values: Fields, prior?: McpConnection): McpConfigInput {
-  if (values.transport === "http") return { transport: "http", description: values.description, url: values.url, clearMissingQuery: values.clearMissingQuery, auth: values.auth,
-    bearer: values.auth !== "bearer" || values.dropBearer ? null : values.bearer, headers: edits(values.headers), query: edits(values.query) };
-  const preserve = prior?.transport === "stdio" && prior.argsSensitive !== false && prior.argumentCount > 0;
-  if (!values.argsSensitive && preserve && !values.args && !values.dropArgs) throw new Error("转为普通参数前，请重新输入参数或明确移除原参数。");
-  return { transport: "stdio", description: values.description, environment: values.environment ?? "default",
-    image: values.image, command: values.command ?? "", argsSensitive: !!values.argsSensitive,
-    args: values.dropArgs ? [] : values.args ? values.args.split(/\r?\n/) : values.argsSensitive ? undefined : [], env: edits(values.env) };
-}
 
 function RowFields({ field, title, form, onChange }: { field: RowKind; title: string; form: EditorForm; onChange: () => void }) {
   const values: Row[] = Form.useWatch(field, form) ?? [];
@@ -108,10 +52,13 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
   const [form] = Form.useForm<Fields>();
   const [saved, setSaved] = useState(entry), [dirty, setDirty] = useState(false), [discard, setDiscard] = useState(false);
   const [testing, setTesting] = useState(false), [urlError, setUrlError] = useState("");
+  const [conflict, setConflict] = useState(false), [review, setReview] = useState<McpEntry>();
+  const reload = useMutation({ mutationFn: () => api<McpEntry>(path + "/" + saved!.id), onSuccess: setReview });
   const prior = configFor(saved), initial = formValues(saved);
   const transport = Form.useWatch("transport", form) ?? initial.transport;
   const environment = Form.useWatch("environment", form) ?? initial.environment;
   const auth = Form.useWatch("auth", form) ?? initial.auth;
+  const headerRows: Row[] = Form.useWatch("headers", form) ?? initial.headers ?? [];
   const dropBearer = Form.useWatch("dropBearer", form), dropArgs = Form.useWatch("dropArgs", form);
   const client = useQueryClient();
   const reportKey = [path, saved?.id, "candidate", saved?.draft?.revision];
@@ -156,18 +103,37 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
         client.setQueryData([path, candidate!.id, "candidate", candidate!.draft!.revision], result);
       } finally { setTesting(false); }
     } else onPreview(candidate!);
+  }, onError: error => {
+    if (saved && "status" in error && error.status === 409) setConflict(true);
   } });
-  const working = submit.isPending, close = () => { if (!working) dirty ? setDiscard(true) : onClose(); };
+  const working = submit.isPending || reload.isPending, blocked = working || conflict;
+  const close = () => { if (!working) dirty ? setDiscard(true) : onClose(); };
+  function acceptReview() {
+    if (!review) return;
+    const merged = reconcileFields(initial, form.getFieldsValue(true), formValues(review));
+    form.setFieldsValue(merged);
+    setSaved(review); setReview(undefined); setConflict(false); setDirty(true); submit.reset();
+  }
   const result = report.data?.revision === saved?.draft?.revision ? report.data : null;
   return <><Modal open centered width={720} styles={{ body: { maxHeight: "calc(100dvh - 200px)", overflowY: "auto", paddingInlineEnd: 8 } }} title={`配置 MCP · ${transport === "stdio" ? "stdio" : "HTTP"}`} onCancel={close}
     footer={<div className="ms-mcp-editor-footer"><Typography.Text type="secondary">测试会保存当前候选，并绑定该修订。</Typography.Text><Space wrap>
-      <Button disabled={working} loading={testing} onClick={() => submit.mutate(true)}>{result?.state === "failed" && !dirty ? "重新测试" : "测试配置"}</Button>
-      <Button type="primary" loading={working && !testing} disabled={testing} onClick={() => submit.mutate(false)}>保存草稿</Button></Space></div>}>
-    <div inert={working} aria-busy={working}><Form form={form} layout="vertical" disabled={working} initialValues={initial} onFinish={() => submit.mutate(false)} onValuesChange={() => { setDirty(true); submit.reset(); setUrlError(""); }}>
+      <Button disabled={blocked} loading={testing} onClick={() => submit.mutate(true)}>{result?.state === "failed" && !dirty ? "重新测试" : "测试配置"}</Button>
+      <Button type="primary" loading={submit.isPending && !testing} disabled={blocked} onClick={() => submit.mutate(false)}>保存草稿</Button></Space></div>}>
+    {conflict && <Alert type="warning" showIcon title={review ? `请核对服务器修订 ${review.revision}` : "MCP 已有变更，本次输入已保留"}
+      description={<Space orientation="vertical" className="ms-full-width">
+        {review ? <><Typography.Text strong>{review.draft?.name ?? review.name} · {review.draft ? "服务器候选" : "当前发布"}</Typography.Text>
+          <Typography.Text>{configFor(review)?.description}</Typography.Text>
+          {configFor(review) && <ConnectionDetails config={configFor(review)!}/>}
+          <Typography.Text>保留本次修改，其余字段载入服务器现值。敏感值留空保留服务器现值，填写新值会替换，选择移除会删除。切换连接类型将采用所选类型的配置。</Typography.Text>
+          <Button onClick={acceptReview}>已核对，保留本次修改</Button></> :
+          <Button loading={reload.isPending} onClick={() => reload.mutate()}>读取最新配置</Button>}
+        {reload.error && <Typography.Text type="danger">{reload.error.message}</Typography.Text>}
+      </Space>}/>}
+    <div inert={working} aria-busy={working}><Form form={form} layout="vertical" disabled={working} initialValues={initial} onFinish={() => { if (!blocked) submit.mutate(false); }} onValuesChange={() => { setDirty(true); submit.reset(); setUrlError(""); }}>
       <div className="ms-resource-columns">
         <Form.Item name="name" label="名称" rules={[{ required: true, whitespace: true, max: 120 }]}><Input placeholder="例如企业知识库"/></Form.Item>
-        <Form.Item name="key" label="资源标识" extra="创建后固定，API 使用独立资源 ID。" rules={[{ required: true, pattern: /^[a-z][a-z0-9_-]{0,63}$/,
-          message: "以小写字母开头，使用小写字母、数字、连字符或下划线。" }]}><Input readOnly={!!saved} placeholder="例如 knowledge-base"/></Form.Item>
+        <Form.Item name="key" label="资源标识" extra="创建后固定，API 使用独立资源 ID。" rules={saved ? [] : [{ required: true, pattern: new RegExp(systemResourceKeyPattern),
+          message: "使用 1 至 64 个小写字母、数字、连字符或下划线，以字母或数字开头。" }]}><Input readOnly={!!saved} placeholder="例如 knowledge-base"/></Form.Item>
       </div>
       <Form.Item name="description" label="用途说明"><Input maxLength={1000} placeholder="描述此服务提供的能力"/></Form.Item>
       <Form.Item name="transport" label="连接类型"><Radio.Group options={[{ value: "http", label: "HTTP" }, { value: "stdio", label: "stdio" }]}/></Form.Item>
@@ -182,6 +148,7 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
             placeholder={prior?.transport === "http" && prior.hasBearer ? "已配置，留空保留" : "输入服务 Token"}/></Form.Item>
             {prior?.transport === "http" && prior.hasBearer && <Form.Item name="dropBearer" valuePropName="checked"><Checkbox>移除现有 Token（仅影响候选）</Checkbox></Form.Item>}</div>}</div>
         {prior?.transport === "http" && prior.missingLegacyQuery && <Form.Item name="clearMissingQuery" valuePropName="checked" extra="历史加密参数已不可用。请重新填写需要的参数，然后确认。"><Checkbox>使用当前参数并移除原隐藏参数</Checkbox></Form.Item>}
+        {auth === "none" && headerRows.some(row => privateMcpField(row.name ?? "") && !row.remove) && <Alert type="warning" showIcon title="保存无认证候选将移除认证请求头。其他附加头会保留。"/>}
         <RowFields title="请求头" field="headers" form={form} onChange={() => setDirty(true)}/><RowFields title="URL 参数" field="query" form={form} onChange={() => setDirty(true)}/>
       </> : <>
         <Form.Item name="environment" label="运行环境"><Select options={[{ value: "default", label: "平台标准环境 · Node.js + Python / uv" }, { value: "custom", label: "指定兼容镜像" }]}/></Form.Item>
@@ -196,7 +163,7 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
       <Alert type="info" showIcon title={saved ? "保存和测试仅更新候选，线上连接与组织授权保持原值。" : "新 MCP 默认无授权，可先测试和发布。"}/>
       {dirty && result && <Alert type="warning" showIcon title="配置已修改，原测试结果失效。发布前请重新测试。"/>}
       {!dirty && (result || testing) && <TestStages result={result} running={testing}/>}
-      {submit.error instanceof Error && <Alert type="error" showIcon title={submit.error.message}/>}
+      {!conflict && submit.error instanceof Error && <Alert type="error" showIcon title={submit.error.message}/>}
     </Form></div>
   </Modal><Modal open={discard} title="放弃尚未保存的输入？" okText="放弃输入" cancelText="继续编辑" onCancel={() => setDiscard(false)} onOk={onClose}>
     关闭后会保留上次已保存的候选草稿。</Modal></>;
