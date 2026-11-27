@@ -100,3 +100,20 @@ test("historical public snapshots cannot show or restore known credentials class
   expect(JSON.stringify(presentConnection(old))).not.toContain("old-value");
   expect(JSON.stringify(recoverPublicConfig(old))).not.toContain("old-value");
 });
+
+test("legacy HTTP saves infer custom auth only from newly supplied credential values", () => {
+  const initial = prepareConfig({ transport: "http", url: "https://example.test/mcp" }, undefined, "");
+  expect(summarize(initial)).toMatchObject({ auth: "none" });
+  const authenticated = prepareConfig({ transport: "http", headers: { Authorization: "Basic new" } }, initial, "");
+  expect(authenticated).toMatchObject({ auth: "headers", headers: { Authorization: "Basic new" } });
+  const disabled = prepareConfig({ transport: "http", auth: "none", headers: { Authorization: "Basic replaced" } }, authenticated, "");
+  expect(disabled).toMatchObject({ auth: "none" });
+  expect(summarize(disabled)).toMatchObject({ headerNames: [] });
+  for (const value of [null, "", "   "]) {
+    const blank = prepareConfig({ transport: "http", headers: { Authorization: value, Tenant: "east" } }, disabled, "");
+    expect(summarize(blank)).toMatchObject({ auth: "none", headerNames: ["Tenant"] });
+  }
+  const bearer = prepareConfig({ transport: "http", bearer: "new-token", headers: { "X-API-Key": "one" } }, initial, "");
+  const updated = prepareConfig({ transport: "http", headers: { "X-API-Key": "two" } }, bearer, "");
+  expect(updated).toMatchObject({ auth: "bearer", bearer: "new-token", headers: { "X-API-Key": "two" } });
+});

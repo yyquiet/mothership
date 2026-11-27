@@ -95,7 +95,10 @@ export function prepareConfig(input: McpConfigInput, previous: McpConfig | undef
           (value !== null && /[^\x09\x20-\x7e\x80-\xff]/.test(value))) throw malformed();
     });
     const storedAuth = previous?.transport === "http" ? previous.auth : undefined;
-    const requested = input.auth ?? (input.bearer === null ? "none" : input.bearer ? "bearer" : storedAuth);
+    // A legacy client's first save records "none"; its next save may explicitly add credentials without a mode.
+    const addedCredential = storedAuth === "none" && Object.entries(input.headers ?? {}).some(([name, edit]) =>
+      privateMcpField(name) && (typeof edit === "string" ? edit : edit?.value)?.trim());
+    const requested = input.auth ?? (input.bearer ? "bearer" : addedCredential ? "headers" : input.bearer === null ? "none" : storedAuth);
     const auth = httpAuthMode(requested, !!prior?.bearer, Object.keys(headers.values));
     const bearer = auth === "bearer" && input.bearer !== null ? input.bearer?.trim() || prior?.bearer : undefined;
     if (bearer && !/^[A-Za-z0-9._~+\/-]+=*$/.test(bearer)) throw malformed();
