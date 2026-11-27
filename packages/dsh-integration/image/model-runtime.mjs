@@ -1,5 +1,6 @@
 import { resolveImageAttachmentAccess } from "@deepseek-ai/dsh-llm";
 import { PiAiAdapter } from "@deepseek-ai/dsh-llm-pi-ai";
+import { wrapGatewayAdapter } from "./gateway-errors.mjs";
 import { resolveProfiles } from "./pi-ai-config.mjs";
 
 /** Keeps the same DSH route identity that was recorded by the startup overlay. */
@@ -24,5 +25,5 @@ export function registerModel(ctx, row, origin, credential) {
       attachments, (path) => ctx.get("fs")?.processPathFromHostPath(path), ref,
     ),
   });
-  return ctx.llm.registerAdapter([provider], adapter);
+  return ctx.llm.registerAdapter([provider], wrapGatewayAdapter(adapter));
 }

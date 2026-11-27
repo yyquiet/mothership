@@ -25,7 +25,7 @@ export function createGatewayQuotas(repository: Repository, client: LiteLlmClien
           row = await tx.updateAccount(row.id, { periodStart: new Date(period.start), spendBaseline: String(spend), resetCount: 0, resetAt: null });
           await client.setUser({ userId, budget: spend + budget });
         }
-        const pending = (await tx.credentials(accountId)).some(credential => credential.syncPending || credential.revoked);
+        const pending = (await tx.credentials(accountId)).some(credential => credential.syncPending || (credential.revoked && !!credential.encryptedKey));
         if (pending && !row.syncError) row = await tx.updateAccount(row.id, { syncError: syncMessage() });
         if (!pending && row.syncError) row = await tx.updateAccount(row.id, { syncError: null });
         const result = await run({ repository: tx, row, budget, used: Math.max(0, spend - Number(row.spendBaseline)), period, userId });

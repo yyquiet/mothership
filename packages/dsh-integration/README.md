@@ -25,3 +25,11 @@ docker run --rm --network none --user 1000:1000 --entrypoint node \
 会话已绑定的 Agent 指令不会随发布改写。仍获授权的历史版本保留在选择器中；撤权后无法再用对应预设新建或恢复会话。服务端继续直接校验模型、MCP 调用权限。已经进入会话或被复制的文本无法远程收回。
 
 [部署、环境配置与运行约束](../../docs/operations/deployment.md)
+
+托管模型适配保留原生 QUOTA、AUTH 和 RATE_LIMIT 分类，仅将平台权限业务码显示为对应中文提示；普通 stream 与 prepared call 使用同一包装。真实适配回归：
+
+```sh
+docker run --rm --network none --entrypoint node \
+  -v "$PWD/packages/dsh-integration/__tests__:/opt/mothership/probe:ro" \
+  mothership-dsh:dev /opt/mothership/probe/runtime-gateway-errors.mjs
+```

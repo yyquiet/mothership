@@ -130,7 +130,7 @@ test("connection tests explain rate limits safely instead of reporting a generic
   const result = await server.client.testModel({ ...model, actorId: "account", revision: 1 });
   expect(result).toMatchObject({ ok: false, checks: [
     expect.objectContaining({ id: "connection", status: "failed", message: expect.stringContaining("429") }),
-    expect.anything(), expect.anything(), expect.anything(),
+    expect.anything(), expect.anything(), expect.anything(), expect.anything(), expect.anything(),
   ] });
   expect(JSON.stringify(result)).not.toContain("provider-secret");
 });
@@ -158,7 +158,7 @@ test("model probes use only the server system identity and accept valid reasonin
     }
     return Response.json({});
   });
-  const result = await server.client.testModel({ ...model, actorId: "platform-admin", revision: 1 });
+  const result = await server.client.testModel({ ...model, config: { ...model.config, supportsTools: false }, actorId: "platform-admin", revision: 1 });
   expect(result.ok).toBe(true);
   expect(auth).toEqual(["Bearer master-secret"]);
   expect(generatedKeys).toBe(0);
@@ -166,4 +166,16 @@ test("model probes use only the server system identity and accept valid reasonin
   expect(input).toMatchObject({ metadata: { spend_logs_metadata: { mothershipPurpose: "model_connection_test",
     mothershipActorId: "platform-admin", mothershipModelId: model.id, mothershipModelRevision: 1 } } });
   expect(JSON.stringify(result)).not.toContain("master-secret");
+});
+
+test("native budget denials keep quota semantics while rate limits stay distinct and upstream text stays private", async () => {
+  for (const type of ["insufficient_quota", "budget_exceeded", "rate_limit_error"]) {
+    using server = withProxy(() => Response.json({ error: { type, code: type, message: "provider-secret" } }, { status: 429 }));
+    const response = await server.client.complete({}, "fixture", AbortSignal.timeout(1000));
+    expect(response.status).toBe(429);
+    const body = await response.json();
+    if (type === "rate_limit_error") expect(body.error.code).toBe("rate_limit_exceeded");
+    else expect(body.error.code).toBe("insufficient_quota");
+    expect(JSON.stringify(body)).not.toContain("provider-secret");
+  }
 });

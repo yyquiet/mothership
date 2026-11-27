@@ -1,3 +1,4 @@
+import { isModelTestVerified } from "../../contracts";
 import type { Actor } from "@mothership/identity";
 import type { CreateGatewayModel, GatewayModel, GatewayModelConfig, ModelTestResult } from "../../contracts";
 import type { LiteLlmClient } from "../adapters/gateway";
@@ -15,7 +16,7 @@ export const grantedModel = (row: ModelRow, organizationId: string) => !row.dele
 export function publicModel(row: ModelRow): GatewayModel {
   return { id: row.id, name: row.name, alias: row.alias, config: row.config, hasApiKey: !!row.apiKey,
     enabled: row.enabled, organizationIds: row.organizationIds, revision: row.revision, activeRevision: row.activeRevision,
-    testStatus: row.testedRevision === row.revision && row.testResult?.ok ? "verified" : row.testResult && !row.testResult.ok ? "failed" : "untested",
+    testStatus: row.testedRevision === row.revision && isModelTestVerified(row.config, row.testResult) ? "verified" : row.testResult && !row.testResult.ok ? "failed" : "untested",
     testedAt: row.testResult?.testedAt ?? null, lastError: row.lastError, testResult: row.testResult };
 }
 
@@ -112,7 +113,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
       const result = await repository.locked(["model:" + id], async tx => {
         const row = await tx.model(id);
         if (!row || row.deletedAt) throw new GatewayError(404, "模型不存在。");
-        if (row.testedRevision !== row.revision || !row.testResult?.ok) throw new GatewayError(409, "请先完成当前配置的连接与用量测试。");
+        if (row.testedRevision !== row.revision || !isModelTestVerified(row.config, row.testResult)) throw new GatewayError(409, "请先完成当前配置的连接、用量及声明能力测试。");
         await client.upsertModel({ id: `${id}-r${row.revision}`, alias: modelRoute({ id, activeRevision: row.revision }),
           config: row.config, apiKey: secrets.open(row.apiKey) });
         return tx.updateModel(id, { enabled: true, activeConfig: row.config, activeApiKey: row.apiKey, activeRevision: row.revision, lastError: null });

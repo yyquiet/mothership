@@ -108,7 +108,9 @@ services:
       litellm-db: { condition: service_healthy }
     networks: [default, litellm-db]
     ports: ["127.0.0.1:${GATEWAY_PORT:-14000}:4000"]
-    volumes: ["./deploy/litellm.yaml:/app/config.yaml:ro"]
+    volumes:
+      - ./deploy/litellm.yaml:/app/config.yaml:ro
+      - ./deploy/litellm_compat.py:/app/litellm_compat.py:ro
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=3)"]
       interval: 10s

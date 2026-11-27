@@ -2,7 +2,7 @@ import type { Actor } from "@mothership/identity";
 import { guardedUpstream, type ResourceScope } from "@mothership/publications";
 import type { LiteLlmClient } from "../adapters/gateway";
 import { settlementResponse } from "../adapters/settlement";
-import { GatewayError, type GatewayManagement } from "../gateway-types";
+import { GatewayError, GatewayInferenceError, type GatewayManagement } from "../gateway-types";
 import type { CredentialRow, ModelRow, createGatewayRepository } from "../repositories/gateway";
 import { grantedModel, modelRoute } from "./catalog";
 import { modelSecrets, syncMessage, tokenHash } from "./gateway-utils";
@@ -21,10 +21,12 @@ export function createGatewayRuntime(repository: ReturnType<typeof createGateway
     const member = await management.directory.member(scope);
     return member && member.userId === row.accountId && member.generation === row.generation ? scope : null;
   }
-  async function revoke(row: CredentialRow) {
+  async function revoke(row: CredentialRow, retainOwnerDenial = false) {
     await repository.updateCredential(row.id, { revoked: true, blocked: true });
-    await client.deleteKey(secrets.open(row.encryptedKey));
-    await repository.removeCredential(row.id);
+    if (row.encryptedKey) await client.deleteKey(secrets.open(row.encryptedKey));
+    // Keep only the hash/ownership after native deletion, so old sessions retain the suspension reason.
+    if (retainOwnerDenial) await repository.updateCredential(row.id, { encryptedKey: "", allowedModels: [], syncPending: false });
+    else await repository.removeCredential(row.id);
   }
   async function syncKey(tx: ReturnType<typeof createGatewayRepository>, row: CredentialRow, context: QuotaContext) {
     const allowedModels = (await tx.models()).filter(model => grantedModel(model, row.organizationId)).map(modelRoute);
@@ -65,7 +67,9 @@ export function createGatewayRuntime(repository: ReturnType<typeof createGateway
       let failed = false;
       for (const row of await repository.credentials(accountId)) {
         try {
-          if (row.revoked || !await currentOwner(row)) { await revoke(row); continue; }
+          if (row.revoked && !row.encryptedKey) continue;
+          if (!await currentOwner(row)) { await revoke(row, true); continue; }
+          if (row.revoked) { await revoke(row); continue; }
           await quotas.withAccount(row.accountId, context => syncKey(context.repository, row, context));
         } catch { failed = true; }
       }
@@ -88,11 +92,12 @@ export function createGatewayRuntime(repository: ReturnType<typeof createGateway
         const issued = await this.issue(fallback, request);
         credential = await repository.credential(tokenHash(issued.key));
       }
-      if (!credential || credential.revoked) throw new GatewayError(403, "模型访问凭据已失效。");
+      if (!credential) throw new GatewayInferenceError(401, "模型访问凭据已失效。", "invalid_api_key", "authentication_error");
       const scope = await currentOwner(credential);
-      if (!scope) throw new GatewayError(403, "当前工作台或成员已停用。");
+      if (!scope) throw new GatewayInferenceError(403, "当前工作台或成员已停用。", "mothership_owner_inactive");
+      if (credential.revoked) throw new GatewayInferenceError(401, "模型访问凭据已失效。", "invalid_api_key", "authentication_error");
       const target = await resolve(scope, id);
-      if (!target) throw new GatewayError(403, "此模型不可用或未向当前组织授权。");
+      if (!target) throw new GatewayInferenceError(403, "此模型不可用或未向当前组织授权。", "mothership_model_unavailable");
       let body: unknown;
       try { body = await request.json(); } catch { throw new GatewayError(400, "模型请求不是有效 JSON。"); }
       if (!body || typeof body !== "object" || !("messages" in body) || !Array.isArray(body.messages) ||
@@ -100,11 +105,12 @@ export function createGatewayRuntime(repository: ReturnType<typeof createGateway
       const input = Object.fromEntries(Object.entries(body).filter(([name]) => completionFields.has(name)));
       const current = credential;
       const key = await quotas.withAccount(current.accountId, async context => {
-        if (context.row.paused || context.budget <= 0) throw new GatewayError(403, "企业模型访问已暂停或尚未配置预算。");
-        if (context.used >= context.budget) throw new GatewayError(429, "本周期额度已用完，请联系系统管理员。");
+        if (context.row.paused) throw new GatewayInferenceError(403, "企业模型访问已暂停，请联系系统管理员。", "mothership_account_paused");
+        if (context.budget <= 0 || context.used >= context.budget)
+          throw new GatewayInferenceError(429, "本周期额度已用完，请联系系统管理员。", "insufficient_quota", "insufficient_quota");
         const synced = await syncKey(context.repository, current, context);
         if (synced.revoked || synced.blocked || !synced.allowedModels.includes(modelRoute(target.model)))
-          throw new GatewayError(403, "模型授权配置尚未同步完成。");
+          throw new GatewayInferenceError(403, "模型授权配置尚未同步完成，请稍后重试。", "mothership_authorization_pending");
         return secrets.open(synced.encryptedKey);
       });
       const stillAllowed = async () => {
@@ -122,8 +128,7 @@ export function createGatewayRuntime(repository: ReturnType<typeof createGateway
           ...(input.stream === true ? { stream_options: { include_usage: true } } : {}),
           metadata: { mothershipOrganizationId: scope.organizationId, mothershipWorkspaceId: current.workspaceRef } }, key, AbortSignal.timeout(600_000));
         if (response.ok) return settlementResponse(response, signal);
-        await response.body?.cancel();
-        return Response.json({ error: response.status === 429 ? "模型额度或上游限额已达到，请稍后重试或联系管理员。" : "上游模型调用失败。" }, { status: response.status });
+        return response;
       }, ["content-type"]);
     },
   };

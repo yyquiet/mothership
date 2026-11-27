@@ -7,7 +7,7 @@ import { canEnableCandidate, currency, type GatewayPageProps, type ModelList, mo
 
 const protocolLabels = { openai: "OpenAI 兼容", anthropic: "Anthropic" };
 const testLabels = { untested: "未验证", verified: "验证通过", failed: "验证失败" };
-const checkLabels = { connection: "连接与鉴权", completion: "基础对话", stream: "流式响应", usage: "用量回传" };
+const checkLabels = { connection: "连接与鉴权", completion: "基础对话", stream: "流式响应", usage: "用量回传", tools: "工具调用", toolResult: "工具结果回传" };
 const checkStates = {
   passed: { label: "通过", color: "success" }, failed: { label: "失败", color: "error" }, skipped: { label: "未执行", color: "default" },
 };

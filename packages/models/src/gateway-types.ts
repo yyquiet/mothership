@@ -22,3 +22,8 @@ export interface GatewayManagement {
 export class GatewayError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
+
+/** OpenAI-compatible inference failures remain separate from management API errors. */
+export class GatewayInferenceError extends GatewayError {
+  constructor(status: number, message: string, readonly code: string, readonly type = "access_denied") { super(status, message); }
+}

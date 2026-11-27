@@ -5,7 +5,7 @@ import { canEnableCandidate, currency, previewQuota, quotaAccess, quotaRows, res
 const model: GatewayModel = {
   id: "model-id", name: "Writer", alias: "writer", hasApiKey: true, enabled: true, organizationIds: null,
   revision: 3, activeRevision: 2, testStatus: "verified", lastError: null, testedAt: "2026-11-27T00:00:00Z",
-  testResult: { ok: true, checks: [{ id: "usage", status: "passed" }], testedAt: "2026-11-27T00:00:00Z" },
+  testResult: { ok: true, checks: (["connection", "completion", "stream", "usage"] as const).map(id => ({ id, status: "passed" as const })), testedAt: "2026-11-27T00:00:00Z" },
   config: { protocol: "openai", baseURL: "https://example.com/v1", model: "upstream", contextWindow: 1024,
     inputCostPerMillion: 1, outputCostPerMillion: 2, supportsTools: false, supportsImages: false },
 };
@@ -27,6 +27,12 @@ describe("model gateway view rules", () => {
     expect(canEnableCandidate({ ...model, activeRevision: 3, lastError: "同步失败" })).toBe(true);
     expect(canEnableCandidate({ ...model, activeRevision: 3, enabled: false })).toBe(true);
     expect(canEnableCandidate({ ...model, testStatus: "failed" })).toBe(false);
+  });
+
+  test("legacy basic verification cannot activate a tool-capable candidate", () => {
+    expect(canEnableCandidate({ ...model, config: { ...model.config, supportsTools: true } })).toBe(false);
+    expect(canEnableCandidate({ ...model, config: { ...model.config, supportsTools: true }, testResult: { ...model.testResult!,
+      checks: [...model.testResult!.checks, { id: "tools", status: "passed" }, { id: "toolResult", status: "passed" }] } })).toBe(true);
   });
 
   test("only writes selected organizations when scope requires them", () => {

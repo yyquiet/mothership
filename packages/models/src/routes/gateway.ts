@@ -1,7 +1,7 @@
 import { Elysia, t } from "elysia";
 import { IdentityError } from "@mothership/identity";
 import { PublicationError, uuid, type PublicationDependencies, type ResourceAccess } from "@mothership/publications";
-import { GatewayError } from "../gateway-types";
+import { GatewayError, GatewayInferenceError } from "../gateway-types";
 import type { createManagedModelService } from "../services/gateway";
 import { budgetPeriod } from "../services/gateway-utils";
 
@@ -26,6 +26,8 @@ export function createGatewayRoutes(identity: PublicationDependencies["identity"
   const path = "/api/model-gateway";
   return new Elysia({ name: "mothership.models.system" })
     .onError(({ error, status }) => {
+      if (error instanceof GatewayInferenceError)
+        return status(error.status, { error: { message: error.message, type: error.type, code: error.code } });
       if (error instanceof GatewayError || error instanceof IdentityError || error instanceof PublicationError)
         return status(error.status, { error: error.message });
     })

@@ -125,7 +125,7 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 
 升级前备份数据库、Cluster 和节点卷及私有配置，安排维护窗口。保留现有密钥与卷标识，执行 `./scripts/stack configure`。重建匹配当前源码的 Cluster 和 DSH 镜像、导入节点并补齐内置资源（`./scripts/stack up deps`），复验持久化。完整模式运行 `./scripts/stack up all`；源码模式运行 `bun run dev:stack`，两者均执行数据库迁移。升级保留已有工作台标识及其数据目录。
 
-LiteLLM 固定使用 1.93.0，由独立 `litellm-db` 保存模型、虚拟 Key、账号累计费用和用量日志；数据库不映射主机端口。升级此网关需先运行 configure 生成缺失的数据库密码和加密盐，再启动新数据库、网关，执行控制层迁移并重建 DSH 镜像。不要只升级控制层代码。禁止清空 LiteLLM 的累计 spend 或只恢复一边数据库：额度重置使用控制层基线与原生累计值相减，原生计数回退时服务会拒绝发放额度。备份和恢复须协调停写、同时包含控制层 PostgreSQL、LiteLLM PostgreSQL 及原 `BETTER_AUTH_SECRET` / `LITELLM_SALT_KEY` / 数据库凭据。
+LiteLLM 固定使用 1.93.0，Compose 同时只读挂载 `deploy/litellm.yaml` 和 `deploy/litellm_compat.py`；回调自动处理 DeepSeek Anthropic 普通客户端工具的协议兼容，修改后需重建网关容器加载。由独立 `litellm-db` 保存模型、虚拟 Key、账号累计费用和用量日志；数据库不映射主机端口。升级此网关需先运行 configure 生成缺失的数据库密码和加密盐，再启动新数据库、网关，执行控制层迁移并重建 DSH 镜像。不要只升级控制层代码。禁止清空 LiteLLM 的累计 spend 或只恢复一边数据库：额度重置使用控制层基线与原生累计值相减，原生计数回退时服务会拒绝发放额度。备份和恢复须协调停写、同时包含控制层 PostgreSQL、LiteLLM PostgreSQL 及原 `BETTER_AUTH_SECRET` / `LITELLM_SALT_KEY` / 数据库凭据。
 
 客户端断开或撤权只停止模型结果交付，已接受请求由后台继续读取并结算，最多等待上游 10 分钟；此期间仍可能产生费用。维护停机前应安排已接受模型请求完成，以免平台进程中断时无法取得终结用量。故障期间的缺失用量需与供应商账单核对。
 

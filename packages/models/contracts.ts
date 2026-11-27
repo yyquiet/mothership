@@ -32,7 +32,7 @@ export interface GatewayModel {
 /** Connection tests report each executed capability separately, without leaking upstream errors. */
 export interface ModelTestResult {
   ok: boolean;
-  checks: { id: "connection" | "completion" | "stream" | "usage"; status: "passed" | "failed" | "skipped"; message?: string }[];
+  checks: { id: "connection" | "completion" | "stream" | "usage" | "tools" | "toolResult"; status: "passed" | "failed" | "skipped"; message?: string }[];
   testedAt: string;
 }
 
@@ -88,4 +88,10 @@ export interface CreateGatewayModel {
   config: GatewayModelConfig;
   apiKey: string;
   organizationIds: string[] | null;
+}
+
+/** Candidate verification includes the capabilities declared by this configuration. */
+export function isModelTestVerified(config: GatewayModelConfig, result: ModelTestResult | null): boolean {
+  const required = ["connection", "completion", "stream", "usage", ...(config.supportsTools ? ["tools", "toolResult"] : [])];
+  return result?.ok === true && required.every(id => result.checks.some(check => check.id === id && check.status === "passed"));
 }

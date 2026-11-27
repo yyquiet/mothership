@@ -1,3 +1,4 @@
+import { isModelTestVerified } from "../contracts";
 import type { BudgetPeriod, GatewayModel, GatewaySettings, OrganizationOption, QuotaAccount, UsageReport } from "../contracts";
 
 export const gatewayPath = "/api/model-gateway";
@@ -57,7 +58,7 @@ export const gatewayTime = (date: string) => Number.isFinite(Date.parse(date)) ?
 
 /** Avoid replacing the serving revision until the candidate has a successful connection test. */
 export function canEnableCandidate(model: GatewayModel) {
-  return model.testStatus === "verified" && model.testResult?.ok === true &&
+  return model.testStatus === "verified" && isModelTestVerified(model.config, model.testResult) &&
     (!model.enabled || model.activeRevision !== model.revision || !!model.lastError);
 }
 
