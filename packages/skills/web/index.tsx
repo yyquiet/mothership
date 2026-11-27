@@ -206,10 +206,10 @@ export function SkillsPage({ api }: { api: Api }) {
           <Button type="link" onClick={() => setGrant(entry)}>授权</Button>
         </Space> },
       ]}/>
-    {shown && <SkillDrawer key={shown.id} entry={shown} selectedId={versionId} onSelect={setVersionId}
+    {shown && <SkillDrawer key={"details:" + shown.id} entry={shown} selectedId={versionId} onSelect={setVersionId}
       onClose={() => setShownId(undefined)} onUpload={() => setUpload(shown)} onGrant={() => setGrant(shown)}
       onAction={(action) => setPending({ entry: shown, action })}/>}
-    {upload && <SkillUploadModal key={upload === true ? "new" : upload.id} api={api} path={path} target={upload === true ? undefined : upload}
+    {upload && <SkillUploadModal key={"upload:" + (upload === true ? "new" : upload.id)} api={api} path={path} target={upload === true ? undefined : upload}
       onClose={() => setUpload(undefined)} onImported={imported}/>}
     <OrganizationGrantModal api={api} path={path} entry={grant} open={!!grant} onClose={() => setGrant(undefined)} onSaved={reload}
       checkImpact={(entry, organizationIds) => readImpact(api, entry, { organizationIds })}/>

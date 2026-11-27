@@ -91,7 +91,7 @@ test.skipIf(!database)("enabled models with no grants reject valid workspace cre
     const app = createApp(fixture.identity.plugin, models.plugin);
     const cookie = fixture.cookie;
     const create = await fixture.request(app, "/api/model-gateway/models", { cookie, body: {
-      name: "Ungranted", alias, config: configuration, apiKey: "provider-secret",
+      name: "Ungranted", alias, config: { ...configuration, supportsTools: false }, apiKey: "provider-secret",
     } });
     expect(create.status).toBe(200);
     const record = await create.json() as GatewayModel;
@@ -115,7 +115,9 @@ test.skipIf(!database)("enabled models with no grants reject valid workspace cre
     const denied = async (callCount: number) => {
       const result = await complete();
       expect(result.status).toBe(403);
-      expect(await result.json()).toMatchObject({ error: expect.stringContaining("未向当前组织授权") });
+      expect(await result.json()).toMatchObject({ error: {
+        code: "mothership_model_unavailable", message: expect.stringContaining("未向当前组织授权"),
+      } });
       expect(completions).toHaveLength(callCount);
     };
     const before = completions.length;

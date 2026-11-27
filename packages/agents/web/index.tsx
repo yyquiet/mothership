@@ -219,10 +219,10 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
           <Button type="link" onClick={() => setGrant(entry)}>授权</Button>
         </Space> },
       ]}/>
-    {selected && <AgentDetails key={selected.id} api={api} entry={selected} catalog={catalog} selectedId={selectedId}
+    {selected && <AgentDetails key={"details:" + selected.id} api={api} entry={selected} catalog={catalog} selectedId={selectedId}
       onSelect={setSelectedId} onClose={() => setShownId(undefined)} editEnabled={canEdit(selected)}
       onEdit={() => setEditing(selected)} onGrant={() => setGrant(selected)} onAction={(action) => setPending({ entry: selected, action })}/>}
-    {editing && <AgentEditor key={editing === true ? "new" : editing.id} api={api} path={path}
+    {editing && <AgentEditor key={"editor:" + (editing === true ? "new" : editing.id)} api={api} path={path}
       entry={editing === true ? undefined : editing} catalog={catalog} onClose={() => setEditing(undefined)}
       onSaved={async (entry, check) => {
         setEditing(undefined);
