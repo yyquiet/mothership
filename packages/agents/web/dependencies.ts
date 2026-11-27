@@ -38,11 +38,16 @@ export function dependencyProblem(resource: DependencyResource, version: Depende
 }
 
 /** Identifies missing organization grants, including incomplete coverage of all organizations. */
-export function uncoveredOrganizations(allowed: OrganizationIds, grants: OrganizationIds): OrganizationIds | undefined {
+export function uncoveredOrganizations(allowed: OrganizationIds, grants: OrganizationIds, current?: string[]): OrganizationIds | undefined {
   if (allowed === null) return undefined;
-  if (grants === null) return null;
+  if (grants === null) return current?.filter((id) => !allowed.includes(id)) ?? null;
   const missing = grants.filter((id) => !allowed.includes(id));
   return missing.length ? missing : undefined;
+}
+
+/** An unloaded catalog prevents verifying a linked resource of the corresponding kind. */
+export function hasUnverifiedDependencies(refs: Pick<AgentDefinition, DependencyKind>, catalog: AgentDependencyCatalog) {
+  return dependencyKinds.some((kind) => !!refs[kind]?.length && !catalog[kind]);
 }
 
 /** Returns known dependency failures without treating an unloaded catalog as an empty one. */

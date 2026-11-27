@@ -1,4 +1,4 @@
-import type { createSystemPublications, ResourceScope, SystemPublicationContext } from "@mothership/publications";
+import type { createSystemPublications, ResourceScope, SystemPublicationContext, SystemPublicationDependencies } from "@mothership/publications";
 import type { ResourceImpactProposal, ResourceReference } from "@mothership/publications/contracts";
 import type { AgentDefinition, AgentDraft, AgentDependencyImpact, AgentDependencyReference } from "../../contracts";
 import { presentAgentDefinition, resolveVisibleDependencies, type AgentResources } from "./dependencies";
@@ -39,7 +39,7 @@ export function createAgentRuntime(resources: AgentResources, store: AgentStore)
 }
 
 /** Reports which Agent drafts and available versions refer to the proposed dependency changes. */
-export function createAgentImpact(resources: AgentResources, store: AgentStore) {
+export function createAgentImpact(resources: AgentResources & Pick<SystemPublicationDependencies, "identity">, store: AgentStore) {
   async function references(actor: Context["actor"], keys: ("skills" | "mcp")[], versionIds: readonly string[],
     includeWithdrawn: boolean, connection?: Context["connection"]) {
     const targets = new Set(versionIds);
@@ -78,13 +78,22 @@ export function createAgentImpact(resources: AgentResources, store: AgentStore) 
         const publication = await dependencies.publishedVersion(id, connection);
         return [id, publication ? publication.resource.organizationIds : []] as const;
       })));
+      const wasUniversal = (ref: AgentDependencyReference) => ref.dependencyVersionIds.some((id) => previous.get(id) === null);
+      const needsDirectory = refs.some((ref) => ref.organizationIds === null && wasUniversal(ref));
+      const directory = needsDirectory ? await resources.identity.directory?.organizations(actor) : undefined;
+      const currentOrganizations = directory?.filter(({ active }) => active).map(({ id }) => id) ?? [];
+      const retained = new Set(allowed);
       return refs.flatMap((ref) => {
-        const before = ref.dependencyVersionIds.map((id) => previous.get(id) ?? []);
+        const before = ref.dependencyVersionIds.map((id) => previous.get(id));
         const scope = ref.organizationIds;
-        const affected = scope === null
-          ? before.some((ids) => ids === null) ? null : [...new Set(before.flatMap((ids) => ids ?? []))].filter((id) => !allowed.includes(id))
-          : scope.filter((id) => !allowed.includes(id) && before.some((ids) => ids === null || ids.includes(id)));
-        return affected?.length === 0 ? [] : [{ ...ref, organizationIds: affected, reason: "organization" }];
+        const universal = wasUniversal(ref);
+        const futureOrganizations = scope === null && universal;
+        const previousIds = new Set(before.flatMap((ids) => ids ?? []));
+        const previousScope = scope ?? (universal ? currentOrganizations : [...previousIds]);
+        const affected = previousScope.filter((id) => !retained.has(id) && (universal || previousIds.has(id)));
+        return affected.length || futureOrganizations ? [
+          { ...ref, organizationIds: affected, reason: "organization", ...(futureOrganizations && { futureOrganizations }) },
+        ] : [];
       });
     },
   };

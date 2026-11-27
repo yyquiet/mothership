@@ -27,7 +27,7 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
   const entries = useQuery({ queryKey: [path], queryFn: () => api<AgentEntry[]>(path) });
   const skills = useQuery({ queryKey: ["/api/skills"], queryFn: () => api<DependencyResource[]>("/api/skills") });
   const mcp = useQuery({ queryKey: ["/api/mcp"], queryFn: () => api<DependencyResource[]>("/api/mcp") });
-  const catalog = { skills: skills.data, mcp: mcp.data };
+  const catalog = { skills: skills.isError ? undefined : skills.data, mcp: mcp.isError ? undefined : mcp.data };
   const [search, setSearch] = useState("");
   const [shownId, setShownId] = useState<string>();
   const [selection, setSelection] = useState<string>();

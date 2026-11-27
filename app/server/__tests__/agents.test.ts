@@ -63,10 +63,11 @@ test.skipIf(!database)("only platform administrators maintain Agents; a resource
   expect(entry.organizationIds).toEqual([]);
   const version = await publish(entry);
   expect(version.definition).toEqual({ ...fields, skills: [], mcp: [] });
-  expect(await agents.roster(scope)).toEqual([]);
+  const ownPublications = async () => (await agents.roster(scope)).filter(({ resource }) => resource.id === entry.id).map(({ version }) => version.id);
+  expect(await ownPublications()).toEqual([]);
   const latest = await fresh(entry.id);
   expect((await grant(latest, [scope.organizationId])).status).toBe(200);
-  expect((await agents.roster(scope)).map(({ version }) => version.id)).toEqual([version.id]);
+  expect(await ownPublications()).toEqual([version.id]);
 });
 
 test.skipIf(!database)("editing instructions leaves pins in place and only an explicit refresh picks newer versions", async () => {
@@ -180,6 +181,47 @@ test.skipIf(!database)("dependency impact distinguishes removed organization acc
   const currentGuide = (await skills.get(actor, guide.entry.id))!;
   await skills.setOrganizations(actor, guide.entry.id, [], currentGuide.revision);
   expect(await agents.dependencyImpact(actor, "skill", ids, { organizationIds: [] })).toEqual([]);
+});
+
+test.skipIf(!database)("narrowing a dependency from all organizations identifies lost access on each Agent version and draft", async () => {
+  const { actor, agents, skills, skill, create, fresh, save, publish, grant, scope } = await setup();
+  const retained = (await enterpriseFixture(database!.db)).scope.organizationId;
+  const lost = scope.organizationId;
+  const guide = await skill();
+  await skills.setOrganizations(actor, guide.entry.id, null, guide.entry.revision);
+  const definition = { ...fields, skills: [guide.entry.id] };
+  async function referencingAgent(organizations: string[] | null) {
+    const agent = await create(definition);
+    const version = await publish(agent);
+    expect((await grant(await fresh(agent.id), organizations)).status).toBe(200);
+    await save(await fresh(agent.id), definition);
+    return { id: agent.id, versionId: version.id };
+  }
+  try {
+    const all = await referencingAgent(null);
+    const specific = await referencingAgent([lost]);
+    const unaffected = await referencingAgent([retained]);
+    const ids = [guide.version.id];
+    for (const organizationIds of [[retained], []]) {
+      const impacts = await agents.dependencyImpact(actor, "skill", ids, { organizationIds });
+      const partial = impacts.filter(({ agentId }) => agentId === specific.id);
+      expect(partial).toHaveLength(2);
+      expect(partial.map(({ agentVersionId }) => agentVersionId)).toEqual([specific.versionId, null]);
+      expect(partial.every((ref) => ref.organizationIds?.length === 1 && ref.organizationIds[0] === lost)).toBe(true);
+      const universal = impacts.filter(({ agentId }) => agentId === all.id);
+      expect(universal).toHaveLength(2);
+      expect(universal.map(({ agentVersionId }) => agentVersionId)).toEqual([all.versionId, null]);
+      for (const ref of universal) {
+        expect(ref.organizationIds).toContain(lost);
+        expect(ref.organizationIds?.includes(retained)).toBe(organizationIds.length === 0);
+        expect(ref).toMatchObject({ futureOrganizations: true });
+      }
+      expect(impacts.filter(({ agentId }) => agentId === unaffected.id)).toHaveLength(organizationIds.length ? 0 : 2);
+    }
+  } finally {
+    const currentGuide = (await skills.get(actor, guide.entry.id))!;
+    await skills.setOrganizations(actor, guide.entry.id, [], currentGuide.revision);
+  }
 });
 
 test.skipIf(!database)("refresh updates usable successors while retaining pins without a usable successor", async () => {

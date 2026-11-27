@@ -1,4 +1,5 @@
 import { Tag, Typography } from "antd";
+import { useQuery } from "@tanstack/react-query";
 import Markdown from "react-markdown";
 import { OrganizationScope, type ResourcePageProps } from "@mothership/publications/web";
 import type { OrganizationIds } from "@mothership/publications/contracts";
@@ -22,15 +23,25 @@ export function DependencyMeta({ api, kind, resource, version, grants }: {
     ? `${(definition.files?.length ?? 0) + (definition.format === 1 ? 0 : 1)} 个文件`
     : definition.transport === "http" ? `HTTP · ${definition.tools?.length ?? 0} 个工具`
       : definition.transport === "stdio" ? `stdio · ${definition.tools?.length ?? 0} 个工具` : undefined;
-  const missing = uncoveredOrganizations(resource.organizationIds, grants);
+  const hasFutureGap = grants === null && resource.organizationIds !== null;
+  const directory = useQuery({
+    queryKey: ["organizations"], enabled: hasFutureGap,
+    queryFn: () => api<{ id: string; name: string; active: boolean }[]>("/api/organizations"),
+  });
+  const current = directory.isError ? undefined : directory.data?.filter(({ active }) => active).map(({ id }) => id);
+  const missing = uncoveredOrganizations(resource.organizationIds, grants, current);
   return <>
     <Typography.Text type="secondary" className="agent-choice-meta">
       <OrganizationScope api={api} organizationIds={resource.organizationIds}/>
       {metadata && <> · {metadata}</>}
     </Typography.Text>
-    {missing && <Typography.Text type="danger" className="agent-choice-meta">
+    {!!missing?.length && <Typography.Text type="danger" className="agent-choice-meta">
       未覆盖 · <OrganizationScope api={api} organizationIds={missing}/>
     </Typography.Text>}
+    {missing === null && <Typography.Text type="secondary" className="agent-choice-meta">
+      {directory.isError ? "当前缺失组织暂不可核对" : "正在核对当前缺失组织"}
+    </Typography.Text>}
+    {hasFutureGap && <Typography.Text type="danger" className="agent-choice-meta">以后新增的组织也需要获得依赖授权。</Typography.Text>}
   </>;
 }
 

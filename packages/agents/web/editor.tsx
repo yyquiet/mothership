@@ -1,10 +1,11 @@
-import { Alert, Button, Checkbox, Form, Input, Modal, Space, Tag, Typography } from "antd";
+import { Alert, Button, Checkbox, Descriptions, Form, Input, Modal, Space, Tag, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { systemResourceKeyPattern, type OrganizationIds, type SystemResourceEntry } from "@mothership/publications/contracts";
-import { type ResourcePageProps } from "@mothership/publications/web";
+import { OrganizationScope, type ResourcePageProps } from "@mothership/publications/web";
 import type { AgentDefinition, AgentDraft, AgentPins } from "../contracts";
-import { currentDependency, dependencyKinds, dependencyLabels, dependencyProblem, dependencyUpdates, selectedAgentPins, toAgentDraft,
+import { currentDependency, dependencyKinds, dependencyLabels, dependencyProblem, dependencyUpdates, findVersion,
+  hasUnverifiedDependencies, selectedAgentPins, toAgentDraft,
   type AgentDependencyCatalog, type DependencyKind, type DependencyResource } from "./dependencies";
 import { DependencyChanges, DependencyMeta, InstructionPreview } from "./presentation";
 
@@ -87,6 +88,30 @@ function editorFields(entry: AgentEntry | undefined, catalog: AgentDependencyCat
   return { key: entry?.key, name: entry?.draft?.name ?? current?.name ?? "", definition: { ...base, pins } };
 }
 
+function RevisionReview({ api, catalog, entry, onAccept }: {
+  api: Api; catalog: AgentDependencyCatalog; entry: AgentEntry; onAccept: () => void;
+}) {
+  const candidate = editorFields(entry, catalog);
+  const pins = selectedAgentPins(candidate.definition, candidate.definition.pins, catalog);
+  const dependencies = dependencyKinds.flatMap((kind) => Object.values(pins[kind]).map((id) => {
+    const match = findVersion(catalog[kind] ?? [], id);
+    return match ? `${dependencyLabels[kind]} · ${match.resource.name} · v${match.version.number}` : `${dependencyLabels[kind]} · ${id}`;
+  }));
+  return <Alert type="warning" showIcon className="ms-section-error" title="请核对最新候选"
+    description={<Space orientation="vertical" size={12} className="ms-full-width">
+      <Typography.Text>另一位管理员已修改此 Agent。核对服务器候选后，可以保留本次文字和所选资源，并按新修订核对固定版本后保存。</Typography.Text>
+      <Descriptions size="small" column={1} title={`服务器${entry.draft ? "草稿" : "发布"} · 修订 ${entry.revision}`} items={[
+        { key: "name", label: "名称", children: candidate.name },
+        { key: "description", label: "简介", children: candidate.definition.description },
+        { key: "instructions", label: "系统指令", children: <pre className="agent-conflict-instructions">{candidate.definition.instructions}</pre> },
+        { key: "dependencies", label: "固定依赖", children: dependencies.length > 0 ?
+          <ul className="agent-change-list">{dependencies.map((dependency) => <li key={dependency}>{dependency}</li>)}</ul> : "无" },
+        { key: "organizations", label: "组织授权", children: <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
+      ]}/>
+      <Button onClick={onAccept}>已核对，保留本次输入</Button>
+    </Space>}/>;
+}
+
 /** Edits Agent instructions and previews explicit dependency upgrades before saving. */
 export function AgentEditor({ api, path, entry, catalog, refreshDependencies, reloadCatalog, onClose, onSaved }: {
   api: Api; path: string; entry?: AgentEntry; catalog: AgentDependencyCatalog; refreshDependencies?: boolean;
@@ -95,45 +120,52 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
   const [form] = Form.useForm<Fields>();
   const [confirm, confirmation] = Modal.useModal();
   const [initial] = useState(() => editorFields(entry, catalog));
+  const [baseEntry, setBaseEntry] = useState(entry);
+  const [reviewEntry, setReviewEntry] = useState<AgentEntry>();
   const [preview, setPreview] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [lifecycleError, setLifecycleError] = useState<string>();
   const fields = Form.useWatch("definition", form) ?? initial.definition;
-  const grants = entry ? entry.organizationIds : [];
-  const existing = initial.definition.pins ?? emptyPins();
+  const grants = baseEntry ? baseEntry.organizationIds : [];
+  const baseline = baseEntry === entry ? initial : editorFields(baseEntry, catalog);
+  const existing = baseline.definition.pins ?? emptyPins();
   const pins = { skills: { ...existing.skills }, mcp: { ...existing.mcp } };
-  const previousPins = { skills: { ...initial.definition.previousPins?.skills }, mcp: { ...initial.definition.previousPins?.mcp } };
-  const updating = refreshDependencies || !!initial.definition.previousPins;
+  const previousPins = { skills: { ...baseline.definition.previousPins?.skills }, mcp: { ...baseline.definition.previousPins?.mcp } };
+  const updating = refreshDependencies || !!baseline.definition.previousPins;
   for (const { kind, resourceId, versionId } of refreshDependencies ? dependencyUpdates(existing, catalog) : []) {
     previousPins[kind][resourceId] ??= existing[kind][resourceId]!;
     pins[kind][resourceId] = versionId;
   }
   const selected = selectedAgentPins(fields, pins, catalog);
-  const issues = dependencyKinds.flatMap((kind) => (fields[kind] ?? []).flatMap((id) => {
+  const unverified = hasUnverifiedDependencies(fields, catalog);
+  const issues = dependencyKinds.flatMap((kind) => catalog[kind] ? (fields[kind] ?? []).flatMap((id) => {
     const resource = catalog[kind]?.find((item) => item.id === id);
     const version = resource?.versions.find((item) => item.id === selected[kind][id]);
     const problem = resource && version ? dependencyProblem(resource, version, grants) : "固定版本不可用";
     return problem ? [`${resource?.name ?? dependencyLabels[kind]} · ${problem.replace(/^的/, "")}`] : [];
-  }));
+  }) : []);
   const save = useMutation({
     mutationFn: async ({ values, check }: { values: Fields; check: boolean }) => {
       const { name, key, definition } = values;
       const input = { description: definition.description, instructions: definition.instructions,
         skills: definition.skills ?? [], mcp: definition.mcp ?? [], pins: selectedAgentPins(definition, pins, catalog),
         ...(refreshDependencies && { refreshDependencies: true }) };
-      const updated = entry
-        ? await api<AgentEntry>(`${path}/${entry.id}/draft`, "PUT", { name, definition: input, revision: entry.revision })
+      const updated = baseEntry
+        ? await api<AgentEntry>(`${path}/${baseEntry.id}/draft`, "PUT", { name, definition: input, revision: baseEntry.revision })
         : await api<AgentEntry>(path, "POST", { name, key, definition: input });
       await onSaved(updated, check);
     },
   });
   const pending = save.isPending || reloading;
+  const conflict = !!baseEntry && !!save.error && "status" in save.error && save.error.status === 409;
+  const blocked = pending || conflict || !!reviewEntry;
   async function submit(check = false) {
+    if (blocked) return;
     setLifecycleError(undefined);
     let values: Fields;
     try { values = await form.validateFields(); }
     catch { return; }
-    if (dependencyKinds.some((kind) => !catalog[kind] && values.definition[kind]?.length)) {
+    if (hasUnverifiedDependencies(values.definition, catalog)) {
       setLifecycleError("依赖目录暂时不可用，请重新获取");
       return;
     }
@@ -148,24 +180,42 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
   async function reload() {
     setReloading(true);
     setLifecycleError(undefined);
-    save.reset();
-    try { await reloadCatalog(); }
+    try {
+      if (conflict && baseEntry) {
+        const latest = await api<AgentEntry>(`${path}/${baseEntry.id}`);
+        if (latest.revision !== baseEntry.revision) {
+          setReviewEntry(latest);
+          return;
+        }
+      }
+      await reloadCatalog();
+      save.reset();
+    } catch (error) {
+      setLifecycleError(error instanceof Error ? error.message : "读取资源失败，请重试");
+    }
     finally { setReloading(false); }
   }
-  return <Modal open className="agent-editor" title={entry ? `${updating ? "更新依赖" : "配置 Agent"} · ${entry.name}` : "新建 Agent"}
+  function acceptRevision() {
+    setBaseEntry(reviewEntry);
+    setReviewEntry(undefined);
+    save.reset();
+  }
+  return <Modal open className="agent-editor" title={baseEntry ? `${updating ? "更新依赖" : "配置 Agent"} · ${baseEntry.name}` : "新建 Agent"}
     width={820} onCancel={close} closable={!pending}
     footer={<div className="agent-editor-footer">
       <Typography.Text type="secondary">Skill 和 MCP 均为可选项。</Typography.Text>
       <Space wrap>
         <Button disabled={pending} onClick={close}>取消</Button>
-        <Button disabled={pending} onClick={() => void submit()}>{updating ? "保存更新草稿" : "保存草稿"}</Button>
-        <Button type="primary" loading={save.isPending} disabled={reloading} onClick={() => void submit(true)}>检查并发布</Button>
+        <Button disabled={blocked} onClick={() => void submit()}>{updating ? "保存更新草稿" : "保存草稿"}</Button>
+        <Button type="primary" loading={save.isPending} disabled={blocked} onClick={() => void submit(true)}>检查并发布</Button>
       </Space>
     </div>}>
     {confirmation}
-    {(save.error || lifecycleError) && <Alert type="error" showIcon title={lifecycleError ?? save.error?.message} className="ms-section-error"
-      action={<Button size="small" disabled={pending} onClick={() => void reload()}>重新获取依赖</Button>}/>}
-    <Form<Fields> form={form} layout="vertical" initialValues={initial} onFinish={() => void submit()} disabled={pending}>
+    {reviewEntry ? <RevisionReview api={api} entry={reviewEntry} catalog={catalog} onAccept={acceptRevision}/>
+      : (save.error || lifecycleError) && <Alert type="error" showIcon title={lifecycleError ?? save.error?.message} className="ms-section-error"
+        action={(conflict || unverified) && <Button size="small" loading={reloading} disabled={save.isPending}
+          onClick={() => void reload()}>{conflict ? "重新核对资源" : "重新获取依赖"}</Button>}/>}
+    <Form<Fields> form={form} layout="vertical" initialValues={initial} onFinish={() => void submit()} disabled={pending || !!reviewEntry}>
       <div className="agent-editor-fields">
         <Form.Item name="name" label="名称" rules={[{ required: true, whitespace: true, max: 120 }]}>
           <Input placeholder="例如研发助手"/>
@@ -191,10 +241,12 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
         rules={[{ type: "array", max: kind === "skills" ? 32 : 16, message: `最多选择 ${kind === "skills" ? 32 : 16} 项` }]}>
         <ResourceChoices api={api} kind={kind} resources={catalog[kind]} grants={grants} pins={pins[kind]} previousPins={previousPins[kind]}/>
       </Form.Item>)}
-      {issues.length ? <Alert type="warning" title="发布前需处理依赖" description={<>
+      {issues.length > 0 && <Alert type="warning" title="发布前需处理依赖" description={<>
         <ul className="agent-change-list">{[...new Set(issues)].map((issue) => <li key={issue}>{issue}</li>)}</ul>
         <div>可以先保存草稿。</div>
-      </>}/> : <Alert type="info" title={grants?.length === 0
+      </>}/>}
+      {unverified && <Alert type="warning" title="依赖目录暂不可用，无法核对完整的授权覆盖"/>}
+      {!issues.length && !unverified && <Alert type="info" title={grants?.length === 0
         ? "当前无授权，可先发布，授权时再检查目标组织的依赖覆盖。"
         : "所选依赖覆盖当前目标组织。发布时将再次检查。"}/>}
     </Form>

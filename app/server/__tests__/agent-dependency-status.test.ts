@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { dependencyUpdates, findUnavailableDependencies, preferredAgentVersion, toAgentDraft,
+import { dependencyUpdates, findUnavailableDependencies, hasUnverifiedDependencies, preferredAgentVersion, toAgentDraft, uncoveredOrganizations,
   type DependencyResource } from "../../../packages/agents/web/dependencies";
 
 const catalog: { skills: DependencyResource[]; mcp: DependencyResource[] } = {
@@ -56,4 +56,16 @@ test("dependency upgrade suggestions only use a newer, usable current publicatio
   expect(dependencyUpdates(pins("old"), { skills: [{ ...resource, versions: [
     { id: "new", number: 2, withdrawnAt: "2026-11-25" }, resource.versions[1]!,
   ] }] })).toEqual([]);
+});
+
+test("all-organization Agents identify current and future gaps for a partially granted dependency", () => {
+  expect(uncoveredOrganizations(["org"], null, ["org", "blocked"])).toEqual(["blocked"]);
+  expect(uncoveredOrganizations(["org"], null, ["org"])).toEqual([]);
+  expect(uncoveredOrganizations(["org"], null)).toBeNull();
+});
+
+test("an Agent with pinned dependencies needs their catalogs before access can be confirmed", () => {
+  expect(hasUnverifiedDependencies({ skills: ["old"] }, {})).toBe(true);
+  expect(hasUnverifiedDependencies({ skills: ["old"] }, { skills: [] })).toBe(false);
+  expect(hasUnverifiedDependencies({ mcp: [] }, {})).toBe(false);
 });

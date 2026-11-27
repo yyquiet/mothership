@@ -64,6 +64,7 @@
 .agent-editor-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
 .agent-editor-footer > .ant-space { margin-inline-start: auto; justify-content: flex-end; }
 .agent-change-list { margin: 4px 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
+.agent-conflict-instructions { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; max-height: 160px; overflow: auto; }
 .agent-version-notes, .agent-version-description { overflow-wrap: anywhere; }
 .agent-version-notes { white-space: pre-wrap; }
 .agent-version-description.ant-typography { margin: 0; }

@@ -5,7 +5,7 @@ import type { OrganizationIds, SystemVersion } from "@mothership/publications/co
 import type { AgentDefinition } from "../contracts";
 import type { AgentEntry } from "./editor";
 import type { AgentAction } from "./actions";
-import { dependencyKinds, dependencyLabels, dependencyProblem, dependencySuccessor, findUnavailableDependencies, findVersion,
+import { dependencyKinds, dependencyLabels, dependencyProblem, dependencySuccessor, findUnavailableDependencies, findVersion, hasUnverifiedDependencies,
   preferredAgentVersion, type AgentDependencyCatalog } from "./dependencies";
 import { DependencyMeta, InstructionPreview } from "./presentation";
 
@@ -117,15 +117,18 @@ function AgentOverview({ api, entry, catalog, definition, isDraft, refs, onActio
     </div>
     <section className="agent-authorization">
       <Typography.Title level={5}>授权 · <OrganizationScope api={api} organizationIds={entry.organizationIds}/></Typography.Title>
-      <DependencyCoverage issues={issues} organizationIds={entry.organizationIds}/>
+      <DependencyCoverage issues={issues} unverified={hasUnverifiedDependencies(refs, catalog)} organizationIds={entry.organizationIds}/>
     </section>
   </Space>;
 }
 
-function DependencyCoverage({ issues, organizationIds }: { issues: string[]; organizationIds: OrganizationIds }) {
-  if (issues.length) return <Alert type="warning" showIcon title="依赖不可用，保留原选择" description={<ul className="agent-change-list">
-    {[...new Set(issues)].map((issue) => <li key={issue}>{issue}</li>)}
-  </ul>}/>;
+function DependencyCoverage({ issues, organizationIds, unverified }: { issues: string[]; organizationIds: OrganizationIds; unverified: boolean }) {
+  if (issues.length || unverified) return <Space orientation="vertical" size={8} className="ms-full-width">
+    {issues.length > 0 && <Alert type="warning" showIcon title="依赖不可用，保留原选择" description={<ul className="agent-change-list">
+      {[...new Set(issues)].map((issue) => <li key={issue}>{issue}</li>)}
+    </ul>}/>}
+    {unverified && <Alert type="warning" showIcon title="依赖目录暂不可用，无法核对完整的授权覆盖"/>}
+  </Space>;
   return <Typography.Text type="secondary">{organizationIds?.length === 0
     ? "当前无授权，可先完成发布。添加授权时会检查依赖覆盖。"
     : "当前目标组织均获准使用固定依赖。"}</Typography.Text>;
@@ -148,8 +151,8 @@ export function AgentDetails({ api, entry, catalog, selectedId, tab, onView, onT
     skills: Object.values(entry.draft?.definition.pins?.skills ?? {}),
     mcp: Object.values(entry.draft?.definition.pins?.mcp ?? {}),
   } : version?.definition ?? {};
-  const publishedIssues = entry.versions.filter(({ withdrawnAt }) => !withdrawnAt)
-    .flatMap(({ definition }) => findUnavailableDependencies(definition, catalog, entry.organizationIds));
+  const active = entry.versions.filter(({ withdrawnAt }) => !withdrawnAt);
+  const publishedIssues = active.flatMap(({ definition }) => findUnavailableDependencies(definition, catalog, entry.organizationIds));
   const more = [
     { key: "enabled", label: entry.enabled ? "停用资源" : "启用资源", danger: entry.enabled },
     { key: "history", label: "操作记录" },
@@ -184,7 +187,9 @@ export function AgentDetails({ api, entry, catalog, selectedId, tab, onView, onT
         { key: "enabled", label: "资源状态", children: <Tag color={entry.enabled ? "success" : "warning"}>
           {entry.enabled ? "已启用" : "已停用"}
         </Tag> },
-        { key: "dependencies", label: "依赖覆盖", children: <DependencyCoverage issues={publishedIssues} organizationIds={entry.organizationIds}/> },
+        { key: "dependencies", label: "依赖覆盖", children: active.length > 0 ? <DependencyCoverage issues={publishedIssues}
+          unverified={active.some(({ definition }) => hasUnverifiedDependencies(definition, catalog))}
+          organizationIds={entry.organizationIds}/> : "等待发布后核对依赖覆盖。" },
       ]}/> },
     ]}/>
   </SystemResourceDrawer>;
