@@ -46,6 +46,26 @@ export function createIdentityService(auth: ReturnType<ReturnType<typeof createA
   }
   return {
     actor, membership, activeMember: repository.activeMember, workspaceMember: repository.workspaceMember, requireOrg,
+    /** Supplies trusted account identities to explicitly assembled feature packages. */
+    directory: {
+      async accounts(current: Actor) {
+        if (!current.platformAdmin) throw new IdentityError(403, "Platform administrator required");
+        const rows = await repository.platformUsers();
+        const accounts = new Map<string, { id: string; name: string; email: string; organizations: { id: string; name: string; active: boolean }[] }>();
+        for (const row of rows) {
+          let entry = accounts.get(row.id);
+          if (!entry) { entry = { id: row.id, name: row.name, email: row.email, organizations: [] }; accounts.set(row.id, entry); }
+          if (row.organization?.id) entry.organizations.push({ id: row.organization.id, name: row.organization.name ?? "未知组织", active: row.organization.active ?? false });
+        }
+        return [...accounts.values()];
+      },
+      account: repository.directoryAccount,
+      organizations(current: Actor) {
+        if (!current.platformAdmin) throw new IdentityError(403, "Platform administrator required");
+        return repository.allOrganizations();
+      },
+      member: (scope: { organizationId: string; memberId: string }) => repository.memberIdentity(scope.organizationId, scope.memberId),
+    },
     /** Serializes assignment against removal and invitations, sharing the connection with the workspace insert. */
     withActiveAssignee<T>(current: Actor, id: string, memberId: string, run: (tx: import("drizzle-orm/postgres-js").PostgresJsDatabase) => Promise<T>) {
       return transaction(async (tx, connection) => {

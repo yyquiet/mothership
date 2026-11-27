@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const skillKey = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const bearerToken = /^[a-zA-Z0-9._~+/-]+=*$/;
 
 /** A denied workspace has no authorized resources; transport errors are not denials. */
 export const emptyManifest = { format: 1, defaultModel: null, models: [], skills: [], mcp: [], agents: [] };
@@ -32,6 +33,11 @@ export async function readManifest(origin, credential, signal) {
       new Set(rows.map(({ id }) => id)).size !== rows.length) throw new Error("Invalid resource roster");
   };
   for (const rows of [manifest.models, manifest.skills, manifest.mcp, manifest.agents]) check(rows);
+  for (const { credential } of manifest.models) {
+    if (credential !== undefined && (typeof credential !== "string" || !bearerToken.test(credential))) {
+      throw new Error("Invalid model credential");
+    }
+  }
   for (const agent of manifest.agents) {
     check(agent.mcp);
     const skills = agent.definition?.skills ?? [];

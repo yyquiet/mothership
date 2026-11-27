@@ -40,6 +40,7 @@
 .workbench { max-width: 600px; }
 .workbench .ant-card-head { min-height: 60px; border-bottom-color: var(--ms-divider); }
 .workbench .ant-space { width: 100%; }
+.workbench-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 
 @media (max-width: 1200px) {
   .header-account > span:last-child { display: none; }

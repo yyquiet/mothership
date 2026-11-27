@@ -9,6 +9,6 @@ export function createManifestRoutes(access: ResourceAccess, manifest: ReturnTyp
       set.headers["Cache-Control"] = "no-store";
       const scope = await access(request);
       if (!scope) return status(403, { error: "Workspace not authorized" });
-      return manifest(scope);
+      return manifest(scope, request);
     });
 }

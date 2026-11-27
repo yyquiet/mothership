@@ -16,7 +16,7 @@
   "scripts": {
     "dev": "bun --watch app/server/main.ts",
     "start": "bun app/server/main.ts",
-    "test": "bun test app",
+    "test": "bun test app packages/models",
     "typecheck": "bun run check:ui && tsc",
     "check:ui": "bun scripts/check-ui-theme.ts",
     "db:generate": "bun run --cwd app db:generate",

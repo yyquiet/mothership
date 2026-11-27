@@ -78,17 +78,35 @@ services:
       - ./deploy/private/tool-sandbox.toml:/etc/opensandbox/sandbox.toml:ro
       - ./deploy/sandbox-node.sh:/etc/opensandbox/start.sh:ro
 
+  litellm-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: litellm
+      POSTGRES_PASSWORD: ${LITELLM_DB_PASSWORD:?run scripts/stack configure}
+      POSTGRES_DB: litellm
+    volumes: ["litellm-db:/var/lib/postgresql/data"]
+    networks: [litellm-db]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U litellm -d litellm"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
   model-gateway:
     image: ghcr.io/berriai/litellm:v1.93.0
     command: [--config, /app/config.yaml, --port, "4000", --num_workers, "1"]
     restart: unless-stopped
     environment:
       LITELLM_MASTER_KEY: ${LITELLM_API_KEY:?run scripts/stack init}
-      MODEL_ALIAS: ${MODEL_ALIAS:-enterprise/assistant}
-      MODEL_ID: ${MODEL_ID:-deepseek/deepseek-chat}
-      MODEL_API_BASE: ${MODEL_API_BASE:-https://api.deepseek.com/v1}
-      MODEL_API_KEY: ${MODEL_API_KEY:-}
+      LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?run scripts/stack configure}
+      DATABASE_URL: postgresql://litellm:${LITELLM_DB_PASSWORD:?run scripts/stack configure}@litellm-db:5432/litellm
+      STORE_MODEL_IN_DB: "True"
       LITELLM_TELEMETRY: "False"
+      LITELLM_LOG: CRITICAL
+    depends_on:
+      litellm-db: { condition: service_healthy }
+    networks: [default, litellm-db]
     ports: ["127.0.0.1:${GATEWAY_PORT:-14000}:4000"]
     volumes: ["./deploy/litellm.yaml:/app/config.yaml:ro"]
     healthcheck:
@@ -120,7 +138,14 @@ services:
       TOOL_NODE_KEY: ${TOOL_NODE_KEY:?run scripts/stack configure}
       TOOL_NODE_URL: http://tool-sandbox-node:8080
 
+networks:
+  litellm-db:
+    internal: true
+
 volumes:
+  litellm-db:
+    external: ${LITELLM_DB_EXTERNAL_VOLUME:-false}
+    name: ${LITELLM_DB_VOLUME:-${COMPOSE_PROJECT_NAME:-mothership}-litellm-db}
   postgres:
     external: ${EXTERNAL_VOLUMES:-false}
     name: ${POSTGRES_VOLUME:-mothership-postgres}

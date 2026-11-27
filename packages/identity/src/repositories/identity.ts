@@ -34,6 +34,22 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
         .where(and(eq(member.organizationId, organizationId), eq(member.id, id), isNull(member.removedAt), eq(member.active, true), eq(organization.active, true)));
       return row ?? null;
     },
+    /** Resolves the platform identity behind an active, current organization membership. */
+    async memberIdentity(organizationId: string, id: string) {
+      return (await db.select({ userId: member.userId, generation: member.generation }).from(member)
+        .innerJoin(organization, eq(member.organizationId, organization.id))
+        .where(and(eq(member.organizationId, organizationId), eq(member.id, id), isNull(member.removedAt),
+          eq(member.active, true), eq(organization.active, true))))[0] ?? null;
+    },
+    /** Returns only account directory fields, never credentials, sessions or removed memberships. */
+    async directoryAccount(id: string) {
+      const account = (await db.select({ id: user.id, name: user.name, email: user.email }).from(user).where(eq(user.id, id)))[0];
+      if (!account) return null;
+      const organizations = await db.select(organizationFields).from(member)
+        .innerJoin(organization, eq(member.organizationId, organization.id))
+        .where(and(eq(member.userId, id), isNull(member.removedAt)));
+      return { ...account, organizations };
+    },
     async organization(id: string, lock = false) {
       const query = db.select().from(organization).where(eq(organization.id, id));
       return (await (lock ? query.for("update") : query))[0];

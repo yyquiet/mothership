@@ -99,6 +99,7 @@
       "dependencies": {
         "@mothership/identity": "workspace:*",
         "@mothership/publications": "workspace:*",
+        "@mothership/ui": "workspace:*",
         "drizzle-orm": "0.45.2",
         "elysia": "1.4.28",
       },

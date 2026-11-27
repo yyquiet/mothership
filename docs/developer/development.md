@@ -18,7 +18,7 @@ bun run dev:stack
 测试文件、测试专用夹具和辅助代码统一放在对应模块的 `__tests__/` 目录，禁止与业务 TS 文件混放，也不使用 `tests/` 等其他测试目录名。跨包集成测试放在 `app/server/__tests__/`，工作台入口测试放在 `app/server/workbench/__tests__/`。
 
 ```sh
-bun test app
+bun run test
 bun run typecheck
 bun run --cwd app build:web
 ```
@@ -29,10 +29,12 @@ bun run --cwd app build:web
 
 ```sh
 DATABASE_URL='<test-postgres-url>' bun run db:migrate
-MOTHERSHIP_TEST_DATABASE_URL='<test-postgres-url>' bun test app
+MOTHERSHIP_TEST_DATABASE_URL='<test-postgres-url>' bun run test
 ```
 
 将占位符替换为测试库连接地址；未设置 `MOTHERSHIP_TEST_DATABASE_URL` 时，数据库用例会跳过。权限改动覆盖拒绝访问，沙盒改动覆盖重复操作与失败恢复，跨包改动验证端到端行为。
+
+模型网关真实适配测试还需专用的 LiteLLM 1.93.0 实例（连接独立空白数据库），设置 `MOTHERSHIP_TEST_LITELLM_URL` 和 `MOTHERSHIP_TEST_LITELLM_KEY` 后执行同一个测试命令。用例会创建模型、账号和虚拟 Key，并启动受控的本地上游，不使用付费供应商。不要指向业务网关。资源管理测试会启动独立 Cluster，首次运行前执行 `bun install --frozen-lockfile --cwd packages/opensandbox-cluster`。
 
 OpenSandbox Cluster 使用独立的依赖、锁文件和检查命令，见[上游维护说明](../../packages/opensandbox-cluster/UPSTREAM.md)。DSH 镜像的真实运行时测试见[镜像说明](../../packages/dsh-integration/README.md)。
 

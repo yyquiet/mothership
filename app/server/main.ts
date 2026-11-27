@@ -25,7 +25,11 @@ const access = async (request: Request) => {
   const id = credentialInstance(BETTER_AUTH_SECRET, request.headers.get("Authorization"));
   return resourceOrigin && id && sandboxes ? sandboxes.service.runtimeScope(id) : null;
 };
-const models = createModelsModule({ db, identity, access, gateway: modelGatewayConfig() });
+const models = createModelsModule({ db, identity, access, gateway: modelGatewayConfig(), management: {
+  secret: BETTER_AUTH_SECRET, directory: identity.directory,
+  runtimeReference: request => credentialInstance(BETTER_AUTH_SECRET, request.headers.get("Authorization")),
+  runtimeScope: async reference => sandboxes ? sandboxes.service.runtimeScope(reference) : null,
+} });
 const skills = createSkillsModule({ db, identity });
 const mcp = createMcpModule({ db, identity, access, endpoints: mcpEndpoints() });
 const agents = createAgentsModule({ db, identity, models, skills, mcp });
@@ -52,9 +56,17 @@ const worker = sandboxes ? setInterval(() => {
   }, () => console.warn("Workspace suspension reconciliation unavailable")).finally(() => { reconciliation = undefined; });
 }, 10_000) : undefined;
 worker?.unref();
+let modelReconciliation: Promise<void> | undefined;
+const modelWorker = setInterval(() => {
+  if (modelReconciliation) return;
+  modelReconciliation = models.reconcile().catch(() => console.warn("Model gateway credential reconciliation will retry"))
+    .finally(() => { modelReconciliation = undefined; });
+}, 10_000);
+modelWorker.unref();
 const stop = async () => {
   if (worker) clearInterval(worker);
-  await Promise.all([reconciliation, app.stop(), workbenchServer?.stop()]);
+  clearInterval(modelWorker);
+  await Promise.all([reconciliation, modelReconciliation, app.stop(), workbenchServer?.stop()]);
   await client.end();
 };
 process.once("SIGTERM", stop);

@@ -5,7 +5,7 @@ import { resolveProfiles } from "./pi-ai-config.mjs";
 /** Keeps the same DSH route identity that was recorded by the startup overlay. */
 export const enterpriseId = (id) => "enterprise-" + id;
 
-/** Registers only the managed route; the official plugin still owns personal providers. */
+/** Registers the managed route with its virtual key or a legacy workspace token. */
 export function registerModel(ctx, row, origin, credential) {
   if (!Number.isSafeInteger(row.contextWindow) || row.contextWindow <= 0) throw new Error("Invalid model context window");
   const provider = enterpriseId(row.id);
@@ -17,7 +17,7 @@ export function registerModel(ctx, row, origin, credential) {
   } });
   const adapter = new PiAiAdapter({
     profiles: () => profiles,
-    resolveApiKey: async () => credential,
+    resolveApiKey: async () => row.credential ?? credential,
     auth: {},
     resolveAttachments: () => ctx.get("attachments"),
     resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(

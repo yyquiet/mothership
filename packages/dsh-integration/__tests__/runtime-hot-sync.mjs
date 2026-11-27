@@ -8,15 +8,19 @@ import { setTimeout as sleep } from "node:timers/promises";
 const empty = { format: 1, defaultModel: null, models: [], skills: [], mcp: [], agents: [] };
 const [model, skill, mcp, agent, blockedAgent, reservedMcp] = Array.from({ length: 6 }, () => crypto.randomUUID());
 const modelKey = "example";
+const workspaceToken = "probe-token";
+const virtualKeys = ["sk-probe-first", "sk-probe-rotated"];
 let manifest = empty;
 let failRead = false;
 let failMcp = true;
 let manifestReads = 0;
-const seen = { model: [], mcp: [] };
+const seen = { model: [], authorization: [], mcp: [] };
 
 const upstream = createServer(async (req, res) => {
   const json = (value) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
-  if (req.headers.authorization !== "Bearer probe-token") return res.writeHead(401).end();
+  const isModelRequest = req.url === "/api/runtime/models/" + model + "/chat/completions";
+  const credentials = isModelRequest ? [workspaceToken, ...virtualKeys] : [workspaceToken];
+  if (!credentials.some((token) => req.headers.authorization === "Bearer " + token)) return res.writeHead(401).end();
   if (req.url === "/api/runtime/manifest") {
     manifestReads++;
     return failRead ? res.writeHead(503).end() : json(manifest);
@@ -26,8 +30,9 @@ const upstream = createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks));
-  if (req.url === "/api/runtime/models/" + model + "/chat/completions") {
+  if (isModelRequest) {
     seen.model.push(body);
+    seen.authorization.push(req.headers.authorization);
     const tool = body.tools?.find((entry) => entry.function.name.endsWith("__probe_status"))?.function;
     const call = tool && !body.messages.some((entry) => entry.role === "tool");
     const delta = call ? { tool_calls: [{ index: 0, id: "call_probe", type: "function",
@@ -55,7 +60,7 @@ const key = "p".repeat(43);
 await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
 const child = spawn("node", ["/opt/mothership/relay.mjs"], {
   stdio: ["ignore", "ignore", "inherit"],
-  env: { ...process.env, MOTHERSHIP_RELAY_KEY: key, MOTHERSHIP_RESOURCE_TOKEN: "probe-token",
+  env: { ...process.env, MOTHERSHIP_RELAY_KEY: key, MOTHERSHIP_RESOURCE_TOKEN: workspaceToken,
     MOTHERSHIP_RESOURCE_ORIGIN: "http://127.0.0.1:" + upstream.address().port, MOTHERSHIP_SYNC_INTERVAL_MS: "1000" },
 });
 const relay = "http://" + address + ":3080";
@@ -127,14 +132,31 @@ try {
   await until(diagnostic, ({ sync }) => sync === "current", "diagnostic only reports an applied snapshot");
   const create = (id) => ({ request: { cwd: "/data/workspace", agentPreset: id } });
   const { sessionId } = await rpc("session/create", create(presetId));
-  const prompt = (id) => rpc("session/prompt", { request: { sessionId: id, requestId: crypto.randomUUID(), mode: "queue",
-    content: [{ type: "text", text: "Run the hot resource probe" }] } });
+  const prompt = (id, text = "Run the hot resource probe") => rpc("session/prompt", { request: { sessionId: id, requestId: crypto.randomUUID(), mode: "queue",
+    content: [{ type: "text", text }] } });
   await prompt(sessionId);
   await until(() => seen.model, (calls) => calls.some((call) => call.messages.some((row) => row.role === "tool")), "inference after MCP call");
   const request = JSON.stringify(seen.model[0]);
   assert(request.includes("HOT_SYNC_PERSONA"));
   assert(request.includes("enterprise-hot-probe-v1"));
   assert(seen.mcp.includes("tools/call"));
+  assert.deepEqual(new Set(seen.authorization), new Set(["Bearer " + workspaceToken]));
+
+  for (const [version, credential] of virtualKeys.entries()) {
+    const reads = manifestReads;
+    const firstCall = seen.model.length;
+    manifest = { ...manifest, models: [{ ...manifest.models[0], credential }] };
+    await until(() => manifestReads, (count) => count >= reads + 2, "poll completed the credential sync");
+    await until(diagnostic, ({ sync }) => sync === "current", "credential snapshot applied");
+    const { groups, default: selected } = await catalog();
+    assert.deepEqual(selected, { provider: modelId, model: modelKey });
+    assert.deepEqual(groups.filter((item) => item.id !== modelId), initialGroups);
+    const text = "Continue the running session after credential sync " + version;
+    await prompt(sessionId, text);
+    const callIndex = await until(() => seen.model.findIndex((call, index) => index >= firstCall && call.messages.some((row) =>
+      row.role === "user" && JSON.stringify(row.content).includes(text))), (index) => index >= 0, "model requested after credential sync");
+    assert.equal(seen.authorization[callIndex], "Bearer " + credential);
+  }
 
   const nextAgent = crypto.randomUUID();
   const nextPreset = "enterprise-" + nextAgent;

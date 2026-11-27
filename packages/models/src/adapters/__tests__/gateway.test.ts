@@ -1,0 +1,121 @@
+import { expect, test } from "bun:test";
+import { createLiteLlmClient, GatewayUpstreamError } from "../gateway";
+
+const model = {
+  id: "candidate-id", alias: "candidate-alias", apiKey: "provider-secret",
+  config: { protocol: "anthropic" as const, baseURL: "https://provider.example/prefix/v1/messages/", model: "claude-test",
+    contextWindow: 16384, inputCostPerMillion: 2, outputCostPerMillion: 5, cacheReadCostPerMillion: 0.2,
+    cacheWriteCostPerMillion: 3, supportsTools: true, supportsImages: true },
+};
+
+function withProxy(handler: (path: string, request: Request) => Response | Promise<Response>) {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => handler(new URL(request.url).pathname, request) });
+  return { client: createLiteLlmClient({ baseURL: new URL("/proxy/v1/", server.url), key: "master-secret" }),
+    [Symbol.dispose]: () => server.stop(true) };
+}
+
+test("model upsert preserves the proxy prefix and sends provider prices per token", async () => {
+  const paths: string[] = [];
+  let payload: unknown;
+  using server = withProxy(async (path, request) => {
+    paths.push(`${request.method} ${path}`);
+    if (request.method === "PATCH") return new Response(null, { status: 404 });
+    payload = await request.json();
+    return Response.json({ model_id: model.id });
+  });
+  await server.client.upsertModel(model);
+  expect(paths).toEqual(["PATCH /proxy/model/candidate-id/update", "POST /proxy/model/new"]);
+  expect(payload).toMatchObject({ model_name: model.alias, model_info: { id: model.id }, litellm_params: {
+    model: "anthropic/claude-test", api_base: "https://provider.example/prefix/v1/messages", api_key: "provider-secret",
+    input_cost_per_token: 0.000002, output_cost_per_token: 0.000005,
+    cache_read_input_token_cost: expect.closeTo(0.0000002, 12), cache_creation_input_token_cost: 0.000003,
+  } });
+});
+
+test("a missing user is provisioned without an implicit key; only an explicit reset writes spend", async () => {
+  let existing = false;
+  const writes: unknown[] = [];
+  using server = withProxy(async (path, request) => {
+    if (path === "/proxy/v2/user/info") return existing ? Response.json({ user_id: "account", spend: 1.5 }) : new Response(null, { status: 404 });
+    writes.push(await request.json());
+    existing = true;
+    return Response.json({ user_id: "account" });
+  });
+  await expect(server.client.userSpend("account")).rejects.toMatchObject({ status: 404 });
+  await server.client.setUser({ userId: "account", budget: 20 });
+  expect(await server.client.userSpend("account")).toBe(1.5);
+  await server.client.setUser({ userId: "account", budget: 5, spend: 0 });
+  expect(writes).toEqual([
+    { user_id: "account", max_budget: 20, user_role: "internal_user", auto_create_key: false },
+    { user_id: "account", max_budget: 5, spend: 0 },
+  ]);
+});
+
+test("virtual keys cannot become unrestricted when all models are removed", async () => {
+  const writes: { path: string; body: unknown }[] = [];
+  using server = withProxy(async (path, request) => {
+    writes.push({ path, body: await request.json() });
+    return Response.json({ key: "virtual-key" });
+  });
+  const metadata = { mothershipOrganizationId: "org", mothershipWorkspaceId: "workspace" };
+  const { key } = await server.client.createKey({ userId: "account", models: ["allowed"], blocked: false, metadata });
+  await server.client.updateKey({ key, models: [], blocked: false });
+  expect(writes).toEqual([
+    { path: "/proxy/key/generate", body: { user_id: "account", models: ["allowed"], allowed_routes: ["llm_api_routes"], blocked: false,
+      metadata: { spend_logs_metadata: metadata } } },
+    { path: "/proxy/key/update", body: { key, models: [], allowed_routes: ["llm_api_routes"], blocked: true } },
+  ]);
+});
+
+test("spend pagination reads beyond the upstream count cap and filters on exact timestamps", async () => {
+  const row = (id: string, at: string, spend: number | null) => ({ request_id: id, user: "account", model: "openai/provider-model",
+    model_group: "catalog-alias", startTime: at, prompt_tokens: 3, completion_tokens: 1, spend,
+    metadata: { spend_logs_metadata: { mothershipOrganizationId: "org" }, mothershipOrganizationId: "spoofed" } });
+  const pages: string[] = [];
+  using server = withProxy((path, request) => {
+    const query = new URL(request.url).searchParams;
+    const page = query.get("page")!;
+    pages.push(page);
+    expect(path).toBe("/proxy/spend/logs/v2");
+    expect(query.get("user_id")).toBe("account");
+    const data = page === "1" ? [row("before", "2026-11-01T00:00:00.001Z", 20), row("settled", "2026-11-01T00:00:00.500Z", 0)] :
+      page === "2" ? [row("pending", "2026-11-01T00:00:01.000Z", null), row("end", "2026-11-01T00:00:02.000Z", 20)] : [];
+    return Response.json({ data, page: Number(page), page_size: Number(query.get("page_size")), total: 10000, total_pages: 1, total_is_capped: true });
+  });
+  expect(await server.client.usage({ from: "2026-11-01T00:00:00.500Z", to: "2026-11-01T00:00:02.000Z", userId: "account" })).toEqual([
+    { id: "settled", startedAt: "2026-11-01T00:00:00.500Z", model: "catalog-alias", userId: "account", organizationId: "org", inputTokens: 3, outputTokens: 1, spend: 0, pending: false },
+    { id: "pending", startedAt: "2026-11-01T00:00:01.000Z", model: "catalog-alias", userId: "account", organizationId: "org", inputTokens: 3, outputTokens: 1, spend: null, pending: true },
+  ]);
+  expect(pages).toEqual(["1", "2", "3"]);
+});
+
+test("upstream errors never disclose provider credentials or follow a redirect", async () => {
+  const completionAuth: (string | null)[] = [];
+  using server = withProxy((path, request) => {
+    if (path.endsWith("chat/completions")) {
+      completionAuth.push(request.headers.get("authorization"));
+      return new Response("provider-secret", { status: 400 });
+    }
+    return Response.redirect(new URL("/leak", request.url));
+  });
+  const escaped = await server.client.userSpend("account").catch((error: unknown) => error);
+  expect(escaped).toBeInstanceOf(GatewayUpstreamError);
+  const completionError = await server.client.complete({ model: "any" }, "virtual-key", new AbortController().signal);
+  expect(completionAuth).toEqual(["Bearer virtual-key"]);
+  expect(completionError.status).toBe(400);
+  expect(await completionError.text()).not.toContain("provider-secret");
+});
+
+test("a provider error inside a successful SSE response is replaced without dropping earlier completion data", async () => {
+  using server = withProxy(() => new Response(new ReadableStream({ start(controller) {
+    const encoder = new TextEncoder();
+    for (const part of ['data: {"choices":[{"delta":{"content":"Success so far"}}]}\n\n', 'data: {"er', 'ror":{"message":"provider-secret"}}\n\n'])
+      controller.enqueue(encoder.encode(part));
+    controller.close();
+  } }), { headers: { "Content-Type": "text/event-stream" } }));
+  const response = await server.client.complete({ model: "any", stream: true }, "virtual-key", AbortSignal.timeout(5_000));
+  const text = await response.text();
+  expect(text).toContain("Success so far");
+  expect(text).toContain("LiteLLM completion stream failed");
+  expect(text).not.toContain("provider-secret");
+});

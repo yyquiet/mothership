@@ -1,7 +1,7 @@
 import { AgentsPage } from "@mothership/agents/web";
 import { McpPage } from "@mothership/mcp/web";
 import { SkillsPage } from "@mothership/skills/web";
-import { ModelsPage } from "@mothership/models/web";
+import { ModelsPage, MyModelUsagePage } from "@mothership/models/web";
 import { createRoot } from "react-dom/client";
 import { Alert, Button, Drawer, Dropdown, Layout, Menu, Select, Spin } from "antd";
 import { ThemeProvider, Brand, ApartmentOutlined, TeamOutlined, CloudServerOutlined, ApiOutlined, ReadOutlined,
@@ -19,17 +19,18 @@ import "./style.css";
 const labels = {
   "/users": "用户管理",
   "/runtime": "工作台资源", "/sandbox-resources": "沙盒资源", "/": "成员工作台", "/organizations": "组织管理", "/members": "成员管理", "/models": "模型网关",
-  "/skills": "Skill", "/mcp": "MCP", "/agents": "定制 Agent", "/workbench": "我的工作台",
+  "/skills": "Skill", "/mcp": "MCP", "/agents": "定制 Agent", "/workbench": "我的工作台", "/model-usage": "我的用量",
 } as const;
 const descriptions: Record<keyof typeof labels, string> = {
   "/runtime": "管理成员工作台的资源池、节点与实例。", "/sandbox-resources": "管理 Agent 执行工具所用的独立沙盒资源。", "/users": "了解每个账号，以及他们所属的组织。",
   "/": "为每位成员准备独立的 Agent 工作空间。", "/organizations": "管理团队组织与访问权限。",
-  "/members": "邀请团队成员，共享企业能力。", "/models": "统一分配与发布团队使用的模型。",
+  "/members": "邀请团队成员，共享企业能力。", "/models": "统一接入企业模型、配置个人额度与查看平台用量。",
   "/skills": "沉淀团队知识，让经验成为可复用的能力。", "/mcp": "连接企业工具与服务。",
   "/agents": "组合模型、知识与工具，构建团队专属助手。", "/workbench": "连接你的专属 Agent 工作空间。",
+  "/model-usage": "查看你的企业模型额度与跨组织用量。",
 };
 const icons = { "/sandbox-resources": <CloudServerOutlined/>, "/runtime": <CloudServerOutlined/>, "/users": <TeamOutlined/>, "/organizations": <ApartmentOutlined/>, "/members": <TeamOutlined/>, "/": <CloudServerOutlined/>,
-  "/models": <ApiOutlined/>, "/skills": <ReadOutlined/>, "/mcp": <LinkOutlined/>, "/agents": <RobotOutlined/>, "/workbench": <ArrowUpOutlined/> };
+  "/models": <ApiOutlined/>, "/skills": <ReadOutlined/>, "/mcp": <LinkOutlined/>, "/agents": <RobotOutlined/>, "/workbench": <ArrowUpOutlined/>, "/model-usage": <UserOutlined/> };
 type Page = keyof typeof labels;
 type Actor = { userId: string; email: string; name: string; platformAdmin: boolean };
 
@@ -55,8 +56,9 @@ function Console({ page }: { page: Page }) {
   const org = organizations.data?.find((item) => item.id === selection) ??
     (organizations.data?.length === 1 ? organizations.data[0] : undefined);
   const admin = actor.data?.platformAdmin || org?.role === "admin";
-  const platformPage = page === "/users" || page === "/runtime" || page === "/sandbox-resources";
-  const current = platformPage ? page : !admin ? "/workbench" : actor.data?.platformAdmin && page === "/" && !org ? "/organizations" : page;
+  const platformPage = page === "/users" || page === "/runtime" || page === "/sandbox-resources" || page === "/models";
+  const personalUsage = page === "/model-usage";
+  const current = platformPage || personalUsage ? page : !admin ? "/workbench" : actor.data?.platformAdmin && page === "/" && !org ? "/organizations" : page;
   const memberWorkspaces = useQuery({ queryKey: ["sandboxes",org?.id], enabled: !!org && !!admin && current === "/members",
     queryFn: () => request<Workspace[]>("/api/organizations/" + org!.id + "/sandboxes"), refetchInterval: current === "/members" ? 10000 : false });
   const signOut = async () => {
@@ -67,28 +69,32 @@ function Console({ page }: { page: Page }) {
   if (actor.isPending) return <Spin fullscreen/>;
   if (!actor.data) return <Login/>;
   const selector = platformPage ? <span className="header-scope"><ApartmentOutlined/>平台范围 · 全部组织</span> :
+    personalUsage ? <span className="header-scope"><UserOutlined/>个人范围 · 本人</span> :
     <Select className="organization-selector" aria-label="选择组织" placeholder="选择组织" value={org?.id}
     options={organizations.data?.map((item) => ({ value: item.id, label: item.name }))}
     onChange={(value) => { setSelection(value); sessionStorage.setItem("mothership-organization", value); }}/>;
-  const navigation = admin ? <Menu theme="dark" mode="inline" selectedKeys={[current]} onClick={({ key }) => {
+  const navigation = <Menu theme="dark" mode="inline" selectedKeys={[current]} onClick={({ key }) => {
     setMenuOpen(false); void navigate({ to: key as Page });
   }} items={[
-    ...(actor.data.platformAdmin ? [{ type: "group" as const, label: "系统管理", children: (["/users","/runtime","/sandbox-resources"] as const).map(key => ({ key, label: labels[key], icon: icons[key] })) }] : []),
-    { type: "group", label: "组织与访问", children: (["/organizations", "/members", "/"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
-    { type: "group", label: "企业资源", children: (["/models", "/skills", "/mcp", "/agents"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
-  ]}/> : null;
+    ...(actor.data.platformAdmin ? [{ type: "group" as const, label: "系统管理", children: (["/users", "/runtime", "/sandbox-resources", "/models"] as const).map(key => ({ key, label: labels[key], icon: icons[key] })) }] : []),
+    ...(admin ? [
+      { type: "group" as const, label: "组织与访问", children: (["/organizations", "/members", "/"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
+      { type: "group" as const, label: "企业资源", children: (["/skills", "/mcp", "/agents"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
+    ] : []),
+    { type: "group", label: "个人", children: (["/workbench", "/model-usage"] as const).map((key) => ({ key, label: labels[key], icon: icons[key] })) },
+  ]}/>;
   const sidebar = <><div className="sidebar-brand"><Brand/><span>企业 Agent 平台</span></div>
-    {admin && <nav aria-label="主导航">{navigation}</nav>}<div className="sidebar-note"><span className="sidebar-note-dot"/>共享能力 · 专属空间</div></>;
+    <nav aria-label="主导航">{navigation}</nav><div className="sidebar-note"><span className="sidebar-note-dot"/>共享能力 · 专属空间</div></>;
   return <Layout className="shell">
     <Layout.Sider className="shell-sidebar" width={240}>
       {sidebar}
     </Layout.Sider>
     <Drawer rootClassName="mobile-navigation" title={<Brand/>} placement="left" open={menuOpen} onClose={() => setMenuOpen(false)} size={268}>
-      {admin && <nav aria-label="手机导航">{navigation}</nav>}<div className="sidebar-note">共享能力 · 专属空间</div>
+      <nav aria-label="手机导航">{navigation}</nav><div className="sidebar-note">共享能力 · 专属空间</div>
     </Drawer>
     <Layout className="shell-main">
       <Layout.Header className="header"><div className="header-context"><Button className="mobile-menu-toggle" type="text" icon={<MenuOutlined/>}
-        aria-label="打开导航" onClick={() => setMenuOpen(true)}/><span className="header-breadcrumb">{admin ? "管理控制台" : "个人控制台"}<span>/</span><strong>{labels[current]}</strong></span></div>
+        aria-label="打开导航" onClick={() => setMenuOpen(true)}/><span className="header-breadcrumb">{admin && !personalUsage ? "管理控制台" : "个人控制台"}<span>/</span><strong>{labels[current]}</strong></span></div>
         <div className="header-actions">{selector}<Button className="workbench-link" icon={<ArrowUpOutlined/>} onClick={() => void navigate({ to: "/workbench" })}>我的工作台</Button>
           <span className="header-account"><UserOutlined/><span title={`${actor.data.name} (${actor.data.email})`}>{actor.data.name || actor.data.email}</span></span>
           <Dropdown trigger={["click"]} placement="bottomRight" menu={{ items: [
@@ -105,10 +111,12 @@ function Console({ page }: { page: Page }) {
       </Layout.Header>
       {passwordOpen && <ChangePasswordModal api={request} onClose={() => setPasswordOpen(false)}/>}
       {nameOpen && <ChangeNameModal api={request} name={actor.data.name} onClose={() => setNameOpen(false)}/>}
-      <div className="shell-intro"><span className="shell-eyebrow">{platformPage ? "平台范围" : org?.name ?? "团队与组织"}</span><p>{descriptions[current]}</p></div>
+      <div className="shell-intro"><span className="shell-eyebrow">{platformPage ? "平台范围" : personalUsage ? "个人范围" : org?.name ?? "团队与组织"}</span><p>{descriptions[current]}</p></div>
       <Layout.Content className="content">
-        {organizations.error && <Alert type="error" title={organizations.error.message}/>}
-        {current === "/runtime" || current === "/sandbox-resources" ? actor.data.platformAdmin ? <RuntimePage api={request} kind={current === "/runtime" ? "workspace" : "tool"}/> : <Alert type="error" title="此页面仅限系统管理员访问"/> :
+        {current !== "/models" && !personalUsage && organizations.error && <Alert type="error" title={organizations.error.message}/>}
+        {personalUsage ? <MyModelUsagePage api={request}/> :
+          current === "/models" ? actor.data.platformAdmin ? <ModelsPage api={request}/> : <Alert type="error" title="此页面仅限系统管理员访问"/> :
+          current === "/runtime" || current === "/sandbox-resources" ? actor.data.platformAdmin ? <RuntimePage api={request} kind={current === "/runtime" ? "workspace" : "tool"}/> : <Alert type="error" title="此页面仅限系统管理员访问"/> :
           current === "/users" ? actor.data.platformAdmin ? <UserManagementPage api={request} organizations={organizations.data ?? []}/> :
           <Alert type="error" title="此页面仅限系统管理员访问" description="组织管理员可在成员管理中管理本组织成员。"/> :
           !admin ? organizations.isPending ? <Spin aria-label="正在加载组织"/> : org ? <Workbench key={org.id} organizationId={org.id} enterAfterStart/> :
@@ -121,7 +129,6 @@ function Console({ page }: { page: Page }) {
               current === "/members" ? <MembersPage key={org.id} api={request} organizationId={org.id} workspaces={memberWorkspaces.isSuccess ? memberWorkspaces.data.map(w => ({ memberId: w.memberId, status: workspaceStatus(w), persistent: w.persistent })) : undefined}/> :
                 current === "/" ? <SandboxesPage key={org.id} api={request} organizationId={org.id}/> :
                   current === "/workbench" ? <Workbench key={org.id} organizationId={org.id}/> :
-                    current === "/models" ? <ModelsPage key={org.id} api={request} organizationId={org.id} platformAdmin={actor.data.platformAdmin}/> :
                     current === "/skills" ? <SkillsPage key={org.id} api={request} organizationId={org.id}/> :
                     current === "/mcp" ? <McpPage key={org.id} api={request} organizationId={org.id}/> :
                     <AgentsPage key={org.id} api={request} organizationId={org.id}/>}

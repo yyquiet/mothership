@@ -1,0 +1,1 @@
+ALTER TABLE "gateway_credentials" ADD COLUMN "revoked" boolean DEFAULT false NOT NULL;

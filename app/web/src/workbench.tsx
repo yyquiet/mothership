@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Space, Spin } from "antd";
 import { useQueryClient, useQuery, useMutation } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { WorkbenchModelQuota } from "@mothership/models/web";
 import { expired, workspaceStatus, type Workspace } from "@mothership/sandboxes/web";
 import { ApiError, request } from "./api";
 
@@ -131,9 +133,12 @@ export function Workbench({ organizationId, enterAfterStart = false }: { organiz
       {item.state === "failed" ? "重试启动" : enterAfterStart ? "进入 DSH 工作台" : "启动工作台"}</Button>;
   }
   const warning = item?.error && !item.operation && (item.state === "failed" && item.persistent && item.poolId);
-  return <Card title="我的工作台" className="workbench"><Space orientation="vertical">
-    {warning && <Alert type="warning" title={item?.error}/>}
-    {(denied || issue || workspace.error) && <Alert type="error" title={denied?.message || issue || workspace.error?.message}/>}
-    {content()}
-  </Space></Card>;
+  return <div className="workbench-stack">
+    <Card title="我的工作台" className="workbench"><Space orientation="vertical">
+      {warning && <Alert type="warning" title={item?.error}/>}
+      {(denied || issue || workspace.error) && <Alert type="error" title={denied?.message || issue || workspace.error?.message}/>}
+      {content()}
+    </Space></Card>
+    <WorkbenchModelQuota api={request} extra={<Link to="/model-usage">查看我的用量</Link>}/>
+  </div>;
 }

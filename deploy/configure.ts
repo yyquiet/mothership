@@ -15,8 +15,7 @@ export async function configure(input: Record<string, string> = {}) {
     CLUSTER_POOL: "default", NODE_ID: "local-node", DSH_ALLOWED_IMAGES: "", SANDBOX_CPU: "1", SANDBOX_MEMORY_MB: "1024", SANDBOX_DISK_GB: "5",
     TOOL_CLUSTER_POOL: "tool-default", TOOL_NODE_ID: "tool-local-node",
     DSH_IMAGE: "mothership-dsh:local", ADMIN_EMAIL: "admin@example.com", ADMIN_PASSWORD: secret().slice(0, 24),
-    LITELLM_API_KEY: `sk-${secret()}`, MODEL_ALIAS: "enterprise/assistant",
-    MODEL_ID: "deepseek/deepseek-chat", MODEL_API_BASE: "https://api.deepseek.com/v1", MODEL_API_KEY: "",
+    LITELLM_API_KEY: `sk-${secret()}`, LITELLM_DB_PASSWORD: secret(), LITELLM_SALT_KEY: secret(),
     WORKBENCH_DOMAIN: "localhost", WORKBENCH_HTTP: "true", MOTHERSHIP_INTERNAL_HTTP: "true",
     SANDBOX_VERIFIED_PERSISTENCE: "false",
     ...input,
@@ -38,15 +37,16 @@ export async function configure(input: Record<string, string> = {}) {
   if ((toolStart <= workspaceEnd && workspaceStart <= toolEnd) || (toolPort >= workspaceStart && toolPort <= workspaceEnd) ||
     existingPorts.some(value => value === toolPort || (value >= toolStart && value <= toolEnd)) || (toolPort >= toolStart && toolPort <= toolEnd))
     throw new Error("Workspace and tool node ports must not overlap");
-  const volumeDefaults = { POSTGRES_VOLUME: "mothership-postgres", CLUSTER_VOLUME: "mothership-cluster",
+  const volumeDefaults = { POSTGRES_VOLUME: "mothership-postgres", LITELLM_DB_VOLUME: `${values.COMPOSE_PROJECT_NAME}-litellm-db`, CLUSTER_VOLUME: "mothership-cluster",
     DOCKER_VOLUME: "mothership-docker", OPENSANDBOX_VOLUME: "mothership-opensandbox", WORKSPACE_VOLUME: "mothership-workspace",
     TOOL_DOCKER_VOLUME: "mothership-tool-docker", TOOL_OPENSANDBOX_VOLUME: "mothership-tool-opensandbox", TOOL_WORKSPACE_VOLUME: "mothership-tool-workspace" };
   const volumeNames = Object.entries(volumeDefaults).map(([key, fallback]) => values[key] || fallback);
   if (new Set(volumeNames).size !== volumeNames.length) throw new Error("Resource data volumes must have distinct names");
   if (new TextEncoder().encode(values.CLUSTER_ENCRYPTION_KEY).length !== 32) throw new Error("Cluster encryption key must be 32 bytes");
   // These values are interpolated into PostgreSQL URLs and TOML, so keep them URL-safe.
-  for (const key of ["POSTGRES_PASSWORD", "POSTGRES_DB", "NODE_KEY", "TOOL_NODE_KEY"])
+  for (const key of ["POSTGRES_PASSWORD", "POSTGRES_DB", "LITELLM_DB_PASSWORD", "NODE_KEY", "TOOL_NODE_KEY"])
     if (!/^[A-Za-z0-9_-]+$/.test(values[key]!)) throw new Error(`${key} must contain only letters, numbers, _ and -`);
+  if (values.LITELLM_DB_PASSWORD === values.POSTGRES_PASSWORD) throw new Error("LiteLLM and application database passwords must be different");
   const consoleOrigin = values.MOTHERSHIP_URL ?? `http://localhost:${values.WEB_PORT}`;
   const resourceOrigin = values.MOTHERSHIP_RESOURCE_ORIGIN ?? `http://host.docker.internal:${values.API_PORT}`;
   values.CONTAINER_MCP_ENDPOINTS ??= "{}";
@@ -59,7 +59,7 @@ export async function configure(input: Record<string, string> = {}) {
     TOOL_CLUSTER_POOL: values.TOOL_CLUSTER_POOL!, TOOL_CLUSTER_NODE: values.TOOL_NODE_ID!, DSH_IMAGE: values.DSH_IMAGE!,
     WORKBENCH_DOMAIN: values.WORKBENCH_DOMAIN!, WORKBENCH_PORT: values.WORKBENCH_PORT!, WORKBENCH_PUBLIC_PORT: values.WORKBENCH_PUBLIC_PORT!, WORKBENCH_HTTP: values.WORKBENCH_HTTP!,
     MOTHERSHIP_RESOURCE_ORIGIN: resourceOrigin, MOTHERSHIP_INTERNAL_HTTP: values.MOTHERSHIP_INTERNAL_HTTP!,
-    LITELLM_URL: `http://127.0.0.1:${values.GATEWAY_PORT}/v1/`, LITELLM_API_KEY: values.LITELLM_API_KEY!, LITELLM_MODELS: values.LITELLM_MODELS ?? values.MODEL_ALIAS!,
+    LITELLM_URL: `http://127.0.0.1:${values.GATEWAY_PORT}/v1/`, LITELLM_API_KEY: values.LITELLM_API_KEY!, LITELLM_MODELS: values.LITELLM_MODELS ?? "",
     MOTHERSHIP_MCP_ENDPOINTS: values.MOTHERSHIP_MCP_ENDPOINTS ?? "{}",
     ADMIN_EMAIL: values.ADMIN_EMAIL!, ADMIN_PASSWORD: values.ADMIN_PASSWORD!,
     SANDBOX_VERIFIED_PERSISTENCE: values.SANDBOX_VERIFIED_PERSISTENCE!, DSH_ALLOWED_IMAGES: values.DSH_ALLOWED_IMAGES!,

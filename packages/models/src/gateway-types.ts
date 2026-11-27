@@ -1,0 +1,24 @@
+import type { Actor } from "@mothership/identity";
+import type { ResourceScope } from "@mothership/publications";
+import type { OrganizationOption } from "../contracts";
+
+/** Minimal identity directory; all account and membership reads stay inside identity. */
+export interface GatewayDirectory {
+  accounts(actor: Actor): Promise<{ id: string; name: string; email: string; organizations: OrganizationOption[] }[]>;
+  account(id: string): Promise<{ id: string; name: string; email: string; organizations: OrganizationOption[] } | null>;
+  organizations(actor: Actor): Promise<OrganizationOption[]>;
+  member(scope: ResourceScope): Promise<{ userId: string; generation: string } | null>;
+}
+
+/** Runtime lookups preserve sandbox ownership and lease checks outside the models package. */
+export interface GatewayManagement {
+  secret: string;
+  directory: GatewayDirectory;
+  runtimeReference(request: Request): string | null;
+  runtimeScope(reference: string): Promise<ResourceScope | null>;
+}
+
+/** Safe HTTP failure owned by the model control plane. */
+export class GatewayError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}

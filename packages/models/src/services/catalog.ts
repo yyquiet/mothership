@@ -1,0 +1,105 @@
+import type { Actor } from "@mothership/identity";
+import type { CreateGatewayModel, GatewayModel, GatewayModelConfig } from "../../contracts";
+import type { LiteLlmClient } from "../adapters/gateway";
+import { GatewayError, type GatewayDirectory } from "../gateway-types";
+import type { ModelRow, createGatewayRepository } from "../repositories/gateway";
+import { modelSecrets, syncMessage, validMoney } from "./gateway-utils";
+
+/** A revision uses an immutable upstream route so failed candidate activation cannot replace a running route. */
+export const modelRoute = (row: Pick<ModelRow, "id" | "activeRevision">) => `mothership-model-${row.id}-r${row.activeRevision}`;
+export const modelRouteId = (row: Pick<ModelRow, "id" | "activeRevision">) => `${row.id}-r${row.activeRevision}`;
+export const grantedModel = (row: ModelRow, organizationId: string) => row.enabled && !!row.activeConfig &&
+  (row.organizationIds === null || row.organizationIds.includes(organizationId));
+
+/** Formats only public administration data; neither candidate nor enabled secrets can reach the response. */
+export function publicModel(row: ModelRow): GatewayModel {
+  return { id: row.id, name: row.name, alias: row.alias, config: row.config, hasApiKey: !!row.apiKey,
+    enabled: row.enabled, organizationIds: row.organizationIds, revision: row.revision, activeRevision: row.activeRevision,
+    testStatus: row.testedRevision === row.revision && row.testResult?.ok ? "verified" : row.testResult && !row.testResult.ok ? "failed" : "untested",
+    testedAt: row.testResult?.testedAt ?? null, lastError: row.lastError, testResult: row.testResult };
+}
+
+/** Validates provider-neutral model configuration at the management boundary. */
+export function validateModelConfig(config: GatewayModelConfig) {
+  let url: URL;
+  try { url = new URL(config.baseURL); } catch { throw new GatewayError(422, "请输入有效的 API Base URL。"); }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash)
+    throw new GatewayError(422, "API 地址不可包含凭据、查询参数或片段。");
+  if (!config.model.trim() || /[\r\n\0]/.test(config.model)) throw new GatewayError(422, "请输入有效的上游模型 ID。");
+  for (const cost of [config.inputCostPerMillion, config.outputCostPerMillion, config.cacheReadCostPerMillion, config.cacheWriteCostPerMillion])
+    if (cost !== undefined) validMoney(cost);
+  return { ...config, model: config.model.trim(), baseURL: url.href.replace(/\/$/, "") };
+}
+
+/** Owns platform model candidates, tests, explicit activation and organization scopes. */
+export function createGatewayCatalog(repository: ReturnType<typeof createGatewayRepository>, client: LiteLlmClient,
+  directory: GatewayDirectory, secrets: ReturnType<typeof modelSecrets>, refresh: () => Promise<void>) {
+  const requireModel = async (id: string) => {
+    const row = await repository.model(id);
+    if (!row) throw new GatewayError(404, "模型不存在。");
+    return row;
+  };
+  const scope = async (actor: Actor, ids: string[] | null) => {
+    if (ids === null) return null;
+    const distinct = [...new Set(ids)], known = new Set((await directory.organizations(actor)).map(org => org.id));
+    if (!distinct.length || distinct.some(id => !known.has(id))) throw new GatewayError(422, "请选择至少一个有效组织。");
+    return distinct;
+  };
+  return {
+    requireModel,
+    async list(actor: Actor) { return { configured: true, models: (await repository.models()).map(publicModel), organizations: await directory.organizations(actor) }; },
+    async create(actor: Actor, input: CreateGatewayModel) {
+      if (!input.name.trim() || !input.apiKey.trim() || /[\r\n\0]/.test(input.apiKey)) throw new GatewayError(422, "请输入模型名称和有效密钥。");
+      if (/^(preview|demo)\//i.test(input.alias)) throw new GatewayError(422, "演示模型标识不可用于真实模型接入。");
+      const config = validateModelConfig(input.config), organizationIds = await scope(actor, input.organizationIds);
+      const row = await repository.addModel({ name: input.name.trim(), alias: input.alias, config, apiKey: secrets.seal(input.apiKey), organizationIds });
+      await repository.audit(actor.userId, "model.create", [row.id], { alias: row.alias, organizationIds });
+      return publicModel(row);
+    },
+    async update(actor: Actor, id: string, input: { name?: string; config?: GatewayModelConfig; apiKey?: string; organizationIds?: string[] | null; enabled?: boolean }) {
+      const ids = input.organizationIds === undefined ? undefined : await scope(actor, input.organizationIds);
+      let result = await repository.locked(["model:" + id], async tx => {
+        const row = await tx.model(id); if (!row) throw new GatewayError(404, "模型不存在。");
+        if (input.name !== undefined && !input.name.trim()) throw new GatewayError(422, "模型名称不能为空。");
+        if (input.enabled === true) throw new GatewayError(409, "请测试候选配置后显式启用模型。");
+        const changed = input.config !== undefined || !!input.apiKey;
+        if (input.apiKey && /[\r\n\0]/.test(input.apiKey)) throw new GatewayError(422, "密钥包含无效字符。");
+        return tx.updateModel(id, { ...(input.name === undefined ? {} : { name: input.name.trim() }),
+          ...(input.config ? { config: validateModelConfig(input.config) } : {}), ...(input.apiKey ? { apiKey: secrets.seal(input.apiKey) } : {}),
+          ...(ids === undefined ? {} : { organizationIds: ids }), ...(input.enabled === false ? { enabled: false } : {}),
+          ...(changed ? { revision: row.revision + 1, testedRevision: null, testResult: null } : {}) });
+      });
+      if (input.enabled === false || ids !== undefined) {
+        try {
+          await refresh();
+          if (result.lastError === syncMessage()) result = await repository.updateModel(id, { lastError: null });
+        } catch { await repository.updateModel(id, { lastError: syncMessage() }); throw new GatewayError(503, syncMessage()); }
+      }
+      await repository.audit(actor.userId, "model.update", [id], { enabled: result.enabled, revision: result.revision, organizationIds: result.organizationIds });
+      return publicModel(result);
+    },
+    async test(actor: Actor, id: string) {
+      const row = await requireModel(id);
+      const result = await client.testModel({ id: row.id, alias: row.alias, config: row.config, apiKey: secrets.open(row.apiKey), userId: "mothership:" + actor.userId });
+      await repository.locked(["model:" + id], async tx => {
+        const current = await tx.model(id);
+        if (current?.revision !== row.revision) throw new GatewayError(409, "配置已更改，请重新测试。");
+        await tx.updateModel(id, { testedRevision: row.revision, testResult: result, lastError: result.ok ? null : "模型连接验证失败，请检查配置。" });
+      });
+      return result;
+    },
+    async enable(actor: Actor, id: string) {
+      const result = await repository.locked(["model:" + id], async tx => {
+        const row = await tx.model(id);
+        if (!row) throw new GatewayError(404, "模型不存在。");
+        if (row.testedRevision !== row.revision || !row.testResult?.ok) throw new GatewayError(409, "请先完成当前配置的连接与用量测试。");
+        await client.upsertModel({ id: `${id}-r${row.revision}`, alias: modelRoute({ id, activeRevision: row.revision }),
+          config: row.config, apiKey: secrets.open(row.apiKey) });
+        return tx.updateModel(id, { enabled: true, activeConfig: row.config, activeApiKey: row.apiKey, activeRevision: row.revision, lastError: null });
+      });
+      try { await refresh(); } catch { await repository.updateModel(id, { lastError: syncMessage() }); throw new GatewayError(503, syncMessage()); }
+      await repository.audit(actor.userId, "model.enable", [id], { revision: result.activeRevision });
+      return publicModel(result);
+    },
+  };
+}

@@ -1,0 +1,1 @@
+ALTER TABLE "gateway_credentials" ADD COLUMN "sync_pending" boolean DEFAULT false NOT NULL;

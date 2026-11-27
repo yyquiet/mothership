@@ -16,7 +16,7 @@ mothership/
 │   ├── ui/                         # 共享主题、品牌、页面组件与基础样式
 │   ├── sandboxes/                  # 成员沙盒分配、生命周期、归属检查
 │   ├── publications/              # 资源版本、发布范围和发布记录
-│   ├── models/                     # 网关模型目录、组织授权与模型发布
+│   ├── models/                     # 系统模型网关、组织授权、账号预算和聚合用量
 │   ├── skills/                     # Skill 包上传、校验、发布与分发
 │   ├── mcp/                        # 企业 MCP 登记、测试、发布、托管调用
 │   ├── agents/                     # Agent 定义、版本、受众与依赖校验
@@ -44,7 +44,7 @@ mothership/
 | `ui` | 浏览器专用主题、品牌和页面组件；根 Provider 统一控制登录、邀请、后台、成员入口及浮层，遵循[界面规范](../developer/ui-guidelines.md) | React、Ant Design、Ant Design Icons |
 | `sandboxes` | 拥有成员工作台、目录与挂载适配、数据清理意图和回执、工作台与工具沙盒的用途隔离和内置资源策略；判断成员可访问哪个实例，区分计算资源状态与 DSH 就绪 | opensandbox-cluster，通过包内 HTTP 客户端 |
 | `publications` | 拥有资源 ID、不可变发布版本、受众和成功的发布操作记录；功能包负责各自定义校验和授权接入 | PostgreSQL |
-| `models` | 拥有可分配模型、模型的发布范围和企业模型调用授权。供应商配置和密钥仍由网关管理 | LiteLLM，通过包内适配 |
+| `models` | 拥有系统级模型目录、供应商配置、组织授权、账号费用预算、受限凭据及聚合用量；密钥加密保存，LiteLLM 执行上游调用与计费 | LiteLLM，通过包内适配 |
 | `skills` | 拥有 Skill 定义和文本制品校验 | 通过 publications 读写版本、受众和文本制品 |
 | `mcp` | 拥有企业 MCP 目录、发布范围、调用授权和上游连接；上游服务凭据留在平台侧 | 批准的远程 Streamable HTTP 服务 |
 | `agents` | 拥有 Agent 定义校验和发布流程，按模型、Skill、MCP 的当前权限校验依赖；发布 Agent 不会授予依赖 | 通过公开接口读取其他资源，不读它们的表 |
@@ -59,7 +59,7 @@ mothership/
 - 平台服务和 DSH 分开运行。DSH 的版本适配、企业资源清单和镜像集成由 `dsh-integration` 负责；企业上游密钥留在控制层与网关侧。
 - Cluster 保持业务无关。工作台目录、数据清理、内置容量与租期策略由 `sandboxes` 经通用 API 适配，不进入 Cluster 的表、任务或专用接口。具体约束见[独立基础服务边界](../developer/development.md#independent-services)。
 
-模块装配、服务端分层、资源 ID 和测试约定见[开发规范](../developer/development.md)，运行配置见[部署与运维](../operations/deployment.md)。
+模型网关的资源、凭据和费用边界见[模型网关](model-gateway.md)。模块装配、服务端分层、资源 ID 和测试约定见[开发规范](../developer/development.md)，运行配置见[部署与运维](../operations/deployment.md)。
 
 ## 邀请与成员
 

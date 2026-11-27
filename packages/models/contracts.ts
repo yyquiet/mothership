@@ -1,0 +1,91 @@
+/** Browser-safe model gateway configuration; credentials are accepted only in write requests. */
+export interface GatewayModelConfig {
+  protocol: "openai" | "anthropic";
+  baseURL: string;
+  model: string;
+  contextWindow: number;
+  inputCostPerMillion: number;
+  outputCostPerMillion: number;
+  cacheReadCostPerMillion?: number;
+  cacheWriteCostPerMillion?: number;
+  supportsTools: boolean;
+  supportsImages: boolean;
+}
+
+/** A platform model with separate candidate verification and enabled configuration revisions. */
+export interface GatewayModel {
+  id: string;
+  name: string;
+  alias: string;
+  config: GatewayModelConfig;
+  hasApiKey: boolean;
+  enabled: boolean;
+  organizationIds: string[] | null;
+  revision: number;
+  activeRevision: number | null;
+  testStatus: "untested" | "verified" | "failed";
+  testedAt: string | null;
+  lastError: string | null;
+  testResult: ModelTestResult | null;
+}
+
+/** Connection tests report each executed capability separately, without leaking upstream errors. */
+export interface ModelTestResult {
+  ok: boolean;
+  checks: { id: "connection" | "completion" | "stream" | "usage"; status: "passed" | "failed" | "skipped"; message?: string }[];
+  testedAt: string;
+}
+
+/** A safe organizational identity used by scope and reporting controls. */
+export interface OrganizationOption { id: string; name: string; active: boolean }
+
+/** A natural-month budget window; end and nextResetAt are exclusive ISO instants. */
+export interface BudgetPeriod { start: string; end: string; nextResetAt: string; timeZone: "Asia/Shanghai" }
+
+/** A quota resource belongs to one platform account, across every organization and credential. */
+export interface QuotaAccount {
+  id: string;
+  accountId: string;
+  name: string;
+  email: string;
+  organizations: OrganizationOption[];
+  budget: number;
+  configuredBudget: number | null;
+  used: number;
+  spent: number;
+  remaining: number;
+  paused: boolean;
+  resetCount: number;
+  resetAt: string | null;
+  nextResetAt: string;
+  syncError: string | null;
+}
+
+/** Default budget is inherited only by accounts without an explicit configuredBudget. */
+export interface GatewaySettings { id: string; defaultBudget: number }
+
+/** Aggregate metrics contain only settled known usage; pending counts disclose incomplete settlement. */
+export interface UsageTotals { spend: number; inputTokens: number; outputTokens: number; requests: number; pending: number }
+
+/** One organization, model or platform account bucket in an aggregate report. */
+export interface UsageBucket extends UsageTotals { id: string; name: string; email?: string }
+
+/** One query's totals and all grouping views share the same authenticated date/filter scope. */
+export interface UsageReport {
+  from: string;
+  to: string;
+  updatedAt: string;
+  totals: UsageTotals;
+  organizations: UsageBucket[];
+  models: UsageBucket[];
+  accounts: UsageBucket[];
+}
+
+/** Input accepted when creating a model; API keys never appear in GatewayModel responses. */
+export interface CreateGatewayModel {
+  name: string;
+  alias: string;
+  config: GatewayModelConfig;
+  apiKey: string;
+  organizationIds: string[] | null;
+}
