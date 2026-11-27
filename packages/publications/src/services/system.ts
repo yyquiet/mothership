@@ -1,0 +1,201 @@
+import { IdentityError, type Actor, type createIdentityModule } from "@mothership/identity";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { systemResourceKeyPattern, type OrganizationIds, type SystemPublicationOperation, type SystemResourceEntry,
+  type SystemResourceKind, type SystemVersion } from "../../contracts";
+import { createSystemPublicationRepository, systemPublicationTransaction } from "../repositories/system";
+import { PublicationError, type PublicationDependencies, type ResourceScope } from "../types";
+
+type Entry<Draft, Definition> = SystemResourceEntry<Draft, Definition, Date>;
+type Version<Definition> = SystemVersion<Definition, Date>;
+const keyPattern = new RegExp(systemResourceKeyPattern);
+
+/** Candidate and proposed policy as seen by domain hooks in the publication transaction. */
+export type SystemPublicationContext<Draft, Definition = Draft> = {
+  actor: Actor;
+  resourceId: string;
+  key: string;
+  revision: number;
+  organizationIds: OrganizationIds;
+  entry: Entry<Draft, Definition> | null;
+  versions: Version<Definition>[];
+  connection: PostgresJsDatabase;
+};
+
+/** Domain rules that run before storing candidate data, a publication or authorization. */
+export type SystemPublicationHooks<Draft, Definition = Draft> = {
+  prepareDraft?: (draft: Draft, context: SystemPublicationContext<Draft, Definition>) => Draft | Promise<Draft>;
+  preparePublish?: (draft: Draft, context: SystemPublicationContext<Draft, Definition>) => Definition | Promise<Definition>;
+  validateOrganizations?: (context: SystemPublicationContext<Draft, Definition>) => void | Promise<void>;
+  validateDelete?: (context: SystemPublicationContext<Draft, Definition>) => void | Promise<void>;
+};
+
+/** Uses the identity directory when available to validate grants in one read. */
+export type SystemPublicationDependencies = Omit<PublicationDependencies, "identity"> & {
+  identity: PublicationDependencies["identity"] & Partial<Pick<ReturnType<typeof createIdentityModule>, "directory">>;
+};
+
+/** Checks access for a platform resource administration operation. */
+export function requireSystemPublicationAdmin(actor: Actor) {
+  if (!actor.platformAdmin) throw new PublicationError(403, "Platform administrator required");
+}
+
+function validName(value: string) {
+  const name = value.trim();
+  if (!name || name.length > 120) throw new PublicationError(422, "A name between 1 and 120 characters is required");
+  return name;
+}
+
+/** Owns platform publication policy and binds changes to an observed resource revision. */
+export function createSystemPublicationService<Draft, Definition = Draft>({ db, identity, kind, ...hooks }:
+  SystemPublicationDependencies & { kind: SystemResourceKind } & SystemPublicationHooks<Draft, Definition>) {
+  const repository = (connection = db) => createSystemPublicationRepository<Draft, Definition>(connection, kind);
+  type Repository = ReturnType<typeof repository>;
+  const write = <Output>(actor: Actor, run: (store: Repository, connection: PostgresJsDatabase) => Promise<Output>) => {
+    requireSystemPublicationAdmin(actor);
+    return systemPublicationTransaction(db, (connection) => run(repository(connection), connection));
+  };
+  const find = async (store: Repository, id: string, revision?: number) => {
+    const [entry] = await store.entries(id);
+    if (!entry) throw new PublicationError(404, "Resource not found");
+    if (revision !== undefined && revision !== entry.revision) throw new PublicationError(409, "Resource revision changed; reload and retry");
+    return entry;
+  };
+  const record = (store: Repository, actor: Actor, resourceId: string, operation: SystemPublicationOperation, versionId?: string) =>
+    store.event({ userId: actor.userId, resourceId, operation, versionId });
+  const activeVersions = (entry: Entry<Draft, Definition>) => entry.versions.filter(({ withdrawnAt }) => withdrawnAt === null);
+  const context = (actor: Actor, connection: PostgresJsDatabase, entry: Entry<Draft, Definition>, revision = entry.draft?.revision ?? entry.revision,
+    organizationIds = entry.organizationIds, versions = activeVersions(entry)): SystemPublicationContext<Draft, Definition> => ({
+    actor, connection, resourceId: entry.id, key: entry.key, revision, entry, organizationIds, versions,
+  });
+  const authorized = async <Output>(scope: ResourceScope, run: () => Promise<Output[]>): Promise<Output[]> =>
+    await identity.activeMember(scope.organizationId, scope.memberId) ? run() : [];
+  const changeWithdrawal = async (actor: Actor, id: string, versionId: string, revision: number, withdraw: boolean) =>
+    write(actor, async (store, connection) => {
+      const entry = await find(store, id, revision);
+      const version = entry.versions.find((item) => item.id === versionId);
+      if (!version) throw new PublicationError(404, "Version not found");
+      if (withdraw === (version.withdrawnAt !== null)) return version;
+      const changed = { ...version, withdrawnAt: withdraw ? new Date() : null };
+      if (!withdraw) await hooks.validateOrganizations?.(context(actor, connection, entry, undefined, undefined, [...activeVersions(entry), changed]));
+      await store.setWithdrawn(versionId, changed.withdrawnAt);
+      await store.update(id, entry.revision, {});
+      await record(store, actor, id, withdraw ? "withdraw" : "restore", versionId);
+      return changed;
+    });
+  return {
+    async list(actor: Actor, connection?: PostgresJsDatabase) {
+      requireSystemPublicationAdmin(actor);
+      return repository(connection).entries();
+    },
+    async get(actor: Actor, id: string, connection?: PostgresJsDatabase) {
+      requireSystemPublicationAdmin(actor);
+      return (await repository(connection).entries(id))[0] ?? null;
+    },
+    async create(actor: Actor, input: { key: string; name: string; definition: Draft }) {
+      return write(actor, async (store, connection) => {
+        const name = validName(input.name), { key } = input;
+        if (!keyPattern.test(key)) throw new PublicationError(422, "Invalid resource key");
+        if (await store.keyExists(key)) throw new PublicationError(409, "Resource key already exists");
+        const id = crypto.randomUUID(), revision = 1, organizationIds: string[] = [];
+        const definition = hooks.prepareDraft ? await hooks.prepareDraft(input.definition,
+          { actor, connection, resourceId: id, key, revision, entry: null, organizationIds, versions: [] }) : input.definition;
+        await store.add({ id, key, name, enabled: true, organizationIds, revision, draft: { name, definition, revision } });
+        await record(store, actor, id, "create");
+        return find(store, id);
+      });
+    },
+    async saveDraft(actor: Actor, id: string, input: { name: string; definition: Draft; revision: number }) {
+      return write(actor, async (store, connection) => {
+        const entry = await find(store, id, input.revision);
+        const name = validName(input.name), revision = entry.revision + 1;
+        const definition = hooks.prepareDraft ? await hooks.prepareDraft(input.definition, context(actor, connection, entry, revision)) : input.definition;
+        await store.update(id, entry.revision, { draft: { name, definition, revision }, ...(entry.currentVersionId ? {} : { name }) });
+        await record(store, actor, id, "saveDraft");
+        return find(store, id);
+      });
+    },
+    async publishDraft(actor: Actor, id: string, revision: number) {
+      return write(actor, async (store, connection) => {
+        const entry = await find(store, id, revision);
+        const draft = entry.draft;
+        if (!draft) throw new PublicationError(409, "No draft to publish");
+        const latest = context(actor, connection, entry);
+        const definition = hooks.preparePublish ? await hooks.preparePublish(draft.definition, latest) : draft.definition as unknown as Definition;
+        const version: Version<Definition> = { id: crypto.randomUUID(), resourceId: id, number: (entry.versions[0]?.number ?? 0) + 1,
+          name: draft.name, definition, publishedAt: new Date(), withdrawnAt: null };
+        await hooks.validateOrganizations?.({ ...latest, versions: [version, ...latest.versions] });
+        await store.addVersion(version);
+        await store.update(id, entry.revision, { name: draft.name, currentVersionId: version.id, draft: null });
+        await record(store, actor, id, "publish", version.id);
+        return version;
+      });
+    },
+    async setOrganizations(actor: Actor, id: string, ids: OrganizationIds, revision: number) {
+      requireSystemPublicationAdmin(actor);
+      const organizationIds = ids === null ? null : [...new Set(ids)].sort();
+      if (organizationIds?.length) {
+        const invalid = () => new PublicationError(422, "Select a valid organization");
+        if (identity.directory) {
+          const known = new Set((await identity.directory.organizations(actor)).map(({ id }) => id));
+          if (organizationIds.some((organizationId) => !known.has(organizationId))) throw invalid();
+        } else {
+          try {
+            await Promise.all(organizationIds.map((organizationId) => identity.requireOrg(actor, organizationId, true)));
+          } catch (error) {
+            if (error instanceof IdentityError && error.status === 404) throw invalid();
+            throw error;
+          }
+        }
+      }
+      return write(actor, async (store, connection) => {
+        const entry = await find(store, id, revision);
+        await hooks.validateOrganizations?.(context(actor, connection, entry, undefined, organizationIds));
+        await store.update(id, entry.revision, { organizationIds });
+        await record(store, actor, id, "organizations");
+        return find(store, id);
+      });
+    },
+    async setEnabled(actor: Actor, id: string, enabled: boolean, revision: number) {
+      return write(actor, async (store, connection) => {
+        const entry = await find(store, id, revision);
+        if (entry.enabled === enabled) return entry;
+        if (enabled) await hooks.validateOrganizations?.(context(actor, connection, entry));
+        await store.update(id, entry.revision, { enabled });
+        await record(store, actor, id, "enabled");
+        return find(store, id);
+      });
+    },
+    withdraw: (actor: Actor, id: string, versionId: string, revision: number) => changeWithdrawal(actor, id, versionId, revision, true),
+    restore: (actor: Actor, id: string, versionId: string, revision: number) => changeWithdrawal(actor, id, versionId, revision, false),
+    async removeDraft(actor: Actor, id: string, revision: number) {
+      return write(actor, async (store, connection) => {
+        const entry = await find(store, id, revision);
+        if (entry.versions.length || !entry.draft) throw new PublicationError(409, "Only a never-published draft may be deleted");
+        await hooks.validateDelete?.(context(actor, connection, entry));
+        await store.update(id, entry.revision, { draft: null, deletedAt: new Date() });
+        await record(store, actor, id, "deleteDraft");
+        return { id };
+      });
+    },
+    async history(actor: Actor, id: string) {
+      requireSystemPublicationAdmin(actor);
+      const events = await repository().history(id);
+      if (!events) throw new PublicationError(404, "Resource not found");
+      return events;
+    },
+    /** Looks up one enabled, unwithdrawn version for platform dependency checks. */
+    async publishedVersion(versionId: string, connection?: PostgresJsDatabase) {
+      return (await repository(connection).published({ versionId }))[0] ?? null;
+    },
+    /** Looks up the explicit current version; withdrawal does not choose an older version. */
+    async currentVersion(resourceId: string, connection?: PostgresJsDatabase) {
+      return (await repository(connection).published({ resourceId, current: true }))[0] ?? null;
+    },
+    publishedForResource: (resourceId: string, connection?: PostgresJsDatabase) => repository(connection).published({ resourceId }),
+    async visible(scope: ResourceScope, versionId: string) {
+      return (await authorized(scope, () => repository().published({ organizationId: scope.organizationId, versionId })))[0] ?? null;
+    },
+    current: (scope: ResourceScope) => authorized(scope, () => repository().published({ organizationId: scope.organizationId, current: true })),
+    publishedTo: (scope: ResourceScope) => authorized(scope, () => repository().published({ organizationId: scope.organizationId })),
+  };
+}

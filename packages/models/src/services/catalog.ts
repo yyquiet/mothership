@@ -41,8 +41,10 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
   };
   const scope = async (actor: Actor, ids: string[] | null) => {
     if (ids === null) return null;
-    const distinct = [...new Set(ids)], known = new Set((await directory.organizations(actor)).map(org => org.id));
-    if (!distinct.length || distinct.some(id => !known.has(id))) throw new GatewayError(422, "请选择至少一个有效组织。");
+    const distinct = [...new Set(ids)];
+    if (!distinct.length) return distinct;
+    const known = new Set((await directory.organizations(actor)).map(org => org.id));
+    if (distinct.some(id => !known.has(id))) throw new GatewayError(422, "请选择有效组织。");
     return distinct;
   };
   return {
@@ -51,7 +53,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
     async create(actor: Actor, input: CreateGatewayModel) {
       if (!input.name.trim() || !input.apiKey.trim() || /[\r\n\0]/.test(input.apiKey)) throw new GatewayError(422, "请输入模型名称和有效密钥。");
       if (/^(preview|demo)\//i.test(input.alias)) throw new GatewayError(422, "演示模型标识不可用于真实模型接入。");
-      const config = validateModelConfig(input.config), organizationIds = await scope(actor, input.organizationIds);
+      const config = validateModelConfig(input.config), organizationIds = await scope(actor, input.organizationIds === undefined ? [] : input.organizationIds);
       const row = await repository.addModel({ name: input.name.trim(), alias: input.alias, config, apiKey: secrets.seal(input.apiKey), organizationIds });
       await repository.audit(actor.userId, "model.create", [row.id], { alias: row.alias, organizationIds });
       return publicModel(row);

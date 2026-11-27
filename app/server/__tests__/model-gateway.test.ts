@@ -54,6 +54,30 @@ test.skipIf(!database)("system model creation encrypts write-only credentials an
   expect((await fixture.request(app, `/api/model-gateway/models/${record.id}/enable`, { cookie: fixture.cookie, body: {} })).status).toBe(409);
 });
 
+test.skipIf(!database)("a model defaults to no authorization and explicit removal preserves the active tested revision", async () => {
+  if (!database) return;
+  const fixture = await enterpriseFixture(database.db);
+  const models = createModelsModule({ db: database.db, identity: fixture.identity, access: async () => null,
+    gateway: null, management: { secret: "test-configuration-encryption-secret", directory: fixture.identity.directory,
+      runtimeReference: () => null, runtimeScope: async () => null } });
+  const app = createApp(fixture.identity.plugin, models.plugin);
+  const cookie = fixture.cookie;
+  const created = await fixture.request(app, "/api/model-gateway/models", { cookie, body: {
+    name: "Ungranted", alias: "ungranted-" + crypto.randomUUID(), config: configuration, apiKey: "provider-secret",
+  } });
+  expect(created.status).toBe(200);
+  const record = await created.json() as { id: string; organizationIds: string[] };
+  expect(record.organizationIds).toEqual([]);
+  const [row] = await database.db.select().from(gatewayModel).where(eq(gatewayModel.id, record.id));
+  await database.db.update(gatewayModel).set({ enabled: true, activeConfig: row!.config, activeRevision: row!.revision, testedRevision: row!.revision })
+    .where(eq(gatewayModel.id, record.id));
+  expect(await models.visible(fixture.scope, record.id)).toBeNull();
+  const cleared = await fixture.request(app, `/api/model-gateway/models/${record.id}/organizations`, { cookie, method: "PATCH", body: { organizationIds: [] } });
+  expect(cleared.status).toBe(200);
+  const [updated] = await database.db.select().from(gatewayModel).where(eq(gatewayModel.id, record.id));
+  expect(updated).toMatchObject({ organizationIds: [], enabled: true, activeRevision: row!.revision, testedRevision: row!.revision });
+});
+
 test.skipIf(!database)("aggregate reporting validates dates and forbids personal query impersonation before contacting LiteLLM", async () => {
   if (!database) return;
   const fixture = await enterpriseFixture(database.db);

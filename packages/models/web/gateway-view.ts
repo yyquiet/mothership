@@ -61,8 +61,8 @@ export function canEnableCandidate(model: GatewayModel) {
 }
 
 /** Undefined denotes invalid selected scope; null denotes all active organizations. */
-export function resolveScope(mode: "all" | "selected", selected: string[]) {
-  return mode === "all" ? null : selected.length ? selected : undefined;
+export function resolveScope(mode: "none" | "all" | "selected", selected: string[]) {
+  return mode === "none" ? [] : mode === "all" ? null : selected.length ? selected : undefined;
 }
 
 /** Each platform identity has one shared quota even if it appears in multiple organizations. */

@@ -1,0 +1,76 @@
+import { and, asc, desc, eq, isNull, or, sql } from "drizzle-orm";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { systemPublicationEvent as event, systemResource as resource, systemVersion as version } from "../../db/schema";
+import type { SystemPublication, SystemResource, SystemResourceEntry, SystemResourceKind, SystemVersion } from "../../contracts";
+
+type ResourceRow = typeof resource.$inferSelect;
+
+function publicResource(row: ResourceRow): SystemResource<Date> {
+  const { id, kind, key, name, enabled, organizationIds, revision, currentVersionId, updatedAt } = row;
+  return { id, kind, key, name, enabled, organizationIds, revision, currentVersionId, updatedAt };
+}
+
+/** Stores platform resources separately from the legacy organization-owned model catalog. */
+export function createSystemPublicationRepository<Draft, Definition>(db: PostgresJsDatabase, kind: SystemResourceKind) {
+  const matches = (id?: string) => and(eq(resource.kind, kind), isNull(resource.deletedAt), id === undefined ? undefined : eq(resource.id, id));
+  const typed = (row: typeof version.$inferSelect) => row as SystemVersion<Definition, Date>;
+  return {
+    async entries(id?: string): Promise<SystemResourceEntry<Draft, Definition, Date>[]> {
+      const rows = await db.select({ resource, version }).from(resource).leftJoin(version, eq(resource.id, version.resourceId))
+        .where(matches(id)).orderBy(asc(resource.key), asc(resource.id), desc(version.number));
+      const entries = new Map<string, SystemResourceEntry<Draft, Definition, Date>>();
+      for (const row of rows) {
+        let entry = entries.get(row.resource.id);
+        if (!entry) {
+          entry = { ...publicResource(row.resource), draft: row.resource.draft as SystemResourceEntry<Draft, Definition, Date>["draft"], versions: [] };
+          entries.set(entry.id, entry);
+        }
+        if (row.version) entry.versions.push(typed(row.version));
+      }
+      return [...entries.values()];
+    },
+    async keyExists(key: string) {
+      return (await db.select({ id: resource.id }).from(resource).where(and(matches(), eq(resource.key, key))).limit(1)).length > 0;
+    },
+    add(input: Omit<typeof resource.$inferInsert, "kind">) {
+      return db.insert(resource).values({ ...input, kind });
+    },
+    update(id: string, revision: number, fields: Partial<typeof resource.$inferInsert>) {
+      return db.update(resource).set({ ...fields, revision: revision + 1, updatedAt: new Date() }).where(matches(id));
+    },
+    addVersion(input: SystemVersion<Definition, Date>) {
+      return db.insert(version).values(input);
+    },
+    setWithdrawn(versionId: string, withdrawnAt: Date | null) {
+      return db.update(version).set({ withdrawnAt }).where(eq(version.id, versionId));
+    },
+    event(input: typeof event.$inferInsert) {
+      return db.insert(event).values(input);
+    },
+    async history(id: string) {
+      const [found] = await db.select({ id: resource.id }).from(resource).where(and(eq(resource.kind, kind), eq(resource.id, id)));
+      if (!found) return null;
+      return db.select().from(event).where(eq(event.resourceId, id)).orderBy(desc(event.at), desc(event.id)).limit(100);
+    },
+    async published({ resourceId, versionId, current, organizationId }: {
+      resourceId?: string; versionId?: string; current?: boolean; organizationId?: string;
+    }): Promise<SystemPublication<Definition, Date>[]> {
+      const rows = await db.select({ resource, version }).from(resource).innerJoin(version, eq(resource.id, version.resourceId))
+        .where(and(matches(resourceId), eq(resource.enabled, true), isNull(version.withdrawnAt),
+          versionId === undefined ? undefined : eq(version.id, versionId),
+          current ? eq(version.id, resource.currentVersionId) : undefined,
+          organizationId === undefined ? undefined : or(isNull(resource.organizationIds),
+            sql`${resource.organizationIds} @> ${JSON.stringify([organizationId])}::jsonb`)))
+        .orderBy(asc(resource.key), asc(resource.id), desc(version.number));
+      return rows.map((row) => ({ resource: publicResource(row.resource), version: typed(row.version) }));
+    },
+  };
+}
+
+/** Serializes policy checks and mutations across all system kinds, including dependency changes. */
+export function systemPublicationTransaction<Output>(db: PostgresJsDatabase, run: (connection: PostgresJsDatabase) => Promise<Output>) {
+  return db.transaction(async (connection) => {
+    await connection.execute(sql`select pg_advisory_xact_lock(161605, 4)`);
+    return run(connection);
+  });
+}

@@ -10,7 +10,7 @@ const modelConfig = t.Object({ protocol: t.Union([t.Literal("openai"), t.Literal
   inputCostPerMillion: t.Number({ minimum: 0, maximum: 1_000_000_000 }), outputCostPerMillion: t.Number({ minimum: 0, maximum: 1_000_000_000 }),
   cacheReadCostPerMillion: t.Optional(t.Number({ minimum: 0, maximum: 1_000_000_000 })),
   cacheWriteCostPerMillion: t.Optional(t.Number({ minimum: 0, maximum: 1_000_000_000 })), supportsTools: t.Boolean(), supportsImages: t.Boolean() });
-const ids = t.Array(uuid, { minItems: 1, maxItems: 200 }), scope = t.Union([t.Null(), t.Array(uuid, { minItems: 1, maxItems: 10000 })]);
+const ids = t.Array(uuid, { minItems: 1, maxItems: 200 }), scope = t.Nullable(t.Array(uuid, { maxItems: 10000 }));
 const idParams = t.Object({ id: uuid });
 const modelName = t.String({ minLength: 1, maxLength: 120 });
 
@@ -32,11 +32,14 @@ export function createGatewayRoutes(identity: PublicationDependencies["identity"
     .get(path + "/models", async ({ request }) => ({ ...await service.catalog.list(await actor(request)), configured: service.configured }))
     .post(path + "/models", async ({ request, body }) => service.catalog.create(await actor(request), body), {
       body: t.Object({ name: modelName, alias: t.String({ minLength: 1, maxLength: 150, pattern: "^[A-Za-z0-9_.:/-]+$" }),
-        config: modelConfig, apiKey: t.String({ minLength: 1, maxLength: 4096 }), organizationIds: scope }),
+        config: modelConfig, apiKey: t.String({ minLength: 1, maxLength: 4096 }), organizationIds: t.Optional(scope) }),
     })
     .patch(path + "/models/:id", async ({ request, params, body }) => service.catalog.update(await actor(request), params.id, body), {
       params: idParams, body: t.Object({ name: t.Optional(modelName), config: t.Optional(modelConfig),
         apiKey: t.Optional(t.String({ maxLength: 4096 })), organizationIds: t.Optional(scope), enabled: t.Optional(t.Boolean()) }),
+    })
+    .patch(path + "/models/:id/organizations", async ({ request, params, body }) => service.catalog.update(await actor(request), params.id, body), {
+      params: idParams, body: t.Object({ organizationIds: scope }),
     })
     .post(path + "/models/:id/test", async ({ request, params }) => service.catalog.test(await actor(request), params.id), { params: idParams })
     .post(path + "/models/:id/enable", async ({ request, params }) => service.catalog.enable(await actor(request), params.id), { params: idParams })

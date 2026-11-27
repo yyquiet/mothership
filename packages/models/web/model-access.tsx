@@ -13,11 +13,11 @@ const checkStates = {
 };
 
 type EditorValues = Pick<CreateGatewayModel, "name" | "alias" | "config" | "apiKey">;
-type ScopeDraft = { mode: "all" | "selected"; selected: string[] };
+type ScopeDraft = { mode: "none" | "all" | "selected"; selected: string[] };
 type Decision = { action: "test" | "enable" | "disable"; model: GatewayModel };
 
 function scopeDraft(organizationIds: string[] | null): ScopeDraft {
-  return { mode: organizationIds === null ? "all" : "selected", selected: organizationIds ?? [] };
+  return { mode: organizationIds === null ? "all" : organizationIds.length ? "selected" : "none", selected: organizationIds ?? [] };
 }
 
 /** Mirrors the protocol endpoint when the administrator provides a base URL. */
@@ -42,7 +42,7 @@ function ScopeFields({ draft, onChange, organizations, disabled }: {
   return <fieldset className="ms-row-actions gateway-stack">
     <legend className="gateway-legend">授权范围</legend>
     <Radio.Group aria-label="授权范围" value={draft.mode} disabled={disabled} onChange={({ target }) => onChange({ ...draft, mode: target.value })}>
-      <Radio value="all">全部启用组织</Radio><Radio value="selected">指定组织</Radio>
+      <Radio value="none">无</Radio><Radio value="all">全部启用组织</Radio><Radio value="selected">指定组织</Radio>
     </Radio.Group>
     {draft.mode === "selected" && <>
       <Checkbox.Group className="gateway-options" aria-label="指定组织" value={draft.selected} disabled={disabled}
@@ -66,35 +66,30 @@ function TestDetails({ result }: { result: ModelTestResult | null }) {
   </li>)}</ul>;
 }
 
-function ModelEditor({ model, organizations, api, close }: GatewayPageProps & {
-  model?: GatewayModel; organizations: OrganizationOption[]; close: () => void;
+function ModelEditor({ model, api, close }: GatewayPageProps & {
+  model?: GatewayModel; close: () => void;
 }) {
   const client = useQueryClient();
   const [form] = Form.useForm<EditorValues>();
-  const [scope, setScope] = useState(() => scopeDraft(model?.organizationIds ?? null));
   const baseURL = Form.useWatch(["config", "baseURL"], form) as string | undefined;
   const protocol = Form.useWatch(["config", "protocol"], form) as GatewayModelConfig["protocol"] | undefined;
   const endpoint = endpointPreview(baseURL, protocol);
-  const organizationIds = resolveScope(scope.mode, scope.selected);
   const save = useMutation({ mutationFn: async (values: EditorValues) => {
-    if (organizationIds === undefined) return;
     const config = { ...values.config, model: values.config.model.trim(), baseURL: new URL(values.config.baseURL.trim()).href.replace(/\/$/, ""),
       cacheReadCostPerMillion: values.config.cacheReadCostPerMillion ?? undefined, cacheWriteCostPerMillion: values.config.cacheWriteCostPerMillion ?? undefined };
     const name = values.name.trim();
     const apiKey = values.apiKey?.trim();
     if (model) {
       const configChanged = (Object.keys(config) as (keyof GatewayModelConfig)[]).some((key) => config[key] !== model.config[key]);
-      const scopeChanged = model.organizationIds === null || organizationIds === null ? model.organizationIds !== organizationIds :
-        model.organizationIds.length !== organizationIds.length || model.organizationIds.some((id) => !organizationIds.includes(id));
-      const update = { ...(name !== model.name && { name }), ...(configChanged && { config }), ...(apiKey && { apiKey }), ...(scopeChanged && { organizationIds }) };
+      const update = { ...(name !== model.name && { name }), ...(configChanged && { config }), ...(apiKey && { apiKey }) };
       if (Object.keys(update).length) await api<GatewayModel>(`${modelsPath}/${model.id}`, "PATCH", update);
     } else {
-      const create: CreateGatewayModel = { name, alias: values.alias.trim(), config, apiKey: apiKey ?? "", organizationIds };
+      const create: CreateGatewayModel = { name, alias: values.alias.trim(), config, apiKey: apiKey ?? "" };
       await api<GatewayModel>(modelsPath, "POST", create);
     }
   }, onSuccess: close, onSettled: () => client.invalidateQueries({ queryKey: [modelsPath] }) });
   return <Modal open title={model ? "编辑模型配置" : "接入模型"} onCancel={() => { if (!save.isPending) close(); }} onOk={() => form.submit()}
-    okText={model ? "保存" : "保存为未验证"} okButtonProps={{ disabled: organizationIds === undefined }} confirmLoading={save.isPending} closable={!save.isPending}
+    okText={model ? "保存" : "保存为未验证"} confirmLoading={save.isPending} closable={!save.isPending}
     cancelButtonProps={{ disabled: save.isPending }} mask={{ closable: false }}>
     <Form form={form} layout="vertical" preserve={false} onFinish={(values) => save.mutate(values)} disabled={save.isPending}
       initialValues={{ name: model?.name, alias: model?.alias, config: model?.config ?? { protocol: "openai", contextWindow: 128000, supportsTools: false, supportsImages: false } }}>
@@ -132,7 +127,6 @@ function ModelEditor({ model, organizations, api, close }: GatewayPageProps & {
         <Form.Item name={["config", "cacheReadCostPerMillion"]} label="缓存读取单价" rules={[{ type: "number", min: 0 }]}><InputNumber min={0}/></Form.Item>
         <Form.Item name={["config", "cacheWriteCostPerMillion"]} label="缓存写入单价" rules={[{ type: "number", min: 0 }]}><InputNumber min={0}/></Form.Item>
       </div>
-      <ScopeFields draft={scope} onChange={setScope} organizations={organizations}/>
     </Form>
   </Modal>;
 }
@@ -143,7 +137,7 @@ function ModelScope({ model, organizations, api, close }: GatewayPageProps & {
   const client = useQueryClient();
   const [draft, setDraft] = useState(() => scopeDraft(model.organizationIds));
   const organizationIds = resolveScope(draft.mode, draft.selected);
-  const save = useMutation({ mutationFn: () => api<GatewayModel>(`${modelsPath}/${model.id}`, "PATCH", { organizationIds }),
+  const save = useMutation({ mutationFn: () => api<GatewayModel>(`${modelsPath}/${model.id}/organizations`, "PATCH", { organizationIds }),
     onSuccess: close, onSettled: () => client.invalidateQueries({ queryKey: [modelsPath] }) });
   return <Drawer open title={`模型授权 · ${model.name}`} onClose={() => { if (!save.isPending) close(); }}
     footer={<Space size={8} wrap><Button type="primary" disabled={organizationIds === undefined} loading={save.isPending} onClick={() => save.mutate()}>保存授权</Button>
@@ -179,7 +173,8 @@ export function ModelAccess({ api }: GatewayPageProps) {
     if (action === "test") setDetailsId(model.id);
   }, onSettled: () => client.invalidateQueries({ queryKey: [modelsPath] }) });
   const ask = (action: Decision["action"], model: GatewayModel) => { change.reset(); setDecision({ action, model }); };
-  const scopeLabel = (model: GatewayModel) => model.organizationIds === null ? "全部启用组织" : `${model.organizationIds.length} 个指定组织`;
+  const scopeLabel = (model: GatewayModel) => model.organizationIds === null ? "全部启用组织" :
+    model.organizationIds.length ? `${model.organizationIds.length} 个指定组织` : "无";
   const enableLabel = (model: GatewayModel) => !model.enabled ? "启用模型" : model.activeRevision !== model.revision ? "启用候选版本" : "重试启用";
   const decisionLabel = decision ? { test: "测试连接", enable: enableLabel(decision.model), disable: "停用模型" }[decision.action] : "";
   return <div className="gateway-stack">
@@ -212,7 +207,7 @@ export function ModelAccess({ api }: GatewayPageProps) {
         </Space> },
       ]}/>
     <Typography.Text type="secondary">测试结果只反映当时的连接和用量回传情况。模型历史用量在停用后保留。</Typography.Text>
-    {editor && <ModelEditor model={editor === "create" ? undefined : editor} organizations={organizations} api={api} close={() => setEditor(undefined)}/>}
+    {editor && <ModelEditor model={editor === "create" ? undefined : editor} api={api} close={() => setEditor(undefined)}/>}
     {scope && <ModelScope model={scope} organizations={organizations} api={api} close={() => setScope(undefined)}/>}
     <Drawer open={!!details} title={details?.name} onClose={() => setDetailsId(undefined)}>
       {details && <div className="gateway-stack">
@@ -220,7 +215,8 @@ export function ModelAccess({ api }: GatewayPageProps) {
           { key: "alias", label: "网关标识", children: details.alias },
           { key: "active", label: "服务版本", children: details.enabled ? `v${details.activeRevision}` : "未启用" },
           { key: "candidate", label: "候选版本", children: <Space size={8} wrap>v{details.revision} <CandidateTag model={details}/></Space> },
-          { key: "scope", label: "授权范围", children: scopeLabel(details) },
+          { key: "scope", label: "授权范围", children: <Space size={8} wrap>{scopeLabel(details)}
+            <Button type="link" disabled={!configured} onClick={() => { setDetailsId(undefined); setScope(details); }}>授权</Button></Space> },
           { key: "price", label: "候选输入 / 输出单价", children: `${currency(details.config.inputCostPerMillion)} / ${currency(details.config.outputCostPerMillion)}（每百万 Tokens）` },
         ]}/>
         <Typography.Title level={5} className="ms-subheading">最近测试结果</Typography.Title>

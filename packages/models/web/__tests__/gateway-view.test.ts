@@ -25,6 +25,7 @@ describe("model gateway view rules", () => {
   });
 
   test("only writes selected organizations when scope requires them", () => {
+    expect(resolveScope("none", ["org-a"])).toEqual([]);
     expect(resolveScope("all", ["org-a", "org-b"])).toBeNull();
     expect(resolveScope("selected", ["org-a", "org-b"])).toEqual(["org-a", "org-b"]);
     expect(resolveScope("selected", [])).toBeUndefined();

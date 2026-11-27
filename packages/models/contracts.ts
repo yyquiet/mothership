@@ -87,5 +87,5 @@ export interface CreateGatewayModel {
   alias: string;
   config: GatewayModelConfig;
   apiKey: string;
-  organizationIds: string[] | null;
+  organizationIds?: string[] | null;
 }

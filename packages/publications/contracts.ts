@@ -1,0 +1,60 @@
+/** Organizational access: null grants every active organization; [] grants none. */
+export type OrganizationIds = string[] | null;
+
+/** Kinds owned and administered by the platform. */
+export type SystemResourceKind = "skill" | "mcp" | "agent";
+
+/** System resource keys are URL and filesystem friendly; domains may impose stricter rules. */
+export const systemResourceKeyPattern = "^[a-z][a-z0-9_-]{0,63}$";
+
+/** Stable identity and current policy of a platform resource. */
+export type SystemResource<Stamp = string> = {
+  id: string;
+  kind: SystemResourceKind;
+  key: string;
+  name: string;
+  enabled: boolean;
+  organizationIds: OrganizationIds;
+  revision: number;
+  currentVersionId: string | null;
+  updatedAt: Stamp;
+};
+
+/** Unpublished candidate; this revision changes only when candidate configuration changes. */
+export type SystemDraft<Definition> = { name: string; definition: Definition; revision: number };
+
+/** Immutable publication contents plus the version's current withdrawal state. */
+export type SystemVersion<Definition, Stamp = string> = {
+  id: string;
+  resourceId: string;
+  number: number;
+  name: string;
+  definition: Definition;
+  publishedAt: Stamp;
+  withdrawnAt: Stamp | null;
+};
+
+/** Administration view of a resource and its versions, ordered newest first. */
+export type SystemResourceEntry<Draft, Definition = Draft, Stamp = string> = SystemResource<Stamp> & {
+  draft: SystemDraft<Draft> | null;
+  versions: SystemVersion<Definition, Stamp>[];
+};
+
+/** A published version together with the current resource policy. */
+export type SystemPublication<Definition, Stamp = string> = {
+  resource: SystemResource<Stamp>;
+  version: SystemVersion<Definition, Stamp>;
+};
+
+/** Audit operations include legacy audience edits carried over during migration. */
+export type SystemPublicationOperation = "create" | "saveDraft" | "publish" | "organizations" | "enabled" | "withdraw" | "restore" | "deleteDraft" | "audience";
+
+/** An administrative action recorded against the stable resource ID. */
+export type SystemPublicationEvent<Stamp = string> = {
+  id: string;
+  resourceId: string;
+  versionId: string | null;
+  userId: string;
+  operation: SystemPublicationOperation;
+  at: Stamp;
+};

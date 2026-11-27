@@ -5,6 +5,7 @@
   "description": "企业资源版本、受众和发布记录",
   "exports": {
     ".": "./src/index.ts",
+    "./contracts": "./contracts.ts",
     "./web": "./web/index.tsx"
   },
   "dependencies": {
