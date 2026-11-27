@@ -1,3 +1,4 @@
+import { isModelTestVerified } from "../contracts";
 import type { BudgetPeriod, GatewayModel, GatewaySettings, OrganizationOption, QuotaAccount, UsageReport } from "../contracts";
 
 export const gatewayPath = "/api/model-gateway";
@@ -42,13 +43,14 @@ export interface UsageFilter {
 }
 
 export const gatewayTimeZone = "Asia/Shanghai";
-const moneyFormat = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 8 });
+const moneyFormat = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", maximumFractionDigits: 8 });
 const countFormat = new Intl.NumberFormat("zh-CN");
 const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: gatewayTimeZone, year: "numeric", month: "2-digit", day: "2-digit" });
 const gatewayTimeFormat = new Intl.DateTimeFormat("zh-CN", {
   timeZone: gatewayTimeZone, year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 });
 
+/** The platform displays RMB at the configured 1:1 numeric convention, without foreign exchange. */
 export const currency = (amount: number) => moneyFormat.format(amount);
 export const count = (amount: number) => countFormat.format(amount);
 export const gatewayDay = (date = new Date()) => dayFormat.format(date);
@@ -56,7 +58,7 @@ export const gatewayTime = (date: string) => Number.isFinite(Date.parse(date)) ?
 
 /** Avoid replacing the serving revision until the candidate has a successful connection test. */
 export function canEnableCandidate(model: GatewayModel) {
-  return model.testStatus === "verified" && model.testResult?.ok === true &&
+  return model.testStatus === "verified" && isModelTestVerified(model.config, model.testResult) &&
     (!model.enabled || model.activeRevision !== model.revision || !!model.lastError);
 }
 

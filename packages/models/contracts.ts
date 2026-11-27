@@ -32,7 +32,7 @@ export interface GatewayModel {
 /** Connection tests report each executed capability separately, without leaking upstream errors. */
 export interface ModelTestResult {
   ok: boolean;
-  checks: { id: "connection" | "completion" | "stream" | "usage"; status: "passed" | "failed" | "skipped"; message?: string }[];
+  checks: { id: "connection" | "completion" | "stream" | "usage" | "tools" | "toolResult"; status: "passed" | "failed" | "skipped"; message?: string }[];
   testedAt: string;
 }
 
@@ -64,7 +64,7 @@ export interface QuotaAccount {
 /** Default budget is inherited only by accounts without an explicit configuredBudget. */
 export interface GatewaySettings { id: string; defaultBudget: number }
 
-/** Aggregate metrics contain only settled known usage; pending counts disclose incomplete settlement. */
+/** Settled amounts retain LiteLLM numeric values and display as RMB 1:1; pending counts disclose incomplete settlement. */
 export interface UsageTotals { spend: number; inputTokens: number; outputTokens: number; requests: number; pending: number }
 
 /** One organization, model or platform account bucket in an aggregate report. */
@@ -88,4 +88,10 @@ export interface CreateGatewayModel {
   config: GatewayModelConfig;
   apiKey: string;
   organizationIds?: string[] | null;
+}
+
+/** Candidate verification includes the capabilities declared by this configuration. */
+export function isModelTestVerified(config: GatewayModelConfig, result: ModelTestResult | null): boolean {
+  const required = ["connection", "completion", "stream", "usage", ...(config.supportsTools ? ["tools", "toolResult"] : [])];
+  return result?.ok === true && required.every(id => result.checks.some(check => check.id === id && check.status === "passed"));
 }

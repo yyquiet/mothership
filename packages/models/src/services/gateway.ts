@@ -67,8 +67,10 @@ export function createManagedModelService(deps: PublicationDependencies & { gate
     },
     /** Reconciles revocations even when the affected DSH no longer polls its manifest. */
     async reconcile() {
-      await runtime.refresh();
-      for (const row of await repository.models()) if (row.lastError === syncMessage()) await repository.updateModel(row.id, { lastError: null });
+      const outcomes = await Promise.allSettled([runtime.refresh(), catalog.reconcileDeletions()]);
+      if (outcomes[0].status === "fulfilled")
+        for (const row of await repository.models()) if (row.lastError === syncMessage()) await repository.updateModel(row.id, { lastError: null });
+      if (outcomes.some(result => result.status === "rejected")) throw new GatewayError(503, syncMessage());
     },
   };
 }

@@ -1,4 +1,5 @@
-import { boolean, integer, jsonb, numeric, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { boolean, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { organization } from "@mothership/identity/db";
 import type { GatewayModelConfig, ModelTestResult } from "../contracts";
 
@@ -10,15 +11,16 @@ export const modelGrant = pgTable("model_grants", {
 
 /** Platform model candidates never overwrite the last enabled provider configuration. */
 export const gatewayModel = pgTable("gateway_models", {
-  id: uuid().primaryKey().defaultRandom(), name: text().notNull(), alias: text().notNull().unique(),
+  id: uuid().primaryKey().defaultRandom(), name: text().notNull(), alias: text().notNull(),
   config: jsonb().$type<GatewayModelConfig>().notNull(), apiKey: text("api_key_ciphertext").notNull(),
   activeConfig: jsonb("active_config").$type<GatewayModelConfig>(), activeApiKey: text("active_api_key_ciphertext"),
   revision: integer().notNull().default(1), activeRevision: integer("active_revision"), testedRevision: integer("tested_revision"),
   enabled: boolean().notNull().default(false), organizationIds: jsonb("organization_ids").$type<string[] | null>(),
   testResult: jsonb("test_result").$type<ModelTestResult>(), lastError: text("last_error"),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }), deletionPending: boolean("deletion_pending").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, table => [uniqueIndex("gateway_models_active_alias_unique").on(table.alias).where(sql`${table.deletedAt} is null`)]);
 
 /** A baseline restores allowance without deleting or resetting LiteLLM's lifetime spend. */
 export const gatewayAccount = pgTable("gateway_accounts", {

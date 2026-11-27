@@ -81,9 +81,6 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
     expect(quotaResponse.status).toBe(200);
     const { accounts } = await quotaResponse.json() as { accounts: { id: string; accountId: string }[] };
     const quota = accounts.find(account => account.accountId === member.id)!;
-    const adminQuota = accounts.find(account => account.accountId === fixture.actor.userId)!;
-    expect((await fixture.request(app, "/api/model-gateway/quotas/batch", { method: "PATCH", cookie: fixture.cookie,
-      body: { ids: [adminQuota.id], budget: 1000 } })).status).toBe(200);
     const created = await fixture.request(app, "/api/model-gateway/models", { cookie: fixture.cookie, body: {
       name: "Gateway live " + crypto.randomUUID(), alias: "live-" + crypto.randomUUID(), apiKey: "gateway-provider-only", organizationIds: null,
       config: { protocol: "openai", baseURL: `http://host.docker.internal:${provider.port}/v1`, model: "gateway-fixture", contextWindow: 4096,
@@ -95,6 +92,9 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
     const tested = await fixture.request(app, `/api/model-gateway/models/${id}/test`, { cookie: fixture.cookie, body: {} });
     expect(tested.status).toBe(200);
     expect(await tested.json()).toMatchObject({ ok: true });
+    const adminUsage = await (await fixture.request(app, "/api/model-gateway/mine", { cookie: fixture.cookie })).json();
+    expect(adminUsage.quota).toMatchObject({ budget: 0, used: 0 });
+    expect(adminUsage.report.totals).toMatchObject({ spend: 0, requests: 0 });
     expect((await fixture.request(app, `/api/model-gateway/models/${id}/enable`, { cookie: fixture.cookie, body: {} })).status).toBe(200);
     const issue = async (reference: string) => (await models.runtime!(scopes.get(reference)!, new Request("http://localhost/runtime", {
       headers: { Authorization: "Bearer " + reference },
@@ -107,7 +107,9 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
       bearer: key, body: { model: model.alias, messages: [{ role: "user", content: "OK" }], ...body },
     });
     const beforeDenied = providerCalls;
-    expect((await complete(keyOne)).status).toBe(403);
+    const zeroBudget = await complete(keyOne);
+    expect(zeroBudget.status).toBe(429);
+    expect(await zeroBudget.json()).toMatchObject({ error: { code: "insufficient_quota", type: "insufficient_quota" } });
     expect(providerCalls).toBe(beforeDenied);
     expect((await fixture.request(app, "/api/model-gateway/quotas/batch", { method: "PATCH", cookie: fixture.cookie,
       body: { ids: [quota.id], budget: 3 } })).status).toBe(200);
@@ -134,7 +136,9 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
     expect(catalog.models.find(item => item.id === id)).toMatchObject({ enabled: true, activeRevision: 1, revision: 2 });
     await settled(async () => await native.userSpend("mothership:" + member.id) >= 4 &&
       (await native.usage({ from: new Date(Date.now() - 60_000).toISOString(), to: new Date().toISOString(), userId: "mothership:" + member.id })).some(row => row.spend === 4));
-    expect((await complete(keyTwo)).status).toBe(429);
+    const exhausted = await complete(keyTwo);
+    expect(exhausted.status).toBe(429);
+    expect(await exhausted.json()).toMatchObject({ error: { code: "insufficient_quota" } });
     expect((await fixture.request(app, "/api/model-gateway/quotas/reset", { cookie: fixture.cookie, body: { ids: [quota.id] } })).status).toBe(200);
     const ownBefore = await (await fixture.request(app, "/api/model-gateway/mine", { cookie: memberCookie })).json() as {
       quota: { used: number; remaining: number; resetCount: number }; report: { totals: { spend: number } };
@@ -177,7 +181,7 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
       body: { organizationIds: [fixture.scope.organizationId] } })).status).toBe(200);
     expect((await complete(keyTwo)).status).toBe(403);
     expect((await fixture.request(app, `/api/model-gateway/quotas/${quota.id}/rotate`, { cookie: fixture.cookie, body: {} })).status).toBe(200);
-    expect((await complete(keyOne)).status).toBe(403);
+    expect((await complete(keyOne)).status).toBe(401);
     const rotated = await issue("workspace-one");
     expect(rotated).not.toBe(keyOne);
     scopes.delete("workspace-one");

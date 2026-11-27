@@ -1,6 +1,6 @@
 {
-  "id": "1b8c08b3-e2f6-498a-a40e-d2bfb0aca05a",
-  "prevId": "4c23c0ac-05aa-400f-a5c6-2b4fa9477485",
+  "id": "4c23c0ac-05aa-400f-a5c6-2b4fa9477485",
+  "prevId": "5ff6faa8-403a-4f87-b62d-e0799d96dac9",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -623,105 +623,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.mcp_configs": {
-      "name": "mcp_configs",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "resource_id": {
-          "name": "resource_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "draft_revision": {
-          "name": "draft_revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "ciphertext": {
-          "name": "ciphertext",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "tested": {
-          "name": "tested",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "diagnostic": {
-          "name": "diagnostic",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "mcp_configs_resource_id_draft_revision_unique": {
-          "name": "mcp_configs_resource_id_draft_revision_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "resource_id",
-            "draft_revision"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.mcp_tool_leases": {
-      "name": "mcp_tool_leases",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "reap_after": {
-          "name": "reap_after",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "mcp_tool_leases_reap_after_index": {
-          "name": "mcp_tool_leases_reap_after_index",
-          "columns": [
-            {
-              "expression": "reap_after",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.gateway_accounts": {
       "name": "gateway_accounts",
       "schema": "",
@@ -1077,6 +978,19 @@
           "primaryKey": false,
           "notNull": false
         },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "deletion_pending": {
+          "name": "deletion_pending",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -1092,18 +1006,27 @@
           "default": "now()"
         }
       },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "gateway_models_alias_unique": {
-          "name": "gateway_models_alias_unique",
-          "nullsNotDistinct": false,
+      "indexes": {
+        "gateway_models_active_alias_unique": {
+          "name": "gateway_models_active_alias_unique",
           "columns": [
-            "alias"
-          ]
+            {
+              "expression": "alias",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"gateway_models\".\"deleted_at\" is null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false

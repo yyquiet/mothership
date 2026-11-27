@@ -61,9 +61,10 @@ test.skipIf(!url || !key)("pinned LiteLLM executes both protocols and shares spe
     return response.json();
   };
   try {
-    const openaiTest = await client.testModel({ ...openai, userId: adminId });
+    await client.setUser({ userId: adminId, budget: 0 });
+    const openaiTest = await client.testModel({ ...openai, actorId: adminId, revision: 1 });
     expect(openaiTest).toMatchObject({ ok: true, checks: ["connection", "completion", "stream", "usage"].map((id) => ({ id, status: "passed" })) });
-    const anthropicTest = await client.testModel({ ...anthropic, userId: adminId });
+    const anthropicTest = await client.testModel({ ...anthropic, actorId: adminId, revision: 1 });
     expect(anthropicTest).toMatchObject({ ok: true, checks: ["connection", "completion", "stream", "usage"].map((id) => ({ id, status: "passed" })) });
     expect(calledPaths).toEqual(["/provider/v1/chat/completions", "/provider/v1/messages"]);
     await client.upsertModel(openai);
@@ -81,7 +82,6 @@ test.skipIf(!url || !key)("pinned LiteLLM executes both protocols and shares spe
     const managementDenied = await fetch(new URL("../v2/user/info", baseURL), { headers: { Authorization: `Bearer ${first}` } });
     expect(managementDenied.ok).toBe(false);
     await managementDenied.body?.cancel();
-    await expect(run(first, "unlisted-model")).rejects.toBeDefined();
 
     let spend = 0;
     let rows = await client.usage({ from, to: new Date().toISOString(), userId });
@@ -97,21 +97,27 @@ test.skipIf(!url || !key)("pinned LiteLLM executes both protocols and shares spe
       expect.objectContaining({ userId, model: openai.alias, organizationId: "org-two", inputTokens: 3, outputTokens: 1, spend: expect.closeTo(0.000017, 12) }),
     ]);
     const adminRows = await client.usage({ from, to: new Date().toISOString(), userId: adminId });
-    expect(adminRows).toHaveLength(2);
-    expect(adminRows.every((row) => row.userId === adminId && row.model.startsWith("mothership-test-") && row.spend === 0.000011)).toBe(true);
+    expect(adminRows).toHaveLength(0);
+    expect(await client.userSpend(adminId)).toBe(0);
+    const systemRows = (await client.usage({ from, to: new Date().toISOString() })).filter(row => row.test?.actorId === adminId);
+    expect(systemRows).toHaveLength(2);
+    expect(systemRows.every((row) => row.userId === "default_user_id" && row.model.startsWith("mothership-test-") && row.spend === 0.000011)).toBe(true);
+    expect(systemRows.map(row => row.test?.modelId).sort()).toEqual([openai.id, anthropic.id].sort());
+    expect(systemRows.every(row => row.test?.revision === 1)).toBe(true);
     const modelList = await fetch(new URL("models", baseURL), { headers: { Authorization: `Bearer ${key}` } });
     const listed = await modelList.json() as { data: { id: string }[] };
-    expect(listed.data.filter((item) => adminRows.some((row) => row.model === item.id))).toEqual([]);
+    expect(listed.data.filter((item) => systemRows.some((row) => row.model === item.id))).toEqual([]);
 
-    const pageParams = new URLSearchParams({ user_id: adminId, page_size: "1", sort_order: "asc",
+    const pageParams = new URLSearchParams({ user_id: userId, page_size: "1", sort_order: "asc",
       start_date: from.slice(0, 19).replace("T", " "), end_date: new Date(Date.now() + 1_000).toISOString().slice(0, 19).replace("T", " ") });
     const fetchPage = async (page: number) => {
       pageParams.set("page", String(page));
       const response = await fetch(new URL(`../spend/logs/v2?${pageParams}`, baseURL), { headers: { Authorization: `Bearer ${key}` } });
       return response.json();
     };
-    expect(await fetchPage(1)).toMatchObject({ total: 2, data: [{ request_id: adminRows[0]!.id }] });
-    expect(await fetchPage(2)).toMatchObject({ total: 2, data: [{ request_id: adminRows[1]!.id }] });
+    expect(await fetchPage(1)).toMatchObject({ total: 2, data: [{ request_id: rows[0]!.id }] });
+    expect(await fetchPage(2)).toMatchObject({ total: 2, data: [{ request_id: rows[1]!.id }] });
+    await expect(run(first, "unlisted-model")).rejects.toBeDefined();
 
     await client.setUser({ userId, budget: 0.00001 });
     expect(await client.userSpend(userId)).toBeCloseTo(0.000034, 10);

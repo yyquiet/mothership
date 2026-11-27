@@ -119,3 +119,63 @@ test("a provider error inside a successful SSE response is replaced without drop
   expect(text).toContain("LiteLLM completion stream failed");
   expect(text).not.toContain("provider-secret");
 });
+
+test("connection tests explain rate limits safely instead of reporting a generic connection failure", async () => {
+  using server = withProxy((path, request) => {
+    if (request.method === "PATCH") return new Response(null, { status: 404 });
+    if (path === "/proxy/key/generate") return Response.json({ key: "probe-key" });
+    if (path === "/proxy/v1/chat/completions") return Response.json({ error: { message: "provider-secret" } }, { status: 429 });
+    return Response.json({});
+  });
+  const result = await server.client.testModel({ ...model, actorId: "account", revision: 1 });
+  expect(result).toMatchObject({ ok: false, checks: [
+    expect.objectContaining({ id: "connection", status: "failed", message: expect.stringContaining("429") }),
+    expect.anything(), expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+  ] });
+  expect(JSON.stringify(result)).not.toContain("provider-secret");
+});
+
+test("native model removal accepts the pinned missing-row response but preserves other management failures", async () => {
+  let calls = 0;
+  using server = withProxy(() => Response.json({ error: { message: calls++ === 0 ?
+    "{'error': 'Model with id=candidate-id not found in db'}" : "Permission denied" } }, { status: 400 }));
+  await expect(server.client.deleteModel("candidate-id")).resolves.toBeUndefined();
+  await expect(server.client.deleteModel("candidate-id")).rejects.toMatchObject({ status: 400 });
+});
+
+test("model probes use only the server system identity and accept valid reasoning output", async () => {
+  const auth: (string | null)[] = [];
+  let input: Record<string, unknown> | undefined;
+  let generatedKeys = 0;
+  using server = withProxy(async (path, request) => {
+    if (request.method === "PATCH") return new Response(null, { status: 404 });
+    if (path === "/proxy/key/generate") { generatedKeys++; return Response.json({ key: "probe-key" }); }
+    if (path === "/proxy/v1/chat/completions") {
+      auth.push(request.headers.get("authorization")); input = await request.json();
+      return new Response('data: {"choices":[{"delta":{"reasoning_content":"A valid inference"}}]}\n\n' +
+        'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\n' + 'data: [DONE]\n\n',
+        { headers: { "Content-Type": "text/event-stream" } });
+    }
+    return Response.json({});
+  });
+  const result = await server.client.testModel({ ...model, config: { ...model.config, supportsTools: false }, actorId: "platform-admin", revision: 1 });
+  expect(result.ok).toBe(true);
+  expect(auth).toEqual(["Bearer master-secret"]);
+  expect(generatedKeys).toBe(0);
+  expect(input).not.toHaveProperty("user");
+  expect(input).toMatchObject({ metadata: { spend_logs_metadata: { mothershipPurpose: "model_connection_test",
+    mothershipActorId: "platform-admin", mothershipModelId: model.id, mothershipModelRevision: 1 } } });
+  expect(JSON.stringify(result)).not.toContain("master-secret");
+});
+
+test("native budget denials keep quota semantics while rate limits stay distinct and upstream text stays private", async () => {
+  for (const type of ["insufficient_quota", "budget_exceeded", "rate_limit_error"]) {
+    using server = withProxy(() => Response.json({ error: { type, code: type, message: "provider-secret" } }, { status: 429 }));
+    const response = await server.client.complete({}, "fixture", AbortSignal.timeout(1000));
+    expect(response.status).toBe(429);
+    const body = await response.json();
+    if (type === "rate_limit_error") expect(body.error.code).toBe("rate_limit_exceeded");
+    else expect(body.error.code).toBe("insufficient_quota");
+    expect(JSON.stringify(body)).not.toContain("provider-secret");
+  }
+});

@@ -25,7 +25,7 @@
 ./scripts/stack status all
 ```
 
-打开 `http://localhost:5173`，账号查看本机 `deploy/app.env` 中的 `ADMIN_EMAIL` / `ADMIN_PASSWORD`。初始密码随机生成，不输出到终端。系统管理员通过「用户管理」邀请注册，可暂不分配组织或同时加入一个组织；组织管理员通过「成员管理」邀请加入本组织。邀请链接手工分享，未配置邮件发送服务。登录后创建组织，在系统管理「模型网关」接入模型、测试通过后启用并授权组织，再设置账号预算、发布企业资源和分配成员工作台。模型目录初始为空，默认费用预算为 0；部署不会自动创建组织、模型或开放额度。接入只支持 OpenAI 兼容 Chat Completions 和 Anthropic Messages，供应商地址、模型 ID、密钥及 USD / 百万 Tokens 单价都在管理页维护。
+打开 `http://localhost:5173`，账号查看本机 `deploy/app.env` 中的 `ADMIN_EMAIL` / `ADMIN_PASSWORD`。初始密码随机生成，不输出到终端。系统管理员通过「用户管理」邀请注册，可暂不分配组织或同时加入一个组织；组织管理员通过「成员管理」邀请加入本组织。邀请链接手工分享，未配置邮件发送服务。登录后创建组织，在系统管理「模型网关」接入模型，使用系统身份测试通过后启用并授权组织，再为使用 DSH 的账号设置预算、发布企业资源和分配成员工作台。金额在上层按人民币元展示，与 LiteLLM 金额数值按 1:1 对应，不做汇率换算。模型目录初始为空，默认费用预算为 0；部署不会自动创建组织、模型或开放额度。接入只支持 OpenAI 兼容 Chat Completions 和 Anthropic Messages，供应商地址、模型 ID、密钥及 元 / 百万 Tokens 单价都在管理页维护。
 
 部署不包含模拟模型或演示 MCP。旧 `MODEL_*` 配置不再生成静态 LiteLLM 模型，`LITELLM_MODELS` 仅供旧模块兼容，不控制系统目录。沿用旧演示环境时清理 `COMPOSE_PROFILES`、`DEMO_PORT` 和演示 MCP 配置，运行 configure 后按管理页重新接入真实模型。定制 Agent 不再选择或覆盖模型，沿用 DSH 当前模型。`preview/`、`demo/` 模型别名不可创建。MCP 在系统资源管理页在线配置，旧静态端点配置不再使用；旧 MCP 需重新保存、测试和发布后才能调用。
 
@@ -126,13 +126,13 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 
 升级前备份数据库、Skill 制品、Cluster 和节点卷及私有配置，安排维护窗口。保留现有密钥与卷标识，执行 `./scripts/stack configure`。重建匹配当前源码的 Cluster、DSH 和 MCP runner 镜像、导入节点并补齐内置资源（`./scripts/stack up deps`），复验持久化。完整模式运行 `./scripts/stack up all`；源码模式运行 `bun run dev:stack`，两者均执行数据库迁移。升级保留已有工作台标识及其数据目录。
 
-LiteLLM 固定使用 1.93.0，由独立 `litellm-db` 保存模型、虚拟 Key、账号累计费用和用量日志；数据库不映射主机端口。升级此网关需先运行 configure 生成缺失的数据库密码和加密盐，再启动新数据库、网关，执行控制层迁移并重建 DSH 镜像。不要只升级控制层代码。禁止清空 LiteLLM 的累计 spend 或只恢复一边数据库：额度重置使用控制层基线与原生累计值相减，原生计数回退时服务会拒绝发放额度。备份和恢复须协调停写、同时包含控制层 PostgreSQL、LiteLLM PostgreSQL 及原 `BETTER_AUTH_SECRET` / `LITELLM_SALT_KEY` / 数据库凭据。
+LiteLLM 固定使用 1.93.0，Compose 同时只读挂载 `deploy/litellm.yaml` 和 `deploy/litellm_compat.py`；回调自动处理 DeepSeek Anthropic 普通客户端工具的协议兼容，修改后需重建网关容器加载。由独立 `litellm-db` 保存模型、虚拟 Key、账号累计费用和用量日志；数据库不映射主机端口。升级此网关需先运行 configure 生成缺失的数据库密码和加密盐，再启动新数据库、网关，执行控制层迁移并重建 DSH 镜像。不要只升级控制层代码。禁止清空 LiteLLM 的累计 spend 或只恢复一边数据库：额度重置使用控制层基线与原生累计值相减，原生计数回退时服务会拒绝发放额度。备份和恢复须协调停写、同时包含控制层 PostgreSQL、LiteLLM PostgreSQL 及原 `BETTER_AUTH_SECRET` / `LITELLM_SALT_KEY` / 数据库凭据。
 
 客户端断开或撤权只停止模型结果交付，已接受请求由后台继续读取并结算，最多等待上游 10 分钟；此期间仍可能产生费用。维护停机前应安排已接受模型请求完成，以免平台进程中断时无法取得终结用量。故障期间的缺失用量需与供应商账单核对。
 
-备份 LiteLLM 可使用 `docker compose ... exec -T litellm-db pg_dump -U litellm -Fc litellm`；供应商配置与 Key 在数据库中加密，私有密钥需独立安全保存。连接、流式回复和用量计费均可从「模型网关」测试；暂停 / 预算不足时优先检查账号预算和同步错误。LiteLLM 费用及日志异步入账，短时间并发或正在执行的请求可能超出预算；不要将界面余额解释为精确预扣费。
+备份 LiteLLM 可使用 `docker compose ... exec -T litellm-db pg_dump -U litellm -Fc litellm`；供应商配置与 Key 在数据库中加密，私有密钥需独立安全保存。连接、流式回复和用量计费均可从「模型网关」测试，测试通过后台的系统身份执行，产生的供应商费用归系统测试，不消耗个人配额；DSH 正常调用前需在个人配额设置预算；暂停 / 预算不足时优先检查账号预算和同步错误。LiteLLM 费用及日志异步入账，短时间并发或正在执行的请求可能超出预算；不要将界面余额解释为精确预扣费。
 
-Skill 制品必须与控制层 PostgreSQL 协调停写并同时备份、恢复，不能仅恢复摘要清单。完整模式备份 `SKILL_ARTIFACT_VOLUME`，源码模式备份 `MOTHERSHIP_SKILL_ARTIFACT_DIR`。迁移 `0012` 将原组织资源转为系统资源并保守收窄授权；`0013` 增加 MCP 加密配置与持久租约。升级后核查原指定成员资源（默认无授权），旧 MCP 需重新配置；key 冲突及版本兼容见[系统资源](../arch/system-resources.md)。
+Skill 制品必须与控制层 PostgreSQL 协调停写并同时备份、恢复，不能仅恢复摘要清单。完整模式备份 `SKILL_ARTIFACT_VOLUME`，源码模式备份 `MOTHERSHIP_SKILL_ARTIFACT_DIR`。迁移 `0013` 将原组织资源转为系统资源并保守收窄授权；`0014` 增加 MCP 加密配置与持久租约。升级后核查原指定成员资源（默认无授权），旧 MCP 需重新配置；key 冲突及版本兼容见[系统资源](../arch/system-resources.md)。
 
 备份 PostgreSQL 可使用 `docker compose ... exec -T postgres pg_dump -U mothership -Fc <数据库名>`。Cluster SQLite 和 OpenSandbox SQLite 使用在线一致性备份，或停止写入后连同其 WAL 一起复制；节点 Docker 数据必须先停止节点，再备份整个 Docker 卷和工作区卷。恢复时同时还原数据库、节点 Docker 数据、OpenSandbox SQLite 与原密钥，避免逻辑绑定指向已不存在的容器。
 

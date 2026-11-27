@@ -7,7 +7,7 @@ afterAll(() => database?.client.end());
 
 test.skipIf(!database)("migration keeps identities and definitions, narrows audiences, and preserves withdrawal of current", async () => {
   if (!database) return;
-  const sql = await Bun.file(new URL("../../drizzle/0012_system_publications.sql", import.meta.url)).text();
+  const sql = await Bun.file(new URL("../../drizzle/0013_system_publications.sql", import.meta.url)).text();
   const statements = sql.split("--> statement-breakpoint");
   const first = statements.findIndex((statement) => statement.includes("WITH ranked AS"));
   expect(first).toBeGreaterThan(0);

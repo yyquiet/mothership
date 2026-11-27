@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { gatewayAccount, gatewayAudit, gatewayCredential, gatewayModel, gatewaySettings } from "../../db/schema";
 import { GatewayError } from "../gateway-types";
@@ -10,9 +10,9 @@ export type CredentialRow = typeof gatewayCredential.$inferSelect;
 /** All reads and writes are limited to tables owned by the models package. */
 function createGatewayDataRepository(db: PostgresJsDatabase) {
   return {
-    models: () => db.select().from(gatewayModel).orderBy(gatewayModel.createdAt),
+    models: (includeDeleted = false) => db.select().from(gatewayModel).where(includeDeleted ? undefined : isNull(gatewayModel.deletedAt)).orderBy(gatewayModel.createdAt),
     async model(id: string): Promise<ModelRow | null> { return (await db.select().from(gatewayModel).where(eq(gatewayModel.id, id)))[0] ?? null; },
-    async byAlias(alias: string): Promise<ModelRow | null> { return (await db.select().from(gatewayModel).where(eq(gatewayModel.alias, alias)))[0] ?? null; },
+    async byAlias(alias: string): Promise<ModelRow | null> { return (await db.select().from(gatewayModel).where(and(eq(gatewayModel.alias, alias), isNull(gatewayModel.deletedAt))))[0] ?? null; },
     async addModel(input: typeof gatewayModel.$inferInsert) {
       const [row] = await db.insert(gatewayModel).values(input).onConflictDoNothing().returning();
       if (!row) throw new GatewayError(409, "网关标识已存在。");

@@ -51,7 +51,7 @@ function QuotaDecision({ action, api, close }: GatewayPageProps & { action: Quot
     okButtonProps={{ disabled: adjusting && !valid || action.kind === "reset" && !!save.error, danger: action.kind === "pause" || action.kind === "rotate" || action.kind === "reset" }}>
     <section className="gateway-stack">
       {save.error && <Alert type="error" showIcon title={save.error.message} description={action.kind === "reset" ? "请关闭窗口并检查最新的额度与同步状态，再决定是否重新重置。" : undefined}/>}
-      {adjusting && <div className="gateway-field"><label htmlFor="model-gateway-budget">月预算（USD）</label>
+      {adjusting && <div className="gateway-field"><label htmlFor="model-gateway-budget">月预算（元）</label>
         <InputNumber id="model-gateway-budget" className="ms-full-width" min={0} max={1_000_000_000} value={budget} onChange={setBudget} disabled={save.isPending}/>
         <Typography.Text type="secondary">0 表示禁止调用；预算变更即时应用。</Typography.Text></div>}
       {action.kind === "default" && <Typography.Text>适用于继承默认值的账号（当前 {action.count} 个）及新账号。已单独设置的预算保持原值。</Typography.Text>}
@@ -132,7 +132,7 @@ export function PersonalQuotas({ api }: GatewayPageProps) {
           <Button type="link" onClick={() => setDetailsId(account.id)}>详情</Button>
         </Space> },
       ]}/>
-    <Typography.Text type="secondary">额度以 USD 计算，跨组织共享。每月 1 日 00:00（北京时间）自动重置，余额不结转。</Typography.Text>
+    <Typography.Text type="secondary">额度单位为元，跨组织共享，不做汇率换算。每月 1 日 00:00（北京时间）自动重置，余额不结转。</Typography.Text>
     <Drawer open={!!details} title={details ? `个人配额 · ${details.name}` : "个人配额"} onClose={() => setDetailsId(undefined)}>
       {details && <div className="gateway-stack">
         {details.syncError && <Alert type="error" showIcon title="访问设置同步失败" description={details.syncError}

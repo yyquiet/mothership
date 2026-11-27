@@ -110,7 +110,7 @@ function UsageResults({ report, filter, choices }: { report: UsageReport; filter
     </div>
     {totals.pending > 0 && <Alert type="warning" showIcon title={`${count(totals.pending)} 次请求待结算`} description="待结算的费用与 Tokens 会在收到用量后计入。"/>}
     <Typography.Text type="secondary">关闭页面或停止输出后，已接受的请求仍可能继续生成并结算费用。</Typography.Text>
-    <Typography.Text type="secondary">费用以 USD 按配置单价估算，供应商最终账单可能不同。</Typography.Text>
+    <Typography.Text type="secondary">金额单位为元，按配置单价估算，不做汇率换算；供应商最终账单可能不同。</Typography.Text>
     <GroupedUsage title="按组织使用统计" buckets={report.organizations} total={totals.spend}/>
     <GroupedUsage title="按模型使用统计" buckets={report.models} total={totals.spend}/>
     {choices && <GroupedUsage title="按账号使用统计" buckets={report.accounts} total={totals.spend}/>}

@@ -25,7 +25,7 @@ export function createGatewayQuotas(repository: Repository, client: LiteLlmClien
           row = await tx.updateAccount(row.id, { periodStart: new Date(period.start), spendBaseline: String(spend), resetCount: 0, resetAt: null });
           await client.setUser({ userId, budget: spend + budget });
         }
-        const pending = (await tx.credentials(accountId)).some(credential => credential.syncPending || credential.revoked);
+        const pending = (await tx.credentials(accountId)).some(credential => credential.syncPending || (credential.revoked && !!credential.encryptedKey));
         if (pending && !row.syncError) row = await tx.updateAccount(row.id, { syncError: syncMessage() });
         if (!pending && row.syncError) row = await tx.updateAccount(row.id, { syncError: null });
         const result = await run({ repository: tx, row, budget, used: Math.max(0, spend - Number(row.spendBaseline)), period, userId });
@@ -57,7 +57,7 @@ export function createGatewayQuotas(repository: Repository, client: LiteLlmClien
     const rows = await client.usage({ from: period.start, to: new Date().toISOString(), ...(accountId ? { userId: "mothership:" + accountId } : {}) });
     const totals = new Map<string, number>();
     for (const row of rows) {
-      if (!row.userId.startsWith("mothership:") || Date.parse(row.startedAt) < Date.parse(period.start) || Date.parse(row.startedAt) >= Date.parse(period.end)) continue;
+      if (row.test || !row.userId.startsWith("mothership:") || Date.parse(row.startedAt) < Date.parse(period.start) || Date.parse(row.startedAt) >= Date.parse(period.end)) continue;
       const id = row.userId.slice("mothership:".length);
       if (!accountId || accountId === id) totals.set(id, (totals.get(id) ?? 0) + (row.spend ?? 0));
     }

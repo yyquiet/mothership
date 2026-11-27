@@ -1,4 +1,5 @@
 import type { GatewayModelConfig, ModelTestResult } from "../../contracts";
+import { probeModel } from "./probe";
 
 /** A server-owned upstream deployment. The alias and ID can identify an immutable revision. */
 export type ManagedModelInput = { id: string; alias: string; config: GatewayModelConfig; apiKey: string };
@@ -7,13 +8,14 @@ export type ManagedModelInput = { id: string; alias: string; config: GatewayMode
 export type LiteUsageRow = {
   id: string; startedAt: string; userId: string; model: string; organizationId: string | null;
   inputTokens: number; outputTokens: number; spend: number | null; pending: boolean;
+  test?: { actorId: string; modelId: string; revision?: number };
 };
 
 /** The management and execution operations used by the Mothership control plane. */
 export interface LiteLlmClient {
   upsertModel(input: ManagedModelInput): Promise<void>;
   deleteModel(id: string): Promise<void>;
-  testModel(input: ManagedModelInput & { userId: string }): Promise<ModelTestResult>;
+  testModel(input: ManagedModelInput & { actorId: string; revision: number }): Promise<ModelTestResult>;
   setUser(input: { userId: string; budget: number; spend?: number }): Promise<void>;
   userSpend(userId: string): Promise<number>;
   createKey(input: { userId: string; models: string[]; metadata: Record<string, string>; blocked: boolean }): Promise<{ key: string }>;
@@ -139,56 +141,6 @@ function safeCompletion(response: Response): Response {
   return new Response(stream, { status: response.status, headers });
 }
 
-/** Reads the terminal OpenAI SSE frame and the completion/usage evidence without retaining output. */
-async function probeStream(response: Response): Promise<{ completed: boolean; streamed: boolean; usage: boolean }> {
-  const result = { completed: false, streamed: false, usage: false };
-  if (!response.headers.get("content-type")?.startsWith("text/event-stream") || !response.body) {
-    await discard(response);
-    return result;
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let size = 0;
-  try {
-    while (!result.streamed) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 1_048_576) break;
-      buffer += decoder.decode(value, { stream: true });
-      let delimiter = sseBreak.exec(buffer);
-      while (delimiter) {
-        const frame = buffer.slice(0, delimiter.index);
-        buffer = buffer.slice(delimiter.index + delimiter[0].length);
-        const data = sseData(frame);
-        if (data === "[DONE]") {
-          result.streamed = true;
-          break;
-        }
-        if (data) {
-          const chunk = object(JSON.parse(data));
-          if (!chunk || chunk.error) return result;
-          if (Array.isArray(chunk.choices) && chunk.choices.some((choice: unknown) => {
-            const content = object(object(choice)?.delta)?.content;
-            return typeof content === "string" && content.length > 0;
-          })) result.completed = true;
-          const usage = object(chunk.usage);
-          if (count(usage?.prompt_tokens) && usage.prompt_tokens > 0 && count(usage.completion_tokens) && usage.completion_tokens > 0)
-            result.usage = true;
-        }
-        delimiter = sseBreak.exec(buffer);
-      }
-    }
-    return result;
-  } catch {
-    return result;
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
-}
-
 function usageTimestamp(value: unknown): string {
   if (typeof value !== "string") throw invalidResponse();
   const time = Date.parse(value);
@@ -205,7 +157,11 @@ function usageRow(value: unknown): LiteUsageRow {
   if (!row || typeof row.request_id !== "string" || !row.request_id || typeof row.user !== "string" || typeof row.model !== "string")
     throw invalidResponse();
   const metadata = typeof row.metadata === "string" ? object(JSON.parse(row.metadata)) : object(row.metadata);
-  const organizationId = object(metadata?.spend_logs_metadata)?.mothershipOrganizationId;
+  const attribution = object(metadata?.spend_logs_metadata);
+  const organizationId = attribution?.mothershipOrganizationId;
+  const test = attribution?.mothershipPurpose === "model_connection_test" && typeof attribution.mothershipActorId === "string" &&
+    typeof attribution.mothershipModelId === "string" ? { actorId: attribution.mothershipActorId, modelId: attribution.mothershipModelId,
+      ...(count(attribution.mothershipModelRevision) && attribution.mothershipModelRevision > 0 ? { revision: attribution.mothershipModelRevision } : {}) } : undefined;
   const inputTokens = count(row.prompt_tokens) ? row.prompt_tokens : null;
   const outputTokens = count(row.completion_tokens) ? row.completion_tokens : null;
   const pending = !nonnegative(row.spend) || inputTokens === null || outputTokens === null || row.status === "pending";
@@ -214,7 +170,7 @@ function usageRow(value: unknown): LiteUsageRow {
     model: typeof row.model_group === "string" && row.model_group ? row.model_group : row.model,
     startedAt: usageTimestamp(row.startTime), organizationId: typeof organizationId === "string" && organizationId ? organizationId : null,
     inputTokens: inputTokens ?? 0, outputTokens: outputTokens ?? 0,
-    spend: pending ? null : row.spend as number, pending,
+    spend: pending ? null : row.spend as number, pending, ...(test ? { test } : {}),
   };
 }
 
@@ -278,16 +234,18 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
       if (response.status === 400) {
         // This version reports a missing stored deployment as a specific 400 error.
         const detail = object(object(await response.json().catch(() => undefined))?.error)?.message;
-        if (object(detail)?.error === `Model with id=${id} not found in db`) return;
+        const missing = `Model with id=${id} not found in db`;
+        if (object(detail)?.error === missing || detail === `{'error': '${missing}'}`) return;
         throw new GatewayUpstreamError(400, "LiteLLM rejected model removal");
       }
-      await discard(await successful(response));
+      await discard(response.status === 404 ? response : await successful(response));
     },
     async testModel(input) {
       const testedAt = new Date().toISOString();
       const checks: ModelTestResult["checks"] = [
         { id: "connection", status: "skipped" }, { id: "completion", status: "skipped" },
         { id: "stream", status: "skipped" }, { id: "usage", status: "skipped" },
+        ...(input.config.supportsTools ? [{ id: "tools" as const, status: "skipped" as const }, { id: "toolResult" as const, status: "skipped" as const }] : []),
       ];
       const update = (id: ModelTestResult["checks"][number]["id"], passed: boolean, message: string) => {
         const check = checks.find((item) => item.id === id)!;
@@ -296,22 +254,23 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
       };
       const id = crypto.randomUUID();
       const alias = `mothership-test-${id}`;
-      let probeKey: string | undefined;
       try {
         await client.upsertModel({ ...input, id, alias });
-        ({ key: probeKey } = await issueKey({ userId: input.userId, models: [alias], metadata: {}, blocked: false }, "5m"));
-        const response = await client.complete({ model: alias, messages: [{ role: "user", content: "Reply with the single word OK." }],
-          user: input.userId, max_tokens: 32, stream: true, stream_options: { include_usage: true } }, probeKey, AbortSignal.timeout(probeTimeout));
-        await successful(response);
-        update("connection", true, "");
-        const evidence = await probeStream(response);
-        update("completion", evidence.completed, "The model returned no completion text");
-        update("stream", evidence.streamed, "The model did not finish the completion stream");
-        update("usage", evidence.usage, "The model did not report input and output token usage");
-      } catch {
-        update("connection", false, "Could not complete an authenticated request to the model");
+        // Configuration validation uses LiteLLM's server-side system identity, independent of personal quotas.
+        const signal = AbortSignal.timeout(probeTimeout);
+        await probeModel(input.config.supportsTools, async body => successful(await client.complete({ ...body, model: alias,
+          metadata: { spend_logs_metadata: { mothershipPurpose: "model_connection_test", mothershipActorId: input.actorId,
+            mothershipModelId: input.id, mothershipModelRevision: input.revision } } }, key, signal)), checks);
+      } catch (error) {
+        const status = error instanceof GatewayUpstreamError ? error.status : undefined;
+        const message = status === 429 ? "系统测试请求受限（429），请检查网关系统预算或上游限流后重试。" :
+          status === 401 || status === 403 ? `鉴权失败（${status}），请检查网关配置和上游 API Key。` :
+          status === 400 || status === 422 ? `请求被拒绝（${status}），请检查上游协议、模型 ID 和请求参数。` :
+          status === 504 ? "连接或响应超时，请检查上游地址和网络后重试。" :
+          status ? `模型网关返回错误（${status}），请检查服务状态后重试。` : "无法完成模型请求，请检查网关和上游连接。";
+        update("connection", false, message);
       } finally {
-        const cleanup = await Promise.allSettled([client.deleteModel(id), ...(probeKey ? [client.deleteKey(probeKey)] : [])]);
+        const cleanup = await Promise.allSettled([client.deleteModel(id)]);
         if (cleanup.some((entry) => entry.status === "rejected")) update("connection", false, "Could not remove temporary model test resources");
       }
       return { ok: checks.every((check) => check.status === "passed"), checks, testedAt };
@@ -383,8 +342,11 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
     async complete(input, key, signal) {
       const response = await call("v1/chat/completions", { body: input, key, signal, timeoutMs: completionTimeout });
       if (response.ok) return safeCompletion(response);
-      await discard(response);
-      return Response.json({ error: "LiteLLM rejected the completion request" }, { status: response.status });
+      const error = object(object(await response.json().catch(() => undefined))?.error);
+      const quota = response.status === 429 && [error?.type, error?.code].some(value => value === "insufficient_quota" || value === "budget_exceeded");
+      const code = quota ? "insufficient_quota" : response.status === 429 ? "rate_limit_exceeded" : "upstream_error";
+      return Response.json({ error: { code, type: code, message: quota ? "本周期额度已用完，请联系系统管理员。" :
+        response.status === 429 ? "上游模型请求受限，请稍后重试。" : "上游模型调用失败。" } }, { status: response.status });
     },
   };
   return client;

@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { GatewayModel, QuotaAccount } from "../../contracts";
-import { canEnableCandidate, previewQuota, quotaAccess, quotaRows, resolveScope, usageQuery, validateUsageDates } from "../gateway-view";
+import { canEnableCandidate, currency, previewQuota, quotaAccess, quotaRows, resolveScope, usageQuery, validateUsageDates } from "../gateway-view";
 
 const model: GatewayModel = {
   id: "model-id", name: "Writer", alias: "writer", hasApiKey: true, enabled: true, organizationIds: null,
   revision: 3, activeRevision: 2, testStatus: "verified", lastError: null, testedAt: "2026-11-27T00:00:00Z",
-  testResult: { ok: true, checks: [{ id: "usage", status: "passed" }], testedAt: "2026-11-27T00:00:00Z" },
+  testResult: { ok: true, checks: (["connection", "completion", "stream", "usage"] as const).map(id => ({ id, status: "passed" as const })), testedAt: "2026-11-27T00:00:00Z" },
   config: { protocol: "openai", baseURL: "https://example.com/v1", model: "upstream", contextWindow: 1024,
     inputCostPerMillion: 1, outputCostPerMillion: 2, supportsTools: false, supportsImages: false },
 };
@@ -16,12 +16,23 @@ const account: QuotaAccount = {
 };
 
 describe("model gateway view rules", () => {
+  test("displays RMB without applying an exchange rate to stored prices, budgets or settled spend", () => {
+    expect(currency(2.5)).toMatch(/^[¥￥]2\.50$/);
+    expect(currency(0.00001234)).toMatch(/^[¥￥]0\.00001234$/);
+    expect(currency(1000)).toMatch(/^[¥￥]1,000\.00$/);
+  });
   test("only activates a verified candidate or re-enables an already verified disabled model", () => {
     expect(canEnableCandidate(model)).toBe(true);
     expect(canEnableCandidate({ ...model, activeRevision: 3 })).toBe(false);
     expect(canEnableCandidate({ ...model, activeRevision: 3, lastError: "同步失败" })).toBe(true);
     expect(canEnableCandidate({ ...model, activeRevision: 3, enabled: false })).toBe(true);
     expect(canEnableCandidate({ ...model, testStatus: "failed" })).toBe(false);
+  });
+
+  test("legacy basic verification cannot activate a tool-capable candidate", () => {
+    expect(canEnableCandidate({ ...model, config: { ...model.config, supportsTools: true } })).toBe(false);
+    expect(canEnableCandidate({ ...model, config: { ...model.config, supportsTools: true }, testResult: { ...model.testResult!,
+      checks: [...model.testResult!.checks, { id: "tools", status: "passed" }, { id: "toolResult", status: "passed" }] } })).toBe(true);
   });
 
   test("only writes selected organizations when scope requires them", () => {
