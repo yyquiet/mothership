@@ -43,7 +43,8 @@ export interface UsageFilter {
 }
 
 export const gatewayTimeZone = "Asia/Shanghai";
-const moneyFormat = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", maximumFractionDigits: 8 });
+const moneyFormat = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const modelPriceFormat = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", maximumFractionDigits: 8 });
 const countFormat = new Intl.NumberFormat("zh-CN");
 const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: gatewayTimeZone, year: "numeric", month: "2-digit", day: "2-digit" });
 const gatewayTimeFormat = new Intl.DateTimeFormat("zh-CN", {
@@ -52,6 +53,8 @@ const gatewayTimeFormat = new Intl.DateTimeFormat("zh-CN", {
 
 /** The platform displays RMB at the configured 1:1 numeric convention, without foreign exchange. */
 export const currency = (amount: number) => moneyFormat.format(amount);
+/** Per-million model prices retain sub-cent precision independently of usage totals. */
+export const modelPrice = (amount: number) => modelPriceFormat.format(amount);
 export const count = (amount: number) => countFormat.format(amount);
 export const gatewayDay = (date = new Date()) => dayFormat.format(date);
 export const gatewayTime = (date: string) => Number.isFinite(Date.parse(date)) ? gatewayTimeFormat.format(new Date(date)) : "—";
