@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { GatewayModel, QuotaAccount } from "../../contracts";
-import { canEnableCandidate, currency, previewQuota, quotaAccess, quotaRows, resolveScope, usageQuery, validateUsageDates } from "../gateway-view";
+import { canEnableCandidate, currency, modelPrice, previewQuota, quotaAccess, quotaRows, resolveScope, usageQuery, validateUsageDates } from "../gateway-view";
 
 const model: GatewayModel = {
   id: "model-id", name: "Writer", alias: "writer", hasApiKey: true, enabled: true, organizationIds: null,
@@ -18,7 +18,11 @@ const account: QuotaAccount = {
 describe("model gateway view rules", () => {
   test("displays RMB without applying an exchange rate to stored prices, budgets or settled spend", () => {
     expect(currency(2.5)).toMatch(/^[¥￥]2\.50$/);
-    expect(currency(0.00001234)).toMatch(/^[¥￥]0\.00001234$/);
+    expect(currency(0.00001234)).toMatch(/^[¥￥]0\.00$/);
+    expect(currency(0.04448032)).toMatch(/^[¥￥]0\.04$/);
+    expect(currency(49.95551968)).toMatch(/^[¥￥]49\.96$/);
+    expect(currency(0.06992506)).toMatch(/^[¥￥]0\.07$/);
+    expect(modelPrice(0.00001234)).toMatch(/^[¥￥]0\.00001234$/);
     expect(currency(1000)).toMatch(/^[¥￥]1,000\.00$/);
   });
   test("only activates a verified candidate or re-enables an already verified disabled model", () => {

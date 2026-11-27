@@ -3,7 +3,7 @@ import { Alert, Button, Checkbox, Descriptions, Drawer, Form, Input, InputNumber
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { TableDateTime } from "@mothership/ui";
 import type { CreateGatewayModel, GatewayModel, GatewayModelConfig, ModelTestResult, OrganizationOption } from "../contracts";
-import { canEnableCandidate, currency, type GatewayPageProps, type ModelList, modelsPath, resolveScope } from "./gateway-view";
+import { canEnableCandidate, modelPrice, type GatewayPageProps, type ModelList, modelsPath, resolveScope } from "./gateway-view";
 
 const protocolLabels = { openai: "OpenAI 兼容", anthropic: "Anthropic" };
 const testLabels = { untested: "未验证", verified: "验证通过", failed: "验证失败" };
@@ -225,7 +225,7 @@ export function ModelAccess({ api }: GatewayPageProps) {
           { key: "active", label: "服务版本", children: details.enabled ? `v${details.activeRevision}` : "未启用" },
           { key: "candidate", label: "候选版本", children: <Space size={8} wrap>v{details.revision} <CandidateTag model={details}/></Space> },
           { key: "scope", label: "授权范围", children: scopeLabel(details) },
-          { key: "price", label: "候选输入 / 输出单价", children: `${currency(details.config.inputCostPerMillion)} / ${currency(details.config.outputCostPerMillion)}（每百万 Tokens）` },
+          { key: "price", label: "候选输入 / 输出单价", children: `${modelPrice(details.config.inputCostPerMillion)} / ${modelPrice(details.config.outputCostPerMillion)}（每百万 Tokens）` },
         ]}/>
         <Typography.Title level={5} className="ms-subheading">最近测试结果</Typography.Title>
         {details.testedAt && <Typography.Text type="secondary">{new Date(details.testedAt).toLocaleString("zh-CN")}</Typography.Text>}
