@@ -20,7 +20,7 @@ export function createGatewayUsage(repository: ReturnType<typeof createGatewayRe
     async rows(query: Record<string, string | undefined>, accountId?: string) {
       const window = reportWindow(query);
       const rows = await client.usage({ ...window, ...(accountId ? { userId: "mothership:" + accountId } : {}) });
-      return { window, rows: rows.filter(row => row.userId.startsWith("mothership:") &&
+      return { window, rows: rows.filter(row => !row.test && row.userId.startsWith("mothership:") &&
         (!accountId || row.userId === "mothership:" + accountId) && Date.parse(row.startedAt) >= Date.parse(window.from) && Date.parse(row.startedAt) < Date.parse(window.to)) };
     },
     async report(actor: Actor, query: Record<string, string | undefined>, personal = false): Promise<UsageReport> {

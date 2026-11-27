@@ -81,9 +81,6 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
     expect(quotaResponse.status).toBe(200);
     const { accounts } = await quotaResponse.json() as { accounts: { id: string; accountId: string }[] };
     const quota = accounts.find(account => account.accountId === member.id)!;
-    const adminQuota = accounts.find(account => account.accountId === fixture.actor.userId)!;
-    expect((await fixture.request(app, "/api/model-gateway/quotas/batch", { method: "PATCH", cookie: fixture.cookie,
-      body: { ids: [adminQuota.id], budget: 1000 } })).status).toBe(200);
     const created = await fixture.request(app, "/api/model-gateway/models", { cookie: fixture.cookie, body: {
       name: "Gateway live " + crypto.randomUUID(), alias: "live-" + crypto.randomUUID(), apiKey: "gateway-provider-only", organizationIds: null,
       config: { protocol: "openai", baseURL: `http://host.docker.internal:${provider.port}/v1`, model: "gateway-fixture", contextWindow: 4096,
@@ -95,6 +92,9 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
     const tested = await fixture.request(app, `/api/model-gateway/models/${id}/test`, { cookie: fixture.cookie, body: {} });
     expect(tested.status).toBe(200);
     expect(await tested.json()).toMatchObject({ ok: true });
+    const adminUsage = await (await fixture.request(app, "/api/model-gateway/mine", { cookie: fixture.cookie })).json();
+    expect(adminUsage.quota).toMatchObject({ budget: 0, used: 0 });
+    expect(adminUsage.report.totals).toMatchObject({ spend: 0, requests: 0 });
     expect((await fixture.request(app, `/api/model-gateway/models/${id}/enable`, { cookie: fixture.cookie, body: {} })).status).toBe(200);
     const issue = async (reference: string) => (await models.runtime!(scopes.get(reference)!, new Request("http://localhost/runtime", {
       headers: { Authorization: "Bearer " + reference },

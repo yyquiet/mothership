@@ -33,7 +33,7 @@ export function validateModelConfig(config: GatewayModelConfig) {
 
 /** Owns platform model candidates, tests, explicit activation and organization scopes. */
 export function createGatewayCatalog(repository: ReturnType<typeof createGatewayRepository>, client: LiteLlmClient,
-  directory: GatewayDirectory, secrets: ReturnType<typeof modelSecrets>, refresh: () => Promise<void>, checkTestBudget: (actor: Actor) => Promise<void>) {
+  directory: GatewayDirectory, secrets: ReturnType<typeof modelSecrets>, refresh: () => Promise<void>) {
   const requireModel = async (id: string) => {
     const row = await repository.model(id);
     if (!row || row.deletedAt) throw new GatewayError(404, "模型不存在。");
@@ -88,8 +88,8 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
       const row = await requireModel(id);
       let result: ModelTestResult;
       try {
-        await checkTestBudget(actor);
-        result = await client.testModel({ id: row.id, alias: row.alias, config: row.config, apiKey: secrets.open(row.apiKey), userId: "mothership:" + actor.userId });
+        result = await client.testModel({ id: row.id, alias: row.alias, config: row.config, apiKey: secrets.open(row.apiKey), actorId: actor.userId,
+          revision: row.revision });
       } catch (error) {
         if (!(error instanceof GatewayError)) throw error;
         result = { ok: false, testedAt: new Date().toISOString(), checks: [
@@ -97,6 +97,8 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
           { id: "completion", status: "skipped" }, { id: "stream", status: "skipped" }, { id: "usage", status: "skipped" },
         ] };
       }
+      // A completed system call must remain traceable even if the candidate changed during the probe.
+      await repository.audit(actor.userId, "model.test", [id], { revision: row.revision, ok: result.ok, testedAt: result.testedAt });
       await repository.locked(["model:" + id], async tx => {
         const current = await tx.model(id);
         if (!current || current.deletedAt) throw new GatewayError(404, "模型不存在。");

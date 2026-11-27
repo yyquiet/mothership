@@ -237,7 +237,7 @@ export function ModelAccess({ api }: GatewayPageProps) {
       okButtonProps={{ danger: decision.action === "disable" || decision.action === "delete" }} confirmLoading={change.isPending} closable={!change.isPending}
       cancelButtonProps={{ disabled: change.isPending }} mask={{ closable: false }} onCancel={() => { if (!change.isPending) setDecision(undefined); }} onOk={() => change.mutate(decision)}>
       <div className="gateway-stack">
-        <Typography.Text>{decision.action === "test" ? `测试候选 v${decision.model.revision}，会使用当前账号预算向上游发送少量请求。请先在个人配额中配置可用预算。` :
+        <Typography.Text>{decision.action === "test" ? `测试候选 v${decision.model.revision}，使用系统账号向上游发送少量请求，不占用个人配额。测试仍会产生供应商费用。` :
           decision.action === "disable" ? "停用后，获授权的工作台和 Agent 将不能继续调用此模型。正在进行的请求可能中断，历史用量仍保留。" :
           decision.action === "delete" ? "删除会立即停用此模型，工作台和 Agent 将无法继续调用。该操作无法恢复，历史用量仍保留；重新使用需要重新接入模型。" :
             `启用已验证的 v${decision.model.revision} 后，获授权的工作台可使用该版本。`}</Typography.Text>

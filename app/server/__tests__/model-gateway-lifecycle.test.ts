@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { createModelsModule } from "@mothership/models";
-import { gatewayAccount, gatewayCredential, gatewayModel } from "../../../packages/models/db/schema";
+import { gatewayAccount, gatewayAudit, gatewayCredential, gatewayModel } from "../../../packages/models/db/schema";
 import { budgetPeriod, modelSecrets } from "../../../packages/models/src/services/gateway-utils";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
@@ -16,7 +16,8 @@ const config = { protocol: "openai" as const, baseURL: "https://provider.example
 async function lifecycleFixture() {
   const fixture = await enterpriseFixture(database!.db);
   const controls = { failDeletion: false, failKeyUpdates: false, failDeleteIds: new Set<string>(), generatedKeys: 0, completions: 0, deletedRoutes: [] as string[],
-    keyUpdates: [] as { models: string[]; blocked: boolean }[], ledgerModel: "fixture" };
+    keyUpdates: [] as { models: string[]; blocked: boolean }[], ledgerModel: "fixture", lastCompletion: null as Record<string, unknown> | null,
+    onCompletion: null as (() => Promise<void>) | null };
   const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const url = new URL(request.url), path = url.pathname;
     if (path === "/v2/user/info") return Response.json({ user_id: url.searchParams.get("user_id"), spend: 0 });
@@ -33,6 +34,12 @@ async function lifecycleFixture() {
     if (path === "/key/update") { controls.keyUpdates.push(await request.json()); return Response.json({}, { status: controls.failKeyUpdates ? 503 : 200 }); }
     if (path === "/v1/chat/completions") {
       controls.completions++;
+      controls.lastCompletion = await request.json();
+      await controls.onCompletion?.();
+      if (request.headers.get("authorization") === "Bearer fixture-master") return new Response(
+        'data: {"choices":[{"delta":{"content":"OK"}}]}\n\n' +
+        'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\n' + 'data: [DONE]\n\n',
+        { headers: { "Content-Type": "text/event-stream" } });
       return Response.json({ error: { message: "Max budget limit reached." } }, { status: 429 });
     }
     if (path === "/spend/logs/v2") return Response.json({ page: 1, page_size: 100, total: 1, total_is_capped: false,
@@ -61,19 +68,54 @@ async function lifecycleFixture() {
   } };
 }
 
-test.skipIf(!database)("a zero-budget model test explains the account restriction before creating a probe or contacting the provider", async () => {
+test.skipIf(!database)("only administrators can test through the system identity without changing their zero or paused personal budget", async () => {
   const f = await lifecycleFixture();
   try {
+    await database!.db.insert(gatewayAccount).values({ accountId: f.fixture.actor.userId, budget: "0", paused: true,
+      periodStart: new Date(budgetPeriod().start) });
+    expect((await f.call(`/models/${f.model.id}/test`, { body: {}, cookie: undefined })).status).toBe(401);
+    expect((await f.call(`/models/${f.model.id}/test`, { body: {}, cookie: await f.fixture.signInMember() })).status).toBe(403);
     const result = await f.call(`/models/${f.model.id}/test`, { body: {} });
     expect(result.status).toBe(200);
-    expect(await result.json()).toMatchObject({ ok: false, checks: [
-      expect.objectContaining({ id: "connection", status: "failed", message: expect.stringContaining("预算") }),
-      expect.anything(), expect.anything(), expect.anything(),
-    ] });
+    expect(await result.json()).toMatchObject({ ok: true });
     expect(f.controls.generatedKeys).toBe(0);
-    expect(f.controls.completions).toBe(0);
+    expect(f.controls.completions).toBe(1);
+    expect(f.controls.lastCompletion).toMatchObject({ metadata: { spend_logs_metadata: {
+      mothershipPurpose: "model_connection_test", mothershipActorId: f.fixture.actor.userId, mothershipModelId: f.model.id, mothershipModelRevision: 2,
+    } } });
+    expect(f.controls.lastCompletion).not.toHaveProperty("user");
+    const [personal] = await database!.db.select().from(gatewayAccount).where(eq(gatewayAccount.accountId, f.fixture.actor.userId));
+    expect(personal).toMatchObject({ budget: "0.00000000", paused: true, spendBaseline: "0.00000000", resetCount: 0 });
+    const audit = await database!.db.select().from(gatewayAudit).where(and(eq(gatewayAudit.actorId, f.fixture.actor.userId), eq(gatewayAudit.operation, "model.test")));
+    expect(audit).toContainEqual(expect.objectContaining({ targetIds: [f.model.id], details: expect.objectContaining({ ok: true, revision: 2 }) }));
+    expect(JSON.stringify(audit)).not.toContain("provider-credential");
+    expect(JSON.stringify(audit)).not.toContain("fixture-master");
   } finally { await f.stop(); }
 });
+
+for (const action of ["edit", "delete"] as const) {
+  test.skipIf(!database)(`a system probe remains audited when a concurrent ${action} prevents applying its result`, async () => {
+    const f = await lifecycleFixture();
+    try {
+      f.controls.onCompletion = async () => {
+        const changed = await f.call(`/models/${f.model.id}`, action === "edit"
+          ? { method: "PATCH", body: { config: { ...config, model: "new-candidate" } } }
+          : { method: "DELETE" });
+        expect(changed.status).toBe(200);
+      };
+      const result = await f.call(`/models/${f.model.id}/test`, { body: {} });
+      expect(result.status).toBe(action === "edit" ? 409 : 404);
+      expect(f.controls.completions).toBe(1);
+      const audit = await database!.db.select().from(gatewayAudit).where(and(eq(gatewayAudit.actorId, f.fixture.actor.userId), eq(gatewayAudit.operation, "model.test")));
+      expect(audit).toEqual([expect.objectContaining({ targetIds: [f.model.id], details: expect.objectContaining({ ok: true, revision: 2 }) })]);
+      const [saved] = await database!.db.select().from(gatewayModel).where(eq(gatewayModel.id, f.model.id));
+      expect(saved!.testedRevision).toBeNull();
+      expect(saved!.testResult).toBeNull();
+      if (action === "edit") expect(saved!.revision).toBe(3);
+      else expect(saved!.deletedAt).toBeInstanceOf(Date);
+    } finally { await f.stop(); }
+  });
+}
 
 test.skipIf(!database)("model deletion denies members, revokes runtime access and preserves historical model attribution", async () => {
   const f = await lifecycleFixture();
