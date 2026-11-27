@@ -7,7 +7,7 @@ import type { SkillArtifacts } from "../repositories/artifacts";
 import { skillZip } from "../services/archive";
 import { legacyFiles, requireSkillPath, skillLimits } from "../services/definition";
 import type { createSkillPackages } from "../services/packages";
-import type { createSkillPublications } from "../services/publications";
+import { checkSkillPublication, type createSkillPublications } from "../services/publications";
 
 const path = "/api/skills";
 const resourceParams = t.Object({ id: uuid });
@@ -24,11 +24,12 @@ function disposition(name: string, inline = false) {
 }
 
 const imageTypes: Record<string, string> = {
-  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", svg: "image/svg+xml",
 };
 
 function fileResponse(filename: string, bytes: Buffer, image: boolean) {
-  const type = image ? imageTypes[filename.split(".").at(-1)!.toLowerCase()] : undefined;
+  const extension = filename.split(".").at(-1)!.toLowerCase();
+  const type = image && Object.hasOwn(imageTypes, extension) ? imageTypes[extension] : undefined;
   return new Response(new Uint8Array(bytes), { headers: { ...baseHeaders,
     "Content-Type": type ?? "application/octet-stream", "Content-Length": String(bytes.length),
     "Content-Disposition": disposition(filename.split("/").at(-1)!, !!type) } });
@@ -67,8 +68,8 @@ async function multipart(request: Request) {
 }
 
 /** Starts imports and serves read-only package bytes under admin or workspace authorization. */
-export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion, dependencyImpact, store, packages, artifacts }:
-  Pick<SkillsDependencies, "identity" | "access" | "allowRuntimeVersion" | "dependencyImpact"> & {
+export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion, dependencyImpact, dependencyReferences, store, packages, artifacts }:
+  Pick<SkillsDependencies, "identity" | "access" | "allowRuntimeVersion" | "dependencyImpact" | "dependencyReferences"> & {
   store: ReturnType<typeof createSkillPublications>;
   packages: ReturnType<typeof createSkillPackages>;
   artifacts: SkillArtifacts;
@@ -144,6 +145,20 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
       enabled: t.Optional(t.Boolean()),
       withdrawnVersionId: t.Optional(uuid),
     }) })
+    .get(path + "/:id/references", async ({ request, params }) => {
+      const actor = await admin(request);
+      const entry = await store.get(actor, params.id);
+      if (!entry) throw new PublicationError(404, "找不到 Skill");
+      return await dependencyReferences?.(actor, entry.versions.map(({ id }) => id)) ?? [];
+    }, { params: resourceParams })
+    .post(path + "/:id/draft/check", async ({ request, params, body }) => {
+      const entry = await store.get(await admin(request), params.id);
+      if (!entry?.draft) throw new PublicationError(404, "找不到 Skill 草稿");
+      if (entry.revision !== body.revision) throw new PublicationError(409, "Skill 已有变更，请刷新后重试");
+      const current = entry.versions.find(({ id }) => id === entry.currentVersionId);
+      const manifest = await checkSkillPublication(artifacts, entry.draft.definition, entry.key, current?.definition);
+      return { fileCount: manifest.files.length };
+    }, { params: resourceParams, body: t.Object({ revision: t.Integer({ minimum: 1 }) }) })
     .get(path + "/:id/draft/file", ({ request, params, query }) => readFile(request, params.id, query), { params: resourceParams, query: fileQuery })
     .get(path + "/:id/draft/archive", ({ request, params }) => archive(request, params.id), { params: resourceParams })
     .get(path + "/:id/versions/:versionId/file", ({ request, params, query }) => readFile(request, params.id, query, params.versionId),

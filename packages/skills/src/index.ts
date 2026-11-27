@@ -1,6 +1,6 @@
 import { createSystemPublicationRoutes, type ResourceAccess, type ResourceScope, type SystemPublicationContext,
   type SystemPublicationDependencies } from "@mothership/publications";
-import type { ResourceDependencyImpact, ResourceImpactProposal } from "@mothership/publications/contracts";
+import type { ResourceDependencyImpact, ResourceImpactProposal, ResourceReference } from "@mothership/publications/contracts";
 import { Elysia, t } from "elysia";
 import type { SkillManifest } from "../contracts";
 import { createSkillArtifacts } from "./repositories/artifacts";
@@ -18,6 +18,8 @@ export type SkillsDependencies = SystemPublicationDependencies & {
   allowRuntimeVersion?: (scope: ResourceScope, versionId: string) => Promise<boolean>;
   dependencyImpact?: (actor: SystemPublicationContext<SkillManifest>["actor"], versionIds: readonly string[],
     proposed: ResourceImpactProposal, connection?: SystemPublicationContext<SkillManifest>["connection"]) => Promise<ResourceDependencyImpact[]>;
+  dependencyReferences?: (actor: SystemPublicationContext<SkillManifest>["actor"], versionIds: readonly string[],
+    connection?: SystemPublicationContext<SkillManifest>["connection"]) => Promise<ResourceReference[]>;
 };
 
 /** Assembles import, version administration, and authorized package distribution. */

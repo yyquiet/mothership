@@ -1,6 +1,6 @@
 import { PublicationError, requireSystemPublicationAdmin, type SystemPublicationContext } from "@mothership/publications";
 import type { SystemResourceEntry } from "@mothership/publications/contracts";
-import { isSkillManifest, type SkillDefinition, type SkillFile, type SkillImportResult, type SkillInspection, type SkillManifest } from "../../contracts";
+import { isSkillManifest, type LegacySkillDefinition, type SkillDefinition, type SkillFile, type SkillImportResult, type SkillInspection, type SkillManifest } from "../../contracts";
 import type { SkillArtifacts } from "../repositories/artifacts";
 import { openSkillZip, type UploadFile } from "./archive";
 import { digestBytes, legacyFiles, requireSkillPath, skillLimits, skillManifest, skillMetadata, validateManifest, validatePaths } from "./definition";
@@ -31,7 +31,7 @@ function compare(manifest: SkillManifest, sameName?: Entry) {
     previous.delete(file.path);
   }
   diff.removed = [...previous.keys()].sort();
-  return { diff, existing: sameName ? { id: sameName.id, revision: sameName.revision } : null,
+  return { diff, existing: sameName ? { id: sameName.id, revision: sameName.revision, hasDraft: !!sameName.draft } : null,
     unchanged: !!base && isSkillManifest(base) && base.digest === manifest.digest };
 }
 
@@ -81,9 +81,12 @@ export function createSkillPackages(store: Store, artifacts: SkillArtifacts) {
         }));
         validatePaths(members);
         const { byRoot, outside } = partition(members);
-        const existing = new Map((await store.list(actor)).map((entry) => [entry.key, entry]));
         const targetEntry = target ? await store.get(actor, target) : null;
         if (target && !targetEntry) throw new PublicationError(404, "找不到要覆盖的 Skill");
+        if (targetEntry && (byRoot.size !== 1 || outside.length))
+          throw new PublicationError(422, "上传覆盖只接受当前 Skill 的完整包。如需导入多个包，请使用列表的批量上传。");
+        const targetMismatch = new PublicationError(422, "包内标识与当前 Skill 不同。请上传对应的包，或使用列表的批量上传。");
+        const existing = new Map((targetEntry ? [targetEntry] : await store.list(actor)).map((entry) => [entry.key, entry]));
         uploadId = await artifacts.start();
         const inspection: SkillInspection = { uploadId, packages: [],
           failures: outside.map((name) => ({ name, error: "此路径不在任何包含 SKILL.md 的目录中" })) };
@@ -100,8 +103,7 @@ export function createSkillPackages(store: Store, artifacts: SkillArtifacts) {
             const entrypoint = packageFiles.find(({ path }) => path === "SKILL.md")!;
             const source = await entrypoint.bytes();
             const metadata = skillMetadata(source, directory);
-            if (targetEntry && metadata.name !== targetEntry.key)
-              throw new PublicationError(422, "上传的 Skill 名称必须与当前资源一致");
+            if (targetEntry && metadata.name !== targetEntry.key) throw targetMismatch;
             if (seen.has(metadata.name)) throw new PublicationError(422, "同一批次内的 Skill 名称重复");
             const manifestFiles: SkillFile[] = [];
             for (const file of packageFiles) {
@@ -114,6 +116,7 @@ export function createSkillPackages(store: Store, artifacts: SkillArtifacts) {
             seen.add(metadata.name);
             inspection.packages.push({ id, name: metadata.name, manifest, ...compare(manifest, existing.get(metadata.name)) });
           } catch (error) {
+            if (error === targetMismatch) throw error;
             await artifacts.dropPackage(uploadId, id);
             inspection.failures.push({ name: label, error: error instanceof PublicationError ? error.message : "Skill 制品暂时无法保存" });
           }
@@ -149,12 +152,30 @@ export function createSkillPackages(store: Store, artifacts: SkillArtifacts) {
             : await store.create(actor, { ...input, key: item.name });
           results.push({ id, resourceId: saved.id, status: previous ? "updated" : "created" });
         } catch (error) {
-          results.push({ id, status: "failed", error: error instanceof PublicationError ? error.message : "Skill 导入失败，请重试" });
+          results.push({ id, status: "failed", error: error instanceof PublicationError ? error.message : "Skill 导入失败，请重试",
+            ...(error instanceof PublicationError && error.status === 409 ? { reinspectionRequired: true } : {}) });
         }
       }
       return results;
     },
   };
+}
+
+/** Materializes legacy text into a verified package with the resource's stable Skill name. */
+export async function materializeLegacySkill(artifacts: SkillArtifacts, definition: LegacySkillDefinition, key: string) {
+  validatePaths([{ path: "SKILL.md" }, ...(definition.files ?? [])]);
+  const files = legacyFiles(definition, key);
+  const entrypoint = files.get("SKILL.md")!;
+  const manifest = validateManifest(skillManifest(skillMetadata(entrypoint, key), [...files].map(([path, bytes]) => ({
+    path, size: bytes.length, sha256: digestBytes(bytes),
+  }))), key);
+  const staged = await artifacts.start();
+  const packageId = crypto.randomUUID();
+  try {
+    for (const file of manifest.files) await artifacts.stageFile(staged, packageId, file.sha256, files.get(file.path)!);
+    await artifacts.promote(staged, packageId, manifest.digest);
+    return manifest;
+  } finally { await artifacts.drop(staged); }
 }
 
 /** Checks manifest integrity, references and original metadata at the publication boundary. */

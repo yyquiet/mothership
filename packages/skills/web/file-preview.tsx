@@ -4,7 +4,7 @@ import { useMemo, useState, type Key } from "react";
 import Markdown from "react-markdown";
 import { buildFileTree, byteSize, type DisplayFile } from "./files";
 
-const image = /\.(?:png|jpe?g|gif|webp|avif)$/i;
+const image = /\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 const markdown = /\.(?:md|markdown|mdx)$/i;
 const text = /(?:\.(?:txt|csv|tsv|jsonl?|ya?ml|toml|xml|html?|css|scss|svg|ini|cfg|conf|env|log|diff|patch|sql|[cm]?[jt]sx?|vue|svelte|sh|bash|zsh|fish|ps1|bat|cmd|pyw?|rb|php|lua|pl|pm|go|rs|java|kt|kts|swift|cs|[ch](?:pp|xx)?|r|tex|rst|adoc|ipynb)|(?:^|\/)(?:README|LICENSE|NOTICE|COPYING|Dockerfile|Makefile))$/i;
 const previewLimit = 2 * 1024 * 1024;
@@ -24,19 +24,21 @@ function relativeImage(source: string | undefined, selected: string, files: Disp
     else if (part && part !== ".") parts.push(part);
   }
   const target = parts.join("/");
-  return image.test(target) && files.some((item) => item.path === target) ? target : undefined;
+  return image.test(target) && files.some((item) => item.path === target && item.size <= previewLimit) ? target : undefined;
 }
 
-function FilePreview({ file, base, files }: { file: DisplayFile; base: string; files: DisplayFile[] }) {
+function FilePreview({ file, base, files, revision }: { file: DisplayFile; base: string; files: DisplayFile[]; revision?: number }) {
   const [mode, setMode] = useState<"render" | "source">("render");
   const [imageError, setImageError] = useState(false);
   const renderImage = image.test(file.path);
   const renderMarkdown = markdown.test(file.path);
   const renderText = renderMarkdown || text.test(file.path) || /^scripts\/.+/i.test(file.path);
-  const needsText = renderText && !renderImage && file.size <= previewLimit;
+  const previewable = file.size <= previewLimit;
+  const needsText = renderText && !renderImage && previewable;
+  const kind = renderImage ? "图片" : renderMarkdown ? "Markdown" : renderText ? "文本 / 源码" : "二进制文件";
   const url = skillFileUrl(base, file.path);
   const content = useQuery({
-    queryKey: ["skill-file", url], enabled: needsText,
+    queryKey: ["skill-file", url, revision], enabled: needsText,
     queryFn: async ({ signal }) => {
       const response = await fetch(url, { signal, credentials: "same-origin" });
       if (!response.ok) throw new Error("读取文件失败（" + response.status + "）");
@@ -54,15 +56,16 @@ function FilePreview({ file, base, files }: { file: DisplayFile; base: string; f
   return <section className="skill-preview" aria-label="文件预览">
     <div className="skill-preview-header"><div className="skill-file-meta">
       <Typography.Text strong className="skill-file-path">{file.path}</Typography.Text>
-      <Typography.Text type="secondary">{byteSize(file.size)}</Typography.Text>
-    </div><Button size="small" href={url}>下载文件</Button></div>
-    {renderImage ? imageError ? <Alert type="warning" title="无法显示此图片，可下载查看。"/> :
-      <img src={skillFileUrl(base, file.path, "image")} onError={() => setImageError(true)} alt={file.path.split("/").at(-1)!}/>
+      <Typography.Text type="secondary">{kind} · {byteSize(file.size)} · 只读</Typography.Text>
+    </div><Button size="small" href={url}>下载原文件</Button></div>
+    {renderImage && previewable ? imageError ? <Alert type="warning" title="无法显示此图片，可下载查看。"/> :
+      <><img src={skillFileUrl(base, file.path, "image")} onError={() => setImageError(true)} alt={file.path.split("/").at(-1)!}/>
+        <Typography.Text type="secondary">仅显示图片，不运行文件中的脚本。</Typography.Text></>
       : needsText && content.isPending ? <Spin description="读取文件…" spinning><div className="skill-preview-loading"/></Spin>
       : content.error ? <Alert type="error" showIcon title={content.error.message}/>
       : contents !== undefined && contents !== null ?
         <>{renderMarkdown && <Segmented aria-label="Markdown 显示方式" value={mode} onChange={setMode}
-          options={[{ value: "render", label: "Markdown" }, { value: "source", label: "原文" }]}/>}
+          options={[{ value: "render", label: "渲染" }, { value: "source", label: "原文" }]}/>}
           {renderMarkdown && mode === "render" ? <div className="skill-markdown"><Markdown skipHtml components={{
             img({ src, alt }) {
               const local = relativeImage(typeof src === "string" ? src : undefined, file.path, files);
@@ -72,31 +75,37 @@ function FilePreview({ file, base, files }: { file: DisplayFile; base: string; f
               return href && /^https?:\/\//i.test(href) ? <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> : <>{children}</>;
             },
           }}>{rendered}</Markdown></div> : <pre className="skill-source">{contents}</pre>}
-        </> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={renderText && file.size > previewLimit
-          ? "文件超过 2 MiB，请下载查看完整内容。" : "此文件类型可下载查看。"}/>}
+        </> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={!previewable
+          ? "文件超过 2 MiB，请下载查看完整内容。" : "此文件不支持在线预览，请下载查看。"}/>}
   </section>;
 }
 
 /** Shows a navigable hierarchy and safe read-only preview of one immutable version. */
-export function SkillFilesView({ name, files, base }: { name: string; files: DisplayFile[]; base: string }) {
+export function SkillFilesView({ name, files, base, revision }: { name: string; files: DisplayFile[]; base: string; revision?: number }) {
   const [query, setQuery] = useState("");
-  const [expanded, setExpanded] = useState<Key[]>([""]);
+  const [expanded, setExpanded] = useState<Key[]>(() => buildFileTree(name, files, "").directories);
   const [searchExpanded, setSearchExpanded] = useState<Key[]>();
   const [selected, setSelected] = useState("SKILL.md");
   const matching = query.trim().length > 0;
   const tree = useMemo(() => buildFileTree(name, files, query), [name, files, query]);
+  const sizes = useMemo(() => new Map(files.map(({ path, size }) => [path, size])), [files]);
   const file = files.find(({ path }) => path === selected) ?? files[0];
   return <div className="skill-file-layout">
     <Space orientation="vertical" size={10} className="skill-directory">
-      <Input aria-label="搜索 Skill 文件" placeholder="搜索文件或目录" value={query} allowClear onChange={(event) => {
+      <Typography.Text strong>文件 · {files.length}</Typography.Text>
+      <Input aria-label="搜索 Skill 文件" placeholder="搜索文件路径" value={query} allowClear onChange={(event) => {
         setQuery(event.target.value);
         setSearchExpanded(undefined);
       }}/>
       {tree.hasFiles ? <Tree.DirectoryTree aria-label="Skill 文件目录" treeData={[tree.root]} expandedKeys={matching ? searchExpanded ?? tree.directories : expanded}
         autoExpandParent={false} selectedKeys={file ? [file.path] : []} onExpand={matching ? setSearchExpanded : setExpanded}
+        titleRender={(node) => <span className="skill-tree-row">
+          <span className="skill-tree-name" title={String(node.key || node.title)}>{node.title}</span>
+          {node.isLeaf && <small>{byteSize(sizes.get(String(node.key)) ?? 0)}</small>}
+        </span>}
         onSelect={(_keys, info) => { if (info.node.isLeaf) setSelected(String(info.node.key)); }} blockNode height={336}/>
         : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配文件"/>}
     </Space>
-    {file ? <FilePreview key={file.path} file={file} base={base} files={files}/> : <Empty description="没有文件"/>}
+    {file ? <FilePreview key={file.path} file={file} base={base} files={files} revision={revision}/> : <Empty description="没有文件"/>}
   </div>;
 }

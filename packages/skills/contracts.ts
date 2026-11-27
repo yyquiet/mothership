@@ -38,7 +38,7 @@ export type SkillInspection = {
     id: string;
     name: string;
     manifest: SkillManifest;
-    existing: { id: string; revision: number } | null;
+    existing: { id: string; revision: number; hasDraft: boolean } | null;
     diff: { added: string[]; changed: string[]; removed: string[] };
     unchanged: boolean;
   }[];
@@ -48,5 +48,5 @@ export type SkillInspection = {
 /** Independent result for one explicitly selected package. */
 export type SkillImportResult = { id: string } & (
   { status: "created" | "updated" | "unchanged"; resourceId: string } |
-  { status: "failed"; error: string }
+  { status: "failed"; error: string; reinspectionRequired?: boolean }
 );
