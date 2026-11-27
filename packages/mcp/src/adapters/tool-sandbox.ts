@@ -1,5 +1,7 @@
+import { readMcpJson } from "./json";
 import { randomBytes } from "node:crypto";
 import { ClusterError, type ToolSandboxAllocation, type ToolSandboxRuntime } from "@mothership/sandboxes";
+import type { McpProcessReport } from "../../contracts";
 import type { McpConfig } from "../definition";
 import type { createMcpRepository } from "../repositories/mcp";
 
@@ -29,7 +31,7 @@ export function createMcpSandboxLeases(runtime: ToolSandboxRuntime | undefined, 
   };
 
   return {
-    async open(config: Extract<McpConfig, { transport: "stdio" }>, signal: AbortSignal) {
+    async open(config: Extract<McpConfig, { transport: "stdio" }>, signal: AbortSignal, onDiagnostics?: (report: McpProcessReport) => void) {
       if (!runtime) throw new Error("Tool sandbox unavailable");
       const id = crypto.randomUUID(), key = randomBytes(32).toString("base64url");
       const input = { id, image: config.image, entrypoint: ["node", "/opt/mothership/mcp-runner.mjs"], environment: {
@@ -62,17 +64,27 @@ export function createMcpSandboxLeases(runtime: ToolSandboxRuntime | undefined, 
             port, path, method: init?.method ?? "GET", headers, signal: init?.signal, body: init?.body,
           });
         };
+        const report = async () => {
+          if (!onDiagnostics) return;
+          const response = await forward("/diagnostics", { signal: AbortSignal.timeout(2000) }).catch(() => null);
+          if (!response?.ok) return;
+          const data = await readMcpJson(response, 4096).catch(() => null);
+          if (!data || typeof data !== "object" || !("stderr" in data) || !Array.isArray(data.stderr)) return;
+          const allowed = new Set(["认证失败", "找不到文件或命令", "请求超时", "进程产生错误输出"]);
+          onDiagnostics({ exitCode: "exitCode" in data && typeof data.exitCode === "number" && Number.isSafeInteger(data.exitCode) ? data.exitCode : null,
+            stderr: data.stderr.slice(-8).map((item: unknown) => typeof item === "string" && allowed.has(item) ? item : "进程产生错误输出") });
+        };
         while (true) {
           signal.throwIfAborted();
           const deadline = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
           const response = await forward("/health", { signal: deadline }).catch(() => null);
           if (response?.status === 204) break;
           await response?.body?.cancel().catch(() => undefined);
-          if (response?.status === 424) throw new Error("Tool sandbox process failed to start");
+          if (response?.status === 424) { await report(); throw new Error("Tool sandbox process failed to start"); }
           await Bun.sleep(350);
         }
         const request = (_url: string | URL | Request, init?: RequestInit) => forward(runnerUrl.pathname, init);
-        return { url: runnerUrl, request, expiresAt: target.expiresAt, close: () => release(id) };
+        return { url: runnerUrl, request, expiresAt: target.expiresAt, close: async () => { try { await report(); } finally { await release(id); } } };
       } catch (error) {
         await release(id);
         throw error;

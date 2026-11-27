@@ -11,6 +11,8 @@ test("stdio runner requires independent authentication and relays an actual chil
   await portProbe.stop();
   const key = "fixture-runner-key";
   const child = `
+    console.error("authentication failed token=private-from-stderr");
+    process.stdin.on("end", () => { process.exitCode = 7; });
     const readline = require("node:readline");
     readline.createInterface({ input: process.stdin }).on("line", line => {
       const msg = JSON.parse(line);
@@ -42,11 +44,20 @@ test("stdio runner requires independent authentication and relays an actual chil
     expect(ready).toBeTrue();
     expect((await fetch(health, { headers: { Authorization: "Bearer " + key } })).status).toBe(401);
     await client.connect(transport);
+    const report = await fetch(new URL("/diagnostics", url), { headers });
+    expect(report.status).toBe(200);
+    expect(await report.json()).toMatchObject({ exitCode: null, stderr: ["认证失败"] });
     expect((await client.listTools()).tools.map(({ name }) => name)).toEqual(["echo"]);
     expect((await client.callTool({ name: "echo", arguments: { value: "literal; no shell" } })).content)
       .toEqual([{ type: "text", text: "isolated:literal; no shell" }]);
     await transport.terminateSession();
     expect((await fetch(health, { headers })).status).toBe(424);
+    let exitCode: number | null = null;
+    for (let attempt = 0; attempt < 50 && exitCode === null; attempt++) {
+      exitCode = (await (await fetch(new URL("/diagnostics", url), { headers })).json()).exitCode;
+      if (exitCode === null) await Bun.sleep(20);
+    }
+    expect(exitCode).toBe(7);
   } finally {
     await client.close();
     subprocess.kill();

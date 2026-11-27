@@ -1,42 +1,42 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 
-/** Public connection settings; values in credentials, arguments and URL query strings remain private. */
-export type McpConnection = {
-  transport: "http";
-  url: string;
-  hasQuery: boolean;
-  hasBearer: boolean;
-  headerNames: string[];
-} | {
-  transport: "stdio";
-  environment: "default" | "custom";
-  image: string;
-  command: string;
-  argumentCount: number;
-  envNames: string[];
-};
+/** Ordinary settings can be displayed. A sensitive row only exposes presence. */
+export type McpField = { name: string; sensitive: false; value: string } | { name: string; sensitive: true; configured: boolean };
+export type McpFieldEdits = Record<string, string | null | { value: string; sensitive: boolean }>;
+export type McpAuth = "none" | "bearer" | "headers";
 
-/** Write-only values retain the previous setting when empty or omitted. Null removes a credential. */
-export type McpConfigInput = {
-  transport: "http";
-  url?: string;
-  bearer?: string | null;
-  headers?: Record<string, string | null>;
+/** Authentication field names always stay private, including for older API clients. */
+export function privateMcpField(name: string) {
+  return /authorization|cookie|token|api[-_]?key|secret|pass(?:word|wd)|signature|credential|private[-_]?key|(?:^|[-_])(?:auth|key|sig)$/i.test(name);
+}
+
+/** Additive properties allow old immutable connection summaries to remain readable. */
+export type McpConnection = { description?: string } & ({
+  transport: "http"; url: string; hasQuery: boolean; hasBearer: boolean; headerNames: string[];
+  missingLegacyQuery?: boolean; auth?: McpAuth; headers?: McpField[]; query?: McpField[];
 } | {
-  transport: "stdio";
-  environment: "default" | "custom";
-  image?: string;
-  command: string;
-  args?: string[];
-  env?: Record<string, string | null>;
-};
+  transport: "stdio"; environment: "default" | "custom"; image: string; command: string; argumentCount: number; envNames: string[];
+  missingArgs?: boolean; argsSensitive?: boolean; args?: string[]; env?: McpField[];
+});
+
+/** Legacy unclassified fields remain private. Empty private inputs preserve, null removes. */
+export type McpConfigInput = { description?: string } & ({
+  transport: "http"; url?: string; clearMissingQuery?: boolean; auth?: McpAuth; bearer?: string | null; headers?: McpFieldEdits; query?: McpFieldEdits;
+} | {
+  transport: "stdio"; environment: "default" | "custom"; image?: string; command: string; args?: string[]; argsSensitive?: boolean; env?: McpFieldEdits;
+});
 
 /** The phases reported by a connection test, with unattempted work left pending. */
 export type McpTestStage = "connection" | "initialize" | "discovery";
 export type McpTestStages = Record<McpTestStage, "pending" | "passed" | "failed">;
 
+/** Runner diagnostics contain only bounded, allowlisted categories and observed process exit codes. */
+export type McpProcessReport = { exitCode: number | null; stderr: string[] };
+
 /** Persisted status of a single candidate or published-version diagnostic attempt. */
 export type McpTestReport = {
+  process?: McpProcessReport;
+  retries?: number;
   attemptId: string;
   revision: number;
   updatedAt: string;

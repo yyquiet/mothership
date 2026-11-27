@@ -46,3 +46,14 @@ test("private authentication values remain protected when supplied in compound f
   expect(containsSecrets({ transport: "stdio", environment: "default", image: "trusted:1", command: "node",
     args: ["-H", "Authorization: Bearer dummy-private-secret"], env: {} }, { text: "dummy-private-secret" })).toBeTrue();
 });
+
+test("HTTP authentication rejection records a reachable endpoint and hides the upstream error body", async () => {
+  const phases: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("example-private-upstream-error", { status: 401 }) });
+  try {
+    await expect(connectMcp({ transport: "http", url: server.url.href, headers: {} },
+      {} as ReturnType<typeof createMcpSandboxLeases>, new AbortController().signal, stage => phases.push(stage)))
+      .rejects.toMatchObject({ stage: "initialize", message: "上游拒绝认证，请核对服务凭据与访问权限。" });
+    expect(phases).toEqual(["connection"]);
+  } finally { await server.stop(true); }
+});

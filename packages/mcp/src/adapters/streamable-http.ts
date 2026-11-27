@@ -4,7 +4,7 @@ import addFormats from "ajv-formats";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { LATEST_PROTOCOL_VERSION, type Tool } from "@modelcontextprotocol/sdk/types.js";
-import type { McpTestStage } from "../../contracts";
+import { privateMcpField, type McpTestStage, type McpProcessReport } from "../../contracts";
 import type { McpConfig } from "../definition";
 import type { createMcpSandboxLeases } from "./tool-sandbox";
 
@@ -32,8 +32,11 @@ export function toolValidator(tool: Tool) {
 
 /** Detects credential echo in tool metadata and responses before exposing them to a caller. */
 export function containsSecrets(config: McpConfig, value: unknown) {
-  const secrets = config.transport === "http" ? [config.bearer, ...Object.values(config.headers), ...new URL(config.url).searchParams.values()] :
-    [...Object.values(config.env), ...config.args.flatMap(argument => {
+  const hidden = (entries: Iterable<[string, string]>, ordinary?: string[]) =>
+    [...entries].filter(([key]) => privateMcpField(key) || !ordinary?.includes(key)).map(([, item]) => item);
+  const secrets = config.transport === "http" ? [config.bearer, ...hidden(Object.entries(config.headers), config.ordinaryHeaders),
+    ...hidden(new URL(config.url).searchParams, config.ordinaryQuery)] :
+    [...hidden(Object.entries(config.env), config.ordinaryEnv), ...(config.argsSensitive === false ? [] : config.args).flatMap(argument => {
       if (/^--?[^=]+$/.test(argument)) return [];
       const option = /^--?[^=]+=(.+)$/.exec(argument);
       return option ? [argument, option[1]] : [argument];
@@ -59,7 +62,7 @@ function upstreamFetch(fetcher: UpstreamFetch, onConnect: () => void): UpstreamF
     const signal = init?.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;
     try {
       const response = await fetcher(url, { ...init, signal, redirect: "error" });
-      if (response.ok) onConnect();
+      if (response.ok || response.status === 401 || response.status === 403) onConnect();
       return response;
     } finally { clearTimeout(timer); }
   };
@@ -67,12 +70,12 @@ function upstreamFetch(fetcher: UpstreamFetch, onConnect: () => void): UpstreamF
 
 /** Performs an independent upstream initialize handshake with platform-owned credentials. */
 export async function connectMcp(config: McpConfig, leases: ReturnType<typeof createMcpSandboxLeases>, signal: AbortSignal,
-  onStage: (stage: McpTestStage) => void = () => undefined) {
+  onStage: (stage: McpTestStage) => void = () => undefined, onDiagnostics?: (report: McpProcessReport) => void) {
   let stage: McpTestStage = "connection";
   let sandbox: Awaited<ReturnType<typeof leases.open>> | undefined;
   let transport: StreamableHTTPClientTransport | undefined;
   let closing: Promise<void> | undefined;
-  let disconnected = false;
+  let disconnected = false, rejectedAuth = false;
   let sessionId: string | undefined;
   let endpoint: URL | undefined;
   let fetcher: UpstreamFetch = fetch;
@@ -107,7 +110,7 @@ export async function connectMcp(config: McpConfig, leases: ReturnType<typeof cr
       for (const [key, value] of Object.entries(config.headers)) headers.set(key, value);
       if (config.bearer) headers.set("Authorization", "Bearer " + config.bearer);
     } else {
-      sandbox = await leases.open(config, signal);
+      sandbox = await leases.open(config, signal, onDiagnostics);
       fetcher = sandbox.request;
       connected();
     }
@@ -116,6 +119,7 @@ export async function connectMcp(config: McpConfig, leases: ReturnType<typeof cr
     transport = new StreamableHTTPClientTransport(endpoint, {
       requestInit: { headers }, fetch: async (url, init) => {
         const response = await request(url, init);
+        if (response.status === 401 || response.status === 403) rejectedAuth = true;
         sessionId = response.headers.get("Mcp-Session-Id") ?? sessionId;
         return response;
       },
@@ -127,6 +131,7 @@ export async function connectMcp(config: McpConfig, leases: ReturnType<typeof cr
   } catch (error) {
     await close().catch(() => undefined);
     if (error instanceof McpUpstreamError) throw error;
+    if (rejectedAuth) throw new McpUpstreamError("initialize", "上游拒绝认证，请核对服务凭据与访问权限。");
     throw new McpUpstreamError(stage, stageMessage[stage]);
   }
 }
