@@ -1,8 +1,9 @@
-import { Alert, Form, Input, Modal } from "antd";
+import { WorkDrawer } from "@mothership/ui";
+import { Alert, Form, Input } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 /** Renames the signed-in account and refreshes its name in the console and member lists. */
-export function ChangeNameModal({ api, name, onClose }: {
+export function ChangeNameDrawer({ api, name, onClose }: {
   api: <T>(path: string, method?: string, data?: unknown) => Promise<T>;
   name: string;
   onClose: () => void;
@@ -19,8 +20,8 @@ export function ChangeNameModal({ api, name, onClose }: {
       onClose();
     },
   });
-  return <Modal open title="修改姓名" onCancel={onClose} okText="保存" confirmLoading={change.isPending}
-    okButtonProps={{ form: "change-name", htmlType: "submit" }} cancelButtonProps={{ disabled: change.isPending }}
+  return <WorkDrawer open title="修改姓名" onClose={onClose} submitText="保存" submitting={change.isPending}
+    submitButtonProps={{ form: "change-name", htmlType: "submit" }} cancelButtonProps={{ disabled: change.isPending }}
     closable={!change.isPending} mask={{ closable: !change.isPending }} keyboard={!change.isPending}>
     <Form<{ name: string }> id="change-name" name="change-name" layout="vertical" initialValues={{ name }}
       disabled={change.isPending} onFinish={(values) => change.mutate(values)}>
@@ -29,5 +30,5 @@ export function ChangeNameModal({ api, name, onClose }: {
       </Form.Item>
       {change.error && <Alert type="error" role="alert" title="修改未成功" description={change.error.message}/>}
     </Form>
-  </Modal>;
+  </WorkDrawer>;
 }

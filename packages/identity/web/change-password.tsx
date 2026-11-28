@@ -1,4 +1,5 @@
-import { Alert, Form, Input, Modal } from "antd";
+import { WorkDrawer } from "@mothership/ui";
+import { Alert, Form, Input } from "antd";
 import { useMutation } from "@tanstack/react-query";
 
 type Passwords = { currentPassword: string; newPassword: string; confirmation: string };
@@ -9,7 +10,7 @@ const errors: Record<string, string> = {
 };
 
 /** Changes the signed-in account's password and replaces its other sessions. Unmount on close to clear the form. */
-export function ChangePasswordModal({ api, onClose }: {
+export function ChangePasswordDrawer({ api, onClose }: {
   api: <T>(path: string, method?: string, data?: unknown) => Promise<T>;
   onClose: () => void;
 }) {
@@ -26,11 +27,11 @@ export function ChangePasswordModal({ api, onClose }: {
   const status = failure && "status" in failure ? failure.status : undefined;
   const description = errors[code] ?? (status === 401 ? "登录已过期，请重新登录后修改密码。" :
     status === 429 ? "操作过于频繁，请稍后再试。" : failure?.message);
-  return <Modal open title="修改密码" onCancel={onClose} onOk={change.isSuccess ? onClose : undefined}
-    okText={change.isSuccess ? "完成" : "确认修改"}
+  return <WorkDrawer dirty={change.isSuccess ? false : undefined} open title="修改密码" onClose={onClose} onSubmit={change.isSuccess ? onClose : undefined}
+    submitText={change.isSuccess ? "完成" : "确认修改"}
     cancelButtonProps={{ disabled: change.isPending, style: change.isSuccess ? { display: "none" } : undefined }}
-    okButtonProps={{ form: "change-password", htmlType: change.isSuccess ? "button" : "submit" }}
-    confirmLoading={change.isPending} closable={!change.isPending} mask={{ closable: !change.isPending }} keyboard={!change.isPending}>
+    submitButtonProps={{ form: "change-password", htmlType: change.isSuccess ? "button" : "submit" }}
+    submitting={change.isPending} closable={!change.isPending} mask={{ closable: !change.isPending }} keyboard={!change.isPending}>
     {change.isSuccess ? <Alert type="success" showIcon title="密码已修改" description="当前登录已保留，其他设备需要使用新密码重新登录。"/> :
       <Form<Passwords> form={form} name="change-password" id="change-password" layout="vertical" disabled={change.isPending} onFinish={() => change.mutate()}>
         <Form.Item name="currentPassword" label="当前密码" rules={[{ required: true, message: "请输入当前密码" }]}>
@@ -50,5 +51,5 @@ export function ChangePasswordModal({ api, onClose }: {
         </Form.Item>
         {failure && <Alert type="error" role="alert" showIcon title="修改未成功" description={description}/>}
       </Form>}
-  </Modal>;
+  </WorkDrawer>;
 }

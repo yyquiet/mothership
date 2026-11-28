@@ -1,7 +1,7 @@
-import { Alert, Button, Descriptions, Drawer, Empty, Space, Spin, Typography } from "antd";
+import { Alert, Button, Descriptions, Empty, Space, Spin, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { TableDateTime } from "@mothership/ui";
+import { TableDateTime, WorkDrawer } from "@mothership/ui";
 import type { OrganizationIds, SystemPublicationEvent, SystemPublicationOperation } from "../contracts";
 import type { ResourcePageProps } from "./index";
 import { resourceScopeLabel } from "./organization-grant";
@@ -18,11 +18,11 @@ export function OrganizationScope({ api, organizationIds }: { api: Api; organiza
 }
 
 /** Shared resource detail shell; domain pages supply their own actions and tabs. */
-export function SystemResourceDrawer({ title, subtitle, status, actions, onClose, children }: {
-  title: ReactNode; subtitle?: ReactNode; status?: ReactNode; actions?: ReactNode; onClose: () => void; children: ReactNode;
+export function SystemResourceDrawer({ title, subtitle, status, actions, onClose, children, open = true }: {
+  title: ReactNode; subtitle?: ReactNode; status?: ReactNode; actions?: ReactNode; onClose: () => void; children: ReactNode; open?: boolean;
 }) {
-  return <Drawer open size={1080} zIndex={900} title="资源详情" onClose={onClose} className="ms-resource-drawer"
-    closeIcon={false} extra={<Button onClick={onClose}>返回列表</Button>}>
+  return <WorkDrawer open={open} size={1080} title="资源详情" onClose={onClose} className="ms-resource-drawer" footer={null}
+    mask={{ closable: true }} closable={false} extra={<Button onClick={onClose}>返回列表</Button>}>
     <div className="ms-resource-detail-heading">
       <div className="ms-resource-detail-title">
         <Space wrap><Typography.Title level={4}>{title}</Typography.Title>{status}</Space>
@@ -31,7 +31,7 @@ export function SystemResourceDrawer({ title, subtitle, status, actions, onClose
       {actions && <Space className="ms-resource-detail-actions" wrap>{actions}</Space>}
     </div>
     <div className="ms-resource-detail-content">{children}</div>
-  </Drawer>;
+  </WorkDrawer>;
 }
 
 /** Read-only policy and impact summary shown before every resource publication. */

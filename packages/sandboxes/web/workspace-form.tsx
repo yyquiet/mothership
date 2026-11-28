@@ -1,5 +1,6 @@
+import { WorkDrawer } from "@mothership/ui";
 import { useState } from "react";
-import { Alert, Button, Checkbox, Drawer, Form, Input, InputNumber, Select, Space, Typography } from "antd";
+import { Alert, Button, Checkbox, Form, Input, InputNumber, Select, Space, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { admissionHelp, expired, leaseText, modeText, type Api, type Member, type Workspace, type WorkspaceOptions } from "./types";
 
@@ -36,8 +37,8 @@ export function WorkspaceForm({ api, base, options, members, workspace: w, onClo
     if (p && value !== "custom") form.setFieldValue("expiresAt", localTime(Date.now() + 1000 * (value === "max" ? p.maxLeaseSeconds : p.defaultLeaseSeconds)));
   }
   const required = [{ required: true, message: "请填写此项" }];
-  return <Drawer title={w ? "修改工作台" : "分配工作台"} open size="min(510px, 100vw)" onClose={save.isPending ? undefined : onClose}
-    footer={<Space wrap><Button onClick={onClose} disabled={save.isPending}>取消</Button><Button type="primary" onClick={() => form.submit()} loading={save.isPending} disabled={!w && (!members.length || !defaultPool)}>{w ? running ? "保存并重启" : "保存配置" : "确认分配"}</Button></Space>}>
+  return <WorkDrawer title={w ? "修改工作台" : "分配工作台"} open size={560} submitting={save.isPending} onClose={onClose}
+    footer={(close) => <Space wrap><Button onClick={close} disabled={save.isPending}>取消</Button><Button type="primary" onClick={() => form.submit()} loading={save.isPending} disabled={!w && (!members.length || !defaultPool)}>{w ? running ? "保存并重启" : "保存配置" : "确认分配"}</Button></Space>}>
     <Form layout="vertical" form={form} disabled={save.isPending} onValuesChange={() => { if (save.error) save.reset(); }} onFinish={values => save.mutate(values)}
       initialValues={{ ...options.defaults, image: options.defaultImage, ...initial, memberId: w?.memberId, poolId, preset: w ? "custom" : "default",
         expiresAt: initial?.expiresAt ? localTime(Date.parse(initial.expiresAt)) : pool ? localTime(Date.now() + 1000 * pool.defaultLeaseSeconds) : undefined, startNow: true }}>
@@ -71,5 +72,5 @@ export function WorkspaceForm({ api, base, options, members, workspace: w, onClo
       {!w && <Form.Item name="startNow" valuePropName="checked"><Checkbox>分配后立即启动</Checkbox></Form.Item>}
       {save.error && <Alert type="error" title={save.error.message} description={admissionHelp(save.error, pool, !!w)}/>}
     </Form>
-  </Drawer>;
+  </WorkDrawer>;
 }

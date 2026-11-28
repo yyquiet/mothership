@@ -1,13 +1,15 @@
-import { Alert, Button, Form, Input, Select, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Modal, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { PageHeader } from "@mothership/ui";
 import { MemberActionModal, type MemberAction } from "./member-action";
-import { EditOrganizationModal } from "./edit-organization";
+import { OrganizationEditorDrawer } from "./edit-organization";
+import { InviteMemberDrawer } from "./invite-member";
+import { MemberRoleDrawer } from "./member-role";
 
 export { LoginPage } from "./login";
-export { ChangePasswordModal } from "./change-password";
-export { ChangeNameModal } from "./change-name";
+export { ChangePasswordDrawer } from "./change-password";
+export { ChangeNameDrawer } from "./change-name";
 export { InvitationPage } from "./invitation";
 export { UserManagementPage } from "./user-management";
 
@@ -21,71 +23,62 @@ export function OrganizationsPage({ api, organizations, platformAdmin }: {
   api: Api; organizations: Organization[]; platformAdmin: boolean;
 }) {
   const client = useQueryClient();
-  const [editing, setEditing] = useState<Organization>();
-  const create = useMutation({ mutationFn: (name: string) => api("/api/organizations", "POST", { name }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["organizations"] }) });
-  const update = useMutation({ mutationFn: ({ id, ...patch }: { id: string; active?: boolean; name?: string }) =>
-    api(`/api/organizations/${id}`, "PATCH", patch), onSuccess: () => client.invalidateQueries({ queryKey: ["organizations"] }) });
+  const [editing, setEditing] = useState<Organization | "create">();
+  const [changing, setChanging] = useState<Organization>();
+  const update = useMutation({ mutationFn: (organization: Organization) =>
+    api(`/api/organizations/${organization.id}`, "PATCH", { active: !organization.active }),
+    onSuccess: async () => { await client.invalidateQueries({ queryKey: ["organizations"] }); setChanging(undefined); } });
   return <section className="ms-page">
-    <PageHeader title="组织管理" description="管理组织名称与启用状态；成员与企业资源按组织分别维护。"/>
-    {platformAdmin && <Form name="create-organization" className="ms-toolbar" layout="inline" disabled={create.isPending}
-      onFinish={({ name }) => create.mutate(name.trim())}>
-      <Form.Item name="name" rules={[{ required: true, whitespace: true, message: "请输入组织名称" }]}>
-        <Input aria-label="创建组织名称" placeholder="组织名称" maxLength={120}/>
-      </Form.Item>
-      <Button htmlType="submit" type="primary" loading={create.isPending}>创建组织</Button>
-    </Form>}
-    {(create.error ?? update.error) && <Alert type="error" title={(create.error ?? update.error)?.message}/>}
+    <PageHeader title="组织管理" description="管理组织名称与启用状态；成员与企业资源按组织分别维护。"
+      extra={platformAdmin && <Button type="primary" onClick={() => setEditing("create")}>创建组织</Button>}/>
     <Table rowKey="id" scroll={{ x: 460 }} dataSource={organizations} columns={[
       { title: "组织", dataIndex: "name" }, { title: "状态", render: (_, row) => <Tag color={row.active ? "success" : "default"}>{row.active ? "启用" : "停用"}</Tag> },
       ...(platformAdmin ? [{ title: "操作", fixed: "right" as const, width: 128, render: (_: unknown, row: Organization) => <Space size={8} wrap>
         <Button type="link" onClick={() => setEditing(row)}>修改</Button>
-        <Button type="link" onClick={() => update.mutate({ id: row.id, active: !row.active })}>{row.active ? "停用" : "恢复"}</Button>
+        <Button type="link" danger={row.active} onClick={() => { update.reset(); setChanging(row); }}>{row.active ? "停用" : "恢复"}</Button>
       </Space> }] : []),
     ]}/>
-    {editing && <EditOrganizationModal api={api} organization={editing} onClose={() => setEditing(undefined)}/>}
+    {editing && <OrganizationEditorDrawer api={api} organization={editing === "create" ? undefined : editing} onClose={() => setEditing(undefined)}/>}
+    {changing && <Modal open title={`${changing.active ? "停用" : "恢复"}组织 · ${changing.name}`} okText={changing.active ? "确认停用" : "确认恢复"} cancelText="取消"
+      onOk={() => { if (!update.isPending) update.mutate(changing); }} onCancel={() => { if (!update.isPending) setChanging(undefined); }}
+      confirmLoading={update.isPending} closable={!update.isPending} keyboard={!update.isPending} mask={{ closable: !update.isPending }}
+      cancelButtonProps={{ disabled: update.isPending }} okButtonProps={{ danger: changing.active }}>
+      <Typography.Paragraph>{changing.active ? "停用后，该组织成员将无法使用本组织的企业能力；配置和成员关系保留。" : "恢复后，该组织成员按现有角色和资源授权使用企业能力。"}</Typography.Paragraph>
+      {update.error && <Alert type="error" showIcon title="操作未成功" description={update.error.message}/>}
+    </Modal>}
   </section>;
 }
 
 /** Manages invitations, roles, access and workspace retention in this organization. */
 export function MembersPage({ api, organizationId, workspaces }: { api: Api; organizationId: string; workspaces: { memberId: string; status: string; persistent: boolean }[] | undefined }) {
   const [action, setAction] = useState<{ member: Member; kind: MemberAction }>();
+  const [inviting, setInviting] = useState(false);
+  const [editingRole, setEditingRole] = useState<Member>();
+  const [revoking, setRevoking] = useState<Invitation>();
   const base = `/api/organizations/${organizationId}`;
   const client = useQueryClient();
   const members = useQuery({ queryKey: ["members", organizationId], queryFn: () => api<Member[]>(base + "/members") });
   const invites = useQuery({ queryKey: ["invitations", organizationId], queryFn: () => api<Invitation[]>(base + "/invitations") });
-  const invite = useMutation({ mutationFn: (value: { email: string; role: string }) =>
-    api<{ token: string }>(base + "/invitations", "POST", value),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["invitations", organizationId] }) });
-  const change = useMutation({ mutationFn: ({ id, ...patch }: { id: string; role?: string; active?: boolean }) =>
-    api(base + "/members/" + id, "PATCH", patch), onSuccess: () => client.invalidateQueries({ queryKey: ["members", organizationId] }) });
   const revoke = useMutation({ mutationFn: (id: string) => api(base + "/invitations/" + id, "DELETE"),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["invitations", organizationId] }) });
+    onSuccess: async () => { await client.invalidateQueries({ queryKey: ["invitations", organizationId] }); setRevoking(undefined); } });
   const admins = members.data?.filter(m => m.active && m.role === "admin");
   const soleAdmin = (m: Member) => admins?.length === 1 && admins[0]?.id === m.id;
-  const link = invite.data ? `${location.origin}/invite#${invite.data.token}` : null;
-  const issue = members.error ?? invites.error ?? invite.error ?? change.error ?? revoke.error;
+  const issue = members.error ?? invites.error;
   return <section className="ms-page">
-    <PageHeader title="成员管理" description="管理角色与访问状态。停用后可恢复，移出时可选择如何处理成员工作台。"/>
-    <Form name="invite-member" className="ms-toolbar" layout="inline" initialValues={{ role: "member" }} disabled={invite.isPending}
-      onValuesChange={() => invite.reset()} onFinish={(value) => invite.mutate(value)}>
-      <Form.Item name="email" rules={[{ required: true, message: "请输入受邀人邮箱" }, { type: "email", message: "请输入有效的邮箱地址" }]}>
-        <Input aria-label="受邀人邮箱" placeholder="受邀人邮箱" maxLength={254}/>
-      </Form.Item>
-      <Form.Item name="role"><Select style={{ width: 138 }} options={[{ value: "member", label: "成员" }, { value: "admin", label: "组织管理员" }]}/></Form.Item>
-      <Button type="primary" htmlType="submit" loading={invite.isPending}>生成邀请</Button>
-    </Form>
-    {link && <Alert type="success" title="将链接分享给受邀人" description={<Typography.Text copyable>{link}</Typography.Text>}/>}
+    <PageHeader title="成员管理" description="管理角色与访问状态。停用后可恢复，移出时可选择如何处理成员工作台。"
+      extra={<Button type="primary" onClick={() => setInviting(true)}>邀请成员</Button>}/>
     {issue && <Alert type="error" title={issue.message}/>}
     <Table rowKey="id" scroll={{ x: 760 }} loading={members.isPending} dataSource={members.data} columns={[
       { title: "成员", dataIndex: "name" }, { title: "邮箱", dataIndex: "email" },
-      { title: "角色", render: (_, row) => <Select aria-label={row.name + " 的组织角色"} disabled={soleAdmin(row) || change.isPending} value={row.role} style={{ width: 138 }} onChange={(role) => change.mutate({ id: row.id, role })}
-        options={[{ value: "member", label: "成员" }, { value: "admin", label: "组织管理员" }]}/> },
+      { title: "角色", render: (_, row) => row.role === "admin" ? "组织管理员" : "成员" },
       { title: "状态", render: (_, row) => <Tag color={row.active ? "success" : "default"}>{row.active ? "启用" : "停用"}</Tag> },
       { title: "工作台", render: (_, row) => workspaces?.find(w => w.memberId === row.id)?.status ?? (workspaces ? "未分配" : "—") },
-      { title: "操作", fixed: "right", width: 124, render: (_, row) => soleAdmin(row) ? <small className="ms-cell-note">唯一管理员<br/>不可停用或移出</small> : <Space size={8} wrap>
-        <Button type="link" onClick={() => setAction({ member: row, kind: row.active ? "disable" : "restore" })}>{row.active ? "停用" : "恢复"}</Button>
-        <Button type="link" danger onClick={() => setAction({ member: row, kind: "remove" })}>移出组织</Button></Space> },
+      { title: "操作", fixed: "right", width: 185, render: (_, row) => <Space size={8} wrap>
+        <Button type="link" disabled={soleAdmin(row)} onClick={() => setEditingRole(row)}>修改角色</Button>
+        {soleAdmin(row) ? <small className="ms-cell-note">唯一管理员<br/>不可停用或移出</small> : <>
+          <Button type="link" onClick={() => setAction({ member: row, kind: row.active ? "disable" : "restore" })}>{row.active ? "停用" : "恢复"}</Button>
+          <Button type="link" danger onClick={() => setAction({ member: row, kind: "remove" })}>移出组织</Button></>}
+      </Space> },
     ]}/>
     {action && <MemberActionModal member={action.member} action={action.kind} workspace={workspaces ? workspaces.find(w => w.memberId === action.member.id) ?? null : undefined} api={api} base={base} onClose={() => setAction(undefined)}
       onSaved={() => { setAction(undefined); void client.invalidateQueries({ queryKey: ["members", organizationId] }); void client.invalidateQueries({ queryKey: ["sandboxes", organizationId] }); }}/>}
@@ -94,7 +87,16 @@ export function MembersPage({ api, organizationId, workspaces }: { api: Api; org
       { title: "邮箱", dataIndex: "email" }, { title: "状态", render: (_, row) =>
         row.usedAt ? "已接受" : row.revokedAt ? "已撤回" : Date.parse(row.expiresAt) < Date.now() ? "已过期" : "待接受" },
       { title: "操作", fixed: "right", width: 96, render: (_, row) => !row.usedAt && !row.revokedAt &&
-        <Button type="link" onClick={() => revoke.mutate(row.id)}>撤回</Button> },
+        <Button type="link" onClick={() => { revoke.reset(); setRevoking(row); }}>撤回</Button> },
     ]}/>
+    {inviting && <InviteMemberDrawer api={api} organizationId={organizationId} onClose={() => setInviting(false)}/>}
+    {editingRole && <MemberRoleDrawer api={api} organizationId={organizationId} member={editingRole} onClose={() => setEditingRole(undefined)}/>}
+    {revoking && <Modal open title="撤回成员邀请" okText="确认撤回" cancelText="取消" okButtonProps={{ danger: true }}
+      onOk={() => { if (!revoke.isPending) revoke.mutate(revoking.id); }} onCancel={() => { if (!revoke.isPending) setRevoking(undefined); }}
+      confirmLoading={revoke.isPending} closable={!revoke.isPending} keyboard={!revoke.isPending} mask={{ closable: !revoke.isPending }}
+      cancelButtonProps={{ disabled: revoke.isPending }}>
+      <Typography.Paragraph>确认撤回发给 {revoking.email} 的邀请？撤回后链接立即失效，已注册账号和成员关系保留。</Typography.Paragraph>
+      {revoke.error && <Alert type="error" showIcon title="撤回未成功" description={revoke.error.message}/>}
+    </Modal>}
   </section>;
 }

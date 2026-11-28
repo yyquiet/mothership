@@ -41,6 +41,11 @@ button, input, textarea, select { font: inherit; }
 .identity-membership-heading h5.ant-typography { margin: 0; }
 .ant-drawer-body { overflow-wrap: anywhere; }
 .ant-modal .ant-modal-title, .ant-drawer .ant-drawer-title { font-weight: 600; }
+.ms-work-drawer .ant-drawer-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.ms-work-drawer-footer { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ms-work-drawer-footer > div { width: 100%; }
+.ms-work-drawer-footer > .ant-space { justify-content: flex-end; }
+.ms-work-drawer .ant-drawer-footer { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
 
 @media (prefers-reduced-motion: reduce) {
   .ant-drawer-content-wrapper, .ant-drawer-mask, .ant-modal, .ant-modal-mask,

@@ -1,3 +1,4 @@
+import { WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Descriptions, Dropdown, Grid, Input, Modal, Select, Space, Table, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -87,8 +88,8 @@ function ConfirmAction({ api, entry, action, notes, setNotes, working, error, on
 }
 
 /** Five-tab MCP inspector. Version-specific mutations capture the selected version and resource revision. */
-export function McpDetail({ api, entry, previewDraft, generation, close, edit, grant }: { api: Api; entry: McpEntry; previewDraft: boolean; generation: number;
-  close: () => void; edit: () => void; grant: () => void;
+export function McpDetail({ api, entry, previewDraft, generation, close, edit, grant, open = true }: { api: Api; entry: McpEntry; previewDraft: boolean; generation: number;
+  open?: boolean; close: () => void; edit: () => void; grant: () => void;
 }) {
   const client = useQueryClient();
   const screens = Grid.useBreakpoint();
@@ -96,6 +97,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
   const [choice, select] = useState(previewDraft ? "draft" : undefined);
   const [tab, setTab] = useState(previewDraft ? "versions" : "config");
   useEffect(() => { if (previewDraft) { select("draft"); setTab("versions"); } }, [generation, previewDraft]);
+  const [toolOpen, setToolOpen] = useState(false);
   const [history, setHistory] = useState(false), [notes, setNotes] = useState(""), [action, confirm] = useState<Confirmation>();
   const resource = path + "/" + entry.id;
   const draft = choice === "draft" && entry.draft || (!current && entry.draft) || undefined;
@@ -138,11 +140,11 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
   const busy = (check.isPending && check.variables === version?.id) || diagnostic.data?.state === "running";
   const versions: VersionRow[] = [...entry.draft ? [{ id: "draft" }] : [], ...entry.versions.map(version => ({ id: version.id, version }))];
   const checks = passed ? `候选修订 ${entry.draft?.revision} 已通过握手和工具发现，发现 ${candidateResult.tools.length} 个工具。` : "请先在配置弹窗测试当前候选。";
-  return <SystemResourceDrawer title={draft?.name ?? version?.name ?? entry.name} subtitle={(config && "description" in config && config.description) || entry.key}
+  return <SystemResourceDrawer open={open && !history && !toolOpen} title={draft?.name ?? version?.name ?? entry.name} subtitle={(config && "description" in config && config.description) || entry.key}
     status={<Space wrap><Tag color={draft ? "warning" : version?.withdrawnAt ? "error" : "success"}>{versionName}{version?.withdrawnAt ? " · 已撤回" : ""}</Tag>
       {!entry.enabled && <Tag>已停用</Tag>}</Space>}
     actions={<Space wrap><Button onClick={edit}>编辑配置</Button><Button loading={busy} disabled={version?.definition.transport === "unconfigured"} onClick={checkVersion}>检查连接</Button>
-      <Dropdown menu={{ items: [{ key: "toggle", label: entry.enabled ? "停用资源" : "启用资源" }, { key: "history", label: "操作记录" }], onClick: ({ key }) => {
+      <Dropdown trigger={["click"]} menu={{ items: [{ key: "toggle", label: entry.enabled ? "停用资源" : "启用资源" }, { key: "history", label: "操作记录" }], onClick: ({ key }) => {
         if (key === "history") setHistory(true);
         else { change.reset(); confirm({ title: entry.enabled ? "停用 MCP" : "启用 MCP", text: entry.enabled ? "停用后成员无法使用此 MCP 的所有版本。" : "原有版本按当前授权恢复使用。",
           revision: entry.revision, enabled: !entry.enabled, url: resource + "/enabled", method: "PATCH", proposal: entry.enabled ? { enabled: false } : undefined }); }
@@ -157,7 +159,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
           {draft ? candidateResult ? <TestStages result={candidateResult}/> : <Tag color="warning">候选未测试</Tag> :
             version?.definition.transport === "unconfigured" ? <Tag>历史版本未记录测试结果</Tag> : <Tag color="success">发布时连接、初始化与工具发现通过</Tag>}
           <p>连接检查只进行握手和工具发现。已发布版本可在「运行与诊断」查看最近的连接结果。</p></section></div> },
-      { key: "tools", label: `工具 · ${tools.length}`, children: <ToolList tools={tools}/> },
+      { key: "tools", label: `工具 · ${tools.length}`, children: <ToolList tools={tools} onOpenChange={setToolOpen}/> },
       { key: "runtime", label: "运行与诊断", children: version ? <div className="ms-mcp-stack">
         {(diagnostic.error ?? sessions.error ?? (check.variables === version.id ? check.error : null)) && <Alert type="error"
           title={(diagnostic.error ?? sessions.error ?? check.error)?.message}/>}
@@ -199,7 +201,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
     {action && <ConfirmAction api={api} entry={entry} action={action} notes={notes} setNotes={setNotes} checks={checks} canPublish={passed}
       working={change.isPending} error={change.error} onConfirm={() => change.mutate(action)} onClose={() => confirm(undefined)}
       edit={() => { confirm(undefined); edit(); }}/>}
-    <Modal open={history} title="操作记录" onCancel={() => setHistory(false)} footer={<Button onClick={() => setHistory(false)}>关闭</Button>}>
-      {history && <ResourceHistory api={api} path={path} resourceId={entry.id}/>}</Modal>
+    <WorkDrawer open={history} title="操作记录" onClose={() => setHistory(false)} footer={<Button onClick={() => setHistory(false)}>关闭</Button>}>
+      {history && <ResourceHistory api={api} path={path} resourceId={entry.id}/>}</WorkDrawer>
   </SystemResourceDrawer>;
 }

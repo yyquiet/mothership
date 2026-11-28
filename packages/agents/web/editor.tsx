@@ -1,3 +1,4 @@
+import { WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Checkbox, Descriptions, Form, Input, Modal, Space, Tag, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
@@ -200,8 +201,8 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
     setReviewEntry(undefined);
     save.reset();
   }
-  return <Modal open className="agent-editor" title={baseEntry ? `${updating ? "更新依赖" : "配置 Agent"} · ${baseEntry.name}` : "新建 Agent"}
-    width={820} onCancel={close} closable={!pending}
+  return <WorkDrawer open dirty={false} submitting={pending} className="agent-editor" title={baseEntry ? `${updating ? "更新依赖" : "配置 Agent"} · ${baseEntry.name}` : "新建 Agent"}
+    size={820} onClose={close} closable={!pending}
     footer={<div className="agent-editor-footer">
       <Typography.Text type="secondary">Skill 和 MCP 均为可选项。</Typography.Text>
       <Space wrap>
@@ -250,5 +251,5 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
         ? "当前无授权，可先发布，授权时再检查目标组织的依赖覆盖。"
         : "所选依赖覆盖当前目标组织。发布时将再次检查。"}/>}
     </Form>
-  </Modal>;
+  </WorkDrawer>;
 }

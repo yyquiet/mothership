@@ -1,5 +1,6 @@
+import { WorkDrawer } from "@mothership/ui";
 import { useState } from "react";
-import { Alert, Button, Descriptions, Drawer, Input, InputNumber, Modal, Progress, Select, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Descriptions, Input, InputNumber, Modal, Progress, Select, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QuotaAccount } from "../contracts";
 import { currency, type GatewayPageProps, gatewayPath, gatewayTime, previewQuota, quotaAccess, type QuotaList, quotaRows, quotasPath } from "./gateway-view";
@@ -24,8 +25,8 @@ export function QuotaProgress({ account }: { account: QuotaAccount }) {
 
 function QuotaDecision({ action, api, close }: GatewayPageProps & { action: QuotaAction; close: () => void }) {
   const client = useQueryClient();
-  const [budget, setBudget] = useState<number | null>(() => action.kind === "default" ? action.defaultBudget :
-    action.kind === "budget" && action.accounts.length === 1 ? action.accounts[0].budget : null);
+  const initialBudget = action.kind === "default" ? action.defaultBudget : action.kind === "budget" && action.accounts.length === 1 ? action.accounts[0].budget : null;
+  const [budget, setBudget] = useState<number | null>(initialBudget);
   const adjusting = action.kind === "budget" || action.kind === "default";
   const valid = budget !== null && Number.isFinite(budget) && budget >= 0 && budget <= 1_000_000_000;
   const save = useMutation({ mutationFn: async () => {
@@ -46,10 +47,7 @@ function QuotaDecision({ action, api, close }: GatewayPageProps & { action: Quot
     await Promise.all([client.invalidateQueries({ queryKey: [quotasPath] }), client.invalidateQueries({ queryKey: [`${gatewayPath}/mine`] })]);
   } });
   const title = { budget: "调整月预算", reset: "重置额度", pause: "暂停访问", resume: "恢复访问", rotate: "轮换访问凭据", retry: "重试同步", default: "设置默认预算" }[action.kind];
-  return <Modal open title={title} onCancel={() => { if (!save.isPending) close(); }} onOk={() => save.mutate()} okText={adjusting ? "保存预算" : title}
-    mask={{ closable: false }} confirmLoading={save.isPending} closable={!save.isPending} cancelButtonProps={{ disabled: save.isPending }}
-    okButtonProps={{ disabled: adjusting && !valid || action.kind === "reset" && !!save.error, danger: action.kind === "pause" || action.kind === "rotate" || action.kind === "reset" }}>
-    <section className="gateway-stack">
+  const body = <section className="gateway-stack">
       {save.error && <Alert type="error" showIcon title={save.error.message} description={action.kind === "reset" ? "请关闭窗口并检查最新的额度与同步状态，再决定是否重新重置。" : undefined}/>}
       {adjusting && <div className="gateway-field"><label htmlFor="model-gateway-budget">月预算（元）</label>
         <InputNumber id="model-gateway-budget" className="ms-full-width" min={0} max={1_000_000_000} value={budget} onChange={setBudget} disabled={save.isPending}/>
@@ -74,7 +72,14 @@ function QuotaDecision({ action, api, close }: GatewayPageProps & { action: Quot
           rotate: "旧访问凭据将失效，正在进行的调用可能中断。账号预算和历史消费保留。",
           retry: "按该账号当前的访问设置重新同步。" })[action.kind]}</Typography.Text>
       </>}
-    </section>
+    </section>;
+  if (adjusting) return <WorkDrawer open title={title} onClose={close} onSubmit={() => save.mutate()} submitText="保存预算"
+    submitting={save.isPending} dirty={budget !== initialBudget} submitButtonProps={{ disabled: !valid }}>{body}</WorkDrawer>;
+  return <Modal open title={title} onCancel={() => { if (!save.isPending) close(); }} onOk={() => save.mutate()} okText={adjusting ? "保存预算" : title}
+    mask={{ closable: false }} confirmLoading={save.isPending} closable={!save.isPending} cancelButtonProps={{ disabled: save.isPending }}
+    okButtonProps={{ disabled: adjusting && !valid || action.kind === "reset" && !!save.error, danger: action.kind === "pause" || action.kind === "rotate" || action.kind === "reset" }}>
+    {body}
+
   </Modal>;
 }
 
@@ -133,7 +138,7 @@ export function PersonalQuotas({ api }: GatewayPageProps) {
         </Space> },
       ]}/>
     <Typography.Text type="secondary">额度单位为元，跨组织共享，不做汇率换算。每月 1 日 00:00（北京时间）自动重置，余额不结转。</Typography.Text>
-    <Drawer open={!!details} title={details ? `个人配额 · ${details.name}` : "个人配额"} onClose={() => setDetailsId(undefined)}>
+    <WorkDrawer footer={null} open={!!details} title={details ? `个人配额 · ${details.name}` : "个人配额"} onClose={() => setDetailsId(undefined)}>
       {details && <div className="gateway-stack">
         {details.syncError && <Alert type="error" showIcon title="访问设置同步失败" description={details.syncError}
           action={<Button size="small" onClick={() => ask({ kind: "retry", account: details })}>重试同步</Button>}/>}
@@ -153,7 +158,7 @@ export function PersonalQuotas({ api }: GatewayPageProps) {
           <Button onClick={() => ask({ kind: "rotate", account: details })}>轮换访问凭据</Button>
         </Space>
       </div>}
-    </Drawer>
+    </WorkDrawer>
     {action && <QuotaDecision action={action} api={api} close={() => setAction(undefined)}/>}
   </div>;
 }

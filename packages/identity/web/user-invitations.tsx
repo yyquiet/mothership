@@ -1,3 +1,4 @@
+import { WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Descriptions, Input, Modal, Select, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -95,7 +96,7 @@ export function PlatformInvitationsTable({ api, records, loading, onInvite }: {
           </Space>;
         } },
       ]}/>
-    {detail && <Modal open title="邀请详情" onCancel={() => setDetailId(undefined)} footer={<Button onClick={() => setDetailId(undefined)}>关闭</Button>}>
+    {detail && <WorkDrawer open title="邀请详情" onClose={() => setDetailId(undefined)} footer={<Button onClick={() => setDetailId(undefined)}>关闭</Button>}>
       <Descriptions column={1} size="small" items={[
         { key: "id", label: "邀请 ID", children: <Typography.Text copyable style={{ overflowWrap: "anywhere" }}>{detail.id}</Typography.Text> },
         { key: "email", label: "受邀邮箱", children: <Typography.Text style={{ overflowWrap: "anywhere" }}>{detail.email}</Typography.Text> },
@@ -114,7 +115,7 @@ export function PlatformInvitationsTable({ api, records, loading, onInvite }: {
       <Typography.Paragraph type="secondary" style={{ marginTop: 20 }}>邀请链接仅在生成时提供。
         {invitationStatus(detail, now) === "pending" ? "如未保存链接，可撤回此邀请后重新生成。" : "邀请记录中不保存原始链接。"}
       </Typography.Paragraph>
-    </Modal>}
+    </WorkDrawer>}
     {revoking && <Modal open title="撤回邀请" okText="确认撤回" cancelText="取消"
       onCancel={() => { if (!revoke.isPending) setRevokeId(undefined); }}
       onOk={() => {

@@ -1,4 +1,5 @@
-import { Alert, Button, Checkbox, Form, Modal, Radio, Space, Typography } from "antd";
+import { Alert, Button, Checkbox, Form, Radio, Space, Typography } from "antd";
+import { WorkDrawer } from "@mothership/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { OrganizationIds, ResourceDependencyImpact } from "../contracts";
@@ -17,6 +18,8 @@ type GrantProps<Entry extends OrganizationGrantEntry> = {
   onClose: () => void;
   onSaved?: (entry: Entry) => void | Promise<void>;
   checkImpact?: (entry: Entry, organizationIds: OrganizationIds) => Promise<ResourceDependencyImpact[]>;
+  /** Allows model grants to retain their scope-only HTTP contract. */
+  onSave?: (entry: Entry, organizationIds: OrganizationIds) => Promise<Entry>;
 };
 
 /** Labels the explicit organizational access policy. */
@@ -42,7 +45,7 @@ export function DependencyImpactList({ api, impacts }: { api: ResourcePageProps[
   </ul>}/>;
 }
 
-function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, path, entry: openedEntry, onClose, onSaved, checkImpact }:
+function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, path, entry: openedEntry, onClose, onSaved, checkImpact, onSave }:
   Omit<GrantProps<Entry>, "open" | "entry"> & { entry: Entry }) {
   // An open authorization review must never borrow a newer revision from a query refetch.
   const [entry] = useState(openedEntry);
@@ -60,7 +63,8 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
         setImpact(checkImpact ? await checkImpact(entry, next) : []);
         return;
       }
-      const updated = await api<Entry>(`${path}/${entry.id}/organizations`, "PATCH", { organizationIds: next, revision: entry.revision });
+      const updated = onSave ? await onSave(entry, next)
+        : await api<Entry>(`${path}/${entry.id}/organizations`, "PATCH", { organizationIds: next, revision: entry.revision });
       await onSaved?.(updated);
       onClose();
     },
@@ -69,9 +73,11 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
     .map(({ id, name, active }) => ({ value: id, label: active ? name : name + "（已停用）" }));
   const failure = save.error ?? organizations.error;
   const changed = () => { setImpact(undefined); save.reset(); };
-  return <Modal open title={"组织授权 · " + entry.name} onCancel={() => { if (!save.isPending) onClose(); }}
-    footer={[
-      <Button key="cancel" disabled={save.isPending} onClick={onClose}>取消</Button>,
+  const dirty = mode !== (entry.organizationIds === null ? "all" : entry.organizationIds.length ? "selected" : "none")
+    || mode === "selected" && JSON.stringify([...ids].sort()) !== JSON.stringify([...(entry.organizationIds ?? [])].sort());
+  return <WorkDrawer open title={"组织授权 · " + entry.name} onClose={onClose} submitting={save.isPending} dirty={dirty}
+    footer={(close) => [
+      <Button key="cancel" disabled={save.isPending} onClick={close}>取消</Button>,
       <Button key="save" type="primary" loading={save.isPending} disabled={organizations.isPending || organizations.isError || mode === "selected" && !ids.length}
         onClick={() => save.mutate()}>{impact !== undefined ? "确认调整授权" : "保存授权"}</Button>,
     ]}>
@@ -105,14 +111,14 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
           {entry.organizationIds === null && <div>以后新增的组织将不再自动获得授权。</div>}
           <div>配置、当前发布与启用状态保持原值。</div>
         </>}/>
-        {impact.length ? <DependencyImpactList api={api} impacts={impact}/> : <Typography.Text type="secondary">暂无受影响的 Agent 引用，失权组织仍将无法使用此资源。</Typography.Text>}
+        {impact.length ? <DependencyImpactList api={api} impacts={impact}/> : <Typography.Text type="secondary">{checkImpact ? "暂无受影响的 Agent 引用，失权组织仍将无法使用此资源。" : "失权组织与成员将无法继续使用此资源。"}</Typography.Text>}
       </>}
       <Typography.Text type="secondary">只修改组织授权，不创建内容版本，不自动发布或启用。</Typography.Text>
     </Space>
-  </Modal>;
+  </WorkDrawer>;
 }
 
 /** Saves grants independently of resource configuration and publication changes. */
-export function OrganizationGrantModal<Entry extends OrganizationGrantEntry>({ open, entry, ...props }: GrantProps<Entry>) {
+export function OrganizationGrantDrawer<Entry extends OrganizationGrantEntry>({ open, entry, ...props }: GrantProps<Entry>) {
   return open && entry ? <OrganizationGrantEditor key={entry.id} {...props} entry={entry}/> : null;
 }

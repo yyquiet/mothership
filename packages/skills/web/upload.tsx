@@ -1,4 +1,5 @@
-import { Alert, Button, Checkbox, Collapse, Empty, Modal, Space, Table, Tag, Typography } from "antd";
+import { WorkDrawer } from "@mothership/ui";
+import { Alert, Button, Checkbox, Collapse, Empty, Space, Table, Tag, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { useRef, useState, type DragEvent } from "react";
 import type { ResourcePageProps } from "@mothership/publications/web";
@@ -31,7 +32,7 @@ function Diff({ diff }: { diff: Package["diff"] }) {
 const resultsText = { created: "已创建草稿", updated: "已覆盖草稿", unchanged: "内容相同", failed: "导入失败" } as const;
 
 /** Inspects complete folders or ZIPs and imports only explicitly selected packages as drafts. */
-export function SkillUploadModal({ api, path, target, onClose, onUseBatch, onImported, onOpen }: Props) {
+export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onImported, onOpen }: Props) {
   const directory = useRef<HTMLInputElement>(null);
   const archive = useRef<HTMLInputElement>(null);
   const [selection, setSelection] = useState<string[]>([]);
@@ -134,9 +135,9 @@ export function SkillUploadModal({ api, path, target, onClose, onUseBatch, onImp
     onOpen(result.resourceId, result.status !== "unchanged");
   }
 
-  return <Modal open title={target ? "上传覆盖 · " + target.name : "上传 Skill · 单个或批量"}
-    width={900} onCancel={() => { if (!busy) onClose(); }} footer={[
-      <Button key="close" disabled={busy} onClick={onClose}>{showResults ? "完成" : "取消"}</Button>,
+  return <WorkDrawer open submitting={busy} dirty={source.length > 0 && !showResults} title={target ? "上传覆盖 · " + target.name : "上传 Skill · 单个或批量"}
+    size={900} onClose={onClose} footer={(close) => [
+      <Button key="close" disabled={busy} onClick={close}>{showResults ? "完成" : "取消"}</Button>,
       ...(!showResults && preview ? [
         <Button key="import" type="primary" disabled={!selection.length || inspect.isPending} loading={save.isPending}
           onClick={() => save.mutate({ uploadId: preview.uploadId, ids: selection })}>导入所选为草稿（{selection.length}）</Button>,
@@ -207,5 +208,5 @@ export function SkillUploadModal({ api, path, target, onClose, onUseBatch, onImp
         {save.isError && <Button disabled={busy} onClick={() => inspect.mutate({ files: source, names: retryNames })}>重新检查差异</Button>}
       </>}
     </Space>
-  </Modal>;
+  </WorkDrawer>;
 }

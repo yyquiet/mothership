@@ -136,11 +136,11 @@ function DependencyCoverage({ issues, organizationIds, unverified }: { issues: s
 
 /** Displays the selected Agent version and provides draft, history, and access controls. */
 export function AgentDetails({ api, entry, catalog, selectedId, tab, onView, onTab, onClose, onEdit, onGrant, onAction,
-  editEnabled, hasUpdates }: {
+  editEnabled, hasUpdates, open = true }: {
   api: Api; entry: AgentEntry; catalog: AgentDependencyCatalog; selectedId?: string; tab: AgentTab;
   onView: (id: string) => void; onTab: (tab: AgentTab) => void; onClose: () => void;
   onEdit: (refresh?: boolean) => void; onGrant: () => void; onAction: (action: AgentAction) => void;
-  editEnabled: boolean; hasUpdates: boolean;
+  editEnabled: boolean; hasUpdates: boolean; open?: boolean;
 }) {
   const explicit = selectedId === "draft" && entry.draft || entry.versions.some(({ id }) => id === selectedId) ? selectedId : undefined;
   const selection = preferredAgentVersion(entry, explicit);
@@ -158,7 +158,7 @@ export function AgentDetails({ api, entry, catalog, selectedId, tab, onView, onT
     { key: "history", label: "操作记录" },
     ...(!entry.versions.length && entry.draft ? [{ key: "discard", label: "删除未发布资源", danger: true }] : []),
   ];
-  return <SystemResourceDrawer title={candidate?.name ?? entry.name}
+  return <SystemResourceDrawer open={open} title={candidate?.name ?? entry.name}
     status={<Space size={4} wrap>
       {version && <Tag>v{version.number}</Tag>}
       <VersionStatus entry={entry} version={version}/>

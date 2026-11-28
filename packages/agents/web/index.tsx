@@ -1,7 +1,8 @@
-import { Alert, Button, Empty, Input, Modal, Space, Table, Tag, Typography } from "antd";
+import { WorkDrawer } from "@mothership/ui";
+import { Alert, Button, Empty, Input, Space, Table, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { OrganizationGrantModal, OrganizationScope, ResourceHistory, type ResourcePageProps } from "@mothership/publications/web";
+import { OrganizationGrantDrawer, OrganizationScope, ResourceHistory, type ResourcePageProps } from "@mothership/publications/web";
 import { PageHeader } from "@mothership/ui";
 import { AgentActionModal, type AgentAction } from "./actions";
 import { dependencyKinds, dependencyUpdates, findUnavailableDependencies, toAgentDraft,
@@ -98,7 +99,7 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
     </Space>
     {fail && <Alert type="error" showIcon title={fail.message} className="ms-section-error"
       action={<Button size="small" onClick={() => void Promise.all([entries.refetch(), reloadCatalog()])}>重试</Button>}/>}
-    <Table<AgentEntry> rowKey="id" scroll={{ x: 940 }} dataSource={matches} loading={entries.isPending}
+    <Table<AgentEntry> rowKey="id" scroll={{ x: 970 }} dataSource={matches} loading={entries.isPending}
       locale={{ emptyText: <Empty description={term ? "没有匹配的 Agent" : "暂无定制 Agent"}/> }} columns={[
         { title: "名称 / 标识", width: 220, render: (_, entry) => <div>
           <Button type="link" className="agent-name-link" onClick={() => show(entry.id)}>{entry.name}</Button>
@@ -130,22 +131,23 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
             {!!dependencyUpdates(pins, catalog).length && <Tag color="warning">依赖可更新</Tag>}
           </Space>;
         } },
-        { title: "操作", fixed: "right", width: 144, render: (_, entry) => <Space size={8} wrap>
+        { title: "操作", fixed: "right", width: 170, render: (_, entry) => <Space size={8} wrap>
+          <Button type="link" onClick={() => show(entry.id)}>查看</Button>
           <Button type="link" disabled={!canEdit(entry, catalog)} onClick={() => setEditing({ entry })}>编辑</Button>
           <Button type="link" onClick={() => setGrant(entry)}>授权</Button>
         </Space> },
       ]}/>
-    {selected && <AgentDetails key={selected.id} api={api} entry={selected} catalog={catalog} selectedId={selection} tab={tab}
+    {selected && <AgentDetails open={!editing && pending?.action.type !== "history" && !grant} key={selected.id} api={api} entry={selected} catalog={catalog} selectedId={selection} tab={tab}
       onTab={setTab} onView={view} onClose={() => setShownId(undefined)} editEnabled={canEdit(selected, catalog)} hasUpdates={hasUpdates}
       onEdit={(refreshDependencies) => setEditing({ entry: selected, refreshDependencies })}
       onGrant={() => setGrant(selected)} onAction={(action) => setPending({ entry: selected, action })}/>}
     {editing && <AgentEditor key={editing.entry ? `${editing.entry.id}:${editing.entry.revision}` : "new"}
       api={api} path={path} entry={editing.entry} refreshDependencies={editing.refreshDependencies} catalog={catalog}
       reloadCatalog={reloadCatalog} onClose={() => setEditing(undefined)} onSaved={saveEditor}/>}
-    <OrganizationGrantModal api={api} path={path} entry={grant} open={!!grant} onClose={() => setGrant(undefined)} onSaved={refresh}/>
-    {pending?.action.type === "history" && <Modal open title={`操作记录 · ${pending.entry.name}`} footer={null} onCancel={() => setPending(undefined)}>
+    <OrganizationGrantDrawer api={api} path={path} entry={grant} open={!!grant} onClose={() => setGrant(undefined)} onSaved={refresh}/>
+    {pending?.action.type === "history" && <WorkDrawer open title={`操作记录 · ${pending.entry.name}`} footer={null} onClose={() => setPending(undefined)}>
       <ResourceHistory api={api} path={path} resourceId={pending.entry.id}/>
-    </Modal>}
+    </WorkDrawer>}
     {pending && pending.action.type !== "history" && <AgentActionModal api={api} path={path} {...pending} catalog={catalog}
       initialNotes={notesFor(pending.entry)} onBack={(notes) => backToEditor(pending.entry, notes)}
       onClose={() => setPending(undefined)} onSaved={saveAction}/>}

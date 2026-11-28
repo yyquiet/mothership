@@ -1,0 +1,47 @@
+import { Button, Drawer, Form, Modal, type ButtonProps, type DrawerProps } from "antd";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+
+type WorkDrawerProps = Omit<DrawerProps, "onClose" | "footer"> & {
+  onClose: () => void;
+  onSubmit?: () => void;
+  submitText?: ReactNode;
+  submitting?: boolean;
+  submitButtonProps?: ButtonProps;
+  cancelButtonProps?: ButtonProps;
+  /** Override automatic AntD form tracking for non-form inputs or domain-specific close guards. */
+  dirty?: boolean;
+  footer?: ReactNode | ((close: () => void) => ReactNode);
+};
+
+/** Shared work surface: fixed actions, responsive width, and explicit dismissal of unsaved input. */
+export function WorkDrawer({ onClose, onSubmit, submitText = "保存", submitting = false, submitButtonProps, cancelButtonProps,
+  dirty, footer, children, size = 560, className, styles, ...props }: WorkDrawerProps) {
+  const [formDirty, setFormDirty] = useState(false);
+  const [modal, holder] = Modal.useModal();
+  const confirming = useRef(false);
+  useEffect(() => { if (!props.open) setFormDirty(false); }, [props.open]);
+  function close() {
+    if (submitting || confirming.current) return;
+    if (!(dirty ?? formDirty)) return onClose();
+    confirming.current = true;
+    modal.confirm({ title: "放弃本次未保存的修改？", content: "关闭后，本次尚未保存的输入将丢失。",
+      okText: "放弃修改", cancelText: "继续编辑", okButtonProps: { danger: true }, onOk: onClose,
+      afterClose: () => { confirming.current = false; } });
+  }
+  const actions = footer === undefined ? <>
+    <Button {...cancelButtonProps} disabled={submitting || cancelButtonProps?.disabled} onClick={close}>取消</Button>
+    <Button type="primary" {...submitButtonProps} loading={submitting} onClick={onSubmit}>{submitText}</Button>
+  </> : typeof footer === "function" ? footer(close) : footer;
+  return <>
+    <Drawer {...props} size={size} placement="right" push={false} className={["ms-work-drawer", className].filter(Boolean).join(" ")}
+      styles={{ ...styles, wrapper: { maxWidth: "100vw", ...(typeof styles === "object" ? styles.wrapper : {}) } }}
+      mask={props.mask ?? { closable: !submitting }} closable={!submitting && props.closable !== false}
+      keyboard={!submitting && props.keyboard !== false} onClose={close}
+      footer={actions === null ? null : <div className="ms-work-drawer-footer">{actions}</div>}>
+      <Form.Provider onFormChange={(_, { changedFields }) => {
+        if (changedFields.some(field => field.touched)) setFormDirty(true);
+      }}>{children}</Form.Provider>
+    </Drawer>
+    {holder}
+  </>;
+}

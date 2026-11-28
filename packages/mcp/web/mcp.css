@@ -1,5 +1,7 @@
 .ms-mcp-fields { margin: 12px 0 24px; }
 .ms-mcp-fields-heading, .ms-mcp-editor-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.ms-mcp-editor-footer { margin-bottom: 0; }
+.ms-mcp-editor-footer > .ant-space { margin-inline-start: auto; justify-content: flex-end; }
 .ms-mcp-field-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; align-items: start; gap: 12px; margin-bottom: 12px; }
 .ms-mcp-field-row .ant-form-item { margin-bottom: 4px; }
 .ms-mcp-field-row > button { margin-top: 28px; }
