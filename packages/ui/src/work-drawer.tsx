@@ -1,5 +1,5 @@
 import { Button, Drawer, Form, Modal, type ButtonProps, type DrawerProps } from "antd";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 type WorkDrawerProps = Omit<DrawerProps, "onClose" | "footer"> & {
   onClose: () => void;
@@ -19,6 +19,7 @@ export function WorkDrawer({ onClose, onSubmit, submitText = "保存", submittin
   const [formDirty, setFormDirty] = useState(false);
   const [modal, holder] = Modal.useModal();
   const confirming = useRef(false);
+  useEffect(() => { if (!props.open) setFormDirty(false); }, [props.open]);
   function close() {
     if (submitting || confirming.current) return;
     if (!(dirty ?? formDirty)) return onClose();

@@ -67,7 +67,7 @@ function ModelEditor({ model, api, close }: GatewayPageProps & {
   }, onSuccess: close, onSettled: () => client.invalidateQueries({ queryKey: [modelsPath] }) });
   return <WorkDrawer open size={720} title={model ? "编辑模型配置" : "接入模型"} onClose={close} onSubmit={() => form.submit()}
     submitText={model ? "保存" : "保存为未验证"} submitting={save.isPending} closable={!save.isPending}
-    cancelButtonProps={{ disabled: save.isPending }} mask={{ closable: false }}>
+    cancelButtonProps={{ disabled: save.isPending }}>
     <Form form={form} layout="vertical" preserve={false} onFinish={(values) => save.mutate(values)} disabled={save.isPending}
       initialValues={{ name: model?.name, alias: model?.alias, config: model?.config ?? { protocol: "openai", contextWindow: 128000, supportsTools: false, supportsImages: false } }}>
       {save.error && <Alert type="error" showIcon title={save.error.message} className="ms-section-error"/>}
