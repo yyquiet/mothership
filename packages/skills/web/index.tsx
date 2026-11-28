@@ -1,14 +1,14 @@
 import { Alert, Button, Input, Space, Table, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { OrganizationGrantModal, OrganizationScope } from "@mothership/publications/web";
+import { OrganizationGrantDrawer, OrganizationScope } from "@mothership/publications/web";
 import { PageHeader } from "@mothership/ui";
 import { SkillActionDialog } from "./actions";
 import { SkillDrawer, type SkillTab } from "./detail";
 import { byteSize } from "./files";
 import { currentSkillVersion, readSkillImpact, skillFileBytes, skillPath, skillVersionFiles,
   type SkillAction, type SkillApi, type SkillEntry } from "./resource";
-import { SkillUploadModal } from "./upload";
+import { SkillUploadDrawer } from "./upload";
 import "./skills.css";
 
 function ReleaseStatus({ entry }: { entry: SkillEntry }) {
@@ -60,21 +60,21 @@ export function SkillsPage({ api }: { api: SkillApi }) {
         } },
         { title: "组织授权", width: 134, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
         { title: "发布状态", width: 144, render: (_, entry) => <ReleaseStatus entry={entry}/> },
-        { title: "操作", width: 181, fixed: "right", render: (_, entry) => <Space size={4} wrap>
-          <Button type="link" size="small" onClick={() => setView({ id: entry.id, tab: "files" })}>查看</Button>
-          <Button type="link" size="small" onClick={() => setUpload(entry)}>上传覆盖</Button>
-          <Button type="link" size="small" onClick={() => setGrant(entry)}>授权</Button>
+        { title: "操作", width: 181, fixed: "right", render: (_, entry) => <Space size={8} wrap>
+          <Button type="link" onClick={() => setView({ id: entry.id, tab: "files" })}>查看</Button>
+          <Button type="link" onClick={() => setUpload(entry)}>上传覆盖</Button>
+          <Button type="link" onClick={() => setGrant(entry)}>授权</Button>
         </Space> },
       ]}/>
-    {shown && view && <SkillDrawer key={shown.id} api={api} entry={shown} tab={view.tab} selectedId={view.version}
+    {shown && view && <SkillDrawer open={!upload && !grant} key={shown.id} api={api} entry={shown} tab={view.tab} selectedId={view.version}
       onNavigate={(tab, version) => setView({ id: shown.id, tab, version })} onClose={() => setView(undefined)}
       onUpload={() => setUpload(shown)} onGrant={() => setGrant(shown)} onAction={(action) => setPending({ entry: shown, action })}/>}
-    {upload && <SkillUploadModal key={upload === true ? "batch" : upload.id} api={api} path={skillPath} target={upload === true ? undefined : upload}
+    {upload && <SkillUploadDrawer key={upload === true ? "batch" : upload.id} api={api} path={skillPath} target={upload === true ? undefined : upload}
       onClose={() => setUpload(undefined)} onUseBatch={() => setUpload(true)} onImported={reload} onOpen={(id, draft) => {
         setUpload(undefined);
         setView({ id, tab: "files", version: draft ? "draft" : undefined });
       }}/>}
-    <OrganizationGrantModal api={api} path={skillPath} entry={grant} open={!!grant} onClose={() => setGrant(undefined)} onSaved={reload}
+    <OrganizationGrantDrawer api={api} path={skillPath} entry={grant} open={!!grant} onClose={() => setGrant(undefined)} onSaved={reload}
       checkImpact={(entry, organizationIds) => readSkillImpact(api, entry, { organizationIds })}/>
     {pending && <SkillActionDialog api={api} {...pending} notes={notes[noteKey] ?? ""}
       onNotes={(value) => setNotes((previous) => ({ ...previous, [noteKey]: value }))} onClose={() => setPending(undefined)} onSuccess={async (published) => {

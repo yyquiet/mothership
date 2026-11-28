@@ -1,9 +1,10 @@
-import { Alert, Form, Input, Modal } from "antd";
+import { WorkDrawer } from "@mothership/ui";
+import { Alert, Form, Input } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { Organization } from "./index";
 
 /** Edits an organization's name without changing its enabled state or member relationships. */
-export function EditOrganizationModal({ api, organization, onClose }: {
+export function EditOrganizationDrawer({ api, organization, onClose }: {
   api: <T>(path: string, method?: string, data?: unknown) => Promise<T>;
   organization: Organization;
   onClose: () => void;
@@ -16,8 +17,8 @@ export function EditOrganizationModal({ api, organization, onClose }: {
       onClose();
     },
   });
-  return <Modal open title="修改组织" onCancel={onClose} okText="保存" confirmLoading={rename.isPending}
-    okButtonProps={{ form: "edit-organization", htmlType: "submit" }} cancelButtonProps={{ disabled: rename.isPending }}
+  return <WorkDrawer open title="修改组织" onClose={onClose} submitText="保存" submitting={rename.isPending}
+    submitButtonProps={{ form: "edit-organization", htmlType: "submit" }} cancelButtonProps={{ disabled: rename.isPending }}
     closable={!rename.isPending} mask={{ closable: !rename.isPending }} keyboard={!rename.isPending}>
     <Form<{ name: string }> id="edit-organization" name="edit-organization" layout="vertical"
       initialValues={{ name: organization.name }} disabled={rename.isPending} onFinish={(values) => rename.mutate(values)}>
@@ -26,5 +27,5 @@ export function EditOrganizationModal({ api, organization, onClose }: {
       </Form.Item>
       {rename.error && <Alert type="error" role="alert" title="修改未成功" description={rename.error.message}/>}
     </Form>
-  </Modal>;
+  </WorkDrawer>;
 }

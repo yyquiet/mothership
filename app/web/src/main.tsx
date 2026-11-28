@@ -10,7 +10,7 @@ import zhCN from "antd/locale/zh_CN";
 import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useNavigate, useRouterState } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { ChangeNameModal, ChangePasswordModal, InvitationPage, LoginPage, MembersPage, OrganizationsPage, UserManagementPage, type Organization } from "@mothership/identity/web";
+import { ChangeNameDrawer, ChangePasswordDrawer, InvitationPage, LoginPage, MembersPage, OrganizationsPage, UserManagementPage, type Organization } from "@mothership/identity/web";
 import { SandboxesPage, RuntimePage, workspaceStatus, type Workspace } from "@mothership/sandboxes/web";
 import { Workbench } from "./workbench";
 import { request } from "./api";
@@ -112,8 +112,8 @@ function Console({ page }: { page: Page }) {
             <Button type="text" icon={<SettingOutlined/>} aria-label="账号设置"/>
           </Dropdown></div>
       </Layout.Header>
-      {passwordOpen && <ChangePasswordModal api={request} onClose={() => setPasswordOpen(false)}/>}
-      {nameOpen && <ChangeNameModal api={request} name={actor.data.name} onClose={() => setNameOpen(false)}/>}
+      {passwordOpen && <ChangePasswordDrawer api={request} onClose={() => setPasswordOpen(false)}/>}
+      {nameOpen && <ChangeNameDrawer api={request} name={actor.data.name} onClose={() => setNameOpen(false)}/>}
       <div className="shell-intro"><span className="shell-eyebrow">{platformPage ? "平台范围" : personalUsage ? "个人范围" : org?.name ?? "团队与组织"}</span><p>{descriptions[current]}</p></div>
       <Layout.Content className="content">
         {current !== "/models" && !personalUsage && organizations.error && <Alert type="error" title={organizations.error.message}/>}

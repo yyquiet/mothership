@@ -3,11 +3,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { PageHeader } from "@mothership/ui";
 import { MemberActionModal, type MemberAction } from "./member-action";
-import { EditOrganizationModal } from "./edit-organization";
+import { EditOrganizationDrawer } from "./edit-organization";
 
 export { LoginPage } from "./login";
-export { ChangePasswordModal } from "./change-password";
-export { ChangeNameModal } from "./change-name";
+export { ChangePasswordDrawer } from "./change-password";
+export { ChangeNameDrawer } from "./change-name";
 export { InvitationPage } from "./invitation";
 export { UserManagementPage } from "./user-management";
 
@@ -43,7 +43,7 @@ export function OrganizationsPage({ api, organizations, platformAdmin }: {
         <Button type="link" onClick={() => update.mutate({ id: row.id, active: !row.active })}>{row.active ? "停用" : "恢复"}</Button>
       </Space> }] : []),
     ]}/>
-    {editing && <EditOrganizationModal api={api} organization={editing} onClose={() => setEditing(undefined)}/>}
+    {editing && <EditOrganizationDrawer api={api} organization={editing} onClose={() => setEditing(undefined)}/>}
   </section>;
 }
 

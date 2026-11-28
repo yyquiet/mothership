@@ -1,4 +1,5 @@
-import { Alert, Button, Descriptions, Dropdown, Empty, Modal, Select, Space, Spin, Table, Tabs, Tag, Typography } from "antd";
+import { WorkDrawer } from "@mothership/ui";
+import { Alert, Button, Descriptions, Dropdown, Empty, Select, Space, Spin, Table, Tabs, Tag, Typography } from "antd";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ResourceReference } from "@mothership/publications/contracts";
@@ -32,9 +33,9 @@ function SkillReferences({ api, references }: { api: SkillApi; references: UseQu
 }
 
 /** Shows the immutable file viewer and the Skill's lifecycle and access tabs in the shared details drawer. */
-export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, onUpload, onGrant, onAction }: {
+export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, onUpload, onGrant, onAction, open = true }: {
   api: SkillApi; entry: SkillEntry; selectedId?: string; tab: SkillTab; onNavigate: (tab: SkillTab, version?: string) => void;
-  onClose: () => void; onUpload: () => void; onGrant: () => void; onAction: (action: SkillAction) => void;
+  open?: boolean; onClose: () => void; onUpload: () => void; onGrant: () => void; onAction: (action: SkillAction) => void;
 }) {
   const [history, setHistory] = useState(false);
   const references = useQuery({ queryKey: ["skill-references", entry.id], enabled: tab !== "files", retry: false,
@@ -56,7 +57,7 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
     ...entry.versions.map((item) => ({ id: item.id, version: item })),
   ];
 
-  return <SystemResourceDrawer title={entry.name} subtitle={<span className="skill-description">
+  return <SystemResourceDrawer open={open && !history} title={entry.name} subtitle={<span className="skill-description">
     <code>{entry.key}</code>{artifactName !== entry.key && <> · 上传制品名 <code>{artifactName}</code></>}{definition?.description && <> · {definition.description}</>}
   </span>} status={<>
     {selected && <Tag color={state.color}>{version ? versionTitle + " · " : ""}{state.label}</Tag>}
@@ -135,8 +136,8 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
         <SkillReferences api={api} references={references}/>
       </Space>,
     }]}/>
-    {history && <Modal open title={`操作记录 · ${entry.name}`} footer={null} width={660} onCancel={() => setHistory(false)}>
+    {history && <WorkDrawer open title={`操作记录 · ${entry.name}`} footer={null} size={660} onClose={() => setHistory(false)}>
       <ResourceHistory api={api} path={skillPath} resourceId={entry.id}/>
-    </Modal>}
+    </WorkDrawer>}
   </SystemResourceDrawer>;
 }

@@ -1,9 +1,10 @@
+import { OrganizationGrantDrawer, OrganizationScope, SystemResourceDrawer } from "@mothership/publications/web";
 import { useState } from "react";
-import { Alert, Button, Checkbox, Descriptions, Drawer, Form, Input, InputNumber, Modal, Radio, Select, Space, Switch, Table, Tag, Typography } from "antd";
+import { Alert, Button, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { TableDateTime } from "@mothership/ui";
-import type { CreateGatewayModel, GatewayModel, GatewayModelConfig, ModelTestResult, OrganizationOption } from "../contracts";
-import { canEnableCandidate, modelPrice, type GatewayPageProps, type ModelList, modelsPath, resolveScope } from "./gateway-view";
+import { TableDateTime, WorkDrawer } from "@mothership/ui";
+import type { CreateGatewayModel, GatewayModel, GatewayModelConfig, ModelTestResult } from "../contracts";
+import { canEnableCandidate, modelPrice, type GatewayPageProps, type ModelList, modelsPath } from "./gateway-view";
 
 const protocolLabels = { openai: "OpenAI 兼容", anthropic: "Anthropic" };
 const testLabels = { untested: "未验证", verified: "验证通过", failed: "验证失败" };
@@ -13,12 +14,7 @@ const checkStates = {
 };
 
 type EditorValues = Pick<CreateGatewayModel, "name" | "alias" | "config" | "apiKey">;
-type ScopeDraft = { mode: "none" | "all" | "selected"; selected: string[] };
 type Decision = { action: "test" | "enable" | "disable" | "delete"; model: GatewayModel };
-
-function scopeDraft(organizationIds: string[] | null): ScopeDraft {
-  return { mode: organizationIds === null ? "all" : organizationIds.length ? "selected" : "none", selected: organizationIds ?? [] };
-}
 
 /** Mirrors the protocol endpoint when the administrator provides a base URL. */
 function endpointPreview(value: string | undefined, protocol: GatewayModelConfig["protocol"] = "openai") {
@@ -33,25 +29,6 @@ function endpointPreview(value: string | undefined, protocol: GatewayModelConfig
     base.pathname = path;
     return base.href;
   } catch { return; }
-}
-
-function ScopeFields({ draft, onChange, organizations, disabled }: {
-  draft: ScopeDraft; onChange: (draft: ScopeDraft) => void; organizations: OrganizationOption[]; disabled?: boolean;
-}) {
-  const known = new Set(organizations.map(({ id }) => id));
-  return <fieldset className="ms-row-actions gateway-stack">
-    <legend className="gateway-legend">授权范围</legend>
-    <Radio.Group aria-label="授权范围" value={draft.mode} disabled={disabled} onChange={({ target }) => onChange({ ...draft, mode: target.value })}>
-      <Radio value="none">无</Radio><Radio value="all">全部启用组织</Radio><Radio value="selected">指定组织</Radio>
-    </Radio.Group>
-    {draft.mode === "selected" && <>
-      <Checkbox.Group className="gateway-options" aria-label="指定组织" value={draft.selected} disabled={disabled}
-        options={[...organizations.map(({ id, name, active }) => ({ value: id, label: active ? name : `${name}（已停用）` })),
-          ...draft.selected.filter((id) => !known.has(id)).map((id) => ({ value: id, label: `未知组织（${id}）` }))]}
-        onChange={(selected) => onChange({ ...draft, selected })}/>
-      {!draft.selected.length && <Alert type="warning" showIcon title="请至少选择一个组织"/>}
-    </>}
-  </fieldset>;
 }
 
 function CandidateTag({ model }: { model: GatewayModel }) {
@@ -88,8 +65,8 @@ function ModelEditor({ model, api, close }: GatewayPageProps & {
       await api<GatewayModel>(modelsPath, "POST", create);
     }
   }, onSuccess: close, onSettled: () => client.invalidateQueries({ queryKey: [modelsPath] }) });
-  return <Modal open title={model ? "编辑模型配置" : "接入模型"} onCancel={() => { if (!save.isPending) close(); }} onOk={() => form.submit()}
-    okText={model ? "保存" : "保存为未验证"} confirmLoading={save.isPending} closable={!save.isPending}
+  return <WorkDrawer open size={720} title={model ? "编辑模型配置" : "接入模型"} onClose={close} onSubmit={() => form.submit()}
+    submitText={model ? "保存" : "保存为未验证"} submitting={save.isPending} closable={!save.isPending}
     cancelButtonProps={{ disabled: save.isPending }} mask={{ closable: false }}>
     <Form form={form} layout="vertical" preserve={false} onFinish={(values) => save.mutate(values)} disabled={save.isPending}
       initialValues={{ name: model?.name, alias: model?.alias, config: model?.config ?? { protocol: "openai", contextWindow: 128000, supportsTools: false, supportsImages: false } }}>
@@ -129,26 +106,7 @@ function ModelEditor({ model, api, close }: GatewayPageProps & {
         <Form.Item name={["config", "cacheWriteCostPerMillion"]} label="缓存写入单价" rules={[{ type: "number", min: 0 }]}><InputNumber min={0}/></Form.Item>
       </div>
     </Form>
-  </Modal>;
-}
-
-function ModelScope({ model, organizations, api, close }: GatewayPageProps & {
-  model: GatewayModel; organizations: OrganizationOption[]; close: () => void;
-}) {
-  const client = useQueryClient();
-  const [draft, setDraft] = useState(() => scopeDraft(model.organizationIds));
-  const organizationIds = resolveScope(draft.mode, draft.selected);
-  const save = useMutation({ mutationFn: () => api<GatewayModel>(`${modelsPath}/${model.id}/organizations`, "PATCH", { organizationIds }),
-    onSuccess: close, onSettled: () => client.invalidateQueries({ queryKey: [modelsPath] }) });
-  return <Drawer open title={`模型授权 · ${model.name}`} onClose={() => { if (!save.isPending) close(); }}
-    footer={<Space size={8} wrap><Button type="primary" disabled={organizationIds === undefined} loading={save.isPending} onClick={() => save.mutate()}>保存授权</Button>
-      <Button disabled={save.isPending} onClick={close}>取消</Button></Space>}>
-    <div className="gateway-stack">
-      <Typography.Text type="secondary">组织范围决定成员能否在当前组织调用该企业模型。</Typography.Text>
-      {save.error && <Alert type="error" showIcon title={save.error.message}/>}
-      <ScopeFields draft={draft} onChange={setDraft} organizations={organizations} disabled={save.isPending}/>
-    </div>
-  </Drawer>;
+  </WorkDrawer>;
 }
 
 /** Manage one system-wide definition per model; candidates and active revisions have distinct status. */
@@ -161,7 +119,6 @@ export function ModelAccess({ api }: GatewayPageProps) {
   const [decision, setDecision] = useState<Decision>();
   const [protocol, setProtocol] = useState<GatewayModelConfig["protocol"]>();
   const models = listing.data?.models ?? [];
-  const organizations = listing.data?.organizations ?? [];
   const details = models.find(({ id }) => id === detailsId);
   const configured = listing.data?.configured === true;
   const change = useMutation({ mutationFn: async ({ action, model }: Decision): Promise<GatewayModel | ModelTestResult | { deleted: boolean }> => {
@@ -176,8 +133,7 @@ export function ModelAccess({ api }: GatewayPageProps) {
     if (action === "delete" && detailsId === model.id) setDetailsId(undefined);
   }, onSettled: () => client.invalidateQueries({ queryKey: [modelsPath] }) });
   const ask = (action: Decision["action"], model: GatewayModel) => { change.reset(); setDecision({ action, model }); };
-  const scopeLabel = (model: GatewayModel) => model.organizationIds === null ? "全部启用组织" :
-    model.organizationIds.length ? `${model.organizationIds.length} 个指定组织` : "无";
+  const scopeLabel = (model: GatewayModel) => <OrganizationScope api={api} organizationIds={model.organizationIds}/>;
   const enableLabel = (model: GatewayModel) => !model.enabled ? "启用模型" : model.activeRevision !== model.revision ? "启用候选版本" : "重试启用";
   const decisionLabel = decision ? { test: "测试连接", enable: enableLabel(decision.model), disable: "停用模型", delete: "删除模型" }[decision.action] : "";
   return <div className="gateway-stack">
@@ -201,8 +157,9 @@ export function ModelAccess({ api }: GatewayPageProps) {
         </> },
         { title: "最近测试", width: 110, render: (_, model) => <TableDateTime value={model.testedAt}/> },
         { title: "授权范围", width: 130, render: (_, model) => scopeLabel(model) },
-        { title: "操作", width: 150, fixed: "right", render: (_, model) => <Space size={8} wrap>
-          <Button type="link" disabled={!configured} onClick={() => setEditor(model)}>配置</Button>
+        { title: "操作", width: 180, fixed: "right", render: (_, model) => <Space size={8} wrap>
+          <Button type="link" onClick={() => setDetailsId(model.id)}>查看</Button>
+          <Button type="link" disabled={!configured} onClick={() => setEditor(model)}>编辑</Button>
           <Button type="link" disabled={!configured} onClick={() => ask("test", model)}>测试</Button>
           <Button type="link" disabled={!configured} onClick={() => setScope(model)}>授权</Button>
           {canEnableCandidate(model) && <Button type="link" disabled={!configured || change.isPending} onClick={() => ask("enable", model)}>{model.enabled && model.activeRevision !== model.revision ? "切换" : enableLabel(model)}</Button>}
@@ -212,23 +169,27 @@ export function ModelAccess({ api }: GatewayPageProps) {
       ]}/>
     <Typography.Text type="secondary">测试结果只反映当时的连接和用量回传情况。模型历史用量在停用后保留。</Typography.Text>
     {editor && <ModelEditor model={editor === "create" ? undefined : editor} api={api} close={() => setEditor(undefined)}/>}
-    {scope && <ModelScope model={scope} organizations={organizations} api={api} close={() => setScope(undefined)}/>}
-    <Drawer open={!!details} title={details?.name} onClose={() => setDetailsId(undefined)}>
-      {details && <div className="gateway-stack">
+    <OrganizationGrantDrawer api={api} path={modelsPath} entry={scope} open={!!scope} onClose={() => setScope(undefined)}
+      onSave={(entry, organizationIds) => api<GatewayModel>(`${modelsPath}/${entry.id}/organizations`, "PATCH", { organizationIds })}
+      onSaved={() => client.invalidateQueries({ queryKey: [modelsPath] })}/>
+    {details && <SystemResourceDrawer open={!editor && !scope} title={details.name} subtitle={details.alias} onClose={() => setDetailsId(undefined)}
+      status={<Tag color={details.enabled ? "success" : "default"}>{details.enabled ? "已启用" : "未启用"}</Tag>}
+      actions={<Space wrap><Button disabled={!configured} onClick={() => setEditor(details)}>编辑配置</Button><Button disabled={!configured} onClick={() => setScope(details)}>授权</Button></Space>}>
+      <div className="gateway-stack">
         <Descriptions column={1} size="small" items={[
           { key: "alias", label: "网关标识", children: details.alias },
           { key: "active", label: "服务版本", children: details.enabled ? `v${details.activeRevision}` : "未启用" },
           { key: "candidate", label: "候选版本", children: <Space size={8} wrap>v{details.revision} <CandidateTag model={details}/></Space> },
           { key: "scope", label: "授权范围", children: <Space size={8} wrap>{scopeLabel(details)}
-            <Button type="link" disabled={!configured} onClick={() => { setDetailsId(undefined); setScope(details); }}>授权</Button></Space> },
+            <Button type="link" disabled={!configured} onClick={() => setScope(details)}>修改授权</Button></Space> },
           { key: "price", label: "候选输入 / 输出单价", children: `${modelPrice(details.config.inputCostPerMillion)} / ${modelPrice(details.config.outputCostPerMillion)}（每百万 Tokens）` },
         ]}/>
         <Typography.Title level={5} className="ms-subheading">最近测试结果</Typography.Title>
         {details.testedAt && <Typography.Text type="secondary">{new Date(details.testedAt).toLocaleString("zh-CN")}</Typography.Text>}
         {details.lastError && <Alert type="error" showIcon title={details.lastError}/>}
         <TestDetails result={details.testResult}/>
-      </div>}
-    </Drawer>
+      </div>
+    </SystemResourceDrawer>}
     {decision && <Modal open title={`${decisionLabel} · ${decision.model.name}`} okText={decisionLabel}
       okButtonProps={{ danger: decision.action === "disable" || decision.action === "delete" }} confirmLoading={change.isPending} closable={!change.isPending}
       cancelButtonProps={{ disabled: change.isPending }} mask={{ closable: false }} onCancel={() => { if (!change.isPending) setDecision(undefined); }} onOk={() => change.mutate(decision)}>

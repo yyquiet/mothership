@@ -1,7 +1,7 @@
-import { Alert, Button, Drawer, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Form, Input, Popconfirm, Select, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import { PageHeader } from "@mothership/ui";
+import { PageHeader, WorkDrawer } from "@mothership/ui";
 
 export type ResourcePageProps = {
   api: <T>(path: string, method?: string, data?: unknown) => Promise<T>;
@@ -66,7 +66,7 @@ export function PublicationPage<T extends object>({ api, organizationId, segment
         return <Tag color="success">已发布</Tag>;
       } },
     ]}/>
-    <Drawer open={!!selected} title={selected?.name} onClose={() => setShowing(undefined)} size="large"
+    <WorkDrawer footer={null} open={!!selected && !editing} title={selected?.name} onClose={() => setShowing(undefined)} size="large"
       extra={<Space wrap><Button disabled={readOnly} onClick={() => edit("audience")}>改发布范围</Button><Button disabled={readOnly} type="primary" onClick={() => edit("version")}>{issues.length ? "修复依赖" : "发布新版本"}</Button></Space>}>
       {!editing && mutation.error && <Alert type="error" title={mutation.error.message}/>}
       {issues.length > 0 && <Alert type="warning" showIcon className="ms-section-error" title="当前版本无法出现在成员工作台"
@@ -95,9 +95,9 @@ export function PublicationPage<T extends object>({ api, organizationId, segment
           publish: "发布", withdraw: "下架", restore: "恢复上架", audience: "修改范围",
         }[entry.operation]}{version && ` v${version.number}`} · {entry.userId}</div>;
       })}
-    </Drawer>
-    <Modal open={!!editing} title={editing === "create" ? "发布资源" : editing === "version" ? "发布新版本" : "发布范围"}
-      onCancel={() => { mutation.reset(); setEditing(undefined); }} onOk={() => form.submit()} confirmLoading={mutation.isPending}>
+    </WorkDrawer>
+    <WorkDrawer open={!!editing} title={editing === "create" ? "发布资源" : editing === "version" ? "发布新版本" : "发布范围"}
+      onClose={() => { mutation.reset(); setEditing(undefined); }} onSubmit={() => form.submit()} submitting={mutation.isPending}>
       <Form form={form} layout="vertical" onFinish={(values) => {
         const audience = values.scope === "all" ? null : values.members ?? [];
         if (editing === "create") mutation.mutate({ url: path, method: "POST", data: { key: values.key, name: values.name, audience, definition: values.definition } });
@@ -119,10 +119,10 @@ export function PublicationPage<T extends object>({ api, organizationId, segment
             options={members.data?.filter(({ active }) => active).map(({ id, name, email }) => ({ value: id, label: `${name} · ${email}` }))}/></Form.Item>}
         </>}
       </Form>
-    </Modal>
+    </WorkDrawer>
   </section>;
 }
 
-export { DependencyImpactList, OrganizationGrantModal, resourceScopeLabel } from "./organization-grant";
+export { DependencyImpactList, OrganizationGrantDrawer, resourceScopeLabel } from "./organization-grant";
 export type { OrganizationGrantEntry } from "./organization-grant";
 export { OrganizationScope, PublicationSummary, ResourceHistory, SystemResourceDrawer } from "./resource-detail";

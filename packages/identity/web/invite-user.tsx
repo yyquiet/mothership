@@ -1,4 +1,5 @@
-import { Alert, Button, Descriptions, Form, Input, Modal, Radio, Select, Space, Typography } from "antd";
+import { WorkDrawer } from "@mothership/ui";
+import { Alert, Button, Descriptions, Form, Input, Radio, Select, Space, Typography } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
 import { InvitationOrganization, InvitationTypeTag } from "./invitation-content";
@@ -13,7 +14,7 @@ type InvitationForm = {
 type CreatedInvitation = PlatformInvitation & { token: string };
 
 /** Creates one invitation; the parent unmounts it on close to discard the generated link. */
-export function InviteUserModal({ api, users, organizations, preset, onClose, onShowInvitations }: {
+export function InviteUserDrawer({ api, users, organizations, preset, onClose, onShowInvitations }: {
   api: IdentityApi;
   users: PlatformUser[];
   organizations: ManagementOrganization[];
@@ -68,14 +69,14 @@ export function InviteUserModal({ api, users, organizations, preset, onClose, on
   const result = invite.data;
   const link = result ? `${location.origin}/invite#${result.token}` : "";
 
-  return <Modal open width={560} title={result ? "邀请已生成" : existing ? "邀请加入组织" : "邀请注册"}
-    onCancel={() => { if (!invite.isPending) onClose(); }} closable={!invite.isPending}
+  return <WorkDrawer dirty={result ? false : undefined} submitting={invite.isPending} open size={560} title={result ? "邀请已生成" : existing ? "邀请加入组织" : "邀请注册"}
+    onClose={() => { if (!invite.isPending) onClose(); }} closable={!invite.isPending}
     mask={{ closable: !invite.isPending }} keyboard={!invite.isPending}
-    footer={result ? <Space wrap>
+    footer={(close) => result ? <Space wrap>
       <Button onClick={onShowInvitations}>查看邀请记录</Button>
       <Button type="primary" onClick={onClose}>完成</Button>
     </Space> : <Space wrap>
-      <Button disabled={invite.isPending} onClick={onClose}>取消</Button>
+      <Button disabled={invite.isPending} onClick={close}>取消</Button>
       <Button type="primary" htmlType="submit" form={formId} loading={invite.isPending}>生成邀请</Button>
     </Space>}>
     {result ? <Space orientation="vertical" size={20} style={{ width: "100%" }}>
@@ -130,5 +131,5 @@ export function InviteUserModal({ api, users, organizations, preset, onClose, on
       <Typography.Paragraph type="secondary">新注册账号默认为普通用户，组织角色仅在所选组织内生效。</Typography.Paragraph>
       {invite.error && <Alert role="alert" showIcon type="error" title="邀请未生成" description={invite.error.message}/>}
     </Form>}
-  </Modal>;
+  </WorkDrawer>;
 }

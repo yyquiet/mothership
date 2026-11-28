@@ -1,13 +1,15 @@
-import { Alert, Avatar, Button, Descriptions, Drawer, Empty, Space, Table, Tag, Typography } from "antd";
+import { WorkDrawer } from "@mothership/ui";
+import { Alert, Avatar, Button, Descriptions, Empty, Space, Table, Tag, Typography } from "antd";
 import type { PlatformUser } from "./user-management-types";
 
 /** Displays an account's profile and memberships without changing organization administration. */
-export function UserDetailsDrawer({ user, onClose, onInvite }: {
+export function UserDetailsDrawer({ user, onClose, onInvite, open = true }: {
   user: PlatformUser;
+  open?: boolean;
   onClose: () => void;
   onInvite: (email: string) => void;
 }) {
-  return <Drawer open title="用户详情" size={620} onClose={onClose}>
+  return <WorkDrawer footer={null} open={open} title="用户详情" size={620} onClose={onClose}>
     <Space orientation="vertical" size={24} className="identity-user-details">
       <Space size={14}>
         <Avatar size={52}>{user.name.slice(-1)}</Avatar>
@@ -33,5 +35,5 @@ export function UserDetailsDrawer({ user, onClose, onInvite }: {
       {user.platformAdmin && <Alert type="info" title="系统管理员可管理全部组织，此处仅列出实际的成员关系。"/>}
       <Typography.Paragraph type="secondary">组织角色和成员启用状态在各组织的「成员管理」中维护。</Typography.Paragraph>
     </Space>
-  </Drawer>;
+  </WorkDrawer>;
 }

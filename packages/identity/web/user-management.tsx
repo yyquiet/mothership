@@ -2,7 +2,7 @@ import { Avatar, Alert, Button, Input, Select, Space, Table, Tabs, Tag, Typograp
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { PageHeader } from "@mothership/ui";
-import { InviteUserModal } from "./invite-user";
+import { InviteUserDrawer } from "./invite-user";
 import { UserDetailsDrawer } from "./user-details";
 import { PlatformInvitationsTable } from "./user-invitations";
 import type { IdentityApi, InvitationPreset, ManagementOrganization, PlatformInvitation, PlatformUser } from "./user-management-types";
@@ -25,7 +25,7 @@ export function UserManagementPage({ api, organizations }: { api: IdentityApi; o
     (organizationFilter === "all" || (organizationFilter === "none" ? user.organizations.length === 0 : user.organizations.some((org) => org.id === organizationFilter))) &&
     (roleFilter === "all" || (roleFilter === "admin" ? user.platformAdmin : !user.platformAdmin)));
   const issue = users.error ?? invitations.error;
-  const invite = (preset: InvitationPreset) => { setSelectedId(undefined); setInviting(preset); };
+  const invite = (preset: InvitationPreset) => { setInviting(preset); };
 
   return <section className="ms-page">
     <PageHeader title="用户管理" description="查看平台用户与组织归属，邀请新用户注册。"
@@ -66,8 +66,8 @@ export function UserManagementPage({ api, organizations }: { api: IdentityApi; o
       { key: "invitations", label: `邀请记录（${invitations.data?.length ?? 0}）`, children:
         <PlatformInvitationsTable api={api} records={invitations.data ?? []} loading={invitations.isPending} onInvite={invite}/> },
     ]}/>
-    {selected && <UserDetailsDrawer user={selected} onClose={() => setSelectedId(undefined)} onInvite={(email) => invite({ email })}/>}
-    {inviting && <InviteUserModal api={api} users={users.data ?? []} organizations={organizations} preset={inviting}
-      onClose={() => setInviting(undefined)} onShowInvitations={() => { setInviting(undefined); setTab("invitations"); }}/>}
+    {selected && <UserDetailsDrawer open={!inviting} user={selected} onClose={() => setSelectedId(undefined)} onInvite={(email) => invite({ email })}/>}
+    {inviting && <InviteUserDrawer api={api} users={users.data ?? []} organizations={organizations} preset={inviting}
+      onClose={() => setInviting(undefined)} onShowInvitations={() => { setInviting(undefined); setSelectedId(undefined); setTab("invitations"); }}/>}
   </section>;
 }

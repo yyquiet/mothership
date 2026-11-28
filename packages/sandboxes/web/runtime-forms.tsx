@@ -1,4 +1,5 @@
-import { Alert, Form, Input, InputNumber, Modal, Select, Tag } from "antd";
+import { WorkDrawer } from "@mothership/ui";
+import { Alert, Form, Input, InputNumber, Select, Tag } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { modeText, type Api, type Pool, type RuntimeNode } from "./types";
 import { runtimePages, type RuntimePageKind } from "./runtime-config";
@@ -20,9 +21,9 @@ export function PoolForm({ api, kind, pool, onClose, onSaved }: Omit<FormProps, 
       tags: v.tags.map(tag => tag.normalize("NFKC").trim()),
       defaultLeaseSeconds: Math.round(v.lease * v.unit), maxLeaseSeconds: Math.round(v.maxLease * v.unit),
     }), onSuccess: onSaved });
-  return <Modal title={pool ? "修改资源池" : "新建资源池"} open width={490} onCancel={save.isPending ? undefined : onClose}
-    okText={pool ? "保存" : "创建资源池"} onOk={() => form.submit()} confirmLoading={save.isPending}
-    cancelButtonProps={{ disabled: save.isPending }} styles={{ body: { maxHeight: "calc(100dvh - 210px)", overflowY: "auto" } }}>
+  return <WorkDrawer title={pool ? "修改资源池" : "新建资源池"} open size={560} onClose={onClose}
+    submitText={pool ? "保存" : "创建资源池"} onSubmit={() => form.submit()} submitting={save.isPending}
+    cancelButtonProps={{ disabled: save.isPending }}>
     <Form form={form} layout="vertical" disabled={save.isPending} onFinish={v => save.mutate(v)}
       initialValues={{ name: pool?.name, mode: pool?.mode ?? "resources", tags: pool?.tags.filter(t => t !== view.tag) ?? [], unit: initialUnit, lease: initialLease / initialUnit, maxLease: initialMax / initialUnit }}>
       <Form.Item name="name" label="资源池名称" rules={[{ required: true, whitespace: true }]}><Input maxLength={120}/></Form.Item>
@@ -51,7 +52,7 @@ export function PoolForm({ api, kind, pool, onClose, onSaved }: Omit<FormProps, 
       </div>
       {save.error && <Alert type="error" title={save.error.message}/>}
     </Form>
-  </Modal>;
+  </WorkDrawer>;
 }
 
 /** Edits node configuration while retaining ordinary data-location and capacity safety constraints. */
@@ -75,8 +76,8 @@ export function NodeForm({ api, kind, pools, initialPool, node, onClose, onSaved
       ...changes, ...(apiKey ? { apiKey } : {}),
     });
   }, onSuccess: onSaved });
-  return <Modal title={node ? "修改节点" : "接入节点"} open width={520} onCancel={save.isPending ? undefined : onClose}
-    okText={node ? "保存节点" : "接入节点"} onOk={() => form.submit()} confirmLoading={save.isPending}
+  return <WorkDrawer title={node ? "修改节点" : "接入节点"} open size={560} onClose={onClose}
+    submitText={node ? "保存节点" : "接入节点"} onSubmit={() => form.submit()} submitting={save.isPending}
     cancelButtonProps={{ disabled: save.isPending }} styles={{ body: { maxHeight: "calc(100dvh - 210px)", overflowY: "auto" } }}>
     <Form form={form} layout="vertical" disabled={save.isPending} onFinish={v => save.mutate(v)}
       initialValues={{ poolId: initialPool.id, name: node?.name, baseUrl: node?.baseUrl, workspaceRoot: node?.workspaceRoot ?? "/workspace", maxSandboxes: node?.maxSandboxes ?? 10,
@@ -98,5 +99,5 @@ export function NodeForm({ api, kind, pools, initialPool, node, onClose, onSaved
         </Form.Item>)}</div><p>容量须覆盖已分配资源及已有数据的存储预留。</p></>}
       {save.error && <Alert type="error" title={save.error.message}/>}
     </Form>
-  </Modal>;
+  </WorkDrawer>;
 }

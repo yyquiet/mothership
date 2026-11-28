@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Alert, Button, Descriptions, Drawer, Input, Modal, Select, Space } from "antd";
+import { Alert, Button, Descriptions, Input, Modal, Select, Space } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PageHeader } from "@mothership/ui";
+import { PageHeader, WorkDrawer } from "@mothership/ui";
 import { dateText, instanceStateText, leaseText, modeText, type Api, type Pool, type RuntimeNode, type Instance } from "./types";
 import { Capacity, InstanceTable, NodeTable, PoolTable, type RuntimeAction } from "./runtime-tables";
 import { NodeForm, PoolForm } from "./runtime-forms";
@@ -88,7 +88,7 @@ function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
         confirm.item.active ? "暂停接受新的实例分配，已有实例按原租期继续运行。" : "恢复接受新的实例分配。"}</p>
       {mutation.error && <Alert type="error" title={mutation.error.message}/>}
     </Modal>}
-    {detail && <Drawer open title="实例详情" size="min(450px,100vw)" onClose={() => setDetail(undefined)}>
+    {detail && <WorkDrawer footer={null} open title="实例详情" size="min(450px,100vw)" onClose={() => setDetail(undefined)}>
       <Descriptions column={1} size="small" items={Object.entries({
         实例标识:detail.id, 状态:instanceStateText(detail.state), 资源池:pool?.name, 节点:node?.name, 到期时间:dateText(detail.expiresAt),
         ...(kind === "workspace" ? { 工作台:detail.workspaceId ?? "未关联工作台" } : {}),
@@ -96,6 +96,6 @@ function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
         ...(detail.workspaceId ? { 组织:detail.organizationId, 成员:detail.member?.name ?? detail.memberId, 邮箱:detail.member?.email } : {}),
         CPU:(detail.resources?.cpu ?? "未知") + " 核", 内存:(detail.resources?.memoryMb ?? "未知") + " MiB", 存储预留:(detail.resources?.diskGb ?? "未知") + " GiB",
       }).map(([label,children]) => ({ key:label,label,children }))}/>
-    </Drawer>}
+    </WorkDrawer>}
   </section>;
 }

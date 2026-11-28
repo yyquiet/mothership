@@ -1,7 +1,7 @@
 import { Alert, Button, Input, Space, Table, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { OrganizationGrantModal, OrganizationScope, type ResourcePageProps } from "@mothership/publications/web";
+import { OrganizationGrantDrawer, OrganizationScope, type ResourcePageProps } from "@mothership/publications/web";
 import { PageHeader } from "@mothership/ui";
 import type { McpTestReport } from "../contracts";
 import { McpEditor } from "./config";
@@ -37,7 +37,7 @@ export function McpPage({ api }: Pick<ResourcePageProps, "api">) {
     <Space wrap className="ms-toolbar"><Input.Search aria-label="搜索 MCP" placeholder="搜索名称、标识、工具" allowClear value={search} onChange={e => setSearch(e.target.value)}/>
       <Typography.Text type="secondary">连接和服务凭据由平台统一托管。</Typography.Text></Space>
     {entries.error && <Alert type="error" showIcon title={entries.error.message} action={<Button onClick={() => void entries.refetch()}>重试</Button>}/>}
-    <Table<McpEntry> rowKey="id" dataSource={visible} scroll={{ x: 825 }} loading={entries.isPending}
+    <Table<McpEntry> rowKey="id" dataSource={visible} scroll={{ x: 880 }} loading={entries.isPending}
       locale={{ emptyText: search ? "没有匹配的 MCP" : "暂无 MCP" }} columns={[
         { title: "名称 / 标识", width: 188, render: (_, entry) => <div className="ms-mcp-name"><Button type="link"
           onClick={() => select({ id: entry.id, draft: false, generation: 0 })}>{entry.name}</Button><Typography.Text type="secondary">{entry.key}</Typography.Text></div> },
@@ -53,15 +53,16 @@ export function McpPage({ api }: Pick<ResourcePageProps, "api">) {
             {entry.draft && <Tag color="warning">有草稿</Tag>}{!entry.enabled && <Tag>已停用</Tag>}
             {current && (runtime ? runtimeLabel(runtime.state, runtime.sessions) : <Tag>运行状态未检查</Tag>)}</Space>;
         } },
-        { title: "操作", width: 112, fixed: "right", render: (_, entry) => <Space size={8} wrap>
+        { title: "操作", width: 165, fixed: "right", render: (_, entry) => <Space size={8} wrap>
+          <Button type="link" onClick={() => select({ id: entry.id, draft: false, generation: 0 })}>查看</Button>
           <Button type="link" onClick={() => setEditor({ entry })}>编辑</Button><Button type="link" onClick={() => setGrantId(entry.id)}>授权</Button>
         </Space> },
       ]}/>
-    {selected && show && <McpDetail key={selected.id} generation={show.generation} api={api} entry={selected} previewDraft={show.draft} close={() => select(undefined)}
+    {selected && show && <McpDetail open={!editor && !grantId} key={selected.id} generation={show.generation} api={api} entry={selected} previewDraft={show.draft} close={() => select(undefined)}
       edit={() => setEditor({ entry: selected })} grant={() => setGrantId(selected.id)}/>}
     {editor && <McpEditor api={api} entry={editor.entry} path={path} onClose={() => setEditor(undefined)} onSaved={saved}
       onPreview={entry => { select(prior => ({ id: entry.id, draft: true, generation: (prior?.generation ?? 0) + 1 })); setEditor(undefined); }}/>}
-    <OrganizationGrantModal api={api} path={path} entry={entries.data?.find(entry => entry.id === grantId)} open={!!grantId}
+    <OrganizationGrantDrawer api={api} path={path} entry={entries.data?.find(entry => entry.id === grantId)} open={!!grantId}
       onClose={() => setGrantId(undefined)} onSaved={saved} checkImpact={(entry, organizationIds) => api(`${path}/${entry.id}/impact`, "POST", { organizationIds, revision: entry.revision })}/>
   </section>;
 }

@@ -54,13 +54,6 @@
 .agent-choice-meta { display: block; font-size: 12px; overflow-wrap: anywhere; }
 
 .agent-editor .ant-form > .ant-alert + .ant-alert { margin-top: 12px; }
-.agent-editor.ant-modal { top: clamp(12px, 5dvh, 52px); padding-bottom: 0; }
-.agent-editor .ant-modal-container {
-  display: flex;
-  flex-direction: column;
-  max-height: calc(100dvh - clamp(24px, 10dvh, 104px));
-}
-.agent-editor .ant-modal-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .agent-editor-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
 .agent-editor-footer > .ant-space { margin-inline-start: auto; justify-content: flex-end; }
 .agent-change-list { margin: 4px 0; padding-inline-start: 20px; overflow-wrap: anywhere; }

@@ -1,4 +1,5 @@
-import { Alert, Button, Descriptions, Drawer, Space, Spin } from "antd";
+import { WorkDrawer } from "@mothership/ui";
+import { Alert, Button, Descriptions, Space, Spin } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { dateText, stateLabels, workspaceStatus, type Api, type Workspace } from "./types";
 
@@ -10,7 +11,7 @@ export function WorkspaceDetails({ api, base, workspace: w, poolName, onClose, o
   const diag = useQuery({ queryKey: [path], queryFn: () => api<{ workspace: Workspace; dsh: string }>(path), refetchInterval: w.operation ? 2500 : 10000 });
   const dsh: Record<string, string> = { ready: "可访问", failed: "启动失败", starting: "启动中", unavailable: "不可访问" };
   const pending = w.pendingConfig;
-  return <Drawer title="工作台详情" open size="min(500px, 100vw)" onClose={onClose} extra={<Button onClick={() => void diag.refetch()} loading={diag.isFetching}>刷新诊断</Button>}>
+  return <WorkDrawer footer={null} title="工作台详情" open size="min(500px, 100vw)" onClose={onClose} extra={<Button onClick={() => void diag.refetch()} loading={diag.isFetching}>刷新诊断</Button>}>
     <Space orientation="vertical" size="middle" className="ms-full-width">
       <Descriptions column={1} size="small" items={Object.entries({
         成员: w.member?.name ?? w.memberId, 运行状态: workspaceStatus(w), 工作台标识: w.id, 资源池: poolName, 所在节点: w.nodeId ?? "未配置",
@@ -26,5 +27,5 @@ export function WorkspaceDetails({ api, base, workspace: w, poolName, onClose, o
         <Descriptions column={1} size="small" items={[{ key: "compute", label: "计算实例", children: stateLabels[diag.data.workspace.state] ?? diag.data.workspace.state },
           { key: "dsh", label: "DSH 服务", children: dsh[diag.data.dsh] ?? diag.data.dsh }]}/> : <Spin/>}
     </Space>
-  </Drawer>;
+  </WorkDrawer>;
 }

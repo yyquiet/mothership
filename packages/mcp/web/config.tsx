@@ -1,3 +1,4 @@
+import { WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Checkbox, Form, Input, Modal, Radio, Select, Space, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -45,7 +46,7 @@ function RowFields({ field, title, form, onChange }: { field: RowKind; title: st
   </Form.List>;
 }
 
-/** Saves a fixed candidate before testing and keeps all edits inside the modal. */
+/** Saves a fixed candidate before testing and keeps all edits inside the drawer. */
 export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
   api: ResourcePageProps["api"]; path: string; entry?: McpEntry; onClose: () => void; onSaved: (entry: McpEntry) => void; onPreview: (entry: McpEntry) => void;
 }) {
@@ -115,8 +116,9 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
     setSaved(review); setReview(undefined); setConflict(false); setDirty(true); submit.reset();
   }
   const result = report.data?.revision === saved?.draft?.revision ? report.data : null;
-  return <><Modal open centered width={720} styles={{ body: { maxHeight: "calc(100dvh - 200px)", overflowY: "auto", paddingInlineEnd: 8 } }} title={`配置 MCP · ${transport === "stdio" ? "stdio" : "HTTP"}`} onCancel={close}
+  return <><WorkDrawer open size={720} dirty={false} submitting={working} title={`配置 MCP · ${transport === "stdio" ? "stdio" : "HTTP"}`} onClose={close}
     footer={<div className="ms-mcp-editor-footer"><Typography.Text type="secondary">测试会保存当前候选，并绑定该修订。</Typography.Text><Space wrap>
+      <Button disabled={working} onClick={close}>取消</Button>
       <Button disabled={blocked} loading={testing} onClick={() => submit.mutate(true)}>{result?.state === "failed" && !dirty ? "重新测试" : "测试配置"}</Button>
       <Button type="primary" loading={submit.isPending && !testing} disabled={blocked} onClick={() => submit.mutate(false)}>保存草稿</Button></Space></div>}>
     {conflict && <Alert type="warning" showIcon title={review ? `请核对服务器修订 ${review.revision}` : "MCP 已有变更，本次输入已保留"}
@@ -165,6 +167,6 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
       {!dirty && (result || testing) && <TestStages result={result} running={testing}/>}
       {!conflict && submit.error instanceof Error && <Alert type="error" showIcon title={submit.error.message}/>}
     </Form></div>
-  </Modal><Modal open={discard} title="放弃尚未保存的输入？" okText="放弃输入" cancelText="继续编辑" onCancel={() => setDiscard(false)} onOk={onClose}>
+  </WorkDrawer><Modal open={discard} title="放弃尚未保存的输入？" okText="放弃输入" cancelText="继续编辑" onCancel={() => setDiscard(false)} onOk={onClose}>
     关闭后会保留上次已保存的候选草稿。</Modal></>;
 }
