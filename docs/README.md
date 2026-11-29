@@ -7,7 +7,7 @@
 | `arch/` | 当前真实架构与模块边界，随实现同步维护 | [目录架构](arch/architecture.md)、[系统资源](arch/system-resources.md)、[模型网关](arch/model-gateway.md)、[工作台持久化存储](arch/workspace-storage.md) |
 | `developer/` | 开发、测试、模块创建规范 | [开发规范](developer/development.md)、[界面规范](developer/ui-guidelines.md) |
 | `operations/` | 部署、升级、迁移、备份、排障 | [部署与运维](operations/deployment.md) |
-| `design/` | 尚未完成或待评审的设计，不是真相来源 | 暂无待评审设计 |
+| `design/` | 尚未完成或待评审的设计，不是真相来源 | [MOVO 功能对比与借鉴建议](design/movo-mothership-comparison-2026-11-29.md) |
 
 ## 文档维护规则
 
