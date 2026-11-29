@@ -116,7 +116,7 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
     setSaved(review); setReview(undefined); setConflict(false); setDirty(true); submit.reset();
   }
   const result = report.data?.revision === saved?.draft?.revision ? report.data : null;
-  return <><WorkDrawer open size={720} dirty={false} submitting={working} title={`配置 MCP · ${transport === "stdio" ? "stdio" : "HTTP"}`} onClose={close}
+  return <><WorkDrawer open size={720} dirty={false} navigationDirty={dirty} submitting={working} title={`配置 MCP · ${transport === "stdio" ? "stdio" : "HTTP"}`} onClose={close}
     footer={<div className="ms-mcp-editor-footer"><Typography.Text type="secondary">测试会保存当前候选，并绑定该修订。</Typography.Text><Space wrap>
       <Button disabled={working} onClick={close}>取消</Button>
       <Button disabled={blocked} loading={testing} onClick={() => submit.mutate(true)}>{result?.state === "failed" && !dirty ? "重新测试" : "测试配置"}</Button>

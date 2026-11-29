@@ -126,6 +126,7 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
   const [preview, setPreview] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [lifecycleError, setLifecycleError] = useState<string>();
+  const [navigationDirty, setNavigationDirty] = useState(false);
   const fields = Form.useWatch("definition", form) ?? initial.definition;
   const grants = baseEntry ? baseEntry.organizationIds : [];
   const baseline = baseEntry === entry ? initial : editorFields(baseEntry, catalog);
@@ -201,7 +202,7 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
     setReviewEntry(undefined);
     save.reset();
   }
-  return <WorkDrawer open dirty={false} submitting={pending} className="agent-editor" title={baseEntry ? `${updating ? "更新依赖" : "配置 Agent"} · ${baseEntry.name}` : "新建 Agent"}
+  return <WorkDrawer open dirty={false} navigationDirty={navigationDirty} submitting={pending} className="agent-editor" title={baseEntry ? `${updating ? "更新依赖" : "配置 Agent"} · ${baseEntry.name}` : "新建 Agent"}
     size={820} onClose={close} closable={!pending}
     footer={<div className="agent-editor-footer">
       <Typography.Text type="secondary">Skill 和 MCP 均为可选项。</Typography.Text>
@@ -216,7 +217,7 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
       : (save.error || lifecycleError) && <Alert type="error" showIcon title={lifecycleError ?? save.error?.message} className="ms-section-error"
         action={(conflict || unverified) && <Button size="small" loading={reloading} disabled={save.isPending}
           onClick={() => void reload()}>{conflict ? "重新核对资源" : "重新获取依赖"}</Button>}/>}
-    <Form<Fields> form={form} layout="vertical" initialValues={initial} onFinish={() => void submit()} disabled={pending || !!reviewEntry}>
+    <Form<Fields> form={form} layout="vertical" initialValues={initial} onValuesChange={() => setNavigationDirty(true)} onFinish={() => void submit()} disabled={pending || !!reviewEntry}>
       <div className="agent-editor-fields">
         <Form.Item name="name" label="名称" rules={[{ required: true, whitespace: true, max: 120 }]}>
           <Input placeholder="例如研发助手"/>
