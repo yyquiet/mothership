@@ -37,7 +37,7 @@
 .auth { width: 100%; max-width: 430px; margin: 40px auto 0; }
 .auth .ant-alert { margin-bottom: 16px; }
 .auth .ant-form > .ant-typography:last-child { margin: 20px 0 0; color: var(--ms-muted); font-size: 12px; }
-.workbench { max-width: 600px; }
+.workbench { width: 100%; }
 .workbench .ant-card-head { min-height: 60px; border-bottom-color: var(--ms-divider); }
 .workbench .ant-space { width: 100%; }
 .workbench-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }

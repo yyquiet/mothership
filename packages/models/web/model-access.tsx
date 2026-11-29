@@ -1,7 +1,7 @@
 import { OrganizationGrantDrawer, OrganizationScope, SystemResourceDrawer } from "@mothership/publications/web";
 import { useState } from "react";
 import { Alert, Button, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Typography } from "antd";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { TableDateTime, WorkDrawer } from "@mothership/ui";
 import type { CreateGatewayModel, GatewayModel, GatewayModelConfig, ModelTestResult } from "../contracts";
 import { canEnableCandidate, modelPrice, type GatewayPageProps, type ModelList, modelsPath } from "./gateway-view";
@@ -43,7 +43,8 @@ function TestDetails({ result }: { result: ModelTestResult | null }) {
   </li>)}</ul>;
 }
 
-function ModelEditor({ model, api, close }: GatewayPageProps & {
+/** Creates or edits a model candidate without changing its active configuration. */
+export function ModelEditor({ model, api, close }: GatewayPageProps & {
   model?: GatewayModel; close: () => void;
 }) {
   const client = useQueryClient();
@@ -110,10 +111,9 @@ function ModelEditor({ model, api, close }: GatewayPageProps & {
 }
 
 /** Manage one system-wide definition per model; candidates and active revisions have distinct status. */
-export function ModelAccess({ api }: GatewayPageProps) {
+export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQueryResult<ModelList, Error> }) {
   const client = useQueryClient();
-  const listing = useQuery({ queryKey: [modelsPath], queryFn: ({ signal }) => api<ModelList>(modelsPath, "GET", undefined, signal) });
-  const [editor, setEditor] = useState<GatewayModel | "create">();
+  const [editor, setEditor] = useState<GatewayModel>();
   const [scope, setScope] = useState<GatewayModel>();
   const [detailsId, setDetailsId] = useState<string>();
   const [decision, setDecision] = useState<Decision>();
@@ -140,7 +140,6 @@ export function ModelAccess({ api }: GatewayPageProps) {
     <div className="gateway-toolbar">
       <Select allowClear aria-label="按上游协议筛选" className="gateway-select" placeholder="全部协议" value={protocol} onChange={setProtocol}
         options={[{ value: "openai", label: protocolLabels.openai }, { value: "anthropic", label: protocolLabels.anthropic }]}/>
-      <Button type="primary" disabled={!configured} onClick={() => setEditor("create")}>接入模型</Button>
     </div>
     {listing.error && <Alert type="error" showIcon title="加载模型失败" description={listing.error.message}
       action={<Button size="small" onClick={() => void listing.refetch()}>重试</Button>}/>}
@@ -168,7 +167,7 @@ export function ModelAccess({ api }: GatewayPageProps) {
         </Space> },
       ]}/>
     <Typography.Text type="secondary">测试结果只反映当时的连接和用量回传情况。模型历史用量在停用后保留。</Typography.Text>
-    {editor && <ModelEditor model={editor === "create" ? undefined : editor} api={api} close={() => setEditor(undefined)}/>}
+    {editor && <ModelEditor model={editor} api={api} close={() => setEditor(undefined)}/>}
     <OrganizationGrantDrawer api={api} path={modelsPath} entry={scope} open={!!scope} onClose={() => setScope(undefined)}
       onSave={(entry, organizationIds) => api<GatewayModel>(`${modelsPath}/${entry.id}/organizations`, "PATCH", { organizationIds })}
       onSaved={() => client.invalidateQueries({ queryKey: [modelsPath] })}/>
