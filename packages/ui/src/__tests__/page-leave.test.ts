@@ -63,3 +63,11 @@ test("a failed confirmation does not permanently lock future navigation", async 
   await expect(registry.request(async () => { throw new Error("dialog unavailable"); })).rejects.toThrow("dialog unavailable");
   expect(await registry.request(async () => true)).toBe(true);
 });
+
+test("an existing drawer-close confirmation excludes a second navigation confirmation", async () => {
+  const registry = createPageLeaveRegistry();
+  registry.register("form", { dirty: true, pending: false, confirming: true });
+  expect(await registry.request(async () => { throw new Error("second confirmation must not open"); })).toBe(false);
+  registry.register("form", { dirty: true, pending: false, confirming: false });
+  expect(await registry.request(async () => false)).toBe(false);
+});

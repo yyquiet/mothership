@@ -7,10 +7,11 @@ export function OrganizationSwitcher({ organizations, selected, platformAdmin, w
   organizations: Organization[]; selected?: Organization; platformAdmin: boolean; working: boolean;
   loading: boolean; disabled: boolean; onChange: (id: string) => Promise<void>;
 }) {
+  // Reserve the header icon gutters so either horizontal popup alignment fits a phone.
   return <Select className="organization-selector" aria-label="切换组织" placeholder="选择组织" value={selected?.id}
     title={selected?.name} prefix={<ApartmentOutlined/>} showSearch={{ optionFilterProp: "label" }}
     loading={loading} disabled={disabled} popupMatchSelectWidth={360} listHeight={320}
-    styles={{ popup: { root: { maxWidth: "calc(100vw - 32px)" } } }} classNames={{ popup: { root: "organization-popup" } }}
+    styles={{ popup: { root: { maxWidth: "calc(100vw - 80px)" } } }} classNames={{ popup: { root: "organization-popup" } }}
     options={organizations.map(item => ({ value: item.id, label: item.name, disabled: !item.active }))}
     optionRender={option => {
       const organization = organizations.find(item => item.id === option.value)!;

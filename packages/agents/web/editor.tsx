@@ -127,6 +127,7 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
   const [reloading, setReloading] = useState(false);
   const [lifecycleError, setLifecycleError] = useState<string>();
   const [navigationDirty, setNavigationDirty] = useState(false);
+  const [closing, setClosing] = useState(false);
   const fields = Form.useWatch("definition", form) ?? initial.definition;
   const grants = baseEntry ? baseEntry.organizationIds : [];
   const baseline = baseEntry === entry ? initial : editorFields(baseEntry, catalog);
@@ -174,10 +175,11 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
     save.mutate({ values, check });
   }
   function close() {
-    if (pending) return;
+    if (pending || closing) return;
     if (!form.isFieldsTouched()) return onClose();
+    setClosing(true);
     confirm.confirm({ title: "放弃本次未保存的修改？", content: "已保存的草稿仍可在版本与草稿中查看。",
-      okText: "放弃修改", cancelText: "继续编辑", okButtonProps: { danger: true }, onOk: onClose });
+      okText: "放弃修改", cancelText: "继续编辑", okButtonProps: { danger: true }, onOk: onClose, afterClose: () => setClosing(false) });
   }
   async function reload() {
     setReloading(true);
@@ -202,7 +204,7 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
     setReviewEntry(undefined);
     save.reset();
   }
-  return <WorkDrawer open dirty={false} navigationDirty={navigationDirty} submitting={pending} className="agent-editor" title={baseEntry ? `${updating ? "更新依赖" : "配置 Agent"} · ${baseEntry.name}` : "新建 Agent"}
+  return <WorkDrawer open dirty={false} navigationDirty={navigationDirty} navigationConfirming={closing} submitting={pending} className="agent-editor" title={baseEntry ? `${updating ? "更新依赖" : "配置 Agent"} · ${baseEntry.name}` : "新建 Agent"}
     size={820} onClose={close} closable={!pending}
     footer={<div className="agent-editor-footer">
       <Typography.Text type="secondary">Skill 和 MCP 均为可选项。</Typography.Text>

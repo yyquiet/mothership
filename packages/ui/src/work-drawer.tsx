@@ -13,24 +13,29 @@ type WorkDrawerProps = Omit<DrawerProps, "onClose" | "footer"> & {
   dirty?: boolean;
   /** Supplies actual unsaved state when a domain-specific guard owns drawer dismissal. */
   navigationDirty?: boolean;
+  /** Shares confirmation ownership with domain-specific close dialogs. */
+  navigationConfirming?: boolean;
   footer?: ReactNode | ((close: () => void) => ReactNode);
 };
 
 /** Shared work surface: fixed actions, responsive width, and explicit dismissal of unsaved input. */
 export function WorkDrawer({ onClose, onSubmit, submitText = "保存", submitting = false, submitButtonProps, cancelButtonProps,
-  dirty, navigationDirty, footer, children, size = 560, className, styles, ...props }: WorkDrawerProps) {
+  dirty, navigationDirty, navigationConfirming, footer, children, size = 560, className, styles, ...props }: WorkDrawerProps) {
   const [formDirty, setFormDirty] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [modal, holder] = Modal.useModal();
   const confirming = useRef(false);
-  usePageLeaveRegistration(!!props.open, { dirty: navigationDirty ?? dirty ?? formDirty, pending: submitting });
+  const hasConfirmation = usePageLeaveRegistration(!!props.open, { dirty: navigationDirty ?? dirty ?? formDirty,
+    pending: submitting, confirming: closing || navigationConfirming });
   useEffect(() => { if (!props.open) setFormDirty(false); }, [props.open]);
   function close() {
-    if (submitting || confirming.current) return;
+    if (submitting || confirming.current || hasConfirmation()) return;
     if (!(dirty ?? formDirty)) return onClose();
     confirming.current = true;
+    setClosing(true);
     modal.confirm({ title: "放弃本次未保存的修改？", content: "关闭后，本次尚未保存的输入将丢失。",
       okText: "放弃修改", cancelText: "继续编辑", okButtonProps: { danger: true }, onOk: onClose,
-      afterClose: () => { confirming.current = false; } });
+      afterClose: () => { confirming.current = false; setClosing(false); } });
   }
   const actions = footer === undefined ? <>
     <Button {...cancelButtonProps} disabled={submitting || cancelButtonProps?.disabled} onClick={close}>取消</Button>

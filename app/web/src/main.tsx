@@ -12,13 +12,17 @@ import "./style.css";
 
 function Invitation() { return <InvitationPage api={request}/>; }
 
-const rootRoute = createRootRoute({ component: Outlet });
+/** Keeps account state mounted across console routes, including browsers without persistent storage. */
+function RootView() {
+  const pathname = useRouterState({ select: state => state.location.pathname });
+  const path = pathname === "/" ? pathname : pathname.replace(/\/+$/, "");
+  return Object.hasOwn(pageLabels, path) ? <Console page={path as Page}/> : <Outlet/>;
+}
+
+const rootRoute = createRootRoute({ component: RootView });
 const inviteRoute = createRoute({ getParentRoute: () => rootRoute, path: "/invite", component: Invitation });
 const pages = (Object.keys(pageLabels) as Page[]).map(path => createRoute({
-  getParentRoute: () => rootRoute, path, component: function PageView() {
-    const pathname = useRouterState({ select: state => state.location.pathname });
-    return <Console page={(Object.hasOwn(pageLabels, pathname) ? pathname : "/") as Page}/>;
-  },
+  getParentRoute: () => rootRoute, path, component: () => null,
 }));
 const router = createRouter({ routeTree: rootRoute.addChildren([inviteRoute, ...pages]) });
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

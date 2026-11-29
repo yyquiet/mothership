@@ -52,6 +52,7 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
 }) {
   const [form] = Form.useForm<Fields>();
   const [saved, setSaved] = useState(entry), [dirty, setDirty] = useState(false), [discard, setDiscard] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [testing, setTesting] = useState(false), [urlError, setUrlError] = useState("");
   const [conflict, setConflict] = useState(false), [review, setReview] = useState<McpEntry>();
   const reload = useMutation({ mutationFn: () => api<McpEntry>(path + "/" + saved!.id), onSuccess: setReview });
@@ -108,7 +109,9 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
     if (saved && "status" in error && error.status === 409) setConflict(true);
   } });
   const working = submit.isPending || reload.isPending, blocked = working || conflict;
-  const close = () => { if (!working) dirty ? setDiscard(true) : onClose(); };
+  const close = () => { if (!working && !closing) {
+    if (dirty) { setClosing(true); setDiscard(true); } else onClose();
+  } };
   function acceptReview() {
     if (!review) return;
     const merged = reconcileFields(initial, form.getFieldsValue(true), formValues(review));
@@ -116,7 +119,7 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
     setSaved(review); setReview(undefined); setConflict(false); setDirty(true); submit.reset();
   }
   const result = report.data?.revision === saved?.draft?.revision ? report.data : null;
-  return <><WorkDrawer open size={720} dirty={false} navigationDirty={dirty} submitting={working} title={`配置 MCP · ${transport === "stdio" ? "stdio" : "HTTP"}`} onClose={close}
+  return <><WorkDrawer open size={720} dirty={false} navigationDirty={dirty} navigationConfirming={closing} submitting={working} title={`配置 MCP · ${transport === "stdio" ? "stdio" : "HTTP"}`} onClose={close}
     footer={<div className="ms-mcp-editor-footer"><Typography.Text type="secondary">测试会保存当前候选，并绑定该修订。</Typography.Text><Space wrap>
       <Button disabled={working} onClick={close}>取消</Button>
       <Button disabled={blocked} loading={testing} onClick={() => submit.mutate(true)}>{result?.state === "failed" && !dirty ? "重新测试" : "测试配置"}</Button>
@@ -167,6 +170,6 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
       {!dirty && (result || testing) && <TestStages result={result} running={testing}/>}
       {!conflict && submit.error instanceof Error && <Alert type="error" showIcon title={submit.error.message}/>}
     </Form></div>
-  </WorkDrawer><Modal open={discard} title="放弃尚未保存的输入？" okText="放弃输入" cancelText="继续编辑" onCancel={() => setDiscard(false)} onOk={onClose}>
+  </WorkDrawer><Modal open={discard} title="放弃尚未保存的输入？" okText="放弃输入" cancelText="继续编辑" onCancel={() => setDiscard(false)} onOk={onClose} afterClose={() => setClosing(false)}>
     关闭后会保留上次已保存的候选草稿。</Modal></>;
 }

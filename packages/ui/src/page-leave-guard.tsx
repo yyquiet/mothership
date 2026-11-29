@@ -16,11 +16,12 @@ export function PageLeaveProvider({ children }: { children: ReactNode }) {
       return false;
     }
     return registry.request(() => new Promise<boolean>(resolve => {
-      let settled = false;
-      const finish = (allowed: boolean) => { if (!settled) { settled = true; resolve(allowed); } };
+      let allowed = false;
       modal.confirm({ title: "放弃本次未保存的修改？", content: "离开后，本次尚未保存的输入将丢失。",
         okText: "放弃修改并离开", cancelText: "继续编辑", okButtonProps: { danger: true },
-        onOk: () => finish(true), onCancel: () => finish(false), afterClose: () => finish(false) });
+        onOk: () => { allowed = true; }, onCancel: () => { allowed = false; },
+        // Keep the shared lock until the closing dialog is gone, including its exit animation.
+        afterClose: () => resolve(allowed) });
     }));
   }, [messages, modal, registry]);
   useEffect(() => {
@@ -51,5 +52,6 @@ export function usePageLeaveRegistration(open: boolean, state: PageLeaveState) {
     if (!registry || !open) return;
     registry.register(id, state);
     return () => registry.unregister(id);
-  }, [registry, id, open, state.dirty, state.pending]);
+  }, [registry, id, open, state.dirty, state.pending, state.confirming]);
+  return () => registry?.isConfirming() ?? false;
 }
