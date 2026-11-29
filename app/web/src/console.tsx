@@ -138,7 +138,6 @@ function ConsoleLayout({ actor, page, authentication }: { actor: Actor; page: Pa
         // This organization transition already obtained permission to discard the previous context.
         void navigate({ to: next, replace: true, ignoreBlocker: true });
       }
-      void message.success(next === current ? `已切换至「${target.name}」` : `已切换至「${target.name}」，你在此组织是成员，已进入工作区。`);
     } catch (error) {
       if (isCurrent()) void message.error(`切换组织失败，当前组织与输入已保留。${error instanceof Error ? error.message : "请重试。"}`);
     } finally {

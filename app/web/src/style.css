@@ -8,7 +8,10 @@
 .sidebar-navigation .ant-menu-item-group-title { margin: 8px 12px 0; padding: 10px 0 4px; border-top: 1px solid color-mix(in srgb, var(--ms-accent) 14%, transparent); font-size: 10px; letter-spacing: .5px; }
 .shell-sidebar .ant-menu-item .anticon { font-size: 17px; }
 .shell-sidebar .ant-menu-item:focus-visible, .mobile-navigation .ant-menu-item:focus-visible { outline-color: var(--ms-accent); }
-.console-mode-switch { flex: none; margin: 0 16px 18px; padding: 4px; background: var(--ms-forest-raised); border: 1px solid color-mix(in srgb, var(--ms-accent) 18%, transparent); }
+.console-mode-switch.ant-segmented {
+  --ant-segmented-item-hover-color: var(--ms-muted-on-forest); --ant-segmented-item-hover-bg: transparent; --ant-segmented-item-active-bg: transparent;
+  flex: none; margin: 0 16px 18px; padding: 4px; background: var(--ms-forest-raised); border: 1px solid color-mix(in srgb, var(--ms-accent) 18%, transparent);
+}
 .console-mode-switch .ant-segmented-item { color: var(--ms-muted-on-forest); }
 .console-mode-switch .ant-segmented-item-selected, .console-mode-switch .ant-segmented-thumb { background: var(--ms-accent); color: var(--ms-forest); }
 .console-mode-switch .ant-segmented-item-label > span { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 32px; }
