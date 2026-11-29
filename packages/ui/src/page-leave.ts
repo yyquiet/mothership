@@ -12,6 +12,7 @@ export function createPageLeaveRegistry() {
     register(id: string, state: PageLeaveState) { surfaces.set(id, state); },
     unregister(id: string) { surfaces.delete(id); },
     status,
+    /** Serializes discard decisions and rechecks pending submissions before allowing departure. */
     async request(confirmDiscard: () => Promise<boolean>): Promise<boolean> {
       if (confirming || status().pending) return false;
       if (!status().dirty) return true;

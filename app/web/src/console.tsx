@@ -1,0 +1,198 @@
+import { AgentsPage } from "@mothership/agents/web";
+import { McpPage } from "@mothership/mcp/web";
+import { SkillsPage } from "@mothership/skills/web";
+import { ModelsPage, MyModelUsagePage } from "@mothership/models/web";
+import { Alert, App, Button, Drawer, Dropdown, Layout, Spin } from "antd";
+import { Brand, ApartmentOutlined, LogoutOutlined, MenuOutlined, UserOutlined, SettingOutlined, LockOutlined,
+  MenuFoldOutlined, MenuUnfoldOutlined, usePageLeaveGuard } from "@mothership/ui";
+import { useBlocker, useNavigate } from "@tanstack/react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChangeNameDrawer, ChangePasswordDrawer, LoginPage, MembersPage, OrganizationsPage, UserManagementPage,
+  type Organization } from "@mothership/identity/web";
+import { SandboxesPage, RuntimePage, workspaceStatus, type Workspace } from "@mothership/sandboxes/web";
+import { Workbench } from "./workbench";
+import { request } from "./api";
+import { canManage, modeDestination, pageDescriptions, pageLabels, pageMode, pageScope, readNavigationPreferences,
+  rememberConsolePage, resolveConsolePage, restoreNavigationPreferences, saveNavigationPreferences,
+  type ConsoleMode, type NavigationPreferences, type Page } from "./console-navigation";
+import { ConsoleSidebar } from "./console-sidebar";
+import { OrganizationSwitcher } from "./organization-switcher";
+
+type Actor = { userId: string; email: string; name: string; platformAdmin: boolean };
+
+function Login() {
+  const client = useQueryClient();
+  return <LoginPage api={request} onSignedIn={() => client.invalidateQueries({ queryKey: ["me"] })}/>;
+}
+
+function initialPreferences(userId: string) {
+  try {
+    return readNavigationPreferences(localStorage, userId);
+  } catch { return restoreNavigationPreferences(null); }
+}
+
+/** Authenticates before loading account-scoped layout preferences. */
+export function Console({ page }: { page: Page }) {
+  const actor = useQuery({ queryKey: ["me"], queryFn: () => request<Actor>("/api/me"), retry: false });
+  if (actor.isPending) return <Spin fullscreen/>;
+  if (!actor.data) return <Login/>;
+  return <ConsoleLayout key={actor.data.userId} actor={actor.data} page={page}/>;
+}
+
+/** Shares context and navigation while business pages stay assembled by their feature packages. */
+function ConsoleLayout({ actor, page }: { actor: Actor; page: Page }) {
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const { message } = App.useApp();
+  const { requestLeave } = usePageLeaveGuard();
+  const [preferences, setPreferences] = useState(() => initialPreferences(actor.userId));
+  const organizations = useQuery({ queryKey: ["organizations"], queryFn: () => request<Organization[]>("/api/organizations") });
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [nameOpen, setNameOpen] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [mobile, setMobile] = useState(() => matchMedia("(max-width: 1000px)").matches);
+  const mounted = useRef(true), switchLock = useRef(false);
+  const org = organizations.data?.find(item => item.id === preferences.organizationId)
+    ?? (organizations.data?.length === 1 ? organizations.data[0] : undefined);
+  const access = { platformAdmin: actor.platformAdmin, organizationRole: org?.role };
+  const admin = canManage(access);
+  const resolved = resolveConsolePage(page, access);
+  const current = actor.platformAdmin && page === "/" && !org && !organizations.isPending ? "/organizations" : resolved;
+  const scope = pageScope(current, access), mode = pageMode(current);
+  const systemResourcePage = current === "/skills" || current === "/mcp" || current === "/agents";
+  const memberWorkspaces = useQuery({ queryKey: ["sandboxes", org?.id], enabled: !!org && admin && current === "/members",
+    queryFn: () => request<Workspace[]>("/api/organizations/" + org!.id + "/sandboxes"), refetchInterval: current === "/members" ? 10000 : false });
+  const updatePreferences = useCallback((update: (previous: NavigationPreferences) => NavigationPreferences) => {
+    setPreferences(previous => {
+      const next = update(previous);
+      try { saveNavigationPreferences(localStorage, actor.userId, next); } catch { /* Storage may be unavailable. */ }
+      return next;
+    });
+  }, [actor.userId]);
+
+  useBlocker({ shouldBlockFn: async () => !(await requestLeave()), enableBeforeUnload: false });
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useEffect(() => {
+    const media = matchMedia("(max-width: 1000px)");
+    const change = () => { setMobile(media.matches); if (!media.matches) setMenuOpen(false); };
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  }, []);
+  useEffect(() => {
+    if (organizations.isPending) return;
+    if (page !== current) {
+      if (resolved !== page) void message.info("当前组织没有此页面的管理权限，已进入工作区。");
+      // A revoked permission cannot leave a forbidden route active behind a discard prompt.
+      void navigate({ to: current, replace: true, ignoreBlocker: true });
+      return;
+    }
+    updatePreferences(previous => rememberConsolePage(previous, current));
+    setMenuOpen(false);
+  }, [page, current, organizations.isPending, resolved, message, navigate, updatePreferences]);
+
+  function goTo(target: Page) {
+    if (target === current) { setMenuOpen(false); return; }
+    void navigate({ to: target });
+  }
+  function changeMode(next: ConsoleMode) { goTo(modeDestination(next, preferences, access)); }
+  function toggleSidebar() {
+    if (mobile) setMenuOpen(value => !value);
+    else updatePreferences(previous => ({ ...previous, sidebarHidden: !previous.sidebarHidden }));
+  }
+  async function changeOrganization(id: string) {
+    if (id === org?.id || switchLock.current) return;
+    switchLock.current = true;
+    setSwitching(true);
+    try {
+      const available = await request<Organization[]>("/api/organizations");
+      if (!mounted.current) return;
+      const target = available.find(item => item.id === id && item.active);
+      if (!target) throw new Error("目标组织已停用或不再可访问。");
+      if (!await requestLeave() || !mounted.current) return;
+      const next = resolveConsolePage(current, { platformAdmin: actor.platformAdmin, organizationRole: target.role });
+      setPasswordOpen(false); setNameOpen(false); setMenuOpen(false);
+      client.setQueryData(["organizations"], available);
+      updatePreferences(previous => ({ ...previous, organizationId: id }));
+      if (next !== current) {
+        // This organization transition already obtained permission to discard the previous context.
+        void navigate({ to: next, replace: true, ignoreBlocker: true });
+      }
+      void message.success(next === current ? `已切换至「${target.name}」` : `已切换至「${target.name}」，你在此组织是成员，已进入工作区。`);
+    } catch (error) {
+      if (mounted.current) void message.error(`切换组织失败，当前组织与输入已保留。${error instanceof Error ? error.message : "请重试。"}`);
+    } finally {
+      switchLock.current = false;
+      if (mounted.current) setSwitching(false);
+    }
+  }
+  async function signOut() {
+    if (signingOut || !await requestLeave()) return;
+    setSigningOut(true);
+    try {
+      await request("/api/auth/sign-out", "POST", {});
+      client.clear();
+      location.assign("/");
+    } catch (error) {
+      setSigningOut(false);
+      void message.error(error instanceof Error ? error.message : "退出失败，请重试。");
+    }
+  }
+
+  if (signingOut || !actor.platformAdmin && organizations.isPending) return <Spin fullscreen/>;
+  const sidebarProps = { access, current, preferences, onPage: goTo, onMode: changeMode,
+    onGroups: (openGroups: NavigationPreferences["openGroups"]) => updatePreferences(previous => ({ ...previous, openGroups })) };
+  const toggleLabel = mobile ? "打开导航" : preferences.sidebarHidden ? "显示侧边栏" : "隐藏侧边栏";
+  return <Layout className={["shell", preferences.sidebarHidden ? "sidebar-hidden" : ""].join(" ")}>
+    <Layout.Sider className="shell-sidebar" width={240}><ConsoleSidebar {...sidebarProps}/></Layout.Sider>
+    <Drawer rootClassName="mobile-navigation" title={<Brand/>} placement="left" open={menuOpen} onClose={() => setMenuOpen(false)} size={268}>
+      <ConsoleSidebar {...sidebarProps} mobile/>
+    </Drawer>
+    <Layout className="shell-main">
+      <Layout.Header className="header"><div className="header-context">
+        <Button className="sidebar-toggle" type="text" icon={mobile ? <MenuOutlined/> : preferences.sidebarHidden ? <MenuUnfoldOutlined/> : <MenuFoldOutlined/>}
+          aria-label={toggleLabel} title={toggleLabel} onClick={toggleSidebar}/>
+        {scope === "organization" ? <OrganizationSwitcher organizations={organizations.data ?? []} selected={org}
+          platformAdmin={actor.platformAdmin} working={mode === "work"} loading={switching || organizations.isPending}
+          disabled={switching || organizations.isPending || organizations.isError} onChange={changeOrganization}/>
+          : <span className="header-scope">{scope === "personal" ? <UserOutlined/> : <ApartmentOutlined/>}
+            {scope === "personal" ? "个人范围 · 本人" : "平台范围 · 全部组织"}</span>}
+        <span className="header-breadcrumb"><span>/</span><strong>{pageLabels[current]}</strong></span>
+      </div><div className="header-actions">
+        <span className="header-account"><UserOutlined/><span title={`${actor.name} (${actor.email})`}>{actor.name || actor.email}</span></span>
+        <Dropdown trigger={["click"]} placement="bottomRight" menu={{ items: [
+          { key: "name", label: "修改姓名", icon: <UserOutlined/> },
+          { key: "password", label: "修改密码", icon: <LockOutlined/> },
+          { key: "sign-out", label: "退出登录", icon: <LogoutOutlined/> },
+        ], onClick: ({ key }) => {
+          if (key === "name") setNameOpen(true);
+          else if (key === "password") setPasswordOpen(true);
+          else if (key === "sign-out") void signOut();
+        } }}><Button type="text" icon={<SettingOutlined/>} aria-label="账号设置"/></Dropdown>
+      </div></Layout.Header>
+      {passwordOpen && <ChangePasswordDrawer api={request} onClose={() => setPasswordOpen(false)}/>}
+      {nameOpen && <ChangeNameDrawer api={request} name={actor.name} onClose={() => setNameOpen(false)}/>}
+      <div className="shell-intro"><span className="shell-eyebrow">{mode === "manage" ? "管理控制台" : "工作区"} · {scope === "platform" ? "平台范围" : scope === "personal" ? "个人范围" : org?.name ?? "团队与组织"}</span><p>{pageDescriptions[current]}</p></div>
+      <Layout.Content className="content" key={scope === "organization" ? org?.id ?? "no-organization" : scope}>
+        {scope === "organization" && organizations.error && <Alert type="error" title={organizations.error.message}/>}
+        {current === "/model-usage" ? <MyModelUsagePage api={request}/> :
+          systemResourcePage ? current === "/skills" ? <SkillsPage api={request}/> : current === "/mcp" ? <McpPage api={request}/> : <AgentsPage api={request}/> :
+          current === "/models" ? <ModelsPage api={request}/> :
+          current === "/runtime" || current === "/sandbox-resources" ? <RuntimePage api={request} kind={current === "/runtime" ? "workspace" : "tool"}/> :
+          current === "/users" ? <UserManagementPage api={request} organizations={organizations.data ?? []}/> :
+          current === "/organizations" ? <OrganizationsPage api={request} organizations={actor.platformAdmin ? organizations.data ?? [] : org ? [org] : []} platformAdmin={actor.platformAdmin}/> :
+          !org ? <Alert type="info" title={organizations.data?.length ? "请选择组织" : "暂未加入组织"}
+            description={organizations.data?.length ? "请选择一个组织，进入对应工作空间。" : "联系组织管理员获取加入邀请后，即可使用工作台；姓名和密码可在右上角账号设置中修改。"}/> :
+          !org.active && current !== "/members" ? <Alert type="warning" title="当前组织已停用"/> :
+          current === "/members" ? <MembersPage key={org.id} api={request} organizationId={org.id} workspaces={memberWorkspaces.isSuccess ? memberWorkspaces.data.map(w => ({ memberId: w.memberId, status: workspaceStatus(w), persistent: w.persistent })) : undefined}/> :
+          current === "/" ? <SandboxesPage key={org.id} api={request} organizationId={org.id}/> :
+          <Workbench key={org.id} organizationId={org.id}/>}
+      </Layout.Content>
+    </Layout>
+  </Layout>;
+}

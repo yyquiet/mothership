@@ -4,4 +4,5 @@ export { TableDateTime } from "./table-date-time";
 export { WorkDrawer } from "./work-drawer";
 export { usePageLeaveGuard } from "./page-leave-guard";
 export { ApartmentOutlined, TeamOutlined, CloudServerOutlined, ApiOutlined, ReadOutlined,
-  LinkOutlined, RobotOutlined, ArrowUpOutlined, LogoutOutlined, MenuOutlined, UserOutlined, SettingOutlined, LockOutlined } from "@ant-design/icons";
+  LinkOutlined, RobotOutlined, ArrowUpOutlined, LogoutOutlined, MenuOutlined, UserOutlined, SettingOutlined, LockOutlined,
+  SafetyOutlined, FolderOutlined, MenuFoldOutlined, MenuUnfoldOutlined } from "@ant-design/icons";
