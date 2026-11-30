@@ -1,8 +1,10 @@
 :root { font-family: var(--ms-font); color-scheme: light; }
 body { margin: 0; background: var(--ms-paper); color: var(--ms-ink); -webkit-font-smoothing: antialiased; }
 button, input, textarea, select { font: inherit; }
-::selection { background: var(--ms-accent); color: var(--ms-ink); }
+::selection { background: var(--ms-accent); color: var(--ms-on-accent); }
 :focus-visible { outline: 2px solid var(--ms-brand); outline-offset: 3px; }
+.ms-appearance-switcher { flex: none; }
+@media (max-width: 760px) { .ms-appearance-label { display: none; } }
 
 .ms-brand { display: inline-flex; align-items: center; gap: 11px; color: inherit; font-size: 24px; font-weight: 600; letter-spacing: -1px; white-space: nowrap; }
 .ms-brand-mark { display: flex; width: 32px; color: var(--ms-accent); }

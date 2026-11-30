@@ -3,7 +3,7 @@ import { McpPage } from "@mothership/mcp/web";
 import { SkillsPage } from "@mothership/skills/web";
 import { ModelsPage, MyModelUsagePage } from "@mothership/models/web";
 import { Alert, App, Button, Drawer, Layout, Space, Spin } from "antd";
-import { Brand, ApartmentOutlined, MenuOutlined, UserOutlined,
+import { Brand, ApartmentOutlined, AppearanceSwitcher, MenuOutlined, UserOutlined,
   MenuUnfoldOutlined, usePageLeaveGuard } from "@mothership/ui";
 import { useBlocker, useNavigate } from "@tanstack/react-router";
 import { QueryClientProvider, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -195,6 +195,7 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice }: {
             {scope === "personal" ? "个人范围 · 本人" : "平台范围 · 全部组织"}</span>}
         <span className="header-breadcrumb"><span>/</span><strong>{pageLabels[current]}</strong></span>
       </div><div className="header-actions">
+        <AppearanceSwitcher/>
         <AccountMenu actor={actor} api={accountApi} mobile={mobile} onChanged={onChanged} onPrepare={() => {
           setNameOpen(false); setPasswordOpen(false); setContentEpoch(value => value + 1);
         }} onSettings={kind => { setNameOpen(kind === "name"); setPasswordOpen(kind === "password"); }}/>

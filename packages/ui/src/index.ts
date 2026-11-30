@@ -1,4 +1,5 @@
 export { ThemeProvider } from "./provider";
+export { AppearanceSwitcher } from "./appearance-switcher";
 export type { BrowserApi } from "./browser-api";
 export { Brand, BrandMark, PageHeader } from "./components";
 export { brandIconUrl } from "./brand";
