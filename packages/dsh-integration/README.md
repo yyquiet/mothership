@@ -1,18 +1,18 @@
 # DSH 工作台镜像
 
-默认镜像使用原生 DSH Web 0.2.2-rc.5。DSH 在沙盒内监听 loopback，3080 由认证中继监听。中继持有 DSH 启动令牌和内部 Web 会话；浏览器只获得 Mothership 工作台会话。OpenSandbox 创建时使用显式命令 `["node","/opt/mothership/bootstrap.mjs"]`。
+默认镜像 `mothership-dsh:0.1.0` 使用原生 DSH Web 0.2.2-rc.5。DSH 在沙盒内监听 loopback，3080 由认证中继监听。中继持有 DSH 启动令牌和内部 Web 会话；浏览器只获得 Mothership 工作台会话。OpenSandbox 创建时使用显式命令 `["node","/opt/mothership/bootstrap.mjs"]`。
 
 ```sh
-docker build -t mothership-dsh:dev -f packages/dsh-integration/image/Dockerfile .
+docker build -t mothership-dsh:0.1.0 -f packages/dsh-integration/image/Dockerfile .
 docker run --rm --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__/runtime-hot-sync.mjs:/probe.mjs:ro" \
-  mothership-dsh:dev /probe.mjs
+  mothership-dsh:0.1.0 /probe.mjs
 docker run --rm --user 1000:1000 --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__/runtime-scoped-resources.mjs:/probe.mjs:ro" \
-  mothership-dsh:dev /probe.mjs
+  mothership-dsh:0.1.0 /probe.mjs
 docker run --rm --network none --user 1000:1000 --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__/runtime-subprocess.mjs:/probe.mjs:ro" \
-  mothership-dsh:dev /probe.mjs
+  mothership-dsh:0.1.0 /probe.mjs
 ```
 
 可信启动程序从 root 进入，仅初始化 /data 和其直接子目录 home、workspace、agents，拒绝符号链接。不递归修改成员文件。随后清空附加组，切换到 UID/GID 1000，再启动 relay 与 DSH。维护清理使用部署者配置的 DSH_IMAGE。
@@ -28,10 +28,10 @@ docker run --rm --network none --user 1000:1000 --entrypoint node \
 ```sh
 docker run --rm --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__/runtime-appearance.mjs:/probe.mjs:ro" \
-  mothership-dsh:dev /probe.mjs
+  mothership-dsh:0.1.0 /probe.mjs
 docker run --rm --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__/runtime-appearance.mjs:/probe.mjs:ro" \
-  mothership-dsh:dev /probe.mjs --disabled
+  mothership-dsh:0.1.0 /probe.mjs --disabled
 ```
 
 配置企业资源后，沙盒通过成员授权清单增量同步模型、Skill、MCP 和 Agent，默认每 5 秒检查一次。镜像的 `MOTHERSHIP_SYNC_INTERVAL_MS` 可设为 1000–60000。新 Agent 的 Skill、MCP 就绪后才可选，选中 Agent 不覆盖当前模型；单个资源失败会重试，诊断保持「待同步」。控制层临时不可用时保留已加载配置，诊断显示「未知」。刷新 DSH 页面可取得最新预设目录。
@@ -49,5 +49,5 @@ docker run --rm --entrypoint node \
 ```sh
 docker run --rm --network none --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__:/opt/mothership/probe:ro" \
-  mothership-dsh:dev /opt/mothership/probe/runtime-gateway-errors.mjs
+  mothership-dsh:0.1.0 /opt/mothership/probe/runtime-gateway-errors.mjs
 ```

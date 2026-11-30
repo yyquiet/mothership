@@ -14,7 +14,7 @@ export async function configure(input: Record<string, string> = {}) {
     CLUSTER_KEY: secret(), CLUSTER_ENCRYPTION_KEY: secret().slice(0, 32), NODE_KEY: secret(), TOOL_NODE_KEY: secret(), FRP_TOKEN: secret(),
     CLUSTER_POOL: "default", NODE_ID: "local-node", DSH_ALLOWED_IMAGES: "", SANDBOX_CPU: "1", SANDBOX_MEMORY_MB: "1024", SANDBOX_DISK_GB: "5",
     TOOL_CLUSTER_POOL: "tool-default", TOOL_NODE_ID: "tool-local-node",
-    DSH_IMAGE: "mothership-dsh:local", ADMIN_EMAIL: "admin@example.com", ADMIN_PASSWORD: secret().slice(0, 24),
+    DSH_IMAGE: "mothership-dsh:0.1.0", ADMIN_EMAIL: "admin@example.com", ADMIN_PASSWORD: secret().slice(0, 24),
     LITELLM_API_KEY: `sk-${secret()}`, LITELLM_DB_PASSWORD: secret(), LITELLM_SALT_KEY: secret(),
     WORKBENCH_DOMAIN: "localhost", WORKBENCH_HTTP: "true", MOTHERSHIP_INTERNAL_HTTP: "true",
     SANDBOX_VERIFIED_PERSISTENCE: "false",
