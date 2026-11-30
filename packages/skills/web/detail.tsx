@@ -64,7 +64,7 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
     <Tag color={entry.enabled ? "success" : "default"}>{entry.enabled ? "资源已启用" : "资源已停用"}</Tag>
     {published && entry.draft && <Tag color="warning">有待发布草稿</Tag>}
   </>} onClose={onClose} actions={<Space wrap size={8}>
-    {definition && <SkillDownload key={base + ":" + draftRevision} url={skillArchiveUrl(base, draftRevision)} filename={name + ".zip"} draft={draftRevision !== undefined}>下载此版本</SkillDownload>}
+    {definition && <SkillDownload api={api} key={base + ":" + draftRevision} url={skillArchiveUrl(base, draftRevision)} filename={name + ".zip"} draft={draftRevision !== undefined}>下载此版本</SkillDownload>}
     <Button onClick={onUpload}>上传覆盖</Button>
     <Dropdown trigger={["click"]} menu={{ items: [
       { key: "enabled", label: entry.enabled ? "停用 Skill" : "启用 Skill", danger: entry.enabled },
@@ -90,7 +90,7 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
           <div><strong>{byteSize(skillFileBytes(files))}</strong><Typography.Text type="secondary">原始文件大小</Typography.Text></div>
           <div><strong>{versionTitle}</strong><Typography.Text type="secondary">当前预览内容</Typography.Text></div>
         </div>
-        <SkillFilesView key={`${base}:${draftRevision ?? ""}`} name={name} files={files} base={base} revision={draftRevision}/>
+        <SkillFilesView api={api} key={`${base}:${draftRevision ?? ""}`} name={name} files={files} base={base} revision={draftRevision}/>
         <Typography.Paragraph type="secondary" className="skill-file-note">全部内容只读。Markdown 可切换渲染与原文，脚本可查看源码；可下载单个文件或整个版本。</Typography.Paragraph>
       </> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无可查看的文件包"/>,
     }, {

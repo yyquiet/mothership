@@ -19,6 +19,8 @@ export function createIdentityService(auth: ReturnType<ReturnType<typeof createA
     const current = await auth.api.getSession({ headers });
     if (!current) return null;
     if (!(await repository.account(current.user.id))?.active) return null;
+    const expected = headers.get("X-Mothership-Account");
+    if (expected && expected !== current.user.id) throw new IdentityError(409, "账号已在其他标签页切换，请确认当前账号后重试。", "ACCOUNT_CHANGED");
     return { userId: current.user.id, email: current.user.email, name: current.user.name,
       platformAdmin: await repository.isPlatformAdmin(current.user.id) };
   };
@@ -47,17 +49,6 @@ export function createIdentityService(auth: ReturnType<ReturnType<typeof createA
   }
   return {
     actor, membership, activeMember: repository.activeMember, workspaceMember: repository.workspaceMember, requireOrg,
-    /** Holds the account row through session creation so suspension cannot leave a racing login alive. */
-    async signIn(request: Request) {
-      const input: unknown = await (request.headers.get("content-type")?.includes("application/x-www-form-urlencoded")
-        ? request.clone().formData().then((data) => Object.fromEntries(data)) : request.clone().json()).catch(() => null);
-      if (!input || typeof input !== "object" || !("email" in input) || typeof input.email !== "string") return auth.handler(request);
-      const email = input.email;
-      return transaction(async (tx, connection) => {
-        await tx.accountByEmail(email, true);
-        return authFor(connection).handler(request);
-      });
-    },
     /** Serializes password changes that may replace sessions against account suspension. */
     async changePassword(current: Actor, request: Request) {
       return transaction(async (tx, connection) => {

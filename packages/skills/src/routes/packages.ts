@@ -123,7 +123,7 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
 
   return new Elysia({ name: "mothership.skill-packages" })
     .onError(({ error, status }) => {
-      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message });
+      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
     })
     .post(path + "/inspect", async ({ request, query }) => {
       const actor = await admin(request);

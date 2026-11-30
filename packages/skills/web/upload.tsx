@@ -50,11 +50,7 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
       data.append("paths", JSON.stringify(files.map(({ path }) => path)));
       for (const { file } of files) data.append("files", file);
       const query = target ? "?" + new URLSearchParams({ target: target.id }) : "";
-      const response = await fetch(path + "/inspect" + query, { method: "POST", credentials: "same-origin", body: data });
-      if (!response.ok) {
-        const body = await response.json().catch(() => null) as { error?: string; message?: string } | null;
-        throw new Error(body?.error ?? body?.message ?? "上传检查失败（" + response.status + "）");
-      }
+      const response = await api.raw(path + "/inspect" + query, { method: "POST", body: data });
       return await response.json() as SkillInspection;
     },
     onSuccess: (record, { names }) => {

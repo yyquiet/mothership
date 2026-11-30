@@ -1,6 +1,7 @@
 import { Alert, Button, Empty, Input, Segmented, Space, Spin, Tree, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useMemo, useState, type Key } from "react";
+import { useEffect, useMemo, useState, type Key } from "react";
+import type { BrowserApi } from "@mothership/ui";
 import Markdown from "react-markdown";
 import { buildFileTree, byteSize, skillFileUrl, type DisplayFile } from "./files";
 
@@ -9,32 +10,34 @@ const markdown = /\.(?:md|markdown|mdx)$/i;
 const text = /(?:\.(?:txt|csv|tsv|jsonl?|ya?ml|toml|xml|html?|css|scss|svg|ini|cfg|conf|env|log|diff|patch|sql|[cm]?[jt]sx?|vue|svelte|sh|bash|zsh|fish|ps1|bat|cmd|pyw?|rb|php|lua|pl|pm|go|rs|java|kt|kts|swift|cs|[ch](?:pp|xx)?|r|tex|rst|adoc|ipynb)|(?:^|\/)(?:README|LICENSE|NOTICE|COPYING|Dockerfile|Makefile))$/i;
 const previewLimit = 2 * 1024 * 1024;
 
-async function readBytes(url: string, signal?: AbortSignal) {
-  const response = await fetch(url, { signal, credentials: "same-origin" });
-  if (response.status === 409) throw new Error("草稿已变更，请刷新后重新查看或下载。");
-  if (!response.ok) throw new Error("读取文件失败（" + response.status + "）");
-  return response;
-}
+const readBytes = (api: BrowserApi, url: string, signal?: AbortSignal) => api.raw(url, { signal });
 
-/** Keeps draft download conflicts in the open viewer. Immutable releases can stream directly to disk. */
-export function SkillDownload({ url, filename, draft, small, children }: {
-  url: string; filename: string; draft: boolean; small?: boolean; children: string;
+/** Downloads through the account-bound transport and keeps authorization failures in the open viewer. */
+export function SkillDownload({ api, url, filename, small, children }: {
+  api: BrowserApi; url: string; filename: string; draft: boolean; small?: boolean; children: string;
 }) {
   const download = useMutation({ mutationFn: async () => {
-    const blob = await (await readBytes(url)).blob();
+    const blob = await (await readBytes(api, url)).blob();
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob); link.download = filename; link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   } });
-  return <><Button size={small ? "small" : "middle"} href={url} loading={download.isPending} onClick={event => {
-    if (draft) { event.preventDefault(); download.mutate(); }
-  }}>{children}</Button>{download.error && <Typography.Text type="danger" role="alert">{download.error.message}</Typography.Text>}</>;
+  return <><Button size={small ? "small" : "middle"} loading={download.isPending} onClick={() => download.mutate()}>{children}</Button>
+    {download.error && <Typography.Text type="danger" role="alert">{download.error.message}</Typography.Text>}</>;
 }
 
-function PackageImage({ url, alt, draft }: { url: string; alt: string; draft: boolean }) {
+function PackageImage({ api, url, alt, draft }: { api: BrowserApi; url: string; alt: string; draft: boolean }) {
   const [failed, setFailed] = useState(false);
-  return failed ? <Typography.Text type="warning" role="alert">{draft ? "无法读取图片，请刷新草稿后重试。" : "无法显示此图片，可下载查看。"}</Typography.Text> :
-    <img src={url} alt={alt} loading="lazy" onError={() => setFailed(true)}/>;
+  const [source, setSource] = useState<string>();
+  const image = useQuery({ queryKey: ["skill-image", url], retry: false, queryFn: async ({ signal }) => (await readBytes(api, url, signal)).blob() });
+  useEffect(() => {
+    if (!image.data) { setSource(undefined); return; }
+    const value = URL.createObjectURL(image.data); setSource(value); setFailed(false);
+    return () => URL.revokeObjectURL(value);
+  }, [image.data]);
+  return image.error ? <Typography.Text type="danger" role="alert">{image.error.message}</Typography.Text>
+    : failed ? <Typography.Text type="warning" role="alert">{draft ? "无法读取图片，请刷新草稿后重试。" : "无法显示此图片，可下载查看。"}</Typography.Text>
+    : source ? <img src={source} alt={alt} loading="lazy" onError={() => setFailed(true)}/> : <Typography.Text type="secondary">图片加载中…</Typography.Text>;
 }
 
 function relativeImage(source: string | undefined, selected: string, files: DisplayFile[]) {
@@ -51,7 +54,7 @@ function relativeImage(source: string | undefined, selected: string, files: Disp
   return image.test(target) && files.some((item) => item.path === target && item.size <= previewLimit) ? target : undefined;
 }
 
-function FilePreview({ file, base, files, revision }: { file: DisplayFile; base: string; files: DisplayFile[]; revision?: number }) {
+function FilePreview({ api, file, base, files, revision }: { api: BrowserApi; file: DisplayFile; base: string; files: DisplayFile[]; revision?: number }) {
   const [mode, setMode] = useState<"render" | "source">("render");
   const renderImage = image.test(file.path);
   const renderMarkdown = markdown.test(file.path);
@@ -63,7 +66,7 @@ function FilePreview({ file, base, files, revision }: { file: DisplayFile; base:
   const content = useQuery({
     queryKey: ["skill-file", url], enabled: needsText, retry: false,
     queryFn: async ({ signal }) => {
-      const response = await readBytes(url, signal);
+      const response = await readBytes(api, url, signal);
       try {
         const source = new TextDecoder("utf-8", { fatal: true }).decode(await response.arrayBuffer());
         return source.includes("\0") ? null : source;
@@ -79,9 +82,9 @@ function FilePreview({ file, base, files, revision }: { file: DisplayFile; base:
     <div className="skill-preview-header"><div className="skill-file-meta">
       <Typography.Text strong className="skill-file-path">{file.path}</Typography.Text>
       <Typography.Text type="secondary">{kind} · {byteSize(file.size)} · 只读</Typography.Text>
-    </div><SkillDownload small url={url} filename={file.path.split("/").at(-1)!} draft={revision !== undefined}>下载原文件</SkillDownload></div>
+    </div><SkillDownload api={api} small url={url} filename={file.path.split("/").at(-1)!} draft={revision !== undefined}>下载原文件</SkillDownload></div>
     {renderImage && previewable ?
-      <><PackageImage url={skillFileUrl(base, file.path, revision, "image")} draft={revision !== undefined} alt={file.path.split("/").at(-1)!}/>
+      <><PackageImage api={api} url={skillFileUrl(base, file.path, revision, "image")} draft={revision !== undefined} alt={file.path.split("/").at(-1)!}/>
         <Typography.Text type="secondary">仅显示图片，不运行文件中的脚本。</Typography.Text></>
       : needsText && content.isPending ? <Spin description="读取文件…" spinning><div className="skill-preview-loading"/></Spin>
       : content.error ? <Alert type="error" showIcon title={content.error.message}/>
@@ -91,7 +94,7 @@ function FilePreview({ file, base, files, revision }: { file: DisplayFile; base:
           {renderMarkdown && mode === "render" ? <div className="skill-markdown"><Markdown skipHtml components={{
             img({ src, alt }) {
               const local = relativeImage(typeof src === "string" ? src : undefined, file.path, files);
-              return local ? <PackageImage url={skillFileUrl(base, local, revision, "image")} draft={revision !== undefined} alt={alt ?? ""}/> : alt;
+              return local ? <PackageImage api={api} url={skillFileUrl(base, local, revision, "image")} draft={revision !== undefined} alt={alt ?? ""}/> : alt;
             },
             a({ href, children }) {
               return href && /^https?:\/\//i.test(href) ? <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> : <>{children}</>;
@@ -103,7 +106,7 @@ function FilePreview({ file, base, files, revision }: { file: DisplayFile; base:
 }
 
 /** Shows a navigable hierarchy and safe read-only preview of one immutable version. */
-export function SkillFilesView({ name, files, base, revision }: { name: string; files: DisplayFile[]; base: string; revision?: number }) {
+export function SkillFilesView({ api, name, files, base, revision }: { api: BrowserApi; name: string; files: DisplayFile[]; base: string; revision?: number }) {
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Key[]>(() => buildFileTree(name, files, "").directories);
   const [searchExpanded, setSearchExpanded] = useState<Key[]>();
@@ -128,6 +131,6 @@ export function SkillFilesView({ name, files, base, revision }: { name: string; 
         onSelect={(_keys, info) => { if (info.node.isLeaf) setSelected(String(info.node.key)); }} blockNode height={336}/>
         : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配文件"/>}
     </Space>
-    {file ? <FilePreview key={file.path} file={file} base={base} files={files} revision={revision}/> : <Empty description="没有文件"/>}
+    {file ? <FilePreview api={api} key={file.path} file={file} base={base} files={files} revision={revision}/> : <Empty description="没有文件"/>}
   </div>;
 }

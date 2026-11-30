@@ -2,6 +2,7 @@ import { Elysia, t } from "elysia";
 import type { createAuthFactory } from "../adapters/better-auth";
 import type { createIdentityService } from "../services/identity";
 import { IdentityError } from "../types";
+import type { createAccountSessionService } from "../services/account-sessions";
 
 const id = t.String({ format: "uuid" });
 const name = t.String({ minLength: 1, maxLength: 120 });
@@ -10,15 +11,17 @@ const email = t.String({ format: "email", maxLength: 254 });
 const invitationToken = t.String({ minLength: 1, maxLength: 128 });
 
 /** Binds tenant administration and the supported session endpoints to HTTP. */
-export function createIdentityRoutes(service: ReturnType<typeof createIdentityService>, auth: ReturnType<ReturnType<typeof createAuthFactory>>) {
+export function createIdentityRoutes(service: ReturnType<typeof createIdentityService>, auth: ReturnType<ReturnType<typeof createAuthFactory>>,
+  sessions: ReturnType<typeof createAccountSessionService>) {
   const actor = async (request: Request) => {
     const current = await service.actor(request.headers);
     if (!current) throw new IdentityError(401, "Sign in required");
     return current;
   };
+  const expectedActor = async (request: Request) => { if (request.headers.has("X-Mothership-Account")) await actor(request); };
   return new Elysia({ name: "mothership.identity" })
     .onError(({ error, status }) => {
-      if (error instanceof IdentityError) return status(error.status, { error: error.message });
+      if (error instanceof IdentityError) return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
     })
     .all("/api/auth/*", async ({ request, status }) => {
       // Expose only session and authenticated password changes; account creation stays invitation-only.
@@ -27,11 +30,19 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
         (request.method === "POST" && ["/api/auth/sign-in/email", "/api/auth/sign-out", "/api/auth/change-password"].includes(path)) ||
         (request.method === "GET" && path === "/api/auth/get-session")
       )) return status(404, { error: "Not found" });
-      if (path === "/api/auth/sign-in/email") return service.signIn(request);
+      if (request.method === "POST") await expectedActor(request);
+      if (path === "/api/auth/sign-in/email") return sessions.signIn(request);
       if (path === "/api/auth/change-password") return service.changePassword(await actor(request), request);
       if (path === "/api/auth/get-session" && !await service.actor(request.headers)) return Response.json(null);
       return auth.handler(request);
     }, { detail: { hide: true } })
+    .get("/api/account-sessions", async ({ request, set }) => {
+      set.headers["Cache-Control"] = "no-store";
+      return sessions.list(request.headers);
+    })
+    .post("/api/account-sessions/deactivate", async ({ request }) => { await expectedActor(request); return sessions.deactivate(request); })
+    .post("/api/account-sessions/:id/activate", async ({ request, params }) => { await expectedActor(request); return sessions.activate(request, params.id); }, { params: t.Object({ id: t.String({ minLength: 1, maxLength: 128 }) }) })
+    .delete("/api/account-sessions/:id", async ({ request, params }) => { await expectedActor(request); return sessions.revoke(request, params.id); }, { params: t.Object({ id: t.String({ minLength: 1, maxLength: 128 }) }) })
     .get("/api/me", async ({ request }) => actor(request))
     .patch("/api/me", async ({ request, body }) => service.updateProfile(await actor(request), body), {
       body: t.Object({ name }),

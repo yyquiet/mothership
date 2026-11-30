@@ -24,7 +24,7 @@ export function createPublicationRoutes<S extends TSchema>(options: Pick<Publica
   };
   const plugin = new Elysia({ name: `mothership.publication.${options.kind}` })
     .onError(({ error, status }) => {
-      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message });
+      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
     })
     .get(path, async ({ request, params }) => store.list(await actor(request), params.organizationId), { params: org })
     .post(path, async ({ request, params: { organizationId }, body }) => {

@@ -17,6 +17,7 @@ export type NavigationPreferences = {
   openGroups: NavigationGroup[];
   sidebarHidden: boolean;
   organizationId?: string;
+  lastPage?: Page;
 };
 
 export const pageDescriptions: Record<Page, string> = {
@@ -86,6 +87,7 @@ export function restoreNavigationPreferences(raw: string | null): NavigationPref
       openGroups: Array.isArray(value.openGroups) ? [...new Set(value.openGroups.filter((key): key is NavigationGroup => key === "organization" || key === "resources"))] : defaults.openGroups,
       sidebarHidden: value.sidebarHidden === true,
       organizationId: typeof value.organizationId === "string" && value.organizationId.trim() ? value.organizationId : undefined,
+      lastPage: isPage(value.lastPage) ? value.lastPage : undefined,
     };
   } catch { return defaults; }
 }
@@ -99,10 +101,10 @@ export function modeDestination(mode: ConsoleMode, preferences: NavigationPrefer
 
 /** Records only a reached page; a cancelled navigation must never update its destination. */
 export function rememberConsolePage(preferences: NavigationPreferences, page: Page): NavigationPreferences {
-  if (pageMode(page) === "work") return { ...preferences, workPage: page as WorkPage };
+  if (pageMode(page) === "work") return { ...preferences, workPage: page as WorkPage, lastPage: page };
   const group: NavigationGroup | undefined = organizationPages.includes(page as ManagementPage) ? "organization"
     : resourcePages.includes(page as ManagementPage) ? "resources" : undefined;
-  return { ...preferences, managementPage: page as ManagementPage,
+  return { ...preferences, managementPage: page as ManagementPage, lastPage: page,
     openGroups: group && preferences.managementPage !== page && !preferences.openGroups.includes(group)
       ? [...preferences.openGroups, group] : preferences.openGroups };
 }

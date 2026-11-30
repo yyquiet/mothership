@@ -6,6 +6,12 @@ const system = { platformAdmin: true };
 const administrator = { platformAdmin: false, organizationRole: "admin" as const };
 const member = { platformAdmin: false, organizationRole: "member" as const };
 
+test("account switching restores the last reached page and ignores untrusted destinations", () => {
+  const reached = rememberConsolePage(restoreNavigationPreferences(null), "/skills");
+  expect(restoreNavigationPreferences(JSON.stringify(reached)).lastPage).toBe("/skills");
+  expect(restoreNavigationPreferences('{"lastPage":"https://untrusted.example"}').lastPage).toBeUndefined();
+});
+
 describe("console navigation permissions", () => {
   test("a member cannot reopen a remembered or deep-linked management page", () => {
     const preferences = restoreNavigationPreferences(JSON.stringify({ managementPage: "/models" }));

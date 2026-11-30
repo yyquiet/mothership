@@ -1,6 +1,7 @@
 import { Alert, Button, Form, Input } from "antd";
 import { Brand, BrandMark } from "@mothership/ui";
 import { useMutation } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import "./login.css";
 
 type Credentials = { email: string; password: string };
@@ -28,9 +29,10 @@ function ResourceOrbits() {
 }
 
 /** Signs in an invited member and lets the application refresh its authenticated view. */
-export function LoginPage({ api, onSignedIn }: {
+export function LoginPage({ api, onSignedIn, accountOptions, busy = false }: {
   api: <T>(path: string, method?: string, data?: unknown) => Promise<T>;
   onSignedIn: () => Promise<unknown>;
+  accountOptions?: ReactNode; busy?: boolean;
 }) {
   const signIn = useMutation({
     mutationFn: (input: Credentials) => api("/api/auth/sign-in/email", "POST", input),
@@ -58,7 +60,8 @@ export function LoginPage({ api, onSignedIn }: {
           <span className="login-section-label">YOUR WORKSPACE AWAITS</span>
           <h2 id="login-title">欢迎回来</h2>
           <p className="login-description">登录 Mothership，继续你的下一步。</p>
-          <Form<Credentials> name="login" layout="vertical" requiredMark={false} size="large" disabled={signIn.isPending}
+          {accountOptions && <div className="login-account-options">{accountOptions}</div>}
+          <Form<Credentials> name="login" layout="vertical" requiredMark={false} size="large" disabled={signIn.isPending || busy}
             onFinish={(values) => signIn.mutate(values)}>
             <Form.Item name="email" label="工作邮箱" rules={[
               { required: true, message: "请输入工作邮箱" }, { type: "email", message: "请输入有效的邮箱地址" },

@@ -18,7 +18,7 @@ export function createModelRoutes(identity: PublicationDependencies["identity"],
   };
   return new Elysia({ name: "mothership.models.catalog" })
     .onError(({ error, status }) => {
-      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message });
+      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
     })
     .get(modelPath + "/catalog", async ({ request, params: { organizationId } }) =>
       service.catalog(await actor(request), organizationId), { params: organizationParams })

@@ -34,7 +34,7 @@ export function createWorkbench(options: {
   });
   const plugin = new Elysia({ name: "mothership.workbench" })
     .onError(({ error, status }) => {
-      if (error instanceof WorkspaceError || error instanceof IdentityError) return status(error.status, { error: error.message });
+      if (error instanceof WorkspaceError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
     })
     .get(workspacePath + "/diagnostic", async ({ request, params }) => {
       const { workspace, target } = await workspaces.adminTarget(await requireActor(request), params.organizationId, params.id);
