@@ -5,14 +5,21 @@ import { presentAgentDefinition, resolveVisibleDependencies, type AgentResources
 
 export type AgentStore = ReturnType<typeof createSystemPublications<AgentDraft, AgentDefinition>>;
 type Context = SystemPublicationContext<AgentDraft, AgentDefinition>;
-type Kind = "skill" | "mcp";
+type Kind = "skill" | "mcp" | "knowledge";
 
 /** Finds Agent publications still usable in the workspace and authorizes their exact dependency calls. */
 export function createAgentRuntime(resources: AgentResources, store: AgentStore) {
   const resolve = resolveVisibleDependencies(resources);
-  const permits = async (scope: ResourceScope, kind: "skills" | "mcp", agentVersionId: string, versionId: string) => {
+  const resolvePolicy = resolveVisibleDependencies(resources, true);
+  const permits = async (scope: ResourceScope, kind: "skills" | "mcp" | "knowledge", agentVersionId: string, versionId: string) => {
     const entry = await store.visible(scope, agentVersionId);
     return !!entry?.version.definition[kind]?.includes(versionId) && !!await resolve(scope, entry.version.definition);
+  };
+  const permitsKnowledge = async (scope: ResourceScope, agentVersionId: string, versionId: string) => {
+    const entry = await store.visible(scope, agentVersionId);
+    if (!entry?.version.definition.knowledge?.includes(versionId) || !await resolvePolicy(scope, entry.version.definition)) return false;
+    // Dependency checks may wait on the database; re-read the Agent immediately before delivery too.
+    return !!(await store.visible(scope, agentVersionId))?.version.definition.knowledge?.includes(versionId);
   };
   async function roster(scope: ResourceScope) {
     const entries = await store.publishedTo(scope);
@@ -28,6 +35,8 @@ export function createAgentRuntime(resources: AgentResources, store: AgentStore)
     roster,
     /** Intended for the scoped MCP proxy. A different Agent version cannot borrow this pin. */
     canUseMcp: (scope: ResourceScope, agentVersionId: string, mcpVersionId: string) => permits(scope, "mcp", agentVersionId, mcpVersionId),
+    /** Only the selected binding can be invoked by this Agent; current library policy still applies. */
+    canUseKnowledge: permitsKnowledge,
     /** Intended for artifact access identifying a specific Agent version. */
     canUseSkill: (scope: ResourceScope, agentVersionId: string, skillVersionId: string) => permits(scope, "skills", agentVersionId, skillVersionId),
     /** The runtime downloads an artifact once for all usable presets that pin its version. */
@@ -40,7 +49,7 @@ export function createAgentRuntime(resources: AgentResources, store: AgentStore)
 
 /** Reports which Agent drafts and available versions refer to the proposed dependency changes. */
 export function createAgentImpact(resources: AgentResources & Pick<SystemPublicationDependencies, "identity">, store: AgentStore) {
-  async function references(actor: Context["actor"], keys: ("skills" | "mcp")[], versionIds: readonly string[],
+  async function references(actor: Context["actor"], keys: ("skills" | "mcp" | "knowledge")[], versionIds: readonly string[],
     includeWithdrawn: boolean, connection?: Context["connection"]) {
     const targets = new Set(versionIds);
     const refs: AgentDependencyReference[] = [];
@@ -61,18 +70,19 @@ export function createAgentImpact(resources: AgentResources & Pick<SystemPublica
   return {
     /** Lists every persisted reference without applying the proposal's impact or policy filters. */
     async dependencyReferences(actor: Context["actor"], versionIds: readonly string[], connection?: Context["connection"]): Promise<ResourceReference[]> {
-      const refs = await references(actor, ["skills", "mcp"], versionIds, true, connection);
+      const refs = await references(actor, ["skills", "mcp", "knowledge"], versionIds, true, connection);
       return refs;
     },
     async dependencyImpact(actor: Context["actor"], kind: Kind, versionIds: readonly string[], proposed: ResourceImpactProposal,
       connection?: Context["connection"]): Promise<AgentDependencyImpact[]> {
       const versions = proposed.withdrawnVersionId ? versionIds.filter((id) => id === proposed.withdrawnVersionId) : versionIds;
-      const refs = await references(actor, [kind === "skill" ? "skills" : "mcp"], versions, false, connection);
+      const refs = await references(actor, [kind === "skill" ? "skills" : kind], versions, false, connection);
       if (proposed.withdrawnVersionId) return refs.map((ref) => ({ ...ref, reason: "withdrawn" }));
       if (proposed.enabled === false) return refs.map((ref) => ({ ...ref, reason: "disabled" }));
       const allowed = proposed.organizationIds;
       if (!allowed || refs.length === 0) return [];
-      const dependencies = resources[kind === "skill" ? "skills" : "mcp"];
+      const dependencies = resources[kind === "skill" ? "skills" : kind];
+      if (!dependencies) return [];
       const ids = [...new Set(refs.flatMap(({ dependencyVersionIds }) => dependencyVersionIds))];
       const previous = new Map(await Promise.all(ids.map(async (id) => {
         const publication = await dependencies.publishedVersion(id, connection);

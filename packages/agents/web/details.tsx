@@ -63,7 +63,7 @@ function AgentVersions({ entry, onView, onAction }: {
 
 function AgentOverview({ api, entry, catalog, definition, isDraft, refs, onAction, onView }: {
   api: Api; entry: AgentEntry; catalog: AgentDependencyCatalog; definition?: AgentDefinition; isDraft: boolean;
-  refs: Pick<AgentDefinition, "skills" | "mcp">; onAction: (action: AgentAction) => void; onView: (id: string) => void;
+  refs: Pick<AgentDefinition, "skills" | "mcp" | "knowledge">; onAction: (action: AgentAction) => void; onView: (id: string) => void;
 }) {
   const latest = currentAgentVersion(entry);
   const issues = findUnavailableDependencies(refs, catalog, entry.organizationIds);
@@ -86,7 +86,7 @@ function AgentOverview({ api, entry, catalog, definition, isDraft, refs, onActio
         <Typography.Title level={5}>{isDraft ? "草稿的资源组合" : "已发布的资源组合"}</Typography.Title>
         <div className="agent-choice-list">
           {dependencyKinds.every((kind) => !refs[kind]?.length) && <div className="agent-choice">
-            仅使用系统指令，未选择系统 Skill 或 MCP。
+            仅使用系统指令，未选择系统资源。
           </div>}
           {dependencyKinds.flatMap((kind) => (refs[kind] ?? []).map((id) => {
             const label = dependencyLabels[kind];
@@ -103,7 +103,7 @@ function AgentOverview({ api, entry, catalog, definition, isDraft, refs, onActio
             return <div className="agent-choice agent-choice-content" key={kind + id}>
               <span>
                 <Typography.Text strong>{resource.name}</Typography.Text>
-                <Typography.Text type="secondary" className="agent-choice-meta">{label} · 固定 v{version.number}</Typography.Text>
+                <Typography.Text type="secondary" className="agent-choice-meta">{kind === "knowledge" ? `${label} · 当前上游资料` : `${label} · 固定 v${version.number}`}</Typography.Text>
                 <DependencyMeta api={api} kind={kind} resource={resource} version={version} grants={entry.organizationIds}/>
               </span>
               <Space orientation="vertical" size={4} className="agent-choice-status">
@@ -151,6 +151,7 @@ export function AgentDetails({ api, entry, catalog, selectedId, tab, onView, onT
   const refs = isDraft ? {
     skills: Object.values(entry.draft?.definition.pins?.skills ?? {}),
     mcp: Object.values(entry.draft?.definition.pins?.mcp ?? {}),
+    knowledge: Object.values(entry.draft?.definition.pins?.knowledge ?? {}),
   } : version?.definition ?? {};
   const active = entry.versions.filter(({ withdrawnAt }) => !withdrawnAt);
   const publishedIssues = active.flatMap(({ definition }) => findUnavailableDependencies(definition, catalog, entry.organizationIds));

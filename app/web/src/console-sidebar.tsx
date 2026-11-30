@@ -5,7 +5,7 @@ import { canManage, navigationGroups, pageLabels, pageMode, type ConsoleAccess, 
   type NavigationPreferences, type Page } from "./console-navigation";
 
 const icons = { "/users": <TeamOutlined/>, "/organizations": <ApartmentOutlined/>, "/members": <TeamOutlined/>,
-  "/": <CloudServerOutlined/>, "/models": <ApiOutlined/>, "/skills": <ReadOutlined/>, "/mcp": <LinkOutlined/>,
+  "/": <CloudServerOutlined/>, "/models": <ApiOutlined/>, "/knowledge": <ReadOutlined/>, "/skills": <ReadOutlined/>, "/mcp": <LinkOutlined/>,
   "/agents": <RobotOutlined/>, "/runtime": <CloudServerOutlined/>, "/sandbox-resources": <CloudServerOutlined/>,
   "/workbench": <ArrowUpOutlined/>, "/model-usage": <UserOutlined/> };
 
@@ -27,8 +27,8 @@ export function ConsoleSidebar({ access, current, preferences, mobile = false, o
         label: <span className="sidebar-group-label">{group.key === "organization" ? "组织与访问" : "资源管理"}
           {active && <span className="sidebar-current-dot" aria-label="包含当前页面"/>}</span>,
         children: group.key === "resources" ? [
-          ...group.pages.slice(0, 4).map(item),
-          { type: "group" as const, label: "运行资源", children: group.pages.slice(4).map(item) },
+          ...group.pages.filter(page => page !== "/runtime" && page !== "/sandbox-resources").map(item),
+          { type: "group" as const, label: "运行资源", children: group.pages.filter(page => page === "/runtime" || page === "/sandbox-resources").map(item) },
         ] : group.pages.map(item) };
     });
   return <>

@@ -144,6 +144,8 @@ Skill 制品必须与控制层 PostgreSQL 协调停写并同时备份、恢复�
 
 ## 当前本机体验
 
+知识引擎不属于默认栈；可按[知识库独立部署](knowledge.md)选择启用。迁移 `0018` 增加最小知识库关联、可恢复操作与可选 OIDC 协议状态，不复制上游资料。未配置知识服务不会阻止主平台启动。
+
 账号不进入文档或 Git。入口继续使用 `http://localhost:39225`，工作台 39226，源码 API 39227；依赖使用 Compose，主服务通过 `bun run dev:stack` 运行。当前源码服务的 PID 和日志分别保存在 `deploy/private/dev.pid`、`deploy/private/dev.log`。
 
 资源初始化容器使用主项目 Dockerfile 的 `cluster-init` 目标，将 `sandboxes` 的公开初始化接口打包后运行；内置池与节点的产品默认值属于控制层，不进入独立 Cluster 镜像。

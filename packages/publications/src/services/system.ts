@@ -208,6 +208,15 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
         return find(store, id);
       });
     },
+    /** Reserves an external edit attempt; network I/O must happen after this transaction has committed. */
+    async recordExternalChange(actor: Actor, id: string, revision: number) {
+      return write(actor, async (store) => {
+        const entry = await find(store, id, revision);
+        await store.update(id, entry.revision, {});
+        await record(store, actor, id, "sourceUpdate");
+        return find(store, id);
+      });
+    },
     withdraw: (actor: Actor, id: string, versionId: string, revision: number) => changeWithdrawal(actor, id, versionId, revision, true),
     restore: (actor: Actor, id: string, versionId: string, revision: number) => changeWithdrawal(actor, id, versionId, revision, false),
     async copyVersionToDraft(actor: Actor, id: string, versionId: string, revision: number) {

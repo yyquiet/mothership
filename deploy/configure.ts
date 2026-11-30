@@ -66,6 +66,11 @@ export async function configure(input: Record<string, string> = {}) {
     SANDBOX_CPU: values.SANDBOX_CPU!, SANDBOX_MEMORY_MB: values.SANDBOX_MEMORY_MB!, SANDBOX_DISK_GB: values.SANDBOX_DISK_GB!,
     MOTHERSHIP_SKILL_ARTIFACT_DIR: values.MOTHERSHIP_SKILL_ARTIFACT_DIR!, MOTHERSHIP_MCP_RUNNER_IMAGE: values.MOTHERSHIP_MCP_RUNNER_IMAGE!,
   };
+  // The knowledge engine is operated independently; never add it to the required Compose services.
+  for (const key of ["KNOWLEDGE_PROVIDER", "WEKNORA_URL", "WEKNORA_FRONTEND_URL", "WEKNORA_API_KEY", "WEKNORA_INSTANCE_ID",
+    "WEKNORA_WORKSPACE_ID", "WEKNORA_OIDC_CLIENT_ID", "WEKNORA_OIDC_CLIENT_SECRET"]) {
+    if (values[key] !== undefined) app[key] = values[key]!;
+  }
   const encode = (record: Record<string, string>) => Object.entries(record).map(([key, value]) => {
     if (!/^[A-Z][A-Z0-9_]*$/.test(key) || /[\n\r\0']/.test(value)) throw new Error(`Unsupported characters in ${key}`);
     return `${key}='${value}'`;

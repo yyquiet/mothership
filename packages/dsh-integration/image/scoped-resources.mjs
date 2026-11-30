@@ -24,14 +24,14 @@ export function mountScopedSkills(ctx, parents) {
 }
 
 /** Attaches the native client to one preset's tool, resource and instruction registries. */
-export async function mountScopedMcp(ctx, versionId, agentVersionId) {
+export async function mountScopedMcp(ctx, versionId, agentVersionId, kind = "mcp") {
   const origin = process.env.MOTHERSHIP_RESOURCE_ORIGIN;
   const credential = process.env.MOTHERSHIP_RESOURCE_TOKEN;
   if (!origin || !credential) throw new Error("Mothership MCP runtime is unavailable");
   const handle = ctx.plugin(nativeMcp, {
     serverName: "ent_" + versionId.replaceAll("-", "").slice(0, 27),
     transport: "streamable-http",
-    url: new URL("/api/runtime/mcp/" + versionId, origin).href,
+    url: new URL("/api/runtime/" + (kind === "knowledge" ? "knowledge" : "mcp") + "/" + versionId, origin).href,
     headers: { Authorization: "Bearer " + credential, ...(agentVersionId ? { "X-Mothership-Agent-Version": agentVersionId } : {}) },
     // The platform can spend 65 seconds starting and negotiating a tool sandbox.
     startupTimeoutMs: 75_000,
@@ -89,7 +89,10 @@ export async function apply(ctx, { agentVersionId }) {
     scope = createScope(ctx, key);
     try {
       disposeSkills = mountScopedSkills(scope.ctx, config.parents);
-      const started = await Promise.allSettled(config.mcp.map((id) => mountScopedMcp(scope.ctx, id, agentVersionId)));
+      const started = await Promise.allSettled([
+        ...config.mcp.map((id) => mountScopedMcp(scope.ctx, id, agentVersionId)),
+        ...(config.knowledge ?? []).map((id) => mountScopedMcp(scope.ctx, id, agentVersionId, "knowledge")),
+      ]);
       if (started.some(({ status }) => status === "rejected")) throw new Error("Managed Agent MCP connection unavailable");
       current = signature;
     } catch (error) {

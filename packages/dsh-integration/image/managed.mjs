@@ -33,6 +33,12 @@ export async function readManifest(origin, credential, signal) {
       new Set(rows.map(({ id }) => id)).size !== rows.length) throw new Error("Invalid resource roster");
   };
   for (const rows of [manifest.models, manifest.skills, manifest.mcp, manifest.agents]) check(rows);
+  const checkRemotes = rows => {
+    if (rows.some(row => row.kind !== undefined && row.kind !== "mcp" && row.kind !== "knowledge")) {
+      throw new Error("Invalid MCP proxy kind");
+    }
+  };
+  checkRemotes(manifest.mcp);
   const matchesRoster = (ids, allowed) => Array.isArray(ids) && new Set(ids).size === ids.length &&
     ids.every((id) => allowed.has(id));
   const skillIds = new Set(manifest.skills.map(({ id }) => id));
@@ -46,13 +52,17 @@ export async function readManifest(origin, credential, signal) {
   }
   for (const agent of manifest.agents) {
     check(agent.mcp);
-    const { description, instructions, skills = [], mcp = [] } = agent.definition ?? {};
+    checkRemotes(agent.mcp);
+    const { description, instructions, skills = [], mcp = [], knowledge = [] } = agent.definition ?? {};
+    const tools = new Set(agent.mcp.filter(row => row.kind !== "knowledge").map(({ id }) => id));
+    const libraries = new Set(agent.mcp.filter(row => row.kind === "knowledge").map(({ id }) => id));
     if (typeof description !== "string" || typeof instructions !== "string" ||
       typeof agent.current !== "boolean" || !matchesRoster(skills, skillIds) ||
-      !matchesRoster(mcp, new Set(agent.mcp.map(({ id }) => id))) || mcp.length !== agent.mcp.length) {
+      !matchesRoster(mcp, tools) || mcp.length !== tools.size ||
+      !matchesRoster(knowledge, libraries) || knowledge.length !== libraries.size) {
       throw new Error("Invalid Agent definition");
     }
-    agent.definition = { description, instructions, skills, mcp };
+    agent.definition = { description, instructions, skills, mcp, ...(knowledge.length ? { knowledge } : {}) };
   }
   if (manifest.defaultModel !== null && !manifest.models.some(({ id }) => id === manifest.defaultModel)) {
     throw new Error("Invalid default model");

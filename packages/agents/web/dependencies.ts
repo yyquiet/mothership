@@ -10,9 +10,11 @@ export type DependencyVersion = {
 export type DependencyResource = {
   id: string; name: string; enabled: boolean; currentVersionId: string | null;
   organizationIds: OrganizationIds; versions: DependencyVersion[];
+  upstreamStatus?: "ready" | "missing" | "unavailable";
+  maintenance?: boolean;
 };
-export type AgentDependencyCatalog = { skills?: DependencyResource[]; mcp?: DependencyResource[] };
-export const dependencyLabels = { skills: "Skill", mcp: "MCP" } as const;
+export type AgentDependencyCatalog = { skills?: DependencyResource[]; mcp?: DependencyResource[]; knowledge?: DependencyResource[] };
+export const dependencyLabels = { skills: "Skill", mcp: "MCP", knowledge: "知识库" } as const;
 export type DependencyKind = keyof typeof dependencyLabels;
 export const dependencyKinds = Object.keys(dependencyLabels) as DependencyKind[];
 
@@ -33,6 +35,9 @@ export function findVersion(resources: DependencyResource[], versionId: string) 
 export function dependencyProblem(resource: DependencyResource, version: DependencyVersion, grants: OrganizationIds) {
   if (version.withdrawnAt) return "已撤回";
   if (!resource.enabled) return "已停用";
+  if (resource.upstreamStatus === "missing") return "上游库不存在";
+  if (resource.upstreamStatus === "unavailable") return "知识服务不可用";
+  if (resource.maintenance) return "资料维护中";
   if (version.definition?.transport === "unconfigured") return "需要重新配置并发布";
   if (uncoveredOrganizations(resource.organizationIds, grants) !== undefined) return "的授权未覆盖 Agent";
 }
@@ -68,9 +73,11 @@ export function findUnavailableDependencies(refs: Pick<AgentDefinition, Dependen
 /** Converts a published snapshot to form selections while retaining every known historical pin. */
 export function toAgentDraft(definition: AgentDefinition, catalog: AgentDependencyCatalog): AgentDraft {
   const reverse = (kind: DependencyKind) => selectionsFromVersionIds(definition[kind] ?? [], catalog[kind] ?? []);
-  const skills = reverse("skills"), mcp = reverse("mcp");
+  const skills = reverse("skills"), mcp = reverse("mcp"), knowledge = reverse("knowledge");
   return { description: definition.description, instructions: definition.instructions,
-    skills: Object.keys(skills), mcp: Object.keys(mcp), pins: { skills, mcp } };
+    skills: Object.keys(skills), mcp: Object.keys(mcp),
+    ...(Object.keys(knowledge).length ? { knowledge: Object.keys(knowledge) } : {}),
+    pins: { skills, mcp, ...(Object.keys(knowledge).length ? { knowledge } : {}) } };
 }
 
 /** Looks up the explicitly published current version, including a withdrawn current version. */
@@ -88,7 +95,7 @@ export function dependencySuccessor(resource: DependencyResource, pinned: string
 /** Returns the exact dependency changes for an explicit update. */
 export function dependencyUpdates(pins: AgentDraft["pins"], catalog: AgentDependencyCatalog) {
   return dependencyKinds.flatMap((kind) => (catalog[kind] ?? []).flatMap((resource) => {
-    const pinned = pins?.[kind][resource.id];
+    const pinned = pins?.[kind]?.[resource.id];
     const next = pinned && dependencySuccessor(resource, pinned);
     return next ? [{ kind, resourceId: resource.id, versionId: next.id }] : [];
   }));
@@ -98,8 +105,9 @@ export function dependencyUpdates(pins: AgentDraft["pins"], catalog: AgentDepend
 export function selectedAgentPins(definition: Pick<AgentDraft, DependencyKind>, existing: AgentDraft["pins"], catalog: AgentDependencyCatalog): AgentPins {
   const pin = (kind: DependencyKind) => Object.fromEntries((definition[kind] ?? []).flatMap((id) => {
     const resource = catalog[kind]?.find((item) => item.id === id);
-    const versionId = existing?.[kind][id] ?? resource?.currentVersionId;
+    const versionId = existing?.[kind]?.[id] ?? resource?.currentVersionId;
     return versionId ? [[id, versionId]] : [];
   }));
-  return { skills: pin("skills"), mcp: pin("mcp") };
+  const knowledge = pin("knowledge");
+  return { skills: pin("skills"), mcp: pin("mcp"), ...(Object.keys(knowledge).length ? { knowledge } : {}) };
 }

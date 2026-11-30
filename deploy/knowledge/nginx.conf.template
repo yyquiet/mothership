@@ -1,0 +1,58 @@
+map $http_upgrade $native_connection_upgrade {
+    default upgrade;
+    '' close;
+}
+
+# Only an HTML page navigation may lead to the console login; API callers keep their 401.
+map "$request_method:$http_accept:$uri" $native_browser_navigation {
+    default 0;
+    ~^GET:.*text/html.*:/(?!api(?:/|$)|health(?:/|$)) 1;
+}
+
+server {
+    listen 80;
+    server_name _;
+    client_max_body_size 256m;
+
+    location = /_mothership_native_authorize {
+        internal;
+        proxy_pass ${MOTHERSHIP_AUTH_ORIGIN}/api/knowledge-native/authorize;
+        proxy_pass_request_body off;
+        proxy_method GET;
+        proxy_set_header Content-Length "";
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header X-API-Key $http_x_api_key;
+        proxy_set_header Origin $native_original_origin;
+        proxy_set_header X-Mothership-Native-Origin $native_original_origin;
+        proxy_set_header X-Mothership-Native-Method $native_original_method;
+        proxy_set_header Authorization "";
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 10s;
+    }
+
+    location / {
+        # Preserve these before auth_request creates its own GET subrequest.
+        set $native_original_method $request_method;
+        set $native_original_origin $http_origin;
+        auth_request /_mothership_native_authorize;
+        auth_request_set $native_login_url $upstream_http_x_mothership_login;
+        error_page 401 = @native_unauthorized;
+        proxy_pass http://${WEKNORA_FRONTEND_UPSTREAM};
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $native_connection_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 600s;
+        add_header Cache-Control "no-store" always;
+    }
+
+    location @native_unauthorized {
+        if ($native_browser_navigation) { return 302 $native_login_url; }
+        add_header Cache-Control "no-store" always;
+        return 401;
+    }
+}

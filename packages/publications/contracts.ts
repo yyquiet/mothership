@@ -2,7 +2,7 @@
 export type OrganizationIds = string[] | null;
 
 /** Kinds owned and administered by the platform. */
-export type SystemResourceKind = "skill" | "mcp" | "agent";
+export type SystemResourceKind = "skill" | "mcp" | "agent" | "knowledge";
 
 /** System resource keys are URL and filesystem friendly; domains may impose stricter rules. */
 export const systemResourceKeyPattern = "^[a-z0-9][a-z0-9_-]{0,63}$";
@@ -48,7 +48,7 @@ export type SystemPublication<Definition, Stamp = string> = {
 };
 
 /** Audit operations include legacy audience edits carried over during migration. */
-export type SystemPublicationOperation = "create" | "saveDraft" | "copyDraft" | "publish" | "organizations" | "enabled" | "withdraw" | "restore" | "deleteDraft" | "delete" | "audience";
+export type SystemPublicationOperation = "create" | "saveDraft" | "copyDraft" | "publish" | "organizations" | "enabled" | "withdraw" | "restore" | "deleteDraft" | "delete" | "audience" | "sourceUpdate";
 
 /** Non-secret facts captured at the time of an administrative change, never reconstructed from current policy. */
 export type SystemPublicationEventDetails = {

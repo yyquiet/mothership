@@ -19,7 +19,7 @@ export function DependencyMeta({ api, kind, resource, version, grants }: {
   api: ResourcePageProps["api"]; kind: DependencyKind; resource: DependencyResource; version?: DependencyVersion; grants: OrganizationIds;
 }) {
   const definition = version?.definition;
-  const metadata = !definition ? undefined : kind === "skills"
+  const metadata = kind === "knowledge" ? "配置与资料由上游提供" : !definition ? undefined : kind === "skills"
     ? `${(definition.files?.length ?? 0) + (definition.format === 1 ? 0 : 1)} 个文件`
     : definition.transport === "http" ? `HTTP · ${definition.tools?.length ?? 0} 个工具`
       : definition.transport === "stdio" ? `stdio · ${definition.tools?.length ?? 0} 个工具` : undefined;
@@ -49,8 +49,8 @@ export function DependencyMeta({ api, kind, resource, version, grants }: {
 export function DependencyChanges({ previousPins, pins, catalog }: {
   previousPins?: AgentDraft["previousPins"]; pins: AgentPins; catalog: AgentDependencyCatalog;
 }) {
-  const rows = dependencyKinds.flatMap((kind) => Object.entries(pins[kind]).flatMap(([id, versionId]) => {
-    const previous = previousPins?.[kind][id];
+  const rows = dependencyKinds.flatMap((kind) => Object.entries(pins[kind] ?? {}).flatMap(([id, versionId]) => {
+    const previous = previousPins?.[kind]?.[id];
     if (!previous || previous === versionId) return [];
     const resource = catalog[kind]?.find((item) => item.id === id);
     const old = resource?.versions.find((item) => item.id === previous);

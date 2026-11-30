@@ -6,6 +6,14 @@ const system = { platformAdmin: true };
 const administrator = { platformAdmin: false, organizationRole: "admin" as const };
 const member = { platformAdmin: false, organizationRole: "member" as const };
 
+test("optional knowledge is platform scoped and absent from navigation when not deployed", () => {
+  expect(pageScope("/knowledge", system)).toBe("platform");
+  expect(resolveConsolePage("/knowledge", member)).toBe("/workbench");
+  expect(resolveConsolePage("/knowledge", administrator)).toBe("/workbench");
+  expect(navigationGroups({ ...system, knowledgeEnabled: true }).flatMap(g => g.pages)).toContain("/knowledge");
+  expect(navigationGroups({ ...system, knowledgeEnabled: false }).flatMap(g => g.pages)).not.toContain("/knowledge");
+});
+
 test("account switching restores the last reached page and ignores untrusted destinations", () => {
   const reached = rememberConsolePage(restoreNavigationPreferences(null), "/skills");
   expect(restoreNavigationPreferences(JSON.stringify(reached)).lastPage).toBe("/skills");

@@ -3,6 +3,7 @@ import type { createAuthFactory } from "../adapters/better-auth";
 import type { createIdentityService } from "../services/identity";
 import { IdentityError } from "../types";
 import type { createAccountSessionService } from "../services/account-sessions";
+import type { createOidcService } from "../services/oidc";
 
 const id = t.String({ format: "uuid" });
 const name = t.String({ minLength: 1, maxLength: 120 });
@@ -12,7 +13,7 @@ const invitationToken = t.String({ minLength: 1, maxLength: 128 });
 
 /** Binds tenant administration and the supported session endpoints to HTTP. */
 export function createIdentityRoutes(service: ReturnType<typeof createIdentityService>, auth: ReturnType<ReturnType<typeof createAuthFactory>>,
-  sessions: ReturnType<typeof createAccountSessionService>) {
+  sessions: ReturnType<typeof createAccountSessionService>, oidc?: ReturnType<typeof createOidcService>) {
   const actor = async (request: Request) => {
     const current = await service.actor(request.headers);
     if (!current) throw new IdentityError(401, "Sign in required");
@@ -24,6 +25,8 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
       if (error instanceof IdentityError) return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
     })
     .all("/api/auth/*", async ({ request, status }) => {
+      const protocolResponse = await oidc?.handle(request);
+      if (protocolResponse) return protocolResponse;
       // Expose only session and authenticated password changes; account creation stays invitation-only.
       const path = new URL(request.url).pathname;
       if (!(

@@ -1,0 +1,1 @@
+ALTER TABLE "knowledge_operations" ADD COLUMN "marker" jsonb;

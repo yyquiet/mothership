@@ -53,7 +53,7 @@ function ResourceChoices({ api, kind, value = [], onChange, resources, grants, p
         const previousId = previousPins?.[resource.id];
         const previous = resource.versions.find(({ id }) => id === previousId);
         const updated = selected && previous && version && previous.id !== version.id;
-        const versionLabel = updated ? `v${previous.number} → v${version.number}`
+        const versionLabel = kind === "knowledge" && version ? "关联当前资料" : updated ? `v${previous.number} → v${version.number}`
           : version ? `${selected ? "固定 " : ""}v${version.number}` : pinned ? "版本缺失" : "未发布";
         return <Checkbox key={resource.id} checked={selected} className="agent-choice"
           classNames={{ label: "agent-choice-label" }}
@@ -77,14 +77,14 @@ function ResourceChoices({ api, kind, value = [], onChange, resources, grants, p
   </section>;
 }
 
-const emptyPins = (): AgentPins => ({ skills: {}, mcp: {} });
+const emptyPins = (): AgentPins => ({ skills: {}, mcp: {}, knowledge: {} });
 
 /** Gets the candidate used by the editor and retains existing pins on re-selection. */
 function editorFields(entry: AgentEntry | undefined, catalog: AgentDependencyCatalog): Fields {
   const current = entry?.versions.find(({ id }) => id === entry.currentVersionId);
   const published = current && toAgentDraft(current.definition, catalog);
   const draft = entry?.draft?.definition;
-  const base = draft ?? published ?? { instructions: "", description: "", skills: [], mcp: [] };
+  const base = draft ?? published ?? { instructions: "", description: "", skills: [], mcp: [], knowledge: [] };
   const pins = emptyPins();
   for (const kind of dependencyKinds) pins[kind] = { ...published?.pins?.[kind], ...draft?.pins?.[kind] };
   return { key: entry?.key, name: entry?.draft?.name ?? current?.name ?? "", definition: { ...base, pins } };
@@ -95,7 +95,7 @@ function RevisionReview({ api, catalog, entry, onAccept }: {
 }) {
   const candidate = editorFields(entry, catalog);
   const pins = selectedAgentPins(candidate.definition, candidate.definition.pins, catalog);
-  const dependencies = dependencyKinds.flatMap((kind) => Object.values(pins[kind]).map((id) => {
+  const dependencies = dependencyKinds.flatMap((kind) => Object.values(pins[kind] ?? {}).map((id) => {
     const match = findVersion(catalog[kind] ?? [], id);
     return match ? `${dependencyLabels[kind]} · ${match.resource.name} · v${match.version.number}` : `${dependencyLabels[kind]} · ${id}`;
   }));
@@ -133,18 +133,18 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
   const grants = baseEntry ? baseEntry.organizationIds : [];
   const baseline = baseEntry === entry ? initial : editorFields(baseEntry, catalog);
   const existing = baseline.definition.pins ?? emptyPins();
-  const pins = { skills: { ...existing.skills }, mcp: { ...existing.mcp } };
-  const previousPins = { skills: { ...baseline.definition.previousPins?.skills }, mcp: { ...baseline.definition.previousPins?.mcp } };
+  const pins = { skills: { ...existing.skills }, mcp: { ...existing.mcp }, knowledge: { ...existing.knowledge } };
+  const previousPins = { skills: { ...baseline.definition.previousPins?.skills }, mcp: { ...baseline.definition.previousPins?.mcp }, knowledge: { ...baseline.definition.previousPins?.knowledge } };
   const updating = refreshDependencies || !!baseline.definition.previousPins;
   for (const { kind, resourceId, versionId } of refreshDependencies ? dependencyUpdates(existing, catalog) : []) {
-    previousPins[kind][resourceId] ??= existing[kind][resourceId]!;
+    previousPins[kind][resourceId] ??= existing[kind]?.[resourceId]!;
     pins[kind][resourceId] = versionId;
   }
   const selected = selectedAgentPins(fields, pins, catalog);
   const unverified = hasUnverifiedDependencies(fields, catalog);
   const issues = dependencyKinds.flatMap((kind) => catalog[kind] ? (fields[kind] ?? []).flatMap((id) => {
     const resource = catalog[kind]?.find((item) => item.id === id);
-    const version = resource?.versions.find((item) => item.id === selected[kind][id]);
+    const version = resource?.versions.find((item) => item.id === selected[kind]?.[id]);
     const problem = resource && version ? dependencyProblem(resource, version, grants) : "固定版本不可用";
     return problem ? [`${resource?.name ?? dependencyLabels[kind]} · ${problem.replace(/^的/, "")}`] : [];
   }) : []);
@@ -152,7 +152,7 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
     mutationFn: async ({ values, check }: { values: Fields; check: boolean }) => {
       const { name, key, definition } = values;
       const input = { description: definition.description, instructions: definition.instructions,
-        skills: definition.skills ?? [], mcp: definition.mcp ?? [], pins: selectedAgentPins(definition, pins, catalog),
+        skills: definition.skills ?? [], mcp: definition.mcp ?? [], knowledge: definition.knowledge ?? [], pins: selectedAgentPins(definition, pins, catalog),
         ...(refreshDependencies && { refreshDependencies: true }) };
       const updated = baseEntry
         ? await api<AgentEntry>(`${path}/${baseEntry.id}/draft`, "PUT", { name, definition: input, revision: baseEntry.revision })
@@ -208,7 +208,7 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
   return <WorkDrawer open dirty={false} navigationDirty={navigationDirty} navigationConfirming={closing} submitting={pending} className="agent-editor" title={baseEntry ? `${updating ? "更新依赖" : "配置 Agent"} · ${baseEntry.name}` : "新建 Agent"}
     size={820} onClose={close} closable={!pending}
     footer={<div className="agent-editor-footer">
-      <Typography.Text type="secondary">Skill 和 MCP 均为可选项。</Typography.Text>
+      <Typography.Text type="secondary">Skill、MCP 和知识库均为可选项。</Typography.Text>
       <Space wrap>
         <Button disabled={pending} onClick={close}>取消</Button>
         <Button disabled={blocked} onClick={() => void submit()}>{updating ? "保存更新草稿" : "保存草稿"}</Button>
@@ -240,11 +240,11 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
         <Input.TextArea rows={5}/>
       </Form.Item>
       {preview && <InstructionPreview instructions={fields.instructions}/>}
-      <Alert type="info" title="模型始终跟随 DSH 当前选择。下方多选决定 Agent 加载的系统 Skill 和 MCP。"/>
+      <Alert type="info" title="模型跟随 DSH 当前选择。下方多选决定此 Agent 的系统资源范围；知识库读取上游当前资料。"/>
       {updating && <Alert type="info" title="本次更新预览" description={<DependencyChanges previousPins={previousPins} pins={selected} catalog={catalog}/>}/>}
       {dependencyKinds.map((kind) => <Form.Item key={kind} name={["definition", kind]}
         rules={[{ type: "array", max: kind === "skills" ? 32 : 16, message: `最多选择 ${kind === "skills" ? 32 : 16} 项` }]}>
-        <ResourceChoices api={api} kind={kind} resources={catalog[kind]} grants={grants} pins={pins[kind]} previousPins={previousPins[kind]}/>
+        <ResourceChoices api={api} kind={kind} resources={catalog[kind]} grants={grants} pins={pins[kind] ?? {}} previousPins={previousPins[kind]}/>
       </Form.Item>)}
       {issues.length > 0 && <Alert type="warning" title="发布前需处理依赖" description={<>
         <ul className="agent-change-list">{[...new Set(issues)].map((issue) => <li key={issue}>{issue}</li>)}</ul>

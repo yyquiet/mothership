@@ -127,6 +127,20 @@
       "when": 1796006262184,
       "tag": "0017_user_suspension",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796033790174,
+      "tag": "0018_futuristic_wendigo",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796036177173,
+      "tag": "0019_cute_venom",
+      "breakpoints": true
     }
   ]
 }

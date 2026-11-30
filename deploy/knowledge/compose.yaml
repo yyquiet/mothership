@@ -1,0 +1,126 @@
+name: ${KNOWLEDGE_COMPOSE_PROJECT_NAME:-mothership-knowledge}
+
+# Optional upstream service. The main Mothership stack never includes or starts this file.
+services:
+  postgres:
+    image: paradedb/paradedb:v0.25.11-pg17
+    environment:
+      POSTGRES_USER: weknora
+      POSTGRES_PASSWORD: ${KNOWLEDGE_DB_PASSWORD:?Set an independent database password}
+      POSTGRES_DB: weknora
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U weknora -d weknora']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.0-alpine
+    environment:
+      REDIS_PASSWORD: ${KNOWLEDGE_REDIS_PASSWORD:?Set an independent Redis password}
+    command: [sh, -c, 'exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"']
+    volumes: [redis-data:/data]
+    restart: unless-stopped
+
+  docreader:
+    image: wechatopenai/weknora-docreader:v0.9.1
+    environment:
+      DOCREADER_IMAGE_OUTPUT_DIR: /tmp/docreader
+      DOCREADER_GRPC_MAX_WORKERS: "2"
+      DOCREADER_PREPROCESS_MAX_WORKERS: "1"
+      DOCREADER_PDF_RENDER_MAX_WORKERS: "1"
+    volumes: [docreader-data:/tmp/docreader]
+    healthcheck:
+      test: [CMD, grpc_health_probe, -addr=localhost:50051]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  app:
+    image: wechatopenai/weknora-app:v0.9.1
+    environment:
+      GIN_MODE: release
+      DB_DRIVER: postgres
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: weknora
+      DB_PASSWORD: ${KNOWLEDGE_DB_PASSWORD:?}
+      DB_NAME: weknora
+      RETRIEVE_DRIVER: postgres
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${KNOWLEDGE_REDIS_PASSWORD:?}
+      DOCREADER_ADDR: docreader:50051
+      DOCREADER_TRANSPORT: grpc
+      STORAGE_TYPE: local
+      LOCAL_STORAGE_BASE_DIR: /data/files
+      JWT_SECRET: ${KNOWLEDGE_JWT_SECRET:?Set a persistent JWT secret}
+      SYSTEM_AES_KEY: ${KNOWLEDGE_AES_KEY:?Set a persistent 32-byte encryption key}
+      AUTO_MIGRATE: "true"
+      WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_EMAIL: ${KNOWLEDGE_ADMIN_EMAIL:?Set the initial native administrator email}
+      WEKNORA_TENANT_ENABLE_RBAC: "true"
+      WEKNORA_TENANT_ENABLE_CROSS_TENANT_ACCESS: "false"
+      WEKNORA_SANDBOX_DOCKER_ENABLED: "false"
+      RESOURCE_URL_MODE: handle
+      APP_EXTERNAL_URL: ${WEKNORA_FRONTEND_URL:?Set the public native frontend origin}
+      FRONTEND_BASE_URL: ${WEKNORA_FRONTEND_URL:?Set the public native frontend origin}
+      OIDC_AUTH_ENABLE: ${OIDC_AUTH_ENABLE:-false}
+      OIDC_AUTH_PKCE_ENABLED: "true"
+      OIDC_AUTH_ISSUER_URL: ${OIDC_AUTH_ISSUER_URL:-}
+      OIDC_AUTH_DISCOVERY_URL: ${OIDC_AUTH_DISCOVERY_URL:-}
+      OIDC_AUTH_PROVIDER_DISPLAY_NAME: Mothership
+      OIDC_AUTH_CLIENT_ID: ${WEKNORA_OIDC_CLIENT_ID:-}
+      OIDC_AUTH_CLIENT_SECRET: ${WEKNORA_OIDC_CLIENT_SECRET:-}
+      OIDC_AUTH_SCOPES: openid profile email
+      OIDC_AUTH_USER_INFO_MAPPING_USERNAME: name
+      OIDC_AUTH_USER_INFO_MAPPING_EMAIL: email
+      SSRF_WHITELIST_EXTRA: ${SSRF_WHITELIST_EXTRA:-}
+    volumes:
+      - files:/data/files
+      - docreader-data:/tmp/docreader:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+      docreader: { condition: service_healthy }
+    healthcheck:
+      test: [CMD, curl, -f, http://localhost:8080/health]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+      start_period: 30s
+    restart: unless-stopped
+
+  frontend:
+    image: wechatopenai/weknora-ui:v0.9.1
+    environment:
+      APP_HOST: app
+      APP_PORT: "8080"
+      APP_SCHEME: http
+      DEFAULT_LOCALE: zh-CN
+    depends_on:
+      app: { condition: service_healthy }
+    restart: unless-stopped
+
+  gateway:
+    image: nginx:1.28-alpine
+    environment:
+      MOTHERSHIP_AUTH_ORIGIN: ${MOTHERSHIP_AUTH_ORIGIN:?Set the server-reachable Mothership origin}
+      WEKNORA_FRONTEND_UPSTREAM: frontend:80
+      # Restrict substitution to these two variables; preserve nginx's request variables.
+      NGINX_ENVSUBST_FILTER: ^(MOTHERSHIP_AUTH_ORIGIN|WEKNORA_FRONTEND_UPSTREAM)$$
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports: ["${KNOWLEDGE_BIND:-127.0.0.1}:${KNOWLEDGE_UI_PORT:-39980}:80"]
+    volumes:
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+    depends_on:
+      frontend: { condition: service_started }
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  redis-data:
+  files:
+  docreader-data:

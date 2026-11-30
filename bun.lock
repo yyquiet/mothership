@@ -18,6 +18,7 @@
         "@mothership/agents": "workspace:*",
         "@mothership/dsh-integration": "workspace:*",
         "@mothership/identity": "workspace:*",
+        "@mothership/knowledge": "workspace:*",
         "@mothership/mcp": "workspace:*",
         "@mothership/models": "workspace:*",
         "@mothership/publications": "workspace:*",
@@ -77,6 +78,26 @@
         "better-auth": "1.6.11",
         "drizzle-orm": "0.45.2",
         "elysia": "1.4.28",
+      },
+      "peerDependencies": {
+        "@tanstack/react-query": "^5",
+        "antd": "^6",
+        "react": "^19",
+      },
+    },
+    "packages/knowledge": {
+      "name": "@mothership/knowledge",
+      "dependencies": {
+        "@modelcontextprotocol/sdk": "1.32.2",
+        "@mothership/identity": "workspace:*",
+        "@mothership/publications": "workspace:*",
+        "@mothership/ui": "workspace:*",
+        "drizzle-orm": "0.45.2",
+        "elysia": "1.4.28",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "postgres": "^4.1.1",
       },
       "peerDependencies": {
         "@tanstack/react-query": "^5",
@@ -299,6 +320,8 @@
     "@mothership/dsh-integration": ["@mothership/dsh-integration@workspace:packages/dsh-integration"],
 
     "@mothership/identity": ["@mothership/identity@workspace:packages/identity"],
+
+    "@mothership/knowledge": ["@mothership/knowledge@workspace:packages/knowledge"],
 
     "@mothership/mcp": ["@mothership/mcp@workspace:packages/mcp"],
 

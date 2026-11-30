@@ -1,0 +1,27 @@
+.knowledge-search { width: 280px; max-width: 100%; }
+.knowledge-organization-filter { width: 220px; max-width: 100%; }
+.knowledge-status-filter { width: 150px; max-width: 100%; }
+.knowledge-section { margin-block: 16px; }
+.knowledge-break { overflow-wrap: anywhere; }
+.knowledge-name.ant-btn { padding-inline: 0; white-space: normal; height: auto; text-align: start; font-weight: 600; }
+.knowledge-panel { background: var(--ms-paper); border: 1px solid var(--ms-divider); border-radius: 12px; padding: 20px; }
+.knowledge-panel .ant-descriptions-item-content { overflow-wrap: anywhere; }
+.knowledge-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.knowledge-section-heading .ant-typography { margin: 0; }
+.knowledge-right { display: flex; justify-content: flex-end; }
+.knowledge-content { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 0; padding: 20px; background: var(--ms-paper); border: 1px solid var(--ms-divider); border-radius: 12px; }
+.knowledge-excerpt { white-space: pre-wrap; overflow-wrap: anywhere; margin-block-end: 0; }
+.knowledge-hit { border: 1px solid var(--ms-divider); background: var(--ms-paper); padding: 16px; border-radius: 12px; margin-block-end: 12px; }
+.knowledge-batch { display: grid; gap: 8px; width: 100%; }
+.knowledge-batch-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; border: 1px solid var(--ms-divider); border-radius: 9px; padding: 12px; }
+.knowledge-batch-item > .ant-typography { grid-column: 1 / -1; }
+.knowledge-file-input { display: block; width: 100%; margin-block-start: 12px; padding: 12px; border: 1px solid var(--ms-border); border-radius: 9px; background: var(--ms-paper); color: var(--ms-ink); }
+.knowledge-item-error { color: var(--ms-muted); overflow-wrap: anywhere; font-size: 12px; }
+.knowledge-history-entry { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 16px; padding-block: 12px; border-block-end: 1px solid var(--ms-divider); }
+.knowledge-organizations { display: grid; gap: 12px; }
+@media (max-width: 760px) {
+  .knowledge-panel { padding: 16px; }
+  .knowledge-content { padding: 12px; }
+  .knowledge-search, .knowledge-organization-filter { width: 100%; }
+  .knowledge-history-entry { grid-template-columns: 1fr; gap: 8px; }
+}

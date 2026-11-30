@@ -16,6 +16,17 @@ const catalog: { skills: DependencyResource[]; mcp: DependencyResource[] } = {
   }],
 };
 
+test("knowledge bindings survive Agent editing and report unavailable optional services", () => {
+  const sources = { ...catalog, knowledge: [{ id: "library", name: "原生库的新名称", enabled: true, currentVersionId: "binding-v1", organizationIds: ["org"],
+    versions: [{ id: "binding-v1", number: 1, withdrawnAt: null }] }] };
+  const draft = toAgentDraft({ description: "Library helper", instructions: "Use current content", knowledge: ["binding-v1"] }, sources);
+  expect(draft.knowledge).toEqual(["library"]);
+  expect(draft.pins?.knowledge).toEqual({ library: "binding-v1" });
+  expect(findUnavailableDependencies({ knowledge: ["binding-v1"] }, sources, ["other-org"])).toEqual(["知识库「原生库的新名称 · v1」的授权未覆盖 Agent"]);
+  expect(hasUnverifiedDependencies({ knowledge: ["binding-v1"] }, {})).toBe(true);
+  expect(hasUnverifiedDependencies({ knowledge: [] }, {})).toBe(false);
+});
+
 test("a successor does not remove the withdrawn dependency warning", () => {
   expect(findUnavailableDependencies({ skills: ["old"], mcp: ["deactivated"] }, catalog)).toEqual([
     "Skill「代码指南 · v1」已撤回", "MCP「服务 · v1」已停用",

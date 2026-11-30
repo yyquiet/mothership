@@ -76,3 +76,37 @@ export const invitation = pgTable("invitations", {
   (${table.organizationId} is null and ${table.role} is null) or
   (${table.organizationId} is not null and ${table.role} is not null and ${table.role} in ('admin', 'member'))
 `)]);
+
+/** Better Auth client metadata. The configured client secret remains in server configuration. */
+export const oauthApplication = pgTable("identity_oidc_applications", {
+  id: text().primaryKey(), name: text().notNull(), icon: text(), metadata: text(),
+  clientId: text("client_id").unique().notNull(), clientSecret: text("client_secret"),
+  redirectUrls: text("redirect_urls").notNull(), type: text().notNull(), disabled: boolean().default(false),
+  userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
+  createdAt: createdAt(), updatedAt: updatedAt(),
+});
+
+/** Short-lived OIDC protocol state, bound to the exact session that authorized it. */
+export const oauthAccessToken = pgTable("identity_oidc_access_tokens", {
+  id: text().primaryKey(), accessToken: text("access_token").unique().notNull(), refreshToken: text("refresh_token").unique().notNull(),
+  accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }).notNull(),
+  refreshTokenExpiresAt: timestamp("refresh_token_expires_at", { withTimezone: true }).notNull(),
+  clientId: text("client_id").notNull().references(() => oauthApplication.clientId, { onDelete: "cascade" }),
+  userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
+  sourceSessionId: text("source_session_id").references(() => session.id, { onDelete: "cascade" }),
+  scopes: text().notNull(), createdAt: createdAt(), updatedAt: updatedAt(),
+});
+
+/** Required by the standard provider; the trusted client skips interactive consent. */
+export const oauthConsent = pgTable("identity_oidc_consents", {
+  id: text().primaryKey(),
+  clientId: text("client_id").notNull().references(() => oauthApplication.clientId, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  scopes: text().notNull(), consentGiven: boolean("consent_given").notNull(), createdAt: createdAt(), updatedAt: updatedAt(),
+});
+
+/** Provider signing keys; Better Auth encrypts private keys with the identity secret. */
+export const jwks = pgTable("identity_oidc_jwks", {
+  id: text().primaryKey(), publicKey: text("public_key").notNull(), privateKey: text("private_key").notNull(),
+  createdAt: createdAt(), expiresAt: timestamp("expires_at", { withTimezone: true }),
+});

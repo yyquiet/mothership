@@ -10,8 +10,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const token = "fixture-workspace-bearer";
 const relayKey = "s".repeat(43);
-const [modelId, secondaryModelId, skillV1, skillV2, mcpA, mcpB, agentV1, agentV2] =
-  Array.from({ length: 8 }, () => crypto.randomUUID());
+const [modelId, secondaryModelId, skillV1, skillV2, mcpA, mcpB, agentV1, agentV2, knowledgeA, knowledgeB] =
+  Array.from({ length: 10 }, () => crypto.randomUUID());
 const serverName = (id) => "ent_" + id.replaceAll("-", "").slice(0, 27);
 const row = (id, key, number = 1) => ({ id, key, name: key, number });
 const sha = (data) => createHash("sha256").update(data).digest("hex");
@@ -29,15 +29,17 @@ function bundle(id, revision) {
 }
 const remoteA = row(mcpA, "alpha");
 const remoteB = row(mcpB, "beta");
+const libraryA = { ...row(knowledgeA, "library-alpha"), kind: "knowledge" };
+const libraryB = { ...row(knowledgeB, "library-beta"), kind: "knowledge" };
 const preset = (id, revision, skill, remote, current) => ({
-  ...row(id, "Scoped Agent", revision), current, mcp: [remote],
-  definition: { description: "Scope test", instructions: "ENTERPRISE_PERSONA_" + revision, skills: [skill], mcp: [remote.id] },
+  ...row(id, "Scoped Agent", revision), current, mcp: [remote, revision === 1 ? libraryA : libraryB],
+  definition: { description: "Scope test", instructions: "ENTERPRISE_PERSONA_" + revision, skills: [skill], mcp: [remote.id], knowledge: [revision === 1 ? knowledgeA : knowledgeB] },
 });
 let manifest = {
   format: 1, defaultModel: modelId,
   models: [{ ...row(modelId, "default"), contextWindow: 64000 }, { ...row(secondaryModelId, "alternate"), contextWindow: 64000 }],
   skills: [bundle(skillV1, 1), bundle(skillV2, 2)],
-  directSkillIds: [skillV2], mcp: [remoteA, remoteB],
+  directSkillIds: [skillV2], mcp: [remoteA, remoteB, libraryA, libraryB],
   agents: [preset(agentV2, 2, skillV2, remoteB, true), preset(agentV1, 1, skillV1, remoteA, false)],
 };
 
@@ -78,14 +80,17 @@ const upstream = createServer(async (req, res) => {
       choices: [{ index: 0, delta, finish_reason: tool ? "tool_calls" : "stop" }] };
     return res.writeHead(200, { "Content-Type": "text/event-stream" }).end("data: " + JSON.stringify(event) + "\n\ndata: [DONE]\n\n");
   }
-  const key = identifier === mcpA ? "alpha" : identifier === mcpB ? "beta" : personal ? "personal" : undefined;
+  const key = identifier === mcpA ? "alpha" : identifier === mcpB ? "beta"
+    : identifier === knowledgeA ? "library_alpha" : identifier === knowledgeB ? "library_beta" : personal ? "personal" : undefined;
   if (!key) return res.writeHead(404).end();
+  const isKnowledge = identifier === knowledgeA || identifier === knowledgeB;
+  if (isKnowledge && !url.pathname.startsWith("/api/runtime/knowledge/")) return res.writeHead(404).end();
   const agent = req.headers["x-mothership-agent-version"];
   if (agent && !manifest.agents.some((row) => row.id === agent && row.mcp.some(({ id }) => id === identifier))) {
     return res.writeHead(403).end();
   }
   if (body.id === undefined) return res.writeHead(202).end();
-  invocations.push({ key, agent, method: body.method });
+  invocations.push({ key, agent, method: body.method, path: url.pathname });
   // The tool sandbox's cold start budget exceeds the old client-side seven-second timeout.
   if (key === "beta" && body.method === "initialize") await sleep(8000);
   const result = {
@@ -185,13 +190,14 @@ try {
 
   for (const [kind, label] of [["standard", "standard"], ["personal-probe", "personal"]]) {
     const sessionId = await session(kind);
-    const turns = await run(sessionId, label, [nativeSkill, call("alpha", mcpA), resource("beta", mcpB)]);
-    assertMenu(turns[0], [mcpTool("alpha", mcpA), mcpTool("beta", mcpB), personalTool], []);
+    const turns = await run(sessionId, label, [nativeSkill, call("alpha", mcpA), resource("beta", mcpB), call("library_beta", knowledgeB)]);
+    assertMenu(turns[0], [mcpTool("alpha", mcpA), mcpTool("beta", mcpB), mcpTool("library_beta", knowledgeB), personalTool], []);
     assert.match(system(turns[0]), /MCP_INSTRUCTIONS_alpha/);
     assert.match(system(turns[0]), /MCP_INSTRUCTIONS_beta/);
     assert.match(contents(turns.at(-1)), /GUIDE_BODY_2/);
     assert.match(contents(turns.at(-1)), /MCP_TOOL_RESULT_alpha/);
     assert.match(contents(turns.at(-1)), /MCP_RESOURCE_RESULT_beta/);
+    assert.match(contents(turns.at(-1)), /MCP_TOOL_RESULT_library_beta/);
   }
   assert(invocations.some(({ key, agent, method }) => key === "alpha" && !agent && method === "tools/call"));
   assert(invocations.some(({ key, agent, method }) => key === "beta" && !agent && method === "resources/read"));
@@ -202,27 +208,30 @@ try {
   const declaration = await rpc("agentPresets/read", { agentPreset: enterprise(agentV1) });
   assert(!declaration.content.includes(token) && !declaration.content.includes(origin), "preset declaration exposed runtime credentials");
   const before = invocations.length;
-  const v1 = await run(legacy, "legacy", [nativeSkill, call("alpha", mcpA), resource("alpha", mcpA), resource("beta", mcpB)]);
+  const v1 = await run(legacy, "legacy", [nativeSkill, call("alpha", mcpA), resource("alpha", mcpA), resource("beta", mcpB), call("library_alpha", knowledgeA)]);
   assert.equal(v1[0].model, "alternate");
-  assertMenu(v1[0], [mcpTool("alpha", mcpA), personalTool], [mcpTool("beta", mcpB)]);
+  assertMenu(v1[0], [mcpTool("alpha", mcpA), mcpTool("library_alpha", knowledgeA), personalTool], [mcpTool("beta", mcpB), mcpTool("library_beta", knowledgeB)]);
   assert.match(system(v1[0]), /ENTERPRISE_PERSONA_1/);
   assert.match(system(v1[0]), /MCP_INSTRUCTIONS_alpha/);
   assert.doesNotMatch(system(v1[0]), /MCP_INSTRUCTIONS_beta/);
   assert.match(contents(v1.at(-1)), /GUIDE_BODY_1/);
   assert.match(contents(v1.at(-1)), /MCP_RESOURCE_RESULT_alpha/);
+  assert.match(contents(v1.at(-1)), /MCP_TOOL_RESULT_library_alpha/);
   assert.doesNotMatch(contents(v1.at(-1)), /MCP_RESOURCE_RESULT_beta|GUIDE_BODY_2/);
   assert(invocations.slice(before).some(({ agent, method }) => agent === agentV1 && method === "resources/read"));
   assert(!invocations.slice(before).some(({ key, method }) => key === "beta" && method === "resources/read"),
     "a resource request for an unselected MCP escaped agent scope");
 
   const current = await session(enterprise(agentV2));
-  const v2 = await run(current, "current", [nativeSkill, call("beta", mcpB), resource("beta", mcpB)]);
-  assertMenu(v2[0], [mcpTool("beta", mcpB), personalTool], [mcpTool("alpha", mcpA)]);
+  const v2 = await run(current, "current", [nativeSkill, call("beta", mcpB), resource("beta", mcpB), call("library_beta", knowledgeB)]);
+  assertMenu(v2[0], [mcpTool("beta", mcpB), mcpTool("library_beta", knowledgeB), personalTool], [mcpTool("alpha", mcpA), mcpTool("library_alpha", knowledgeA)]);
   assert.match(system(v2[0]), /ENTERPRISE_PERSONA_2/);
   assert.doesNotMatch(system(v2[0]), /MCP_INSTRUCTIONS_alpha/);
   assert.match(contents(v2.at(-1)), /GUIDE_BODY_2/);
   assert.match(contents(v2.at(-1)), /MCP_TOOL_RESULT_beta/);
+  assert.match(contents(v2.at(-1)), /MCP_TOOL_RESULT_library_beta/);
   assert(invocations.some(({ agent, method }) => agent === agentV2 && method === "tools/call"));
+  assert(invocations.some(({ key, agent, method, path }) => key === "library_beta" && agent === agentV2 && method === "tools/call" && path === `/api/runtime/knowledge/${knowledgeB}`));
 
   assert.equal((await local("/__mothership/restart", { method: "POST" })).status, 202);
   await ready();
@@ -238,7 +247,7 @@ try {
   assert(!(await view(legacy)).some(({ name }) => name === "scoped-guide"), "revoked Agent lost its scoped provider");
   const revoked = await run(legacy, "revoked", []);
   assertMenu(revoked[0], [personalTool], [mcpTool("alpha", mcpA), mcpTool("beta", mcpB)]);
-  console.log("PASS: native standard and personal presets, same-name Skill versions, MCP tools/resources/instructions, model inheritance, restart and entitlement withdrawal");
+  console.log("PASS: native presets, same-name Skill versions, MCP and knowledge tool scope, model inheritance, restart and entitlement withdrawal");
 } finally {
   child.kill("SIGTERM");
   await Promise.race([once(child, "exit"), sleep(2000)]);

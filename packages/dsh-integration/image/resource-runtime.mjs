@@ -104,8 +104,8 @@ export function createResourceRuntime(ctx, { root, origin, credential }) {
       },
       async sync(next, mcp) {
         await updateSkills(next);
-        const added = await additions(remotes, mcp, "MCP", async ({ id }) =>
-          ({ dispose: await mountScopedMcp(scope.ctx, id) }));
+        const added = await additions(remotes, mcp, "MCP", async ({ id, kind }) =>
+          ({ dispose: await mountScopedMcp(scope.ctx, id, undefined, kind) }));
         return added.every(Boolean);
       },
       async dispose() {
@@ -183,7 +183,7 @@ export function createResourceRuntime(ctx, { root, origin, credential }) {
           continue;
         }
         try {
-          await setAgentResources(ctx, row.id, { parents: skillParents, mcp: row.definition.mcp });
+          await setAgentResources(ctx, row.id, { parents: skillParents, mcp: row.definition.mcp, knowledge: row.definition.knowledge ?? [] });
           desired.push(row);
         } catch { report("agent resources", row.id); result.push(false); }
       }

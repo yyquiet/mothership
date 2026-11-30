@@ -3,10 +3,11 @@ import { createAgentsModule } from "@mothership/agents";
 import { createMcpModule } from "@mothership/mcp";
 import { createSkillsModule } from "@mothership/skills";
 import { createModelsModule } from "@mothership/models";
+import { createKnowledgeModule, createKnowledgeNativeGateway } from "@mothership/knowledge";
 import { createWorkbench } from "./workbench/gateway";
 import { credentialInstance, planMemberWorkspaces, createCluster, createSandboxesModule, createToolSandboxRuntime } from "@mothership/sandboxes";
 import type { ResourceDependencyImpact } from "@mothership/publications/contracts";
-import { modelGatewayConfig, runtimeOrigin, sandboxConfig, systemResourceConfig } from "./config";
+import { knowledgeConfig, knowledgeOidcConfig, modelGatewayConfig, runtimeOrigin, sandboxConfig, systemResourceConfig } from "./config";
 import { createIdentityModule } from "@mothership/identity";
 import { createApp } from "./app";
 import { openDatabase } from "./db/database";
@@ -18,7 +19,10 @@ if (!DATABASE_URL || !BETTER_AUTH_SECRET || !MOTHERSHIP_URL) {
   throw new Error("DATABASE_URL, BETTER_AUTH_SECRET, and MOTHERSHIP_URL are required");
 }
 const { db, client } = openDatabase(DATABASE_URL);
-const identity = createIdentityModule({ db, memberLifecycle: planMemberWorkspaces, secret: BETTER_AUTH_SECRET, baseURL: MOTHERSHIP_URL });
+const knowledgeSettings = knowledgeConfig();
+const knowledgeOidc = knowledgeOidcConfig(process.env, knowledgeSettings);
+const identity = createIdentityModule({ db, memberLifecycle: planMemberWorkspaces, secret: BETTER_AUTH_SECRET, baseURL: MOTHERSHIP_URL,
+  oidc: knowledgeOidc });
 const settings = sandboxConfig();
 const resources = systemResourceConfig();
 const resourceOrigin = runtimeOrigin();
@@ -49,8 +53,19 @@ const mcp = createMcpModule({ db, identity, access, secret: BETTER_AUTH_SECRET, 
     agents.dependencyImpact(actor, kind, versionIds, proposed),
   dependencyReferences: (actor, versionIds) => agents.dependencyReferences(actor, versionIds),
 });
-const agents = createAgentsModule({ db, identity, skills, mcp });
-const integration = createDshIntegration({ access, models, skills, mcp, agents });
+const knowledge = createKnowledgeModule({ db, identity, access, config: knowledgeSettings, consoleOrigin: new URL(MOTHERSHIP_URL).origin,
+  authorizeAgent: (scope, agentVersionId, versionId): Promise<boolean> => agents.canUseKnowledge(scope, agentVersionId, versionId),
+  dependencyReferences: (actor, versionIds, connection) => agents.dependencyReferences(actor, versionIds, connection),
+  dependencyImpact: (actor, kind, versionIds, proposal) => agents.dependencyImpact(actor, kind, versionIds, proposal),
+  // v0.9.1's native callback returns to its library list, not an arbitrary library returnTo.
+  ...(knowledgeOidc && knowledgeSettings ? { nativeLaunch: async () => ({
+    url: new URL("/api/v1/auth/oidc/start", knowledgeSettings.frontendURL).href,
+  }) } : {}),
+});
+const agents = createAgentsModule({ db, identity, skills, mcp, knowledge });
+const knowledgeNative = knowledgeSettings ? createKnowledgeNativeGateway({ identity, serviceKey: knowledgeSettings.key,
+  consoleOrigin: new URL(MOTHERSHIP_URL).origin, nativeOrigin: knowledgeSettings.frontendURL.origin }) : null;
+const integration = createDshIntegration({ access, models, skills, mcp, knowledge, agents });
 const domain = process.env.WORKBENCH_DOMAIN;
 const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
 if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("Invalid WORKBENCH_DOMAIN");
@@ -59,7 +74,8 @@ const workbench = domain && sandboxes && settings ? createWorkbench({
   port: Number(process.env.WORKBENCH_PUBLIC_PORT ?? 0), secure: process.env.WORKBENCH_HTTP !== "true",
   relaySecret: BETTER_AUTH_SECRET,
 }) : null;
-const app = createApp(identity.plugin, models.plugin, skills.plugin, mcp.plugin, agents.plugin, integration, ...(sandboxes ? [sandboxes.plugin] : []),
+const app = createApp(identity.plugin, models.plugin, skills.plugin, mcp.plugin, knowledge.plugin, agents.plugin, integration, ...(sandboxes ? [sandboxes.plugin] : []),
+  ...(knowledgeNative ? [knowledgeNative] : []),
   ...(workbench ? [workbench.plugin] : [])).listen({ hostname: process.env.HOST ?? "127.0.0.1", port,
     maxRequestBodySize: resources.maxRequestBodySize });
 console.info("Mothership listening on %s", app.server?.url);
@@ -88,6 +104,13 @@ const mcpWorker = setInterval(() => {
     .finally(() => { mcpReconciliation = undefined; });
 }, 10_000);
 mcpWorker.unref();
+let knowledgeReconciliation: Promise<void> | undefined;
+const knowledgeWorker = knowledgeSettings ? setInterval(() => {
+  if (knowledgeReconciliation) return;
+  knowledgeReconciliation = knowledge.reconcile().catch(() => console.warn("Knowledge document reconciliation will retry"))
+    .finally(() => { knowledgeReconciliation = undefined; });
+}, 10_000) : undefined;
+knowledgeWorker?.unref();
 // Retry orphan collection after crashes and failed file removals, using the publication lock.
 let skillReconciliation: Promise<void> | undefined;
 const skillWorker = setInterval(() => {
@@ -101,9 +124,10 @@ const stop = async () => {
   clearInterval(modelWorker);
   clearInterval(mcpWorker);
   clearInterval(skillWorker);
+  if (knowledgeWorker) clearInterval(knowledgeWorker);
   // Closing MCP ends SSE streams that the HTTP server otherwise waits for during shutdown.
   const mcpClosing = mcp.close();
-  await Promise.all([reconciliation, modelReconciliation, mcpReconciliation, skillReconciliation, mcpClosing, app.stop(), workbenchServer?.stop()]);
+  await Promise.all([reconciliation, modelReconciliation, mcpReconciliation, skillReconciliation, knowledgeReconciliation, knowledge.close(), mcpClosing, app.stop(), workbenchServer?.stop()]);
   await client.end();
 };
 process.once("SIGTERM", stop);

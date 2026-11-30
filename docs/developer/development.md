@@ -38,7 +38,7 @@ MOTHERSHIP_TEST_DATABASE_URL='<test-postgres-url>' bun run test
 
 OpenSandbox Cluster 使用独立的依赖、锁文件和检查命令，见[上游维护说明](../../packages/opensandbox-cluster/UPSTREAM.md)。DSH 镜像的真实运行时测试见[镜像说明](../../packages/dsh-integration/README.md)。
 
-默认测试包含 Skill ZIP/目录和原始文件、MCP HTTP 及本地 stdio 子进程、Agent 固定依赖和工具沙盒适配；本地 stdio 用例需要可执行的 `node`。真实工具节点测试另外设置 `MOTHERSHIP_MCP_LIVE_CLUSTER_URL`、`MOTHERSHIP_MCP_LIVE_CLUSTER_KEY`、`MOTHERSHIP_MCP_LIVE_POOL`、`MOTHERSHIP_MCP_LIVE_IMAGE`，然后运行 `bun run test`。只使用专用的 `usage:tool` 池，事先将匹配源码的 runner 镜像导入该节点；用例会创建和回收真实沙盒。资源数据与运行边界见[系统资源](../arch/system-resources.md)。
+默认测试包含身份与 OIDC、Skill ZIP/目录和原始文件、MCP HTTP 及本地 stdio 子进程、可选知识库的假 HTTP 上游、Agent 固定依赖和工具沙盒适配。知识库测试不调用付费 Embedding，也不依赖已部署的 WeKnora；真实适配验收只使用新建 QA 空库，结束后清理自建资料。本地 stdio 用例需要可执行的 `node`。真实工具节点测试另外设置 `MOTHERSHIP_MCP_LIVE_CLUSTER_URL`、`MOTHERSHIP_MCP_LIVE_CLUSTER_KEY`、`MOTHERSHIP_MCP_LIVE_POOL`、`MOTHERSHIP_MCP_LIVE_IMAGE`，然后运行 `bun run test`。只使用专用的 `usage:tool` 池，事先将匹配源码的 runner 镜像导入该节点；用例会创建和回收真实沙盒。资源数据与运行边界见[系统资源](../arch/system-resources.md)。
 
 ## 创建或修改模块
 

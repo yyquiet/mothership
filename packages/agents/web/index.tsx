@@ -28,7 +28,9 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
   const entries = useQuery({ queryKey: [path], queryFn: () => api<AgentEntry[]>(path) });
   const skills = useQuery({ queryKey: ["/api/skills"], queryFn: () => api<DependencyResource[]>("/api/skills") });
   const mcp = useQuery({ queryKey: ["/api/mcp"], queryFn: () => api<DependencyResource[]>("/api/mcp") });
-  const catalog = { skills: skills.isError ? undefined : skills.data, mcp: mcp.isError ? undefined : mcp.data };
+  const knowledge = useQuery({ queryKey: ["/api/knowledge"], queryFn: () => api<DependencyResource[]>("/api/knowledge") });
+  const catalog = { skills: skills.isError ? undefined : skills.data, mcp: mcp.isError ? undefined : mcp.data,
+    knowledge: knowledge.isError ? undefined : knowledge.data };
   const [search, setSearch] = useState("");
   const [shownId, setShownId] = useState<string>();
   const [selection, setSelection] = useState<string>();
@@ -40,7 +42,7 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
   const selected = entries.data?.find(({ id }) => id === shownId);
   const refresh = () => client.invalidateQueries({ queryKey: [path] });
   async function reloadCatalog() {
-    await Promise.all([skills.refetch(), mcp.refetch()]);
+    await Promise.all([skills.refetch(), mcp.refetch(), knowledge.refetch()]);
   }
   function show(id: string, nextTab: AgentTab = "overview", versionId?: string) {
     setShownId(id);
@@ -91,7 +93,7 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
   const selectedDraftPins = selected?.draft?.definition.pins ?? (selectedVersion && toAgentDraft(selectedVersion.definition, catalog).pins);
   const hasUpdates = !!dependencyUpdates(selectedDraftPins, catalog).length;
   return <section className="ms-page">
-    <PageHeader title="定制 Agent" description="定义职责和指令，组合已发布的 Skill、MCP。运行时沿用 DSH 当前选择的模型。"
+    <PageHeader title="定制 Agent" description="定义职责和指令，组合 Skill、MCP 和知识库。运行时沿用 DSH 当前选择的模型。"
       extra={<Button type="primary" onClick={() => setEditing({})}>新建 Agent</Button>}/>
     <Space wrap className="ms-toolbar">
       <Input.Search aria-label="搜索 Agent" placeholder="搜索名称、标识、用途" allowClear
@@ -106,9 +108,9 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
           <Button type="link" className="agent-name-link" onClick={() => show(entry.id)}>{entry.name}</Button>
           <div className="ms-cell-note">{entry.key}</div>
         </div> },
-        { title: "Skill / MCP", width: 124, render: (_, entry) => {
+        { title: "资源组合", width: 172, render: (_, entry) => {
           const definition = currentAgentVersion(entry)?.definition ?? entry.draft?.definition;
-          return `${definition?.skills?.length ?? 0} Skill · ${definition?.mcp?.length ?? 0} MCP`;
+          return `${definition?.skills?.length ?? 0} Skill · ${definition?.mcp?.length ?? 0} MCP · ${definition?.knowledge?.length ?? 0} 知识库`;
         } },
         { title: "组织授权", width: 130, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
         { title: "当前版本", width: 92, render: (_, entry) => {
@@ -120,6 +122,7 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
           const refs = version?.definition ?? {
             skills: Object.values(entry.draft?.definition.pins?.skills ?? {}),
             mcp: Object.values(entry.draft?.definition.pins?.mcp ?? {}),
+            knowledge: Object.values(entry.draft?.definition.pins?.knowledge ?? {}),
           };
           const pins = version ? toAgentDraft(version.definition, catalog).pins : entry.draft?.definition.pins;
           const issues = findUnavailableDependencies(refs, catalog, entry.organizationIds);

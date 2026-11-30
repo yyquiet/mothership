@@ -2,6 +2,8 @@ import { AgentsPage } from "@mothership/agents/web";
 import { McpPage } from "@mothership/mcp/web";
 import { SkillsPage } from "@mothership/skills/web";
 import { ModelsPage, MyModelUsagePage } from "@mothership/models/web";
+import { KnowledgePage } from "@mothership/knowledge/web";
+import type { KnowledgeServiceStatus } from "@mothership/knowledge/contracts";
 import { Alert, App, Button, Drawer, Layout, Space, Spin } from "antd";
 import { Brand, ApartmentOutlined, AppearanceSwitcher, MenuOutlined, UserOutlined,
   MenuUnfoldOutlined, usePageLeaveGuard } from "@mothership/ui";
@@ -77,6 +79,8 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice }: {
   const { requestLeave } = usePageLeaveGuard();
   const [preferences, setPreferences] = useState(() => initialPreferences(actor.userId));
   const organizations = useQuery({ queryKey: ["organizations"], queryFn: ({ signal }) => api<Organization[]>("/api/organizations", "GET", undefined, signal) });
+  const knowledge = useQuery({ queryKey: ["/api/knowledge/service"], enabled: actor.platformAdmin,
+    queryFn: ({ signal }) => api<KnowledgeServiceStatus>("/api/knowledge/service", "GET", undefined, signal) });
   const [menuOpen, setMenuOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [nameOpen, setNameOpen] = useState(false);
@@ -88,7 +92,7 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice }: {
   if (context.current.page !== page) context.current = { page, generation: context.current.generation + 1 };
   const org = organizations.data?.find(item => item.id === preferences.organizationId)
     ?? (organizations.data?.length === 1 ? organizations.data[0] : undefined);
-  const access = { platformAdmin: actor.platformAdmin, organizationRole: org?.role };
+  const access = { platformAdmin: actor.platformAdmin, organizationRole: org?.role, knowledgeEnabled: knowledge.data?.configured === true };
   const admin = canManage(access);
   const resolved = resolveConsolePage(page, access);
   const current = resolved;
@@ -212,6 +216,7 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice }: {
         {current === "/model-usage" ? <MyModelUsagePage api={accountApi}/> :
           systemResourcePage ? current === "/skills" ? <SkillsPage api={accountApi}/> : current === "/mcp" ? <McpPage api={accountApi}/> : <AgentsPage api={accountApi}/> :
           current === "/models" ? <ModelsPage api={accountApi}/> :
+          current === "/knowledge" ? <KnowledgePage api={accountApi}/> :
           current === "/runtime" || current === "/sandbox-resources" ? <RuntimePage api={accountApi} kind={current === "/runtime" ? "workspace" : "tool"}/> :
           current === "/users" ? <UserManagementPage api={accountApi} organizations={organizations.data ?? []}/> :
           current === "/organizations" ? organizations.isPending ? <Spin/> : organizations.error ? <Alert type="error" title={organizations.error.message}

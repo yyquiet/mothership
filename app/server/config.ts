@@ -62,3 +62,42 @@ export function modelGatewayConfig() {
   if ([...aliases].some((value) => !/^[A-Za-z0-9_.:/-]{1,150}$/.test(value))) throw new Error("Invalid LITELLM_MODELS");
   return { baseURL, key: LITELLM_API_KEY, aliases };
 }
+
+/** Reads the optional external knowledge service without contacting it during platform startup. */
+export function knowledgeConfig(input: Record<string, string | undefined> = process.env) {
+  const provider = input.KNOWLEDGE_PROVIDER ?? (input.WEKNORA_URL ? "weknora" : "disabled");
+  if (provider === "disabled") return null;
+  if (provider !== "weknora") throw new Error("Unsupported KNOWLEDGE_PROVIDER");
+  const { WEKNORA_URL, WEKNORA_API_KEY, WEKNORA_FRONTEND_URL } = input;
+  if (!WEKNORA_URL || !WEKNORA_API_KEY?.trim() || !WEKNORA_FRONTEND_URL || /[\r\n\0]/.test(WEKNORA_API_KEY)) {
+    throw new Error("WEKNORA_URL, WEKNORA_API_KEY and WEKNORA_FRONTEND_URL must be configured together");
+  }
+  const checkedURL = (value: string, field: string) => {
+    const url = new URL(value);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
+      throw new Error(`Invalid ${field}`);
+    }
+    return url;
+  };
+  const instanceId = input.WEKNORA_INSTANCE_ID ?? "weknora";
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(instanceId)) throw new Error("Invalid WEKNORA_INSTANCE_ID");
+  const workspaceId = input.WEKNORA_WORKSPACE_ID;
+  if (workspaceId && !/^[1-9][0-9]*$/.test(workspaceId)) throw new Error("Invalid WEKNORA_WORKSPACE_ID");
+  const frontendURL = checkedURL(WEKNORA_FRONTEND_URL, "WEKNORA_FRONTEND_URL");
+  // The native gateway checks the existing host-only platform cookie on every browser request.
+  if (input.MOTHERSHIP_URL && frontendURL.hostname !== new URL(input.MOTHERSHIP_URL).hostname) {
+    throw new Error("WEKNORA_FRONTEND_URL must share the MOTHERSHIP_URL hostname for protected console access");
+  }
+  return { baseURL: checkedURL(WEKNORA_URL, "WEKNORA_URL"), key: WEKNORA_API_KEY,
+    frontendURL, instanceId, ...(workspaceId && { workspaceId }) };
+}
+
+/** Enables only the registered native frontend callback, independently of the regular account login. */
+export function knowledgeOidcConfig(input: Record<string, string | undefined>, knowledge: ReturnType<typeof knowledgeConfig>) {
+  const clientId = input.WEKNORA_OIDC_CLIENT_ID, clientSecret = input.WEKNORA_OIDC_CLIENT_SECRET;
+  if (!knowledge || !clientId && !clientSecret) return undefined;
+  if (!clientId?.trim() || !clientSecret?.trim() || /[\r\n\0]/.test(clientId + clientSecret)) {
+    throw new Error("WeKnora OIDC client ID and secret must be configured together");
+  }
+  return { clientId, clientSecret, redirectURI: new URL("/api/v1/auth/oidc/callback", knowledge.frontendURL).href };
+}

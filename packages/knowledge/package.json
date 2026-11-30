@@ -1,0 +1,18 @@
+{
+  "name": "@mothership/knowledge",
+  "private": true,
+  "type": "module",
+  "description": "WeKnora 知识库管理、组织授权与受控检索",
+  "dependencies": {
+    "@mothership/identity": "workspace:*",
+    "@mothership/publications": "workspace:*",
+    "@mothership/ui": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "drizzle-orm": "0.45.2",
+    "elysia": "1.4.28",
+    "zod": "4.6.7"
+  },
+  "exports": { ".": "./src/index.ts", "./contracts": "./contracts.ts", "./db": "./db/schema.ts", "./web": "./web/index.tsx" },
+  "peerDependencies": { "react": "^19", "antd": "^6", "@tanstack/react-query": "^5" },
+  "devDependencies": { "postgres": "^4.1.1" }
+}

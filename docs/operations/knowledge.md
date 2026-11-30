@@ -1,0 +1,91 @@
+# 知识库独立部署与运维
+
+知识服务是可选项，Mothership 默认 `KNOWLEDGE_PROVIDER=disabled`。主栈不启动、等待或停止知识服务。当前适配官方 WeKnora v0.9.1，不维护上游补丁；关键词兼容问题等待正式版本修复，平台首期使用语义检索。
+
+## 单独启动 WeKnora
+
+```sh
+cp deploy/knowledge/.env.example deploy/private/knowledge.env
+chmod 600 deploy/private/knowledge.env
+# 修改私有文件中的全部占位密钥、初始管理员邮箱和外部地址
+docker compose --env-file deploy/private/knowledge.env -f deploy/knowledge/compose.yaml config --quiet
+docker compose --env-file deploy/private/knowledge.env -f deploy/knowledge/compose.yaml up -d --wait
+```
+
+默认受保护入口为 `http://localhost:39980`，原生页面与 API 共用该入口。数据库、Redis、原生 app 和 frontend 均不映射主机端口，只有 gateway 暴露端口。浏览器访问原生入口的 hostname 必须与 `MOTHERSHIP_URL` 相同，可使用不同端口；不能混用 `localhost` 和 `127.0.0.1`，也不支持跨域共享登录。
+
+为该空间创建服务 API Key，能力为 `retrieve`、`ingest`、`manage_kbs`；使用创建时一次性返回的明文 token，保留在私有配置中，不复制列表中的显示值。该 key 用于平台基础管理，不能替代浏览器登录。关联的所有库必须属于同一受管空间；普通成员不应获得这个 key。
+
+在主栈私有 `deploy/private/compose.env` 配置：
+
+```dotenv
+KNOWLEDGE_PROVIDER='weknora'
+WEKNORA_URL='http://localhost:39980'
+WEKNORA_FRONTEND_URL='http://localhost:39980'
+WEKNORA_API_KEY='<空间服务 token>'
+WEKNORA_INSTANCE_ID='weknora'
+WEKNORA_WORKSPACE_ID='<原生空间数字 ID>'
+```
+
+然后运行 `./scripts/stack configure`，重新加载 Mothership。完整容器部署必须把 `WEKNORA_URL` 改为该容器可达的 gateway 地址；`WEKNORA_FRONTEND_URL` 则必须是浏览器可访问的受保护页面 origin。不要把宿主机 localhost 当成另一个容器。
+
+设置 `KNOWLEDGE_PROVIDER=disabled` 并重新加载可关闭功能，不删除原生资料或平台关联。上游暂时离线时主平台仍启动，知识页显示连接异常；恢复后重新读取。修改 `WEKNORA_INSTANCE_ID` 会使旧绑定不可用，应在明确迁移后处理，不能把其他引擎冒充原实例。
+
+## 保护原生入口
+
+独立栈的 gateway 对每个原生页面和 API 请求调用主平台 `GET /api/knowledge-native/authorize`，只检查本地登录与系统管理员资格，不在授权检查中请求 WeKnora。主平台不可达或返回异常时拒绝转发。仅有 WeKnora 的旧 JWT 或原生登录态不能绕过检查；普通成员继续从 DSH 受控检索。
+
+在独立栈私有配置中，`MOTHERSHIP_AUTH_ORIGIN` 必须是 gateway 容器可访问的主平台地址，不带路径或尾斜杠。本地宿主机运行 API 时可用 `http://host.docker.internal:3000`，Compose 已配置 host-gateway；主平台也在容器内时填写其可达地址。此地址与浏览器使用的 `MOTHERSHIP_URL` 可以不同，返回登录页面仍使用主平台配置的公开地址。
+
+Nginx 转发浏览器 Cookie，并覆盖原始方法与 Origin 的专用请求头。浏览器 POST、PUT、PATCH、DELETE 必须来自配置的原生入口 Origin；缺少 Origin 或来自其他站点均拒绝。有效的 `X-API-Key` 由主平台与私有 `WEKNORA_API_KEY` 恒时比较，允许平台适配器的机器调用；这个 key 不写入 Nginx、原生前端或成员沙盒。原生服务仍独立校验 key 的实际空间与能力。
+
+初次安装需要先让主平台挂载授权插件，才能从受保护页面配置原生服务：
+
+1. 在主平台私有配置启用 knowledge，填写受保护入口地址，暂用随机的临时 `WEKNORA_API_KEY` 启动；临时值仅用于装配入口，不会获得 WeKnora API 权限。
+2. 登录 Mothership 系统管理员账号，再打开原生受保护入口，注册配置的初始原生管理员、建立专用托管空间，并配置 Embedding 模型。
+3. 为托管空间创建前述服务 API Key，将一次性明文 token 替换主平台的临时值，填写空间 ID 并重新加载主平台。普通成员不得获得此 token。
+
+未登录的 HTML 页面导航会跳转主平台 `/knowledge`；API 保留 401，权限不足保留 403。主平台退出、停用或撤销系统管理员资格后，旧浏览器 Cookie 的下一次请求被拒绝。此边界不会删除 WeKnora 内部的账号、成员关系或原生会话；运维可继续撤销对应原生权限。不得额外发布原生 app/frontend 的端口，也不能让正式入口代理绕过 gateway 直连它们。
+
+Cookie 共享需要相同 hostname，生产环境应让两端都通过 TLS 入口访问。Nginx 只对 `MOTHERSHIP_AUTH_ORIGIN` 与 `WEKNORA_FRONTEND_UPSTREAM` 使用 envsubst，保留请求变量；修改模板后用独立 Compose 重建 gateway。授权发生在每次 HTTP 请求和连接握手时，已建立的长连接不会逐帧重验；紧急收回时关闭相应连接或重启 gateway。
+
+## 可选 OIDC
+
+Mothership 私有配置增加：
+
+```dotenv
+WEKNORA_OIDC_CLIENT_ID='mothership-weknora'
+WEKNORA_OIDC_CLIENT_SECRET='<至少32字符的随机客户端密钥>'
+```
+
+原生独立服务私有配置对应设置：
+
+```dotenv
+OIDC_AUTH_ENABLE=true
+OIDC_AUTH_ISSUER_URL=https://console.example.com/api/auth
+OIDC_AUTH_DISCOVERY_URL=https://console.example.com/api/auth/.well-known/openid-configuration
+WEKNORA_OIDC_CLIENT_ID=mothership-weknora
+WEKNORA_OIDC_CLIENT_SECRET=<同一客户端密钥>
+```
+
+Compose 固定启用 S256 PKCE，映射 `name`/`email`，只注册与 `WEKNORA_FRONTEND_URL` 匹配的 `/api/v1/auth/oidc/callback`。Compose 同时将外部地址传给原生 app 的 `FRONTEND_BASE_URL`：v0.9.1 用它构造 OIDC 回调和登录结果落点，`APP_EXTERNAL_URL` 不能代替它。生产环境应将 `WEKNORA_FRONTEND_URL` 配为浏览器实际访问的 HTTPS origin；即使原生 frontend 到 app 使用 HTTP，OIDC 的 `redirect_uri` 仍须为该 HTTPS origin 下的固定回调。
+
+使用浏览器和原生容器都能访问、且有正确 Cookie 域的稳定控制台域名。原生 SSRF 校验可能拒绝私有网络中的 IdP；仅将实际控制台域名加入 `SSRF_WHITELIST_EXTRA`，不要放开任意目标。
+
+完成后重新加载两端，在知识库服务状态查看单点登录状态。标准协议衔接免去重复输入密码，但 v0.9.1 的原生回调只进入库列表，不支持任意 returnTo。首次原生账号还需原生管理员加入托管空间并授予 admin；同邮箱的既有账号需核实其成员身份。这个步骤不能用共享管理员凭据注入代替。
+
+OIDC 仅决定认证，原生会话和权限独立存在。上节的受保护入口会拒绝已降权、停用或退出平台的浏览器后续请求；WeKnora 内部权限仍应按需要移除或撤销，不能把一次 OIDC 授权视为永久管理权限。
+
+## 任务、备份与升级
+
+资料接收、建立索引、就绪分别展示。删除 202 和替换处理中会保留操作标识、目标文档和维护状态，后台每十秒对账；不要直接清空任务表解除维护，否则旧内容可能重新被交付。创建响应未知时应先在原生后台核实是否已建库，再用已有库关联，不重复点击创建新对象。
+
+备份独立项目的 PostgreSQL、原文件卷和全部私有密钥；Redis 包含未完成处理队列。Mothership 的库关联、组织授权、操作恢复和 OIDC 状态保存在主平台 PostgreSQL，需与原生资料协调恢复；`BETTER_AUTH_SECRET`、原生 `JWT_SECRET` 和 `SYSTEM_AES_KEY` 都要保留。docreader 临时卷属于处理临时文件，原始资料以原生文件卷为准。
+
+```sh
+docker compose --env-file deploy/private/knowledge.env -f deploy/knowledge/compose.yaml ps
+docker compose --env-file deploy/private/knowledge.env -f deploy/knowledge/compose.yaml logs --tail=100 app
+docker compose --env-file deploy/private/knowledge.env -f deploy/knowledge/compose.yaml stop
+```
+
+升级只修改独立栈版本并验证适配，不要求重建主平台其他基础服务。涉及 DSH 知识工具接入的本次控制层升级，还需重建并导入匹配源码的 DSH 适配镜像；现有工作台不会自动替换镜像。不要删除独立项目的数据卷作为升级步骤。

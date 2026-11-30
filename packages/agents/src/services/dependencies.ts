@@ -16,12 +16,19 @@ type DependencySource = {
   publishedVersion(versionId: string, connection?: Connection): Promise<DependencyPublication | null>;
   visible(scope: ResourceScope, versionId: string): Promise<DependencyPublication | null>;
   list(actor: Context["actor"], connection?: Connection): Promise<{
-    id: string; name: string; enabled: boolean; versions: (DependencyVersion & { withdrawnAt: Date | null })[];
+    id: string; name: string; enabled: boolean; versions: (DependencyVersion & { withdrawnAt: Date | string | null })[];
   }[]>;
 };
 
 /** Reads of Agent dependencies delegated by the application. */
-export type AgentResources = { skills: DependencySource; mcp: DependencySource };
+export type AgentResources = { skills: DependencySource; mcp: DependencySource; knowledge?: DependencySource & {
+  /** Current platform policy only; final delivery must not introduce another upstream wait. */
+  policyVisible?: DependencySource["visible"];
+} };
+
+const unavailableKnowledge: DependencySource = {
+  currentVersion: async () => null, publishedVersion: async () => null, visible: async () => null, list: async () => [],
+};
 
 function skillName({ resource: { key }, version: { definition, number } }: DependencyPublication) {
   // Old text definitions did not store a package name.
@@ -29,20 +36,22 @@ function skillName({ resource: { key }, version: { definition, number } }: Depen
     ? definition.name : `enterprise-${key}-v${number}`;
 }
 
-const labels = { skills: "Skill", mcp: "MCP" } as const;
+const labels = { skills: "Skill", mcp: "MCP", knowledge: "知识库" } as const;
 type Kind = keyof typeof labels;
+const kinds = Object.keys(labels) as Kind[];
 
 /** Selects the browser and runtime fields, omitting the retired model pin on migrated versions. */
-export function presentAgentDefinition({ description, instructions, skills = [], mcp = [] }: AgentDefinition) {
-  return { description, instructions, skills, mcp };
+export function presentAgentDefinition({ description, instructions, skills = [], mcp = [], knowledge = [] }: AgentDefinition) {
+  return { description, instructions, skills, mcp, ...(knowledge.length ? { knowledge } : {}) };
 }
 
 /** Validates pinned dependencies and authorization against the same publication connection. */
 export function createAgentDependencyRules(resources: AgentResources) {
+  const sources = { ...resources, knowledge: resources.knowledge ?? unavailableKnowledge };
   async function publishedPins(kind: Kind, definition: AgentDefinition | undefined, { actor, connection }: Context) {
     const ids = definition?.[kind] ?? [];
     // The administrative catalog includes withdrawn versions and their resource IDs.
-    return ids.length ? selectionsFromVersionIds(ids, await resources[kind].list(actor, connection)) : {};
+    return ids.length ? selectionsFromVersionIds(ids, await sources[kind].list(actor, connection)) : {};
   }
 
   async function pin(kind: Kind, input: AgentDraft, context: Context) {
@@ -53,7 +62,7 @@ export function createAgentDependencyRules(resources: AgentResources) {
     const draftPins = draft?.pins?.[kind] ?? {};
     const needsPublished = published.length > 0 && selected.some((id) => !Object.hasOwn(draftPins, id));
     const catalog = needsPublished || input.refreshDependencies && selected.length
-      ? await resources[kind].list(actor, connection) : [];
+      ? await sources[kind].list(actor, connection) : [];
     const existing = needsPublished ? { ...selectionsFromVersionIds(published, catalog), ...draftPins } : draftPins;
     const rows = await Promise.all(selected.map(async (resourceId) => {
       const retained = existing[resourceId];
@@ -61,7 +70,7 @@ export function createAgentDependencyRules(resources: AgentResources) {
         ? catalog.find(({ id }) => id === resourceId)?.versions.find(({ id }) => id === retained) : undefined;
       if (retained && !oldVersion) return { resourceId, versionId: retained };
 
-      const current = await resources[kind].currentVersion(resourceId, connection);
+      const current = await sources[kind].currentVersion(resourceId, connection);
       if (retained && oldVersion && (!current || current.version.number <= oldVersion.number)) return { resourceId, versionId: retained };
       if (!current) throw new PublicationError(422, `所选 ${labels[kind]} 没有可用的当前版本`);
       return { resourceId, versionId: current.version.id, upgraded: retained };
@@ -72,18 +81,18 @@ export function createAgentDependencyRules(resources: AgentResources) {
       throw new PublicationError(409, `${labels[kind]} 的版本已改变，请重新核对所选依赖`);
     }
     const previousPins = Object.fromEntries(rows.flatMap(({ resourceId, upgraded }) => {
-      const previous = draft?.previousPins?.[kind][resourceId] ?? upgraded;
+      const previous = draft?.previousPins?.[kind]?.[resourceId] ?? upgraded;
       return previous ? [[resourceId, previous]] : [];
     }));
     return { pins, previousPins };
   }
 
   async function resolve(kind: Kind, versionIds: string[], { actor, connection }: DependencyRead) {
-    const refs = await Promise.all(versionIds.map((id) => resources[kind].publishedVersion(id, connection)));
+    const refs = await Promise.all(versionIds.map((id) => sources[kind].publishedVersion(id, connection)));
     const missing = refs.findIndex((item) => !item);
     if (missing >= 0) {
       const versionId = versionIds[missing];
-      const resource = (await resources[kind].list(actor, connection)).find(({ versions }) => versions.some(({ id }) => id === versionId));
+      const resource = (await sources[kind].list(actor, connection)).find(({ versions }) => versions.some(({ id }) => id === versionId));
       const version = resource?.versions.find(({ id }) => id === versionId);
       if (!resource || !version) throw new PublicationError(422, `固定的 ${labels[kind]} 版本不存在`);
       const reason = version.withdrawnAt ? "已撤回" : !resource.enabled ? "已停用" : "缺少有效配置";
@@ -115,20 +124,21 @@ export function createAgentDependencyRules(resources: AgentResources) {
   }
 
   async function preparePublish(definition: AgentDraft, context: DependencyRead) {
-    const [skillRefs, mcpRefs] = await Promise.all([resolveDraft("skills", definition, context), resolveDraft("mcp", definition, context)]);
+    const [skillRefs, mcpRefs, knowledgeRefs] = await Promise.all(kinds.map(kind => resolveDraft(kind, definition, context)));
     assertUniqueSkills(skillRefs);
     return {
       description: definition.description,
       instructions: definition.instructions,
       skills: skillRefs.map(({ version }) => version.id),
       mcp: mcpRefs.map(({ version }) => version.id),
+      ...(knowledgeRefs.length ? { knowledge: knowledgeRefs.map(({ version }) => version.id) } : {}),
     };
   }
 
   async function validateVersions({ actor, connection, organizationIds, versions }: DependencyRead & Pick<Context, "organizationIds"> & {
     versions: { definition: AgentDefinition }[];
   }) {
-    const refs = await Promise.all((["skills", "mcp"] as const).map((kind) =>
+    const refs = await Promise.all(kinds.map((kind) =>
       resolve(kind, [...new Set(versions.flatMap(({ definition }) => definition[kind] ?? []))], { actor, connection })));
     for (const { resource, version } of refs.flat()) {
       const allowed = resource.organizationIds;
@@ -144,18 +154,23 @@ export function createAgentDependencyRules(resources: AgentResources) {
       if (!description || !instructions.trim() || description.includes("\0") || instructions.includes("\0")) {
         throw new PublicationError(422, "请填写用途与系统指令");
       }
-      const definition = { description, instructions, skills: input.skills ?? [], mcp: input.mcp ?? [] };
+      const definition = { description, instructions, skills: input.skills ?? [], mcp: input.mcp ?? [],
+        ...(input.knowledge?.length ? { knowledge: input.knowledge } : {}) };
       if (context.operation === "copyDraft") return { ...definition, pins: input.pins };
-      const [skills, mcp] = await Promise.all([pin("skills", input, context), pin("mcp", input, context)]);
-      const previousPins = Object.keys(skills.previousPins).length || Object.keys(mcp.previousPins).length
-        ? { skills: skills.previousPins, mcp: mcp.previousPins } : undefined;
-      return { ...definition, pins: { skills: skills.pins, mcp: mcp.pins }, ...(previousPins && { previousPins }) };
+      const [skills, mcp, knowledge] = await Promise.all(kinds.map(kind => pin(kind, input, context)));
+      const previousPins = Object.keys(skills.previousPins).length || Object.keys(mcp.previousPins).length || Object.keys(knowledge.previousPins).length
+        ? { skills: skills.previousPins, mcp: mcp.previousPins,
+          ...(Object.keys(knowledge.previousPins).length ? { knowledge: knowledge.previousPins } : {}) } : undefined;
+      return { ...definition, pins: { skills: skills.pins, mcp: mcp.pins,
+        ...(Object.keys(knowledge.pins).length ? { knowledge: knowledge.pins } : {}) }, ...(previousPins && { previousPins }) };
     },
     preparePublish,
     async copyVersionToDraft(context: Context, source: Context["versions"][number]) {
       const { description, instructions } = source.definition;
-      const [skills, mcp] = await Promise.all([publishedPins("skills", source.definition, context), publishedPins("mcp", source.definition, context)]);
-      return { description, instructions, skills: Object.keys(skills), mcp: Object.keys(mcp), pins: { skills, mcp } };
+      const [skills, mcp, knowledge] = await Promise.all(kinds.map(kind => publishedPins(kind, source.definition, context)));
+      return { description, instructions, skills: Object.keys(skills), mcp: Object.keys(mcp),
+        ...(Object.keys(knowledge).length ? { knowledge: Object.keys(knowledge) } : {}),
+        pins: { skills, mcp, ...(Object.keys(knowledge).length ? { knowledge } : {}) } };
     },
     async validateOrganizations(context: Context) {
       const { operation, organizationIds, versionId } = context;
@@ -181,15 +196,16 @@ export function createAgentDependencyRules(resources: AgentResources) {
 }
 
 /** Returns both dependency sets only while every referenced version is accessible. */
-export function resolveVisibleDependencies(resources: AgentResources) {
+export function resolveVisibleDependencies(resources: AgentResources, localKnowledgePolicy = false) {
+  const sources = { ...resources, knowledge: resources.knowledge ?? unavailableKnowledge };
   return async (scope: ResourceScope, definition: AgentDefinition) => {
-    const [skillRefs, mcpRefs] = await Promise.all([
-      Promise.all((definition.skills ?? []).map((id) => resources.skills.visible(scope, id))),
-      Promise.all((definition.mcp ?? []).map((id) => resources.mcp.visible(scope, id))),
-    ]);
+    const [skillRefs, mcpRefs, knowledgeRefs] = await Promise.all(kinds.map(kind =>
+      Promise.all((definition[kind] ?? []).map(id => kind === "knowledge" && localKnowledgePolicy && resources.knowledge?.policyVisible
+        ? resources.knowledge.policyVisible(scope, id) : sources[kind].visible(scope, id)))));
     const skills = skillRefs.filter((item) => item !== null);
     const mcp = mcpRefs.filter((item) => item !== null);
-    if (skills.length !== skillRefs.length || mcp.length !== mcpRefs.length || new Set(skills.map(skillName)).size !== skills.length) return null;
-    return { skills, mcp };
+    const knowledge = knowledgeRefs.filter((item) => item !== null);
+    if (skills.length !== skillRefs.length || mcp.length !== mcpRefs.length || knowledge.length !== knowledgeRefs.length || new Set(skills.map(skillName)).size !== skills.length) return null;
+    return { skills, mcp, knowledge };
   };
 }

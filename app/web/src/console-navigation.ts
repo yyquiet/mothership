@@ -1,7 +1,7 @@
 export const pageLabels = {
   "/users": "用户管理", "/runtime": "工作台资源", "/sandbox-resources": "沙盒资源",
   "/": "成员工作台", "/organizations": "组织管理", "/members": "成员管理",
-  "/models": "模型网关", "/skills": "Skill", "/mcp": "MCP", "/agents": "定制 Agent",
+  "/models": "模型网关", "/knowledge": "知识库", "/skills": "Skill", "/mcp": "MCP", "/agents": "定制 Agent",
   "/workbench": "我的工作台", "/model-usage": "我的用量",
 } as const;
 
@@ -10,7 +10,7 @@ export type ConsoleMode = "work" | "manage";
 export type NavigationGroup = "organization" | "resources";
 type WorkPage = "/workbench" | "/model-usage";
 type ManagementPage = Exclude<Page, WorkPage>;
-export type ConsoleAccess = { platformAdmin: boolean; organizationRole?: "admin" | "member" };
+export type ConsoleAccess = { platformAdmin: boolean; organizationRole?: "admin" | "member"; knowledgeEnabled?: boolean };
 export type NavigationPreferences = {
   workPage: WorkPage;
   managementPage: ManagementPage;
@@ -27,13 +27,14 @@ export const pageDescriptions: Record<Page, string> = {
   "/": "为每位成员准备独立的 Agent 工作空间。", "/organizations": "管理团队组织与访问权限。",
   "/members": "邀请团队成员，共享企业能力。",
   "/models": "统一接入企业模型、配置个人额度与查看平台用量。",
+  "/knowledge": "管理企业知识库、资料和组织访问；高级配置由独立知识服务提供。",
   "/skills": "沉淀团队知识，让经验成为可复用的能力。", "/mcp": "连接企业工具与服务。",
   "/agents": "组合指令、Skill 与 MCP，使用工作台当前模型运行专属助手。",
   "/workbench": "连接你的专属 Agent 工作空间。", "/model-usage": "查看你的企业模型额度与跨组织用量。",
 };
 
 const organizationPages: ManagementPage[] = ["/organizations", "/members", "/"];
-const resourcePages: ManagementPage[] = ["/models", "/skills", "/mcp", "/agents", "/runtime", "/sandbox-resources"];
+const resourcePages: ManagementPage[] = ["/models", "/knowledge", "/skills", "/mcp", "/agents", "/runtime", "/sandbox-resources"];
 
 /** Returns whether the current account can manage the selected organization's context. */
 export function canManage(access: ConsoleAccess) {
@@ -65,7 +66,7 @@ export function navigationGroups(access: ConsoleAccess): { key: "users" | Naviga
   return [
     ...(access.platformAdmin ? [{ key: "users" as const, pages: ["/users" as const] }] : []),
     { key: "organization", pages: [...organizationPages] },
-    ...(access.platformAdmin ? [{ key: "resources" as const, pages: [...resourcePages] }] : []),
+    ...(access.platformAdmin ? [{ key: "resources" as const, pages: resourcePages.filter(page => page !== "/knowledge" || access.knowledgeEnabled !== false) }] : []),
   ];
 }
 

@@ -14,6 +14,7 @@ export type ManifestSources = {
   models: Pick<ReturnType<typeof createModelsModule>, "current"> & Partial<Pick<ReturnType<typeof createModelsModule>, "runtime">>;
   skills: CurrentResources;
   mcp: CurrentResources;
+  knowledge?: CurrentResources;
   agents: Pick<ReturnType<typeof createAgentsModule>, "roster">;
 };
 
@@ -26,13 +27,14 @@ function unique<T extends { id: string }>(rows: T[]) {
 }
 
 /** Compiles the workspace's direct grants and immutable Agent configurations. */
-export function createManifestService({ models, skills, mcp, agents }: ManifestSources) {
+export function createManifestService({ models, skills, mcp, knowledge, agents }: ManifestSources) {
   return async (scope: ResourceScope, request?: Request) => {
-    const [modelList, skillList, mcpList, roster] = await Promise.all([
-      models.current(scope), skills.current(scope), mcp.current(scope), agents.roster(scope),
+    const [modelList, skillList, mcpList, roster, knowledgeList] = await Promise.all([
+      models.current(scope), skills.current(scope), mcp.current(scope), agents.roster(scope), knowledge?.current(scope) ?? [],
     ]);
     const modelRows = unique(modelList.map(record).map(({ definition: { contextWindow }, ...row }) => ({ ...row, contextWindow })));
     const remote = ({ definition: _private, ...row }: ReturnType<typeof record>) => row;
+    const knowledgeRemote = (row: Published) => ({ ...remote(record(row)), kind: "knowledge" as const });
     const credential = request && modelRows.length && models.runtime ? (await models.runtime(scope, request)).key : undefined;
     return {
       format: 1,
@@ -40,14 +42,14 @@ export function createManifestService({ models, skills, mcp, agents }: ManifestS
       models: modelRows.map((row) => credential === undefined ? row : { ...row, credential }),
       directSkillIds: unique(skillList.map(record)).map(({ id }) => id),
       skills: unique([...skillList, ...roster.flatMap((entry) => entry.skills)].map(record)),
-      mcp: unique(mcpList.map(record).map(remote)),
+      mcp: unique([...mcpList.map(record).map(remote), ...knowledgeList.map(knowledgeRemote)]),
       agents: roster.map((item) => {
-        const { description, instructions, skills = [], mcp = [] } = item.version.definition;
+        const { description, instructions, skills = [], mcp = [], knowledge = [] } = item.version.definition;
         return {
           ...record(item),
-          definition: { description, instructions, skills, mcp },
+          definition: { description, instructions, skills, mcp, ...(knowledge.length ? { knowledge } : {}) },
           current: item.current,
-          mcp: item.mcp.map(record).map(remote),
+          mcp: [...item.mcp.map(record).map(remote), ...(item.knowledge ?? []).map(knowledgeRemote)],
         };
       }),
     };

@@ -22,6 +22,7 @@
     "@mothership/skills": "workspace:*",
     "@mothership/mcp": "workspace:*",
     "@mothership/agents": "workspace:*",
+    "@mothership/knowledge": "workspace:*",
     "@mothership/dsh-integration": "workspace:*",
     "@mothership/ui": "workspace:*"
   },

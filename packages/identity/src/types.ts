@@ -4,7 +4,9 @@ export type Role = "member" | "admin";
 /** Records workspace intent on the identity transaction, after authorization and the organization lock. */
 export type MemberLifecycle = (connection: PostgresJsDatabase, orgId: string, memberId: string,
   action: "stop" | "retain" | "delete") => Promise<void>;
-export interface IdentityDependencies { db: PostgresJsDatabase; baseURL: string; secret: string; memberLifecycle?: MemberLifecycle }
+/** Registers the single server-side WeKnora OIDC client; omit to disable the provider. */
+export interface IdentityOidcConfig { clientId: string; clientSecret: string; redirectURI: string }
+export interface IdentityDependencies { db: PostgresJsDatabase; baseURL: string; secret: string; memberLifecycle?: MemberLifecycle; oidc?: IdentityOidcConfig }
 export interface Actor { userId: string; email: string; platformAdmin: boolean }
 export class IdentityError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }

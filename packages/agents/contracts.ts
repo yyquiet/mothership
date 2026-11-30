@@ -4,12 +4,14 @@ import type { ResourceDependencyImpact } from "@mothership/publications/contract
 export type AgentInstructions = { description: string; instructions: string };
 
 /** Resource IDs mapped to their exact Skill and MCP version IDs. */
-export type AgentPins = { skills: Record<string, string>; mcp: Record<string, string> };
+export type AgentPins = { skills: Record<string, string>; mcp: Record<string, string>; knowledge?: Record<string, string> };
 
 /** Resource selections and the version pins maintained by the server. */
 export type AgentDraft = AgentInstructions & {
   skills?: string[];
   mcp?: string[];
+  /** Knowledge selections pin platform bindings, while upstream documents and settings remain live. */
+  knowledge?: string[];
   pins?: AgentPins;
   /** Original versions shown when reviewing an explicitly upgraded candidate. */
   previousPins?: AgentPins;
@@ -17,7 +19,7 @@ export type AgentDraft = AgentInstructions & {
 };
 
 /** The published snapshot stores exact version IDs; migrated definitions may omit empty arrays. */
-export type AgentDefinition = AgentInstructions & { skills?: string[]; mcp?: string[] };
+export type AgentDefinition = AgentInstructions & { skills?: string[]; mcp?: string[]; knowledge?: string[] };
 
 /** A draft or active publication that pins a given dependency version. */
 export type AgentDependencyReference = Omit<ResourceDependencyImpact, "reason">;

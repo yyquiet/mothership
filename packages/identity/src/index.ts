@@ -3,10 +3,12 @@ import { createIdentityRepository, createIdentityTransaction } from "./repositor
 import { createIdentityRoutes } from "./routes/identity";
 import { createIdentityService } from "./services/identity";
 import { createAccountSessionService } from "./services/account-sessions";
+import { createOidcRepository } from "./repositories/oidc";
+import { createOidcService } from "./services/oidc";
 import type { IdentityDependencies } from "./types";
 
 export { IdentityError } from "./types";
-export type { Actor, Role, MemberLifecycle } from "./types";
+export type { Actor, Role, MemberLifecycle, IdentityOidcConfig } from "./types";
 
 /** Assembles account sessions and tenant administration. */
 export function createIdentityModule({ db, memberLifecycle, ...config }: IdentityDependencies) {
@@ -14,5 +16,6 @@ export function createIdentityModule({ db, memberLifecycle, ...config }: Identit
   const auth = authFor(db);
   const service = createIdentityService(auth, authFor, createIdentityRepository(db), createIdentityTransaction(db), memberLifecycle);
   const { bootstrapAdmin, actor, membership, activeMember, requireOrg, workspaceMember, withActiveAssignee, directory } = service;
-  return { plugin: createIdentityRoutes(service, auth, createAccountSessionService(auth, createIdentityTransaction(db), authFor)), bootstrapAdmin, actor, membership, activeMember, requireOrg, workspaceMember, withActiveAssignee, directory };
+  const oidc = config.oidc ? createOidcService(config.oidc, auth, service, createOidcRepository(db)) : undefined;
+  return { plugin: createIdentityRoutes(service, auth, createAccountSessionService(auth, createIdentityTransaction(db), authFor), oidc), bootstrapAdmin, actor, membership, activeMember, requireOrg, workspaceMember, withActiveAssignee, directory };
 }

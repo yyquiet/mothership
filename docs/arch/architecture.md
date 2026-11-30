@@ -17,6 +17,7 @@ mothership/
 │   ├── sandboxes/                  # 成员沙盒分配、生命周期、归属检查
 │   ├── publications/              # 资源版本、发布范围和发布记录
 │   ├── models/                     # 系统模型网关、组织授权、账号预算和聚合用量
+│   ├── knowledge/                  # 可选知识库、上游关联、资料管理与受控检索
 │   ├── skills/                     # Skill 包上传、校验、发布与分发
 │   ├── mcp/                        # 企业 MCP 登记、测试、发布、托管调用
 │   ├── agents/                     # Agent 定义、版本、受众与依赖校验
@@ -53,9 +54,10 @@ mothership/
 | `sandboxes` | 拥有成员工作台、目录与挂载适配、数据清理意图和回执、工作台与工具沙盒的用途隔离和内置资源策略；判断成员可访问哪个实例，区分计算资源状态与 DSH 就绪 | opensandbox-cluster，通过包内 HTTP 客户端 |
 | `publications` | 拥有资源 ID、不可变发布版本、受众和成功的发布操作记录；功能包负责各自定义校验和授权接入 | PostgreSQL |
 | `models` | 拥有系统级模型目录、供应商配置、组织授权、账号费用预算、受限凭据及聚合用量；密钥加密保存，LiteLLM 执行上游调用与计费 | LiteLLM，通过包内适配 |
+| `knowledge` | 拥有知识库关联、管理页面、维护任务和受控检索；publications 保存平台访问策略，资料及高级配置读取上游 | 独立、可选的 WeKnora 服务，通过包内引擎适配 |
 | `skills` | 拥有目录/ZIP 导入、原始字节制品、差异与只读预览 | publications 提供系统授权与版本，持久制品目录保存文件 |
 | `mcp` | 拥有在线配置、候选测试、工具快照、代理鉴权与会话回收；上游凭据加密保留在平台 | Streamable HTTP 服务；通过 sandboxes 的通用工具沙盒接口托管 stdio |
-| `agents` | 拥有指令、Skill/MCP 多选、发布版本固定与依赖授权校验；不选择模型，不授予依赖 | 通过公开接口读取其他资源，不读它们的表 |
+| `agents` | 拥有指令、Skill/MCP/知识库多选、发布版本固定与依赖授权校验；不选择模型，不授予依赖 | 通过公开接口读取其他资源，不读它们的表 |
 | `dsh-integration` | 把已授权的成员配置转换为 DSH profile、Skill 文件和 Agent preset；管理默认镜像、外观插件及版本兼容验证。外观通过原生主题和品牌插槽扩展，不改布局、会话与折叠交互 | DSH 发布版本与官方插件；不引入 DSH 源码依赖 |
 | `opensandbox-cluster` | 独立服务，拥有节点、资源池、容量、租期与到沙盒的传输；保留自己的锁文件、SQLite 迁移和镜像构建 | OpenSandbox Server；由 `sandboxes` 经服务 API 调用，不从 Mothership 导入或挂载 |
 
@@ -67,7 +69,7 @@ mothership/
 - 平台服务和 DSH 分开运行。DSH 的版本适配、企业资源清单和镜像集成由 `dsh-integration` 负责；企业上游密钥留在控制层与网关侧。
 - Cluster 保持业务无关。工作台目录、数据清理、内置容量与租期策略由 `sandboxes` 经通用 API 适配，不进入 Cluster 的表、任务或专用接口。具体约束见[独立基础服务边界](../developer/development.md#independent-services)。
 
-资源草稿、独立组织授权、文件制品、MCP 托管与 Agent 固定依赖见[系统资源](system-resources.md)。模型的凭据和费用边界见[模型网关](model-gateway.md)。模块装配、服务端分层、资源 ID 和测试约定见[开发规范](../developer/development.md)，运行配置见[部署与运维](../operations/deployment.md)。
+资源草稿、独立组织授权、文件制品、MCP 托管与 Agent 固定依赖见[系统资源](system-resources.md)。模型的凭据和费用边界见[模型网关](model-gateway.md)，可选知识服务与数据归属见[知识库](knowledge.md)。模块装配、服务端分层、资源 ID 和测试约定见[开发规范](../developer/development.md)，运行配置见[部署与运维](../operations/deployment.md)。
 
 ## 邀请与成员
 

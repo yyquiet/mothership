@@ -1,0 +1,51 @@
+import type { Actor } from "@mothership/identity";
+import type { ResourceAccess, ResourceScope, SystemPublicationDependencies } from "@mothership/publications";
+import type { ResourceDependencyImpact, ResourceImpactProposal, ResourceReference } from "@mothership/publications/contracts";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { KnowledgeBinding, KnowledgeDocument, KnowledgeDocumentPage, KnowledgeSource } from "../contracts";
+
+/** Server-only configuration for one managed, API-key-scoped WeKnora workspace. */
+export type WeKnoraConfig = { baseURL: URL; key: string; instanceId: string; workspaceId?: string; frontendURL: URL };
+/** Current native metadata needed to verify ownership and read consistency. */
+export type EngineDocument = { view: KnowledgeDocument; libraryId: string; readable: boolean; stamp: string; ingestOperationId?: string };
+/** Lossless administrator editing source; never used for member previews. */
+export type EngineTextDraft = { document: EngineDocument; content: string; stamp: string };
+/** A current chunk, never a stored content snapshot or public resource URL. */
+export type EngineChunk = { id: string; documentId: string; libraryId: string; content: string; readable: boolean; stamp: string; position?: string };
+/** Semantic retrieval candidates still require current document/chunk verification. */
+export type EngineMatch = { id: string; documentId: string; libraryId: string; content: string; score?: number };
+/** Narrow knowledge-engine boundary; vendor protocol and credentials stay inside its adapter. */
+export interface KnowledgeEngine {
+  catalog(): Promise<KnowledgeSource[]>;
+  library(id: string): Promise<KnowledgeSource>;
+  patchLibrary(id: string, patch: { name?: string; description?: string }): Promise<void>;
+  duplicate(id: string): Promise<string>;
+  documents(id: string, options?: { page?: number; pageSize?: number; query?: string; status?: string }): Promise<KnowledgeDocumentPage>;
+  document(id: string): Promise<EngineDocument>;
+  text(id: string): Promise<EngineTextDraft>;
+  chunks(documentId: string, page: number): Promise<{ items: EngineChunk[]; total: number }>;
+  chunk(id: string): Promise<EngineChunk>;
+  search(id: string, query: string): Promise<EngineMatch[]>;
+  upload(id: string, file: File, name?: string, operationId?: string): Promise<EngineDocument>;
+  createText(id: string, title: string, content: string, operationId?: string): Promise<EngineDocument>;
+  createURL(id: string, url: string, operationId?: string): Promise<EngineDocument>;
+  updateText(id: string, title: string, content: string): Promise<EngineDocument>;
+  retry(id: string): Promise<EngineDocument>;
+  deleteDocument(id: string): Promise<void>;
+  sso(): Promise<boolean>;
+}
+/** Dependencies are explicitly assembled by the application; the engine is optional at startup. */
+export type KnowledgeDependencies = SystemPublicationDependencies & {
+  /** Trusted browser origin supplied by application configuration, independent of reverse-proxy Host headers. */
+  consoleOrigin?: string;
+  access: ResourceAccess;
+  config: WeKnoraConfig | null;
+  authorizeAgent?: (scope: ResourceScope, agentVersionId: string, knowledgeVersionId: string) => Promise<boolean>;
+  dependencyReferences?: (actor: Actor, versionIds: string[], connection?: PostgresJsDatabase) => Promise<ResourceReference[]>;
+  dependencyImpact?: (actor: Actor, kind: "knowledge", versionIds: string[], proposal: ResourceImpactProposal) => Promise<ResourceDependencyImpact[]>;
+  nativeLaunch?: (actor: Actor, binding?: KnowledgeBinding) => Promise<{ url: string }>;
+};
+/** Errors deliberately omit upstream response bodies, URLs and credentials. */
+export class KnowledgeError extends Error {
+  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
+}
