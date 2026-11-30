@@ -65,7 +65,7 @@ async function restart() {
   if (restarting || terminating) return false;
   restarting = true;
   try {
-    const next = await prepareManaged(...resourceConfig);
+    const next = await prepareManaged(...resourceConfig, environment.MOTHERSHIP_CONSOLE_URL, environment.MOTHERSHIP_DSH_APPEARANCE !== "false");
     const previous = managed;
     if (worker) {
       const old = worker;
@@ -81,7 +81,7 @@ async function restart() {
   } finally { restarting = false; }
 }
 try {
-  managed = await prepareManaged(...resourceConfig);
+  managed = await prepareManaged(...resourceConfig, environment.MOTHERSHIP_CONSOLE_URL, environment.MOTHERSHIP_DSH_APPEARANCE !== "false");
   launch();
 } catch {
   issue = true;
@@ -110,7 +110,7 @@ const server = createServer(async (req, res) => {
     }
     if (req.url === "/__mothership/diagnostic" && req.method === "GET") {
       let sync = resourceConfig.some(Boolean) ? "unknown" : "disabled";
-      if (managed) {
+      if (managed?.status) {
         try { sync = JSON.parse(await readFile(managed.status, "utf8")).sync; }
         catch { sync = "unknown"; }
       }

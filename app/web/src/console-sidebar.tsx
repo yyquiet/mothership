@@ -1,6 +1,6 @@
-import { Menu, Segmented, type MenuProps } from "antd";
+import { Button, Menu, Segmented, type MenuProps } from "antd";
 import { Brand, ApartmentOutlined, TeamOutlined, CloudServerOutlined, ApiOutlined, ReadOutlined, LinkOutlined,
-  RobotOutlined, ArrowUpOutlined, UserOutlined, SafetyOutlined, FolderOutlined } from "@mothership/ui";
+  RobotOutlined, ArrowUpOutlined, UserOutlined, SafetyOutlined, FolderOutlined, MenuFoldOutlined } from "@mothership/ui";
 import { canManage, navigationGroups, pageLabels, pageMode, type ConsoleAccess, type ConsoleMode, type NavigationGroup,
   type NavigationPreferences, type Page } from "./console-navigation";
 
@@ -13,10 +13,11 @@ type SidebarProps = {
   access: ConsoleAccess; current: Page; preferences: NavigationPreferences; mobile?: boolean;
   onPage: (page: Page) => void; onMode: (mode: ConsoleMode) => void;
   onGroups: (groups: NavigationGroup[]) => void;
+  onToggle: () => void;
 };
 
 /** Renders separate task areas with controlled, independently collapsible navigation groups. */
-export function ConsoleSidebar({ access, current, preferences, mobile = false, onPage, onMode, onGroups }: SidebarProps) {
+export function ConsoleSidebar({ access, current, preferences, mobile = false, onPage, onMode, onGroups, onToggle }: SidebarProps) {
   const item = (page: Page) => ({ key: page, label: pageLabels[page], icon: icons[page] });
   const items: MenuProps["items"] = pageMode(current) === "work" ? [item("/workbench"), item("/model-usage")]
     : navigationGroups(access).map(group => {
@@ -31,7 +32,10 @@ export function ConsoleSidebar({ access, current, preferences, mobile = false, o
         ] : group.pages.map(item) };
     });
   return <>
-    {!mobile && <div className="sidebar-brand"><Brand/><span>企业 Agent 平台</span></div>}
+    {!mobile && <div className="sidebar-brand"><div className="sidebar-brand-row"><Brand/>
+      <Button id="console-sidebar-collapse" className="sidebar-collapse" type="text" size="small" icon={<MenuFoldOutlined/>}
+        aria-label="隐藏侧边栏" title="隐藏侧边栏" aria-controls="console-sidebar" aria-expanded={true} onClick={onToggle}/>
+    </div><span>企业 Agent 平台</span></div>}
     {canManage(access) ? <Segmented className="console-mode-switch" block value={pageMode(current)} aria-label="切换工作与管理"
       options={[{ value: "work", label: <span><ArrowUpOutlined/>工作</span> },
         { value: "manage", label: <span><SafetyOutlined/>管理</span> }]} onChange={value => onMode(value as ConsoleMode)}/>

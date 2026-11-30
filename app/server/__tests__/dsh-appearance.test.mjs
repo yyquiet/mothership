@@ -1,0 +1,68 @@
+import { expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { discardManaged, prepareManaged } from "../../../packages/dsh-integration/image/managed.mjs";
+import { tokens } from "../../../packages/dsh-integration/image/appearance/palette.mjs";
+
+/** Relative luminance for the opaque shared palette, independent of theme mapping. */
+function luminance(hex) {
+  const values = hex.slice(1).match(/../g).map(value => {
+    const channel = parseInt(value, 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return values[0] * 0.2126 + values[1] * 0.7152 + values[2] * 0.0722;
+}
+
+test.each(["light", "dark"])("body and primary-action text remain readable in %s mode", mode => {
+  for (const [background, foreground] of [
+    ["--dsw-alias-bg-base", "--dsw-alias-label-primary"],
+    ["--dsw-alias-button-primary-fill", "--dsw-alias-label-on-color"],
+    ["--dsw-alias-button-info-fill", "--dsw-alias-label-on-color"],
+    ["--dsw-alias-button-info-hover", "--dsw-alias-label-on-color"],
+  ]) {
+    const values = [luminance(tokens[background][mode]), luminance(tokens[foreground][mode])].sort((a, b) => b - a);
+    expect((values[0] + 0.05) / (values[1] + 0.05)).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+test("a workspace without enterprise resources still loads appearance without waiting for sync", async () => {
+  const runtime = await prepareManaged(undefined, undefined, "https://console.example.test/workbench");
+  try {
+    expect(runtime).not.toBeNull();
+    expect(runtime.status).toBeUndefined();
+    const patch = JSON.parse(await readFile(runtime.overlay, "utf8"));
+    expect(patch[0].insert).toEqual([{
+      id: "mothership-appearance", name: "/opt/mothership/appearance/host.mjs",
+      config: { consoleUrl: "https://console.example.test" },
+    }]);
+  } finally { if (runtime) await discardManaged(runtime.root); }
+});
+
+test("appearance and enterprise sync coexist without serializing runtime credentials", async () => {
+  const runtime = await prepareManaged("https://runtime.example.test", "private-runtime-token", "https://console.example.test");
+  try {
+    const text = await readFile(runtime.overlay, "utf8");
+    const rows = JSON.parse(text)[0].insert;
+    expect(rows.map(row => row.id)).toEqual(["mothership-appearance", "mothership-managed-resources"]);
+    expect(rows[0].config).toEqual({ consoleUrl: "https://console.example.test" });
+    expect(runtime.status).toBe(runtime.root + "/status.json");
+    expect(text).not.toContain("private-runtime-token");
+    expect(text).not.toContain("runtime.example.test");
+  } finally { await discardManaged(runtime.root); }
+});
+
+test.each(["javascript:alert(1)", "https://user:secret@console.example.test", "invalid"])("invalid public return links fail before boot (%s)", async value => {
+  await expect(prepareManaged(undefined, undefined, value)).rejects.toThrow("console");
+});
+
+test("incomplete enterprise credentials remain an error", async () => {
+  await expect(prepareManaged("https://runtime.example.test", undefined)).rejects.toThrow("Incomplete");
+});
+
+test("appearance rollback leaves enterprise resource synchronization enabled", async () => {
+  const runtime = await prepareManaged("https://runtime.example.test", "private-runtime-token", "stale-invalid-console-url", false);
+  try {
+    const rows = JSON.parse(await readFile(runtime.overlay, "utf8"))[0].insert;
+    expect(rows.map(row => row.id)).toEqual(["mothership-managed-resources"]);
+    expect(runtime.status).toBe(runtime.root + "/status.json");
+  } finally { await discardManaged(runtime.root); }
+});

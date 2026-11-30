@@ -67,10 +67,12 @@ test("OpenSandbox receives the native DSH entrypoint and an instance-scoped cred
     const client = createCluster({
       url: upstream.url, key: "mock-key", poolId: "pool", cpu: 1, memoryMb: 1024, diskGb: 5, relaySecret: "platform-secret",
       resourceOrigin: new URL("https://runtime.example.test"),
+      consoleOrigin: new URL("https://console.example.test/workbench"),
     });
     await client.create({ instanceId: id, workspaceId: crypto.randomUUID(), image: "mothership-dsh:fixture", persistent: false });
     expect(body?.sandbox).toEqual({ image: { uri: "mothership-dsh:fixture" }, entrypoint: ["node", "/opt/mothership/bootstrap.mjs"] });
     expect(body?.resources.environment.MOTHERSHIP_RESOURCE_TOKEN).toStartWith(id + ".");
+    expect(body?.resources.environment.MOTHERSHIP_CONSOLE_URL).toBe("https://console.example.test");
     expect(JSON.stringify(body)).not.toContain("platform-secret");
   } finally {
     await upstream.stop(true);

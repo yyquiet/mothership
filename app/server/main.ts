@@ -22,7 +22,7 @@ const identity = createIdentityModule({ db, memberLifecycle: planMemberWorkspace
 const settings = sandboxConfig();
 const resources = systemResourceConfig();
 const resourceOrigin = runtimeOrigin();
-const sandboxes = settings ? createSandboxesModule({ db, identity, ...settings, cluster: createCluster({ ...settings, relaySecret: BETTER_AUTH_SECRET, resourceOrigin }) }) : null;
+const sandboxes = settings ? createSandboxesModule({ db, identity, ...settings, cluster: createCluster({ ...settings, relaySecret: BETTER_AUTH_SECRET, resourceOrigin, consoleOrigin: new URL(MOTHERSHIP_URL) }) }) : null;
 const access = async (request: Request) => {
   const id = credentialInstance(BETTER_AUTH_SECRET, request.headers.get("Authorization"));
   return resourceOrigin && id && sandboxes ? sandboxes.service.runtimeScope(id) : null;

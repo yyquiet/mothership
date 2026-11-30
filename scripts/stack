@@ -39,7 +39,7 @@ case "$action" in
     dsh_image=$(sed -n "s/^DSH_IMAGE='\([^']*\)'$/\1/p" "$STACK_ENV")
     test -n "$dsh_image"
     if [ "${DSH_BUILD:-${STACK_BUILD:-true}}" = true ]; then
-      docker build -t "$dsh_image" packages/dsh-integration/image
+      docker build -t "$dsh_image" -f packages/dsh-integration/image/Dockerfile .
     else
       docker image inspect "$dsh_image" >/dev/null
     fi

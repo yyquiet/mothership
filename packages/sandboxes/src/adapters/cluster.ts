@@ -50,6 +50,8 @@ export function createCluster(options: {
   relaySecret: string;
   leaseSeconds?: number;
   resourceOrigin?: URL;
+  /** Public console origin; never the internal enterprise API endpoint. */
+  consoleOrigin?: URL;
 }): Cluster {
   const request = async (path: string, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
@@ -101,6 +103,7 @@ export function createCluster(options: {
             gpuCount: 0,
             environment: {
               MOTHERSHIP_RELAY_KEY: relayKey(options.relaySecret, instanceId),
+              ...(options.consoleOrigin ? { MOTHERSHIP_CONSOLE_URL: options.consoleOrigin.origin } : {}),
               ...(options.resourceOrigin
                 ? {
                     MOTHERSHIP_RESOURCE_ORIGIN: options.resourceOrigin.origin,

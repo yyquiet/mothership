@@ -29,7 +29,7 @@
 
 部署不包含模拟模型或演示 MCP。旧 `MODEL_*` 配置不再生成静态 LiteLLM 模型，`LITELLM_MODELS` 仅供旧模块兼容，不控制系统目录。沿用旧演示环境时清理 `COMPOSE_PROFILES`、`DEMO_PORT` 和演示 MCP 配置，运行 configure 后按管理页重新接入真实模型。定制 Agent 不再选择或覆盖模型，沿用 DSH 当前模型。`preview/`、`demo/` 模型别名不可创建。MCP 在系统资源管理页在线配置，旧静态端点配置不再使用；旧 MCP 需重新保存、测试和发布后才能调用。
 
-启动脚本负责：构建 Cluster、控制层资源初始化镜像 / 主服务（完整模式）、构建 DSH 与 stdio MCP runner 镜像、启动依赖并等待健康、分别把镜像导入工作台节点与工具节点内部独立的 Docker daemon、分别幂等注册两类内置资源池与节点，最后执行迁移、管理员初始化和主服务启动。首次构建需要联网下载依赖和镜像。DSH 使用已固定的上游版本，定义在 `packages/dsh-integration/image/Dockerfile`。只在宿主 Docker 中构建镜像不能让节点使用它，因此镜像导入不能省略。已准备好全部预构建镜像时，用 `STACK_BUILD=false ./scripts/stack up all` 跳过构建（镜像须先 pull / load）。只准备好匹配源码的预构建 DSH 镜像时，可以用 `DSH_BUILD=false ./scripts/stack up all`（或 deps）跳过 DSH 构建；节点中已有相同 image ID 则跳过导入。匹配当前源码的 runner 镜像可通过 `MCP_RUNNER_BUILD=false` 跳过构建；`STACK_BUILD=false` 会同时跳过这两类构建。
+启动脚本负责：构建 Cluster、控制层资源初始化镜像 / 主服务（完整模式）、构建 DSH 与 stdio MCP runner 镜像、启动依赖并等待健康、分别把镜像导入工作台节点与工具节点内部独立的 Docker daemon、分别幂等注册两类内置资源池与节点，最后执行迁移、管理员初始化和主服务启动。首次构建需要联网下载依赖和镜像。DSH 使用已固定的上游版本，定义在 `packages/dsh-integration/image/Dockerfile`；镜像从仓库根构建，包含复用共享主题的外观插件，详见 [DSH 镜像说明](../../packages/dsh-integration/README.md)。只在宿主 Docker 中构建镜像不能让节点使用它，因此镜像导入不能省略。已准备好全部预构建镜像时，用 `STACK_BUILD=false ./scripts/stack up all` 跳过构建（镜像须先 pull / load）。只准备好匹配源码的预构建 DSH 镜像时，可以用 `DSH_BUILD=false ./scripts/stack up all`（或 deps）跳过 DSH 构建；节点中已有相同 image ID 则跳过导入。匹配当前源码的 runner 镜像可通过 `MCP_RUNNER_BUILD=false` 跳过构建；`STACK_BUILD=false` 会同时跳过这两类构建。
 
 `init` 不覆盖已有配置。私有文件 `deploy/private/compose.env`、`deploy/app.env`、`deploy/sandbox.toml`、`deploy/daemon.json` 被 Git 和构建上下文排除。修改私有配置的格式为 `KEY='value'`，再运行 `configure` 派生配置。不要只改生成的 app.env 或 TOML；下次 configure 会重写。保留已有 `BETTER_AUTH_SECRET`、`CLUSTER_ENCRYPTION_KEY`、`LITELLM_SALT_KEY`、`LITELLM_DB_PASSWORD` 和各服务密钥，否则现有会话、沙盒凭据和节点加密数据无法继续使用。
 

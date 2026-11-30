@@ -4,7 +4,7 @@ import { SkillsPage } from "@mothership/skills/web";
 import { ModelsPage, MyModelUsagePage } from "@mothership/models/web";
 import { Alert, App, Button, Drawer, Layout, Space, Spin } from "antd";
 import { Brand, ApartmentOutlined, MenuOutlined, UserOutlined,
-  MenuFoldOutlined, MenuUnfoldOutlined, usePageLeaveGuard } from "@mothership/ui";
+  MenuUnfoldOutlined, usePageLeaveGuard } from "@mothership/ui";
 import { useBlocker, useNavigate } from "@tanstack/react-router";
 import { QueryClientProvider, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -137,7 +137,11 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice }: {
   function changeMode(next: ConsoleMode) { goTo(modeDestination(next, preferences, access)); }
   function toggleSidebar() {
     if (mobile) setMenuOpen(value => !value);
-    else updatePreferences(previous => ({ ...previous, sidebarHidden: !previous.sidebarHidden }));
+    else {
+      updatePreferences(previous => ({ ...previous, sidebarHidden: !previous.sidebarHidden }));
+      // The clicked control unmounts or becomes hidden; retain keyboard access at its counterpart.
+      requestAnimationFrame(() => document.getElementById(preferences.sidebarHidden ? "console-sidebar-collapse" : "console-sidebar-expand")?.focus());
+    }
   }
   async function changeOrganization(id: string) {
     if (id === org?.id || switchLock.current) return;
@@ -171,18 +175,19 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice }: {
   }, { raw: api.raw }), [api, authentication]);
 
   if (!actor.platformAdmin && organizations.isPending) return <Spin fullscreen/>;
-  const sidebarProps = { access, current, preferences, onPage: goTo, onMode: changeMode,
+  const sidebarProps = { access, current, preferences, onPage: goTo, onMode: changeMode, onToggle: toggleSidebar,
     onGroups: (openGroups: NavigationPreferences["openGroups"]) => updatePreferences(previous => ({ ...previous, openGroups })) };
   const toggleLabel = mobile ? "打开导航" : preferences.sidebarHidden ? "显示侧边栏" : "隐藏侧边栏";
   return <Layout className={["shell", preferences.sidebarHidden ? "sidebar-hidden" : ""].join(" ")}>
-    <Layout.Sider className="shell-sidebar" width={240}><ConsoleSidebar {...sidebarProps}/></Layout.Sider>
+    <Layout.Sider id="console-sidebar" className="shell-sidebar" width={240}><ConsoleSidebar {...sidebarProps}/></Layout.Sider>
     <Drawer rootClassName="mobile-navigation" title={<Brand/>} placement="left" open={menuOpen} onClose={() => setMenuOpen(false)} size={268}>
       <ConsoleSidebar {...sidebarProps} mobile/>
     </Drawer>
     <Layout className="shell-main">
       <Layout.Header className="header"><div className="header-context">
-        <Button className="sidebar-toggle" type="text" icon={mobile ? <MenuOutlined/> : preferences.sidebarHidden ? <MenuUnfoldOutlined/> : <MenuFoldOutlined/>}
-          aria-label={toggleLabel} title={toggleLabel} onClick={toggleSidebar}/>
+        {(mobile || preferences.sidebarHidden) && <Button id="console-sidebar-expand" className="sidebar-toggle" type="text" icon={mobile ? <MenuOutlined/> : <MenuUnfoldOutlined/>}
+          aria-label={toggleLabel} title={toggleLabel} aria-controls={mobile ? undefined : "console-sidebar"}
+          aria-expanded={mobile ? menuOpen : false} onClick={toggleSidebar}/>}
         {scope === "organization" ? <OrganizationSwitcher organizations={organizations.data ?? []} selected={org}
           platformAdmin={actor.platformAdmin} working={mode === "work"} loading={switching || organizations.isPending}
           disabled={switching || organizations.isPending || organizations.isError} onChange={changeOrganization}/>
