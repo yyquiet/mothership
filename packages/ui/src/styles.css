@@ -83,6 +83,8 @@ button, input, textarea, select { font: inherit; }
 .ms-resource-summary strong { display: block; font-size: 24px; font-weight: 600; }
 .ms-resource-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 .ms-resource-history-entry { display: flex; gap: 20px; align-items: flex-start; padding-bottom: 12px; border-bottom: 1px solid var(--ms-divider); }
+.ms-resource-references { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+.ms-resource-reference { padding: 16px; border: 1px solid var(--ms-border); border-radius: 9px; overflow-wrap: anywhere; }
 .ms-resource-instructions { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
 .ms-resource-grant-organizations { display: flex; flex-wrap: wrap; gap: 12px 20px; width: 100%; }
 @media (max-width: 760px) {

@@ -3,12 +3,12 @@ import { Alert, Button, Descriptions, Dropdown, Grid, Select, Space, Table, Tabs
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import type { SystemVersion } from "@mothership/publications/contracts";
-import { OrganizationScope, ResourceHistory, SystemResourceDrawer, type ResourcePageProps } from "@mothership/publications/web";
+import { OrganizationScope, ResourceHistory, ResourceReferenceList, SystemResourceDrawer, type ResourcePageProps } from "@mothership/publications/web";
 import { TableDateTime } from "@mothership/ui";
 import type { McpPublishedConfig, McpTestReport } from "../contracts";
 import { currentMcpVersion, type McpEntry } from "./config-fields";
 import { ConnectionDetails, TestStages, ToolList } from "./diagnostics";
-import { McpActionDialog, McpReferences, mcpLifecycleConfirmation, useMcpReferences, type McpConfirmation } from "./actions";
+import { McpActionDialog, mcpLifecycleConfirmation, useMcpReferences, type McpConfirmation } from "./actions";
 
 const path = "/api/mcp";
 type Api = ResourcePageProps["api"];
@@ -94,7 +94,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
     setTab("runtime"); check.mutate(version.id);
   };
   const refView = refs.error ? <Alert type="error" title={refs.error.message}/> :
-    refs.data ? <McpReferences api={api} rows={refs.data}/> : <Typography.Text>正在读取引用…</Typography.Text>;
+    refs.data ? <ResourceReferenceList api={api} references={refs.data}/> : <Typography.Text>正在读取引用…</Typography.Text>;
   const options = [...(entry.draft ? [{ value: "draft", label: "候选草稿" }] : []),
     ...entry.versions.map(item => ({ value: item.id, label: `v${item.number} · ${item.withdrawnAt ? "已撤回" : item.id === current?.id ? "当前发布" : "历史版本"}` }))];
   const picker = <Select aria-label="选择预览版本" value={draft ? "draft" : version?.id} options={options} onChange={select} style={{ minWidth: 160 }}/>;

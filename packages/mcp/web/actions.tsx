@@ -1,7 +1,7 @@
 import { Alert, Input, Modal, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import type { ResourceDependencyImpact, ResourceImpactProposal, ResourceReference } from "@mothership/publications/contracts";
-import { DependencyImpactList, OrganizationScope, PublicationSummary, type ResourcePageProps } from "@mothership/publications/web";
+import { DependencyImpactList, PublicationSummary, ResourceReferenceList, type ResourcePageProps } from "@mothership/publications/web";
 import type { McpEntry } from "./config-fields";
 
 const path = "/api/mcp";
@@ -18,14 +18,6 @@ export function mcpLifecycleConfirmation(entry: McpEntry, action: "toggle" | "de
     revision: entry.revision, text: "删除后全部版本和草稿将不可使用，清除服务凭据并结束运行会话。依赖此 MCP 的 Agent 将不可用；此操作无法恢复。" };
   return { title: entry.enabled ? "停用 MCP" : "启用 MCP", text: entry.enabled ? "停用后成员无法使用此 MCP 的所有版本。" : "原有版本按当前授权恢复使用。",
     revision: entry.revision, enabled: !entry.enabled, url: resource + "/enabled", method: "PATCH", proposal: entry.enabled ? { enabled: false } : undefined };
-}
-
-/** Displays Agent references and their organization scopes before a disruptive action. */
-export function McpReferences({ api, rows }: { api: Api; rows: ResourceReference[] }) {
-  return rows.length ? <div className="ms-mcp-stack">{rows.map(item => <div key={item.agentVersionId ?? item.agentId} className="ms-mcp-tool">
-    <div><strong>{item.agentName} · {item.agentVersionNumber === null ? "草稿" : `v${item.agentVersionNumber}`}</strong><div>
-      <OrganizationScope api={api} organizationIds={item.organizationIds}/></div></div></div>)}</div>
-    : <Typography.Text type="secondary">暂无 Agent 引用。</Typography.Text>;
 }
 
 /** Loads references for the whole resource or one immutable version. */
@@ -55,7 +47,7 @@ export function McpActionDialog({ api, entry, action, publication, working, erro
         <label>更新说明（可选）<Input.TextArea aria-label="更新说明" value={publication.notes} maxLength={2000} rows={3} onChange={e => publication.setNotes(e.target.value)}/></label></>}
       {action.copy && entry.draft && <Alert type="warning" showIcon title="已有待发布草稿将被替换。"/>}
       {(action.stop || action.deleteResource) && <section><Typography.Title level={5}>相关 Agent</Typography.Title>
-        {refs.isSuccess ? <McpReferences api={api} rows={refs.data}/> : "正在读取引用…"}</section>}
+        {refs.isSuccess ? <ResourceReferenceList api={api} references={refs.data}/> : "正在读取引用…"}</section>}
       {impact.data && <DependencyImpactList api={api} impacts={impact.data}/>}
       {failure && <Alert type="error" showIcon title={failure.message}/>}
     </div>

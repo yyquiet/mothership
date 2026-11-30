@@ -1,6 +1,6 @@
 import { Alert, Form, Input, Modal, Space, Spin, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { DependencyImpactList, PublicationSummary } from "@mothership/publications/web";
+import { DependencyImpactList, PublicationSummary, ResourceReferenceList } from "@mothership/publications/web";
 import type { ResourceReference } from "@mothership/publications/contracts";
 import { readSkillImpact, skillPath, type SkillAction, type SkillApi, type SkillEntry, type SkillVersion } from "./resource";
 
@@ -79,10 +79,9 @@ export function SkillActionDialog({ api, entry, action, notes, onNotes, onClose,
       {proposed && (impacts.isPending ? <Spin size="small"/> : impacts.data?.length
         ? <DependencyImpactList api={api} impacts={impacts.data}/>
         : impacts.isSuccess && <Typography.Text type="secondary">没有受此操作影响的 Agent。</Typography.Text>)}
-      {action.type === "delete" && (references.isPending ? <Spin size="small"/> : references.data?.length
-        ? <div><Typography.Text strong>相关 Agent 版本 / 草稿</Typography.Text><ul>{references.data.map(ref =>
-          <li key={`${ref.agentId}:${ref.agentVersionId ?? "draft"}`}>{ref.agentName} · {ref.agentVersionNumber === null ? "草稿" : `v${ref.agentVersionNumber}`}</li>)}</ul></div>
-        : references.isSuccess && <Typography.Text type="secondary">暂无 Agent 引用。</Typography.Text>)}
+      {action.type === "delete" && <section><Typography.Title level={5}>相关 Agent</Typography.Title>
+        {references.isPending ? <Spin size="small"/> : references.isSuccess && <ResourceReferenceList api={api} references={references.data}/>}
+      </section>}
       {error && <Alert type="error" showIcon title={error.message}/>}
     </Space>
   </Modal>;

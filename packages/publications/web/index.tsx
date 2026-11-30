@@ -125,4 +125,4 @@ export function PublicationPage<T extends object>({ api, organizationId, segment
 
 export { DependencyImpactList, OrganizationGrantDrawer, resourceScopeLabel } from "./organization-grant";
 export type { OrganizationGrantEntry } from "./organization-grant";
-export { OrganizationScope, PublicationSummary, ResourceHistory, SystemResourceDrawer } from "./resource-detail";
+export { OrganizationScope, PublicationSummary, ResourceHistory, ResourceReferenceList, SystemResourceDrawer } from "./resource-detail";
