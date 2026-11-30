@@ -2,6 +2,7 @@ import { Elysia, t } from "elysia";
 import type { createAuthFactory } from "../adapters/better-auth";
 import type { createIdentityService } from "../services/identity";
 import { IdentityError } from "../types";
+import type { createAccountSessionService } from "../services/account-sessions";
 
 const id = t.String({ format: "uuid" });
 const name = t.String({ minLength: 1, maxLength: 120 });
@@ -10,7 +11,8 @@ const email = t.String({ format: "email", maxLength: 254 });
 const invitationToken = t.String({ minLength: 1, maxLength: 128 });
 
 /** Binds tenant administration and the supported session endpoints to HTTP. */
-export function createIdentityRoutes(service: ReturnType<typeof createIdentityService>, auth: ReturnType<ReturnType<typeof createAuthFactory>>) {
+export function createIdentityRoutes(service: ReturnType<typeof createIdentityService>, auth: ReturnType<ReturnType<typeof createAuthFactory>>,
+  sessions: ReturnType<typeof createAccountSessionService>) {
   const actor = async (request: Request) => {
     const current = await service.actor(request.headers);
     if (!current) throw new IdentityError(401, "Sign in required");
@@ -27,8 +29,14 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
         (request.method === "POST" && ["/api/auth/sign-in/email", "/api/auth/sign-out", "/api/auth/change-password"].includes(path)) ||
         (request.method === "GET" && path === "/api/auth/get-session")
       )) return status(404, { error: "Not found" });
-      return auth.handler(request);
+      return path === "/api/auth/sign-in/email" ? sessions.signIn(request) : auth.handler(request);
     }, { detail: { hide: true } })
+    .get("/api/account-sessions", async ({ request, set }) => {
+      set.headers["Cache-Control"] = "no-store";
+      return sessions.list(request.headers);
+    })
+    .post("/api/account-sessions/:id/activate", ({ request, params }) => sessions.activate(request, params.id), { params: t.Object({ id: t.String({ minLength: 1, maxLength: 128 }) }) })
+    .delete("/api/account-sessions/:id", ({ request, params }) => sessions.revoke(request, params.id), { params: t.Object({ id: t.String({ minLength: 1, maxLength: 128 }) }) })
     .get("/api/me", async ({ request }) => actor(request))
     .patch("/api/me", async ({ request, body }) => service.updateProfile(await actor(request), body), {
       body: t.Object({ name }),
