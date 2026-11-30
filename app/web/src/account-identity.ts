@@ -6,6 +6,7 @@ import { usePageLeaveGuard } from "@mothership/ui";
 import { ApiError, request } from "./api";
 import { subscribeAccountChanges } from "./account-events";
 import { readNavigationPreferences, type Page } from "./console-navigation";
+import { createIdentitySynchronizer } from "./identity-sync";
 
 /** Public identity snapshot used by the console and its account menu. */
 export type AccountActor = { userId: string; email: string; name: string; platformAdmin: boolean };
@@ -15,24 +16,24 @@ export function useAccountIdentity() {
   const client = useQueryClient(), navigate = useNavigate();
   const { message } = App.useApp();
   const { requestLeave } = usePageLeaveGuard();
-  const query = useQuery({ queryKey: ["me"], queryFn: () => request<AccountActor | null>("/api/me"), retry: false });
-  const observed = query.error instanceof ApiError && query.error.status === 401 ? null : query.data;
+  const [synchronizer] = useState(() => createIdentitySynchronizer(client, async signal => {
+    try { return await request<AccountActor>("/api/me", "GET", undefined, signal); }
+    catch (error) { if (error instanceof ApiError && error.status === 401) return null; throw error; }
+  }));
+  const query = useQuery(synchronizer.query);
+  const observed = query.data;
   const [accepted, setAccepted] = useState<AccountActor | null>();
   const [blocked, setBlocked] = useState(false);
   const deciding = useRef(false), manual = useRef(false);
 
-  async function refresh() {
+  async function refresh(restoreDestination = true) {
     manual.current = true;
     try {
-      const next = await request<AccountActor>("/api/me").catch(error => {
-        if (error instanceof ApiError && error.status === 401) return null;
-        throw error;
-      });
-      client.setQueryData(["me"], next);
+      const next = await synchronizer.refresh();
       setAccepted(next); setBlocked(false);
       let destination: Page = "/workbench";
       try { if (next) destination = readNavigationPreferences(localStorage, next.userId).lastPage ?? "/workbench"; } catch { /* Use a permitted default if storage is unavailable. */ }
-      await navigate({ to: destination, replace: true, ignoreBlocker: true });
+      if (restoreDestination) await navigate({ to: destination, replace: true, ignoreBlocker: true });
     } finally { manual.current = false; }
   }
   async function acceptObserved() {
@@ -45,7 +46,7 @@ export function useAccountIdentity() {
     catch (error) { void message.error(error instanceof Error ? error.message : "账号同步失败，请重试。"); }
     finally { deciding.current = false; }
   }
-  useEffect(() => subscribeAccountChanges(() => { void client.invalidateQueries({ queryKey: ["me"], exact: true }); }), [client]);
+  useEffect(() => subscribeAccountChanges(synchronizer.changed), [synchronizer]);
   useEffect(() => {
     if (query.isPending || manual.current) return;
     if (observed === undefined) return;
@@ -53,5 +54,6 @@ export function useAccountIdentity() {
     setBlocked(true);
     void acceptObserved();
   }, [observed, query.isPending, accepted?.userId]);
-  return { actor: accepted, blocked, nextName: observed?.name || observed?.email, refresh, acceptObserved, error: query.error };
+  return { actor: accepted, blocked, nextName: observed?.name || observed?.email, refresh: () => refresh(),
+    signIn: () => refresh(false), acceptObserved, error: query.error };
 }

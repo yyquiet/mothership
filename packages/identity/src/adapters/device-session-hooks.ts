@@ -6,7 +6,7 @@ export function createDeviceSessionHooks() {
   const pending = new WeakMap<Request, { expired: string[]; previous?: { userId: string; token: string; expiresAt: number } }>();
   return {
     before: createAuthMiddleware(async ctx => {
-      if (ctx.path !== "/sign-in/email" || !ctx.request) return;
+      if (!["/sign-in/email", "/change-password"].includes(ctx.path ?? "") || !ctx.request) return;
       const cookie = ctx.context.authCookies.sessionToken;
       const cookies = parseCookies(ctx.headers?.get("cookie") ?? "");
       const expired: string[] = [];
@@ -28,6 +28,15 @@ export function createDeviceSessionHooks() {
       const cookie = ctx.context.authCookies.sessionToken;
       for (const name of saved.expired) ctx.setCookie(name, "", { ...cookie.attributes, maxAge: 0 });
       const previous = saved.previous;
+      const replacement = ctx.context.newSession;
+      if (replacement) {
+        // Password rotation can invalidate the old row before multiSession counts its cookie at capacity.
+        await ctx.setSignedCookie(`${cookie.name}_multi-${replacement.session.token.toLowerCase()}`, replacement.session.token,
+          ctx.context.secret, { ...cookie.attributes, maxAge: Math.max(0, Math.floor((replacement.session.expiresAt.getTime() - Date.now()) / 1000)) });
+        if (previous?.userId === replacement.user.id && previous.token !== replacement.session.token) {
+          ctx.setCookie(`${cookie.name}_multi-${previous.token.toLowerCase()}`, "", { ...cookie.attributes, maxAge: 0 });
+        }
+      }
       // Only a different successful login needs to retain the old identity. Re-login replaces its own session.
       if (previous && ctx.context.newSession && previous.userId !== ctx.context.newSession.user.id) {
         await ctx.setSignedCookie(`${cookie.name}_multi-${previous.token.toLowerCase()}`, previous.token,

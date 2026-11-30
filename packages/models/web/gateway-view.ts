@@ -7,7 +7,7 @@ export const quotasPath = `${gatewayPath}/quotas`;
 
 /** The browser API wrapper supplies the signed-in console session. */
 export interface GatewayPageProps {
-  api: <Result>(path: string, method?: string, data?: unknown, signal?: AbortSignal) => Promise<Result>;
+  api: BrowserApi;
 }
 
 /** Model administration includes the organization directory needed for scope. */
@@ -126,3 +126,4 @@ export function usageQuery(filter: UsageFilter, personal: boolean) {
   }
   return params.toString();
 }
+import type { BrowserApi } from "@mothership/ui";

@@ -1,13 +1,14 @@
 import { parseCookies } from "better-auth/cookies";
 import type { createAuthFactory } from "../adapters/better-auth";
 import { IdentityError } from "../types";
+import type { createIdentityTransaction } from "../repositories/identity";
 
 type Auth = ReturnType<ReturnType<typeof createAuthFactory>>;
 
 /** Restricts device-session operations to signed browser-held sessions and returns metadata only. */
-export function createAccountSessionService(auth: Auth) {
-  async function available(headers: Headers) {
-    const [retained, current] = await Promise.all([auth.api.listDeviceSessions({ headers }), auth.api.getSession({ headers })]);
+export function createAccountSessionService(auth: Auth, transaction: ReturnType<typeof createIdentityTransaction>, authFor: ReturnType<typeof createAuthFactory>) {
+  async function available(headers: Headers, context = auth) {
+    const [retained, current] = await Promise.all([context.api.listDeviceSessions({ headers }), context.api.getSession({ headers })]);
     const sessions = [...retained];
     if (current && !sessions.some(item => item.user.id === current.user.id)) sessions.push(current);
     return { sessions, current };
@@ -42,15 +43,31 @@ export function createAccountSessionService(auth: Auth) {
         active: session.userId === current?.user.id }));
     },
     async signIn(request: Request) {
-      const { sessions } = await available(request.headers);
-      const body = await request.clone().json().catch(() => null) as { email?: unknown } | null;
-      if (sessions.length >= 5 && typeof body?.email === "string" &&
-        !sessions.some(item => item.user.email.toLowerCase() === (body.email as string).trim().toLowerCase())) {
-        throw new IdentityError(409, "最多保留 5 个账号，请先退出一个账号后再添加。");
+      if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+        throw new IdentityError(415, "登录接口仅接受 JSON 请求。");
       }
-      return auth.handler(request);
+      const proof = await available(request.headers);
+      async function authenticate(context = auth) {
+        const { sessions } = await available(request.headers, context);
+        const body = await request.clone().json().catch(() => null) as { email?: unknown } | null;
+        if (sessions.length >= 5 && typeof body?.email === "string" &&
+          !sessions.some(item => item.user.email.toLowerCase() === (body.email as string).trim().toLowerCase())) {
+          throw new IdentityError(409, "最多保留 5 个账号，请先退出一个账号后再添加。");
+        }
+        return context.handler(request);
+      }
+      if (!proof.sessions.length) return authenticate();
+      const key = proof.current?.session.id ?? proof.sessions.map(item => item.session.id).sort().join(":");
+      return transaction(async (repository, connection) => {
+        if (!await repository.tryDeviceLock(key)) throw new IdentityError(409, "另一个标签页正在变更账号，请稍后重试。", "ACCOUNT_BUSY");
+        // Reuse the locking connection; an exhausted pool must not wait on its own authentication reads.
+        return authenticate(authFor(connection));
+      });
     },
     activate: (request: Request, id: string) => change(request, id, "set-active"),
     revoke: (request: Request, id: string) => change(request, id, "revoke"),
+    deactivate: (request: Request) => auth.handler(new Request(new URL("/api/auth/multi-session/deactivate", request.url), {
+      method: "POST", headers: request.headers, body: "{}",
+    })),
   };
 }

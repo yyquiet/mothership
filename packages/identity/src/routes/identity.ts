@@ -18,6 +18,7 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
     if (!current) throw new IdentityError(401, "Sign in required");
     return current;
   };
+  const expectedActor = async (request: Request) => { if (request.headers.has("X-Mothership-Account")) await actor(request); };
   return new Elysia({ name: "mothership.identity" })
     .onError(({ error, status }) => {
       if (error instanceof IdentityError) return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
@@ -29,15 +30,16 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
         (request.method === "POST" && ["/api/auth/sign-in/email", "/api/auth/sign-out", "/api/auth/change-password"].includes(path)) ||
         (request.method === "GET" && path === "/api/auth/get-session")
       )) return status(404, { error: "Not found" });
-      if (["/api/auth/change-password", "/api/auth/sign-out"].includes(path) && request.headers.has("X-Mothership-Account")) await actor(request);
+      if (request.method === "POST") await expectedActor(request);
       return path === "/api/auth/sign-in/email" ? sessions.signIn(request) : auth.handler(request);
     }, { detail: { hide: true } })
     .get("/api/account-sessions", async ({ request, set }) => {
       set.headers["Cache-Control"] = "no-store";
       return sessions.list(request.headers);
     })
-    .post("/api/account-sessions/:id/activate", ({ request, params }) => sessions.activate(request, params.id), { params: t.Object({ id: t.String({ minLength: 1, maxLength: 128 }) }) })
-    .delete("/api/account-sessions/:id", ({ request, params }) => sessions.revoke(request, params.id), { params: t.Object({ id: t.String({ minLength: 1, maxLength: 128 }) }) })
+    .post("/api/account-sessions/deactivate", async ({ request }) => { await expectedActor(request); return sessions.deactivate(request); })
+    .post("/api/account-sessions/:id/activate", async ({ request, params }) => { await expectedActor(request); return sessions.activate(request, params.id); }, { params: t.Object({ id: t.String({ minLength: 1, maxLength: 128 }) }) })
+    .delete("/api/account-sessions/:id", async ({ request, params }) => { await expectedActor(request); return sessions.revoke(request, params.id); }, { params: t.Object({ id: t.String({ minLength: 1, maxLength: 128 }) }) })
     .get("/api/me", async ({ request }) => actor(request))
     .patch("/api/me", async ({ request, body }) => service.updateProfile(await actor(request), body), {
       body: t.Object({ name }),

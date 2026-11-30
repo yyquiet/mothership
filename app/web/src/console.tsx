@@ -49,7 +49,7 @@ function initialPreferences(userId: string) {
 export function Console({ page }: { page: Page }) {
   const identity = useAccountIdentity();
   if (identity.actor === undefined) return identity.error ? <Alert type="error" title="无法读取登录信息，请刷新重试。"/> : <Spin fullscreen/>;
-  if (!identity.actor) return <Login onChanged={identity.refresh}/>;
+  if (!identity.actor) return <Login onChanged={identity.signIn}/>;
   return <AccountConsole key={identity.actor.userId} actor={identity.actor} page={page} onChanged={identity.refresh}
     notice={identity.blocked ? { name: identity.nextName, accept: identity.acceptObserved } : undefined}/>;
 }
@@ -164,11 +164,11 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice }: {
       if (mounted.current) setSwitching(false);
     }
   }
-  async function accountApi<T>(path: string, method = "GET", value?: unknown, signal?: AbortSignal): Promise<T> {
+  const accountApi = useMemo(() => Object.assign(async <T,>(path: string, method = "GET", value?: unknown, signal?: AbortSignal): Promise<T> => {
     const result = await api<T>(path, method, value, signal);
     if (path === "/api/me" && method === "PATCH") await authentication.invalidateQueries({ queryKey: ["me"] });
     return result;
-  }
+  }, { raw: api.raw }), [api, authentication]);
 
   if (!actor.platformAdmin && organizations.isPending) return <Spin fullscreen/>;
   const sidebarProps = { access, current, preferences, onPage: goTo, onMode: changeMode,

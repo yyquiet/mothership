@@ -14,5 +14,5 @@ export function createIdentityModule({ db, memberLifecycle, ...config }: Identit
   const auth = authFor(db);
   const service = createIdentityService(auth, authFor, createIdentityRepository(db), createIdentityTransaction(db), memberLifecycle);
   const { bootstrapAdmin, actor, membership, activeMember, requireOrg, workspaceMember, withActiveAssignee, directory } = service;
-  return { plugin: createIdentityRoutes(service, auth, createAccountSessionService(auth)), bootstrapAdmin, actor, membership, activeMember, requireOrg, workspaceMember, withActiveAssignee, directory };
+  return { plugin: createIdentityRoutes(service, auth, createAccountSessionService(auth, createIdentityTransaction(db), authFor)), bootstrapAdmin, actor, membership, activeMember, requireOrg, workspaceMember, withActiveAssignee, directory };
 }

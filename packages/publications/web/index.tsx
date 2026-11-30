@@ -1,10 +1,10 @@
 import { Alert, Button, Form, Input, Popconfirm, Select, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import { PageHeader, WorkDrawer } from "@mothership/ui";
+import { PageHeader, WorkDrawer, type BrowserApi } from "@mothership/ui";
 
 export type ResourcePageProps = {
-  api: <T>(path: string, method?: string, data?: unknown) => Promise<T>;
+  api: BrowserApi;
   organizationId: string;
   platformAdmin?: boolean;
 };

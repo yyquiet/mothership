@@ -60,6 +60,11 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
       )))[0];
     },
     bootstrapLock: () => db.execute(sql`select pg_advisory_xact_lock(161605, 1)`),
+    /** Rejects overlapping additions using the same proven browser session snapshot. */
+    async tryDeviceLock(key: string) {
+      const rows = await db.execute(sql`select pg_try_advisory_xact_lock(hashtextextended(${'mothership.identity.device:' + key}, 0)) as acquired`);
+      return rows[0]?.acquired === true;
+    },
     /** Serializes account checks and creation even when invitations belong to different organizations. */
     emailLock: (email: string) => db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'mothership.identity.email:' + email}, 0))`),
     async accountByEmail(email: string) {

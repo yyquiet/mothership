@@ -1,4 +1,5 @@
 export { ThemeProvider } from "./provider";
+export type { BrowserApi } from "./browser-api";
 export { Brand, BrandMark, PageHeader } from "./components";
 export { brandIconUrl } from "./brand";
 export { TableDateTime } from "./table-date-time";

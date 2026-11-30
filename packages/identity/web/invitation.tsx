@@ -1,9 +1,9 @@
 import { Alert, Button, Card, Form, Input, Spin, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Brand } from "@mothership/ui";
+import { Brand, type BrowserApi } from "@mothership/ui";
 
-type Api = <T>(path: string, method?: string, data?: unknown) => Promise<T>;
+type Api = BrowserApi;
 type Actor = { userId: string; email: string };
 type InvitationPreview = {
   email: string;
@@ -32,11 +32,18 @@ function InvitationContent({ api, token }: { api: Api; token: string }) {
   const info = preview.data;
   const organization = info?.organization;
   const matchingAccount = !!actor.data && actor.data.email.toLowerCase() === info?.email;
+  const accounts = useQuery({ queryKey: ["account-sessions"], enabled: !!info && !matchingAccount,
+    queryFn: () => api<{ id: string; email: string }[]>("/api/account-sessions") });
+  const invitedAccount = accounts.data?.find(account => account.email.toLowerCase() === info?.email);
+  async function sessionAction(path: string, body: unknown = {}) {
+    return api.raw(path, { method: "POST", headers: { "Content-Type": "application/json",
+      ...(actor.data ? { "X-Mothership-Account": actor.data.userId } : {}) }, body: JSON.stringify(body) });
+  }
   const join = useMutation({
     mutationFn: async (input: JoinInput) => {
       if (!info) throw new Error("邀请信息尚未加载，请稍后重试。");
       if (info.hasAccount && !matchingAccount) {
-        await api("/api/auth/sign-in/email", "POST", { email: info.email, password: input.password });
+        await sessionAction("/api/auth/sign-in/email", { email: info.email, password: input.password });
       }
       await api("/api/invitations/accept", "POST", { token, ...(!info.hasAccount ? input : {}) });
       return info.hasAccount ? "joined" as const : "created" as const;
@@ -50,10 +57,10 @@ function InvitationContent({ api, token }: { api: Api; token: string }) {
     },
     onSettled: () => client.invalidateQueries({ queryKey: ["me"] }),
   });
-  const signOut = useMutation({ mutationFn: () => api("/api/auth/sign-out", "POST", {}), onSuccess: () => {
-    client.clear();
-    location.reload();
-  } });
+  const chooseAccount = useMutation({ mutationFn: () => sessionAction(invitedAccount
+    ? `/api/account-sessions/${invitedAccount.id}/activate` : "/api/account-sessions/deactivate"),
+    onSettled: async () => { await Promise.all([client.invalidateQueries({ queryKey: ["me"] }), client.invalidateQueries({ queryKey: ["account-sessions"] })]); },
+  });
   const issue = join.error && "status" in join.error && join.error.status === 401
     ? "密码不正确，请检查后重试。" : join.error?.message;
 
@@ -72,10 +79,14 @@ function InvitationContent({ api, token }: { api: Api; token: string }) {
     <Typography.Paragraph type="secondary">受邀邮箱：{info.email}
       {organization && <><br/>组织内角色：{info.role === "admin" ? "组织管理员" : "成员"}</>}
     </Typography.Paragraph>
-    {actor.data && !matchingAccount ? <>
-      <Alert type="warning" title="当前登录账号与受邀邮箱不一致" description={`当前账号：${actor.data.email}。请先退出，使用受邀邮箱继续。`}/>
-      {signOut.error && <Alert type="error" role="alert" title={signOut.error.message}/>}
-      <Button block onClick={() => signOut.mutate()} loading={signOut.isPending}>退出并切换账号</Button>
+    {!matchingAccount && (actor.data || invitedAccount) ? <>
+      <Alert type="info" title={actor.data ? "当前登录账号与受邀邮箱不一致" : "受邀账号已保留登录"}
+        description={`${actor.data ? `当前账号：${actor.data.email}。` : ""}现有账号会保留，可稍后切回。请选择受邀邮箱继续。`}/>
+      {chooseAccount.error && <Alert type="error" role="alert" title={chooseAccount.error.message}/>}
+      {accounts.error && <Alert type="error" title={accounts.error.message} action={<Button onClick={() => void accounts.refetch()}>重试</Button>}/>}
+      <Button block onClick={() => chooseAccount.mutate()} loading={chooseAccount.isPending} disabled={accounts.isPending || accounts.isError}>
+        {invitedAccount ? "切换为受邀账号" : "使用受邀邮箱继续"}
+      </Button>
     </> : info.memberStatus ? <Alert type={info.memberStatus === "active" ? "info" : "warning"}
       title={info.memberStatus === "active" ? "该账号已在组织中，无需再次加入" : "该账号在组织中已停用"}
       description={info.memberStatus === "inactive" ? "请联系组织管理员在成员列表中恢复访问。" : undefined}
