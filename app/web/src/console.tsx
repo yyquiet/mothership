@@ -46,6 +46,10 @@ export function Console({ page }: { page: Page }) {
 function AccountConsole({ actor, page }: { actor: Actor; page: Page }) {
   const authentication = useQueryClient();
   const [client] = useState(() => createAccountQueryClient(authentication));
+  useEffect(() => {
+    document.title = `Mothership(${actor.name || actor.email})`;
+    return () => { document.title = "Mothership"; };
+  }, [actor.name, actor.email]);
   useEffect(() => () => { void client.cancelQueries(); client.clear(); }, [client]);
   return <QueryClientProvider client={client}><ConsoleLayout actor={actor} page={page} authentication={authentication}/></QueryClientProvider>;
 }

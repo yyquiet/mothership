@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { App } from "antd";
-import { ThemeProvider } from "@mothership/ui";
+import { ThemeProvider, brandIconUrl } from "@mothership/ui";
 import zhCN from "antd/locale/zh_CN";
 import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useRouterState } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -9,6 +9,8 @@ import { Console } from "./console";
 import { pageLabels, type Page } from "./console-navigation";
 import { request } from "./api";
 import "./style.css";
+
+document.querySelector<HTMLLinkElement>('link[rel="icon"]')!.href = brandIconUrl;
 
 function Invitation() { return <InvitationPage api={request}/>; }
 

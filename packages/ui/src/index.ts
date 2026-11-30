@@ -1,5 +1,6 @@
 export { ThemeProvider } from "./provider";
 export { Brand, BrandMark, PageHeader } from "./components";
+export { brandIconUrl } from "./brand";
 export { TableDateTime } from "./table-date-time";
 export { WorkDrawer } from "./work-drawer";
 export { usePageLeaveGuard } from "./page-leave-guard";

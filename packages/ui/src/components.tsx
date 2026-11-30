@@ -1,11 +1,11 @@
 import { Typography } from "antd";
 import type { ReactNode } from "react";
+import { brandMarkPaths } from "./brand";
 
 /** Mothership's decorative brand glyph; the enclosing wordmark provides its accessible name. */
 export function BrandMark() {
   return <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
-    <path d="M5 24V8l11 11L27 8v16" stroke="currentColor" strokeWidth="3" strokeLinejoin="round"/>
-    <path d="M11 24v-8m10 8v-8" stroke="currentColor" strokeWidth="3"/>
+    {brandMarkPaths.map(path => <path key={path} d={path} stroke="currentColor" strokeWidth="3" strokeLinejoin="round"/>)}
   </svg>;
 }
 
