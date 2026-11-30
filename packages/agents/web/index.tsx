@@ -136,6 +136,7 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
           <Button type="link" onClick={() => show(entry.id)}>查看</Button>
           <Button type="link" disabled={!canEdit(entry, catalog)} onClick={() => setEditing({ entry })}>编辑</Button>
           <Button type="link" onClick={() => setGrant(entry)}>授权</Button>
+          <Button type="link" danger={entry.enabled} onClick={() => setPending({ entry, action: { type: "enabled", enabled: !entry.enabled } })}>{entry.enabled ? "停用" : "启用"}</Button>
           <Button type="link" danger onClick={() => setPending({ entry, action: { type: "delete" } })}>删除</Button>
         </Space> },
       ]}/>

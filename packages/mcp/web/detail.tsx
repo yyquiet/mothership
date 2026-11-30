@@ -1,32 +1,19 @@
 import { WorkDrawer } from "@mothership/ui";
-import { Alert, Button, Descriptions, Dropdown, Grid, Input, Modal, Select, Space, Table, Tabs, Tag, Typography } from "antd";
+import { Alert, Button, Descriptions, Dropdown, Grid, Select, Space, Table, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import type { ResourceDependencyImpact, ResourceImpactProposal, ResourceReference, SystemVersion } from "@mothership/publications/contracts";
-import { DependencyImpactList, OrganizationScope, PublicationSummary, ResourceHistory, SystemResourceDrawer, type ResourcePageProps } from "@mothership/publications/web";
+import type { SystemVersion } from "@mothership/publications/contracts";
+import { OrganizationScope, ResourceHistory, SystemResourceDrawer, type ResourcePageProps } from "@mothership/publications/web";
 import { TableDateTime } from "@mothership/ui";
 import type { McpPublishedConfig, McpTestReport } from "../contracts";
 import { currentMcpVersion, type McpEntry } from "./config-fields";
 import { ConnectionDetails, TestStages, ToolList } from "./diagnostics";
+import { McpActionDialog, McpReferences, mcpLifecycleConfirmation, useMcpReferences, type McpConfirmation } from "./actions";
 
 const path = "/api/mcp";
 type Api = ResourcePageProps["api"];
 type Version = SystemVersion<McpPublishedConfig>;
-type Confirmation = { title: string; text: string; url: string; method: string; revision: number; proposal?: ResourceImpactProposal;
-  enabled?: boolean; copy?: boolean; publish?: boolean; stop?: string; remove?: boolean; deleteResource?: boolean };
 type VersionRow = { id: string; version?: Version };
-
-function References({ api, rows }: { api: Api; rows: ResourceReference[] }) {
-  return rows.length ? <div className="ms-mcp-stack">{rows.map(item => <div key={item.agentVersionId ?? item.agentId} className="ms-mcp-tool">
-    <div><strong>{item.agentName} · {item.agentVersionNumber === null ? "草稿" : `v${item.agentVersionNumber}`}</strong><div>
-      <OrganizationScope api={api} organizationIds={item.organizationIds}/></div></div></div>)}</div>
-    : <Typography.Text type="secondary">暂无 Agent 引用。</Typography.Text>;
-}
-
-function useReferences(api: Api, id: string, versionId?: string, enabled = true) {
-  return useQuery({ queryKey: [path, id, "references", versionId], enabled,
-    queryFn: () => api<ResourceReference[]>(`${path}/${id}/references${versionId ? "?versionId=" + versionId : ""}`) });
-}
 
 /** Runtime state is independent of the release pointer and of candidate test results. */
 export function runtimeLabel(state?: McpTestReport["state"] | null, sessions = 0) {
@@ -61,32 +48,6 @@ function Runtime({ version, current, report, sessions, busy, onCheck, onStop, pi
   </div>;
 }
 
-function ConfirmAction({ api, entry, action, notes, setNotes, working, error, onClose, onConfirm, checks, canPublish, edit }: {
-  api: Api; entry: McpEntry; action: Confirmation; notes: string; setNotes: (value: string) => void; working: boolean;
-  error: Error | null; onClose: () => void; onConfirm: () => void; checks: string; canPublish: boolean; edit: () => void;
-}) {
-  const impact = useQuery({ queryKey: [path, entry.id, "impact", action.revision, action.proposal], enabled: !!action.proposal,
-    queryFn: () => api<ResourceDependencyImpact[]>(`${path}/${entry.id}/impact`, "POST", { ...action.proposal, revision: action.revision }) });
-  const refs = useReferences(api, entry.id, action.stop, !!action.stop || !!action.deleteResource);
-  const failure = error ?? impact.error ?? refs.error;
-  const text = action.publish ? "确认发布" : action.copy ? "确认复制" : action.stop ? "确认结束会话" : "确认";
-  return <Modal open title={action.title} okText={text} cancelText={action.publish ? "返回配置" : "取消"} confirmLoading={working}
-    onOk={onConfirm} onCancel={() => { if (!working) action.publish ? edit() : onClose(); }} okButtonProps={{
-      danger: !action.copy && !action.publish, disabled: (action.publish && !canPublish) || (!!action.proposal && (!impact.isSuccess || impact.isFetching)) || ((!!action.stop || !!action.deleteResource) && (!refs.isSuccess || refs.isFetching)) }}>
-    <div className="ms-mcp-stack">
-      <Typography.Text>{action.text}</Typography.Text>
-      {action.publish && <><PublicationSummary api={api} organizationIds={entry.organizationIds} enabled={entry.enabled} checks={checks}
-        impact="新请求使用新发布；既有会话和 Agent 固定引用继续使用各自的版本。"/>
-        <label>更新说明（可选）<Input.TextArea aria-label="更新说明" value={notes} maxLength={2000} rows={3} onChange={e => setNotes(e.target.value)}/></label></>}
-      {action.copy && entry.draft && <Alert type="warning" showIcon title="已有待发布草稿将被替换。"/>}
-      {(action.stop || action.deleteResource) && <section><Typography.Title level={5}>相关 Agent</Typography.Title>
-        {refs.isSuccess ? <References api={api} rows={refs.data}/> : "正在读取引用…"}</section>}
-      {impact.data && <DependencyImpactList api={api} impacts={impact.data}/>}
-      {failure && <Alert type="error" showIcon title={failure.message}/>}
-    </div>
-  </Modal>;
-}
-
 /** Five-tab MCP inspector. Version-specific mutations capture the selected version and resource revision. */
 export function McpDetail({ api, entry, previewDraft, generation, close, edit, grant, open = true }: { api: Api; entry: McpEntry; previewDraft: boolean; generation: number;
   open?: boolean; close: () => void; edit: () => void; grant: () => void;
@@ -98,7 +59,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
   const [tab, setTab] = useState(previewDraft ? "versions" : "config");
   useEffect(() => { if (previewDraft) { select("draft"); setTab("versions"); } }, [generation, previewDraft]);
   const [toolOpen, setToolOpen] = useState(false);
-  const [history, setHistory] = useState(false), [notes, setNotes] = useState(""), [action, confirm] = useState<Confirmation>();
+  const [history, setHistory] = useState(false), [notes, setNotes] = useState(""), [action, confirm] = useState<McpConfirmation>();
   const resource = path + "/" + entry.id;
   const draft = choice === "draft" && entry.draft || (!current && entry.draft) || undefined;
   const version = draft ? undefined : entry.versions.find(item => item.id === choice) ?? current;
@@ -118,8 +79,8 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
   const check = useMutation({ mutationFn: (id: string) => api<McpTestReport>(resource + "/versions/" + id + "/diagnostic", "POST"),
     onSettled: (_r, _e, id) => client.invalidateQueries({ queryKey: [path, entry.id, id] }),
     onSuccess: (result, id) => { client.setQueryData([path, entry.id, id, "diagnostic"], result); void client.invalidateQueries({ queryKey: [path, "runtime-summary"] }); } });
-  const refs = useReferences(api, entry.id, undefined, tab === "access" || tab === "versions");
-  const change = useMutation({ mutationFn: (a: Confirmation) => api(a.url, a.method, a.stop ? undefined : { revision: a.revision, ...(a.enabled !== undefined ? { enabled: a.enabled } : {}), ...(a.publish ? { notes } : {}) }),
+  const refs = useMcpReferences(api, entry.id, undefined, tab === "access" || tab === "versions");
+  const change = useMutation({ mutationFn: (a: McpConfirmation) => api(a.url, a.method, a.stop ? undefined : { revision: a.revision, ...(a.enabled !== undefined ? { enabled: a.enabled } : {}), ...(a.publish ? { notes } : {}) }),
     onSuccess: async (_, a) => {
       if (a.deleteResource || (a.remove && !entry.versions.length)) close();
       await client.invalidateQueries({ queryKey: [path] });
@@ -127,13 +88,13 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
       if (a.copy) { select("draft"); setNotes(""); setTab("versions"); }
       confirm(undefined);
     } });
-  const ask = (next: Omit<Confirmation, "revision">) => { change.reset(); confirm({ ...next, revision: entry.revision }); };
+  const ask = (next: Omit<McpConfirmation, "revision">) => { change.reset(); confirm({ ...next, revision: entry.revision }); };
   const checkVersion = () => {
     if (!version) { edit(); return; }
     setTab("runtime"); check.mutate(version.id);
   };
   const refView = refs.error ? <Alert type="error" title={refs.error.message}/> :
-    refs.data ? <References api={api} rows={refs.data}/> : <Typography.Text>正在读取引用…</Typography.Text>;
+    refs.data ? <McpReferences api={api} rows={refs.data}/> : <Typography.Text>正在读取引用…</Typography.Text>;
   const options = [...(entry.draft ? [{ value: "draft", label: "候选草稿" }] : []),
     ...entry.versions.map(item => ({ value: item.id, label: `v${item.number} · ${item.withdrawnAt ? "已撤回" : item.id === current?.id ? "当前发布" : "历史版本"}` }))];
   const picker = <Select aria-label="选择预览版本" value={draft ? "draft" : version?.id} options={options} onChange={select} style={{ minWidth: 160 }}/>;
@@ -146,10 +107,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
     actions={<Space wrap><Button onClick={edit}>编辑配置</Button><Button loading={busy} disabled={version?.definition.transport === "unconfigured"} onClick={checkVersion}>检查连接</Button>
       <Dropdown trigger={["click"]} menu={{ items: [{ key: "toggle", label: entry.enabled ? "停用资源" : "启用资源" }, { key: "delete", label: "删除 MCP", danger: true }, { key: "history", label: "操作记录" }], onClick: ({ key }) => {
         if (key === "history") setHistory(true);
-        else if (key === "delete") ask({ title: `删除 MCP · ${entry.name}`, deleteResource: true, method: "DELETE", url: resource,
-          text: "删除后全部版本和草稿将不可使用，清除服务凭据并结束运行会话。依赖此 MCP 的 Agent 将不可用；此操作无法恢复。" });
-        else { change.reset(); confirm({ title: entry.enabled ? "停用 MCP" : "启用 MCP", text: entry.enabled ? "停用后成员无法使用此 MCP 的所有版本。" : "原有版本按当前授权恢复使用。",
-          revision: entry.revision, enabled: !entry.enabled, url: resource + "/enabled", method: "PATCH", proposal: entry.enabled ? { enabled: false } : undefined }); }
+        else if (key === "delete" || key === "toggle") ask(mcpLifecycleConfirmation(entry, key));
       } }}><Button>更多</Button></Dropdown></Space>} onClose={close}>
     <Tabs activeKey={tab} onChange={setTab} items={[
       { key: "config", label: "连接配置", children: <div className="ms-mcp-stack">{picker}
@@ -202,9 +160,9 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
         { key: "impact", label: "撤权影响", children: "收窄授权前会列出失权组织和受影响的 Agent 引用。" },
       ]}/><Typography.Title level={5}>当前引用{refs.data ? " · " + refs.data.length : ""}</Typography.Title>{refView}</div> },
     ]}/>
-    {action && <ConfirmAction api={api} entry={entry} action={action} notes={notes} setNotes={setNotes} checks={checks} canPublish={passed}
-      working={change.isPending} error={change.error} onConfirm={() => change.mutate(action)} onClose={() => confirm(undefined)}
-      edit={() => { confirm(undefined); edit(); }}/>}
+    {action && <McpActionDialog api={api} entry={entry} action={action}
+      publication={{ notes, setNotes, checks, canPublish: passed, edit: () => { confirm(undefined); edit(); } }}
+      working={change.isPending} error={change.error} onConfirm={() => change.mutate(action)} onClose={() => confirm(undefined)}/>}
     <WorkDrawer open={history} title="操作记录" onClose={() => setHistory(false)} footer={<Button onClick={() => setHistory(false)}>关闭</Button>}>
       {history && <ResourceHistory api={api} path={path} resourceId={entry.id}/>}</WorkDrawer>
   </SystemResourceDrawer>;

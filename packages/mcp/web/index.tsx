@@ -1,5 +1,5 @@
 import { Alert, Button, Input, Space, Table, Tag, Typography } from "antd";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { OrganizationGrantDrawer, OrganizationScope, type ResourcePageProps } from "@mothership/publications/web";
 import { PageHeader } from "@mothership/ui";
@@ -7,6 +7,7 @@ import type { McpTestReport } from "../contracts";
 import { McpEditor } from "./config";
 import { currentMcpVersion, type McpEntry } from "./config-fields";
 import { McpDetail, runtimeLabel } from "./detail";
+import { McpActionDialog, mcpLifecycleConfirmation, type McpConfirmation } from "./actions";
 import "./mcp.css";
 
 const path = "/api/mcp";
@@ -22,6 +23,17 @@ export function McpPage({ api }: Pick<ResourcePageProps, "api">) {
   const [search, setSearch] = useState("");
   const [show, select] = useState<{ id: string; draft: boolean; generation: number }>();
   const [editor, setEditor] = useState<{ entry?: McpEntry }>(), [grantId, setGrantId] = useState<string>();
+  const [pending, setPending] = useState<{ entry: McpEntry; action: McpConfirmation }>();
+  const change = useMutation({ mutationFn: (action: McpConfirmation) => api(action.url, action.method, {
+    revision: action.revision, ...(action.enabled !== undefined ? { enabled: action.enabled } : {}),
+  }), onSuccess: async () => {
+    await client.invalidateQueries({ queryKey: [path] });
+    setPending(undefined);
+  } });
+  const ask = (entry: McpEntry, action: "toggle" | "delete") => {
+    change.reset();
+    setPending({ entry, action: mcpLifecycleConfirmation(entry, action) });
+  };
   const selected = entries.data?.find(entry => entry.id === show?.id);
   const visible = (entries.data ?? []).filter(entry => {
     const terms = [entry.key, entry.name, entry.draft?.name, ...currentMcpVersion(entry)?.definition.tools.map(tool => tool.name) ?? []];
@@ -56,6 +68,8 @@ export function McpPage({ api }: Pick<ResourcePageProps, "api">) {
         { title: "操作", width: 165, fixed: "right", render: (_, entry) => <Space size={8} wrap>
           <Button type="link" onClick={() => select({ id: entry.id, draft: false, generation: 0 })}>查看</Button>
           <Button type="link" onClick={() => setEditor({ entry })}>编辑</Button><Button type="link" onClick={() => setGrantId(entry.id)}>授权</Button>
+          <Button type="link" danger={entry.enabled} onClick={() => ask(entry, "toggle")}>{entry.enabled ? "停用" : "启用"}</Button>
+          <Button type="link" danger onClick={() => ask(entry, "delete")}>删除</Button>
         </Space> },
       ]}/>
     {selected && show && <McpDetail open={!editor && !grantId} key={selected.id} generation={show.generation} api={api} entry={selected} previewDraft={show.draft} close={() => select(undefined)}
@@ -64,5 +78,7 @@ export function McpPage({ api }: Pick<ResourcePageProps, "api">) {
       onPreview={entry => { select(prior => ({ id: entry.id, draft: true, generation: (prior?.generation ?? 0) + 1 })); setEditor(undefined); }}/>}
     <OrganizationGrantDrawer api={api} path={path} entry={entries.data?.find(entry => entry.id === grantId)} open={!!grantId}
       onClose={() => setGrantId(undefined)} onSaved={saved} checkImpact={(entry, organizationIds) => api(`${path}/${entry.id}/impact`, "POST", { organizationIds, revision: entry.revision })}/>
+    {pending && <McpActionDialog api={api} {...pending} working={change.isPending} error={change.error}
+      onClose={() => setPending(undefined)} onConfirm={() => change.mutate(pending.action)}/>}
   </section>;
 }
