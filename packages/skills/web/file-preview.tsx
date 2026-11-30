@@ -37,7 +37,7 @@ function PackageImage({ api, url, alt, draft }: { api: BrowserApi; url: string; 
   }, [image.data]);
   return image.error ? <Typography.Text type="danger" role="alert">{image.error.message}</Typography.Text>
     : failed ? <Typography.Text type="warning" role="alert">{draft ? "无法读取图片，请刷新草稿后重试。" : "无法显示此图片，可下载查看。"}</Typography.Text>
-    : source ? <img src={source} alt={alt} loading="lazy" onError={() => setFailed(true)}/> : <Spin/>;
+    : source ? <img src={source} alt={alt} loading="lazy" onError={() => setFailed(true)}/> : <Typography.Text type="secondary">图片加载中…</Typography.Text>;
 }
 
 function relativeImage(source: string | undefined, selected: string, files: DisplayFile[]) {
