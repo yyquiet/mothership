@@ -1,3 +1,11 @@
+FROM node:24-bookworm-slim AS appearance
+WORKDIR /build
+RUN npm install --no-save esbuild@0.25.12
+COPY packages/ui/package.json /build/node_modules/@mothership/ui/package.json
+COPY packages/ui/src /build/node_modules/@mothership/ui/src/
+COPY packages/dsh-integration/image/appearance /build/packages/dsh-integration/image/appearance/
+RUN node packages/dsh-integration/image/appearance/build.mjs /opt/mothership/appearance
+
 FROM node:24-bookworm-slim
 RUN npm install --global @deepseek-ai/dsh@0.2.2-rc.5 \
  && npm install --prefix /opt/mothership --omit=dev ws@8.21.0 \
@@ -10,7 +18,8 @@ RUN modules="$(npm root -g)/@deepseek-ai/dsh/node_modules" \
  && npm exec --yes --package esbuild@0.25.12 -- esbuild \
       "$modules/@deepseek-ai/dsh-llm-pi-ai/src/config.ts" --bundle --packages=external \
       --platform=node --format=esm --outfile=/opt/mothership/pi-ai-config.mjs
-COPY *.mjs /opt/mothership/
+COPY packages/dsh-integration/image/*.mjs /opt/mothership/
+COPY --from=appearance /opt/mothership/appearance /opt/mothership/appearance
 ENV DSH_HOME=/data/home DSH_AGENTS_HOME=/data/agents
 WORKDIR /opt/mothership
 USER root

@@ -60,17 +60,28 @@ export async function readManifest(origin, credential, signal) {
   return { manifest, digest: createHash("sha256").update(content).digest("hex") };
 }
 
-/** Creates a process-local working directory and static plugin overlay. */
-export async function prepareManaged(origin, credential) {
-  if (!origin && !credential) return null;
-  if (!origin || !credential) throw new Error("Incomplete Mothership runtime configuration");
+/** Creates the appearance overlay and, when configured, enterprise resource synchronization. */
+export async function prepareManaged(origin, credential, consoleUrl, appearance = true) {
+  const resources = Boolean(origin || credential);
+  if (resources && (!origin || !credential)) throw new Error("Incomplete Mothership runtime configuration");
+  let consoleOrigin;
+  if (appearance && consoleUrl) {
+    try {
+      const url = new URL(consoleUrl);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error();
+      consoleOrigin = url.origin;
+    } catch { throw new Error("Invalid Mothership console URL"); }
+  }
   const root = await mkdtemp(join(tmpdir(), "mothership-dsh-"));
   const overlay = join(root, "managed.patch.yml");
-  const status = join(root, "status.json");
+  const status = resources ? join(root, "status.json") : undefined;
   try {
     await mkdir(join(root, "skills"));
     await writeFile(overlay, JSON.stringify([
-      { insert: [{ id: "mothership-managed-resources", name: "/opt/mothership/runtime-sync.mjs", config: { root } }] },
+      { insert: [
+        ...(appearance ? [{ id: "mothership-appearance", name: "/opt/mothership/appearance/host.mjs", config: consoleOrigin ? { consoleUrl: consoleOrigin } : {} }] : []),
+        ...(resources ? [{ id: "mothership-managed-resources", name: "/opt/mothership/runtime-sync.mjs", config: { root } }] : []),
+      ] },
     ]), { mode: 0o400 });
     return { root, overlay, status };
   } catch (error) {

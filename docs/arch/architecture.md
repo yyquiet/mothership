@@ -49,14 +49,14 @@ mothership/
 | 包 | 业务归属 | 外部依赖 |
 | --- | --- | --- |
 | `identity` | 拥有账号、姓名与密码修改、邀请、组织和成员关系；提供当前组织与角色的可信查询。平台用户管理、组织管理和成员管理都属于此包 | Better Auth、PostgreSQL |
-| `ui` | 浏览器专用主题、品牌和页面组件；根 Provider 统一控制登录、邀请、后台、成员入口及浮层，遵循[界面规范](../developer/ui-guidelines.md) | React、Ant Design、Ant Design Icons |
+| `ui` | 浏览器主题、品牌和页面组件；`theme`、`brand` 子入口提供不依赖组件的共享数据，供 DSH 外观构建复用；根 Provider 统一控制控制层页面及浮层，遵循[界面规范](../developer/ui-guidelines.md) | React、Ant Design、Ant Design Icons |
 | `sandboxes` | 拥有成员工作台、目录与挂载适配、数据清理意图和回执、工作台与工具沙盒的用途隔离和内置资源策略；判断成员可访问哪个实例，区分计算资源状态与 DSH 就绪 | opensandbox-cluster，通过包内 HTTP 客户端 |
 | `publications` | 拥有资源 ID、不可变发布版本、受众和成功的发布操作记录；功能包负责各自定义校验和授权接入 | PostgreSQL |
 | `models` | 拥有系统级模型目录、供应商配置、组织授权、账号费用预算、受限凭据及聚合用量；密钥加密保存，LiteLLM 执行上游调用与计费 | LiteLLM，通过包内适配 |
 | `skills` | 拥有目录/ZIP 导入、原始字节制品、差异与只读预览 | publications 提供系统授权与版本，持久制品目录保存文件 |
 | `mcp` | 拥有在线配置、候选测试、工具快照、代理鉴权与会话回收；上游凭据加密保留在平台 | Streamable HTTP 服务；通过 sandboxes 的通用工具沙盒接口托管 stdio |
 | `agents` | 拥有指令、Skill/MCP 多选、发布版本固定与依赖授权校验；不选择模型，不授予依赖 | 通过公开接口读取其他资源，不读它们的表 |
-| `dsh-integration` | 把已授权的成员配置转换为 DSH profile、Skill 文件和 Agent preset；管理默认镜像定义及版本兼容验证。确有缺口时才在这里加 DSH 插件 | DSH 发布版本与官方插件；不引入 DSH 源码依赖 |
+| `dsh-integration` | 把已授权的成员配置转换为 DSH profile、Skill 文件和 Agent preset；管理默认镜像、外观插件及版本兼容验证。外观通过原生主题和品牌插槽扩展，不改布局、会话与折叠交互 | DSH 发布版本与官方插件；不引入 DSH 源码依赖 |
 | `opensandbox-cluster` | 独立服务，拥有节点、资源池、容量、租期与到沙盒的传输；保留自己的锁文件、SQLite 迁移和镜像构建 | OpenSandbox Server；由 `sandboxes` 经服务 API 调用，不从 Mothership 导入或挂载 |
 
 ## 运行与依赖边界

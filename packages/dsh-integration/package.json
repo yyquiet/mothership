@@ -6,6 +6,9 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "devDependencies": {
+    "@mothership/ui": "workspace:*"
+  },
   "dependencies": {
     "@mothership/agents": "workspace:*",
     "@mothership/models": "workspace:*",

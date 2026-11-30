@@ -10,7 +10,8 @@ export const colors = {
   success: "#3c7654", warning: "#a46b18", error: "#b7443c", info: "#476c61",
   "warning-bg": "#faf4e7", "error-bg": "#faeeee", "info-bg": "#edf3ef",
 } as const;
-const fontFamily = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+/** System font stack shared with browser extensions without loading UI components. */
+export const fontFamily = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
 
 /** Global variables also reach Modal, Drawer, and Select portals mounted under body. */
 export const themeVariables = `:root{--ms-font:${fontFamily};${Object.entries(colors).map(([name, value]) => `--ms-${name}:${value}`).join(";")}}`;
