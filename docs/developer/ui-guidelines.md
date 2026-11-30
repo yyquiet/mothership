@@ -12,7 +12,7 @@
 
 共享品牌、页面标题及组件样式归 `@mothership/ui`；应用壳布局归 `app/web`；功能页只维护本功能内容。新增页面优先使用 Ant Design 和 `PageHeader`，不另做一套按钮、表单或表格。调色先修改公共 token，不逐页覆盖。
 
-DSH 插件仅通过 `@mothership/ui/theme`、`@mothership/ui/brand` 获取纯主题与品牌数据，不加载控制台组件或第二份 React。使用原生 `theme.overrideTokens`、品牌插槽及稳定的 `data-slot` 作用域，禁止依赖 CSS Modules 散列类名。浅色、深色和系统偏好仍由 DSH 保存；卸载撤回覆盖、品牌和 favicon。代码高亮、终端及第三方插件的专有样式保留各自语义，升级 DSH 时复查原生页面及浮层。
+DSH 插件仅通过 `@mothership/ui/theme`、`@mothership/ui/brand` 获取纯主题与品牌数据，不加载控制台组件或第二份 React。使用原生 `theme.overrideTokens`、品牌插槽及稳定的 `data-slot` 作用域，禁止依赖 CSS Modules 散列类名。浅色映射 `colors`，深色映射 `darkColors` 的炭灰主区、面板与输入区，侧栏保留深绿；不能将全局深色背景统一设为侧栏绿。浅色、深色和系统偏好仍由 DSH 保存；卸载撤回覆盖、品牌和 favicon。代码高亮、终端及第三方插件的专有样式保留各自语义，升级 DSH 时复查原生页面及浮层。
 
 浏览器标签使用共享 M 标识和主题配色。登录后标题为 `Mothership(用户名)`，与右上角账号名称一致，并随姓名或当前身份更新；未登录及离开控制台后恢复为 `Mothership`。
 

@@ -15,12 +15,26 @@ function luminance(hex) {
 test.each(["light", "dark"])("body and primary-action text remain readable in %s mode", mode => {
   for (const [background, foreground] of [
     ["--dsw-alias-bg-base", "--dsw-alias-label-primary"],
-    ["--dsw-alias-button-primary-fill", "--dsw-alias-label-on-color"],
+    ["--dsw-alias-button-primary-fill", "--dsw-alias-label-primary-foreground"],
+    ["--dsw-alias-button-primary-hover", "--dsw-alias-label-primary-foreground"],
     ["--dsw-alias-button-info-fill", "--dsw-alias-label-on-color"],
     ["--dsw-alias-button-info-hover", "--dsw-alias-label-on-color"],
   ]) {
     const values = [luminance(tokens[background][mode]), luminance(tokens[foreground][mode])].sort((a, b) => b - a);
     expect((values[0] + 0.05) / (values[1] + 0.05)).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+test("dark content uses neutral layers distinct from the green navigation", () => {
+  const canvas = luminance(tokens["--dsw-alias-bg-base"].dark);
+  const navigation = luminance(tokens["--dsw-specific-sidebar-fill"].dark);
+  expect((navigation + 0.05) / (canvas + 0.05)).toBeGreaterThan(1.3);
+  for (const name of ["--dsw-alias-card-fill", "--dsw-alias-settings-card-fill", "--dsw-specific-menu", "--dsw-specific-input-major"]) {
+    const value = tokens[name].dark;
+    expect(luminance(value)).toBeGreaterThan(canvas);
+    const channels = value.slice(1).match(/../g).map(v => parseInt(v, 16));
+    expect(Math.max(...channels) - Math.min(...channels)).toBeLessThan(20);
+    expect((luminance(tokens["--dsw-alias-label-primary"].dark) + 0.05) / (luminance(value) + 0.05)).toBeGreaterThanOrEqual(4.5);
   }
 });
 
