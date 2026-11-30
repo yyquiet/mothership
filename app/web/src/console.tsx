@@ -2,8 +2,8 @@ import { AgentsPage } from "@mothership/agents/web";
 import { McpPage } from "@mothership/mcp/web";
 import { SkillsPage } from "@mothership/skills/web";
 import { ModelsPage, MyModelUsagePage } from "@mothership/models/web";
-import { Alert, App, Button, Drawer, Dropdown, Layout, Space, Spin } from "antd";
-import { Brand, ApartmentOutlined, MenuOutlined, UserOutlined, SettingOutlined, LockOutlined,
+import { Alert, App, Button, Drawer, Layout, Space, Spin } from "antd";
+import { Brand, ApartmentOutlined, MenuOutlined, UserOutlined,
   MenuFoldOutlined, MenuUnfoldOutlined, usePageLeaveGuard } from "@mothership/ui";
 import { useBlocker, useNavigate } from "@tanstack/react-router";
 import { QueryClientProvider, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -190,16 +190,9 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice }: {
             {scope === "personal" ? "个人范围 · 本人" : "平台范围 · 全部组织"}</span>}
         <span className="header-breadcrumb"><span>/</span><strong>{pageLabels[current]}</strong></span>
       </div><div className="header-actions">
-        <AccountMenu actor={actor} api={accountApi} onChanged={onChanged} onPrepare={() => {
+        <AccountMenu actor={actor} api={accountApi} mobile={mobile} onChanged={onChanged} onPrepare={() => {
           setNameOpen(false); setPasswordOpen(false); setContentEpoch(value => value + 1);
-        }}/>
-        <Dropdown trigger={["click"]} placement="bottomRight" menu={{ items: [
-          { key: "name", label: "修改姓名", icon: <UserOutlined/> },
-          { key: "password", label: "修改密码", icon: <LockOutlined/> },
-        ], onClick: ({ key }) => {
-          if (key === "name") setNameOpen(true);
-          else if (key === "password") setPasswordOpen(true);
-        } }}><Button type="text" icon={<SettingOutlined/>} aria-label="账号设置"/></Dropdown>
+        }} onSettings={kind => { setNameOpen(kind === "name"); setPasswordOpen(kind === "password"); }}/>
       </div></Layout.Header>
       {notice && <Alert className="account-change-notice" type="warning" showIcon title="当前登录账号已变更"
         description={`本页未保存的输入仍保留；当前登录${notice.name ? `为「${notice.name}」` : "已失效"}，原账号页面不能继续提交。确认后将进入当前账号。`}
