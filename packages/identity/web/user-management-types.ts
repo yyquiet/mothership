@@ -10,6 +10,8 @@ export type PlatformUser = {
   name: string;
   email: string;
   platformAdmin: boolean;
+  active: boolean;
+  canSuspend: boolean;
   createdAt: string;
   updatedAt: string;
   organizations: (ManagementOrganization & {

@@ -40,7 +40,7 @@ const digest = (input: string) => createHash("sha256").update(input).digest("hex
 export function createMcpRuntime({ access, authorizeAgent }: Dependencies, service: ReturnType<typeof createMcpService>,
   leases: ReturnType<typeof createMcpSandboxLeases>) {
   const sessions = new Map<string, Session>();
-  const initializing = new Map<AbortController, Promise<Response>>();
+  const initializing = new Map<AbortController, { versionId: string; promise: Promise<Response> }>();
   let stopped = false;
   let sweep: Promise<void> | undefined;
   const authorized = async (request: Request, versionId: string, agent: string | null) => {
@@ -54,6 +54,16 @@ export function createMcpRuntime({ access, authorizeAgent }: Dependencies, servi
     if (!sessions.delete(session.id)) return;
     session.stop.abort();
     await Promise.allSettled([session.transport.close(), session.upstream.close()]);
+  }
+
+  /** Cancels both initialized and opening sessions for the committed version identities. */
+  async function stopVersions(versionIds: readonly string[]) {
+    const ids = new Set(versionIds);
+    const pending = [...initializing].filter(([, opening]) => ids.has(opening.versionId));
+    for (const [controller] of pending) controller.abort();
+    const selected = [...sessions.values()].filter(session => ids.has(session.versionId));
+    await Promise.all([...pending.map(([, opening]) => opening.promise), ...selected.map(end)]);
+    return { ended: selected.length };
   }
 
   const expired = (session: Session) => session.idleUntil <= Date.now() || session.expiry <= Date.now() || session.upstream.disconnected;
@@ -93,16 +103,15 @@ export function createMcpRuntime({ access, authorizeAgent }: Dependencies, servi
 
   return {
     reconcile,
+    stopVersions,
     sessionCount: (versionId: string) => [...sessions.values()].filter(session => session.versionId === versionId).length,
     async stopSessions(versionId: string) {
-      const selected = [...sessions.values()].filter(session => session.versionId === versionId);
-      await Promise.all(selected.map(end));
-      return { ended: selected.length };
+      return stopVersions([versionId]);
     },
     async close() {
       stopped = true;
       for (const pending of initializing.keys()) pending.abort();
-      await Promise.allSettled([...initializing.values(), ...[...sessions.values()].map(end)]);
+      await Promise.allSettled([...[...initializing.values()].map(opening => opening.promise), ...[...sessions.values()].map(end)]);
       await sweep?.catch(() => undefined);
       await leases.close();
     },
@@ -189,7 +198,7 @@ export function createMcpRuntime({ access, authorizeAgent }: Dependencies, servi
           return unavailable();
         }
       })();
-      initializing.set(stop, open);
+      initializing.set(stop, { versionId, promise: open });
       try { return await open; }
       finally { initializing.delete(stop); }
     },

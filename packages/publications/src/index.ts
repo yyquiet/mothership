@@ -13,7 +13,8 @@ export { PublicationError } from "./types";
 export type { Audience, DefinitionContext, PublicationDependencies, ResourceAccess, ResourceScope } from "./types";
 export { createSystemPublicationRoutes } from "./routes/system";
 export { requireSystemPublicationAdmin } from "./services/system";
-export type { SystemPublicationContext, SystemPublicationDependencies, SystemPublicationHooks } from "./services/system";
+export { systemPublicationTransaction } from "./repositories/system";
+export type { SystemPublicationContext, SystemPublicationAfterDeleteContext, SystemPublicationDependencies, SystemPublicationHooks } from "./services/system";
 
 /** Assembles storage and authorization for one kind of resource. */
 export function createPublications<T>(options: PublicationDependencies & {

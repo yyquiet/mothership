@@ -47,6 +47,16 @@ export function createSkillArtifacts(directory: string) {
     },
     drop: (id: string) => rm(preview(id), { recursive: true, force: true }),
     dropPackage: (id: string, packageId: string) => rm(stage(id, packageId), { recursive: true, force: true }),
+    /** Caller holds the publication lock, also held while promoting a package into a draft. */
+    async collect(referenced: ReadonlySet<string>) {
+      let entries;
+      try { entries = await readdir(objects, { withFileTypes: true }); }
+      catch (error) { if (absent(error)) return; throw error; }
+      for (const entry of entries) {
+        if (entry.isDirectory() && sha256.test(entry.name) && !referenced.has(entry.name))
+          await rm(artifact(entry.name), { recursive: true, force: true });
+      }
+    },
     async stageFile(id: string, packageId: string, digest: string, bytes: Buffer) {
       const base = stage(id, packageId);
       await mkdir(base, { recursive: true, mode: 0o700 });

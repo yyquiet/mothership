@@ -75,7 +75,7 @@ test.skipIf(!database)("registration-only signup creates an ordinary account wit
   expect((await database!.db.select().from(platformAdmin).where(eq(platformAdmin.userId, result.id)))).toEqual([]);
   const listed = await (await f.send("/api/users")).json() as PlatformUser[];
   expect(listed.find((row) => row.id === result.id)).toMatchObject({ email, name: "Managed user", platformAdmin: false, organizations: [] });
-  expect(Object.keys(listed.find((row) => row.id === result.id)!).sort()).toEqual(["createdAt", "email", "id", "name", "organizations", "platformAdmin", "updatedAt"]);
+  expect(Object.keys(listed.find((row) => row.id === result.id)!).sort()).toEqual(["active", "canSuspend", "createdAt", "email", "id", "name", "organizations", "platformAdmin", "updatedAt"]);
   const invitations = await (await f.send("/api/invitations")).json() as (Invitation & { organization: null; inviter: { id: string; name: string } })[];
   const saved = invitations.find((row) => row.id === inv.id)!;
   expect(saved).toMatchObject({ email, organization: null, inviter: { id: f.actor.userId, name: "Publisher" } });

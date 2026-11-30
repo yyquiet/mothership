@@ -7,7 +7,7 @@ import type { AgentEntry } from "./editor";
 import { findUnavailableDependencies, type AgentDependencyCatalog } from "./dependencies";
 import { DependencyChanges } from "./presentation";
 
-export type AgentAction = { type: "publish" | "discard" | "history" } | { type: "enabled"; enabled: boolean } |
+export type AgentAction = { type: "publish" | "discard" | "delete" | "history" } | { type: "enabled"; enabled: boolean } |
   { type: "copy" | "withdraw" | "restore"; version: AgentVersion };
 
 const actionTitle = (action: AgentAction, entry: AgentEntry) => {
@@ -15,6 +15,7 @@ const actionTitle = (action: AgentAction, entry: AgentEntry) => {
     case "publish": return "发布前确认";
     case "copy": return "复制为草稿";
     case "discard": return entry.versions.length ? "丢弃草稿" : "删除未发布资源";
+    case "delete": return "删除 Agent";
     case "enabled": return action.enabled ? "启用资源" : "停用资源";
     case "restore": return "恢复版本";
     case "withdraw": return "撤回版本";
@@ -40,6 +41,7 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
       switch (action.type) {
         case "publish": return api(base + "/publish", "POST", { ...body, notes });
         case "discard": return api(base + "/draft", "DELETE", body);
+        case "delete": return api(base, "DELETE", body);
         case "enabled": return api(base + "/enabled", "PATCH", { ...body, enabled: action.enabled });
         case "withdraw": return api(`${base}/versions/${action.version.id}`, "DELETE", body);
         case "restore": return api(`${base}/versions/${action.version.id}/restore`, "POST", body);
@@ -52,7 +54,7 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
   const pending = mutation.isPending;
   const disable = action.type === "enabled" && !action.enabled;
   const activeVersions = entry.versions.filter(({ withdrawnAt }) => !withdrawnAt);
-  const impacted = action.type === "withdraw" ? [action.version] : disable ? activeVersions : [];
+  const impacted = action.type === "withdraw" ? [action.version] : disable || action.type === "delete" ? activeVersions : [];
   const reactivating = action.type === "restore" ? [action.version]
     : action.type === "enabled" && action.enabled ? activeVersions : [];
   const issues = [...new Set(reactivating.flatMap(({ definition }) => findUnavailableDependencies(definition, catalog, entry.organizationIds)))];
@@ -62,7 +64,7 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
   return <Modal open title={`${title} · ${entry.name}${"version" in action ? ` · v${action.version.number}` : ""}`}
     onCancel={() => { if (!pending) publishing ? onBack(notes) : onClose(); }} closable={!pending} confirmLoading={pending}
     okText={publishing ? "确认发布" : title} cancelText={publishing ? "返回继续编辑" : "取消"}
-    okButtonProps={{ danger: disable || action.type === "discard" || action.type === "withdraw", disabled: publishBlocked || issues.length > 0 }}
+    okButtonProps={{ danger: disable || action.type === "discard" || action.type === "delete" || action.type === "withdraw", disabled: publishBlocked || issues.length > 0 }}
     onOk={() => mutation.mutate()}>
     <Space orientation="vertical" size={16} className="ms-full-width">
       {mutation.error && <Alert type="error" showIcon title={mutation.error.message}/>}
@@ -95,6 +97,10 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
       {action.type === "discard" && <Typography.Text>{entry.versions.length
         ? "丢弃当前草稿后，可从历史版本重新复制一份草稿。"
         : "此资源从未发布，删除后草稿配置无法恢复。"}</Typography.Text>}
+      {action.type === "delete" && <Alert type="warning" showIcon title="删除后无法恢复" description={<>
+        <p>删除「{entry.name}」后，其草稿和全部 {entry.versions.length} 个发布版本立即停止授权，组织成员无法继续使用此 Agent。</p>
+        <p>历史版本与审计记录保留。关联的 Skill 和 MCP 继续独立保留。</p>
+      </>}/>}
       {action.type === "copy" && <>
         <Typography.Text>复制 v{action.version.number} 的指令和固定依赖为草稿。</Typography.Text>
         {entry.draft && <Alert type="warning" showIcon title="已有草稿将被替换"/>}

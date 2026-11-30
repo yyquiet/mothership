@@ -64,6 +64,7 @@ export function SkillsPage({ api }: { api: SkillApi }) {
           <Button type="link" onClick={() => setView({ id: entry.id, tab: "files" })}>查看</Button>
           <Button type="link" onClick={() => setUpload(entry)}>上传覆盖</Button>
           <Button type="link" onClick={() => setGrant(entry)}>授权</Button>
+          <Button type="link" danger onClick={() => setPending({ entry, action: { type: "delete" } })}>删除</Button>
         </Space> },
       ]}/>
     {shown && view && <SkillDrawer open={!upload && !grant} key={shown.id} api={api} entry={shown} tab={view.tab} selectedId={view.version}

@@ -13,7 +13,7 @@ const path = "/api/mcp";
 type Api = ResourcePageProps["api"];
 type Version = SystemVersion<McpPublishedConfig>;
 type Confirmation = { title: string; text: string; url: string; method: string; revision: number; proposal?: ResourceImpactProposal;
-  enabled?: boolean; copy?: boolean; publish?: boolean; stop?: string; remove?: boolean };
+  enabled?: boolean; copy?: boolean; publish?: boolean; stop?: string; remove?: boolean; deleteResource?: boolean };
 type VersionRow = { id: string; version?: Version };
 
 function References({ api, rows }: { api: Api; rows: ResourceReference[] }) {
@@ -67,19 +67,19 @@ function ConfirmAction({ api, entry, action, notes, setNotes, working, error, on
 }) {
   const impact = useQuery({ queryKey: [path, entry.id, "impact", action.revision, action.proposal], enabled: !!action.proposal,
     queryFn: () => api<ResourceDependencyImpact[]>(`${path}/${entry.id}/impact`, "POST", { ...action.proposal, revision: action.revision }) });
-  const refs = useReferences(api, entry.id, action.stop, !!action.stop);
+  const refs = useReferences(api, entry.id, action.stop, !!action.stop || !!action.deleteResource);
   const failure = error ?? impact.error ?? refs.error;
   const text = action.publish ? "确认发布" : action.copy ? "确认复制" : action.stop ? "确认结束会话" : "确认";
   return <Modal open title={action.title} okText={text} cancelText={action.publish ? "返回配置" : "取消"} confirmLoading={working}
     onOk={onConfirm} onCancel={() => { if (!working) action.publish ? edit() : onClose(); }} okButtonProps={{
-      danger: !action.copy && !action.publish, disabled: (action.publish && !canPublish) || (!!action.proposal && (!impact.isSuccess || impact.isFetching)) || (!!action.stop && !refs.isSuccess) }}>
+      danger: !action.copy && !action.publish, disabled: (action.publish && !canPublish) || (!!action.proposal && (!impact.isSuccess || impact.isFetching)) || ((!!action.stop || !!action.deleteResource) && (!refs.isSuccess || refs.isFetching)) }}>
     <div className="ms-mcp-stack">
       <Typography.Text>{action.text}</Typography.Text>
       {action.publish && <><PublicationSummary api={api} organizationIds={entry.organizationIds} enabled={entry.enabled} checks={checks}
         impact="新请求使用新发布；既有会话和 Agent 固定引用继续使用各自的版本。"/>
         <label>更新说明（可选）<Input.TextArea aria-label="更新说明" value={notes} maxLength={2000} rows={3} onChange={e => setNotes(e.target.value)}/></label></>}
       {action.copy && entry.draft && <Alert type="warning" showIcon title="已有待发布草稿将被替换。"/>}
-      {action.stop && <section><Typography.Title level={5}>相关 Agent</Typography.Title>
+      {(action.stop || action.deleteResource) && <section><Typography.Title level={5}>相关 Agent</Typography.Title>
         {refs.isSuccess ? <References api={api} rows={refs.data}/> : "正在读取引用…"}</section>}
       {impact.data && <DependencyImpactList api={api} impacts={impact.data}/>}
       {failure && <Alert type="error" showIcon title={failure.message}/>}
@@ -121,7 +121,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
   const refs = useReferences(api, entry.id, undefined, tab === "access" || tab === "versions");
   const change = useMutation({ mutationFn: (a: Confirmation) => api(a.url, a.method, a.stop ? undefined : { revision: a.revision, ...(a.enabled !== undefined ? { enabled: a.enabled } : {}), ...(a.publish ? { notes } : {}) }),
     onSuccess: async (_, a) => {
-      if (a.remove && !entry.versions.length) close();
+      if (a.deleteResource || (a.remove && !entry.versions.length)) close();
       await client.invalidateQueries({ queryKey: [path] });
       if (a.publish) { select(undefined); setNotes(""); setTab("config"); }
       if (a.copy) { select("draft"); setNotes(""); setTab("versions"); }
@@ -144,8 +144,10 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
     status={<Space wrap><Tag color={draft ? "warning" : version?.withdrawnAt ? "error" : "success"}>{versionName}{version?.withdrawnAt ? " · 已撤回" : ""}</Tag>
       {!entry.enabled && <Tag>已停用</Tag>}</Space>}
     actions={<Space wrap><Button onClick={edit}>编辑配置</Button><Button loading={busy} disabled={version?.definition.transport === "unconfigured"} onClick={checkVersion}>检查连接</Button>
-      <Dropdown trigger={["click"]} menu={{ items: [{ key: "toggle", label: entry.enabled ? "停用资源" : "启用资源" }, { key: "history", label: "操作记录" }], onClick: ({ key }) => {
+      <Dropdown trigger={["click"]} menu={{ items: [{ key: "toggle", label: entry.enabled ? "停用资源" : "启用资源" }, { key: "delete", label: "删除 MCP", danger: true }, { key: "history", label: "操作记录" }], onClick: ({ key }) => {
         if (key === "history") setHistory(true);
+        else if (key === "delete") ask({ title: `删除 MCP · ${entry.name}`, deleteResource: true, method: "DELETE", url: resource,
+          text: "删除后全部版本和草稿将不可使用，清除服务凭据并结束运行会话。依赖此 MCP 的 Agent 将不可用；此操作无法恢复。" });
         else { change.reset(); confirm({ title: entry.enabled ? "停用 MCP" : "启用 MCP", text: entry.enabled ? "停用后成员无法使用此 MCP 的所有版本。" : "原有版本按当前授权恢复使用。",
           revision: entry.revision, enabled: !entry.enabled, url: resource + "/enabled", method: "PATCH", proposal: entry.enabled ? { enabled: false } : undefined }); }
       } }}><Button>更多</Button></Dropdown></Space>} onClose={close}>
@@ -188,7 +190,9 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
                 {row.version.withdrawnAt ? "恢复版本" : "撤回版本"}</Button></> : <>
               <Button type="link" onClick={() => ask({ title: "检查并发布 MCP", publish: true, text: "确认候选修订、组织授权和发布影响。", url: resource + "/publish", method: "POST" })}>检查并发布</Button>
               <Button type="link" danger onClick={() => ask({ title: entry.versions.length ? "丢弃草稿" : "删除未发布资源", remove: true,
-                text: entry.versions.length ? "丢弃本次候选配置，保留发布版本。" : "此资源尚未发布，删除后需重新创建。", url: resource + "/draft", method: "DELETE" })}>
+                deleteResource: !entry.versions.length,
+                text: entry.versions.length ? "丢弃本次候选配置，保留发布版本。" : "删除此资源、候选配置及服务凭据，并结束连接测试；此操作无法恢复。",
+                url: resource + (entry.versions.length ? "/draft" : ""), method: "DELETE" })}>
                 {entry.versions.length ? "丢弃草稿" : "删除未发布资源"}</Button></>}</Space> },
         ]}/><Typography.Title level={5}>版本引用</Typography.Title>{refView}</div> },
       { key: "access", label: "授权与引用", children: <div className="ms-mcp-stack"><Descriptions column={1} items={[

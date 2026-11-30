@@ -134,7 +134,9 @@ LiteLLM 固定使用 1.93.0，Compose 同时只读挂载 `deploy/litellm.yaml` �
 
 备份 LiteLLM 可使用 `docker compose ... exec -T litellm-db pg_dump -U litellm -Fc litellm`；供应商配置与 Key 在数据库中加密，私有密钥需独立安全保存。连接、流式回复和用量计费均可从「模型网关」测试，测试通过后台的系统身份执行，产生的供应商费用归系统测试，不消耗个人配额；DSH 正常调用前需在个人配额设置预算；暂停 / 预算不足时优先检查账号预算和同步错误。LiteLLM 费用及日志异步入账，短时间并发或正在执行的请求可能超出预算；不要将界面余额解释为精确预扣费。
 
-Skill 制品必须与控制层 PostgreSQL 协调停写并同时备份、恢复，不能仅恢复摘要清单。完整模式备份 `SKILL_ARTIFACT_VOLUME`，源码模式备份 `MOTHERSHIP_SKILL_ARTIFACT_DIR`。迁移 `0013` 将原组织资源转为系统资源并保守收窄授权；`0014` 增加 MCP 加密配置与持久租约；`0015` 为版本增加可空更新说明；`0016` 为新的操作记录保存操作者及目标版本、授权或启停摘要，旧记录保留未知详情。旧 MCP 私密配置不会因新增普通/敏感分类自动公开，历史复制仍需检查凭据并重新测试。升级后核查原指定成员资源（默认无授权），旧 MCP 需重新配置；key 冲突及版本兼容见[系统资源](../arch/system-resources.md)。
+Skill 制品必须与控制层 PostgreSQL 协调停写并同时备份、恢复，不能仅恢复摘要清单。完整模式备份 `SKILL_ARTIFACT_VOLUME`，源码模式备份 `MOTHERSHIP_SKILL_ARTIFACT_DIR`。迁移 `0013` 将原组织资源转为系统资源并保守收窄授权；`0014` 增加 MCP 加密配置与持久租约；`0015` 为版本增加可空更新说明；`0016` 为新的操作记录保存操作者及目标版本、授权或启停摘要，旧记录保留未知详情；`0017` 增加账号启停状态，既有账号默认启用。旧 MCP 私密配置不会因新增普通/敏感分类自动公开，历史复制仍需检查凭据并重新测试。升级后核查原指定成员资源（默认无授权），旧 MCP 需重新配置；key 冲突及版本兼容见[系统资源](../arch/system-resources.md)。
+
+资源删除不可通过启用或恢复版本撤销。MCP 配置密文在删除事务内清空，未完成的工具沙盒回收保留租约并持续重试。Skill 后台每分钟回收无引用制品，看到 `Skill artifact collection will retry` 时检查制品目录的可写权限和存储状态，修复后由后台重试；不要手工清除仍被存活草稿或历史版本引用的摘要目录。需要恢复删除前内容时，必须协调恢复数据库和对应的制品备份。
 
 备份 PostgreSQL 可使用 `docker compose ... exec -T postgres pg_dump -U mothership -Fc <数据库名>`。Cluster SQLite 和 OpenSandbox SQLite 使用在线一致性备份，或停止写入后连同其 WAL 一起复制；节点 Docker 数据必须先停止节点，再备份整个 Docker 卷和工作区卷。恢复时同时还原数据库、节点 Docker 数据、OpenSandbox SQLite 与原密钥，避免逻辑绑定指向已不存在的容器。
 

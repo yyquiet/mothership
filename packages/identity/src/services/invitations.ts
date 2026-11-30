@@ -37,6 +37,7 @@ export function createInvitationService(authFor: ReturnType<typeof createAuthFac
       const email = emailKey(rawEmail);
       await tx.emailLock(email);
       const account = await tx.accountByEmail(email);
+      if (account && !account.active) throw new IdentityError(409, "该账号已停用，请先在用户管理中恢复。");
       if (!organizationId && account) throw new IdentityError(409, "该邮箱已注册，无需再次邀请注册。");
       const existing = organizationId && account && await tx.membership(organizationId, account.id);
       if (existing) throw new IdentityError(409, existing.member.active
@@ -108,6 +109,7 @@ export function createInvitationService(authFor: ReturnType<typeof createAuthFac
     /** Atomically creates an account if needed, joins its optional organization, and consumes the token. */
     accept(current: Actor | null, input: { token: string; name?: string; password?: string }) {
       return transaction(async (tx, connection) => {
+        await tx.accountStatusLock();
         const found = await tx.invitationByHash(tokenHash(input.token));
         if (!found) throw new IdentityError(404, "邀请链接无效，请联系管理员。");
         const org = found.organizationId ? await tx.organization(found.organizationId, true) : undefined;
@@ -117,6 +119,7 @@ export function createInvitationService(authFor: ReturnType<typeof createAuthFac
         const existing = await tx.accountByEmail(inv.email);
         let userId: string;
         if (existing) {
+          if (!existing.active) throw new IdentityError(403, "请使用受邀邮箱登录后接受邀请。");
           if (existing.id !== current?.userId || emailKey(current.email) !== emailKey(inv.email)) {
             throw new IdentityError(403, "请使用受邀邮箱登录后接受邀请。");
           }

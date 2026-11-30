@@ -44,6 +44,7 @@ function ResourceChoices({ api, kind, value = [], onChange, resources, grants, p
         <span className="agent-choice-content"><span>
           <Typography.Text strong>{name} 固定版本不可用</Typography.Text>
           <Typography.Text type="secondary" className="agent-choice-meta">{pins[id] ?? id}</Typography.Text>
+          {resources && <Typography.Text type="danger" className="agent-choice-meta">依赖资源已删除或版本不存在；取消勾选后可选择其他资源。</Typography.Text>}
         </span><Tag color="error">版本不可用</Tag></span>
       </Checkbox>)}
       {rows.map(({ resource, selected, current, pinned, version, description }) => {

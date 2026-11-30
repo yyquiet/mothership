@@ -20,7 +20,8 @@ export function createMcpModule(deps: SystemPublicationDependencies & {
   dependencyImpact?: McpDependencyImpact;
 }) {
   const repo = createMcpRepository(deps.db), leases = createMcpSandboxLeases(deps.toolRuntime, repo);
-  const service = createMcpService({ ...deps, runnerImage: deps.runnerImage ?? "mothership-mcp-runner:1.0.0" }, repo, leases);
+  const service = createMcpService({ ...deps, runnerImage: deps.runnerImage ?? "mothership-mcp-runner:1.0.0",
+    onDelete: async ids => { await runtime.stopVersions(ids); } }, repo, leases);
   const runtime = createMcpRuntime(deps, service, leases);
   const plugin = createMcpRoutes(deps.identity, service, runtime, deps.dependencyImpact, deps.dependencyReferences);
   const { current, visible, published, publishedVersion, currentVersion, publishedForResource, publishedTo } = service;

@@ -18,6 +18,7 @@ export function createIdentityService(auth: ReturnType<ReturnType<typeof createA
   const actor = async (headers: Headers): Promise<(Actor & { name: string }) | null> => {
     const current = await auth.api.getSession({ headers });
     if (!current) return null;
+    if (!(await repository.account(current.user.id))?.active) return null;
     return { userId: current.user.id, email: current.user.email, name: current.user.name,
       platformAdmin: await repository.isPlatformAdmin(current.user.id) };
   };
@@ -46,6 +47,24 @@ export function createIdentityService(auth: ReturnType<ReturnType<typeof createA
   }
   return {
     actor, membership, activeMember: repository.activeMember, workspaceMember: repository.workspaceMember, requireOrg,
+    /** Holds the account row through session creation so suspension cannot leave a racing login alive. */
+    async signIn(request: Request) {
+      const input: unknown = await (request.headers.get("content-type")?.includes("application/x-www-form-urlencoded")
+        ? request.clone().formData().then((data) => Object.fromEntries(data)) : request.clone().json()).catch(() => null);
+      if (!input || typeof input !== "object" || !("email" in input) || typeof input.email !== "string") return auth.handler(request);
+      const email = input.email;
+      return transaction(async (tx, connection) => {
+        await tx.accountByEmail(email, true);
+        return authFor(connection).handler(request);
+      });
+    },
+    /** Serializes password changes that may replace sessions against account suspension. */
+    async changePassword(current: Actor, request: Request) {
+      return transaction(async (tx, connection) => {
+        if (!(await tx.account(current.userId, true))?.active) throw new IdentityError(401, "Sign in required");
+        return authFor(connection).handler(request);
+      });
+    },
     /** Supplies trusted account identities to explicitly assembled feature packages. */
     directory: {
       async accounts(current: Actor) {
@@ -89,7 +108,35 @@ export function createIdentityService(auth: ReturnType<ReturnType<typeof createA
         }
         if (organization?.id) entry.organizations.push(organization);
       }
-      return [...users.values()];
+      return [...users.values()].map((entry) => ({ ...entry, canSuspend: entry.id !== current.userId }));
+    },
+    /** Suspends an account independently of its organization and model-budget settings. */
+    async updateUser(current: Actor, id: string, active: boolean) {
+      if (!current.platformAdmin) throw new IdentityError(403, "Platform administrator required");
+      return transaction(async (tx, connection) => {
+        await tx.accountStatusLock();
+        if (!(await tx.account(current.userId))?.active) throw new IdentityError(401, "Sign in required");
+        if (!await tx.isPlatformAdmin(current.userId)) throw new IdentityError(403, "Platform administrator required");
+        const existing = await tx.account(id, true);
+        if (!existing) throw new IdentityError(404, "User not found");
+        if (!active && id === current.userId) throw new IdentityError(409, "不能停用当前登录的系统管理员账号。");
+        if (!active && existing.active && await tx.isPlatformAdmin(id) && (await tx.activePlatformAdministrators()).length <= 1) {
+          throw new IdentityError(409, "平台必须保留一位启用的系统管理员。");
+        }
+        if (existing.active === active) {
+          if (!active) await tx.revokeAccountSessions(id);
+          return { id, active, updatedAt: existing.updatedAt };
+        }
+        if (!active) {
+          // Membership generation and workspace assignment also hold the organization lock.
+          for (const membership of await tx.accountMemberships(id)) {
+            await tx.organization(membership.organizationId, true);
+            await lifecycle?.(connection, membership.organizationId, membership.id, "stop");
+          }
+        }
+        await tx.revokeAccountSessions(id);
+        return tx.updateAccountStatus(id, active);
+      });
     },
     /** Changes only the authenticated account's display name. */
     async updateProfile(current: Actor, input: { name: string }) {
@@ -137,7 +184,7 @@ export function createIdentityService(auth: ReturnType<ReturnType<typeof createA
         if (!existing) throw new IdentityError(404, "Member not found");
         const next = { role: patch.role ?? existing.role, active: patch.active ?? existing.active };
         if (existing.role === "admin" && existing.active && (next.role !== "admin" || !next.active)) {
-          if (!(await tx.hasMultipleAdministrators(id))) throw new IdentityError(409, "Organization must retain an active administrator");
+          if (!(await tx.hasOtherActiveAdministrator(id, memberId))) throw new IdentityError(409, "Organization must retain an active administrator");
         }
         if (existing.active && !next.active) await lifecycle?.(connection, id, memberId, "stop");
         return tx.updateMember(memberId, next);
@@ -149,7 +196,7 @@ export function createIdentityService(auth: ReturnType<ReturnType<typeof createA
         const existing = await tx.member(id, memberId);
         if (!existing) throw new IdentityError(404, "Member not found");
         if (existing.generation !== generation) throw new IdentityError(409, "该成员已重新加入，请刷新列表后重新确认。");
-        if (existing.active && existing.role === "admin" && !await tx.hasMultipleAdministrators(id))
+        if (existing.active && existing.role === "admin" && !await tx.hasOtherActiveAdministrator(id, memberId))
           throw new IdentityError(409, "Organization must retain an active administrator");
         await lifecycle?.(connection, id, memberId, action);
         return tx.updateMember(memberId, { active: false, removedAt: new Date() });

@@ -20,13 +20,16 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
     .onError(({ error, status }) => {
       if (error instanceof IdentityError) return status(error.status, { error: error.message });
     })
-    .all("/api/auth/*", ({ request, status }) => {
+    .all("/api/auth/*", async ({ request, status }) => {
       // Expose only session and authenticated password changes; account creation stays invitation-only.
       const path = new URL(request.url).pathname;
       if (!(
         (request.method === "POST" && ["/api/auth/sign-in/email", "/api/auth/sign-out", "/api/auth/change-password"].includes(path)) ||
         (request.method === "GET" && path === "/api/auth/get-session")
       )) return status(404, { error: "Not found" });
+      if (path === "/api/auth/sign-in/email") return service.signIn(request);
+      if (path === "/api/auth/change-password") return service.changePassword(await actor(request), request);
+      if (path === "/api/auth/get-session" && !await service.actor(request.headers)) return Response.json(null);
       return auth.handler(request);
     }, { detail: { hide: true } })
     .get("/api/me", async ({ request }) => actor(request))
@@ -34,6 +37,9 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
       body: t.Object({ name }),
     })
     .get("/api/users", async ({ request }) => service.listUsers(await actor(request)))
+    .patch("/api/users/:userId", async ({ request, params, body }) => service.updateUser(await actor(request), params.userId, body.active), {
+      params: t.Object({ userId: id }), body: t.Object({ active: t.Boolean() }),
+    })
     .get("/api/invitations", async ({ request }) => service.listGlobalInvitations(await actor(request)))
     .post("/api/invitations", async ({ request, body }) => service.inviteGlobally(await actor(request), body), {
       body: t.Object({ email, organizationId: t.Optional(id), role: t.Optional(role) }),

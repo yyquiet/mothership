@@ -164,9 +164,9 @@ export function createSkillPackages(store: Store, artifacts: SkillArtifacts) {
             results.push({ id, resourceId: previous.id, status: "unchanged" });
             continue;
           }
-          await artifacts.promote(uploadId, id, item.manifest.digest);
           const name = previous && previous.key !== item.name ? previous.draft?.name ?? previous.name : item.name;
-          const input = { name, definition: item.manifest };
+          // Promotion belongs to prepareDraft's transaction, so collection cannot race the insert.
+          const input = { name, definition: { ...item.manifest, staging: { uploadId, packageId: id } } };
           const saved = previous
             ? await store.saveDraft(actor, previous.id, { ...input, revision: previous.revision })
             : await store.create(actor, { ...input, key: item.name });

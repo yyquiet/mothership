@@ -49,7 +49,7 @@ export function PublicationSummary({ api, organizationIds, checks, impact, enabl
 
 const operationNames: Record<SystemPublicationOperation, string> = {
   create: "创建草稿", saveDraft: "保存草稿", copyDraft: "复制历史为草稿", publish: "发布版本", organizations: "调整组织授权",
-  enabled: "调整启停状态", withdraw: "撤回版本", restore: "恢复版本", deleteDraft: "丢弃草稿", audience: "迁移前调整范围",
+  enabled: "调整启停状态", withdraw: "撤回版本", restore: "恢复版本", deleteDraft: "丢弃草稿", delete: "删除资源", audience: "迁移前调整范围",
 };
 
 /** Loads bounded resource audit history without exposing configuration contents. */

@@ -88,13 +88,22 @@ const mcpWorker = setInterval(() => {
     .finally(() => { mcpReconciliation = undefined; });
 }, 10_000);
 mcpWorker.unref();
+// Retry orphan collection after crashes and failed file removals, using the publication lock.
+let skillReconciliation: Promise<void> | undefined;
+const skillWorker = setInterval(() => {
+  if (skillReconciliation) return;
+  skillReconciliation = skills.reconcile().catch(() => console.warn("Skill artifact collection will retry"))
+    .finally(() => { skillReconciliation = undefined; });
+}, 60_000);
+skillWorker.unref();
 const stop = async () => {
   if (worker) clearInterval(worker);
   clearInterval(modelWorker);
   clearInterval(mcpWorker);
+  clearInterval(skillWorker);
   // Closing MCP ends SSE streams that the HTTP server otherwise waits for during shutdown.
   const mcpClosing = mcp.close();
-  await Promise.all([reconciliation, modelReconciliation, mcpReconciliation, mcpClosing, app.stop(), workbenchServer?.stop()]);
+  await Promise.all([reconciliation, modelReconciliation, mcpReconciliation, skillReconciliation, mcpClosing, app.stop(), workbenchServer?.stop()]);
   await client.end();
 };
 process.once("SIGTERM", stop);

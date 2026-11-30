@@ -48,7 +48,7 @@ export type SystemPublication<Definition, Stamp = string> = {
 };
 
 /** Audit operations include legacy audience edits carried over during migration. */
-export type SystemPublicationOperation = "create" | "saveDraft" | "copyDraft" | "publish" | "organizations" | "enabled" | "withdraw" | "restore" | "deleteDraft" | "audience";
+export type SystemPublicationOperation = "create" | "saveDraft" | "copyDraft" | "publish" | "organizations" | "enabled" | "withdraw" | "restore" | "deleteDraft" | "delete" | "audience";
 
 /** Non-secret facts captured at the time of an administrative change, never reconstructed from current policy. */
 export type SystemPublicationEventDetails = {

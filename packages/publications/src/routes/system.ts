@@ -53,6 +53,7 @@ export function createSystemPublicationRoutes<Schema extends TSchema, Definition
   return plugin
     .get(path, async ({ request }) => (await store.list(await actor(request))).map(show))
     .get(path + "/:id", async ({ request, params: { id } }) => show(await get(request, id)), { params })
+    .delete(path + "/:id", async ({ request, params: { id }, body }) => store.remove(await actor(request), id, body.revision), { params, body: revisionBody })
     .delete(path + "/:id/draft", async ({ request, params: { id }, body }) => store.removeDraft(await actor(request), id, body.revision), { params, body: revisionBody })
     .post(path + "/:id/publish", async ({ request, params: { id }, body }) => showVersion(await store.publishDraft(await actor(request), id, body.revision, body.notes)),
       { params, body: t.Object({ revision, notes: t.Optional(t.String({ maxLength: 2000 })) }) })

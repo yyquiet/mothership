@@ -1,17 +1,18 @@
 import { Alert, Form, Input, Modal, Space, Spin, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { DependencyImpactList, PublicationSummary } from "@mothership/publications/web";
+import type { ResourceReference } from "@mothership/publications/contracts";
 import { readSkillImpact, skillPath, type SkillAction, type SkillApi, type SkillEntry, type SkillVersion } from "./resource";
 
 const titles = {
-  publish: "检查并发布", enable: "启用 Skill", disable: "停用 Skill", delete: "删除未发布资源", discard: "丢弃草稿",
+  publish: "检查并发布", enable: "启用 Skill", disable: "停用 Skill", delete: "删除 Skill", discard: "丢弃草稿",
   copy: "复制为草稿", withdraw: "撤回版本", restore: "恢复版本",
 } as const;
 
 const descriptions = {
   enable: "启用后，具有授权的组织可使用尚未撤回的发布版本。",
   disable: "停用后组织不能使用此 Skill。保留草稿、历史版本和授权。",
-  delete: "此资源从未发布。删除后无法恢复这份草稿。",
+  delete: "删除后全部版本和草稿将不可使用，并清理无引用文件。依赖此 Skill 的 Agent 将不可用；此操作无法恢复。",
   discard: "移除待发布草稿。当前发布、历史版本和授权保持原状。",
   withdraw: "固定此版本的 Agent 将失去对该版本的访问。撤回当前发布时不会自动切换到旧版本。",
   restore: "恢复该版本的可用性。当前发布指针和组织授权不变。",
@@ -27,6 +28,8 @@ export function SkillActionDialog({ api, entry, action, notes, onNotes, onClose,
     queryKey: ["skill-impact", entry.id, entry.revision, proposed], enabled: proposed !== null, retry: false,
     queryFn: () => readSkillImpact(api, entry, proposed!),
   });
+  const references = useQuery({ queryKey: ["skill-delete-references", entry.id, entry.revision], enabled: action.type === "delete", retry: false,
+    queryFn: () => api<ResourceReference[]>(`${skillPath}/${entry.id}/references`) });
   const base = `${skillPath}/${entry.id}`;
   const revision = { revision: entry.revision };
   const check = useQuery({
@@ -39,7 +42,7 @@ export function SkillActionDialog({ api, entry, action, notes, onNotes, onClose,
         case "publish": return (await api<SkillVersion>(base + "/publish", "POST", { ...revision, notes })).id;
         case "enable":
         case "disable": await api(base + "/enabled", "PATCH", { ...revision, enabled: action.type === "enable" }); break;
-        case "delete":
+        case "delete": await api(base, "DELETE", revision); break;
         case "discard": await api(base + "/draft", "DELETE", revision); break;
         case "copy": await api(`${base}/versions/${action.version.id}/copy-draft`, "POST", revision); break;
         case "withdraw": await api(`${base}/versions/${action.version.id}`, "DELETE", revision); break;
@@ -50,9 +53,10 @@ export function SkillActionDialog({ api, entry, action, notes, onNotes, onClose,
     onSuccess: async (versionId) => { await onSuccess(versionId); onClose(); },
   });
   const isPublish = action.type === "publish";
-  const error = update.error ?? impacts.error;
+  const error = update.error ?? impacts.error ?? references.error;
   const danger = ["disable", "withdraw", "delete", "discard"].includes(action.type);
-  const blocked = isPublish ? !check.isSuccess || check.isFetching : !!proposed && !impacts.isSuccess;
+  const blocked = action.type === "delete" ? !references.isSuccess || references.isFetching
+    : isPublish ? !check.isSuccess || check.isFetching : !!proposed && !impacts.isSuccess;
   return <Modal open title={`${titles[action.type]} · ${entry.name}${"version" in action ? ` v${action.version.number}` : ""}`}
     width={isPublish ? 680 : 560} okText={isPublish ? "确认发布" : titles[action.type]} cancelText={isPublish ? "返回配置" : "取消"}
     confirmLoading={update.isPending} okButtonProps={{ danger, disabled: blocked }}
@@ -75,6 +79,10 @@ export function SkillActionDialog({ api, entry, action, notes, onNotes, onClose,
       {proposed && (impacts.isPending ? <Spin size="small"/> : impacts.data?.length
         ? <DependencyImpactList api={api} impacts={impacts.data}/>
         : impacts.isSuccess && <Typography.Text type="secondary">没有受此操作影响的 Agent。</Typography.Text>)}
+      {action.type === "delete" && (references.isPending ? <Spin size="small"/> : references.data?.length
+        ? <div><Typography.Text strong>相关 Agent 版本 / 草稿</Typography.Text><ul>{references.data.map(ref =>
+          <li key={`${ref.agentId}:${ref.agentVersionId ?? "draft"}`}>{ref.agentName} · {ref.agentVersionNumber === null ? "草稿" : `v${ref.agentVersionNumber}`}</li>)}</ul></div>
+        : references.isSuccess && <Typography.Text type="secondary">暂无 Agent 引用。</Typography.Text>)}
       {error && <Alert type="error" showIcon title={error.message}/>}
     </Space>
   </Modal>;

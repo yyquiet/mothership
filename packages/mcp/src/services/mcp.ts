@@ -14,9 +14,11 @@ const staleTest = () => new PublicationError(409, "MCP draft or test changed; re
 const noop = () => undefined;
 
 /** Owns online configuration revisions, test attempts and platform/dependency queries. */
-export function createMcpService(deps: SystemPublicationDependencies & { secret: string; runnerImage: string },
+export function createMcpService(deps: SystemPublicationDependencies & { secret: string; runnerImage: string;
+  onDelete?: (versionIds: string[]) => Promise<void> },
   repo: ReturnType<typeof createMcpRepository>, leases: ReturnType<typeof createMcpSandboxLeases>) {
   const secrets = mcpSecrets(deps.secret);
+  const runningTests = new Map<AbortController, { resourceId: string; promise: Promise<McpTestReport> }>();
   /** A missing ciphertext can supply public editing defaults, never previously stored secrets. */
   async function readConfig(reference: McpStoredDraft, resourceId: string, connection: PostgresJsDatabase) {
     const row = await repo.get(reference.configId, connection);
@@ -62,6 +64,13 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
       const draft = entry?.draft?.definition;
       if (draft && "configId" in draft) await repo.removeConfig(draft.configId, connection);
     },
+    deleteResource: ({ resourceId, connection }) => repo.removeResourceConfigs(resourceId, connection).then(noop),
+    async afterDelete({ resourceId, entry }) {
+      const tests = [...runningTests].filter(([, test]) => test.resourceId === resourceId);
+      for (const [controller] of tests) controller.abort();
+      await Promise.allSettled(tests.map(([, test]) => test.promise));
+      await deps.onDelete?.(entry?.versions.map(({ id }) => id) ?? []);
+    },
   });
 
   const entry = async (actor: Actor, id: string) => {
@@ -75,7 +84,7 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
     if (!isManaged(version.definition)) throw missingConfig();
     return version.definition;
   };
-  async function runTest(configId: string, revision: number, field: "tested" | "diagnostic", verify: () => Promise<void>) {
+  async function executeTest(configId: string, revision: number, field: "tested" | "diagnostic", verify: () => Promise<void>, signal: AbortSignal) {
     const row = await repo.get(configId);
     if (!row) throw staleTest();
     const stages: McpTestStages = { connection: "pending", initialize: "pending", discovery: "pending" };
@@ -93,7 +102,6 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
       writes = writes.then(current => current && repo.report(configId, field, progress, base.attemptId));
       void writes.catch(noop);
     };
-    const signal = AbortSignal.timeout(testTimeout);
     let connection: Awaited<ReturnType<typeof connectMcp>> | undefined;
     let result: McpTestReport;
     let processReport: McpProcessReport | undefined;
@@ -113,6 +121,14 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
     await verify();
     if (!await writes || !await repo.report(configId, field, result, base.attemptId)) throw staleTest();
     return result;
+  }
+  /** Keeps probes cancellable until their connection is closed and their final revision check finishes. */
+  function runTest(resourceId: string, configId: string, revision: number, field: "tested" | "diagnostic", verify: () => Promise<void>) {
+    const controller = new AbortController();
+    const promise = executeTest(configId, revision, field, verify, AbortSignal.any([controller.signal, AbortSignal.timeout(testTimeout)]))
+      .finally(() => runningTests.delete(controller));
+    runningTests.set(controller, { resourceId, promise });
+    return promise;
   }
   function timely(report: McpTestReport | null): McpTestReport | null {
     if (report?.state !== "running" || Date.now() - Date.parse(report.updatedAt) < testTimeout + 30_000) return report;
@@ -141,7 +157,7 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
       const draft = (await entry(actor, id)).draft;
       if (!draft || draft.revision !== revision || !("configId" in draft.definition)) throw staleTest();
       const configId = draft.definition.configId;
-      return runTest(configId, revision, "tested", async () => {
+      return runTest(id, configId, revision, "tested", async () => {
         const current = (await entry(actor, id)).draft;
         if (!current || current.revision !== revision || !("configId" in current.definition) || current.definition.configId !== configId)
           throw staleTest();
@@ -151,7 +167,7 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
       const { configId } = await versionDefinition(actor, id, versionId);
       const row = await repo.get(configId);
       if (!row) throw missingConfig();
-      return runTest(configId, row.draftRevision, "diagnostic", async () => undefined);
+      return runTest(id, configId, row.draftRevision, "diagnostic", async () => { await versionDefinition(actor, id, versionId); });
     },
     async credentialStatus(actor: Actor, id: string, versionId: string) {
       const resource = await entry(actor, id);

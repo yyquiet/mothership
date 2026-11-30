@@ -52,7 +52,7 @@ function AgentVersions({ entry, onView, onAction }: {
             </Button>
           </> : <>
             <Button type="link" size="small" onClick={() => onAction({ type: "publish" })}>检查并发布</Button>
-            <Button type="link" size="small" danger onClick={() => onAction({ type: "discard" })}>
+            <Button type="link" size="small" danger onClick={() => onAction({ type: entry.versions.length ? "discard" : "delete" })}>
               {entry.versions.length ? "丢弃草稿" : "删除未发布资源"}
             </Button>
           </>}
@@ -93,7 +93,8 @@ function AgentOverview({ api, entry, catalog, definition, isDraft, refs, onActio
             const match = findVersion(catalog[kind] ?? [], id);
             if (!match) return <div className="agent-choice agent-choice-content" key={kind + id}>
               <span><Typography.Text strong>{label} 固定版本</Typography.Text>
-                <Typography.Text type="secondary" className="agent-choice-meta">{id}</Typography.Text></span>
+                <Typography.Text type="secondary" className="agent-choice-meta">{id}</Typography.Text>
+                {catalog[kind] && <Typography.Text type="danger" className="agent-choice-meta">依赖资源已删除或版本不存在；请编辑并移除或重新选择依赖。</Typography.Text>}</span>
               <Tag color="error">{catalog[kind] ? "版本不存在" : "目录暂不可用"}</Tag>
             </div>;
             const { resource, version } = match;
@@ -156,7 +157,7 @@ export function AgentDetails({ api, entry, catalog, selectedId, tab, onView, onT
   const more = [
     { key: "enabled", label: entry.enabled ? "停用资源" : "启用资源", danger: entry.enabled },
     { key: "history", label: "操作记录" },
-    ...(!entry.versions.length && entry.draft ? [{ key: "discard", label: "删除未发布资源", danger: true }] : []),
+    { key: "delete", label: "删除 Agent", danger: true },
   ];
   return <SystemResourceDrawer open={open} title={candidate?.name ?? entry.name}
     status={<Space size={4} wrap>
@@ -171,7 +172,7 @@ export function AgentDetails({ api, entry, catalog, selectedId, tab, onView, onT
       <Dropdown trigger={["click"]} menu={{ items: more, onClick: ({ key }) => {
         if (key === "enabled") onAction({ type: "enabled", enabled: !entry.enabled });
         if (key === "history") onAction({ type: "history" });
-        if (key === "discard") onAction({ type: "discard" });
+        if (key === "delete") onAction({ type: "delete" });
       } }}><Button>更多 ▾</Button></Dropdown>
     </>} onClose={onClose}>
     <Tabs activeKey={tab} onChange={(key) => onTab(key as AgentTab)} items={[

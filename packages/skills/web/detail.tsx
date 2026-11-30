@@ -68,8 +68,9 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
     <Button onClick={onUpload}>上传覆盖</Button>
     <Dropdown trigger={["click"]} menu={{ items: [
       { key: "enabled", label: entry.enabled ? "停用 Skill" : "启用 Skill", danger: entry.enabled },
+      { key: "delete", label: "删除 Skill", danger: true },
       { key: "history", label: "操作记录" },
-    ], onClick: ({ key }) => key === "history" ? setHistory(true) : onAction({ type: entry.enabled ? "disable" : "enable" }) }}>
+    ], onClick: ({ key }) => key === "history" ? setHistory(true) : onAction({ type: key === "delete" ? "delete" : entry.enabled ? "disable" : "enable" }) }}>
       <Button>更多</Button>
     </Dropdown>
   </Space>}>

@@ -20,16 +20,24 @@ export type SystemPublicationContext<Draft, Definition = Draft> = {
   entry: Entry<Draft, Definition> | null;
   versions: Version<Definition>[];
   connection: PostgresJsDatabase;
-  operation?: "publish" | "organizations" | "enabled" | "restore" | "copyDraft";
+  operation?: "publish" | "organizations" | "enabled" | "restore" | "copyDraft" | "delete";
   versionId?: string;
 };
+
+/** Committed deletion metadata; runtime cleanup must use its own connection and may be retried. */
+export type SystemPublicationAfterDeleteContext<Draft, Definition = Draft> = Omit<SystemPublicationContext<Draft, Definition>, "connection">;
 
 /** Domain rules for storage and authorization; incompatible published definitions require a conversion. */
 export type SystemPublicationHooks<Draft, Definition = Draft> = {
   prepareDraft?: (draft: Draft, context: SystemPublicationContext<Draft, Definition>) => Draft | Promise<Draft>;
   copyVersionToDraft?: (context: SystemPublicationContext<Draft, Definition>, source: Version<Definition>) => Draft | Promise<Draft>;
   validateOrganizations?: (context: SystemPublicationContext<Draft, Definition>) => void | Promise<void>;
+  /** Validates and cleans the candidate on legacy draft deletion, before any full resource cleanup. */
   validateDelete?: (context: SystemPublicationContext<Draft, Definition>) => void | Promise<void>;
+  /** Removes domain-owned stored data atomically with the resource tombstone. */
+  deleteResource?: (context: SystemPublicationContext<Draft, Definition>) => void | Promise<void>;
+  /** Cleans runtime state after commit, including on repeated deletion requests. */
+  afterDelete?: (context: SystemPublicationAfterDeleteContext<Draft, Definition>) => void | Promise<void>;
 } & ([Draft] extends [Definition]
   ? { preparePublish?: PreparePublish<Draft, Definition> }
   : { preparePublish: PreparePublish<Draft, Definition> });
@@ -73,6 +81,31 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     organizationIds = entry.organizationIds, versions = activeVersions(entry)): SystemPublicationContext<Draft, Definition> => ({
     actor, connection, resourceId: entry.id, key: entry.key, revision, entry, organizationIds, versions,
   });
+  const findRemoval = async (store: Repository, id: string, revision: number) => {
+    const state = await store.deletionState(id);
+    const [entry] = state ? await store.entries(id, true) : [];
+    if (!state || !entry) throw new PublicationError(404, "Resource not found");
+    if (!state.deletedAt && revision !== entry.revision) throw new PublicationError(409, "Resource revision changed; reload and retry");
+    return { entry, deleted: state.deletedAt !== null };
+  };
+  const removalContext = (actor: Actor, connection: PostgresJsDatabase, entry: Entry<Draft, Definition>) => ({
+    ...context(actor, connection, entry, entry.revision, entry.organizationIds, entry.versions), operation: "delete" as const,
+  });
+  const deleteEntry = async (store: Repository, latest: SystemPublicationContext<Draft, Definition>, operation: "delete" | "deleteDraft") => {
+    await hooks.deleteResource?.(latest);
+    await store.update(latest.resourceId, latest.revision, { deletedAt: new Date(), enabled: false, draft: null, organizationIds: [], currentVersionId: null });
+    await record(store, latest.actor, latest.resourceId, operation);
+    return latest;
+  };
+  const finishDelete = async (committed: SystemPublicationContext<Draft, Definition> | null) => {
+    if (!committed) return;
+    const { connection: _connection, ...afterDelete } = committed;
+    try { await hooks.afterDelete?.(afterDelete); }
+    catch {
+      // The tombstone is already committed; callers can retry runtime cleanup using the old revision.
+      throw new PublicationError(503, "Resource deleted; runtime cleanup failed; retry deletion");
+    }
+  };
   const authorized = async <Output>(scope: ResourceScope, run: () => Promise<Output[]>): Promise<Output[]> =>
     await identity.activeMember(scope.organizationId, scope.memberId) ? run() : [];
   const changeWithdrawal = async (actor: Actor, id: string, versionId: string, revision: number, withdraw: boolean) =>
@@ -194,14 +227,38 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       });
     },
     async removeDraft(actor: Actor, id: string, revision: number) {
-      return write(actor, async (store, connection) => {
-        const entry = await find(store, id, revision);
+      const committed = await write(actor, async (store, connection) => {
+        const { entry, deleted } = await findRemoval(store, id, revision);
+        if (deleted) {
+          if (entry.versions.length) throw new PublicationError(404, "Resource not found");
+          return removalContext(actor, connection, entry);
+        }
         if (!entry.draft) throw new PublicationError(409, "There is no draft to discard");
         await hooks.validateDelete?.(context(actor, connection, entry));
-        await store.update(id, entry.revision, { draft: null, ...(!entry.versions.length ? { deletedAt: new Date() } : {}) });
+        // The legacy endpoint also deletes never-published resources, so it must perform full cleanup.
+        if (!entry.versions.length) return deleteEntry(store, removalContext(actor, connection, entry), "deleteDraft");
+        await store.update(id, entry.revision, { draft: null });
         await record(store, actor, id, "deleteDraft");
-        return { id };
+        return null;
       });
+      await finishDelete(committed);
+      return { id };
+    },
+    /** Irrevocably removes live access while retaining immutable versions and audit references. */
+    async remove(actor: Actor, id: string, revision: number) {
+      const committed = await write(actor, async (store, connection) => {
+        const { entry, deleted } = await findRemoval(store, id, revision);
+        const latest = removalContext(actor, connection, entry);
+        return deleted ? latest : deleteEntry(store, latest, "delete");
+      });
+      await finishDelete(committed);
+      return { id };
+    },
+    /** Trusted server-only definitions that still retain domain-owned artifacts, including withdrawn versions. */
+    async storedDefinitions(connection?: PostgresJsDatabase): Promise<(Draft | Definition)[]> {
+      return (await repository(connection).entries()).flatMap((entry) => [
+        ...(entry.draft ? [entry.draft.definition] : []), ...entry.versions.map(({ definition }) => definition),
+      ]);
     },
     async history(actor: Actor, id: string) {
       requireSystemPublicationAdmin(actor);

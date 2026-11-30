@@ -34,7 +34,7 @@ export function createSkillsModule(deps: SkillsDependencies) {
   const plugin = new Elysia({ name: "mothership.skills" })
     .use(createSkillPackageRoutes({ ...deps, store, artifacts, packages }))
     .use(publication);
-  return { plugin, list: store.list, get: store.get,
+  return { plugin, list: store.list, get: store.get, reconcile: store.reconcile,
     current: store.current, visible: store.visible, currentVersion: store.currentVersion, publishedVersion: store.publishedVersion,
     publishedForResource: store.publishedForResource, publishedTo: store.publishedTo,
   };

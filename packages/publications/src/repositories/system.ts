@@ -12,12 +12,12 @@ function publicResource(row: ResourceRow): SystemResource<Date> {
 
 /** Stores platform resources separately from the legacy organization-owned model catalog. */
 export function createSystemPublicationRepository<Draft, Definition>(db: PostgresJsDatabase, kind: SystemResourceKind) {
-  const matches = (id?: string) => and(eq(resource.kind, kind), isNull(resource.deletedAt), id === undefined ? undefined : eq(resource.id, id));
+  const matches = (id?: string, includeDeleted = false) => and(eq(resource.kind, kind), includeDeleted ? undefined : isNull(resource.deletedAt), id === undefined ? undefined : eq(resource.id, id));
   const typed = (row: typeof version.$inferSelect) => row as SystemVersion<Definition, Date>;
   return {
-    async entries(id?: string): Promise<SystemResourceEntry<Draft, Definition, Date>[]> {
+    async entries(id?: string, includeDeleted = false): Promise<SystemResourceEntry<Draft, Definition, Date>[]> {
       const rows = await db.select({ resource, version }).from(resource).leftJoin(version, eq(resource.id, version.resourceId))
-        .where(matches(id)).orderBy(asc(resource.key), asc(resource.id), desc(version.number));
+        .where(matches(id, includeDeleted)).orderBy(asc(resource.key), asc(resource.id), desc(version.number));
       const entries = new Map<string, SystemResourceEntry<Draft, Definition, Date>>();
       for (const row of rows) {
         let entry = entries.get(row.resource.id);
@@ -28,6 +28,9 @@ export function createSystemPublicationRepository<Draft, Definition>(db: Postgre
         if (row.version) entry.versions.push(typed(row.version));
       }
       return [...entries.values()];
+    },
+    async deletionState(id: string) {
+      return (await db.select({ deletedAt: resource.deletedAt }).from(resource).where(matches(id, true)))[0] ?? null;
     },
     async keyExists(key: string) {
       return (await db.select({ id: resource.id }).from(resource).where(and(matches(), eq(resource.key, key))).limit(1)).length > 0;

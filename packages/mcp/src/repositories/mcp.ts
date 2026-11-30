@@ -24,6 +24,10 @@ export function createMcpRepository(db: PostgresJsDatabase) {
     removeConfig(id: string, connection: PostgresJsDatabase) {
       return connection.delete(mcpConfig).where(eq(mcpConfig.id, id));
     },
+    /** Erases every candidate and published credential when the resource is deleted. */
+    removeResourceConfigs(resourceId: string, connection: PostgresJsDatabase) {
+      return connection.delete(mcpConfig).where(eq(mcpConfig.resourceId, resourceId));
+    },
     async report(id: string, field: ReportField, report: McpTestReport, replacing?: string) {
       const column = field === "tested" ? mcpConfig.tested : mcpConfig.diagnostic;
       const matching = replacing === undefined ? undefined : sql`${column} ->> 'attemptId' = ${replacing}`;

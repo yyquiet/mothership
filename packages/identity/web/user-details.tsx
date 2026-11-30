@@ -3,11 +3,12 @@ import { Alert, Avatar, Button, Descriptions, Empty, Space, Table, Tag, Typograp
 import type { PlatformUser } from "./user-management-types";
 
 /** Displays an account's profile and memberships without changing organization administration. */
-export function UserDetailsDrawer({ user, onClose, onInvite, open = true }: {
+export function UserDetailsDrawer({ user, onClose, onInvite, onStatusChange, open = true }: {
   user: PlatformUser;
   open?: boolean;
   onClose: () => void;
   onInvite: (email: string) => void;
+  onStatusChange: () => void;
 }) {
   return <WorkDrawer footer={null} open={open} title="用户详情" size={620} onClose={onClose}>
     <Space orientation="vertical" size={24} className="identity-user-details">
@@ -18,12 +19,16 @@ export function UserDetailsDrawer({ user, onClose, onInvite, open = true }: {
       <Descriptions column={1} size="small" items={[
         { key: "id", label: "用户 ID", children: <Typography.Text copyable>{user.id}</Typography.Text> },
         { key: "role", label: "系统角色", children: user.platformAdmin ? "系统管理员" : "普通用户" },
+        { key: "status", label: "账号状态", children: <Space size={8} wrap>
+          <Tag color={user.active ? "success" : "warning"}>{user.active ? "启用" : "停用"}</Tag>
+          <Button type="link" danger={user.active} disabled={user.active && !user.canSuspend} onClick={onStatusChange}>{user.active ? "停用用户" : "恢复用户"}</Button>
+        </Space> },
         { key: "created", label: "注册时间", children: new Date(user.createdAt).toLocaleString("zh-CN") },
         { key: "updated", label: "最近更新", children: new Date(user.updatedAt).toLocaleString("zh-CN") },
       ]}/>
       <div>
         <div className="identity-membership-heading"><Typography.Title level={5}>所属组织（{user.organizations.length}）</Typography.Title>
-          <Button type="link" onClick={() => onInvite(user.email)}>邀请加入组织</Button></div>
+          <Button type="link" disabled={!user.active} onClick={() => onInvite(user.email)}>邀请加入组织</Button></div>
         {user.organizations.length ? <Table rowKey="memberId" size="small" pagination={false} scroll={{ x: 420 }} dataSource={user.organizations} columns={[
           { title: "组织", dataIndex: "name", render: (name: string, organization) => <Space orientation="vertical" size={2}>
             <span>{name}</span>{!organization.active && <Tag>组织已停用</Tag>}
@@ -33,6 +38,8 @@ export function UserDetailsDrawer({ user, onClose, onInvite, open = true }: {
         ]}/> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚未加入任何组织"/>}
       </div>
       {user.platformAdmin && <Alert type="info" title="系统管理员可管理全部组织，此处仅列出实际的成员关系。"/>}
+      {!user.active && <Alert type="warning" title="账号已停用，全部组织的访问已暂停。组织成员与模型预算仍保留各自状态。"/>}
+      {user.active && !user.canSuspend && <Typography.Text type="secondary">不能停用当前登录的系统管理员账号。</Typography.Text>}
       <Typography.Paragraph type="secondary">组织角色和成员启用状态在各组织的「成员管理」中维护。</Typography.Paragraph>
     </Space>
   </WorkDrawer>;

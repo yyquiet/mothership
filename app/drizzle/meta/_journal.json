@@ -120,6 +120,13 @@
       "when": 1795805811353,
       "tag": "0016_system_resource_audit_details",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796006262184,
+      "tag": "0017_user_suspension",
+      "breakpoints": true
     }
   ]
 }
