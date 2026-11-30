@@ -20,15 +20,16 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
   };
   return new Elysia({ name: "mothership.identity" })
     .onError(({ error, status }) => {
-      if (error instanceof IdentityError) return status(error.status, { error: error.message });
+      if (error instanceof IdentityError) return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
     })
-    .all("/api/auth/*", ({ request, status }) => {
+    .all("/api/auth/*", async ({ request, status }) => {
       // Expose only session and authenticated password changes; account creation stays invitation-only.
       const path = new URL(request.url).pathname;
       if (!(
         (request.method === "POST" && ["/api/auth/sign-in/email", "/api/auth/sign-out", "/api/auth/change-password"].includes(path)) ||
         (request.method === "GET" && path === "/api/auth/get-session")
       )) return status(404, { error: "Not found" });
+      if (["/api/auth/change-password", "/api/auth/sign-out"].includes(path) && request.headers.has("X-Mothership-Account")) await actor(request);
       return path === "/api/auth/sign-in/email" ? sessions.signIn(request) : auth.handler(request);
     }, { detail: { hide: true } })
     .get("/api/account-sessions", async ({ request, set }) => {

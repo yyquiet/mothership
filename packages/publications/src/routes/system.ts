@@ -43,7 +43,7 @@ export function createSystemPublicationRoutes<Schema extends TSchema, Definition
   };
   const plugin = new Elysia({ name: `mothership.system-publication.${kind}` })
     .onError(({ error, status }) => {
-      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message });
+      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
     });
   if (options.draftWrites !== false) plugin
     .post(path, async ({ request, body }) => show(await store.create(await actor(request),

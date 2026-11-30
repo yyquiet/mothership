@@ -20,7 +20,7 @@ const config = {
 export function routeError({ error, code }: { error: unknown; code: string | number }) {
   if (error instanceof WorkspaceError || error instanceof IdentityError)
     return Response.json(
-      { error: error.message, code: error instanceof WorkspaceError ? error.code : undefined },
+      { error: error.message, code: error.code },
       { status: error.status },
     );
   if (error instanceof ClusterError)

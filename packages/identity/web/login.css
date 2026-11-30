@@ -127,3 +127,5 @@
   .login-story, .login-panel { padding-right: 18px; padding-left: 18px; }
   .login-story h1 { font-size: 25px; }
 }
+.login-account-options { margin-bottom: 24px; }
+.login-account-options .ant-space { width: 100%; }

@@ -8,6 +8,7 @@ import { InviteMemberDrawer } from "./invite-member";
 import { MemberRoleDrawer } from "./member-role";
 
 export { LoginPage } from "./login";
+export { AccountLoginDrawer } from "./account-login";
 export { ChangePasswordDrawer } from "./change-password";
 export { ChangeNameDrawer } from "./change-name";
 export { InvitationPage } from "./invitation";

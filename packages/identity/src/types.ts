@@ -7,5 +7,5 @@ export type MemberLifecycle = (connection: PostgresJsDatabase, orgId: string, me
 export interface IdentityDependencies { db: PostgresJsDatabase; baseURL: string; secret: string; memberLifecycle?: MemberLifecycle }
 export interface Actor { userId: string; email: string; platformAdmin: boolean }
 export class IdentityError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }

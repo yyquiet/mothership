@@ -29,7 +29,7 @@ export function createGatewayRoutes(identity: PublicationDependencies["identity"
       if (error instanceof GatewayInferenceError)
         return status(error.status, { error: { message: error.message, type: error.type, code: error.code } });
       if (error instanceof GatewayError || error instanceof IdentityError || error instanceof PublicationError)
-        return status(error.status, { error: error.message });
+        return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
     })
     .get(path + "/models", async ({ request }) => ({ ...await service.catalog.list(await actor(request)), configured: service.configured }))
     .post(path + "/models", async ({ request, body }) => service.catalog.create(await actor(request), body), {

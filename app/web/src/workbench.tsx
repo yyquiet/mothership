@@ -4,10 +4,10 @@ import { useQueryClient, useQuery, useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { WorkbenchModelQuota } from "@mothership/models/web";
 import { expired, workspaceStatus, type Workspace } from "@mothership/sandboxes/web";
-import { ApiError, request } from "./api";
+import { ApiError, request as defaultRequest, type RequestApi } from "./api";
 
 /** Keeps workspace launch explicit, optionally completing a member's handoff after startup. */
-export function Workbench({ organizationId, enterAfterStart = false }: { organizationId: string; enterAfterStart?: boolean }) {
+export function Workbench({ organizationId, enterAfterStart = false, api = defaultRequest }: { organizationId: string; enterAfterStart?: boolean; api?: RequestApi }) {
   const base = `/api/organizations/${organizationId}/sandboxes`;
   const client = useQueryClient();
   const [target, setTarget] = useState<string>();
@@ -40,7 +40,7 @@ export function Workbench({ organizationId, enterAfterStart = false }: { organiz
     queryKey: ["mine", organizationId],
     queryFn: async ({ signal }) => {
       try {
-        const result = await request<Workspace | null>(base + "/mine", "GET", undefined, signal);
+        const result = await api<Workspace | null>(base + "/mine", "GET", undefined, signal);
         if (!signal.aborted) {
           if (access.current.signal.aborted) access.current = new AbortController();
           setDenied(undefined);
@@ -54,7 +54,7 @@ export function Workbench({ organizationId, enterAfterStart = false }: { organiz
     refetchInterval: (query) => query.state.data?.operation || query.state.data?.state === "starting" ? 2500 : 10000,
   });
   const command = useMutation({
-    mutationFn: ({ id, signal }: { id: string; signal: AbortSignal }) => request<Workspace>(base + "/" + id + "/start", "POST", undefined, signal),
+    mutationFn: ({ id, signal }: { id: string; signal: AbortSignal }) => api<Workspace>(base + "/" + id + "/start", "POST", undefined, signal),
     onSuccess: (result, { signal }) => {
       if (signal.aborted) return;
       client.setQueryData(["mine", organizationId], result);
@@ -63,7 +63,7 @@ export function Workbench({ organizationId, enterAfterStart = false }: { organiz
     onError: (error, { signal }) => { if (!signal.aborted && !rejectAccess(error)) { setTarget(undefined); setIssue(error.message); } },
   });
   const connect = useMutation({
-    mutationFn: ({ id, signal }: { id: string; signal: AbortSignal }) => request<{ url: string }>(base + "/" + id + "/connect", "POST", undefined, signal),
+    mutationFn: ({ id, signal }: { id: string; signal: AbortSignal }) => api<{ url: string }>(base + "/" + id + "/connect", "POST", undefined, signal),
     onError: (error, { id, signal }) => {
       if (signal.aborted || rejectAccess(error)) return;
       if (target === id && error instanceof ApiError && error.status === 425 && retries < 15) setWaiting(true);
@@ -139,6 +139,6 @@ export function Workbench({ organizationId, enterAfterStart = false }: { organiz
       {(denied || issue || workspace.error) && <Alert type="error" title={denied?.message || issue || workspace.error?.message}/>}
       {content()}
     </Space></Card>
-    <WorkbenchModelQuota api={request} extra={<Link to="/model-usage">查看我的用量</Link>}/>
+    <WorkbenchModelQuota api={api} extra={<Link to="/model-usage">查看我的用量</Link>}/>
   </div>;
 }

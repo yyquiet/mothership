@@ -4,6 +4,7 @@ import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { session } from "@mothership/identity/db";
 import { eq } from "drizzle-orm";
+import { createWorkbenchSessions } from "../workbench/sessions";
 
 const database = process.env.MOTHERSHIP_TEST_DATABASE_URL ? openDatabase(process.env.MOTHERSHIP_TEST_DATABASE_URL) : undefined;
 const identity = database && createIdentityModule({ db: database.db, baseURL: "http://localhost", secret: "multi-account-test-secret-not-for-production" });
@@ -31,7 +32,8 @@ function browser() {
     }
     return response;
   };
-  return Object.assign(send, { discardRetained: () => { for (const key of jar.keys()) if (key.includes("_multi-")) jar.delete(key); } });
+  return Object.assign(send, { discardRetained: () => { for (const key of jar.keys()) if (key.includes("_multi-")) jar.delete(key); },
+    cookieHeader: () => [...jar].map(([key, value]) => `${key}=${value}`).join("; ") });
 }
 beforeAll(async () => { if (identity) for (const user of users) await identity.bootstrapAdmin(user); });
 afterAll(() => database?.client.end());
@@ -99,4 +101,37 @@ test.skipIf(!database)("expired retained cookies do not consume slots or lose th
   expect((await send("/api/auth/sign-in/email", "POST", users[5])).status).toBe(200);
   await send(`/api/account-sessions/${accounts.find(s => s.name === "Account 0")!.id}/activate`, "POST", {});
   expect((await (await send("/api/account-sessions")).json() as AccountSession[]).map(s => s.name).sort()).toEqual(["Account 0", "Account 1", "Account 2", "Account 4", "Account 5"]);
+});
+
+test.skipIf(!database)("an open workbench retains its original identity through switching and loses access after that session is revoked", async () => {
+  const send = browser();
+  await send("/api/auth/sign-in/email", "POST", users[0]);
+  const original = await (await send("/api/me")).json() as { userId: string };
+  const workbenches = createWorkbenchSessions();
+  const ticket = workbenches.issue({ workspaceId: "workspace-a", organizationId: "organization-a", identityCookie: send.cookieHeader() });
+  const connection = workbenches.redeem(ticket!, "workspace-a")!;
+  const stored = workbenches.read(connection, "workspace-a")!;
+  await send("/api/auth/sign-in/email", "POST", users[1]);
+  const accounts = await (await send("/api/account-sessions")).json() as AccountSession[];
+  const originalHeaders = new Headers({ Cookie: stored.identityCookie });
+  expect((await identity!.actor(originalHeaders))?.userId).toBe(original.userId);
+  await send(`/api/account-sessions/${accounts.find(a => a.userId === original.userId)!.id}`, "DELETE");
+  expect(await identity!.actor(originalHeaders)).toBeNull();
+  expect((await send("/api/me")).status).toBe(200);
+});
+
+test.skipIf(!database)("password changes and all-account logout reject stale identities while preserving other retained accounts", async () => {
+  const send = browser();
+  await send("/api/auth/sign-in/email", "POST", users[0]);
+  const a = await (await send("/api/me")).json() as { userId: string };
+  await send("/api/auth/sign-in/email", "POST", users[1]);
+  expect((await send("/api/auth/change-password", "POST", { currentPassword: password, newPassword: "must not change the second account", revokeOtherSessions: true }, { account: a.userId })).status).toBe(409);
+  expect((await send("/api/auth/sign-out", "POST", {}, { account: a.userId })).status).toBe(409);
+  const accounts = await (await send("/api/account-sessions")).json() as AccountSession[];
+  const b = accounts.find(s => s.name === "Account 1")!;
+  await send(`/api/account-sessions/${accounts.find(s => s.userId === a.userId)!.id}/activate`, "POST", {});
+  const changed = await send("/api/auth/change-password", "POST", { currentPassword: password, newPassword: "changed account test password", revokeOtherSessions: true });
+  expect(changed.status).toBe(200);
+  expect((await send(`/api/account-sessions/${b.id}/activate`, "POST", {})).status).toBe(200);
+  expect((await (await send("/api/me")).json() as {name:string}).name).toBe("Account 1");
 });

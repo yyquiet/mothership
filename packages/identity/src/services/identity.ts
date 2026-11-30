@@ -19,7 +19,7 @@ export function createIdentityService(auth: ReturnType<ReturnType<typeof createA
     const current = await auth.api.getSession({ headers });
     if (!current) return null;
     const expected = headers.get("X-Mothership-Account");
-    if (expected && expected !== current.user.id) throw new IdentityError(409, "账号已在其他标签页切换，请确认当前账号后重试。");
+    if (expected && expected !== current.user.id) throw new IdentityError(409, "账号已在其他标签页切换，请确认当前账号后重试。", "ACCOUNT_CHANGED");
     return { userId: current.user.id, email: current.user.email, name: current.user.name,
       platformAdmin: await repository.isPlatformAdmin(current.user.id) };
   };

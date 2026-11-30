@@ -3,6 +3,16 @@ import { QueryClient } from "@tanstack/react-query";
 import { ApiError } from "../api";
 import { createAccountQueryClient } from "../account-query-client";
 
+test("an account mismatch refreshes identity without discarding the unsaved view's authentication snapshot", async () => {
+  const authentication = new QueryClient();
+  authentication.setQueryData(["me"], { userId: "previous" });
+  const account = createAccountQueryClient(authentication);
+  await expect(account.fetchQuery({ queryKey: ["members"], queryFn: async () => { throw new ApiError(409, "changed", "ACCOUNT_CHANGED"); } })).rejects.toThrow("changed");
+  expect(authentication.getQueryData(["me"])).toEqual({ userId: "previous" });
+  expect(authentication.getQueryState(["me"])?.isInvalidated).toBe(true);
+  account.clear(); authentication.clear();
+});
+
 test("an expired business query clears stale authentication in the outer cache", async () => {
   const authentication = new QueryClient();
   authentication.setQueryData(["me"], { userId: "previous" });

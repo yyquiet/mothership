@@ -57,7 +57,7 @@ export function createMcpRoutes(identity: Identity, service: ReturnType<typeof c
   });
   return new Elysia({ name: "mothership.mcp" })
     .onError(({ error, status, code }) => {
-      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message });
+      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
       if (code === "VALIDATION") return status(422, { error: "MCP request is invalid" });
       return status(503, { error: "MCP operation unavailable" });
     })
