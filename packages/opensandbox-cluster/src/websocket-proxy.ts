@@ -40,7 +40,13 @@ export function startClusterApi(
     async fetch(request, server) {
       const url = new URL(request.url);
       const match = endpoint.exec(url.pathname);
-      if (!match) return app.fetch(request);
+      if (!match) {
+        const response = await app.fetch(request);
+        // Quiet event streams have no finite idle period; ordinary HTTP keeps the server default.
+        if (response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream"))
+          server.timeout(request, 0);
+        return response;
+      }
       if (!isValidClusterApiKey(request, config)) return problem(401, "invalid cluster service credentials");
       if (request.method !== "GET" || request.headers.get("upgrade")?.toLowerCase() !== "websocket")
         return problem(426, "WebSocket upgrade required");

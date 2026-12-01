@@ -43,7 +43,6 @@ export class OpenSandboxHttpClient {
     headers.delete("x-cluster-native-admin");
     if (hostHeader) headers.set("host", hostHeader);
     headers.set("OPEN-SANDBOX-API-KEY", apiKey);
-    const timeout = AbortSignal.timeout(this.responseTimeoutMs);
     let body: RequestInit["body"] = incoming.method === "GET" || incoming.method === "HEAD" ? undefined : incoming.body;
     if (
       workspaceRoot &&
@@ -59,16 +58,36 @@ export class OpenSandboxHttpClient {
       body = JSON.stringify(rewriteSandboxCreateBody(requestBody, workspaceRoot));
       headers.delete("content-length");
     }
-    const response = await this.fetchImpl(target, {
-      method: incoming.method,
-      // Return redirects to the caller; never carry node credentials to another destination.
-      redirect: "manual",
-      headers,
-      body: body as RequestInit["body"],
-      signal: timeout,
-      // Bun's fetch accepts streaming request bodies; this is required for exec/file APIs.
-      duplex: "half",
-    });
+    const deadline = new AbortController();
+    const timeout = setTimeout(
+      () => deadline.abort(new DOMException("The operation timed out.", "TimeoutError")),
+      this.responseTimeoutMs,
+    );
+    timeout.unref();
+    let response: Response;
+    try {
+      response = await this.fetchImpl(target, {
+        method: incoming.method,
+        // Return redirects to the caller; never carry node credentials to another destination.
+        redirect: "manual",
+        headers,
+        body: body as RequestInit["body"],
+        signal: deadline.signal,
+        // Bun's fetch accepts streaming request bodies; this is required for exec/file APIs.
+        duplex: "half",
+      });
+    } catch (error) {
+      clearTimeout(timeout);
+      throw error;
+    }
+    // Keep a deadline until headers arrive, then let SSE live until the caller disconnects.
+    if (response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream")) {
+      clearTimeout(timeout);
+      // Link cancellation only for event streams: interrupting a native create can leave an unknown outcome.
+      const abort = () => deadline.abort(incoming.signal.reason);
+      if (incoming.signal.aborted) abort();
+      else incoming.signal.addEventListener("abort", abort, { once: true });
+    }
     const responseHeaders = new Headers(response.headers);
     for (const header of HOP_BY_HOP_HEADERS) responseHeaders.delete(header);
     return new Response(response.body, {
