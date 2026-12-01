@@ -19,6 +19,14 @@ async function fixture() {
   let documentReads = 0;
   const server = Bun.serve({ port: 0, async fetch(request) {
     const uri = new URL(request.url), path = uri.pathname;
+    if (path === "/mcp/endpoint") {
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const message = await request.json() as { id?: number; method: string };
+      if (message.id === undefined) return new Response(null, { status: 202 });
+      const result = message.method === "initialize" ? { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "native-fixture", version: "1" } }
+        : { content: [{ type: "text", text: "official result" }], structuredContent: { knowledge_base_id: "library", knowledge_id: "manual", chunks: [{ chunk_id: "chunk", knowledge_id: "manual", content: chunk.content }] } };
+      return Response.json({ jsonrpc: "2.0", id: message.id, result });
+    }
     if (path === "/api/v1/knowledge-bases/library") {
       if (request.method === "PATCH") { const input = await request.json() as { name?: string; description?: string }; await pausePatch?.(); name = input.name ?? name; description = input.description ?? description; writes++; }
       else { libraryReads++; const hook = onLibrary; onLibrary = undefined; await hook?.(); }
@@ -52,7 +60,7 @@ async function fixture() {
   } }); servers.push(server);
   const scope = { organizationId: crypto.randomUUID(), memberId: crypto.randomUUID() };
   const deps = { db: db!, identity: { activeMember: async () => active, requireOrg: async () => ({}), actor: async () => actor }, access: async () => active ? scope : null,
-    config: { baseURL: new URL(server.url), frontendURL: new URL("https://native.example"), key: "secret", workspaceId: "7", instanceId } } as unknown as KnowledgeDependencies;
+    config: { baseURL: new URL(server.url), frontendURL: new URL("https://native.example"), key: "secret", workspaceId: "7", instanceId, mcp: { endpointId: "endpoint", token: "fixture-mcp-token" } } } as unknown as KnowledgeDependencies;
   const module = createKnowledgeModule(deps), entry = await module.service.associate(actor, { knowledgeBaseId: "library", requestId: crypto.randomUUID() });
   const get = () => module.service.entry(actor, entry.id);
   return { deps, module, actor, entry, documents, get, scope, original, counts: () => ({ libraryReads, writes, uploads }),
@@ -104,7 +112,7 @@ test.skipIf(!db)("I3 a single-connection transaction resolves knowledge dependen
 });
 test.skipIf(!db)("I2 real stateless MCP reads have only initial native health I/O and final local policy checks", async () => {
   const f = await fixture(); let entry = await f.get(); entry = await f.module.service.setEnabled(f.actor, entry.id, true, entry.revision); entry = await f.module.service.setOrganizations(f.actor, entry.id, null, entry.revision);
-  const call = () => f.module.plugin.handle(new Request("https://platform.example/api/runtime/knowledge/" + entry.currentVersionId, { method: "POST", headers: { Authorization: "Bearer member", "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_document", arguments: { documentId: "manual" } } }) }));
+  const call = () => f.module.plugin.handle(new Request("https://platform.example/api/runtime/knowledge/" + entry.currentVersionId, { method: "POST", headers: { Authorization: "Bearer member", "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_document", arguments: { knowledge_id: "manual" } } }) }));
   const before = f.counts().libraryReads, response = await call();
   expect(await response.text()).toContain("redacted overlap chunk"); expect(f.counts().libraryReads - before).toBe(1);
   f.revokeAtDocumentDelivery();
@@ -118,7 +126,7 @@ test.skipIf(!db)("I2 native latency never preserves a stale grant, active member
       if (reason === "member") f.deactivate();
       if (reason === "maintenance") await client!`update knowledge_bindings set maintenance=true where resource_id=${entry.id}`;
     });
-    const response = await f.module.plugin.handle(new Request("https://platform.example/api/runtime/knowledge/" + entry.currentVersionId, { method: "POST", headers: { Authorization: "Bearer member", "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_document", arguments: { documentId: "manual" } } }) }));
+    const response = await f.module.plugin.handle(new Request("https://platform.example/api/runtime/knowledge/" + entry.currentVersionId, { method: "POST", headers: { Authorization: "Bearer member", "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_document", arguments: { knowledge_id: "manual" } } }) }));
     expect(await response.text()).not.toContain("redacted overlap chunk");
   }
 });

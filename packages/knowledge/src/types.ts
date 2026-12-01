@@ -5,7 +5,8 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { KnowledgeBinding, KnowledgeDocument, KnowledgeDocumentPage, KnowledgeSource } from "../contracts";
 
 /** Server-only configuration for one managed, API-key-scoped WeKnora workspace. */
-export type WeKnoraConfig = { baseURL: URL; key: string; instanceId: string; workspaceId?: string; frontendURL: URL };
+export type WeKnoraConfig = { baseURL: URL; key: string; instanceId: string; workspaceId?: string; frontendURL: URL;
+  mcp?: { endpointId: string; token: string } };
 /** Current native metadata needed to verify ownership and read consistency. */
 export type EngineDocument = { view: KnowledgeDocument; libraryId: string; readable: boolean; stamp: string; ingestOperationId?: string };
 /** Lossless administrator editing source; never used for member previews. */

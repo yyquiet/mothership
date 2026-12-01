@@ -25,9 +25,13 @@ WEKNORA_FRONTEND_URL='http://localhost:39980'
 WEKNORA_API_KEY='<空间服务 token>'
 WEKNORA_INSTANCE_ID='weknora'
 WEKNORA_WORKSPACE_ID='<原生空间数字 ID>'
+WEKNORA_MCP_ENDPOINT_ID='<只读 MCP 端点 ID>'
+WEKNORA_MCP_TOKEN='<端点一次性返回的 token>'
 ```
 
 然后运行 `./scripts/stack configure`，重新加载 Mothership。完整容器部署必须把 `WEKNORA_URL` 改为该容器可达的 gateway 地址；`WEKNORA_FRONTEND_URL` 则必须是浏览器可访问的受保护页面 origin。不要把宿主机 localhost 当成另一个容器。
+
+在 WeKnora 受管空间的 MCP 管理中创建一个专用只读端点，只允许 `list_knowledge_bases`、`search_knowledge`、`list_documents`、`read_document`。知识库范围选择该空间的全部库，后续新库即可自动进入目录；Mothership 代理按每个库的授权再次收窄。将端点 ID 和一次性 token 填入上述两项配置。端点 token 与管理 API Key 各自承担原生鉴权和受保护入口鉴权，两者只留在平台服务端，不配置到 DSH。缺少这两项时基础管理仍工作，DSH 知识工具返回不可用；两项必须同时配置。
 
 设置 `KNOWLEDGE_PROVIDER=disabled` 并重新加载可关闭功能，不删除原生资料或平台关联。上游暂时离线时主平台仍启动，知识页显示连接异常；恢复后重新读取。修改 `WEKNORA_INSTANCE_ID` 会使旧绑定不可用，应在明确迁移后处理，不能把其他引擎冒充原实例。
 
@@ -43,7 +47,7 @@ Nginx 转发浏览器 Cookie，并覆盖原始方法与 Origin 的专用请求�
 
 1. 在主平台私有配置启用 knowledge，填写受保护入口地址，暂用随机的临时 `WEKNORA_API_KEY` 启动；临时值仅用于装配入口，不会获得 WeKnora API 权限。
 2. 登录 Mothership 系统管理员账号，再打开原生受保护入口，注册配置的初始原生管理员、建立专用托管空间，并配置 Embedding 模型。
-3. 为托管空间创建前述服务 API Key，将一次性明文 token 替换主平台的临时值，填写空间 ID 并重新加载主平台。普通成员不得获得此 token。
+3. 为托管空间创建前述服务 API Key 和专用只读 MCP 端点，将一次性明文 token 填入各自配置项，替换主平台的临时值，填写空间 ID 并重新加载主平台。普通成员不得获得这些 token。
 
 未登录的 HTML 页面导航会跳转主平台 `/knowledge`；API 保留 401，权限不足保留 403。主平台退出、停用或撤销系统管理员资格后，旧浏览器 Cookie 的下一次请求被拒绝。此边界不会删除 WeKnora 内部的账号、成员关系或原生会话；运维可继续撤销对应原生权限。不得额外发布原生 app/frontend 的端口，也不能让正式入口代理绕过 gateway 直连它们。
 
@@ -88,4 +92,4 @@ docker compose --env-file deploy/private/knowledge.env -f deploy/knowledge/compo
 docker compose --env-file deploy/private/knowledge.env -f deploy/knowledge/compose.yaml stop
 ```
 
-升级只修改独立栈版本并验证适配，不要求重建主平台其他基础服务。涉及 DSH 知识工具接入的本次控制层升级，还需重建并导入匹配源码的 DSH 适配镜像；现有工作台不会自动替换镜像。不要删除独立项目的数据卷作为升级步骤。
+升级只修改独立栈版本并验证适配，不要求重建主平台其他基础服务。首次接入知识库需使用包含知识库适配的 DSH 镜像；从平台自建工具迁移到官方 MCP 只更新平台服务和端点配置，无需改 DSH 或 WeKnora 源码。普通预设通过清单中的工具修订自动重新发现；已持有旧定制 Agent 作用域的会话应重新打开，必要时重启对应工作台以释放旧工具连接。不要删除独立项目的数据卷作为升级步骤。

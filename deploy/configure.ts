@@ -68,7 +68,7 @@ export async function configure(input: Record<string, string> = {}) {
   };
   // The knowledge engine is operated independently; never add it to the required Compose services.
   for (const key of ["KNOWLEDGE_PROVIDER", "WEKNORA_URL", "WEKNORA_FRONTEND_URL", "WEKNORA_API_KEY", "WEKNORA_INSTANCE_ID",
-    "WEKNORA_WORKSPACE_ID", "WEKNORA_OIDC_CLIENT_ID", "WEKNORA_OIDC_CLIENT_SECRET"]) {
+    "WEKNORA_WORKSPACE_ID", "WEKNORA_OIDC_CLIENT_ID", "WEKNORA_OIDC_CLIENT_SECRET", "WEKNORA_MCP_ENDPOINT_ID", "WEKNORA_MCP_TOKEN"]) {
     if (values[key] !== undefined) app[key] = values[key]!;
   }
   const encode = (record: Record<string, string>) => Object.entries(record).map(([key, value]) => {

@@ -70,12 +70,12 @@ test.skipIf(!database)("manifest keeps direct and Agent knowledge tools scoped a
   const response = await f.request(f.app, "/api/runtime/manifest", { bearer: "knowledge-fixture" });
   const snapshot = await response.json() as { mcp: { id: string; kind?: string }[]; agents: { id: string; definition: AgentDefinition; mcp: { id: string; kind?: string }[] }[] };
   expect(snapshot.mcp).toEqual(expect.arrayContaining([
-    expect.objectContaining({ id: selected.version.id, kind: "knowledge" }),
-    expect.objectContaining({ id: direct.version.id, kind: "knowledge" }),
+    expect.objectContaining({ id: selected.version.id, kind: "knowledge", toolsRevision: 2 }),
+    expect.objectContaining({ id: direct.version.id, kind: "knowledge", toolsRevision: 2 }),
   ]));
   const row = snapshot.agents.find(({ id }) => id === pub.id)!;
   expect(row.definition.knowledge).toEqual([selected.version.id]);
-  expect(row.mcp).toEqual([expect.objectContaining({ id: selected.version.id, kind: "knowledge" })]);
+  expect(row.mcp).toEqual([expect.objectContaining({ id: selected.version.id, kind: "knowledge", toolsRevision: 2 })]);
   expect(JSON.stringify(snapshot)).not.toContain(selected.version.definition.knowledgeBaseId);
   const refs = await f.agents.dependencyReferences(f.actor, [selected.version.id]);
   expect(refs).toEqual(expect.arrayContaining([expect.objectContaining({ agentId: agent.id, dependencyVersionIds: [selected.version.id] })]));

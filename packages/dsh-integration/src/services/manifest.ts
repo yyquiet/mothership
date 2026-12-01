@@ -34,7 +34,8 @@ export function createManifestService({ models, skills, mcp, knowledge, agents }
     ]);
     const modelRows = unique(modelList.map(record).map(({ definition: { contextWindow }, ...row }) => ({ ...row, contextWindow })));
     const remote = ({ definition: _private, ...row }: ReturnType<typeof record>) => row;
-    const knowledgeRemote = (row: Published) => ({ ...remote(record(row)), kind: "knowledge" as const });
+    // Changing the catalog signature makes already-running MCP clients rediscover the official tool set.
+    const knowledgeRemote = (row: Published) => ({ ...remote(record(row)), kind: "knowledge" as const, toolsRevision: 2 });
     const credential = request && modelRows.length && models.runtime ? (await models.runtime(scope, request)).key : undefined;
     return {
       format: 1,

@@ -29,3 +29,14 @@ test("the protected native console shares the platform cookie hostname", () => {
   expect(knowledgeConfig(values)?.frontendURL.hostname).toBe("localhost");
   expect(() => knowledgeConfig({ ...values, WEKNORA_FRONTEND_URL: "http://other.localhost:39980" })).toThrow("hostname");
 });
+
+test("official knowledge MCP credentials are optional, server-only and configured together", () => {
+  const values = { WEKNORA_URL: "http://localhost:39980", WEKNORA_FRONTEND_URL: "http://localhost:39980", WEKNORA_API_KEY: "service-key" };
+  expect(knowledgeConfig(values)?.mcp).toBeUndefined();
+  expect(() => knowledgeConfig({ ...values, WEKNORA_MCP_ENDPOINT_ID: "endpoint" })).toThrow();
+  expect(() => knowledgeConfig({ ...values, WEKNORA_MCP_TOKEN: "private-endpoint-token" })).toThrow();
+  const configured = { ...values, WEKNORA_MCP_ENDPOINT_ID: "endpoint", WEKNORA_MCP_TOKEN: "private-endpoint-token" };
+  expect(knowledgeConfig(configured)?.mcp).toEqual({ endpointId: "endpoint", token: "private-endpoint-token" });
+  expect(() => knowledgeConfig({ ...configured, WEKNORA_MCP_ENDPOINT_ID: "../other" })).toThrow();
+  expect(() => knowledgeConfig({ ...configured, WEKNORA_MCP_TOKEN: "secret\r\nheader" })).toThrow();
+});

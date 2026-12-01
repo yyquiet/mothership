@@ -83,13 +83,18 @@ export function knowledgeConfig(input: Record<string, string | undefined> = proc
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(instanceId)) throw new Error("Invalid WEKNORA_INSTANCE_ID");
   const workspaceId = input.WEKNORA_WORKSPACE_ID;
   if (workspaceId && !/^[1-9][0-9]*$/.test(workspaceId)) throw new Error("Invalid WEKNORA_WORKSPACE_ID");
+  const endpointId = input.WEKNORA_MCP_ENDPOINT_ID, mcpToken = input.WEKNORA_MCP_TOKEN;
+  if (endpointId || mcpToken) {
+    if (!endpointId || !/^[a-zA-Z0-9_-]{1,160}$/.test(endpointId) || !mcpToken || mcpToken.length < 16 || /[\r\n\0]/.test(mcpToken))
+      throw new Error("WEKNORA_MCP_ENDPOINT_ID and WEKNORA_MCP_TOKEN must be configured together");
+  }
   const frontendURL = checkedURL(WEKNORA_FRONTEND_URL, "WEKNORA_FRONTEND_URL");
   // The native gateway checks the existing host-only platform cookie on every browser request.
   if (input.MOTHERSHIP_URL && frontendURL.hostname !== new URL(input.MOTHERSHIP_URL).hostname) {
     throw new Error("WEKNORA_FRONTEND_URL must share the MOTHERSHIP_URL hostname for protected console access");
   }
   return { baseURL: checkedURL(WEKNORA_URL, "WEKNORA_URL"), key: WEKNORA_API_KEY,
-    frontendURL, instanceId, ...(workspaceId && { workspaceId }) };
+    frontendURL, instanceId, ...(workspaceId && { workspaceId }), ...(endpointId && mcpToken ? { mcp: { endpointId, token: mcpToken } } : {}) };
 }
 
 /** Enables only the registered native frontend callback, independently of the regular account login. */
