@@ -138,7 +138,8 @@ export function startClusterApi(
               : data instanceof ArrayBuffer
                 ? connection.downstream.sendBinary(data)
                 : 0;
-          if (sent <= 0) connection.downstream.close(1013, "client cannot receive frames");
+          // -1 means Bun queued the frame; closeOnBackpressureLimit bounds that queue.
+          if (sent === 0) connection.downstream.close(1013, "client cannot receive frames");
         });
         upstream.addEventListener("close", ({ code, reason }) => {
           connection.downstream?.close(validCloseCode(code), reason);

@@ -60,22 +60,37 @@ test.each([
     });
     ws.binaryType = "arraybuffer";
     await new Promise<void>((resolve, reject) => {
-      ws.addEventListener("open", () => {
-        ws.send("001");
-        ws.send(new Uint8Array([1, 0, 255]));
-      });
-      let frames = 0;
-      ws.addEventListener("message", (event) => {
+      const frames = [
+        "001",
+        new Uint8Array([1, 0, 255]),
+        "x".repeat(512 * 1024),
+        new Uint8Array(512 * 1024).fill(7),
+        "after-snapshot",
+      ];
+      let index = 0;
+      ws.addEventListener("open", () => ws.send(frames[index]!));
+      const received = (event: MessageEvent) => {
         try {
-          if (++frames === 1) expect(event.data).toBe("001");
+          const expected = frames[index]!;
+          if (typeof expected === "string") expect(event.data).toBe(expected);
+          else expect(new Uint8Array(event.data)).toEqual(expected);
+          if (++index < frames.length) ws.send(frames[index]!);
           else {
-            expect([...new Uint8Array(event.data)]).toEqual([1, 0, 255]);
+            ws.removeEventListener("message", received);
             resolve();
           }
         } catch (error) {
           reject(error);
         }
-      });
+      };
+      ws.addEventListener("message", received);
+      ws.addEventListener(
+        "close",
+        () => {
+          if (index < frames.length) reject(new Error("proxy closed during snapshot delivery"));
+        },
+        { once: true },
+      );
       ws.addEventListener("error", () => reject(new Error("proxy connection failed")));
     });
     expect(credentials).toEqual(["test"]);

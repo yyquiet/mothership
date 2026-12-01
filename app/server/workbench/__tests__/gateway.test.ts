@@ -92,8 +92,18 @@ test("workbench preserves quiet event streams, authenticates browser connections
     socket = new Client(`ws://127.0.0.1:${port}/api/remote.mux`, { headers });
     const browser = socket;
     await new Promise<void>((resolve, reject) => {
-      browser.addEventListener("open", () => browser.send("001"), { once: true });
-      browser.addEventListener("message", ({ data }) => { expect(data).toBe("001"); resolve(); }, { once: true });
+      const frames = ["001", "session-snapshot:" + "x".repeat(3 * 1024 * 1024), "after-snapshot"];
+      let index = 0;
+      browser.addEventListener("open", () => browser.send(frames[index]!), { once: true });
+      const received = ({ data }: MessageEvent) => {
+        try {
+          expect(data).toBe(frames[index]);
+          if (++index < frames.length) browser.send(frames[index]!);
+          else { browser.removeEventListener("message", received); resolve(); }
+        } catch (error) { reject(error); }
+      };
+      browser.addEventListener("message", received);
+      browser.addEventListener("close", () => { if (index < frames.length) reject(new Error("Member WebSocket closed during snapshot delivery")); }, { once: true });
       browser.addEventListener("error", () => reject(new Error("Member WebSocket failed")), { once: true });
     });
     const close = new Promise<number>((resolve) => browser.addEventListener("close", (event) => resolve(event.code), { once: true }));

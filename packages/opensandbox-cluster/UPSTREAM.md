@@ -17,6 +17,7 @@ Cluster 是独立进程，使用自己的 Bun 锁文件和 SQLite。从此目录
 - `POST /api/v2/pools/:poolId/sandboxes` 同时支持数量和资源调度，`server_id` 可固定节点。原生单实例限制与池的容量预留分别处理；明确拒绝才释放预留，未知结果通过 attempt 元数据恢复，不盲目重发。租期由请求或池配置提供，没有应用专属的默认容量、默认时长或使用期限上限。
 - `DELETE /api/v2/sandboxes/:sandboxId/released-history` 只消费与 pool/server/provider 四元组匹配的 released 记录，不联系原生节点；服务调用不能带浏览器 Origin 或 Fetch Metadata。
 - `GET /api/v1/sandboxes/:sandboxId/ws/:port/*` 提供通用 WebSocket 帧转发，按当前绑定、租期和节点凭据限制目标。应用请求头按通用代理规则传递，剥离控制服务凭据、Cookie、跳跃头和握手专用头，不识别应用协议头名称。
+  转发较大帧时允许 Bun 在缓冲区内排队发送；只有丢帧或超过配置的缓冲上限才关闭连接，排队本身不视为断连。
 
 ## 定向节点管理
 

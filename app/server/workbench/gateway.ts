@@ -154,7 +154,8 @@ export function createWorkbench(options: {
               if (!socket) return;
               const sent = typeof data === "string" ? socket.sendText(data) :
                 data instanceof ArrayBuffer ? socket.sendBinary(data) : 0;
-              if (sent <= 0) socket.close(1013);
+              // Bun returns -1 after queuing a frame under backpressure; its configured buffer limit still applies.
+              if (sent === 0) socket.close(1013);
             });
             upstream.addEventListener("close", () => state.socket?.close(1001));
             const success = await waitForOpen(upstream);
