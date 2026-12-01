@@ -20,6 +20,8 @@ type GrantProps<Entry extends OrganizationGrantEntry> = {
   checkImpact?: (entry: Entry, organizationIds: OrganizationIds) => Promise<ResourceDependencyImpact[]>;
   /** Allows model grants to retain their scope-only HTTP contract. */
   onSave?: (entry: Entry, organizationIds: OrganizationIds) => Promise<Entry>;
+  /** Domain availability may permit revocation while temporarily rejecting added access. */
+  disabledReason?: (organizationIds: OrganizationIds) => string | undefined;
 };
 
 /** Labels the explicit organizational access policy. */
@@ -45,7 +47,7 @@ export function DependencyImpactList({ api, impacts }: { api: ResourcePageProps[
   </ul>}/>;
 }
 
-function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, path, entry: openedEntry, onClose, onSaved, checkImpact, onSave }:
+function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, path, entry: openedEntry, onClose, onSaved, checkImpact, onSave, disabledReason }:
   Omit<GrantProps<Entry>, "open" | "entry"> & { entry: Entry }) {
   // An open authorization review must never borrow a newer revision from a query refetch.
   const [entry] = useState(openedEntry);
@@ -54,11 +56,13 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
   const [impact, setImpact] = useState<ResourceDependencyImpact[]>();
   const organizations = useQuery({ queryKey: ["organizations"], queryFn: () => api<Organization[]>("/api/organizations") });
   const next = mode === "all" ? null : mode === "none" ? [] : ids;
+  const unavailable = disabledReason?.(next);
   const narrowed = isScopeReduction(entry.organizationIds, next);
   const lost = lostOrganizationIds(entry.organizationIds, next, organizations.data?.map(({ id }) => id) ?? []);
   const names = new Map(organizations.data?.map(({ id, name }) => [id, name]));
   const save = useMutation({
     mutationFn: async () => {
+      if (unavailable) throw new Error(unavailable);
       if (narrowed && impact === undefined) {
         setImpact(checkImpact ? await checkImpact(entry, next) : []);
         return;
@@ -78,10 +82,11 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
   return <WorkDrawer open title={"组织授权 · " + entry.name} onClose={onClose} submitting={save.isPending} dirty={dirty}
     footer={(close) => [
       <Button key="cancel" disabled={save.isPending} onClick={close}>取消</Button>,
-      <Button key="save" type="primary" loading={save.isPending} disabled={organizations.isPending || organizations.isError || mode === "selected" && !ids.length}
+      <Button key="save" type="primary" loading={save.isPending} disabled={!!unavailable || organizations.isPending || organizations.isError || mode === "selected" && !ids.length}
         onClick={() => save.mutate()}>{impact !== undefined ? "确认调整授权" : "保存授权"}</Button>,
     ]}>
     <Space orientation="vertical" size={16} style={{ width: "100%" }}>
+      {unavailable && <Alert type="warning" showIcon title={unavailable}/>}
       {failure && <Alert type="error" showIcon title={failure.message}
         description={save.error ? "当前授权未保存。请关闭后重新打开，核对最新组织范围再提交。" : undefined}/>}
       <Form layout="vertical" disabled={save.isPending}>

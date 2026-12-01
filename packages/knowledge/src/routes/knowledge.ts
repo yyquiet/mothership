@@ -10,7 +10,7 @@ const root = "/api/knowledge", params = t.Object({ id: uuid }), documentParams =
 const nativeId = z.string().min(1).max(160).regex(/^[a-zA-Z0-9_-]+$/), requestId = z.uuid(), revision = z.number().int().min(1);
 const textInput = { title: z.string().trim().min(1).max(500), content: z.string().min(1).max(2_000_000), requestId };
 const schemas = {
-  create: z.strictObject({ name: z.string().trim().min(1).max(120), description: z.string().max(4000).optional(), templateId: nativeId, requestId }),
+  create: z.strictObject({ name: z.string().trim().min(1).max(120), description: z.string().max(4000).optional(), templateId: nativeId.optional(), requestId }),
   associate: z.strictObject({ knowledgeBaseId: nativeId, requestId }),
   patch: z.strictObject({ revision, baseline: z.strictObject({ name: z.string(), description: z.string() }), name: z.string().trim().min(1).max(120).optional(), description: z.string().max(4000).optional() }).refine(value => value.name !== undefined || value.description !== undefined),
   organizations: z.strictObject({ revision, organizationIds: z.array(z.uuid()).max(10_000).nullable() }),
@@ -62,6 +62,7 @@ export function createKnowledgeRoutes(deps: KnowledgeDependencies, service: Retu
     .delete(root + "/:id", async ({ request, params: { id } }) => service.remove(await actor(request), id, (await input(request, schemas.revision)).revision), { params, parse: "none" })
     .post(root + "/:id/native", async ({ request, params: { id } }) => service.native(await actor(request), id), { params, parse: "none" })
     .get(root + "/:id/references", async ({ request, params: { id } }) => service.references(await actor(request), id), { params })
+    .post(root + "/:id/impact", async ({ request, params: { id } }) => { const admin = await actor(request), body = await input(request, schemas.organizations); return service.impact(admin, id, body.organizationIds, body.revision); }, { params, parse: "none" })
     .get(root + "/:id/events", async ({ request, params: { id } }) => service.history(await actor(request), id), { params })
     .get(root + "/:id/operations", async ({ request, params: { id } }) => service.operations(await actor(request), id), { params })
     .post(root + "/:id/operations/:operationId/resolve", async ({ request, params: { id, operationId } }) => service.resolveOperation(await actor(request), id, operationId, await input(request, schemas.resolve)), { params: t.Object({ id: uuid, operationId: uuid }), parse: "none" })

@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { createAgentsModule } from "@mothership/agents";
 import { createDshIntegration } from "@mothership/dsh-integration";
+import { createKnowledgeModule } from "@mothership/knowledge";
 import { createSystemPublications } from "@mothership/publications";
 import type { AgentDraft, AgentDefinition } from "@mothership/agents/contracts";
 import type { SystemResourceEntry, SystemVersion } from "@mothership/publications/contracts";
@@ -107,4 +108,19 @@ test.skipIf(!database)("knowledge call authorization uses local policy and reche
   expect(upstreamReads).toBe(0);
   revokeDuringRead = true;
   expect(await local.canUseKnowledge(f.scope, version.id, library.version.id)).toBe(false);
+});
+
+test.skipIf(!database)("knowledge grant impact preserves Agent references when the engine is unavailable", async () => {
+  const f = await setup(), library = await f.library();
+  await f.knowledge.setOrganizations(f.actor, library.entry.id, [f.scope.organizationId], library.entry.revision);
+  const agent = await f.save({ ...definition, knowledge: [library.entry.id] });
+  await f.call(`/api/agents/${agent.id}/publish`, "POST", { revision: agent.revision });
+  await f.call(`/api/agents/${agent.id}/organizations`, "PATCH", { revision: (await f.fresh(agent.id)).revision, organizationIds: [f.scope.organizationId] });
+  const offline = createKnowledgeModule({ db: database!.db, identity: f.identity, access: async () => null, config: null });
+  let healthReads = 0;
+  const resources = createAgentsModule({ db: database!.db, identity: f.identity, skills: f.knowledge, mcp: f.knowledge,
+    knowledge: { ...offline, publishedVersion: async () => { healthReads++; return null; } } });
+  const impact = await resources.dependencyImpact(f.actor, "knowledge", [library.version.id], { organizationIds: [] });
+  expect(impact).toEqual(expect.arrayContaining([expect.objectContaining({ agentId: agent.id, reason: "organization", organizationIds: [f.scope.organizationId] })]));
+  expect(healthReads).toBe(0);
 });

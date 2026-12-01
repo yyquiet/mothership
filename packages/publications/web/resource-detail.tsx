@@ -27,11 +27,11 @@ export function ResourceReferenceList({ api, references }: { api: Api; reference
 }
 
 /** Shared resource detail shell; domain pages supply their own actions and tabs. */
-export function SystemResourceDrawer({ title, subtitle, status, actions, onClose, children, open = true }: {
-  title: ReactNode; subtitle?: ReactNode; status?: ReactNode; actions?: ReactNode; onClose: () => void; children: ReactNode; open?: boolean;
+export function SystemResourceDrawer({ title, subtitle, status, actions, onClose, children, open = true, dirty = false }: {
+  title: ReactNode; subtitle?: ReactNode; status?: ReactNode; actions?: ReactNode; onClose: () => void; children: ReactNode; open?: boolean; dirty?: boolean;
 }) {
-  return <WorkDrawer open={open} size={1080} title="资源详情" onClose={onClose} className="ms-resource-drawer" footer={null}
-    mask={{ closable: true }} closable={false} extra={<Button onClick={onClose}>返回列表</Button>}>
+  return <WorkDrawer open={open} size={1080} title="资源详情" onClose={onClose} className="ms-resource-drawer" footer={null} dirty={dirty}
+    mask={{ closable: true }} closable={false} extra={close => <Button onClick={close}>返回列表</Button>}>
     <div className="ms-resource-detail-heading">
       <div className="ms-resource-detail-title">
         <Space wrap><Typography.Title level={4}>{title}</Typography.Title>{status}</Space>

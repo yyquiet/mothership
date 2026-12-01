@@ -85,6 +85,10 @@ export function createAgentImpact(resources: AgentResources & Pick<SystemPublica
       if (!dependencies) return [];
       const ids = [...new Set(refs.flatMap(({ dependencyVersionIds }) => dependencyVersionIds))];
       const previous = new Map(await Promise.all(ids.map(async (id) => {
+        if (kind === "knowledge" && resources.knowledge?.grantScope) {
+          const scope = await resources.knowledge.grantScope(actor, id, connection);
+          return [id, scope === undefined ? [] : scope] as const;
+        }
         const publication = await dependencies.publishedVersion(id, connection);
         return [id, publication ? publication.resource.organizationIds : []] as const;
       })));

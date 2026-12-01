@@ -14,6 +14,6 @@ export function createKnowledgeModule(deps: KnowledgeDependencies) {
   const service = createKnowledgeService(deps, createKnowledgeRepository(deps.db), engine);
   const runtime = createKnowledgeRuntime(deps, service);
   const plugin = createKnowledgeRoutes(deps, service, runtime);
-  const { list, currentVersion, publishedVersion, publishedForResource, visible, policyVisible, current, publishedTo, reconcile } = service;
-  return { plugin, list, currentVersion, publishedVersion, publishedForResource, visible, policyVisible, current, publishedTo, reconcile, close: runtime.close, service };
+  const { list, grantScope, currentVersion, publishedVersion, publishedForResource, visible, policyVisible, current, publishedTo, reconcile } = service;
+  return { plugin, list, grantScope, currentVersion, publishedVersion, publishedForResource, visible, policyVisible, current, publishedTo, reconcile, close: runtime.close, service };
 }

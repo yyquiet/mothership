@@ -24,6 +24,8 @@ type DependencySource = {
 export type AgentResources = { skills: DependencySource; mcp: DependencySource; knowledge?: DependencySource & {
   /** Current platform policy only; final delivery must not introduce another upstream wait. */
   policyVisible?: DependencySource["visible"];
+  /** Administrative scope reads remain independent of live content availability. */
+  grantScope?: (actor: Context["actor"], versionId: string, connection?: Connection) => Promise<OrganizationIds | undefined>;
 } };
 
 const unavailableKnowledge: DependencySource = {

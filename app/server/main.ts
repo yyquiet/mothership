@@ -57,14 +57,13 @@ const knowledge = createKnowledgeModule({ db, identity, access, config: knowledg
   authorizeAgent: (scope, agentVersionId, versionId): Promise<boolean> => agents.canUseKnowledge(scope, agentVersionId, versionId),
   dependencyReferences: (actor, versionIds, connection) => agents.dependencyReferences(actor, versionIds, connection),
   dependencyImpact: (actor, kind, versionIds, proposal) => agents.dependencyImpact(actor, kind, versionIds, proposal),
-  // v0.9.1's native callback returns to its library list, not an arbitrary library returnTo.
-  ...(knowledgeOidc && knowledgeSettings ? { nativeLaunch: async () => ({
-    url: new URL("/api/v1/auth/oidc/start", knowledgeSettings.frontendURL).href,
+  ...(knowledgeOidc && knowledgeSettings ? { nativeLaunch: async (_actor, binding) => ({
+    url: new URL(binding ? "/mothership/knowledge/" + encodeURIComponent(binding.knowledgeBaseId) : "/api/v1/auth/oidc/start", knowledgeSettings.frontendURL).href,
   }) } : {}),
 });
 const agents = createAgentsModule({ db, identity, skills, mcp, knowledge });
 const knowledgeNative = knowledgeSettings ? createKnowledgeNativeGateway({ identity, serviceKey: knowledgeSettings.key,
-  consoleOrigin: new URL(MOTHERSHIP_URL).origin, nativeOrigin: knowledgeSettings.frontendURL.origin }) : null;
+  consoleOrigin: new URL(MOTHERSHIP_URL).origin, nativeOrigin: knowledgeSettings.frontendURL.origin, oidcEnabled: !!knowledgeOidc }) : null;
 const integration = createDshIntegration({ access, models, skills, mcp, knowledge, agents });
 const domain = process.env.WORKBENCH_DOMAIN;
 const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Actor } from "@mothership/identity";
 import { createSystemPublications, PublicationError, requireSystemPublicationAdmin, type ResourceScope } from "@mothership/publications";
-import type { SystemResourceEntry, SystemPublication } from "@mothership/publications/contracts";
+import type { OrganizationIds, SystemResourceEntry, SystemPublication } from "@mothership/publications/contracts";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { KnowledgeBinding, KnowledgeEntry, KnowledgeServiceStatus, KnowledgeSource } from "../../contracts";
 import { KnowledgeError, type KnowledgeDependencies, type KnowledgeEngine } from "../types";
@@ -237,6 +237,10 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       return Promise.all(entries.map(present));
     },
     async entry(actor: Actor, id: string) { return present(await get(actor, id)); },
+    /** Administrative impact uses persisted policy even while content is unavailable or under maintenance. */
+    async grantScope(actor: Actor, versionId: string, connection?: PostgresJsDatabase) {
+      return (await store.list(actor, connection)).find(entry => entry.versions.some(version => version.id === versionId))?.organizationIds;
+    },
     async catalog(actor: Actor) {
       requireSystemPublicationAdmin(actor); const rows = await configured().catalog(), links = await repo.bindings();
       return rows.map(row => ({ ...row, linkedResourceId: links.find(link => link.instanceId === deps.config?.instanceId && link.knowledgeBaseId === row.id)?.resourceId ?? undefined }));
@@ -249,14 +253,19 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
         const entry = await assemble(actor, native.id, operation.id); await complete(operation, { resourceId: entry.id, upstreamId: native.id }); return present(entry);
       } catch (error) { await repo.updateOperation(operation.id, { status: "failed" }); throw error; }
     },
-    async create(actor: Actor, input: { name: string; description?: string; templateId: string; requestId: string }) {
+    async create(actor: Actor, input: { name: string; description?: string; templateId?: string; requestId: string }) {
       const { operation, fresh } = await start(actor, input.requestId, "create", input);
       if (!fresh && operation.status === "complete" && operation.resourceId) return present(await get(actor, operation.resourceId));
       if (!fresh && !operation.upstreamId) throw operation.status === "started" ? pending() : unknown();
       let nativeId = operation.upstreamId;
       try {
-        if (!nativeId) { const template = await configured().library(input.templateId); if (!template.supported) throw new KnowledgeError(422, "Only document knowledge bases are supported");
-          nativeId = await configured().duplicate(input.templateId); await repo.updateOperation(operation.id, { upstreamId: nativeId, status: "created" }); }
+        if (!nativeId) {
+          if (input.templateId) {
+            const template = await configured().library(input.templateId); if (!template.supported) throw new KnowledgeError(422, "Only document knowledge bases are supported");
+            nativeId = await configured().duplicate(input.templateId);
+          } else nativeId = await configured().createLibrary({ name: input.name, ...(input.description === undefined ? {} : { description: input.description }) });
+          await repo.updateOperation(operation.id, { upstreamId: nativeId, status: "created" });
+        }
         await configured().patchLibrary(nativeId, { name: input.name, ...(input.description === undefined ? {} : { description: input.description }) });
         const entry = await assemble(actor, nativeId, operation.id); await complete(operation, { resourceId: entry.id, upstreamId: nativeId }); return present(entry);
       } catch (error) { await repo.updateOperation(operation.id, { status: nativeId ? "created" : "unknown" }); throw error; }
@@ -297,6 +306,10 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       return { url: target.href };
     },
     async references(actor: Actor, id: string) { const entry = await get(actor, id); return await deps.dependencyReferences?.(actor, entry.versions.map(v => v.id)) ?? []; },
+    async impact(actor: Actor, id: string, organizationIds: OrganizationIds, revision: number) {
+      const entry = await get(actor, id, revision);
+      return await deps.dependencyImpact?.(actor, "knowledge", entry.versions.map(v => v.id), { organizationIds }) ?? [];
+    },
     async history(actor: Actor, id: string) { await get(actor, id); return store.history(actor, id); },
     async documents(actor: Actor, id: string, options: { page?: number; pageSize?: number; query?: string; status?: string }) { const state = await local(actor, id); await reconcile(); return configured().documents(state.value.knowledgeBaseId, options); },
     async preview(actor: Actor, id: string, documentId: string, cursor?: string, referenceId?: string) {

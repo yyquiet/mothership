@@ -98,14 +98,17 @@ export function KnowledgePage({ api }: { api: BrowserApi }) {
         { title: "资料状态", width: 220, render: (_, entry) => <DocumentCounts source={entry.source}/> },
         { title: "组织授权", width: 160, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
         { title: "平台访问", width: 150, render: (_, entry) => <AccessStatus entry={entry}/> },
-        { title: "操作", width: 214, fixed: "right", render: (_, entry) => <Space size={8} wrap>
+        { title: "操作", width: 224, fixed: "right", render: (_, entry) => <Space size={8} wrap>
+          <Button type="link" onClick={() => open(entry.id, "details")}>查看</Button>
           <Button type="link" onClick={() => open(entry.id, "documents")}>管理资料</Button>
           <Button type="link" disabled={nativeDisabled || entry.upstreamStatus !== "ready"} onClick={() => void openNative(entry.id)}>WeKnora ↗</Button>
           <Button type="link" disabled={!serviceConfigured} onClick={() => setGrant({ ...entry, name: knowledgeName(entry) })}>授权</Button>
+          <Button type="link" danger={entry.enabled} disabled={!serviceConfigured || !entry.enabled && (!serviceReady || entry.upstreamStatus !== "ready" || entry.maintenance)}
+            onClick={() => setPending({ entry, action: entry.enabled ? "disable" : "enable" })}>{entry.enabled ? "停用" : "启用"}</Button>
         </Space> },
       ]}/>
     {workspace && <KnowledgeWorkspace key={workspace.id} api={api} resourceId={workspace.id} initialTab={workspace.tab}
-      hidden={!!grant || !!pending || !!creating} serviceConfigured={serviceConfigured} serviceReady={serviceReady} nativeDisabled={nativeDisabled}
+      hidden={!!grant || !!creating} serviceConfigured={serviceConfigured} serviceReady={serviceReady} nativeDisabled={nativeDisabled}
       onClose={() => setWorkspace(undefined)} onGrant={entry => setGrant({ ...entry, name: knowledgeName(entry) })}
       onAction={(entry, action) => setPending({ entry, action })} onNative={id => void openNative(id)}/>}
     {creating && <LibraryCreateDrawer api={api} mode={creating} onClose={() => setCreating(undefined)} nativeDisabled={nativeDisabled} serviceReady={serviceReady}

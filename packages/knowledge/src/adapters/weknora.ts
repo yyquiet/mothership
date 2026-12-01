@@ -78,6 +78,7 @@ export function createWeKnoraEngine(config: WeKnoraConfig): KnowledgeEngine {
       throw invalid();
     },
     async library(id) { const value = library((await request(`/api/v1/knowledge-bases/${pathId(id)}`)).data); if (value.id !== id) throw invalid(); return value; },
+    async createLibrary(input) { const created = library((await request("/api/v1/knowledge-bases", json("POST", { ...input, type: "document" }))).data); if (!created.supported) throw invalid(); return created.id; },
     async patchLibrary(id, patch) { await request(`/api/v1/knowledge-bases/${pathId(id)}`, json("PATCH", patch)); },
     async duplicate(id) { const result = await request(`/api/v1/knowledge-bases/${pathId(id)}/duplicate`, json("POST"));
       const parsed = z.object({ source_id: z.literal(id), target_id: z.string(), knowledge_base: librarySchema }).safeParse(result.data);

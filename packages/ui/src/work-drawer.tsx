@@ -2,7 +2,7 @@ import { Button, Drawer, Form, Modal, type ButtonProps, type DrawerProps } from 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePageLeaveRegistration } from "./page-leave-guard";
 
-type WorkDrawerProps = Omit<DrawerProps, "onClose" | "footer"> & {
+type WorkDrawerProps = Omit<DrawerProps, "onClose" | "footer" | "extra"> & {
   onClose: () => void;
   onSubmit?: () => void;
   submitText?: ReactNode;
@@ -16,11 +16,13 @@ type WorkDrawerProps = Omit<DrawerProps, "onClose" | "footer"> & {
   /** Shares confirmation ownership with domain-specific close dialogs. */
   navigationConfirming?: boolean;
   footer?: ReactNode | ((close: () => void) => ReactNode);
+  /** Header actions use the same pending and unsaved-input guard as footer dismissal. */
+  extra?: ReactNode | ((close: () => void) => ReactNode);
 };
 
 /** Shared work surface: fixed actions, responsive width, and explicit dismissal of unsaved input. */
 export function WorkDrawer({ onClose, onSubmit, submitText = "保存", submitting = false, submitButtonProps, cancelButtonProps,
-  dirty, navigationDirty, navigationConfirming, footer, children, size = 560, className, styles, ...props }: WorkDrawerProps) {
+  dirty, navigationDirty, navigationConfirming, footer, extra, children, size = 560, className, styles, ...props }: WorkDrawerProps) {
   const [formDirty, setFormDirty] = useState(false);
   const [closing, setClosing] = useState(false);
   const [modal, holder] = Modal.useModal();
@@ -46,6 +48,7 @@ export function WorkDrawer({ onClose, onSubmit, submitText = "保存", submittin
       styles={{ ...styles, wrapper: { maxWidth: "100vw", ...(typeof styles === "object" ? styles.wrapper : {}) } }}
       mask={props.mask ?? { closable: !submitting }} closable={!submitting && props.closable !== false}
       keyboard={!submitting && props.keyboard !== false} onClose={close}
+      extra={typeof extra === "function" ? extra(close) : extra}
       footer={actions === null ? null : <div className="ms-work-drawer-footer">{actions}</div>}>
       <Form.Provider onFormChange={(_, { changedFields }) => {
         if (changedFields.some(field => field.touched)) setFormDirty(true);

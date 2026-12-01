@@ -3,6 +3,17 @@ map $http_upgrade $native_connection_upgrade {
     '' close;
 }
 
+# The bridge observes only this callback's outcome, never the native credentials in its fragment.
+map "$uri:$upstream_http_location" $native_oidc_result {
+    default "";
+    "~^/api/v1/auth/oidc/callback:.*#oidc_result=" success;
+    "~^/api/v1/auth/oidc/callback:" error;
+}
+map "$cookie_ms_knowledge_launch:$native_oidc_result" $native_result_cookie {
+    default "";
+    "~^(?<ms_launch_id>[a-f0-9-]{36}):(?<ms_launch_outcome>success|error)$" "ms_knowledge_result=$ms_launch_id:$ms_launch_outcome; Path=/mothership/knowledge/; Max-Age=90; SameSite=Lax";
+}
+
 # Only an HTML page navigation may lead to the console login; API callers keep their 401.
 map "$request_method:$http_accept:$uri" $native_browser_navigation {
     default 0;
@@ -30,6 +41,19 @@ server {
         proxy_read_timeout 10s;
     }
 
+    location ^~ /mothership/knowledge/ {
+        set $native_original_method $request_method;
+        set $native_original_origin $http_origin;
+        auth_request /_mothership_native_authorize;
+        auth_request_set $native_login_url $upstream_http_x_mothership_login;
+        error_page 401 = @native_unauthorized;
+        proxy_pass ${MOTHERSHIP_AUTH_ORIGIN}/api/knowledge-native/open/;
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header Authorization "";
+        proxy_buffering off;
+        add_header Cache-Control "no-store" always;
+    }
+
     location / {
         # Preserve these before auth_request creates its own GET subrequest.
         set $native_original_method $request_method;
@@ -48,6 +72,7 @@ server {
         proxy_buffering off;
         proxy_read_timeout 600s;
         add_header Cache-Control "no-store" always;
+        add_header Set-Cookie $native_result_cookie always;
     }
 
     location @native_unauthorized {

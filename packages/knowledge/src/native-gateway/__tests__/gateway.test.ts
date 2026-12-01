@@ -125,6 +125,8 @@ describe.skipIf(!url)("native gateway with real identity sessions", () => {
       fetch: request => activeGateway?.handle(request) ?? new Response(null, { status: 503 }) });
     const frontend = Bun.serve({ hostname: "0.0.0.0", port: 0, async fetch(request) {
       forwarded++;
+      const url = new URL(request.url);
+      if (url.pathname === "/api/v1/auth/oidc/callback") return new Response(null, {status:302,headers:{Location:nativeOrigin+(url.searchParams.has("error")?"/#oidc_error=denied":"/#oidc_result=fixture")}});
       return Response.json({ method: request.method, body: await request.text(), path: new URL(request.url).pathname });
     } });
     const docker = async (...args: string[]) => {
@@ -143,7 +145,7 @@ describe.skipIf(!url)("native gateway with real identity sessions", () => {
       const port = Number((await docker("port", container, "80/tcp")).split(":").at(-1));
       const address = `http://127.0.0.1:${port}`;
       const browserOrigin = `http://localhost:${port}`;
-      activeGateway = createKnowledgeNativeGateway({ identity, serviceKey, consoleOrigin, nativeOrigin: browserOrigin });
+      activeGateway = createKnowledgeNativeGateway({ identity, serviceKey, consoleOrigin, nativeOrigin: browserOrigin, oidcEnabled: true });
       cookie = await signIn("native-gate@example.test");
       let ready = false;
       for (let attempt = 0; attempt < 40; attempt++) {
@@ -162,6 +164,20 @@ describe.skipIf(!url)("native gateway with real identity sessions", () => {
       expect((await send("/api/v1/auth/me", { headers: { Authorization: "Bearer retained-native-jwt" } })).status).toBe(401);
       expect(forwarded).toBe(before);
       expect((await send("/api/v1/auth/me", { headers: { Cookie: cookie } })).status).toBe(200);
+      const beforeLaunch = forwarded;
+      const libraryId = "9b541cf8-46c3-4f90-9917-fd98ed834491";
+      const launch = await send("/mothership/knowledge/" + libraryId, { headers: { Cookie: cookie } });
+      expect(launch.status).toBe(200);
+      expect(await launch.text()).toContain("/platform/knowledge-bases/" + libraryId);
+      expect(forwarded).toBe(beforeLaunch);
+      expect((await send("/mothership/knowledge/" + libraryId)).status).toBe(401);
+      const launchCookie = launch.headers.getSetCookie().find(value => value.startsWith("ms_knowledge_launch="))?.split(";")[0];
+      expect(launchCookie).toBeDefined();
+      const callbackCookie = cookie + "; " + launchCookie;
+      const success = await send("/api/v1/auth/oidc/callback?code=fixture", {headers:{Cookie:callbackCookie}});
+      expect(success.headers.getSetCookie().join(";")).toContain(launchCookie!.replace("ms_knowledge_launch=", "ms_knowledge_result=") + ":success");
+      const failure = await send("/api/v1/auth/oidc/callback?error=denied", {headers:{Cookie:callbackCookie}});
+      expect(failure.headers.getSetCookie().join(";")).toContain(launchCookie!.replace("ms_knowledge_launch=", "ms_knowledge_result=") + ":error");
       const accepted = await send("/api/v1/knowledge-bases", { method: "POST", body: "test-body", headers: { Cookie: cookie, Origin: browserOrigin } });
       expect(accepted.status).toBe(200);
       expect(await accepted.json()).toEqual({ method: "POST", body: "test-body", path: "/api/v1/knowledge-bases" });

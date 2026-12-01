@@ -10,6 +10,17 @@ function fixture(handler: (request: Request) => Response | Promise<Response>) {
 }
 const json = (data: unknown, extra = {}) => Response.json({ success: true, data, ...extra });
 describe("fixed WeKnora HTTP boundary", () => {
+  test("creates an empty document library using native defaults without copying a template", async () => {
+    let input: unknown;
+    const engine = fixture(async request => {
+      expect(new URL(request.url).pathname).toBe("/api/v1/knowledge-bases");
+      expect(request.method).toBe("POST");
+      input = await request.json();
+      return json(kb("native-default"));
+    });
+    expect(await engine.createLibrary({ name: "Default library", description: "Description" })).toBe("native-default");
+    expect(input).toEqual({ name: "Default library", description: "Description", type: "document" });
+  });
   test("reads paginated catalog, exposes only safe current configuration and owned workspace", async () => {
     const engine = fixture(request => {
       expect(request.headers.get("X-API-Key")).toBe("private-key");

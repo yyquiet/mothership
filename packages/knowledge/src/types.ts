@@ -18,6 +18,8 @@ export type EngineMatch = { id: string; documentId: string; libraryId: string; c
 export interface KnowledgeEngine {
   catalog(): Promise<KnowledgeSource[]>;
   library(id: string): Promise<KnowledgeSource>;
+  /** Creates an empty document library, leaving all processing defaults to the engine. */
+  createLibrary(input: { name: string; description?: string }): Promise<string>;
   patchLibrary(id: string, patch: { name?: string; description?: string }): Promise<void>;
   duplicate(id: string): Promise<string>;
   documents(id: string, options?: { page?: number; pageSize?: number; query?: string; status?: string }): Promise<KnowledgeDocumentPage>;
