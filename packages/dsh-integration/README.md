@@ -38,6 +38,38 @@ docker run --rm --entrypoint node \
 
 知识库清单行带 `kind: knowledge`，通过独立的 `/api/runtime/knowledge/:versionId` 只读 MCP 调用。定制 Agent 的 `knowledge` 固定绑定版本，和普通 MCP 分开校验；未选中的库不会进入它的系统资源作用域。上游 API Key、原生库 ID 和管理凭据不写入清单。启用此能力需重建匹配源码的适配镜像，已有实例不会因控制层升级自动换镜像。
 
+## 资源与用量插件
+
+`@mothership/dsh-resources` 使用原生 `sidebar.panellist` 和 `main` 扩展增加「资源与用量」，保留原生侧栏、折叠按钮、会话和模型选择。默认显示当前组织的授权模型和本人跨组织共享的额度、本周期实际消费、输入/输出 Tokens、请求数及待结算数量；Skills、MCP、Agents 分别支持搜索和只读详情。Skill 预览原始文本文件，MCP 查看已发布工具定义，Agent 查看指令及精确版本依赖。详情版本切换只改变预览，不升级或安装资源、不修改当前会话。
+
+列表展示用途、发布版本、MCP 已发布工具数量及 Agent 的 Skill/MCP 依赖数量；这些信息来自所展示的已授权版本。详情保留资源标识、来源、版本和使用范围，模型没有用途字段时展示已声明能力。
+
+展示查询走工作台浏览器 origin 下的 `/_mothership/resources/catalog`、`/usage`、`/items/:id` 与 `/items/:id/file`。这些只读接口由控制层工作台网关直接处理，使用签发时的 HttpOnly 浏览器工作台会话核验账号、组织、成员和实例，返回前再次检查身份和实例。请求中不能指定其他账号或组织，沙盒运行凭据不获得查询本人跨组织用量的权限。服务端不把原始 manifest、模型供应商地址或密钥、MCP 连接配置传给浏览器。
+
+目录只列当前授权发布和有效 Agent 的固定依赖版本；旧模型配置修订在新修订生效后不能继续当作原版本查看。客户端每 15 秒复核目录及版本授权，最长展示租期为 30 秒；断连立即清掉资源正文，租期到期隐藏旧清单与金额。访问被拒绝则清除全部展示数据。用量单次请求最多等待 120 秒，展示仍依赖目录租期，断连、身份变化和失权会取消读取。额度和用量分别报告失败，读取消费日志失败不隐藏仍可取得的额度。两者跨上海自然月时重新对齐周期，实际消费只来自用量报表，不用额度计数代替。
+
+企业资源配置存在时自动装载此插件，不受 `MOTHERSHIP_DSH_APPEARANCE=false` 影响。插件复用原生 React 和外观主题；关闭外观时退回原生主题变量。它不展示无运行时证据的逐资源同步或会话加载标记。升级后需重建并导入镜像，按现有工作台维护流程重建实例；仅更新控制层或重启旧镜像不会安装客户端插件。
+
+真实镜像启动与客户端模块探针：
+
+```sh
+docker run --rm --entrypoint node \
+  -v "$PWD/packages/dsh-integration/__tests__/runtime-resource-viewer.mjs:/probe.mjs:ro" \
+  mothership-dsh:0.1.0 /probe.mjs
+docker run --rm --entrypoint node \
+  -v "$PWD/packages/dsh-integration/__tests__/runtime-resource-viewer.mjs:/probe.mjs:ro" \
+  mothership-dsh:0.1.0 /probe.mjs --disabled-appearance
+```
+
+本地交互验证：
+
+```sh
+docker build -t mothership-dsh:resources-dev -f packages/dsh-integration/image/Dockerfile .
+bun app/server/workbench/__tests__/resource-viewer.preview.ts
+```
+
+它启动独立的 `mothership-dsh:resources-dev` 容器和真实工作台网关，使用虚构资源与统计，不连接用户实例或生产数据。默认入口 `http://127.0.0.1:4179/open`，首次启动等待 DSH 就绪后重新打开。`DSH_RESOURCE_PREVIEW_IMAGE` 可指定测试镜像，`DSH_RESOURCE_PREVIEW_PORT` 可指定入口端口；退出进程会删除它创建的 `mothership-dsh-resources-preview` 容器。验证材料位于 `__tests__/`，不属于生产入口。
+
 企业模型清单为当前工作台自动下发代理凭据，服务端映射到真实的 LiteLLM 受限虚拟 Key，仅能访问本账号、本组织和当前工作台已授权的模型；共享同一平台账号的费用预算。原生 LiteLLM Key 只保存在服务端，沙盒凭据不能直连 LiteLLM 绕过权限及计费归属校验。模型调用仍经控制层核验当前成员和工作台状态，再转给 LiteLLM。暂停、撤权或轮换后旧 Key 失效，个人第三方模型配置保持原生行为。供应商密钥和网关主密钥不进入沙盒；更新此能力需重建并导入 DSH 镜像，已有工作台在安排重启后加载新适配。
 
 模型复用 DSH 的 pi-ai 适配器，构建时从固定发行版随包的源码打包模型配置解析器；升级 DSH 时运行上述真实镜像测试。Skill 原始文件按版本下载和校验摘要，安装到独立于个人设置的目录；同名不同版本各有目录。定制 Agent 的作用域只挂载发布时固定的系统 Skill/MCP，普通和个人预设加载当前直接授权目录，个人资源维持原生设置。预设声明只传版本 ID，运行插件从进程环境读取平台连接凭据，不把 bearer 序列化到浏览器。MCP 冷启动允许 75 秒，覆盖平台工具沙盒启动与握手预算。工作台以原生设置保存首个可用网关默认模型，并替换失效的企业默认模型；个人模型、仍可用的默认模型，以及既有会话记录的模型选择都保留。

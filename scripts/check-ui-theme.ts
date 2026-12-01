@@ -1,11 +1,12 @@
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const paths = ["app/web/src/**/*.{ts,tsx,css}", "packages/*/web/**/*.{ts,tsx,css}", "packages/ui/src/**/*.{ts,tsx,css}"];
+const paths = ["app/web/src/**/*.{ts,tsx,css}", "packages/*/web/**/*.{ts,tsx,css}", "packages/ui/src/**/*.{ts,tsx,css}",
+  "packages/dsh-integration/image/resources/**/*.{mjs,css}"];
 const failures: string[] = [];
 for (const pattern of paths) {
   for await (const path of new Bun.Glob(pattern).scan({ cwd: root })) {
-    if (path.startsWith("packages/opensandbox-cluster/") || path === "packages/ui/src/theme.ts") continue;
+    if (path.startsWith("packages/opensandbox-cluster/") || path.includes("/dist/") || path === "packages/ui/src/theme.ts") continue;
     const source = await Bun.file(root + path).text();
     for (const [index, line] of source.split("\n").entries()) {
       // This checks palette ownership; it does not replace browser contrast or layout review.

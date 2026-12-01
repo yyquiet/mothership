@@ -1,0 +1,324 @@
+import { dshUsageRequestTimeoutMs } from "../../contracts.ts";
+
+const pollInterval = 15_000;
+const leaseLimit = 30_000;
+const emptyDetail = { stack: [], detail: null, detailStatus: "idle", filePath: null, file: null, fileStatus: "idle" };
+const emptyUsage = { usage: null, usageStatus: "idle" };
+const emptyData = { catalog: null, ...emptyUsage, ...emptyDetail };
+
+function hasVersion(catalog, { id, versionId }) {
+  return catalog?.resources.some(resource => resource.id === id && resource.versions.some(version => version.versionId === versionId));
+}
+
+function previousPeriod(usage, catalog) {
+  return usage && Date.parse(usage.period.end) <= Date.parse(catalog.updatedAt);
+}
+
+/** Owns the in-memory display lease, request lifetimes, and exact-version navigation for one plugin instance. */
+export function createResourceViewerState({
+  api, now = () => performance.now(), setTimer = setTimeout, clearTimer = clearTimeout,
+}) {
+  let snapshot = { status: "loading", refreshing: false, notice: null, ...emptyData };
+  let expiredSnapshot;
+  let active = false;
+  let visible = true;
+  let online = true;
+  let connection;
+  let connectionSeen = false;
+  let disposed = false;
+  let expiresAt = 0;
+  let expiryTimer;
+  let pollTimer;
+  const requests = new Map();
+  const subscribers = new Set();
+
+  const current = () => snapshot.stack.at(-1);
+  const isOpen = () => !disposed && active && visible;
+  const isConnected = () => online && (!connectionSeen || connection !== undefined);
+  const canRead = () => isOpen() && isConnected() && snapshot.status !== "denied";
+  const hasLease = () => snapshot.catalog !== null && now() < expiresAt;
+  const hasExpiredLease = () => snapshot.catalog !== null && !hasLease();
+  const canOpen = () => canRead() && hasLease() && snapshot.status === "ready";
+
+  function replace(next) {
+    snapshot = next;
+    expiredSnapshot = undefined;
+    for (const listener of subscribers) listener();
+  }
+
+  function publish(patch) {
+    replace({ ...snapshot, ...patch });
+  }
+
+  function getSnapshot() {
+    if (!hasExpiredLease()) return snapshot;
+    // Reads can run before a delayed timer. React needs the same sanitized object until the store changes.
+    return expiredSnapshot ??= { ...snapshot, ...emptyData, status: isConnected() ? "loading" : "offline", notice: null };
+  }
+
+  function cancel(channel) {
+    const request = requests.get(channel);
+    if (!request) return;
+    requests.delete(channel);
+    clearTimer(request.timer);
+    request.controller.abort();
+  }
+
+  function cancelAll() {
+    for (const channel of requests.keys()) cancel(channel);
+  }
+
+  function clearDetails() {
+    cancel("detail");
+    cancel("file");
+    return emptyDetail;
+  }
+
+  function purge() {
+    cancel("usage");
+    clearTimer(expiryTimer);
+    expiresAt = 0;
+    clearDetails();
+    return emptyData;
+  }
+
+  function deny() {
+    cancelAll();
+    clearTimer(pollTimer);
+    publish({ ...purge(), status: "denied", refreshing: false, notice: null });
+  }
+
+  function disconnect() {
+    cancelAll();
+    clearTimer(pollTimer);
+    const retained = hasLease();
+    publish({ ...(retained ? clearDetails() : purge()), status: retained ? "stale" : "offline",
+      refreshing: false, notice: null,
+      ...(retained && snapshot.usageStatus === "loading" && { usageStatus: snapshot.usage ? "ready" : "error" }) });
+  }
+
+  // Each channel owns the right to publish its result. Abort alone cannot stop a completed or uncooperative read.
+  function request(channel, args, succeed, fail) {
+    cancel(channel);
+    const controller = new AbortController();
+    const pending = { controller, startedAt: now(), refreshUsage: false };
+    const finish = (error, data) => {
+      if (requests.get(channel) !== pending) return;
+      requests.delete(channel);
+      clearTimer(pending.timer);
+      if (error?.status === 401 || error?.status === 403) deny();
+      else if (channel !== "catalog" && hasExpiredLease()) expire();
+      else if (error) fail(error);
+      else succeed(data, pending);
+    };
+    requests.set(channel, pending);
+    pending.timer = setTimer(() => {
+      controller.abort();
+      finish({ transport: true });
+    }, channel === "usage" ? dshUsageRequestTimeoutMs : leaseLimit);
+    api[channel](args, controller.signal).then(data => finish(null, data), finish);
+    return pending;
+  }
+
+  function expire() {
+    if (!snapshot.catalog) return;
+    const remaining = expiresAt - now();
+    if (remaining > 0) {
+      // Timer delays can be truncated to whole milliseconds and fire before the monotonic deadline.
+      clearTimer(expiryTimer);
+      expiryTimer = setTimer(expire, Math.ceil(remaining));
+      return;
+    }
+    const next = getSnapshot();
+    purge();
+    replace(next);
+  }
+
+  function poll() {
+    clearTimer(pollTimer);
+    if (!canRead()) return;
+    pollTimer = setTimer(() => {
+      poll();
+      readCatalog();
+    }, pollInterval);
+  }
+
+  function readUsage(retryPrevious = true) {
+    if (!canOpen() || requests.has("usage")) return;
+    publish({ usageStatus: "loading" });
+    request("usage", undefined, usage => {
+      if (!canOpen()) return;
+      if (!previousPeriod(usage, snapshot.catalog)) {
+        publish({ usage, usageStatus: "ready" });
+      } else if (retryPrevious) {
+        // A catalog can cross the month boundary while the first usage response is still in flight.
+        publish({ usage: null });
+        readUsage(false);
+      } else {
+        publish({ usage: null, usageStatus: "error" });
+      }
+    }, error => {
+      publish({ usage: null, usageStatus: "error", ...(error.transport ? clearDetails() : {}) });
+    });
+  }
+
+  function catalogFailed(error) {
+    cancel("usage");
+    if (error.status === 404 || error.invalid) {
+      publish({ ...purge(), status: "unavailable", refreshing: false, notice: null });
+    } else {
+      const retained = hasLease();
+      publish({ ...(retained ? clearDetails() : purge()), status: retained ? "stale" : "offline",
+        refreshing: false, notice: null,
+        ...(retained && snapshot.usageStatus === "loading" && { usageStatus: snapshot.usage ? "ready" : "error" }) });
+    }
+  }
+
+  function acceptCatalog(catalog, pending) {
+    const deadline = pending.startedAt + Math.min(catalog.leaseMs, leaseLimit);
+    if (now() >= deadline) {
+      catalogFailed({ transport: true });
+      return;
+    }
+    const previous = snapshot.catalog?.context;
+    const changed = previous && (previous.workspaceId !== catalog.context.workspaceId ||
+      previous.organizationId !== catalog.context.organizationId || previous.accountName !== catalog.context.accountName);
+    const previousLeaseExpired = hasExpiredLease();
+    const newPeriod = previousPeriod(snapshot.usage, catalog);
+    const shouldReadUsage = pending.refreshUsage || changed || previousLeaseExpired || newPeriod || snapshot.status !== "ready";
+    let updates = {};
+    if (changed || previousLeaseExpired) {
+      updates = { ...purge(), notice: null };
+    } else if (snapshot.stack.some(target => !hasVersion(catalog, target))) {
+      updates = { ...clearDetails(), notice: "revoked" };
+    }
+    if (newPeriod) {
+      cancel("usage");
+      Object.assign(updates, emptyUsage);
+    }
+    clearTimer(expiryTimer);
+    expiresAt = deadline;
+    expiryTimer = setTimer(expire, deadline - now());
+    publish({ ...updates, status: "ready", catalog, refreshing: false });
+    if (shouldReadUsage) readUsage();
+  }
+
+  function readCatalog(refreshUsage = false) {
+    if (!canRead()) return;
+    let pending = requests.get("catalog");
+    if (!pending) {
+      publish({ refreshing: true });
+      pending = request("catalog", undefined, acceptCatalog, catalogFailed);
+    }
+    pending.refreshUsage ||= refreshUsage;
+  }
+
+  function restart() {
+    if (snapshot.status === "denied") return;
+    cancelAll();
+    publish({ ...purge(), status: isConnected() ? "loading" : "offline", refreshing: false, notice: null });
+    poll();
+    readCatalog(true);
+  }
+
+  function moveTo(stack) {
+    const target = stack.at(-1);
+    if (!canOpen() || !stack.every(item => hasVersion(snapshot.catalog, item))) return;
+    publish({ ...clearDetails(), stack, detailStatus: "loading", notice: null });
+    request("detail", target, detail => {
+      if (!canOpen() || !hasVersion(snapshot.catalog, target)) return;
+      publish({ detail, detailStatus: "ready" });
+      const files = detail.files ?? [];
+      const initialFile = files.find(file => file.path === "SKILL.md") ?? files[0];
+      if (initialFile) openFile(initialFile.path);
+    }, error => {
+      if (error.status === 404) revokeDetail();
+      else if (error.transport) catalogFailed(error);
+      else publish({ detailStatus: "error" });
+    });
+  }
+
+  function revokeDetail() {
+    const { id, versionId } = current();
+    const resources = snapshot.catalog.resources.flatMap(resource => {
+      if (resource.id !== id) return [resource];
+      // The default summary contains the revoked version's description. A fresh catalog supplies its replacement.
+      if (resource.versionId === versionId) return [];
+      return [{ ...resource, versions: resource.versions.filter(version => version.versionId !== versionId) }];
+    });
+    const refreshUsage = requests.get("catalog")?.refreshUsage;
+    cancel("catalog");
+    publish({ ...clearDetails(), catalog: { ...snapshot.catalog, resources }, notice: "revoked" });
+    readCatalog(refreshUsage);
+  }
+
+  function openFile(path) {
+    const target = current();
+    if (!canOpen() || !target || !snapshot.detail?.files?.some(file => file.path === path)) return;
+    publish({ file: null, filePath: path, fileStatus: "loading" });
+    request("file", { ...target, path }, file => {
+      if (canOpen() && hasVersion(snapshot.catalog, target)) publish({ file, fileStatus: "ready" });
+    }, error => {
+      if (error.status === 404) revokeDetail();
+      else if (error.transport) catalogFailed(error);
+      else publish({ file: null, fileStatus: "error" });
+    });
+  }
+
+  return {
+    getSnapshot,
+    subscribe(listener) {
+      subscribers.add(listener);
+      return () => subscribers.delete(listener);
+    },
+    setActive(value) {
+      if (disposed || active === value) return;
+      active = value;
+      restart();
+    },
+    setVisible(value) {
+      if (disposed || visible === value) return;
+      visible = value;
+      restart();
+    },
+    setOnline(value) {
+      if (disposed || online === value) return;
+      online = value;
+      if (snapshot.status === "denied") return;
+      if (isConnected()) restart();
+      else disconnect();
+    },
+    setConnection(generation) {
+      if (disposed || connection === generation) return;
+      connection = generation;
+      connectionSeen ||= generation !== undefined;
+      if (snapshot.status === "denied") return;
+      if (isConnected()) restart();
+      else disconnect();
+    },
+    refresh: () => readCatalog(true),
+    refreshUsage: () => readUsage(),
+    open(id, versionId) { moveTo([{ id, versionId }]); },
+    openVersion(versionId) {
+      const target = current();
+      if (target) moveTo([...snapshot.stack.slice(0, -1), { id: target.id, versionId }]);
+    },
+    openDependency(id, versionId) {
+      if (current()) moveTo([...snapshot.stack, { id, versionId }]);
+    },
+    back() {
+      if (snapshot.stack.length > 1) moveTo(snapshot.stack.slice(0, -1));
+    },
+    retryDetail() { if (current()) moveTo(snapshot.stack); },
+    close() { publish(clearDetails()); },
+    openFile,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      cancelAll();
+      clearTimer(pollTimer);
+      publish({ ...purge(), status: "loading", refreshing: false, notice: null });
+      subscribers.clear();
+    },
+  };
+}

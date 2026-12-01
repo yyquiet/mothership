@@ -1,5 +1,5 @@
 import type { Actor } from "@mothership/identity";
-import type { BudgetPeriod, QuotaAccount } from "../../contracts";
+import type { BudgetPeriod, QuotaAccount, QuotaAllowance } from "../../contracts";
 import type { LiteLlmClient } from "../adapters/gateway";
 import { GatewayError, type GatewayDirectory } from "../gateway-types";
 import type { AccountRow, createGatewayRepository } from "../repositories/gateway";
@@ -42,15 +42,19 @@ export function createGatewayQuotas(repository: Repository, client: LiteLlmClien
     if ("error" in outcome) throw outcome.error;
     return outcome.result;
   }
-  async function dto(accountId: string, spent: number): Promise<QuotaAccount> {
+  /** Retrieves the current budget and reset state without consulting spend logs. */
+  async function allowance(accountId: string): Promise<QuotaAllowance> {
     const person = await directory.account(accountId);
     if (!person) throw new GatewayError(404, "账号不存在。");
     return withAccount(accountId, async ({ row, budget, used, period }) => ({
       id: row.id, accountId, name: person.name, email: person.email, organizations: person.organizations,
-      budget, configuredBudget: row.budget === null ? null : Number(row.budget), used, spent, remaining: Math.max(0, budget - used),
+      budget, configuredBudget: row.budget === null ? null : Number(row.budget), used, remaining: Math.max(0, budget - used),
       paused: row.paused, resetCount: row.resetCount, resetAt: row.resetAt?.toISOString() ?? null,
       nextResetAt: period.nextResetAt, syncError: row.syncError,
     }));
+  }
+  async function dto(accountId: string, spent: number): Promise<QuotaAccount> {
+    return { ...await allowance(accountId), spent };
   }
   async function actualSpend(accountId?: string) {
     const period = budgetPeriod();
@@ -72,7 +76,7 @@ export function createGatewayQuotas(repository: Repository, client: LiteLlmClien
     if (failed) throw new GatewayError(503, "预算规则已保存，部分账号同步失败；请刷新并重试同步。");
   }
   return {
-    withAccount,
+    withAccount, allowance,
     async list(actor: Actor) {
       const [people, organizations, settings, spend] = await Promise.all([
         directory.accounts(actor), directory.organizations(actor), repository.settings(), actualSpend(),

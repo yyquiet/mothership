@@ -91,6 +91,7 @@ export async function prepareManaged(origin, credential, consoleUrl, appearance 
       { insert: [
         ...(appearance ? [{ id: "mothership-appearance", name: "/opt/mothership/appearance/host.mjs", config: consoleOrigin ? { consoleUrl: consoleOrigin } : {} }] : []),
         ...(resources ? [{ id: "mothership-managed-resources", name: "/opt/mothership/runtime-sync.mjs", config: { root } }] : []),
+        ...(resources ? [{ id: "mothership-resource-viewer", name: "/opt/mothership/resources/host.mjs" }] : []),
       ] },
     ]), { mode: 0o400 });
     return { root, overlay, status };

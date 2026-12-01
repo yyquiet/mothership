@@ -1,0 +1,76 @@
+import { dshResourceViewerPath } from "../../contracts.ts";
+
+const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const textFields = (value, keys) => isRecord(value) && keys.every(key => typeof value[key] === "string");
+const numberFields = (value, keys) => isRecord(value) && keys.every(key => Number.isFinite(value[key]));
+const listOf = (value, validate) => Array.isArray(value) && value.every(validate);
+const optionalCounts = value => ["toolCount", "skillCount", "mcpCount"].every(key => value[key] === undefined ||
+  Number.isSafeInteger(value[key]) && value[key] >= 0);
+
+const isVersion = value => textFields(value, ["versionId", "name"]) && numberFields(value, ["number"]) && typeof value.current === "boolean";
+const isResource = value => isVersion(value) && textFields(value, ["id", "key", "description"]) &&
+  ["model", "skill", "mcp", "agent"].includes(value.kind) && ["direct", "agent"].includes(value.access) &&
+  listOf(value.versions, isVersion) && value.versions.some(version => version.versionId === value.versionId) && optionalCounts(value) &&
+  ["supportsTools", "supportsImages"].every(key => value[key] === undefined || typeof value[key] === "boolean");
+const isCatalog = value => textFields(value, ["updatedAt"]) && numberFields(value, ["leaseMs"]) && value.leaseMs > 0 &&
+  textFields(value.context, ["workspaceId", "organizationId", "organizationName", "accountName"]) && listOf(value.resources, isResource);
+const isTotals = value => numberFields(value, ["spend", "inputTokens", "outputTokens", "requests", "pending"]);
+const isBucket = value => textFields(value, ["id", "name"]) && isTotals(value);
+const isQuota = value => numberFields(value, ["budget", "used", "remaining", "resetCount"]) && textFields(value, ["nextResetAt"]) &&
+  (value.configuredBudget === null || Number.isFinite(value.configuredBudget)) && typeof value.paused === "boolean" &&
+  (value.syncError === null || typeof value.syncError === "string");
+const isReport = value => textFields(value, ["from", "to", "updatedAt"]) && isTotals(value.totals) &&
+  listOf(value.models, isBucket) && listOf(value.organizations, isBucket);
+const isUsage = value => isRecord(value) && textFields(value.period, ["start", "end", "nextResetAt"]) && isRecord(value.errors) &&
+  value.period.timeZone === "Asia/Shanghai" && (value.quota === null || isQuota(value.quota)) && (value.report === null || isReport(value.report));
+
+function isDetail(value, { id, versionId }) {
+  if (!isRecord(value) || !isResource(value.resource) || !isVersion(value.version) ||
+      value.resource.id !== id || value.version.versionId !== versionId || value.resource.versionId !== versionId) return false;
+  switch (value.resource.kind) {
+    case "model": return textFields(value.model, ["alias"]) && numberFields(value.model, ["contextWindow"]);
+    case "skill": return listOf(value.files, file => textFields(file, ["path"]) && numberFields(file, ["size"]));
+    case "mcp": return listOf(value.tools, tool => textFields(tool, ["name"]) && isRecord(tool.inputSchema) &&
+      (tool.description === undefined || typeof tool.description === "string"));
+    case "agent": return typeof value.instructions === "string" && listOf(value.dependencies, dep =>
+      textFields(dep, ["id", "versionId", "name"]) && ["skill", "mcp"].includes(dep.kind) && numberFields(dep, ["number"]));
+  }
+}
+
+function itemPath({ id, versionId, path }) {
+  const query = new URLSearchParams({ versionId });
+  if (path !== undefined) query.set("path", path);
+  return `/items/${encodeURIComponent(id)}${path === undefined ? "" : "/file"}?${query}`;
+}
+
+/** Reads the browser gateway with the signed-in workbench cookie and validates the fields the view consumes. */
+export function createResourceViewerApi(fetcher = fetch) {
+  async function read(path, signal, validate) {
+    let response;
+    try {
+      response = await fetcher(dshResourceViewerPath + path, { method: "GET", credentials: "same-origin",
+        cache: "no-store", redirect: "error", headers: { Accept: "application/json" }, signal });
+    } catch {
+      throw { transport: true };
+    }
+    if (!response.ok) throw { status: response.status };
+    if (response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") throw { invalid: true };
+    let data;
+    try {
+      data = await response.json();
+    } catch (error) {
+      throw error instanceof SyntaxError ? { invalid: true } : { transport: true };
+    }
+    if (!validate(data)) throw { invalid: true };
+    return data;
+  }
+
+  return {
+    catalog: (_, signal) => read("/catalog", signal, isCatalog),
+    usage: (_, signal) => read("/usage", signal, isUsage),
+    detail: (item, signal) => read(itemPath(item), signal, data => isDetail(data, item)),
+    file: (item, signal) => read(itemPath(item), signal, data => textFields(data, ["path"]) &&
+      data.path === item.path && numberFields(data, ["size"]) &&
+      (typeof data.text === "string" || data.text === null && ["binary", "too-large"].includes(data.reason))),
+  };
+}

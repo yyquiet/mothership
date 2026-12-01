@@ -1,8 +1,8 @@
 import { IdentityError, type Actor, type createIdentityModule } from "@mothership/identity";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { systemResourceKeyPattern, type OrganizationIds, type SystemPublicationEventDetails, type SystemPublicationOperation, type SystemResourceEntry,
-  type SystemResourceKind, type SystemVersion } from "../../contracts";
-import { createSystemPublicationRepository, systemPublicationTransaction } from "../repositories/system";
+  type SystemPublication, type SystemResourceKind, type SystemVersion } from "../../contracts";
+import { createSystemPublicationRepository, readAuthorizedSystemVersions, systemPublicationTransaction } from "../repositories/system";
 import { PublicationError, type PublicationDependencies, type ResourceScope } from "../types";
 
 type Entry<Draft, Definition> = SystemResourceEntry<Draft, Definition, Date>;
@@ -284,8 +284,12 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       return (await repository(connection).published({ resourceId, current: true }))[0] ?? null;
     },
     publishedForResource: (resourceId: string, connection?: PostgresJsDatabase) => repository(connection).published({ resourceId }),
-    async visible(scope: ResourceScope, versionId: string) {
+    async visible(scope: ResourceScope, versionId: string): Promise<SystemPublication<Definition, Date> | null> {
       return (await authorized(scope, () => repository().published({ organizationId: scope.organizationId, versionId })))[0] ?? null;
+    },
+    /** Confirms enabled, granted, unwithdrawn versions across system kinds without returning domain definitions. */
+    async authorizedVersions(scope: ResourceScope, versionIds: readonly string[]) {
+      return versionIds.length ? authorized(scope, () => readAuthorizedSystemVersions(db, scope.organizationId, versionIds)) : [];
     },
     current: (scope: ResourceScope) => authorized(scope, () => repository().published({ organizationId: scope.organizationId, current: true })),
     publishedTo: (scope: ResourceScope) => authorized(scope, () => repository().published({ organizationId: scope.organizationId })),

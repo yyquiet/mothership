@@ -6,10 +6,12 @@ import type { SkillManifest } from "../contracts";
 import { createSkillArtifacts } from "./repositories/artifacts";
 import { createSkillPackageRoutes } from "./routes/packages";
 import { createSkillPackages } from "./services/packages";
+import { createSkillPreview } from "./services/preview";
 import { createSkillPublications } from "./services/publications";
 
 export type { LegacySkillDefinition, SkillDefinition, SkillFile, SkillManifest } from "../contracts";
 export { isSkillManifest } from "../contracts";
+export { skillVersionFiles, type SkillPreview } from "./services/preview";
 
 /** Skill storage and credential verification are supplied by the host application. */
 export type SkillsDependencies = SystemPublicationDependencies & {
@@ -37,5 +39,6 @@ export function createSkillsModule(deps: SkillsDependencies) {
   return { plugin, list: store.list, get: store.get, reconcile: store.reconcile,
     current: store.current, visible: store.visible, currentVersion: store.currentVersion, publishedVersion: store.publishedVersion,
     publishedForResource: store.publishedForResource, publishedTo: store.publishedTo,
+    previewVersion: createSkillPreview(store, artifacts, deps.allowRuntimeVersion),
   };
 }

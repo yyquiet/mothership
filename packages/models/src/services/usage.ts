@@ -17,16 +17,16 @@ const add = (target: UsageTotals, row: LiteUsageRow) => {
 /** Groups only trusted account/org attribution and uses the exact same rows for every report view. */
 export function createGatewayUsage(repository: ReturnType<typeof createGatewayRepository>, client: LiteLlmClient, directory: GatewayDirectory) {
   return {
-    async rows(query: Record<string, string | undefined>, accountId?: string) {
-      const window = reportWindow(query);
+    async rows(query: Record<string, string | undefined>, accountId?: string, now?: Date) {
+      const window = reportWindow(query, now);
       const rows = await client.usage({ ...window, ...(accountId ? { userId: "mothership:" + accountId } : {}) });
       return { window, rows: rows.filter(row => !row.test && row.userId.startsWith("mothership:") &&
         (!accountId || row.userId === "mothership:" + accountId) && Date.parse(row.startedAt) >= Date.parse(window.from) && Date.parse(row.startedAt) < Date.parse(window.to)) };
     },
-    async report(actor: Actor, query: Record<string, string | undefined>, personal = false): Promise<UsageReport> {
+    async report(actor: Actor, query: Record<string, string | undefined>, personal = false, now?: Date): Promise<UsageReport> {
       if (personal && Object.keys(query).some(key => !["period", "from", "to"].includes(key)))
         throw new GatewayError(400, "个人用量只能查询本人，支持时间范围筛选。");
-      reportWindow(query);
+      reportWindow(query, now);
       const accounts = personal ? [await directory.account(actor.userId)].filter(account => account !== null) : await directory.accounts(actor);
       const accountMap = new Map(accounts.map(account => [account.id, account]));
       if (query.accountId && !accountMap.has(query.accountId)) throw new GatewayError(422, "账号不存在。");
@@ -35,7 +35,7 @@ export function createGatewayUsage(repository: ReturnType<typeof createGatewayRe
       const models = await repository.models(true), modelMap = new Map(models.map(model => [model.id, model]));
       if (query.modelId && !modelMap.has(query.modelId)) throw new GatewayError(422, "模型不存在。");
       const accountId = personal ? actor.userId : query.accountId;
-      const { window, rows } = await this.rows(query, accountId);
+      const { window, rows } = await this.rows(query, accountId, now);
       const orgMap = new Map(organizations.map(org => [org.id, org]));
       const totals = emptyTotals(), groups = { organizations: new Map<string, UsageBucket>(), models: new Map<string, UsageBucket>(), accounts: new Map<string, UsageBucket>() };
       for (const row of rows) {

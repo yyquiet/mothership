@@ -2,6 +2,8 @@ import { IdentityError, type Actor } from "@mothership/identity";
 import { PublicationError, type createPublications, type DefinitionContext, type PublicationDependencies, type ResourceScope } from "@mothership/publications";
 import type { ModelDefinition, ModelGateway } from "../definition";
 import type { createModelGrants } from "../repositories/grants";
+import type { PersonalModelUsage, WorkspaceModel } from "../../contracts";
+import { budgetPeriod } from "./gateway-utils";
 
 type Grants = ReturnType<typeof createModelGrants>;
 
@@ -25,7 +27,23 @@ export function createModelService(identity: PublicationDependencies["identity"]
     if (platform && !actor.platformAdmin) throw new PublicationError(403, "Platform administrator required");
     if (!(await identity.requireOrg(actor, orgId, true)).active) throw new IdentityError(409, "Organization is suspended");
   };
+  const current = async (scope: ResourceScope) => {
+    const items = await store.current(scope);
+    const enabled = await grants.list(scope.organizationId);
+    const allowed = new Set(enabled.map(({ alias }) => alias).filter(policy.enabled));
+    return items.filter(({ version }) => allowed.has(version.definition.alias));
+  };
   return {
+    current,
+    /** Legacy deployments expose model discovery while accounting remains explicitly unavailable. */
+    async workspaceCatalog(scope: ResourceScope): Promise<WorkspaceModel[]> {
+      return (await current(scope)).map(({ resource, version }) => ({ id: resource.id, versionId: version.id, revision: version.number, name: resource.name,
+        alias: version.definition.alias, contextWindow: version.definition.contextWindow }));
+    },
+    async personalUsage(_actor: Actor): Promise<PersonalModelUsage> {
+      return { quota: null, report: null, period: budgetPeriod(),
+        errors: { quota: "尚未配置个人模型额度。", report: "尚未配置个人模型用量服务。" } };
+    },
     async catalog(actor: Actor, organizationId: string) {
       await admin(actor, organizationId);
       const assigned = await grants.list(organizationId);
@@ -46,12 +64,6 @@ export function createModelService(identity: PublicationDependencies["identity"]
     async visible(scope: ResourceScope, id: string) {
       const item = await store.visible(scope, id);
       return item && await policy.granted(scope.organizationId, item.version.definition.alias) ? item : null;
-    },
-    async current(scope: ResourceScope) {
-      const items = await store.current(scope);
-      const enabled = await grants.list(scope.organizationId);
-      const allowed = new Set(enabled.map(({ alias }) => alias).filter(policy.enabled));
-      return items.filter(({ version }) => allowed.has(version.definition.alias));
     },
     async published(organizationId: string, id: string) {
       const item = await store.published(organizationId, id);

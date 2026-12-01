@@ -56,7 +56,8 @@ test("appearance and enterprise sync coexist without serializing runtime credent
   try {
     const text = await readFile(runtime.overlay, "utf8");
     const rows = JSON.parse(text)[0].insert;
-    expect(rows.map(row => row.id)).toEqual(["mothership-appearance", "mothership-managed-resources"]);
+    expect(rows.map(row => row.id)).toEqual(["mothership-appearance", "mothership-managed-resources", "mothership-resource-viewer"]);
+    expect(rows[2]).toEqual({ id: "mothership-resource-viewer", name: "/opt/mothership/resources/host.mjs" });
     expect(rows[0].config).toEqual({ consoleUrl: "https://console.example.test" });
     expect(runtime.status).toBe(runtime.root + "/status.json");
     expect(text).not.toContain("private-runtime-token");
@@ -76,7 +77,7 @@ test("appearance rollback leaves enterprise resource synchronization enabled", a
   const runtime = await prepareManaged("https://runtime.example.test", "private-runtime-token", "stale-invalid-console-url", false);
   try {
     const rows = JSON.parse(await readFile(runtime.overlay, "utf8"))[0].insert;
-    expect(rows.map(row => row.id)).toEqual(["mothership-managed-resources"]);
+    expect(rows.map(row => row.id)).toEqual(["mothership-managed-resources", "mothership-resource-viewer"]);
     expect(runtime.status).toBe(runtime.root + "/status.json");
   } finally { await discardManaged(runtime.root); }
 });
