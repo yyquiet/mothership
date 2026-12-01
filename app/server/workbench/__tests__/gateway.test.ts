@@ -3,12 +3,16 @@ import { createWorkbench } from "../gateway";
 import { relayKey } from "@mothership/sandboxes";
 import { IdentityError } from "@mothership/identity";
 
-test("workbench preserves quiet event streams, authenticates browser connections and closes them after revocation", async () => {
+test.each([
+  { reason: "revocation", transportFailure: false, status: 401, closeCode: 1008 },
+  { reason: "identity transport failure", transportFailure: true, status: 502, closeCode: 1011 },
+])("workbench preserves quiet event streams and closes browser connections after $reason", async ({ transportFailure, status, closeCode }) => {
   const id = crypto.randomUUID();
   const orgId = crypto.randomUUID();
   const secret = "workbench-gateway-integration";
   let ready = false;
   let suspended = false;
+  let identityUnavailable = false;
   let lookupError: Error | undefined;
   const target = { instanceId: crypto.randomUUID(), providerId: "native", memberId: crypto.randomUUID(), expiresAt: new Date(Date.now() + 60_000) };
   let streamTimer: ReturnType<typeof setTimeout> | undefined;
@@ -45,8 +49,11 @@ test("workbench preserves quiet event streams, authenticates browser connections
   const port = listen.port!;
   await listen.stop(true);
   const workbench = createWorkbench({
-    identity: { actor: async (headers) => !suspended && headers.get("cookie") === "session=member" ?
-      { userId: "member", email: "member@example.test", name: "Member", platformAdmin: false } : null },
+    identity: { actor: async (headers) => {
+      if (identityUnavailable) throw new Error("identity backend unavailable");
+      return !suspended && headers.get("cookie") === "session=member" ?
+        { userId: "member", email: "member@example.test", name: "Member", platformAdmin: false } : null;
+    } },
     workspaces: {
       ownedTarget: async (_, org, workspace) => {
         if (lookupError) throw lookupError;
@@ -85,6 +92,9 @@ test("workbench preserves quiet event streams, authenticates browser connections
     const page = await fetch(gatewayUrl, { headers });
     expect(await page.text()).toBe("native DSH");
     expect(page.headers.get("Set-Cookie")).toBeNull();
+    lookupError = new Error("workspace lookup unavailable");
+    expect((await fetch(gatewayUrl, { headers })).status).toBe(401);
+    lookupError = undefined;
     expect((await fetch(gatewayUrl, { headers: { ...headers, Host: `${crypto.randomUUID()}.localhost:${port}` }, redirect: "manual" })).status).toBe(403);
     const events = await fetch(gatewayUrl + "/plugins/events", { headers: { ...headers, Accept: "text/event-stream" } });
     expect(await events.text()).toContain("data: still-connected");
@@ -107,9 +117,10 @@ test("workbench preserves quiet event streams, authenticates browser connections
       browser.addEventListener("error", () => reject(new Error("Member WebSocket failed")), { once: true });
     });
     const close = new Promise<number>((resolve) => browser.addEventListener("close", (event) => resolve(event.code), { once: true }));
-    suspended = true;
-    expect((await fetch(gatewayUrl, { headers })).status).toBe(401);
-    expect(await close).toBe(1008);
+    identityUnavailable = transportFailure;
+    suspended = !transportFailure;
+    expect(await close).toBe(closeCode);
+    expect((await fetch(gatewayUrl, { headers })).status).toBe(status);
   } finally {
     clearTimeout(streamTimer);
     socket?.close();

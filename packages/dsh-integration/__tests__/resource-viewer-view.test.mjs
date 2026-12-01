@@ -1,0 +1,107 @@
+import { expect, test } from "bun:test";
+import { buildSync } from "esbuild";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(new URL("../../../app/package.json", import.meta.url));
+const react = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
+const serverReact = { ...react, useSyncExternalStore: (subscribe, getSnapshot) => react.useSyncExternalStore(subscribe, getSnapshot, getSnapshot) };
+const bundle = buildSync({ entryPoints: [fileURLToPath(new URL("../image/resources/view.mjs", import.meta.url))],
+  bundle: true, platform: "node", format: "cjs", external: ["react"], write: false });
+const view = { exports: {} };
+new Function("require", "module", "exports", bundle.outputFiles[0].text)(id => id === "react" ? serverReact : require(id), view, view.exports);
+
+const version = { versionId: "0d6b6d30-3b30-45ae-abf4-03a2d3aa83aa", number: 1, name: "模型 A", current: true };
+const model = { ...version, id: "17906032-cd11-4165-9806-7eea584b9f71", kind: "model", key: "model-a", description: "模型用途", access: "direct", versions: [version] };
+const catalog = { context: { workspaceId: "workspace-a", organizationId: "org-a", organizationName: "组织 A", accountName: "成员 A" },
+  leaseMs: 30_000, updatedAt: "2026-12-01T08:00:00Z", resources: [model] };
+const period = { start: "2026-11-30T16:00:00Z", end: "2026-12-31T16:00:00Z", nextResetAt: "2026-12-31T16:00:00Z", timeZone: "Asia/Shanghai" };
+const quota = { budget: 8, configuredBudget: null, used: 0, remaining: 8, paused: false,
+  resetCount: 0, nextResetAt: period.nextResetAt, syncError: null };
+
+function render(snapshot, navigation = {}) {
+  const data = { catalog, status: "ready", usage: null, usageStatus: "ready", stack: [], ...snapshot };
+  return renderToStaticMarkup(react.createElement(view.exports.ResourcePanel, {
+    viewer: { getSnapshot: () => data }, navigation: { category: "model", breakdown: false, query: "", ...navigation },
+  }));
+}
+
+test.each([
+  ["mcp", { toolCount: 4 }, "4 个已发布工具"],
+  ["agent", { skillCount: 2, mcpCount: 1 }, "2 个 Skill · 1 个 MCP"],
+])("%s rows describe their published contents without claiming runtime sync", (kind, fields, expected) => {
+  const resource = { ...model, kind, ...fields };
+  const html = render({ catalog: { ...catalog, resources: [resource] } }, { category: kind });
+  expect(html).toContain(expected);
+  expect(html).toContain("模型用途");
+  expect(html).not.toContain("已同步");
+  expect(html).not.toContain("本会话选用");
+});
+
+test("read-only detail retains the resource source, key and preview-only version guidance", () => {
+  const skill = { ...model, kind: "skill", versions: [version, { ...version, versionId: "f809cbb1-3049-4eeb-9c75-cde37dd87bcd", current: false }] };
+  const html = render({ catalog: { ...catalog, resources: [skill] }, stack: [{ id: skill.id, versionId: skill.versionId }],
+    detailStatus: "ready", detail: { resource: skill, version, files: [] },
+  }, { category: "skill" });
+  expect(html).toContain("基本信息");
+  expect(html).toContain("Mothership · 组织 A");
+  expect(html).toContain("资源标识");
+  expect(html).toContain("切换这里只改变预览");
+});
+
+test("only an active native dialog is exposed to the DSH modal shortcut selector", () => {
+  const closed = render();
+  const open = render({ stack: [{ id: model.id, versionId: model.versionId }], detailStatus: "loading" });
+  expect(closed.match(/<dialog[^>]*>/)?.[0]).not.toContain('role="dialog"');
+  expect(closed.match(/<dialog[^>]*>/)?.[0]).not.toContain('aria-modal="true"');
+  expect(open.match(/<dialog[^>]*>/)?.[0]).toContain('role="dialog"');
+  expect(open.match(/<dialog[^>]*>/)?.[0]).toContain('aria-modal="true"');
+});
+
+test("the detail label follows the selected release when switching MCP versions", () => {
+  const historical = { ...version, versionId: "f809cbb1-3049-4eeb-9c75-cde37dd87bcd", name: "旧版 MCP", current: false };
+  const current = { ...version, name: "当前 MCP", number: 2 };
+  const mcp = { ...model, ...current, kind: "mcp", versions: [current, historical] };
+  const renderDetail = (selected, access) => render({ catalog: { ...catalog, resources: [mcp] },
+    stack: [{ id: mcp.id, versionId: selected.versionId }], detailStatus: "ready",
+    detail: { resource: { ...mcp, ...selected, access }, version: selected, tools: [] },
+  });
+  const pinned = renderDetail(historical, "agent");
+  expect(pinned).toContain("旧版 MCP");
+  expect(pinned).toContain("Agent 固定依赖");
+  const direct = renderDetail(current, "direct");
+  expect(direct).toContain("当前 MCP");
+  expect(direct).not.toContain("Agent 固定依赖");
+});
+
+test.each(["skill", "mcp"])("an open %s detail follows a catalog publication without reopening", kind => {
+  const previous = { ...version, name: "已打开的版本", number: 2 };
+  const current = { ...version, versionId: "e867ac42-69ba-446c-a85e-3e4a8ae348c6", name: "新发布版本", number: 3 };
+  const resource = { ...model, ...current, kind, versions: [current, { ...previous, current: false }] };
+  const html = render({ catalog: { ...catalog, resources: [resource] },
+    stack: [{ id: resource.id, versionId: previous.versionId }], detailStatus: "ready",
+    detail: { resource: { ...resource, ...previous, access: "direct" }, version: previous, tools: [], files: [] },
+  });
+  expect(html).toContain("历史版本");
+  expect(html).toContain("Agent 固定依赖");
+  expect(html).toContain("已打开的版本");
+});
+
+test.each([
+  [{ paused: true }, "访问已暂停"],
+  [{ budget: 0 }, "预算未配置"],
+  [{ budget: 0, configuredBudget: 0 }, "禁止调用"],
+  [{ remaining: 0 }, "额度耗尽"],
+  [{ syncError: "同步失败" }, "同步失败"],
+])("a known allowance restriction is visible and described on an enabled model row", (override, reason) => {
+  const html = render({ usage: { quota: { ...quota, ...override }, period, report: null, errors: {} } });
+  const row = html.match(/<button[^>]*aria-label="查看模型 A详情"[^>]*>[\s\S]*?<\/button>/)?.[0];
+  expect(row).toBeDefined();
+  expect(row).toContain(reason);
+  expect(row).toContain("仍可查看详情");
+  const restrictionId = row.match(/aria-describedby="([^"]+)"/)?.[1];
+  expect(restrictionId).toBeDefined();
+  expect(row).toContain(`id="${restrictionId}"`);
+  expect(row).not.toMatch(/\sdisabled(?:=|[\s>])/);
+});

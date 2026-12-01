@@ -1,8 +1,12 @@
-import { colors as c, darkColors as d, fontFamily, themeVariables } from "@mothership/ui/theme";
+import { colors as c, darkColors as d, fontFamily } from "@mothership/ui/theme";
 
 export const packageId = "@mothership/dsh-appearance";
 export const bootMarker = "/* mothership-appearance-bootstrap */";
 const pair = (light, dark = light) => ({ light, dark });
+
+// DSH owns color-scheme; shared CSS variables must follow it without a second preference store.
+const themeVariables = `:root{--ms-font:${fontFamily};${Object.entries(c)
+  .map(([name, value]) => `--ms-${name}:light-dark(${value},${d[name]})`).join(";")}}`;
 
 /** Native theme layers retain DSH's durable light/dark/system preference. */
 export const tokens = {

@@ -17,7 +17,7 @@
   "scripts": {
     "dev": "bun --watch app/server/main.ts",
     "start": "bun app/server/main.ts",
-    "test": "bun test app packages/ui packages/identity packages/knowledge packages/models packages/skills packages/mcp packages/sandboxes packages/dsh-integration/__tests__/managed-skills.test.mjs",
+    "test": "bun test app packages/ui packages/identity packages/knowledge packages/models packages/skills packages/mcp packages/sandboxes packages/agents packages/dsh-integration",
     "typecheck": "bun run check:ui && tsc",
     "check:ui": "bun scripts/check-ui-theme.ts",
     "db:generate": "bun run --cwd app db:generate",

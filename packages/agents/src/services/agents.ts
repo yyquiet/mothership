@@ -1,5 +1,5 @@
 import type { createSystemPublications, ResourceScope, SystemPublicationContext, SystemPublicationDependencies } from "@mothership/publications";
-import type { ResourceImpactProposal, ResourceReference } from "@mothership/publications/contracts";
+import type { ResourceImpactProposal, ResourceReference, SystemResourceKind } from "@mothership/publications/contracts";
 import type { AgentDefinition, AgentDraft, AgentDependencyImpact, AgentDependencyReference } from "../../contracts";
 import { presentAgentDefinition, resolveVisibleDependencies, type AgentResources } from "./dependencies";
 
@@ -7,28 +7,44 @@ export type AgentStore = ReturnType<typeof createSystemPublications<AgentDraft, 
 type Context = SystemPublicationContext<AgentDraft, AgentDefinition>;
 type Kind = "skill" | "mcp" | "knowledge";
 
+const versionReference = (kind: SystemResourceKind, { resource, version }: { resource: { id: string }; version: { id: string } }) =>
+  ({ kind, resourceId: resource.id, versionId: version.id });
+
 /** Finds Agent publications still usable in the workspace and authorizes their exact dependency calls. */
-export function createAgentRuntime(resources: AgentResources, store: AgentStore) {
+export function createAgentRuntime(resources: AgentResources, store: Pick<AgentStore, "visible" | "publishedTo" | "authorizedVersions">) {
   const resolve = resolveVisibleDependencies(resources);
   const resolvePolicy = resolveVisibleDependencies(resources, true);
+  type Publication = NonNullable<Awaited<ReturnType<AgentStore["visible"]>>>;
+  async function authorizedCandidates(scope: ResourceScope, candidates: Publication[], localKnowledgePolicy = false) {
+    const resolved = (await Promise.all(candidates.map(async entry => {
+      const dependencies = await (localKnowledgePolicy ? resolvePolicy : resolve)(scope, entry.version.definition);
+      return dependencies ? { ...entry, ...dependencies } : null;
+    }))).filter(row => row !== null);
+    if (!resolved.length) return [];
+    const checks = resolved.map(row => ({ row, references: [versionReference("agent", row),
+      ...row.skills.map(item => versionReference("skill", item)), ...row.mcp.map(item => versionReference("mcp", item)),
+      ...row.knowledge.map(item => versionReference("knowledge", item))] }));
+    // All immutable pins and their Agents must still be granted in the same final publication snapshot.
+    const ids = [...new Set(checks.flatMap(({ references }) => references.map(({ versionId }) => versionId)))];
+    const snapshot = new Map((await store.authorizedVersions(scope, ids)).map(item => [item.versionId, item]));
+    return checks.flatMap(({ row, references }) => {
+      if (!references.every(({ versionId, resourceId, kind }) => {
+        const active = snapshot.get(versionId);
+        return active?.resourceId === resourceId && active.kind === kind;
+      })) return [];
+      const { currentVersionId } = snapshot.get(row.version.id)!;
+      return [{ ...row, resource: { ...row.resource, currentVersionId } }];
+    });
+  }
   const permits = async (scope: ResourceScope, kind: "skills" | "mcp" | "knowledge", agentVersionId: string, versionId: string) => {
     const entry = await store.visible(scope, agentVersionId);
-    return !!entry?.version.definition[kind]?.includes(versionId) && !!await resolve(scope, entry.version.definition);
-  };
-  const permitsKnowledge = async (scope: ResourceScope, agentVersionId: string, versionId: string) => {
-    const entry = await store.visible(scope, agentVersionId);
-    if (!entry?.version.definition.knowledge?.includes(versionId) || !await resolvePolicy(scope, entry.version.definition)) return false;
-    // Dependency checks may wait on the database; re-read the Agent immediately before delivery too.
-    return !!(await store.visible(scope, agentVersionId))?.version.definition.knowledge?.includes(versionId);
+    return !!entry?.version.definition[kind]?.includes(versionId) && (await authorizedCandidates(scope, [entry], kind === "knowledge")).length > 0;
   };
   async function roster(scope: ResourceScope) {
-    const entries = await store.publishedTo(scope);
-    const rows = await Promise.all(entries.map(async ({ resource, version }) => {
-      const deps = await resolve(scope, version.definition);
-      return deps ? { resource, version: { ...version, definition: presentAgentDefinition(version.definition) },
-        current: resource.currentVersionId === version.id, ...deps } : null;
-    }));
-    return rows.filter((item) => item !== null);
+    const rows = await authorizedCandidates(scope, await store.publishedTo(scope));
+    return rows.map(({ resource, version, skills, mcp, knowledge }) => ({ resource,
+      version: { ...version, definition: presentAgentDefinition(version.definition) },
+      current: resource.currentVersionId === version.id, skills, mcp, knowledge }));
   }
 
   return {
@@ -36,13 +52,13 @@ export function createAgentRuntime(resources: AgentResources, store: AgentStore)
     /** Intended for the scoped MCP proxy. A different Agent version cannot borrow this pin. */
     canUseMcp: (scope: ResourceScope, agentVersionId: string, mcpVersionId: string) => permits(scope, "mcp", agentVersionId, mcpVersionId),
     /** Only the selected binding can be invoked by this Agent; current library policy still applies. */
-    canUseKnowledge: permitsKnowledge,
+    canUseKnowledge: (scope: ResourceScope, agentVersionId: string, versionId: string) => permits(scope, "knowledge", agentVersionId, versionId),
     /** Intended for artifact access identifying a specific Agent version. */
     canUseSkill: (scope: ResourceScope, agentVersionId: string, skillVersionId: string) => permits(scope, "skills", agentVersionId, skillVersionId),
     /** The runtime downloads an artifact once for all usable presets that pin its version. */
     async canUseSkillVersion(scope: ResourceScope, skillVersionId: string) {
       const candidates = (await store.publishedTo(scope)).filter(({ version }) => version.definition.skills?.includes(skillVersionId));
-      return (await Promise.all(candidates.map(({ version }) => resolve(scope, version.definition)))).some(Boolean);
+      return (await authorizedCandidates(scope, candidates)).length > 0;
     },
   };
 }

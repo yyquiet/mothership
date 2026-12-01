@@ -61,6 +61,9 @@ export interface QuotaAccount {
   syncError: string | null;
 }
 
+/** Shared budget accounting based on the gateway counter and the account's reset baseline. */
+export type QuotaAllowance = Omit<QuotaAccount, "spent">;
+
 /** Default budget is inherited only by accounts without an explicit configuredBudget. */
 export interface GatewaySettings { id: string; defaultBudget: number }
 
@@ -79,6 +82,28 @@ export interface UsageReport {
   organizations: UsageBucket[];
   models: UsageBucket[];
   accounts: UsageBucket[];
+}
+
+/** Personally scoped accounting preserves partial failures and the current shared budget period. */
+export interface PersonalModelUsage {
+  quota: QuotaAllowance | null;
+  period: BudgetPeriod;
+  report: UsageReport | null;
+  errors: { quota?: string; report?: string };
+}
+
+/** Public model capabilities omit provider routing, configuration and all credentials. */
+export interface WorkspaceModel {
+  id: string;
+  versionId: string;
+  revision: number;
+  name: string;
+  alias: string;
+  contextWindow: number;
+  supportsTools?: boolean;
+  supportsImages?: boolean;
+  inputCostPerMillion?: number;
+  outputCostPerMillion?: number;
 }
 
 /** Input accepted when creating a model; API keys never appear in GatewayModel responses. */

@@ -1,9 +1,12 @@
-import { and, asc, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { systemPublicationEvent as event, systemResource as resource, systemVersion as version } from "../../db/schema";
 import type { SystemPublication, SystemResource, SystemResourceEntry, SystemResourceKind, SystemVersion } from "../../contracts";
 
 type ResourceRow = typeof resource.$inferSelect;
+const availableVersion = and(isNull(resource.deletedAt), eq(resource.enabled, true), isNull(version.withdrawnAt));
+const grantedTo = (organizationId: string) => or(isNull(resource.organizationIds),
+  sql`${resource.organizationIds} @> ${JSON.stringify([organizationId])}::jsonb`);
 
 function publicResource(row: ResourceRow): SystemResource<Date> {
   const { id, kind, key, name, enabled, organizationIds, revision, currentVersionId, updatedAt } = row;
@@ -59,15 +62,21 @@ export function createSystemPublicationRepository<Draft, Definition>(db: Postgre
       resourceId?: string; versionId?: string; current?: boolean; organizationId?: string;
     }): Promise<SystemPublication<Definition, Date>[]> {
       const rows = await db.select({ resource, version }).from(resource).innerJoin(version, eq(resource.id, version.resourceId))
-        .where(and(matches(resourceId), eq(resource.enabled, true), isNull(version.withdrawnAt),
+        .where(and(matches(resourceId, true), availableVersion,
           versionId === undefined ? undefined : eq(version.id, versionId),
           current ? eq(version.id, resource.currentVersionId) : undefined,
-          organizationId === undefined ? undefined : or(isNull(resource.organizationIds),
-            sql`${resource.organizationIds} @> ${JSON.stringify([organizationId])}::jsonb`)))
+          organizationId === undefined ? undefined : grantedTo(organizationId)))
         .orderBy(asc(resource.key), asc(resource.id), desc(version.number));
       return rows.map((row) => ({ resource: publicResource(row.resource), version: typed(row.version) }));
     },
   };
+}
+
+/** Reads authorization metadata for a mixed set of system versions in one database snapshot. */
+export async function readAuthorizedSystemVersions(db: PostgresJsDatabase, organizationId: string, versionIds: readonly string[]) {
+  return db.select({ versionId: version.id, resourceId: resource.id, kind: resource.kind, currentVersionId: resource.currentVersionId })
+    .from(version).innerJoin(resource, eq(version.resourceId, resource.id))
+    .where(and(inArray(version.id, versionIds), availableVersion, grantedTo(organizationId)));
 }
 
 /** Serializes policy checks and mutations across all system kinds, including dependency changes. */

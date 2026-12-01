@@ -197,17 +197,19 @@ export function createAgentDependencyRules(resources: AgentResources) {
   };
 }
 
-/** Returns both dependency sets only while every referenced version is accessible. */
+/** Returns dependency sets only while every exact pinned version is accessible. */
 export function resolveVisibleDependencies(resources: AgentResources, localKnowledgePolicy = false) {
   const sources = { ...resources, knowledge: resources.knowledge ?? unavailableKnowledge };
   return async (scope: ResourceScope, definition: AgentDefinition) => {
-    const [skillRefs, mcpRefs, knowledgeRefs] = await Promise.all(kinds.map(kind =>
+    const refs = await Promise.all(kinds.map(kind =>
       Promise.all((definition[kind] ?? []).map(id => kind === "knowledge" && localKnowledgePolicy && resources.knowledge?.policyVisible
         ? resources.knowledge.policyVisible(scope, id) : sources[kind].visible(scope, id)))));
+    if (refs.some((rows, kindIndex) => rows.some((row, index) => row?.version.id !== definition[kinds[kindIndex]!]![index]))) return null;
+    const [skillRefs, mcpRefs, knowledgeRefs] = refs;
     const skills = skillRefs.filter((item) => item !== null);
     const mcp = mcpRefs.filter((item) => item !== null);
     const knowledge = knowledgeRefs.filter((item) => item !== null);
-    if (skills.length !== skillRefs.length || mcp.length !== mcpRefs.length || knowledge.length !== knowledgeRefs.length || new Set(skills.map(skillName)).size !== skills.length) return null;
+    if (new Set(skills.map(skillName)).size !== skills.length) return null;
     return { skills, mcp, knowledge };
   };
 }

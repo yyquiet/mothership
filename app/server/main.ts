@@ -1,4 +1,4 @@
-import { createDshIntegration } from "@mothership/dsh-integration";
+import { createDshIntegration, createDshResourceViewer } from "@mothership/dsh-integration";
 import { createAgentsModule } from "@mothership/agents";
 import { createMcpModule } from "@mothership/mcp";
 import { createSkillsModule } from "@mothership/skills";
@@ -65,6 +65,7 @@ const agents = createAgentsModule({ db, identity, skills, mcp, knowledge });
 const knowledgeNative = knowledgeSettings ? createKnowledgeNativeGateway({ identity, serviceKey: knowledgeSettings.key,
   consoleOrigin: new URL(MOTHERSHIP_URL).origin, nativeOrigin: knowledgeSettings.frontendURL.origin, oidcEnabled: !!knowledgeOidc }) : null;
 const integration = createDshIntegration({ access, models, skills, mcp, knowledge, agents });
+const resourceViewer = createDshResourceViewer({ identity, models, skills, mcp, agents });
 const domain = process.env.WORKBENCH_DOMAIN;
 const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
 if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("Invalid WORKBENCH_DOMAIN");
@@ -72,6 +73,7 @@ const workbench = domain && sandboxes && settings ? createWorkbench({
   identity, workspaces: sandboxes.service, cluster: settings, domain,
   port: Number(process.env.WORKBENCH_PUBLIC_PORT ?? 0), secure: process.env.WORKBENCH_HTTP !== "true",
   relaySecret: BETTER_AUTH_SECRET,
+  viewer: resourceViewer,
 }) : null;
 const app = createApp(identity.plugin, models.plugin, skills.plugin, mcp.plugin, knowledge.plugin, agents.plugin, integration, ...(sandboxes ? [sandboxes.plugin] : []),
   ...(knowledgeNative ? [knowledgeNative] : []),

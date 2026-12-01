@@ -1,0 +1,132 @@
+import { expect, test } from "bun:test";
+import type { Actor } from "@mothership/identity";
+import { createDshResourceViewer } from "@mothership/dsh-integration";
+import type { ResourceScope } from "@mothership/publications";
+import { createWorkbench } from "../gateway";
+
+type Context = { actor: Actor; scope: ResourceScope; workspaceId: string };
+
+/** Uses real HTTP handoff cookies while keeping the external Cluster behind a local fixture. */
+async function fixture(viewer?: (request: Request, context: Context) => Promise<Response>) {
+  const workspaceId = crypto.randomUUID(), organizationId = crypto.randomUUID(), memberId = crypto.randomUUID();
+  let revoked = false, identityDown = false, instanceId = crypto.randomUUID();
+  const cluster = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    if (new URL(request.url).pathname.endsWith("/__mothership/ready")) return new Response(null, { status: 204 });
+    // Resource viewing must not wait for an upstream DSH login exchange.
+    return new Response("DSH session unavailable", { status: 503 });
+  } });
+  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const port = probe.port!;
+  await probe.stop(true);
+  const workbench = createWorkbench({
+    identity: { actor: async headers => {
+      if (identityDown) throw new Error("identity backend unavailable");
+      return revoked || headers.get("cookie") !== "identity=original" ? null :
+        { userId: "original", name: "原始账号", email: "original@example.test", platformAdmin: false };
+    } },
+    workspaces: {
+      ownedTarget: async (actor, org, workspace) => actor.userId === "original" && org === organizationId && workspace === workspaceId ?
+        { instanceId, providerId: "native", memberId, expiresAt: new Date(Date.now() + 60_000) } : null,
+      adminTarget: async () => { throw new Error("Not used"); },
+    },
+    cluster: { url: cluster.url, key: "cluster-private" }, port, domain: "localhost", secure: false,
+    relaySecret: "resource-viewer-browser-test", viewer,
+  });
+  const server = workbench.start({ hostname: "127.0.0.1", port });
+  const connect = await workbench.plugin.handle(new Request(`http://localhost/api/organizations/${organizationId}/sandboxes/${workspaceId}/connect`, {
+    method: "POST", headers: { Cookie: "identity=original" },
+  }));
+  const handoff = new URL((await connect.json() as { url: string }).url);
+  const url = `http://127.0.0.1:${port}`;
+  const headers = { Host: handoff.host, Origin: handoff.origin };
+  const exchange = await fetch(url + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
+  const cookie = exchange.headers.get("set-cookie")!.split(";")[0]!;
+  return {
+    workspaceId, organizationId, memberId,
+    request: (path = "/_mothership/resources/catalog", extra?: RequestInit) => fetch(url + path,
+      { ...extra, headers: { ...headers, Cookie: cookie, ...extra?.headers } }),
+    revoke: () => { revoked = true; },
+    identityUnavailable: () => { identityDown = true; },
+    replaceInstance: () => { instanceId = crypto.randomUUID(); },
+    async [Symbol.asyncDispose]() { await server.stop(); await cluster.stop(true); },
+  };
+}
+
+test("resource queries use the handoff identity and do not require DSH relay authentication", async () => {
+  await using app = await fixture(async (_, context) => Response.json(context));
+  const response = await app.request();
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ actor: { userId: "original" }, workspaceId: app.workspaceId,
+    scope: { organizationId: app.organizationId, memberId: app.memberId } });
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(response.headers.get("set-cookie")).toBeNull();
+  const forged = await app.request(undefined, { headers: { Cookie: "identity=another-account", Authorization: "Bearer sandbox-runtime" } });
+  expect(forged.status).toBe(401);
+});
+
+test("a reserved viewer path is never forwarded when the viewer is not configured", async () => {
+  await using app = await fixture();
+  expect((await app.request()).status).toBe(404);
+  expect((await app.request("/_mothership/unknown")).status).toBe(404);
+});
+
+test("a viewer token parameter reaches viewer validation and returns safe uncached JSON", async () => {
+  const unexpected = async (): Promise<never> => { throw new Error("invalid queries must not access resource data"); };
+  const viewer = createDshResourceViewer({
+    identity: { directory: { account: unexpected, member: unexpected } },
+    models: { workspaceCatalog: unexpected, personalUsage: unexpected },
+    skills: { current: unexpected, previewVersion: unexpected },
+    mcp: { current: unexpected },
+    agents: { roster: unexpected },
+  });
+  await using app = await fixture(viewer);
+  const response = await app.request("/_mothership/resources/catalog?token=fixture-token");
+  expect(response.status).toBe(422);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(response.headers.get("content-type")).toContain("application/json");
+  expect(await response.json()).toEqual({ error: "资源查看参数无效" });
+  expect((await app.request("/?token=fixture-token")).status).toBe(404);
+});
+
+test.each([["revoke", "catalog"], ["replaceInstance", "catalog"], ["revoke", "usage"]] as const)("%s discards a late %s result", async (action, section) => {
+  let release!: () => void, started!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const entered = new Promise<void>(resolve => { started = resolve; });
+  await using app = await fixture(async () => { started(); await pending; return Response.json({ private: "old-result" }); });
+  const response = app.request(`/_mothership/resources/${section}`);
+  await entered;
+  app[action]();
+  release();
+  const result = await response;
+  expect(result.status).toBe(401);
+  expect(await result.text()).not.toContain("old-result");
+});
+
+test.skipIf(!process.env.MOTHERSHIP_TEST_DSH_SLOW_HTTP)("slow usage keeps its HTTP response open beyond thirty seconds", async () => {
+  const delayMs = 35_000;
+  await using app = await fixture(async request => {
+    await Bun.sleep(delayMs);
+    return Response.json({ path: new URL(request.url).pathname });
+  });
+  const usagePath = "/_mothership/resources/usage";
+  // Idle eviction is scheduled by Bun; a short-lived control request has no exact disconnect deadline.
+  const usage = await app.request(usagePath);
+  expect(usage.status).toBe(200);
+  expect(await usage.json()).toEqual({ path: usagePath });
+}, 45_000);
+
+test("viewer exceptions do not disclose upstream addresses or credentials", async () => {
+  await using app = await fixture(async () => { throw new Error("https://private.internal?token=secret"); });
+  const response = await app.request();
+  expect(response.status).toBe(503);
+  const text = await response.text();
+  expect(text).not.toContain("private.internal");
+  expect(text).not.toContain("secret");
+});
+
+test("the viewer preserves relay transport failure semantics when identity lookup is unavailable", async () => {
+  await using app = await fixture(async () => Response.json({ resources: [] }));
+  app.identityUnavailable();
+  expect((await app.request("/")).status).toBe(502);
+  expect((await app.request()).status).toBe(503);
+});

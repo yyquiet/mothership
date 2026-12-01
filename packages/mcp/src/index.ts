@@ -8,6 +8,7 @@ import { createMcpRuntime } from "./services/runtime";
 
 export type { McpDefinition } from "./definition";
 export type { McpDependencyImpact } from "./routes/mcp";
+export { projectMemberMcp } from "./services/member-view";
 
 /** Assembles platform MCP configuration, publication and isolated runtime for HTTP and stdio. */
 export function createMcpModule(deps: SystemPublicationDependencies & {

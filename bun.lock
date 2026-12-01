@@ -61,6 +61,7 @@
       "name": "@mothership/dsh-integration",
       "dependencies": {
         "@mothership/agents": "workspace:*",
+        "@mothership/identity": "workspace:*",
         "@mothership/mcp": "workspace:*",
         "@mothership/models": "workspace:*",
         "@mothership/publications": "workspace:*",

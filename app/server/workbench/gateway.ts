@@ -1,6 +1,8 @@
 import type { ServerWebSocket } from "bun";
 import { Elysia, t } from "elysia";
-import { IdentityError, type createIdentityModule } from "@mothership/identity";
+import { dshResourceViewerPath, dshUsageRequestTimeoutMs } from "@mothership/dsh-integration/contracts";
+import { IdentityError, type Actor, type createIdentityModule } from "@mothership/identity";
+import type { ResourceScope } from "@mothership/publications";
 import { relayKey, WorkspaceError, type createSandboxesModule } from "@mothership/sandboxes";
 import { createWorkbenchSessions } from "./sessions";
 
@@ -12,10 +14,28 @@ const limit = 4 * 1024 * 1024;
 const sessionCookie = "mothership-workbench";
 const id = t.String({ format: "uuid" });
 
+/** Browser-only queries receive identity proven by the original handoff, never runtime credentials. */
+export type WorkbenchResourceViewer = (request: Request, context: {
+  actor: Actor; scope: ResourceScope; workspaceId: string;
+}) => Promise<Response>;
+
+/** Keeps personal resource responses out of shared caches and hides transport internals. */
+function viewerResponse(response: Response) {
+  const headers = new Headers(response.headers);
+  headers.delete("set-cookie");
+  headers.set("Cache-Control", "no-store");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "no-referrer");
+  return new Response(response.body, { status: response.status, headers });
+}
+
+const viewerError = (status: number, error: string) => viewerResponse(Response.json({ error }, { status }));
+
 /** Creates the authenticated browser handoff and a separately hosted DSH gateway. */
 export function createWorkbench(options: {
   identity: Identity; workspaces: Workspaces; cluster: { url: URL; key: string };
   domain: string; port: number; secure: boolean; relaySecret: string;
+  viewer?: WorkbenchResourceViewer;
 }) {
   const { identity, workspaces, cluster, domain, port, secure } = options;
   const sessions = createWorkbenchSessions();
@@ -122,16 +142,45 @@ export function createWorkbench(options: {
             "Cache-Control": "no-store",
           } });
         }
-        if (url.pathname.startsWith("/__mothership/") || url.searchParams.has("token"))
+        if (url.pathname.startsWith("/__mothership/"))
           return new Response("Not found", { status: 404 });
         const key = request.headers.get("cookie")?.match(/(?:^|;\s*)mothership-workbench=([\w-]+)/)?.[1];
-        const lookup = async () => {
+        const lookupContext = async (tolerateTargetErrors = false) => {
           const session = key ? sessions.read(key, workspaceId) : null;
           if (!session) return null;
           const actor = await identity.actor(new Headers({ cookie: session.identityCookie }));
           if (!actor) return null;
-          return workspaces.ownedTarget(actor, session.organizationId, workspaceId).catch(() => null);
+          const lookupTarget = workspaces.ownedTarget(actor, session.organizationId, workspaceId);
+          const target = await (tolerateTargetErrors ? lookupTarget.catch(() => null) : lookupTarget);
+          return target ? { actor, target, scope: { organizationId: session.organizationId, memberId: target.memberId }, workspaceId } : null;
         };
+        // This reserved namespace terminates at the browser gateway, before any DSH login or relay.
+        if (url.pathname.startsWith("/_mothership/")) {
+          if (!options.viewer || !url.pathname.startsWith(dshResourceViewerPath + "/"))
+            return viewerError(404, "找不到资源查看接口。");
+          if (request.method !== "GET") return viewerError(405, "资源查看仅支持读取。");
+          try {
+            const context = await lookupContext();
+            if (!context) return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
+            // Let the browser's usage deadline govern a slow report, with time for the final authorization check.
+            if (url.pathname === dshResourceViewerPath + "/usage")
+              server.timeout(request, Math.ceil(dshUsageRequestTimeoutMs / 1000) + 10);
+            const response = await options.viewer(request, context);
+            const current = await lookupContext();
+            if (!current || current.actor.userId !== context.actor.userId || current.scope.memberId !== context.scope.memberId ||
+              current.target.instanceId !== context.target.instanceId) {
+              await response.body?.cancel();
+              return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
+            }
+            return viewerResponse(response);
+          } catch (error) {
+            if ((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status))
+              return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
+            return viewerError(503, "资源查询暂时不可用，请稍后重试。");
+          }
+        }
+        if (url.searchParams.has("token")) return new Response("Not found", { status: 404 });
+        const lookup = async () => (await lookupContext(true))?.target ?? null;
         try {
           const target = await lookup();
           if (!key || !target) return new Response("Return to Mothership to open your workspace", { status: 401 });

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createPublications, type PublicationDependencies, type ResourceScope } from "@mothership/publications";
 import type { ModelDefinition } from "../definition";
 import { createLiteLlmClient, type LiteLlmClient } from "../adapters/gateway";
@@ -8,6 +9,8 @@ import { modelSecrets, syncMessage } from "./gateway-utils";
 import { createGatewayQuotas } from "./quotas";
 import { createGatewayRuntime } from "./runtime";
 import { createGatewayUsage } from "./usage";
+import { createPersonalModelUsage } from "./personal";
+import type { WorkspaceModel } from "../../contracts";
 import type { ModelGateway } from "../definition";
 
 /** Resolves a platform model through the existing publication interface without duplicating its ownership. */
@@ -15,6 +18,15 @@ function asPublication(row: ModelRow, organizationId: string) {
   const definition: ModelDefinition = { alias: row.alias, contextWindow: row.activeConfig!.contextWindow };
   return { resource: { id: row.id, organizationId, kind: "model" as const, key: row.alias, name: row.name, audience: null, updatedAt: row.updatedAt },
     version: { id: row.id, resourceId: row.id, number: row.activeRevision ?? 1, definition, publishedAt: row.updatedAt, withdrawnAt: null } };
+}
+
+/** Derives a version 8 UUID for this viewing revision without changing the model's runtime ID. */
+function workspaceVersionId(id: string, revision: number) {
+  const digest = createHash("sha256").update(`mothership.workspace-model.v1\0${id}\0${revision}`).digest();
+  digest[6] = (digest[6]! & 0x0f) | 0x80;
+  digest[8] = (digest[8]! & 0x3f) | 0x80;
+  const hex = digest.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 /** Assembles the managed catalog and keeps legacy pinned versions readable through explicit alias mapping. */
@@ -45,7 +57,19 @@ export function createManagedModelService(deps: PublicationDependencies & { gate
   const usage = createGatewayUsage(repository, client, management.directory);
   return {
     catalog, quotas, usage, runtime,
+    personalUsage: createPersonalModelUsage({ quota: quotas.allowance, report: (actor, query, personal, now) => usage.report(actor, query, personal, now) }),
     configured: !!deps.gateway,
+    /** Lists active capabilities independently of the account's remaining invocation budget. */
+    async workspaceCatalog(scope: ResourceScope): Promise<WorkspaceModel[]> {
+      if (!await identity.activeMember(scope.organizationId, scope.memberId)) return [];
+      return (await repository.models()).filter(row => grantedModel(row, scope.organizationId)).map(row => {
+        const config = row.activeConfig!, revision = row.activeRevision ?? 1;
+        return { id: row.id, versionId: workspaceVersionId(row.id, revision), revision,
+          name: row.name, alias: row.alias, contextWindow: config.contextWindow,
+          supportsTools: config.supportsTools, supportsImages: config.supportsImages,
+          inputCostPerMillion: config.inputCostPerMillion, outputCostPerMillion: config.outputCostPerMillion };
+      });
+    },
     async current(scope: ResourceScope) {
       if (!await identity.activeMember(scope.organizationId, scope.memberId)) return [];
       return (await repository.models()).filter(row => grantedModel(row, scope.organizationId)).map(row => asPublication(row, scope.organizationId));
