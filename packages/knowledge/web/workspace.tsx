@@ -52,15 +52,14 @@ export function KnowledgeWorkspace({ api, resourceId, initialTab, hidden, servic
       onClose={onClose} dirty={!!query.trim()} actions={entry && <Space size={8} wrap>
         <Button disabled={!canEdit} onClick={() => setChild({ kind: "basic", entry })}>编辑名称与说明</Button>
         <Button disabled={nativeDisabled || entry.upstreamStatus !== "ready"} onClick={() => onNative(entry.id)}>在 WeKnora 配置 ↗</Button>
+        <Button loading={detail.isFetching} onClick={() => void client.invalidateQueries({ queryKey: [knowledgePath] })}>刷新</Button>
         <Dropdown trigger={["click"]} menu={{ items: [
           { key: "enabled", label: entry.enabled ? "停用知识库" : "启用知识库", danger: entry.enabled,
             disabled: !serviceConfigured || !entry.enabled && (!canWrite || entry.maintenance) },
           { key: "unlink", label: "解除关联", danger: true, disabled: !serviceConfigured || entry.maintenance },
           { key: "history", label: "操作记录" },
-          { key: "refresh", label: "刷新" },
         ], onClick: ({ key }) => {
           if (key === "history") setHistory(true);
-          else if (key === "refresh") void client.invalidateQueries({ queryKey: [knowledgePath] });
           else onAction(entry, key === "unlink" ? "unlink" : entry.enabled ? "disable" : "enable");
         } }}><Button>更多</Button></Dropdown>
       </Space>}>
