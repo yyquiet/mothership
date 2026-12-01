@@ -3,7 +3,7 @@ import { createWorkbench } from "../gateway";
 import { relayKey } from "@mothership/sandboxes";
 import { IdentityError } from "@mothership/identity";
 
-test("workbench waits for DSH readiness, authenticates browser connections and closes them after revocation", async () => {
+test("workbench preserves quiet event streams, authenticates browser connections and closes them after revocation", async () => {
   const id = crypto.randomUUID();
   const orgId = crypto.randomUUID();
   const secret = "workbench-gateway-integration";
@@ -11,8 +11,9 @@ test("workbench waits for DSH readiness, authenticates browser connections and c
   let suspended = false;
   let lookupError: Error | undefined;
   const target = { instanceId: crypto.randomUUID(), providerId: "native", memberId: crypto.randomUUID(), expiresAt: new Date(Date.now() + 60_000) };
+  let streamTimer: ReturnType<typeof setTimeout> | undefined;
   const cluster = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
+    hostname: "127.0.0.1", port: 0, idleTimeout: 0,
     fetch(request, server) {
       const path = new URL(request.url).pathname;
       if (request.headers.get("Authorization") !== "Bearer fixture" ||
@@ -22,6 +23,16 @@ test("workbench waits for DSH readiness, authenticates browser connections and c
       if (path.endsWith("/__mothership/session")) return Response.json({ cookie: "dsh-auth-fixture=never-browser" });
       if (request.headers.get("X-Mothership-DSH-Cookie") !== "dsh-auth-fixture=never-browser")
         return new Response(null, { status: 403 });
+      if (path.endsWith("/plugins/events")) return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("data: connected\n\n"));
+          streamTimer = setTimeout(() => {
+            controller.enqueue(new TextEncoder().encode("data: still-connected\n\n"));
+            controller.close();
+          }, 15_000);
+        },
+        cancel() { clearTimeout(streamTimer); },
+      }), { headers: { "Content-Type": "text/event-stream; charset=utf-8" } });
       if (path.endsWith("/ws/3080/api/remote.mux")) {
         if (server.upgrade(request)) return;
         return new Response(null, { status: 400 });
@@ -75,6 +86,8 @@ test("workbench waits for DSH readiness, authenticates browser connections and c
     expect(await page.text()).toBe("native DSH");
     expect(page.headers.get("Set-Cookie")).toBeNull();
     expect((await fetch(gatewayUrl, { headers: { ...headers, Host: `${crypto.randomUUID()}.localhost:${port}` }, redirect: "manual" })).status).toBe(403);
+    const events = await fetch(gatewayUrl + "/plugins/events", { headers: { ...headers, Accept: "text/event-stream" } });
+    expect(await events.text()).toContain("data: still-connected");
     const Client = WebSocket as typeof WebSocket & (new (url: string, options: { headers: Record<string, string> }) => WebSocket);
     socket = new Client(`ws://127.0.0.1:${port}/api/remote.mux`, { headers });
     const browser = socket;
@@ -88,8 +101,9 @@ test("workbench waits for DSH readiness, authenticates browser connections and c
     expect((await fetch(gatewayUrl, { headers })).status).toBe(401);
     expect(await close).toBe(1008);
   } finally {
+    clearTimeout(streamTimer);
     socket?.close();
     await gateway.stop();
     await cluster.stop(true);
   }
-}, 8000);
+}, 25_000);

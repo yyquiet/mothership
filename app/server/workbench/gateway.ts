@@ -190,6 +190,8 @@ export function createWorkbench(options: {
           for (const name of ["set-cookie", "server", "content-encoding", "content-length", "connection", "transfer-encoding"]) outgoing.delete(name);
           outgoing.set("Cache-Control", "no-store");
           outgoing.set("Referrer-Policy", "no-referrer");
+          // Plugin events can stay quiet indefinitely; Bun's default idle timeout otherwise breaks the stream.
+          if (outgoing.get("Content-Type")?.toLowerCase().startsWith("text/event-stream")) server.timeout(request, 0);
           return new Response(response.body, { status: response.status, headers: outgoing });
         } catch {
           return new Response("Workspace connection unavailable", { status: 502 });
