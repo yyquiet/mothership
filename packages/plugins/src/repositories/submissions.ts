@@ -9,7 +9,7 @@ type VerifyCommit = (connection: PostgresJsDatabase) => Promise<void>;
 type Candidate = typeof pluginSubmission.$inferSelect;
 
 /** Maps private database fields to the public frozen submission contract. */
-function present(row: Candidate): PluginSubmission {
+export function presentSubmission(row: Candidate): PluginSubmission {
   const {
     id,
     resourceId,
@@ -56,7 +56,7 @@ export function submissionRepository(db: PostgresJsDatabase) {
   }
   async function forArtifact(id: string, connection = db) {
     const [row] = await connection.select().from(pluginSubmission).where(eq(pluginSubmission.artifactId, id));
-    return row && present(row);
+    return row && presentSubmission(row);
   }
   async function existing(workspace: string, user: string, key: string) {
     const [row] = await db
@@ -193,7 +193,7 @@ export function submissionRepository(db: PostgresJsDatabase) {
         if (!ready) throw new SubmissionError(410, "upload-expired");
         // Every potentially blocking insert/update is complete. A failed proof rolls both writes back.
         await verify(tx);
-        return present(created);
+        return presentSubmission(created);
       });
     },
     async list(authorId?: string) {
@@ -202,7 +202,7 @@ export function submissionRepository(db: PostgresJsDatabase) {
         .from(pluginSubmission)
         .where(authorId === undefined ? undefined : eq(pluginSubmission.authorId, authorId))
         .orderBy(desc(pluginSubmission.createdAt), desc(pluginSubmission.id));
-      return rows.map(present);
+      return rows.map(presentSubmission);
     },
     async byId(id: string, authorId?: string) {
       const [row] = await db
@@ -214,7 +214,7 @@ export function submissionRepository(db: PostgresJsDatabase) {
             authorId === undefined ? undefined : eq(pluginSubmission.authorId, authorId),
           ),
         );
-      return row && present(row);
+      return row && presentSubmission(row);
     },
     async withdraw(id: string, authorId: string, revision: number, verify: VerifyCommit) {
       return db.transaction(async (tx) => {
@@ -231,7 +231,7 @@ export function submissionRepository(db: PostgresJsDatabase) {
           )
           .returning();
         if (row) await verify(tx);
-        return row && present(row);
+        return row && presentSubmission(row);
       });
     },
   };

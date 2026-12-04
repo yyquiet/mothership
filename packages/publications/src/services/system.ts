@@ -54,7 +54,7 @@ export function requireSystemPublicationAdmin(actor: Actor) {
 
 function validName(value: string) {
   const name = value.trim();
-  if (!name || name.length > 120) throw new PublicationError(422, "A name between 1 and 120 characters is required");
+  if (!name || Array.from(name).length > 120) throw new PublicationError(422, "A name between 1 and 120 characters is required");
   return name;
 }
 
@@ -155,7 +155,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       });
     },
     async publishDraft(actor: Actor, id: string, revision: number, notes?: string) {
-      if (notes !== undefined && (typeof notes !== "string" || notes.length > 2000)) {
+      if (notes !== undefined && (typeof notes !== "string" || Array.from(notes).length > 2000)) {
         throw new PublicationError(422, "Publication notes must contain at most 2000 characters");
       }
       return write(actor, async (store, connection) => {

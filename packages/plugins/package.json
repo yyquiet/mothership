@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@mothership/oss": "workspace:*",
+    "@mothership/publications": "workspace:*",
     "acorn": "8.19.0",
     "acorn-walk": "8.3.5",
     "drizzle-orm": "0.45.2",

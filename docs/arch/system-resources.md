@@ -24,6 +24,8 @@ Skill、MCP、Agent 均支持停用与不可恢复的资源删除。`DELETE /api
 
 Host 使用首次签发的专用令牌向 `PUT /api/runtime/plugins/uploads/:id` 流式上传。每个意图的 UUID 同时用作制品 ID。控制层只写一次私有对象 `plugins/artifacts/<artifact-id>/package.tgz`，重新读取对象以检查归档、大小和摘要，再在一个 PostgreSQL 事务内将制品标记为 ready 并创建 pending 投稿。Host 以同一 ID 和令牌重试可恢复丢失的存储回执。首次回包丢失时，作者可先放弃尚未被 Host 认领的意图，再创建新意图。放弃与认领竞争同一行锁。到期会中止上传和对象读取。作者可查询自己的投稿和上传状态，按修订号撤回待审版本。管理员可从 `/api/plugins/submissions` 查询全部投稿。
 
+系统管理员对单个待审投稿通过 `POST /api/plugins/submissions/:id/approve` 核准发布。请求固定投稿 ID、投稿修订、资源修订、制品摘要和操作 ID。首版的资源修订为 null。首版发布时登记包名与作者维护权，保持停用且组织授权为空。更新必须由原维护者投稿，并高于该插件所有已发布版本的 SemVer，包括已撤回版本。发布沿用当前授权和启停状态，原版保留固定版本访问。制品核对、发布、投稿终态和审核回执在同一数据库事务提交，相同操作可取回原回执。管理员也可通过 `POST /api/plugins/submissions/:id/reject` 按投稿修订填写原因并驳回。
+
 ## Skill 包
 
 `skills` 拥有目录/ZIP 检查、导入与制品存储，发布记录由 `publications` 保存。支持单个 Skill 文件夹、含多个 Skill 的父目录以及 ZIP；每个包根目录包含 `SKILL.md`，元数据保持原始名称。脚本、图片和其他文件保留原始字节。默认上限为每包 50 MiB、1,000 个文件、单文件 20 MiB，每次 200 MiB、50 个包；ZIP 同时检查解压大小，拒绝越界路径、链接、重复和大小写冲突路径。

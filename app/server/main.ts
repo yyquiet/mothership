@@ -76,7 +76,7 @@ const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
 if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("Invalid WORKBENCH_DOMAIN");
 const objectStore = storage ? createS3ObjectStore(storage) : null;
 const plugins = createPluginsModule({
-  db, objectStore, compatibility: pluginCompatibility, actor: identity.actor,
+  db, objectStore, compatibility: pluginCompatibility, identity,
   verifyUploadProof: async (binding: PluginUploadProof, connection): Promise<boolean> => workbench?.verifyPluginProof(binding, connection) ?? false,
   resolveRuntime: async request => {
     const instanceId = credentialInstance(BETTER_AUTH_SECRET, request.headers.get("Authorization"));

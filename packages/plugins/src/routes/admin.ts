@@ -1,26 +1,93 @@
-import { Elysia, t } from "elysia";
+import { Elysia, getSchemaValidator, t, type TSchema } from "elysia";
+import { PublicationError, type SystemPublicationDependencies } from "@mothership/publications";
+import type { reviewService } from "../services/review";
 import type { submissionService } from "../services/submissions";
 import { SubmissionError } from "../services/submission-types";
 import { errorResponse } from "./errors";
 
-export type PluginActorLookup = (headers: Headers) => Promise<{ userId: string; platformAdmin: boolean } | null>;
+const uuid = t.String({ format: "uuid" });
+const params = t.Object({ id: uuid });
+const revision = t.Number({ multipleOf: 1, minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 
-/** Administrative reads require an active platform administrator on every request. */
-export function adminSubmissionRoutes(service: ReturnType<typeof submissionService>, actor: PluginActorLookup) {
-  async function read(request: Request, id?: string) {
-    try {
-      const user = await actor(request.headers);
-      if (!user) throw new SubmissionError(401, "sign-in-required");
-      if (!user.platformAdmin) throw new SubmissionError(403, "admin-required");
-      const result = id ? await service.detail(id) : await service.list();
-      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
-    } catch (error) {
-      return errorResponse(error);
-    }
+/** Validate the raw parsed JSON before Elysia can strip extra fields or coerce numeric strings. */
+function reviewBody<Schema extends TSchema>(body: Schema) {
+  const validator = getSchemaValidator(body);
+  return {
+    params,
+    body,
+    transform({ request, body: raw }: { request: Request; body: unknown }) {
+      if (request.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json")
+        throw new SubmissionError(415, "json-required");
+      if (!validator.Check(raw)) throw new SubmissionError(422, "invalid-review-input");
+    },
+  };
+}
+
+const approval = reviewBody(
+  t.Object(
+    {
+      submissionId: uuid,
+      submissionRevision: revision,
+      resourceRevision: t.Union([revision, t.Null()]),
+      artifactSha256: t.String({ pattern: "^[a-f0-9]{64}$" }),
+      operationId: uuid,
+    },
+    { additionalProperties: false },
+  ),
+);
+const rejection = reviewBody(
+  t.Object({ submissionRevision: revision, reason: t.String(), operationId: uuid }, { additionalProperties: false }),
+);
+
+/** Administrative reads and review decisions require the signed-in platform administrator. */
+export function adminSubmissionRoutes(
+  service: ReturnType<typeof submissionService>,
+  review: ReturnType<typeof reviewService>,
+  lookup: SystemPublicationDependencies["identity"]["actor"],
+) {
+  async function admin(request: Request) {
+    const user = await lookup(request.headers);
+    if (!user) throw new SubmissionError(401, "sign-in-required");
+    if (!user.platformAdmin) throw new SubmissionError(403, "admin-required");
+    return user;
   }
+  const path = "/api/plugins/submissions";
   return new Elysia({ name: "plugins.submissions.admin" })
-    .get("/api/plugins/submissions", ({ request }) => read(request))
-    .get("/api/plugins/submissions/:id", ({ request, params }) => read(request, params.id), {
-      params: t.Object({ id: t.String({ format: "uuid" }) }),
-    });
+    .onError(({ error, code }) => {
+      if (code === "PARSE") return errorResponse(new SubmissionError(400, "invalid-json"));
+      if (code === "VALIDATION") return errorResponse(new SubmissionError(422, "invalid-review-input"));
+      if (error instanceof PublicationError)
+        return errorResponse(new SubmissionError(error.status, "publication-conflict"));
+      return errorResponse(error);
+    })
+    .onAfterHandle(({ set }) => {
+      set.headers["cache-control"] = "no-store";
+    })
+    .get(path, async ({ request }) => {
+      await admin(request);
+      return service.list();
+    })
+    .get(
+      path + "/:id",
+      async ({ request, params }) => {
+        await admin(request);
+        return service.detail(params.id);
+      },
+      { params },
+    )
+    .post(
+      path + "/:id/approve",
+      async ({ request, params, body }) => {
+        const actor = await admin(request);
+        if (body.submissionId.toLowerCase() !== params.id.toLowerCase())
+          throw new SubmissionError(422, "submission-id-mismatch");
+        return review.approve(actor, { ...body, submissionId: params.id.toLowerCase() });
+      },
+      approval,
+    )
+    .post(
+      path + "/:id/reject",
+      async ({ request, params, body }) => review.reject(await admin(request), params.id.toLowerCase(), body),
+      rejection,
+    );
 }

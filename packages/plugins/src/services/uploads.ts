@@ -1,3 +1,4 @@
+import { checkMaintainer } from "./maintainer";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
@@ -12,15 +13,10 @@ import { defaultArchiveLimits, inspectPluginArchive } from "./archive";
 import { PluginInspectionError, type PluginCompatibility } from "./inspection-types";
 import { observeStream } from "./upload-stream";
 import { validName, validVersion } from "./package-index";
-import { requireBrowser, SubmissionError, type PluginBrowserContext, type VerifyUploadProof } from "./submission-types";
+import { requireBrowser, SubmissionError, validText, type PluginBrowserContext, type VerifyUploadProof } from "./submission-types";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 export const uuidPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
-
-/** Match PostgreSQL text limits in Unicode characters, including supplementary planes. */
-function validText(value: string, max?: number) {
-  return !/[\u0000\uD800-\uDFFF]/u.test(value) && (max === undefined || Array.from(value).length <= max);
-}
 
 /** Reduces external input to the exact fields and canonical values confirmed by the author. */
 function normalized(value: unknown): PluginUploadIntent {
@@ -65,17 +61,6 @@ function sameWorkspace(row: Artifact, identity: PluginWorkspaceIdentity) {
     row.memberId === identity.memberId &&
     row.instanceId === identity.instanceId
   );
-}
-
-function checkMaintainer(
-  owner: Awaited<ReturnType<SubmissionRepository["maintainer"]>>,
-  resourceId: string | null,
-  packageName: string,
-  userId: string,
-) {
-  if (!resourceId && owner) throw new SubmissionError(409, "package-already-registered");
-  if (resourceId && (!owner || owner.userId !== userId)) throw new SubmissionError(403, "maintainer-required");
-  if (owner && owner.packageName !== packageName) throw new SubmissionError(409, "package-name-changed");
 }
 
 /** Accepts exactly one write per intent and independently inspects the bytes stored at its private key. */

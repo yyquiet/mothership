@@ -108,3 +108,25 @@ export interface PluginUploadStatus {
 
 /** First creation returns the one Host credential. Idempotent lookups return null in its place. */
 export type PluginUploadIntentReply = PluginUploadStatus & { token: string | null };
+
+/** Approval pins both reviewed revisions and the digest of the frozen artifact. */
+export interface PluginApprovalInput {
+  submissionId: string;
+  submissionRevision: number;
+  resourceRevision: number | null;
+  artifactSha256: string;
+  operationId: string;
+}
+
+/** Rejection applies to the observed pending revision, independently of publication. */
+export interface PluginRejectionInput {
+  submissionRevision: number;
+  reason: string;
+  operationId: string;
+}
+
+/** Original publication receipt, including the immutable reviewed contents and ISO timestamp. */
+export type PluginApprovalReply = import("@mothership/publications/contracts").SystemVersion<PluginDefinition>;
+
+/** Frozen terminal submission returned by the rejection operation. */
+export type PluginRejectionReply = PluginSubmission;

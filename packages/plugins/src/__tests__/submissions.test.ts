@@ -16,7 +16,11 @@ test("module construction defers gateway callbacks and unconfigured storage give
     resolveRuntime: async () => {
       throw Error("unexpected runtime credential check");
     },
-    actor: async () => null,
+    identity: {
+      actor: async () => null,
+      activeMember: async () => { throw Error("Unexpected member lookup"); },
+      requireOrg: async () => { throw Error("Unexpected organization lookup"); },
+    },
   });
   const response = await module.plugin.handle(
     new Request("http://localhost/api/runtime/plugins/uploads/" + crypto.randomUUID(), {

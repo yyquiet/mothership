@@ -168,7 +168,7 @@ test.skipIf(!process.env.MOTHERSHIP_TEST_DATABASE_URL)(
             throw Error("Unexpected write");
           },
         },
-        actor: accounts.identity.actor,
+        identity: accounts.identity,
         compatibility: pluginCompatibility,
         verifyUploadProof: async (binding, connection): Promise<boolean> =>
           bench.verifyPluginProof(binding, connection),

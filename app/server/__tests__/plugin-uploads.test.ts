@@ -3,10 +3,11 @@ import { createHash } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { createS3ObjectStore, ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import * as plugins from "@mothership/plugins";
-import { pluginArtifact, pluginMaintainer, pluginSubmission } from "@mothership/plugins/db";
+import { pluginArtifact, pluginSubmission } from "@mothership/plugins/db";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
+import { enterpriseFixture } from "./enterprise-fixture";
 import { temporaryDatabase } from "./temporary-database";
 import { withRustfs } from "./rustfs-fixture";
 
@@ -60,6 +61,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
     try {
       await using catalog = await temporaryDatabase(url!, admin);
       const db = catalog.db;
+      const accounts = await enterpriseFixture(db);
       await withRustfs(async (fixture) => {
         expect((await fixture.runInit()).code).toBe(0);
         const store = createS3ObjectStore(await fixture.appConfig());
@@ -102,7 +104,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
               return false;
             },
             resolveRuntime: async () => null,
-            actor: async (headers) => ({ userId: "viewer", platformAdmin: headers.get("cookie") === "admin" }),
+            identity: accounts.identity,
           });
           host = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: createApp(mod.plugin).fetch });
           const hostUrl = host.url;
@@ -204,8 +206,8 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           );
           const adminList = (cookie: string) =>
             mod.plugin.handle(new Request("http://localhost/api/plugins/submissions", { headers: { cookie } }));
-          expect((await adminList("member")).status).toBe(403);
-          expect(await (await adminList("admin")).json()).toHaveLength(1);
+          expect((await adminList(await accounts.signInMember())).status).toBe(403);
+          expect(await (await adminList(accounts.cookie)).json()).toHaveLength(1);
           let originalBinding = true;
           const slowRevision = new ReadableStream<Uint8Array>(
             {
@@ -365,14 +367,19 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           const malformed = await fixtureBundle("invalid\0description");
           const metadata = await (await intent(malformed.input)).json();
           expect((await send(metadata.id, metadata.token, malformed.bytes)).status).toBe(422);
-          const resourceId = uuid();
-          await db.insert(pluginMaintainer).values({ resourceId, userId: "other", packageName: input.packageName });
-          expect((await intent({ idempotencyKey: uuid(), resourceId })).status).toBe(403);
+          // Drive the B2/B3 handoff through both HTTP endpoints with the bytes inspected in RustFS.
+          const fresh = await (await intent({ idempotencyKey: uuid() })).json();
+          const submitted = await (await send(fresh.id, fresh.token)).json();
+          const decision = await accounts.request(mod.plugin, "/api/plugins/submissions/" + submitted.id + "/approve", {
+            cookie: accounts.cookie, body: { submissionId: submitted.id, submissionRevision: submitted.revision,
+              resourceRevision: null, artifactSha256: input.sha256, operationId: uuid() },
+          });
+          expect(decision.status).toBe(200);
+          const version = await decision.json();
+          expect(version.definition).toEqual(submitted.definition);
+          const resourceId = version.resourceId;
+          expect((await browser("upload-intents", "POST", { ...input, idempotencyKey: uuid(), resourceId }, other)).status).toBe(403);
           expect((await intent({ idempotencyKey: uuid() })).status).toBe(409);
-          await db
-            .update(pluginMaintainer)
-            .set({ userId: identity.userId })
-            .where(eq(pluginMaintainer.resourceId, resourceId));
           const next = await (await intent({ idempotencyKey: uuid(), resourceId })).json();
           // Simulate a statement failure between insertion of the pending version and marking the bytes ready.
           await db.execute(sql`create function fail_ready() returns trigger language plpgsql as $function$
@@ -389,10 +396,10 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           const recovered = await (await send(next.id, next.token)).json();
           expect(recovered).toMatchObject({ resourceId, status: "pending" });
           expect(puts).toBe(count);
-          await db
-            .update(pluginSubmission)
-            .set({ status: "rejected", revision: 2, reason: "revise notes" })
-            .where(eq(pluginSubmission.id, recovered.id));
+          const rejection = await accounts.request(mod.plugin, "/api/plugins/submissions/" + recovered.id + "/reject", {
+            cookie: accounts.cookie, body: { submissionRevision: recovered.revision, operationId: uuid(), reason: "revise notes" },
+          });
+          expect(rejection.status).toBe(200);
           const revision = await (await intent({ idempotencyKey: uuid(), resourceId, notes: "Revised notes" })).json();
           expect(await (await send(revision.id, revision.token)).json()).toMatchObject({
             status: "pending",

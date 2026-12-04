@@ -29,3 +29,8 @@ export class SubmissionError extends Error {
     super(code);
   }
 }
+
+/** Match PostgreSQL text limits in Unicode characters, including supplementary planes. */
+export function validText(value: string, max?: number) {
+  return !/[\u0000\uD800-\uDFFF]/u.test(value) && (max === undefined || Array.from(value).length <= max);
+}
