@@ -161,13 +161,13 @@ Compose 默认使用 `rustfs/rustfs:1.0.7`，通过 `RUSTFS_IMAGE` 和 `RUSTFS_I
 
 在同一维护窗口停止控制层和其他对象写入方，确保 PostgreSQL 与对象卷处于同一恢复点。导出控制层 PostgreSQL 后停止 RustFS，备份整个 `RUSTFS_DATA_VOLUME`，包含对象、bucket 和账户元数据，同时妥善保管对应的私有配置和凭据。恢复时保持业务停写，配套还原数据库与整个对象卷，保留原 UID/GID、挂载位置、bucket、区域和凭据。先启动存储并通过初始化核对私有策略和受限账户，再校验数据库引用的对象和内容摘要，最后恢复流量。单独恢复数据库或对象卷会使对象引用与字节处于不同恢复点。
 
-开发机可运行以下验收。测试使用独立的 Compose 项目、卷与随机端口，在临时目录生成配置，验证受限账号、流、容器重建和停机错误。
+开发机可运行以下验收。测试使用独立的 Compose 项目、卷与随机端口，在临时目录生成配置，验证受限账号、64 MiB 制品流、容器重建和停机错误。
 
 ```sh
 MOTHERSHIP_TEST_RUSTFS_LIVE=1 bun test app/server/__tests__/s3-live.test.ts
 ```
 
-验证独立测试服务时，设置 `MOTHERSHIP_TEST_S3_ENDPOINT`、`MOTHERSHIP_TEST_S3_BUCKET`、`MOTHERSHIP_TEST_S3_ACCESS_KEY`、`MOTHERSHIP_TEST_S3_SECRET_KEY`，运行 `bun test app/server/__tests__/s3-live.test.ts`。外部模式仅读写测试创建的 UUID 对象，使用 `us-east-1` 和路径式访问。
+验证独立测试服务时，设置 `MOTHERSHIP_TEST_S3_ENDPOINT`、`MOTHERSHIP_TEST_S3_BUCKET`、`MOTHERSHIP_TEST_S3_ACCESS_KEY`、`MOTHERSHIP_TEST_S3_SECRET_KEY`，运行 `bun test app/server/__tests__/s3-live.test.ts`。外部模式使用小对象验证私有读写，只访问测试创建的 UUID 键，使用 `us-east-1` 和路径式访问。
 
 ## 当前本机体验
 

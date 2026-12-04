@@ -115,6 +115,59 @@ async function verifyPrivateStorage(config: S3Config) {
   }
 }
 
+/** Checks a representative artifact with only per-chunk allocations in the test. */
+async function verifyLargeStream(config: S3Config) {
+  const store = createS3ObjectStore(config);
+  const key = `mothership-s3-test/${crypto.randomUUID()}/large-stream`;
+  const size = 64 * 1024 * 1024;
+  const chunkSize = 256 * 1024;
+  const expectedHash = new Bun.CryptoHasher('sha256');
+  let produced = 0;
+  let uploadChunks = 0;
+  const upload = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (produced === size) {
+        controller.close();
+        return;
+      }
+      const chunk = new Uint8Array(Math.min(chunkSize, size - produced));
+      for (let i = 0; i < chunk.length; i++) chunk[i] = (produced + i) % 251;
+      expectedHash.update(chunk);
+      produced += chunk.length;
+      uploadChunks++;
+      controller.enqueue(chunk);
+    },
+  }, { highWaterMark: 0 });
+
+  try {
+    const options = { size, contentType };
+    expect(await store.put(key, upload, options)).toMatchObject(options);
+    expect(produced).toBe(size);
+    expect(uploadChunks).toBe(size / chunkSize);
+    expect(await store.head(key)).toMatchObject(options);
+
+    const { body, metadata } = await store.read(key);
+    const receivedHash = new Bun.CryptoHasher('sha256');
+    let received = 0;
+    let downloadChunks = 0;
+    for await (const chunk of body) {
+      receivedHash.update(chunk);
+      received += chunk.length;
+      downloadChunks++;
+    }
+    expect(metadata).toMatchObject(options);
+    expect(received).toBe(size);
+    expect(downloadChunks).toBeGreaterThan(1);
+    expect(receivedHash.digest('hex')).toBe(expectedHash.digest('hex'));
+  } finally {
+    try {
+      await deleteOwnedKeys(store, [key]);
+    } finally {
+      store.close();
+    }
+  }
+}
+
 test.skipIf(!Object.values(external).every(Boolean))('external S3 keeps UUID-scoped objects private', async () => {
   const config = storageConfig(external);
   if (!config) throw new Error('Missing external S3 test configuration');
@@ -127,6 +180,7 @@ test.skipIf(process.env.MOTHERSHIP_TEST_RUSTFS_LIVE !== '1')(
       expect((await fixture.runInit()).code).toBe(0);
       const config = await fixture.appConfig();
       await verifyPrivateStorage(config);
+      await verifyLargeStream(config);
 
       const outsideBucket = `outside-${crypto.randomUUID()}`;
       const admin = new S3Client({
