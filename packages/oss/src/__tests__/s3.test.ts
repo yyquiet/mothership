@@ -26,8 +26,6 @@ function streamBytes(...chunks: Uint8Array<ArrayBuffer>[]) {
   });
 }
 
-const missingResponse = { name: 'NotFound', $metadata: { httpStatusCode: 404 } };
-
 test('writes and reads identical bytes through the SDK with explicit length and metadata', async () => {
   const objects = new Map<string, Uint8Array<ArrayBuffer>>();
   using server = Bun.serve({
@@ -86,13 +84,33 @@ test('writes and reads identical bytes through the SDK with explicit length and 
   }
 });
 
-test('only a real object 404 yields a null head, missing read, and idempotent delete', async () => {
+test.each(['NoSuchKey', 'NotFound'])('an object 404 (%s) yields a null head, missing read, and idempotent delete', async (name) => {
   const store = createS3ObjectStore(config, {
-    async send() { throw missingResponse; },
+    async send() { throw { name, $metadata: { httpStatusCode: 404 } }; },
   });
   await expect(store.head(key)).resolves.toBeNull();
   await expect(store.read(key)).rejects.toMatchObject({ code: 'missing' });
   await expect(store.delete(key)).resolves.toBeUndefined();
+});
+
+test('accepts an empty HEAD 404 but treats an empty PUT 404 as a store failure', async () => {
+  const store = createS3ObjectStore(config, {
+    async send() { throw { $metadata: { httpStatusCode: 404 } }; },
+  });
+  await expect(store.head(key)).resolves.toBeNull();
+  await expect(store.put(key, bytes, { size: 4, contentType })).rejects.toMatchObject({ code: 'unavailable' });
+});
+
+test.each([
+  { name: 'NoSuchAccessPoint', $metadata: { httpStatusCode: 404 } },
+  { name: 'NotFound', Code: 'NoSuchAccessPoint', $metadata: { httpStatusCode: 404 } },
+])('reports an explicit storage resource 404 as unavailable (%p)', async (failure) => {
+  const store = createS3ObjectStore(config, {
+    async send() { throw failure; },
+  });
+  await expect(store.read(key)).rejects.toMatchObject({ code: 'unavailable' });
+  await expect(store.head(key)).rejects.toMatchObject({ code: 'unavailable' });
+  await expect(store.delete(key)).rejects.toMatchObject({ code: 'unavailable' });
 });
 
 test.each([
@@ -167,6 +185,40 @@ test('rejects a malformed response from the SDK', async () => {
     async send() { return { ContentLength: '4', ContentType: contentType, $metadata: { httpStatusCode: 200 } }; },
   });
   await expect(store.head(key)).rejects.toMatchObject({ code: 'unavailable' });
+});
+
+test.each([
+  ['an array', []],
+  ['missing status metadata', {}],
+  ['a non-success status', { $metadata: { httpStatusCode: 503 } }],
+] as const)('rejects a fulfilled PUT response with %s', async (_label, result) => {
+  const store = createS3ObjectStore(config, { async send() { return result; } });
+  await expect(store.put(key, bytes, { size: 4, contentType })).rejects.toMatchObject({ code: 'unavailable' });
+});
+
+test.each([
+  ['a null payload', null],
+  ['a string status', { $metadata: { httpStatusCode: '204' } }],
+  ['a non-success status', { $metadata: { httpStatusCode: 503 } }],
+  ['a fulfilled 404', { $metadata: { httpStatusCode: 404 } }],
+] as const)('rejects a fulfilled DELETE response with %s', async (_label, result) => {
+  const store = createS3ObjectStore(config, { async send() { return result; } });
+  await expect(store.delete(key)).rejects.toMatchObject({ code: 'unavailable' });
+});
+
+test('rejects a fulfilled GET with a failure status and closes its response body', async () => {
+  const body = new Readable({ read() { /* keep the transfer open */ } });
+  const store = createS3ObjectStore(config, {
+    async send() {
+      return { Body: body, ContentLength: 4, ContentType: contentType, $metadata: { httpStatusCode: 503 } };
+    },
+  });
+  try {
+    await expect(store.read(key)).rejects.toMatchObject({ code: 'unavailable' });
+    expect(body.destroyed).toBe(true);
+  } finally {
+    body.destroy();
+  }
 });
 
 test('fails an aborted read and cancels and unlocks its upstream reader', async () => {

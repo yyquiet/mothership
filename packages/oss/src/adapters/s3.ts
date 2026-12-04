@@ -21,27 +21,40 @@ function isSize(size: unknown): size is number {
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function canceled(): ObjectStoreError {
   return new ObjectStoreError('unavailable', 'Object store operation canceled');
 }
 
-function classifyFailure(error: unknown): ObjectStoreError {
+function classifyFailure(command: S3Command, error: unknown): ObjectStoreError {
   if (isRecord(error) && isRecord(error.$metadata)) {
     const status = error.$metadata.httpStatusCode;
     if (status === 403 || status === 401) return new ObjectStoreError('denied', 'Object store access denied');
-    if (status === 404 && error.name !== 'NoSuchBucket' && error.Code !== 'NoSuchBucket') {
-      return new ObjectStoreError('missing', 'Object not found');
+    if (status === 404 && !(command instanceof PutObjectCommand)) {
+      const code = error.Code ?? error.code ?? error.name;
+      const objectMissing = code === 'NoSuchKey' || code === 'NotFound';
+      // HEAD error responses need not carry an S3 error code.
+      const bareHead = command instanceof HeadObjectCommand && (code === undefined || code === '404' || code === 'Error');
+      if (objectMissing || bareHead) return new ObjectStoreError('missing', 'Object not found');
     }
   }
   return new ObjectStoreError('unavailable', 'Object store request failed');
 }
 
+function discardBody(body: unknown): void {
+  if (body instanceof Readable) body.destroy();
+  else if (body instanceof ReadableStream) void body.cancel().catch(() => {});
+}
+
 function responseObject(result: unknown): Record<string, unknown> {
-  if (!isRecord(result)) throw new ObjectStoreError('unavailable', 'Invalid object store response');
-  return result;
+  if (isRecord(result)) {
+    const status = isRecord(result.$metadata) ? result.$metadata.httpStatusCode : undefined;
+    if (typeof status === 'number' && Number.isInteger(status) && status >= 200 && status < 300) return result;
+    discardBody(result.Body);
+  }
+  throw new ObjectStoreError('unavailable', 'Invalid object store response');
 }
 
 function responseEtag(result: Record<string, unknown>): { etag?: string } {
@@ -181,14 +194,17 @@ export function createS3ObjectStore(config: S3Config, transport?: Transport): Ob
     requestChecksumCalculation: 'WHEN_REQUIRED',
   });
 
-  async function send(command: S3Command, signal?: AbortSignal): Promise<unknown> {
+  async function send(command: S3Command, signal?: AbortSignal): Promise<Record<string, unknown>> {
     if (signal?.aborted) throw canceled();
+    let result: unknown;
     try {
-      if (client) return await client.send(command, { abortSignal: signal });
-      return await transport!.send(command, { abortSignal: signal });
+      result = client
+        ? await client.send(command, { abortSignal: signal })
+        : await transport!.send(command, { abortSignal: signal });
     } catch (error) {
-      throw signal?.aborted ? canceled() : classifyFailure(error);
+      throw signal?.aborted ? canceled() : classifyFailure(command, error);
     }
+    return responseObject(result);
   }
 
   async function putBytes(key: string, body: Uint8Array | Readable, size: number, contentType: string,
@@ -196,7 +212,7 @@ export function createS3ObjectStore(config: S3Config, transport?: Transport): Ob
     const result = await send(new PutObjectCommand({
       Bucket: config.bucket, Key: key, Body: body, ContentLength: size, ContentType: contentType,
     }), signal);
-    return { size, contentType, ...responseEtag(responseObject(result)) };
+    return { size, contentType, ...responseEtag(result) };
   }
 
   return {
@@ -241,13 +257,13 @@ export function createS3ObjectStore(config: S3Config, transport?: Transport): Ob
 
     async read(key, signal) {
       validateKey(key);
-      const result = responseObject(await send(new GetObjectCommand({ Bucket: config.bucket, Key: key }), signal));
+      const result = await send(new GetObjectCommand({ Bucket: config.bucket, Key: key }), signal);
       const body = responseStream(result.Body);
       try {
         const metadata = responseHead(result);
         return { body: checkedBody(body, metadata.size, signal, 'download').stream, metadata };
       } catch (error) {
-        void body.cancel().catch(() => {});
+        discardBody(body);
         throw error;
       }
     },
@@ -255,7 +271,7 @@ export function createS3ObjectStore(config: S3Config, transport?: Transport): Ob
     async head(key, signal) {
       validateKey(key);
       try {
-        return responseHead(responseObject(await send(new HeadObjectCommand({ Bucket: config.bucket, Key: key }), signal)));
+        return responseHead(await send(new HeadObjectCommand({ Bucket: config.bucket, Key: key }), signal));
       } catch (error) {
         if (error instanceof ObjectStoreError && error.code === 'missing') return null;
         throw error;
