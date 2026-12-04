@@ -7,6 +7,7 @@ import { canManage, navigationGroups, pageLabels, pageMode, type ConsoleAccess, 
 const icons = { "/users": <TeamOutlined/>, "/organizations": <ApartmentOutlined/>, "/members": <TeamOutlined/>,
   "/": <CloudServerOutlined/>, "/models": <ApiOutlined/>, "/knowledge": <ReadOutlined/>, "/skills": <ReadOutlined/>, "/mcp": <LinkOutlined/>,
   "/agents": <RobotOutlined/>, "/runtime": <CloudServerOutlined/>, "/sandbox-resources": <CloudServerOutlined/>,
+  "/plugins": <FolderOutlined/>,
   "/workbench": <ArrowUpOutlined/>, "/model-usage": <UserOutlined/> };
 
 type SidebarProps = {

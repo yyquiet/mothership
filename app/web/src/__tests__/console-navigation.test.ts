@@ -105,3 +105,20 @@ describe("navigation preferences", () => {
     expect(() => saveNavigationPreferences(port, "alice", preferences)).not.toThrow();
   });
 });
+
+test("the plugin center is a platform resource available without a selected organization", () => {
+  expect(pageScope("/plugins", system)).toBe("platform");
+  expect(resolveConsolePage("/plugins", system)).toBe("/plugins");
+  expect(navigationGroups(system).find(group => group.key === "resources")?.pages).toContain("/plugins");
+});
+
+test("members and organization administrators cannot enter or remember the plugin center", () => {
+  const preferences = restoreNavigationPreferences('{"managementPage":"/plugins","lastPage":"/plugins"}');
+  expect(preferences.lastPage).toBe("/plugins");
+  for (const access of [member, administrator]) {
+    expect(resolveConsolePage("/plugins", access)).toBe("/workbench");
+    expect(navigationGroups(access).flatMap(group => group.pages)).not.toContain("/plugins");
+  }
+  expect(modeDestination("manage", preferences, member)).toBe("/workbench");
+  expect(modeDestination("manage", preferences, administrator)).toBe("/members");
+});

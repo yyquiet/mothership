@@ -45,14 +45,14 @@ export function SystemResourceDrawer({ title, subtitle, status, actions, onClose
 }
 
 /** Read-only policy and impact summary shown before every resource publication. */
-export function PublicationSummary({ api, organizationIds, checks, impact, enabled = true }: {
-  api: Api; organizationIds: OrganizationIds; checks: ReactNode; impact?: ReactNode; enabled?: boolean;
+export function PublicationSummary({ api, organizationIds, checks, impact, enabled = true, availability }: {
+  api: Api; organizationIds: OrganizationIds; checks: ReactNode; impact?: ReactNode; enabled?: boolean; availability?: ReactNode;
 }) {
   return <Descriptions size="small" column={1} items={[
     { key: "checks", label: "内容检查", children: checks },
     { key: "scope", label: "当前授权（只读）", children: <OrganizationScope api={api} organizationIds={organizationIds}/> },
-    { key: "availability", label: "组织可用性", children: !enabled ? "资源保持停用；发布不会自动启用或授权。" : organizationIds?.length === 0
-      ? "当前无授权，发布后组织仍不可使用。" : "当前获授权组织可使用；Agent 需满足固定依赖覆盖。" },
+    { key: "availability", label: "组织可用性", children: availability ?? (!enabled ? "资源保持停用；发布不会自动启用或授权。" : organizationIds?.length === 0
+      ? "当前无授权，发布后组织仍不可使用。" : "当前获授权组织可使用；Agent 需满足固定依赖覆盖。") },
     { key: "impact", label: "影响", children: impact ?? "切换当前发布；已有版本与固定引用保持原内容。" },
   ]}/>;
 }

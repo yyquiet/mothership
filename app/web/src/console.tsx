@@ -1,6 +1,7 @@
 import { AgentsPage } from "@mothership/agents/web";
 import { McpPage } from "@mothership/mcp/web";
 import { SkillsPage } from "@mothership/skills/web";
+import { PluginsPage } from "@mothership/plugins/web";
 import { ModelsPage, MyModelUsagePage } from "@mothership/models/web";
 import { KnowledgePage } from "@mothership/knowledge/web";
 import type { KnowledgeServiceStatus } from "@mothership/knowledge/contracts";
@@ -214,6 +215,7 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice }: {
         {scope === "organization" && current !== "/organizations" && organizations.error && <Alert type="error" title={organizations.error.message}
           action={<Button onClick={() => void organizations.refetch()} loading={organizations.isFetching}>重试</Button>}/>}
         {current === "/model-usage" ? <MyModelUsagePage api={accountApi}/> :
+          current === "/plugins" ? <PluginsPage api={accountApi}/> :
           systemResourcePage ? current === "/skills" ? <SkillsPage api={accountApi}/> : current === "/mcp" ? <McpPage api={accountApi}/> : <AgentsPage api={accountApi}/> :
           current === "/models" ? <ModelsPage api={accountApi}/> :
           current === "/knowledge" ? <KnowledgePage api={accountApi}/> :

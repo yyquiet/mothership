@@ -1,7 +1,7 @@
 export const pageLabels = {
   "/users": "用户管理", "/runtime": "工作台资源", "/sandbox-resources": "沙盒资源",
   "/": "成员工作台", "/organizations": "组织管理", "/members": "成员管理",
-  "/models": "模型网关", "/knowledge": "知识库", "/skills": "Skill", "/mcp": "MCP", "/agents": "定制 Agent",
+  "/models": "模型网关", "/knowledge": "知识库", "/skills": "Skill", "/mcp": "MCP", "/agents": "定制 Agent", "/plugins": "插件中心",
   "/workbench": "我的工作台", "/model-usage": "我的用量",
 } as const;
 
@@ -30,11 +30,12 @@ export const pageDescriptions: Record<Page, string> = {
   "/knowledge": "管理企业知识库、资料和组织访问；高级配置由独立知识服务提供。",
   "/skills": "沉淀团队知识，让经验成为可复用的能力。", "/mcp": "连接企业工具与服务。",
   "/agents": "组合指令、Skill 与 MCP，使用工作台当前模型运行专属助手。",
+  "/plugins": "审核原生 DSH 插件，管理发布版本和组织授权。",
   "/workbench": "连接你的专属 Agent 工作空间。", "/model-usage": "查看你的企业模型额度与跨组织用量。",
 };
 
 const organizationPages: ManagementPage[] = ["/organizations", "/members", "/"];
-const resourcePages: ManagementPage[] = ["/models", "/knowledge", "/skills", "/mcp", "/agents", "/runtime", "/sandbox-resources"];
+const resourcePages: ManagementPage[] = ["/models", "/knowledge", "/skills", "/mcp", "/agents", "/plugins", "/runtime", "/sandbox-resources"];
 
 /** Returns whether the current account can manage the selected organization's context. */
 export function canManage(access: ConsoleAccess) {

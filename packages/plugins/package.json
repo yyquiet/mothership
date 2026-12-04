@@ -5,12 +5,14 @@
   "description": "企业 DSH 插件包检查和版本制品",
   "exports": {
     ".": "./src/index.ts",
+    "./web": "./web/index.tsx",
     "./contracts": "./contracts.ts",
     "./db": "./db/schema.ts"
   },
   "dependencies": {
     "@mothership/oss": "workspace:*",
     "@mothership/publications": "workspace:*",
+    "@mothership/ui": "workspace:*",
     "acorn": "8.19.0",
     "acorn-walk": "8.3.5",
     "drizzle-orm": "0.45.2",
@@ -20,6 +22,11 @@
     "semver": "7.8.6",
     "tar-stream": "3.3.0",
     "yaml": "2.9.1"
+  },
+  "peerDependencies": {
+    "react": "^19",
+    "antd": "^6",
+    "@tanstack/react-query": "^5"
   },
   "devDependencies": {
     "@types/semver": "7.8.0"

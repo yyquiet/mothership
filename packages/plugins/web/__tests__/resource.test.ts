@@ -1,0 +1,92 @@
+import { expect, test } from "bun:test";
+import type { BrowserApi } from "@mothership/ui";
+import type { PluginDefinition, PluginSubmission } from "../../contracts";
+import { pluginAdminApi, type PluginEntry } from "../resource";
+
+const submissionId = "2dd465cd-179a-4912-8619-1a0dcdfb4b56";
+const resourceId = "4d6661ff-dccf-460b-aaf0-39fcbb407c06";
+const versionId = "c0c73925-16b8-4541-ae96-45e6e6a69532";
+const operationId = "713d85a4-26aa-47b7-b870-2b4c009f0133";
+const sha256 = "a12345678901234567890123456789012345678901234567890123456789012345";
+const definition: PluginDefinition = {
+  format: 1, artifactId: "742a3def-0c67-413c-aef1-1fb21ecd849f", packageName: "@team/weekly", packageVersion: "2.0.0",
+  sha256, size: 24, dshRange: "^0.2.2", description: "Weekly reports", files: [], bundledDependencies: [], dependencies: [],
+};
+const submission: PluginSubmission = {
+  id: submissionId, resourceId, artifactId: definition.artifactId, name: "Weekly", packageName: definition.packageName,
+  packageVersion: definition.packageVersion, notes: "New export", definition, authorId: "252483cd-fbc0-498f-8071-121efbd39b3a",
+  source: { kind: "managed-dsh", organizationId: "eb557fc5-2421-4475-aa6c-982ab910054e", workspaceId: "73060f5a-e950-4b42-ba44-84acfded7a8e" },
+  submittedAt: "2026-12-03T08:00:00Z", revision: 3, status: "pending", reason: null, publishedVersionId: null,
+};
+const version = { id: versionId, resourceId, number: 1, name: "Weekly", definition, notes: "First release", publishedAt: "2026-12-04T08:00:00Z", withdrawnAt: null };
+const entry: PluginEntry = {
+  id: resourceId, kind: "plugin", key: submissionId, name: "Weekly", enabled: true, organizationIds: null, revision: 7,
+  currentVersionId: versionId, updatedAt: "2026-12-04T08:00:00Z", draft: null, versions: [version],
+};
+
+function transport(responses: Record<string, unknown> = {}) {
+  const calls: unknown[][] = [];
+  const api: BrowserApi = Object.assign(async <T>(path: string, method = "GET", body?: unknown) => {
+    calls.push([method, path, body]);
+    const response = responses[`${method} ${path}`];
+    if (response instanceof Error) throw response;
+    if (response === undefined) throw new Error(`Unexpected request ${method} ${path}`);
+    return response as T;
+  }, { raw: async (path: string, init?: RequestInit) => {
+    calls.push([init?.method ?? "GET", path, undefined]);
+    return new Response("data");
+  } });
+  return { api, calls };
+}
+
+test("reads published and pending lists from their distinct administrative endpoints", async () => {
+  const { api, calls } = transport({ "GET /api/plugins": [entry], "GET /api/plugins/submissions": [submission] });
+  const plugins = pluginAdminApi(api);
+  expect(await plugins.entries()).toEqual([entry]);
+  expect(await plugins.submissions()).toEqual([submission]);
+  expect(calls).toEqual([["GET", "/api/plugins", undefined], ["GET", "/api/plugins/submissions", undefined]]);
+});
+
+test("reads current resource revision for an update and pins the reviewed inputs across retries", async () => {
+  const url = `/api/plugins/submissions/${submissionId}`;
+  const { api, calls } = transport({ [`GET ${url}`]: submission, [`GET /api/plugins/${resourceId}`]: entry, [`POST ${url}/approve`]: version });
+  const plugins = pluginAdminApi(api);
+  const review = await plugins.review(submissionId);
+  await plugins.approve(review, operationId);
+  await plugins.approve(review, operationId);
+  const expected = { submissionId, submissionRevision: 3, resourceRevision: 7, artifactSha256: sha256, operationId };
+  expect(calls).toEqual([["GET", url, undefined], ["GET", `/api/plugins/${resourceId}`, undefined],
+    ["POST", `${url}/approve`, expected], ["POST", `${url}/approve`, expected]]);
+});
+
+test("first publication pins a null resource revision without fetching a resource", async () => {
+  const url = `/api/plugins/submissions/${submissionId}`;
+  const { api, calls } = transport({ [`GET ${url}`]: { ...submission, resourceId: null }, [`POST ${url}/approve`]: version });
+  const plugins = pluginAdminApi(api);
+  await plugins.approve(await plugins.review(submissionId), operationId);
+  expect(calls).toEqual([["GET", url, undefined], ["POST", `${url}/approve`,
+    { submissionId, submissionRevision: 3, resourceRevision: null, artifactSha256: sha256, operationId }]]);
+});
+
+test("rejection preserves the application error, revision, reason and operation ID", async () => {
+  const url = `/api/plugins/submissions/${submissionId}/reject`;
+  const error = Object.assign(new Error("请求失败 (409)"), { status: 409, code: "submission-changed" });
+  const { api, calls } = transport({ [`POST ${url}`]: error });
+  const plugins = pluginAdminApi(api);
+  await expect(plugins.reject(submission, "  补充依赖说明  ", operationId)).rejects.toBe(error);
+  expect(calls).toEqual([["POST", url, { submissionRevision: 3, reason: "补充依赖说明", operationId }]]);
+});
+
+test("preview encodes an exact manifest path on both immutable file endpoints", async () => {
+  const path = "dist/文档 #1&%.md";
+  const query = "?path=dist%2F%E6%96%87%E6%A1%A3%20%231%26%25.md";
+  const preview = { path, size: 15, text: "<script>bad()", sha256 };
+  const pending = `/api/plugins/submissions/${submissionId}/file${query}`;
+  const published = `/api/plugins/${resourceId}/versions/${versionId}/file${query}`;
+  const { api, calls } = transport({ [`GET ${pending}`]: preview, [`GET ${published}`]: preview });
+  const plugins = pluginAdminApi(api);
+  expect(await plugins.file({ submissionId }, path)).toEqual(preview);
+  expect(await plugins.file({ resourceId, versionId }, path)).toEqual(preview);
+  expect(await (await plugins.download({ resourceId, versionId }, path)).text()).toBe("data");
+  expect(calls).toEqual([["GET", pending, undefined], ["GET", published, undefined], ["GET", `${published}&download=1`, undefined]]);
+});

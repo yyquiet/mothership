@@ -88,7 +88,13 @@ export function reviewService({ db, identity, sources }: SystemPublicationDepend
       if (previous) {
         if (previous.kind !== kind || previous.actorId !== actor.userId || previous.targetDigest !== digest)
           throw new SubmissionError(409, "operation-conflict");
-        return previous.result as Result;
+        const result = previous.result as Result;
+        if (kind === "plugin-reject" && !("submittedAt" in result)) {
+          // Older receipts predate the public timestamp. The frozen submission retains its original time.
+          const { submittedAt } = await repo.lockSubmission(submissionId);
+          return { ...result, submittedAt };
+        }
+        return result;
       }
       const submission = await repo.lockSubmission(submissionId);
       if (submission.status !== "pending" || submission.revision !== revision)

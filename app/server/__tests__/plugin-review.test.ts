@@ -58,6 +58,7 @@ async function candidate(
     userId?: string;
     name?: string;
     notes?: string;
+    submittedAt?: string;
   } = {},
 ) {
   const id = uuid(),
@@ -122,6 +123,7 @@ async function candidate(
       authorId: userId,
       organizationId: fixture.scope.organizationId,
       workspaceId: author.workspaceId,
+      ...(changes.submittedAt ? { createdAt: new Date(changes.submittedAt) } : {}),
     });
   return {
     id,
@@ -152,6 +154,25 @@ async function approveFirst(row: Awaited<ReturnType<typeof candidate>>) {
 }
 const detail = async (id: string) =>
   (await fixture.request(app, "/api/plugins/submissions/" + id, { cookie: fixture.cookie })).json();
+
+dbTest("administrative list, detail and rejection expose the original submission timestamp", async () => {
+  const submittedAt = "2026-12-03T07:46:25.000Z";
+  const row = await candidate({ submittedAt });
+  const list = await fixture.request(app, "/api/plugins/submissions", { cookie: fixture.cookie });
+  expect(list.status).toBe(200);
+  expect(await list.json()).toContainEqual(expect.objectContaining({ id: row.id, submittedAt }));
+  expect(await detail(row.id)).toMatchObject({ submittedAt });
+  const input = { submissionRevision: 1, reason: "补充依赖说明", operationId: uuid() };
+  const result = await post(row.id, "reject", input);
+  expect(result.status).toBe(200);
+  const receipt = await result.json();
+  expect(receipt).toMatchObject({ submittedAt });
+
+  // A decision recorded before submittedAt was introduced still replays with the original submission time.
+  const { submittedAt: _timestamp, ...oldReceipt } = receipt;
+  await catalog.db.update(pluginOperation).set({ result: oldReceipt }).where(eq(pluginOperation.operationId, input.operationId));
+  expect(await (await post(row.id, "reject", input)).json()).toEqual(receipt);
+});
 
 dbTest(
   "only the signed-in administrator approves the exact frozen snapshot; first publication claims the name and has no grants",

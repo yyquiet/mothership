@@ -28,6 +28,8 @@ export type PluginSubmission = {
   definition: PluginDefinition;
   authorId: string;
   source: { kind: "managed-dsh"; organizationId: string; workspaceId: string };
+  /** ISO timestamp of the original frozen submission. */
+  submittedAt: string;
   revision: number;
   status: "pending" | "published" | "rejected" | "withdrawn";
   reason: string | null;

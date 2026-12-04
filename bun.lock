@@ -157,6 +157,7 @@
       "dependencies": {
         "@mothership/oss": "workspace:*",
         "@mothership/publications": "workspace:*",
+        "@mothership/ui": "workspace:*",
         "acorn": "8.19.0",
         "acorn-walk": "8.3.5",
         "drizzle-orm": "0.45.2",
@@ -169,6 +170,11 @@
       },
       "devDependencies": {
         "@types/semver": "7.8.0",
+      },
+      "peerDependencies": {
+        "@tanstack/react-query": "^5",
+        "antd": "^6",
+        "react": "^19",
       },
     },
     "packages/publications": {
