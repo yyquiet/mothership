@@ -1,0 +1,12 @@
+{
+  "name": "@mothership/oss",
+  "private": true,
+  "type": "module",
+  "description": "服务端对象字节存储",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1184.0"
+  }
+}
