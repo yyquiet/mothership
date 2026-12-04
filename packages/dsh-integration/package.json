@@ -5,7 +5,8 @@
   "description": "DSH 镜像、profile、插件和版本适配",
   "exports": {
     ".": "./src/index.ts",
-    "./contracts": "./contracts.ts"
+    "./contracts": "./contracts.ts",
+    "./plugin-compatibility": "./plugin-compatibility.ts"
   },
   "devDependencies": {
     "@mothership/ui": "workspace:*"

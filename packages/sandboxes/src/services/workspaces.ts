@@ -483,6 +483,18 @@ export function createWorkspaceService(
       const row = await authorized(actor, org, id, true);
       return { workspace: await view(row), target: (await active(row)) ? liveTarget(row) : null };
     },
+    /** Resolves a proven instance credential only while its bound workspace is running. */
+    async runtimeIdentity(instanceId: string) {
+      const row = await repo.byInstance(instanceId);
+      if (!row || !liveTarget(row)) return null;
+      const { organizationId, memberId } = row;
+      const current = await identity.directory.member({ organizationId, memberId });
+      if (!current) return null;
+      // Identity lookup crosses a package boundary. Recheck the binding if a stop or replacement raced it.
+      const latest = await repo.byInstance(instanceId);
+      if (!latest || latest.id !== row.id || latest.revision !== row.revision || !liveTarget(latest)) return null;
+      return { userId: current.userId, organizationId, memberId, workspaceId: row.id, instanceId };
+    },
     async runtimeScope(id: string) {
       const w = await repo.byInstance(id);
       if (!w) return null;

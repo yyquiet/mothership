@@ -6,7 +6,8 @@ export const bundleName = "@mothership/dsh-plugin-manager-probe";
 export const bundleVersion = "1.0.0";
 export const probeRemote = "mothershipPluginManagerProbe/status";
 
-const host = `import { Context } from "@deepseek-ai/cordis";
+const host = `import { contribution } from "mothership-bundled-probe-marker";
+import { Context } from "@deepseek-ai/cordis";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 
 const service = "mothershipPluginManagerProbe";
@@ -17,7 +18,7 @@ class ProbeService extends TypertRemoteService {
   }
 
   status() {
-    return { contribution: "mothership-plugin-manager-probe", sharedCordis: this.ctx instanceof Context };
+    return { contribution: contribution(), sharedCordis: this.ctx instanceof Context };
   }
 }
 
@@ -73,6 +74,9 @@ export async function packBundle(directory, postinstallMarker) {
     type: "module",
     ...(postinstallMarker ? { scripts: { postinstall: "node ./postinstall.cjs" } } : {}),
     exports: { ".": "./host.mjs", "./client": "./client.js", "./package.json": "./package.json" },
+    engines: { dsh: "0.2.2-rc.5" },
+    dependencies: { "mothership-bundled-probe-marker": "1.0.0" },
+    bundledDependencies: ["mothership-bundled-probe-marker"],
     peerDependencies: { "@deepseek-ai/cordis": "~4.1.0", "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5" },
     dsh: {
       bundle: { patch: "./cordis.patch.yml" },
@@ -85,7 +89,14 @@ export async function packBundle(directory, postinstallMarker) {
   if (postinstallMarker) {
     await writeFile(join(root, "postinstall.cjs"), `require("node:fs").writeFileSync(${JSON.stringify(postinstallMarker)}, "ran");\n`);
   }
+  // The Host RPC must actually execute code from this bundled dependency on the isolated network.
+  const marker = join(root, "node_modules", "mothership-bundled-probe-marker");
+  await mkdir(marker, { recursive: true });
+  await writeFile(join(marker, "package.json"), JSON.stringify({
+    name: "mothership-bundled-probe-marker", version: "1.0.0", type: "module", exports: "./index.js",
+  }));
+  await writeFile(join(marker, "index.js"), 'export const contribution = () => "mothership-plugin-manager-probe";');
   const archive = join(directory, "fixture.tgz");
-  execFileSync("tar", ["-czf", archive, "-C", directory, "package"]);
+  execFileSync("tar", ["-czf", archive, "-C", directory, "package"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
   return archive;
 }

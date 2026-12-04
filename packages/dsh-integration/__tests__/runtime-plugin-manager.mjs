@@ -184,7 +184,7 @@ try {
   assertApplied(enable, { stage: "enable", target: bundleName, enabled: true });
   assert.equal((await findBundle())?.enabled, true);
   assert.deepEqual(await rpc(probeRemote), { contribution: "mothership-plugin-manager-probe", sharedCordis: true });
-  console.log("PASS: native offline install, version check, blocked install script, staged activation, and persistent hot withdrawal.");
+  console.log("PASS: native offline install with bundled dependency, version check, blocked install script, staged activation, and persistent hot withdrawal.");
 } finally {
   await stopRelay();
   await rm(home, { recursive: true, force: true });

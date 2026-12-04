@@ -1,0 +1,31 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
+import { inspectPluginArchive } from "@mothership/plugins";
+
+test("the checked distribution is the one exercised by the pinned native Plugin Manager probe", async () => {
+  // The same plain-JS fixture also runs in the pinned Node-only image.
+  const fixture = new URL("../../../packages/dsh-integration/__tests__/plugin-bundle-fixture.mjs", import.meta.url);
+  const { packBundle }: { packBundle: (directory: string) => Promise<string> } = await import(fixture.href);
+  const directory = await mkdtemp(join(tmpdir(), "mothership-plugin-archive-"));
+  try {
+    const file = Bun.file(await packBundle(directory));
+    const result = await inspectPluginArchive(file.stream(), {
+      dshVersion: pluginCompatibility.dshVersion,
+      compatibility: pluginCompatibility,
+    });
+    expect(result.definition.packageName).toBe("@mothership/dsh-plugin-manager-probe");
+    expect(result.definition.bundledDependencies).toEqual([
+      {
+        name: "mothership-bundled-probe-marker",
+        version: "1.0.0",
+        license: null,
+        sha256: "fa1fba0709c6f4512117fc036a5e50fe03f85065e678eab855156dfd2711d52b",
+      },
+    ]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

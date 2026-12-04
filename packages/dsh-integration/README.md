@@ -37,7 +37,7 @@ docker build -t mothership-dsh:plugins-compat -f packages/dsh-integration/image/
 )
 ```
 
-本地无脚本 tarball 使用宿主提供的 DSH peer。安装与启停通过下表的原生 RPC 执行。具名参数放在 `payload.args` 中，表中的 `name` 是包名，`version` 是提交安装的确切版本。
+本地无脚本 tarball 同时使用宿主提供的 DSH peer 和 `bundledDependencies` 声明的独立依赖。Host RPC 调用该随包依赖，返回值用于验证离线安装后的实际加载。安装与启停通过下表的原生 RPC 执行。具名参数放在 `payload.args` 中，表中的 `name` 是包名，`version` 是提交安装的确切版本。
 
 | 操作 | RPC 方法 | 具名参数 | 探针所见成功结果 |
 | --- | --- | --- | --- |
@@ -45,6 +45,8 @@ docker build -t mothership-dsh:plugins-compat -f packages/dsh-integration/image/
 | 安装并启用 | `pluginManager/installBundle` | `{ spec, options: { expected: { name, version } } }` | `application: 'applied'`、`changed: true`、`stage: 'enable'`、`target: name`、`enabled: true`，以及 `bundle: name`、`version`、`packageResult.exitCode: 0`。 |
 | 安装并保持关闭 | `pluginManager/installBundle` | `{ spec, options: { enabled: false, expected: { name, version } } }` | `application: 'applied'`、`changed: true`、`stage: 'enable'`、`target: name`、`enabled: false`，以及 `bundle: name`、`version`、`packageResult.exitCode: 0`。列表显示已安装且关闭。 |
 | 启用或停用 | `pluginManager/setBundleEnabled` | `{ name, enabled }` | `application: 'applied'`、`changed: true`、`stage: 'enable'`、`target: name`，`enabled` 回显请求值。 |
+
+纯数据子入口 `@mothership/dsh-integration/plugin-compatibility` 提供已核实的宿主 peer 精确版本、Client ModuleLoader 名称、内置包名及管理行 ID。镜像升级或增加管理行时同步复核该数据。应用将其注入插件包检查器。
 
 安装版本与 `expected.version` 不符时，回执为 `application: 'failed'`，`error.code` 为 `unexpected-package`。在新 profile 中安装带未批准 `postinstall` 的包时，回执为 `application: 'failed'`，`packageResult.kind` 为 `build-blocked`，脚本未执行。
 

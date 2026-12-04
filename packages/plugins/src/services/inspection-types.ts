@@ -1,0 +1,51 @@
+/** Verified image properties supplied by the application composition root. */
+export interface PluginCompatibility {
+  readonly dshVersion: string;
+  readonly hostPeers: Readonly<Record<string, string>>;
+  readonly clientModules: readonly string[];
+  readonly reservedPackages: readonly string[];
+  readonly reservedRows: readonly string[];
+}
+
+/** Trusted deployment limits. Byte limits include framing for the incoming compressed/uncompressed streams. */
+export interface ArchiveLimits {
+  compressedBytes: number;
+  unpackedBytes: number;
+  fileBytes: number;
+  files: number;
+}
+
+/** The caller chooses an exact DSH image and supplies its independently verified capabilities. */
+export interface InspectionOptions {
+  dshVersion: string;
+  limits?: ArchiveLimits;
+  compatibility?: PluginCompatibility;
+}
+
+/** Stable rejection classification, without echoing untrusted source into diagnostics. */
+export class PluginInspectionError extends Error {
+  constructor(
+    readonly code:
+      | "archive-limit"
+      | "archive-path"
+      | "archive-type"
+      | "invalid-archive"
+      | "manifest"
+      | "missing-entry"
+      | "install-script"
+      | "sensitive-file"
+      | "dsh-version"
+      | "open-dependency"
+      | "reserved",
+  ) {
+    super("Plugin inspection rejected: " + code);
+  }
+}
+
+/** Ends inspection with a classified, source-independent diagnostic. */
+export function reject(code: PluginInspectionError["code"]): never {
+  throw new PluginInspectionError(code);
+}
+
+/** An immutable, memory-bounded package index. No candidate file reaches the filesystem. */
+export type ArchiveIndex = Map<string, { bytes: Buffer; sha256: string }>;

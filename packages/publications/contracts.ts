@@ -2,7 +2,7 @@
 export type OrganizationIds = string[] | null;
 
 /** Kinds owned and administered by the platform. */
-export type SystemResourceKind = "skill" | "mcp" | "agent" | "knowledge";
+export type SystemResourceKind = "skill" | "mcp" | "agent" | "knowledge" | "plugin";
 
 /** System resource keys are URL and filesystem friendly; domains may impose stricter rules. */
 export const systemResourceKeyPattern = "^[a-z0-9][a-z0-9_-]{0,63}$";

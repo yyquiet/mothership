@@ -7,7 +7,7 @@ export interface SandboxDependencies {
     Pick<ReturnType<typeof import("drizzle-orm/postgres-js").drizzle>, "$client">;
   identity: Pick<
     ReturnType<typeof createIdentityModule>,
-    "membership" | "activeMember" | "workspaceMember" | "withActiveAssignee" | "requireOrg" | "actor"
+    "membership" | "activeMember" | "directory" | "workspaceMember" | "withActiveAssignee" | "requireOrg" | "actor"
   >;
   cluster: Cluster;
   image: string;
