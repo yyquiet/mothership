@@ -19,14 +19,16 @@ function VersionFiles({ api, entry, version }: { api: BrowserApi; entry: PluginE
 }
 
 /** Read-only release detail. Resource and version actions can be supplied by the parent management page. */
-export function PluginDetailDrawer({ api, entry, author, open, onClose, actions, versionActions }: {
-  api: BrowserApi; entry: PluginEntry; author?: string; open: boolean; onClose: () => void; actions?: ReactNode; versionActions?: (version: PluginVersion) => ReactNode;
+export function PluginDetailDrawer({ api, entry, author, open, onClose, actions, versionActions, readNotice }: {
+  api: BrowserApi; entry: PluginEntry; author?: string; open: boolean; onClose: () => void;
+  actions?: ReactNode; versionActions?: (version: PluginVersion) => ReactNode; readNotice?: ReactNode;
 }) {
   const [filesVersion, setFilesVersion] = useState<string>();
   const current = currentPluginVersion(entry);
   return <SystemResourceDrawer open={open} title={entry.name} subtitle={current?.definition.packageName}
     status={<PluginPublicationStatus entry={entry}/>} actions={actions} onClose={onClose}>
     <Space orientation="vertical" size={20} className="ms-full-width plugin-break">
+      {readNotice}
       {current?.definition.description && <Typography.Paragraph>{current.definition.description}</Typography.Paragraph>}
       <Descriptions column={1} size="small" items={[
         { key: "version", label: "当前发布", children: current ? `v${current.definition.packageVersion}` : "—" },

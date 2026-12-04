@@ -1,6 +1,6 @@
 import { Alert, Button, Empty, Select, Space, Spin, Table, Tabs, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { OrganizationGrantDrawer, OrganizationScope, ResourceHistory } from "@mothership/publications/web";
 import { PageHeader, TableDateTime, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import type { PluginSubmission } from "../contracts";
@@ -32,6 +32,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
   const [tab, setTab] = useState("published");
   const [overlay, setOverlay] = useState<Overlay>();
   const [grant, setGrant] = useState<PluginEntry>();
+  const savedGrant = useRef(false);
   const [confirmation, setConfirmation] = useState<{ entry: PluginEntry; action: PluginAvailabilityAction }>();
   const entries = useQuery({ queryKey: [pluginPath], queryFn: ({ signal }) => plugins.entries(signal) });
   const submissions = useQuery({ queryKey: [submissionsPath], queryFn: ({ signal }) => plugins.submissions(signal) });
@@ -42,6 +43,8 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
   const detail = useQuery({ queryKey: [pluginPath, overlay?.type === "detail" ? overlay.id : null], enabled: overlay?.type === "detail",
     queryFn: ({ signal }) => plugins.entry(overlay?.type === "detail" ? overlay.id : "", signal) });
   const shown = detail.data;
+  const canChangeList = entries.isSuccess && entries.fetchStatus === "idle";
+  const canChangeDetail = detail.isSuccess && detail.fetchStatus === "idle";
   const pending = submissions.data?.filter(row => row.status === "pending") ?? [];
   const authorsByVersion = new Map(submissions.data?.filter(row => row.publishedVersionId)
     .map(row => [row.publishedVersionId, row.authorId]));
@@ -57,11 +60,15 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
   const openDetail = (id: string) => setOverlay({ type: "detail", id });
   const openReview = (id: string) => setOverlay({ type: "review", id });
   const refresh = () => client.invalidateQueries({ queryKey: [pluginPath] });
+  async function refreshSavedGrant() {
+    await refresh();
+    savedGrant.current = true;
+  }
   function closeGrant() {
+    // A dismissed editor can have failed with a revision conflict. Both sources may be stale.
+    if (!savedGrant.current) void refresh();
+    savedGrant.current = false;
     setGrant(undefined);
-    // A dismissed conflict must not reopen on the same stale revision.
-    const listed = client.getQueryData<PluginEntry[]>([pluginPath])?.find(entry => entry.id === grant?.id);
-    if (grant && listed?.revision === grant.revision) void refresh();
   }
   async function refreshLists() {
     await Promise.all([
@@ -98,8 +105,9 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
             { title: "发布时间", width: 120, render: (_, entry) => <TableDateTime value={currentPluginVersion(entry)?.publishedAt}/> },
             { title: "操作", width: 175, fixed: "right", render: (_, entry) => <Space size={8} wrap>
               <Button type="link" onClick={() => openDetail(entry.id)}>查看</Button>
-              <Button type="link" onClick={() => setGrant(entry)}>授权</Button>
-              <Button type="link" danger={entry.enabled} onClick={() => setConfirmation({ entry, action: { type: entry.enabled ? "disable" : "enable" } })}>
+              <Button type="link" disabled={!canChangeList} onClick={() => setGrant(entry)}>授权</Button>
+              <Button type="link" danger={entry.enabled} disabled={!canChangeList}
+                onClick={() => setConfirmation({ entry, action: { type: entry.enabled ? "disable" : "enable" } })}>
                 {entry.enabled ? "停用" : "上架"}
               </Button>
             </Space> },
@@ -127,8 +135,11 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
       organizationName={organizationName} onClose={close} onChanged={refreshLists} onPublished={() => { close(); setTab("published"); }}/>}
     {overlay?.type === "detail" && (shown ? <PluginDetailDrawer open={grant === undefined} key={overlay.id} api={api} entry={shown}
       author={releaseAuthor(shown)} onClose={close}
-      actions={<Button onClick={() => setGrant(shown)}>组织授权</Button>}
-      versionActions={version => <Button type="link" danger={!version.withdrawnAt}
+      readNotice={detail.error ? <Alert type="error" showIcon title="插件详情刷新失败" description={detail.error.message}
+        action={<Button loading={detail.isFetching} onClick={() => void detail.refetch()}>重试</Button>}/>
+        : detail.isFetching && <Alert type="info" showIcon title="正在读取最新插件详情"/>}
+      actions={<Button disabled={!canChangeDetail} onClick={() => setGrant(shown)}>组织授权</Button>}
+      versionActions={version => <Button type="link" danger={!version.withdrawnAt} disabled={!canChangeDetail}
         onClick={() => setConfirmation({ entry: shown, action: { type: version.withdrawnAt ? "restore" : "withdraw", version } })}>
         {version.withdrawnAt ? "恢复版本" : "下架版本"}
       </Button>}/>
@@ -137,7 +148,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
           action={<Button loading={detail.isFetching} onClick={() => void detail.refetch()}>重试</Button>}/> : <Spin aria-label="加载插件详情"/>}
       </WorkDrawer>)}
     {overlay?.type === "history" && <PublicationHistoryDrawer api={api} entries={entries.data ?? []} onClose={close}/>}
-    <OrganizationGrantDrawer api={api} path="/api/plugins" entry={grant} open={grant !== undefined} onClose={closeGrant} onSaved={refresh}/>
+    <OrganizationGrantDrawer api={api} path="/api/plugins" entry={grant} open={grant !== undefined} onClose={closeGrant} onSaved={refreshSavedGrant}/>
     {confirmation && <PluginAvailabilityDialog api={api} {...confirmation} refresh={refresh} onClose={() => setConfirmation(undefined)}/>}
   </section>;
 }

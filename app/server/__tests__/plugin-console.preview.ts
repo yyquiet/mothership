@@ -6,6 +6,7 @@ import type { SkillDefinition, SkillManifest } from "@mothership/skills/contract
 
 type Entry = SystemResourceEntry<PluginDefinition>;
 type Version = SystemVersion<PluginDefinition>;
+type DetailRead = "ready" | "slow" | "fail";
 const scenarios = ["update", "reject-failure", "publish-failure", "conflict", "first", "member", "org-admin", "management", "action-failure"] as const;
 type Scenario = typeof scenarios[number];
 const id = () => crypto.randomUUID();
@@ -62,9 +63,9 @@ function seed(scenario: Scenario) {
     revision: 6, enabled: true, organizationIds: null, currentVersionId: skillVersionId, updatedAt: at, draft: null,
     versions: [{ id: skillVersionId, resourceId: skillId, number: 1, name: "周报整理 Skill", publishedAt: at, withdrawnAt: null, notes: null,
       definition: { description: "按周整理团队进展。", instructions: "按模块总结本周进展。" } }] };
-  return { entry, submission, previous, contents, skill, injected: false, history: [] as SystemPublicationEvent[],
+  return { entry, submission, previous, contents, skill, injected: false, detailRead: "ready" as DetailRead, history: [] as SystemPublicationEvent[],
     receipts: new Map<string, { body: unknown; reply: Version | PluginSubmission }>(),
-    requests: [] as { method: string; path: string; account?: string; body?: unknown }[] };
+    requests: [] as { method: string; path: string; account?: string; body?: unknown; detailRead?: DetailRead; resourceRevision?: number }[] };
 }
 let scenario: Scenario = "update";
 let state = seed(scenario);
@@ -94,10 +95,15 @@ const api = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const { pathname, search, searchParams } = new URL(request.url);
   const method = request.method;
   if (pathname === "/api/__plugin-preview" && method === "POST") {
+    const detailRead = searchParams.get("detail");
+    if (detailRead === "ready" || detailRead === "slow" || detailRead === "fail") {
+      state.detailRead = detailRead;
+      return json({ detailRead });
+    }
     const advance = searchParams.get("advance");
     if (advance === "publish" && state.submission.status === "pending") return json(publish(state));
     if (advance === "grant" && state.entry) {
-      state.entry.organizationIds = [support.id];
+      state.entry.organizationIds = [searchParams.get("organization") === "team" ? team.id : support.id];
       managementChange(state.entry, "organizations", null, { organizationIds: state.entry.organizationIds });
       return json(state.entry);
     }
@@ -121,8 +127,11 @@ const api = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   if (pathname === "/api/users") return json([author]);
   if (pathname.startsWith("/api/plugins") && !actor.platformAdmin) return failure(403, "admin-required");
   const body = ["POST", "PATCH", "DELETE"].includes(method) ? await request.json() : undefined;
-  state.requests.push({ method, path: pathname + search, account, body });
-  const { entry, submission } = state;
+  const { entry, submission, detailRead } = state;
+  const detail = method === "GET" && pathname === `/api/plugins/${resourceId}`;
+  const readsResource = detail || method === "GET" && pathname === "/api/plugins";
+  state.requests.push({ method, path: pathname + search, account, body, ...(readsResource && { resourceRevision: entry?.revision }),
+    ...(detail && { detailRead }) });
   if (method === "GET" && pathname === "/api/skills") return json([state.skill]);
   if (method === "POST" && pathname === `/api/skills/${skillId}/impact`) return json([]);
   if (method === "PATCH" && pathname === `/api/skills/${skillId}/organizations`) {
@@ -133,7 +142,11 @@ const api = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   if (pathname === "/api/plugins") return json(entry ? [entry] : []);
   if (pathname === "/api/plugins/submissions") return json([submission, ...state.previous]);
   if (pathname === `/api/plugins/submissions/${submission.id}`) return json(submission);
-  if (pathname === `/api/plugins/${resourceId}` && entry) return json(entry);
+  if (detail && entry) {
+    if (detailRead === "slow") await Bun.sleep(2400);
+    if (detailRead === "fail") return json({ error: "插件详情服务暂不可用" }, 503);
+    return json(entry);
+  }
   if (pathname === `/api/plugins/${resourceId}/history` && entry) return json([...state.history, ...entry.versions.map(version => ({
     id: version.id, resourceId, versionId: version.id, userId: admin.userId, operation: "publish", at: version.publishedAt,
     details: { actorEmail: admin.email, versionNumber: version.number },
