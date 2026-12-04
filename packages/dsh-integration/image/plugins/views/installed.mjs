@@ -1,17 +1,35 @@
 import { createElement as h, useCallback } from "react";
-import { observedLabel, useMarketView } from "../view.mjs";
+import { Button, Feedback, installationStatus, useMarketView } from "../view.mjs";
 
 /** Only the Host ledger may identify an enterprise bundle, including one removed from the catalog. */
 export function InstalledActions({ subject, actions, connection }) {
   const resolve = useCallback((signal) => actions.resolveManaged(subject.pkg, signal), [actions, subject.pkg]);
-  const [, snapshot] = useMarketView(connection, resolve);
+  const [state, snapshot] = useMarketView(connection, resolve);
   const row = snapshot.list?.data;
-  if (!row) return null;
+  if (snapshot.list?.status === "ready" && row === null) return null;
+  if (
+    !snapshot.denied &&
+    (["error", "unavailable"].includes(snapshot.list?.status) ||
+      (snapshot.list?.status === "ready" &&
+        (!row || typeof row.observed !== "string" || typeof row.policy !== "string")))
+  )
+    return h(
+      "div",
+      { className: "ms-plugin-market mp-installed", role: "status" },
+      "企业管理状态暂时无法读取。",
+      h(Button, { onClick: () => state.read("list", resolve) }, "重试"),
+    );
+  if (snapshot.list?.status !== "ready")
+    return h(
+      "div",
+      { className: "ms-plugin-market mp-installed" },
+      h("span", null, "企业管理状态"),
+      h(Feedback, { result: snapshot.list, denied: snapshot.denied, retry: () => state.read("list", resolve) }),
+    );
   return h(
     "div",
     { className: "ms-plugin-market mp-installed" },
-    h("span", null, "企业受管 · ", observedLabel[row.observed] ?? "未知"),
-    row.policy === "denied" && h("span", null, "平台已停用"),
+    h("span", null, "企业受管 · ", installationStatus(row)),
     actions.Controls && h(actions.Controls, { installation: row }),
   );
 }

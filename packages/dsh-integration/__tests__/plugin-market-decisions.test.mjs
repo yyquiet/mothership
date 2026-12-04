@@ -1,0 +1,136 @@
+import { expect, test } from "bun:test";
+import { buildSync } from "esbuild";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { createMarketState } from "../image/plugins/state.mjs";
+
+const require = createRequire(new URL("../../../app/package.json", import.meta.url));
+const react = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
+let snapshot;
+const serverReact = { ...react, useSyncExternalStore: () => snapshot };
+function component(file) {
+  const output = buildSync({
+    entryPoints: [fileURLToPath(new URL("../image/plugins/views/" + file + ".mjs", import.meta.url))],
+    bundle: true,
+    format: "cjs",
+    platform: "node",
+    external: ["react"],
+    write: false,
+  });
+  const module = { exports: {} };
+  new Function("require", "module", "exports", output.outputFiles[0].text)(
+    (id) => (id === "react" ? serverReact : require(id)),
+    module,
+    module.exports,
+  );
+  return module.exports;
+}
+const { InstalledActions } = component("installed");
+const { Catalog } = component("catalog");
+const { InstallFacts, installVersion } = component("confirm");
+const resourceId = "resource",
+  versionId = "current";
+const row = {
+  resourceId,
+  versionId,
+  name: "插件",
+  packageName: "weekly",
+  packageVersion: "1.2.0",
+  definition: {
+    sha256: "a".repeat(64),
+    description: "周报",
+    dshRange: "0.2.2-rc.5",
+    bundledDependencies: [{ name: "offline-dep", version: "2.4.1" }],
+  },
+};
+const other = { ...row, resourceId: "other", versionId: "other-version" };
+const receipt = { resourceId, versionId: "old", observed: "running", policy: "denied" };
+const history = [{ resourceId, versionId: "old", packageVersion: "1.0.7" }];
+const render = (c, p) => renderToStaticMarkup(react.createElement(c, p));
+const ledger = (snap) => {
+  snapshot = snap;
+  return render(InstalledActions, {
+    subject: { pkg: { name: "weekly" } },
+    connection: {},
+    actions: { Controls: () => "管理控件" },
+  });
+};
+
+for (const status of [401, 403, 404])
+  test("confirmation recheck " + status + " fences the Host and clears the affected content", async () => {
+    const state = createMarketState();
+    await state.read("list", async () => ({ rows: [row, other], receipts: [] }));
+    await state.read("detail", async () => row);
+    let calls = 0;
+    await expect(
+      installVersion({
+        state,
+        row,
+        api: {
+          version: async () => {
+            throw { status };
+          },
+        },
+        actions: { install: () => calls++ },
+        operationId: "operation",
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toMatchObject({ status });
+    expect(calls).toBe(0);
+    if (status === 404) {
+      expect(state.getSnapshot().list.data.rows).toEqual([other]);
+      expect(state.getSnapshot().detail?.data).toBeUndefined();
+    } else expect(state.getSnapshot()).toEqual({ denied: true });
+  });
+test("ledger renders only a proven personal bundle as empty, while failed reads offer recovery without controls", () => {
+  expect(ledger({ list: { status: "ready", data: null } })).toBe("");
+  for (const status of ["error", "unavailable"]) {
+    const html = ledger({ list: { status } });
+    expect(html).toContain("重试");
+    expect(html).toContain("企业管理状态");
+    expect(html).not.toContain("管理控件");
+  }
+  const denied = ledger({ denied: true });
+  expect(denied).toContain("重新进入");
+  expect(denied).not.toContain("管理控件");
+});
+test.each([
+  ["running", "运行中"],
+  ["restart-required", "需要重启"],
+  ["disabled", "已停用"],
+])("catalog and native detail show the observation %s independently of revocation", (observed, label) => {
+  const installation = { ...receipt, observed };
+  const native = ledger({ list: { status: "ready", data: installation } });
+  snapshot = { list: { status: "ready", data: { rows: [row], receipts: [installation] } } };
+  for (const html of [native, render(Catalog, { api: {}, connection: {} })]) {
+    expect(html).toContain("平台已撤权");
+    expect(html).toContain(label);
+    if (observed !== "disabled") expect(html).not.toContain("已停用");
+  }
+  expect(native).toContain("管理控件");
+});
+test("confirmation discloses the fixed package, organization scope, offline dependency and update recovery condition", () => {
+  const first = render(InstallFacts, { row, installed: null });
+  for (const text of ["当前工作台组织", "企业审核", "weekly", "offline-dep", "2.4.1", "1.2.0"])
+    expect(first).toContain(text);
+  const update = render(InstallFacts, { row, installed: receipt, versions: history });
+  for (const text of ["v1.0.7", "v1.2.0", "保留配置", "旧版仍获授权"]) expect(update).toContain(text);
+  const unknown = render(InstallFacts, { row, installed: { ...receipt, versionId: "unmatched" }, versions: history });
+  expect(unknown).toContain("旧版本未知");
+  expect(unknown).not.toContain("v1.0.7");
+});
+
+test("a rejected pair leaves an unrelated resolved detail intact", async () => {
+  const state = createMarketState();
+  await state.read("list", async () => ({ rows: [row, other], receipts: [] }));
+  await state.read("detail", async () => other);
+  state.removeCatalogVersion(row);
+  expect(state.getSnapshot().detail?.data).toEqual(other);
+});
+
+test("a malformed ledger result has recovery and no enterprise controls", () => {
+  const html = ledger({ list: { status: "ready", data: undefined } });
+  expect(html).toContain("重试");
+  expect(html).not.toContain("管理控件");
+});

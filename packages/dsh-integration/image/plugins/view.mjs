@@ -103,7 +103,7 @@ export const reasonLabel = {
   dependency: "企业资源依赖不可用",
   identity: "工作台身份失效",
 };
-export const observedLabel = {
+const observedLabel = {
   missing: "未安装",
   disabled: "已停用",
   running: "运行中",
@@ -111,3 +111,10 @@ export const observedLabel = {
   failed: "失败",
   unknown: "未知",
 };
+
+/** Reports platform policy and the observed runtime outcome independently. */
+export function installationStatus(report) {
+  const policy =
+    { denied: "平台已撤权", allowed: "平台已授权", unknown: "平台策略未知" }[report.policy] ?? "平台策略未知";
+  return policy + " · " + (observedLabel[report.observed] ?? "未知");
+}

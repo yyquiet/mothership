@@ -13,6 +13,7 @@ const detail = (row) =>
   metadata(row) &&
   /^[a-f0-9]{64}$/.test(row.definition?.sha256) &&
   strings(row.definition, ["description", "dshRange"]) &&
+  list((dep) => strings(dep, ["name", "version"]))(row.definition.bundledDependencies) &&
   row.definition.packageName === row.packageName &&
   row.definition.packageVersion === row.packageVersion;
 const reasons = ["allowed", "unavailable", "organization", "dependency", "identity", "withdrawn"];

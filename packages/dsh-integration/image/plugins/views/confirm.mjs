@@ -1,0 +1,144 @@
+import { createElement as h, useLayoutEffect, useRef, useState } from "react";
+import { Button, Dialog } from "../view.mjs";
+
+/** True when the latest workspace receipt identifies an installed version, including a version absent from history. */
+export function installedVersion(report) {
+  return report?.observed === "missing" ? null : (report?.versionId ?? null);
+}
+
+/** Rechecks the reviewed target and invalidates rejected views before any managed Host dispatch. */
+export async function installVersion({ api, actions, state, row, operationId, signal, onDispatch }) {
+  try {
+    const readSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+    const fresh = await api.version(row.resourceId, row.versionId, readSignal);
+    readSignal.throwIfAborted();
+    if (!fresh.current || fresh.definition.sha256 !== row.definition.sha256) throw { status: 404 };
+  } catch (error) {
+    if (!signal.aborted) {
+      if (error?.status === 401 || error?.status === 403) state.reset(true);
+      else if (error?.status === 404) state.removeCatalogVersion(row);
+    }
+    throw error;
+  }
+  signal.throwIfAborted();
+  if (state.getSnapshot().denied) throw { status: 401 };
+  onDispatch?.();
+  try {
+    return await actions.install(
+      { resourceId: row.resourceId, versionId: row.versionId, sha256: row.definition.sha256, operationId },
+      signal,
+    );
+  } catch (error) {
+    if (!signal.aborted && [401, 403].includes(error?.status)) state.reset(true);
+    throw error;
+  }
+}
+
+/** Shows reviewed package contents and the workspace receipt's exact previous version, if history still identifies it. */
+export function InstallFacts({ row, installed, versions, loading }) {
+  const oldId = installedVersion(installed);
+  const old = oldId && versions?.find((v) => v.resourceId === row.resourceId && v.versionId === oldId);
+  const bundled = row.definition.bundledDependencies;
+  return h(
+    "div",
+    null,
+    h("strong", null, row.name),
+    h("p", { className: "mp-package" }, row.packageName),
+    h(
+      "dl",
+      { className: "mp-install-facts" },
+      h("dt", null, oldId ? "版本变更" : "安装版本"),
+      h(
+        "dd",
+        null,
+        oldId ? (loading ? "正在读取旧版本" : old ? "v" + old.packageVersion : "旧版本未知") + " → " : "",
+        "v" + row.packageVersion,
+      ),
+      h("dt", null, "组织范围"),
+      h("dd", null, "当前工作台组织"),
+      h("dt", null, "发布来源"),
+      h("dd", null, "企业插件中心 · 企业审核通过"),
+      h("dt", null, "离线运行依赖"),
+      h(
+        "dd",
+        null,
+        bundled.length
+          ? "已随包交付 · " + bundled.map((dep) => dep.name + "@" + dep.version).join("、")
+          : "无第三方随包依赖",
+      ),
+    ),
+    h("p", null, "安装时重新验权并校验制品摘要，不执行安装脚本。"),
+    oldId && h("p", null, "更新将保留配置及用户数据。若新版激活失败，仅在旧版仍获授权且可用时尝试恢复旧版。"),
+  );
+}
+
+/** Only dispatches the managed operation after confirmation of the selected immutable version. */
+export function InstallConfirm({ api, actions, state, snapshot, row, installed, versions, close, done }) {
+  const [phase, setPhase] = useState("idle");
+  const [operationId] = useState(() => crypto.randomUUID());
+  const active = useRef(null);
+  const oldId = installedVersion(installed);
+  useLayoutEffect(() => {
+    if (!oldId || versions) return;
+    void state.read("installHistory", (signal) => api.history(row.resourceId, signal));
+    return () => state.clear("installHistory");
+  }, [state, api, row.resourceId, oldId, versions]);
+  useLayoutEffect(() => () => active.current?.abort(), []);
+  async function commit() {
+    if (active.current) return;
+    const request = new AbortController();
+    active.current = request;
+    setPhase("checking");
+    try {
+      await installVersion({
+        api,
+        actions,
+        state,
+        row,
+        operationId,
+        signal: request.signal,
+        onDispatch: () => setPhase("dispatch"),
+      });
+      if (!request.signal.aborted) done();
+    } catch {
+      if (!request.signal.aborted) setPhase("error");
+    } finally {
+      active.current = null;
+    }
+  }
+  const loadingHistory = Boolean(
+    oldId && !versions && (!snapshot.installHistory || snapshot.installHistory.status === "loading"),
+  );
+  const pending = phase === "checking" || phase === "dispatch";
+  return h(
+    Dialog,
+    {
+      title: oldId ? "确认更新插件" : "安装到当前工作台",
+      close,
+      confirm: true,
+      busy: pending,
+      footer: [
+        h(Button, { key: "cancel", onClick: close, disabled: pending }, "取消"),
+        h(
+          Button,
+          { key: "submit", onClick: commit, primary: true, disabled: pending || loadingHistory },
+          oldId ? "确认更新" : "确认安装",
+        ),
+      ],
+    },
+    h(InstallFacts, {
+      row,
+      installed,
+      versions: versions ?? snapshot.installHistory?.data,
+      loading: loadingHistory,
+    }),
+    phase !== "idle" &&
+      h(
+        "p",
+        { role: "status" },
+        { checking: "正在重新检查版本…", dispatch: "正在等待工作台回执…", error: "操作未得到成功回执，请重试。" }[
+          phase
+        ],
+      ),
+  );
+}

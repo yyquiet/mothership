@@ -32,6 +32,9 @@ export const marketStyles = `
 .ms-plugin-market header,.ms-plugin-market footer { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:14px 20px; border-bottom:1px solid var(--ms-divider,var(--dsw-alias-border-l1)); }
 .ms-plugin-market footer { justify-content:flex-end; border:0; border-top:1px solid var(--ms-divider,var(--dsw-alias-border-l1)); }
 .ms-plugin-market .mp-drawer .mp-body,.ms-plugin-market.mp-drawer>.mp-frame>.mp-body { flex:1; }
+.ms-plugin-market .mp-install-facts { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px 12px; margin:14px 0; }
+.ms-plugin-market .mp-install-facts dt { color:var(--ms-muted,var(--dsw-alias-label-secondary)); }
+.ms-plugin-market .mp-install-facts dd { margin:0; }
 .ms-plugin-market .mp-history article>span { margin-inline-start:8px; }
 .ms-plugin-market .mp-history button[aria-pressed=true] { color:var(--ms-brand,var(--dsw-alias-brand-primary)); border-color:currentColor; }
 `;

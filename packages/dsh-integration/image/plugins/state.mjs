@@ -33,6 +33,29 @@ export function createMarketState({ now = () => performance.now() } = {}) {
       delete next[channel];
       publish(next);
     },
+    /** Discard only the rejected current pair while keeping unrelated authorized catalog entries visible. */
+    removeCatalogVersion(target) {
+      const list = snapshot.list;
+      if (list?.status !== "ready") return;
+      const retained = list.data.rows.filter(
+        (row) => row.resourceId !== target.resourceId || row.versionId !== target.versionId,
+      );
+      if (retained.length === list.data.rows.length) return;
+      const next = {
+        ...snapshot,
+        versionUnavailable: true,
+        list: { status: "ready", data: { ...list.data, rows: retained } },
+      };
+      // The current dialog owns any in-flight detail read; preserve already resolved content for other IDs.
+      for (const channel of ["detail", "history", "installHistory"]) {
+        const value = snapshot[channel]?.data;
+        const matches = (row) => row.resourceId === target.resourceId && row.versionId === target.versionId;
+        if (value && !(Array.isArray(value) ? value.some(matches) : matches(value))) continue;
+        cancel(channel);
+        delete next[channel];
+      }
+      publish(next);
+    },
     async read(channel, load) {
       if (snapshot.denied) return;
       cancel(channel);
@@ -44,7 +67,11 @@ export function createMarketState({ now = () => performance.now() } = {}) {
       };
       pending.set(channel, req);
       req.timer = setTimeout(() => finish({ status: "error" }), timeoutMs);
-      publish({ ...snapshot, [channel]: { status: "loading" } });
+      publish({
+        ...snapshot,
+        ...(channel === "list" && { versionUnavailable: false }),
+        [channel]: { status: "loading" },
+      });
       try {
         const data = await load(req.controller.signal);
         finish(now() >= req.deadline ? { status: "error" } : { status: "ready", data });

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const resourceId = "10000000-0000-4000-8000-000000000001";
 const versionId = "20000000-0000-4000-8000-000000000001";
@@ -28,7 +28,7 @@ const detail = {
     description: "按项目整理进展和待办，生成可分享的周报。",
     files: [],
     dependencies: [],
-    bundledDependencies: [],
+    bundledDependencies: [{ name: "weekly-render", version: "2.4.1", sha256: "b".repeat(64), license: "MIT" }],
   },
 };
 const submission = {
@@ -49,9 +49,36 @@ export function marketFixture(req, res) {
     res.writeHead(503, { "Content-Type": "application/json" }).end(JSON.stringify({ error: "fixture-unavailable" }));
     return;
   }
-  let data;
-  if (path === "catalog") data = [detail];
-  if (path === "installed") data = [];
+  const scenarioPath = "/tmp/d1-probe-scenario.json";
+  const scenario = existsSync(scenarioPath) ? JSON.parse(readFileSync(scenarioPath, "utf8")) : {};
+  const other = {
+    ...detail,
+    resourceId: "10000000-0000-4000-8000-000000000002",
+    versionId: "20000000-0000-4000-8000-000000000003",
+    name: "会议记录",
+    packageName: "@example/notes",
+    definition: { ...detail.definition, packageName: "@example/notes" },
+  };
+  const report = {
+    source: "workspace-report",
+    resourceId,
+    versionId: scenario.unknownVersion ? "20000000-0000-4000-8000-000000000004" : old,
+    observed: scenario.observed ?? "running",
+    policy: scenario.policy ?? "allowed",
+    userEnabled: true,
+  };
+  let data, status;
+  if (path === "__probe/ledger") {
+    if (scenario.ledger === "personal") data = null;
+    else if (typeof scenario.ledger === "number") status = scenario.ledger;
+    else data = report;
+  }
+  if (path === "__probe/dispatch" && req.method === "POST") {
+    writeFileSync("/tmp/d1-probe-host-called", "yes");
+    status = 503;
+  }
+  if (path === "catalog") data = scenario.twoEntries ? [detail, other] : [detail];
+  if (path === "installed") data = scenario.installed ? [report] : [];
   if (path === "catalog/" + resourceId + "/versions")
     data = [
       { ...item, reason: "allowed" },
@@ -66,7 +93,10 @@ export function marketFixture(req, res) {
         withdrawnAt: item.publishedAt,
       },
     ];
-  if (path === "catalog/" + resourceId + "/versions/" + versionId) data = detail;
+  if (path === "catalog/" + resourceId + "/versions/" + versionId) {
+    status = scenario.exactStatus;
+    if (!status) data = detail;
+  }
   if (path === "submissions") data = [submission];
   if (path === "submissions/" + submission.id) data = submission;
   if (
@@ -78,10 +108,10 @@ export function marketFixture(req, res) {
     submission.revision++;
     data = submission;
   }
-  res.writeHead(data ? 200 : 404, {
+  res.writeHead(status ?? (data === undefined ? 404 : 200), {
     "Content-Type": "application/json",
     "Cache-Control": "no-store",
     "x-mothership-plugin-binding": "fixture-member-workspace",
   });
-  res.end(JSON.stringify(data ?? { error: "unavailable" }));
+  res.end(JSON.stringify(data === undefined ? { error: "unavailable" } : data));
 }

@@ -1,79 +1,13 @@
-import { createElement as h, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { createElement as h, useCallback, useLayoutEffect, useState } from "react";
 import { ResourceIcon } from "../../resources/view.mjs";
-import { Button, Dialog, Feedback, observedLabel, reasonLabel, useMarketView } from "../view.mjs";
+import { Button, Dialog, Feedback, installationStatus, reasonLabel, useMarketView } from "../view.mjs";
+
+import { InstallConfirm, installedVersion } from "./confirm.mjs";
 
 function receiptLabel(row, report) {
-  if (!report?.versionId || report.observed === "missing") return "企业审核";
-  if (report.policy === "denied") return "最近回报 · 平台已停用";
-  if (report.versionId !== row.versionId) return "有新版本";
-  return "最近回报 · " + observedLabel[report.observed];
-}
-
-function InstallConfirm({ api, actions, row, updating, close, done }) {
-  const [phase, setPhase] = useState("idle");
-  const busy = useRef(false);
-  const [operationId] = useState(() => crypto.randomUUID());
-  const controller = useRef(null);
-  // Closing/unmounting invalidates the browser read before any Host dispatch.
-  useLayoutEffect(() => () => controller.current?.abort(), []);
-  async function commit() {
-    if (busy.current) return;
-    busy.current = true;
-    const request = new AbortController();
-    controller.current = request;
-    setPhase("checking");
-    try {
-      const readSignal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
-      const fresh = await api.version(row.resourceId, row.versionId, readSignal);
-      if (!fresh.current || fresh.definition.sha256 !== row.definition.sha256) {
-        setPhase("unavailable");
-        return;
-      }
-      request.signal.throwIfAborted();
-      setPhase("dispatch");
-      await actions.install(
-        { resourceId: row.resourceId, versionId: row.versionId, sha256: fresh.definition.sha256, operationId },
-        request.signal,
-      );
-      if (!request.signal.aborted) done();
-    } catch (error) {
-      if (!request.signal.aborted) setPhase([401, 403, 404].includes(error?.status) ? "unavailable" : "error");
-    } finally {
-      busy.current = false;
-    }
-  }
-  const pending = phase === "checking" || phase === "dispatch";
-  const label = updating ? "确认更新" : "确认安装";
-  return h(
-    Dialog,
-    {
-      title: updating ? "确认更新插件" : "安装到当前工作台",
-      close,
-      confirm: true,
-      busy: pending,
-      footer: [
-        h(Button, { key: "cancel", onClick: close, disabled: pending }, "取消"),
-        h(
-          Button,
-          { key: "submit", onClick: commit, primary: true, disabled: pending || phase === "unavailable" },
-          label,
-        ),
-      ],
-    },
-    h("strong", null, row.name, " · v", row.packageVersion),
-    h("p", null, "工作台将重新检查组织和版本权限，校验固定版本包后交由原生 DSH 安装。"),
-    phase !== "idle" &&
-      h(
-        "p",
-        { role: "status" },
-        {
-          checking: "正在重新检查版本…",
-          dispatch: "正在等待工作台回执…",
-          unavailable: "版本或授权已变化，请关闭并刷新目录。",
-          error: "操作未得到成功回执，请重试。",
-        }[phase],
-      ),
-  );
+  if (!report) return "企业审核";
+  const update = installedVersion(report) && report.versionId !== row.versionId ? " · 有新版本" : "";
+  return "最近回报 · " + installationStatus(report) + update;
 }
 
 function Detail({ api, state, snapshot, item, installed, actions, close, refresh }) {
@@ -113,11 +47,11 @@ function Detail({ api, state, snapshot, item, installed, actions, close, refresh
         h(
           Button,
           { primary: true, onClick: () => setConfirm(true) },
-          (installed?.versionId ? "更新到" : "安装") + " v" + exact.packageVersion,
+          (installedVersion(installed) ? "更新到" : "安装") + " v" + exact.packageVersion,
         ),
     },
     h("p", { className: "mp-package" }, item.packageName),
-    h("p", null, "本地安装 · ", installed ? observedLabel[installed.observed] + "（最近回报）" : "暂无安装回报"),
+    h("p", null, "本地安装 · ", installed ? installationStatus(installed) + "（最近回报）" : "暂无安装回报"),
     h("p", null, "使用范围 · 当前工作台组织"),
     h("h3", null, "版本记录"),
     history?.status !== "ready"
@@ -158,7 +92,10 @@ function Detail({ api, state, snapshot, item, installed, actions, close, refresh
         api,
         actions,
         row: exact,
-        updating: Boolean(installed?.versionId),
+        state,
+        snapshot,
+        installed,
+        versions: history.data,
         close: () => setConfirm(false),
         done: refresh,
       }),
@@ -191,10 +128,10 @@ export function Catalog({ api, connection, actions }) {
   };
   // Any discarded list (disconnect, visibility change, new handoff) also discards the selection.
   useLayoutEffect(() => {
-    if (result?.status !== "ready") {
-      setItem(null);
-      setInstallTarget(null);
-    }
+    const live = (target) =>
+      result?.data?.rows.some((row) => row.resourceId === target?.resourceId && row.versionId === target?.versionId);
+    setItem((target) => (live(target) ? target : null));
+    setInstallTarget((target) => (live(target) ? target : null));
   }, [result]);
   if (result?.status !== "ready")
     return h(
@@ -255,12 +192,13 @@ export function Catalog({ api, connection, actions }) {
               h(
                 Button,
                 { primary: true, onClick: () => setInstallTarget(row) },
-                receipt(row.resourceId)?.versionId ? "更新" : "安装",
+                installedVersion(receipt(row.resourceId)) ? "更新" : "安装",
               ),
           ),
         ),
       ),
     ),
+    snapshot.versionUnavailable && h("p", { role: "status" }, "所选版本已下架或不可用，请刷新目录。"),
     !rows.length &&
       h("p", { className: "mp-feedback" }, search ? "没有匹配的企业插件。" : "当前工作台暂无可用企业插件。"),
     installTarget &&
@@ -268,7 +206,9 @@ export function Catalog({ api, connection, actions }) {
         api,
         actions,
         row: installTarget,
-        updating: Boolean(receipt(installTarget.resourceId)?.versionId),
+        state,
+        snapshot,
+        installed: receipt(installTarget.resourceId),
         close: () => setInstallTarget(null),
         done: refresh,
       }),
