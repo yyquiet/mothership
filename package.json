@@ -9,6 +9,9 @@
     "!packages/opensandbox-cluster"
   ],
   "devDependencies": {
+    "@aws-sdk/client-s3": "3.1184.0",
+    "@smithy/core": "3.41.1",
+    "@smithy/signature-v4": "5.7.5",
     "@types/bun": "^1.4.5",
     "@types/react": "19.3.0",
     "esbuild": "0.25.12",

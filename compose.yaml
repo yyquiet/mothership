@@ -28,6 +28,7 @@ services:
       DATABASE_URL: postgres://mothership:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mothership}
       CLUSTER_URL: http://sandbox-cluster:8080
       LITELLM_URL: http://model-gateway:4000/v1/
+      MOTHERSHIP_S3_ENDPOINT: http://rustfs:9000
       MOTHERSHIP_SKILL_ARTIFACT_DIR: /data/skills
       MOTHERSHIP_MCP_RUNNER_IMAGE: ${MOTHERSHIP_MCP_RUNNER_IMAGE:-mothership-mcp-runner:1.0.0}
     volumes:
@@ -37,6 +38,7 @@ services:
       migrate: { condition: service_completed_successfully }
       cluster-init: { condition: service_completed_successfully }
       model-gateway: { condition: service_healthy }
+      rustfs-init: { condition: service_completed_successfully }
     ports:
       - "${APP_BIND:-127.0.0.1}:${API_PORT:-3000}:3000"
       - "${APP_BIND:-127.0.0.1}:${WORKBENCH_PORT:-3001}:3001"

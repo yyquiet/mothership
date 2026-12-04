@@ -140,11 +140,48 @@ services:
       TOOL_NODE_KEY: ${TOOL_NODE_KEY:?run scripts/stack configure}
       TOOL_NODE_URL: http://tool-sandbox-node:8080
 
+  rustfs:
+    image: ${RUSTFS_IMAGE:-rustfs/rustfs:1.0.7}
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ROOT_ACCESS_KEY:?run scripts/stack configure}
+      RUSTFS_SECRET_KEY: ${RUSTFS_ROOT_SECRET_KEY:?run scripts/stack configure}
+      RUSTFS_REGION: ${S3_REGION:-us-east-1}
+      RUSTFS_CONSOLE_ENABLE: "true"
+    ports:
+      - "127.0.0.1:${RUSTFS_PORT:-19000}:9000"
+      - "127.0.0.1:${RUSTFS_CONSOLE_PORT:-19001}:9001"
+    # A fresh named volume inherits /data ownership (10001:10001) from the image.
+    volumes: ["rustfs:/data"]
+    healthcheck:
+      test: [CMD, curl, -fsS, -o, /dev/null, http://127.0.0.1:9000/minio/health/ready]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  rustfs-init:
+    image: ${RUSTFS_INIT_IMAGE:-mothership-rustfs-init:local}
+    build:
+      context: .
+      target: rustfs-init
+    restart: "no"
+    depends_on:
+      rustfs: { condition: service_healthy }
+    environment:
+      RUSTFS_ROOT_ACCESS_KEY: ${RUSTFS_ROOT_ACCESS_KEY:?run scripts/stack configure}
+      RUSTFS_ROOT_SECRET_KEY: ${RUSTFS_ROOT_SECRET_KEY:?run scripts/stack configure}
+      S3_ENDPOINT: http://rustfs:9000
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-mothership}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?run scripts/stack configure}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?run scripts/stack configure}
+
 networks:
   litellm-db:
     internal: true
 
 volumes:
+  rustfs:
   litellm-db:
     external: ${LITELLM_DB_EXTERNAL_VOLUME:-false}
     name: ${LITELLM_DB_VOLUME:-${COMPOSE_PROJECT_NAME:-mothership}-litellm-db}

@@ -14,6 +14,15 @@ COPY --from=cluster-init-build /init.js /init.js
 USER bun
 CMD ["bun", "/init.js"]
 
+FROM dependencies AS rustfs-init-build
+COPY deploy/rustfs-init.ts ./deploy/rustfs-init.ts
+RUN bun build deploy/rustfs-init.ts --target=bun --outfile=/init.js
+
+FROM oven/bun:1.4.3 AS rustfs-init
+COPY --from=rustfs-init-build /init.js /init.js
+USER bun
+CMD ["bun", "/init.js"]
+
 FROM dependencies AS web-build
 COPY app/web ./app/web
 RUN bun run --cwd app build:web
