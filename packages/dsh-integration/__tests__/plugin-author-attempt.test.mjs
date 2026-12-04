@@ -162,3 +162,39 @@ test("an eleven-minute fast browser still reconciles a server-confirmed active c
     Date.now = realNow;
   }
 });
+
+test("hiding an issued attempt keeps its draft through pending abandonment and discards only the closed operation", async () => {
+  const { settleHiddenAuthorAttempt } = await import("../image/plugins/author-attempt.mjs");
+  let release;
+  const acknowledgement = new Promise((resolve) => {
+    release = resolve;
+  });
+  const old = { cancel: () => acknowledgement };
+  const fields = {
+    recordId: "rejected-source",
+    name: "edited name",
+    notes: "edited notes",
+    chosen: { projectId: "workspace/p" },
+  };
+  const draft = { ...fields, attempt: old };
+  const waiting = settleHiddenAuthorAttempt(draft, old);
+  expect(draft.settling).toBe(waiting);
+  expect(settleHiddenAuthorAttempt(draft, old)).toBe(waiting);
+  expect(draft.attempt).toBe(old);
+  release({ closed: true });
+  await waiting;
+  expect(draft).toEqual(fields);
+});
+
+test("an uncertain hidden operation keeps the original attempt and only a verified submission clears the draft", async () => {
+  const { settleHiddenAuthorAttempt } = await import("../image/plugins/author-attempt.mjs");
+  const x = await attempt({ lostPut: true });
+  await expect(x.flow.run()).rejects.toThrow();
+  const unresolved = { cancel: () => Promise.reject({ status: 503 }) };
+  const draft = { notes: "retain me", attempt: unresolved };
+  await settleHiddenAuthorAttempt(draft, unresolved);
+  expect(draft).toEqual({ notes: "retain me", attempt: unresolved });
+  draft.attempt = x.flow;
+  expect((await settleHiddenAuthorAttempt(draft, x.flow)).submissionId).toBe(x.submissionId);
+  expect(draft).toEqual({});
+});

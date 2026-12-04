@@ -87,3 +87,25 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
   }
   return { run, cancel };
 }
+
+/** Settle an unmounted form's upload before another mount can reuse it. An uncertain result retains its recovery credential. */
+export function settleHiddenAuthorAttempt(memory, attempt) {
+  if (memory.settling) return memory.settling;
+  const settling = attempt
+    .cancel()
+    .then(
+      (receipt) => {
+        if (memory.attempt !== attempt) return;
+        if (receipt?.submissionId) {
+          for (const key of Object.keys(memory)) delete memory[key];
+        } else delete memory.attempt;
+        return receipt;
+      },
+      () => undefined,
+    )
+    .finally(() => {
+      if (memory.settling === settling) delete memory.settling;
+    });
+  if (memory.attempt === attempt) memory.settling = settling;
+  return settling;
+}

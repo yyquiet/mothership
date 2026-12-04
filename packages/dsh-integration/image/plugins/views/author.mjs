@@ -1,7 +1,7 @@
 import { createElement as h, useLayoutEffect, useRef, useState } from "react";
 import gt from "semver/functions/gt.js";
 import { Button, Dialog } from "../view.mjs";
-import { createSubmissionAttempt } from "../author-attempt.mjs";
+import { createSubmissionAttempt, settleHiddenAuthorAttempt } from "../author-attempt.mjs";
 
 const errors = {
   "upload-closed": "原上传意图已关闭，请重新确认此版本。",
@@ -44,7 +44,25 @@ function facts(row) {
 }
 
 /** Author workflow in the native submissions tab. Only the browser intent and Host Remote bridge carry the one-use token. */
-export function AuthorForm({ api, remote, records, onSubmitted, onAbandoned, onDenied, draftRecord, memory }) {
+export function AuthorForm(props) {
+  const { memory, onSubmitted } = props;
+  const [settling, setSettling] = useState(() => memory.settling);
+  useLayoutEffect(() => {
+    if (!settling) return;
+    let mounted = true;
+    settling.then((receipt) => {
+      if (!mounted) return;
+      if (receipt?.submissionId) onSubmitted(receipt.submissionId);
+      else setSettling(null);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [settling, onSubmitted]);
+  return settling ? h("p", { role: "status" }, "正在确认上次投稿状态…") : h(EditableAuthorForm, props);
+}
+
+function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, onDenied, draftRecord, memory }) {
   const pending = records.find((row) => row.status === "pending");
   const saved = !pending && memory.recordId === draftRecord?.id ? memory : {};
   const [chosen, choose] = useState(saved.chosen ?? null),
@@ -73,17 +91,7 @@ export function AuthorForm({ api, remote, records, onSubmitted, onAbandoned, onD
     () => () => {
       request.current?.abort();
       request.current = null;
-      const old = attempt.current;
-      if (old)
-        void old
-          .cancel()
-          .then((result) => {
-            if (memory.attempt !== old) return;
-            if (result?.submissionId || result?.closed) {
-              for (const key of Object.keys(memory)) delete memory[key];
-            } else delete memory.attempt;
-          })
-          .catch(() => {});
+      if (attempt.current) void settleHiddenAuthorAttempt(memory, attempt.current);
     },
     [],
   );
