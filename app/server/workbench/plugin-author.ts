@@ -1,0 +1,39 @@
+import { createHash } from "node:crypto";
+import type { PluginWorkspaceIdentity } from "@mothership/plugins/contracts";
+
+/** The browser pins this non-secret digest to the original handed-off member and running instance. */
+export function pluginBinding(identity: PluginWorkspaceIdentity) {
+  return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+}
+
+/** Reads only the dedicated native author's small unary RPC envelope. Its private transfer token stays in transit. */
+export async function readAuthorEnvelope(request: Request) {
+  if (
+    request.method !== "POST" ||
+    !request.body ||
+    request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
+  )
+    return new Response(null, { status: 400 });
+  const reader = request.body.getReader();
+  try {
+    let length = 0;
+    const chunks: Uint8Array[] = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.length;
+      if (length > 16 * 1024) {
+        await reader.cancel();
+        return new Response(null, { status: 413 });
+      }
+      chunks.push(value);
+    }
+    const body = Buffer.concat(chunks, length).toString("utf8");
+    const binding: unknown = JSON.parse(body)?.payload?.args?.input?.binding;
+    return { body, binding };
+  } catch {
+    return new Response(null, { status: 400 });
+  } finally {
+    reader.releaseLock();
+  }
+}

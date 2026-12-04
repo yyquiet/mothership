@@ -7,7 +7,8 @@
     ".": "./src/index.ts",
     "./web": "./web/index.tsx",
     "./contracts": "./contracts.ts",
-    "./db": "./db/schema.ts"
+    "./db": "./db/schema.ts",
+    "./inspection": "./src/services/archive.ts"
   },
   "dependencies": {
     "@mothership/oss": "workspace:*",

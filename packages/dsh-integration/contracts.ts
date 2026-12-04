@@ -80,3 +80,6 @@ export type DshPersonalUsage = {
   };
   errors: { quota?: string; report?: string };
 };
+
+/** Native unary Remote carrying author operations on the fixed managed DSH image. */
+export const dshPluginAuthorMethod = "mothershipPluginAuthor/invoke";

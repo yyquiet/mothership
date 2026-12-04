@@ -2,12 +2,12 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { PluginWorkspaceIdentity } from "@mothership/plugins/contracts";
 import type { ServerWebSocket } from "bun";
 import { Elysia, t } from "elysia";
-import { dshResourceViewerPath, dshUsageRequestTimeoutMs } from "@mothership/dsh-integration/contracts";
+import { dshPluginAuthorMethod, dshResourceViewerPath, dshUsageRequestTimeoutMs } from "@mothership/dsh-integration/contracts";
 import { IdentityError, type Actor, type createIdentityModule } from "@mothership/identity";
 import type { ResourceScope } from "@mothership/publications";
 import { relayKey, WorkspaceError, type createSandboxesModule } from "@mothership/sandboxes";
 import type { PluginBrowserHandler, PluginUploadProof } from "@mothership/plugins";
-import { createHash } from "node:crypto";
+import { pluginBinding, readAuthorEnvelope } from "./plugin-author";
 import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createWorkbenchSessions } from "./sessions";
 
@@ -227,7 +227,7 @@ export function createWorkbench(options: {
               server.timeout(request, Math.ceil(dshUsageRequestTimeoutMs / 1000) + 10);
             const binding = { userId: context.actor.userId, workspaceId, ...context.scope, instanceId: context.target.instanceId };
             // A second handoff can replace the cookie under an already open tab. Reject its old view before dispatch.
-            const scopeTag = isPlugin ? createHash("sha256").update(JSON.stringify(binding)).digest("hex") : null;
+            const scopeTag = isPlugin ? pluginBinding(binding) : null;
             const expected = request.headers.get(pluginBrowserBindingHeader);
             if (isPlugin && expected !== null && expected !== scopeTag)
               return viewerError(401, "工作台身份已变化，请重新打开插件页。");
@@ -254,8 +254,21 @@ export function createWorkbench(options: {
         if (url.searchParams.has("token")) return new Response("Not found", { status: 404 });
         const lookup = async () => (await lookupContext(true))?.target ?? null;
         try {
-          const target = await lookup();
+          const context = await lookupContext(true);
+          const target = context?.target;
           if (!key || !target) return new Response("Return to Mothership to open your workspace", { status: 401 });
+          let authorBody: string | undefined;
+          let authorBinding: PluginWorkspaceIdentity | undefined;
+          if (request.method === "POST" && url.pathname === "/api/" + dshPluginAuthorMethod) {
+            if (!options.plugins || origin !== external(workspaceId).origin)
+              return viewerError(403, "无效的工作台来源。");
+            const envelope = await readAuthorEnvelope(request);
+            if (envelope instanceof Response) return envelope;
+            authorBinding = { userId: context.actor.userId, workspaceId, ...context.scope, instanceId: target.instanceId };
+            if (envelope.binding !== pluginBinding(authorBinding))
+              return viewerError(401, "工作台身份已变化，请重新打开插件页。");
+            authorBody = envelope.body;
+          }
           let cookie = await dshCookie(key, target);
           if (!cookie) return new Response("DSH is starting. Return to Mothership and retry shortly.", { status: 503 });
           const headers = clusterHeaders(target);
@@ -295,10 +308,16 @@ export function createWorkbench(options: {
             if (value) headers.set(name, value);
           }
           const init = { method: request.method, headers,
-            body: ["GET", "HEAD"].includes(request.method) ? undefined : request.body,
+            body: ["GET", "HEAD"].includes(request.method) ? undefined : authorBody ?? request.body,
             duplex: "half" as const, redirect: "manual" as const, signal: request.signal };
           const upstream = upstreamUrl(target, url.pathname + url.search);
+          const stillBound = () => !authorBinding || verifyBinding(authorBinding, () => sessions.read(key, workspaceId));
+          if (!await stillBound()) return viewerError(401, "工作台访问已失效。");
           let response = await fetch(upstream, init);
+          if (!await stillBound()) {
+            await response.body?.cancel();
+            return viewerError(401, "工作台访问已失效。");
+          }
           if (request.method === "GET" && response.status === 401) {
             dshCookies.delete(key);
             cookie = await dshCookie(key, target);

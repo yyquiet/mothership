@@ -1,0 +1,150 @@
+import { expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+
+async function attempt(opts = {}) {
+  const { createSubmissionAttempt } = await import("../image/plugins/author-attempt.mjs").catch(() => ({}));
+  expect(typeof createSubmissionAttempt).toBe("function");
+  const calls = [],
+    keys = new Map(),
+    records = new Map(),
+    submissionId = randomUUID(),
+    preview = { projectId: "workspace/p", sha256: "f".repeat(64), size: 45 };
+  let lose = opts.lostIntent,
+    lostPut = opts.lostPut;
+  const api = {
+    async intent(body) {
+      calls.push(["intent", body.idempotencyKey]);
+      const old = keys.get(body.idempotencyKey);
+      if (old) return { ...records.get(old), token: null };
+      const row = {
+        id: randomUUID(),
+        status: "uploading",
+        claimed: false,
+        submissionId: null,
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+      };
+      keys.set(body.idempotencyKey, row.id);
+      records.set(row.id, row);
+      if (lose) {
+        lose = false;
+        throw Error("disconnected");
+      }
+      return { ...row, token: "t".repeat(43) };
+    },
+    async uploadStatus(id) {
+      return { ...records.get(id) };
+    },
+    async abandon(id) {
+      calls.push(["abandon", id]);
+      const row = records.get(id);
+      if (row.claimed) throw { status: 409 };
+      row.status = "invalid";
+      return { ...row };
+    },
+  };
+  const remote = async (method, input) => {
+    calls.push([method, input.auth?.id]);
+    const row = records.get(input.auth.id);
+    if (opts.changed) return { changed: { ...preview, sha256: "e".repeat(64) } };
+    row.claimed = true;
+    if (lostPut) {
+      lostPut = false;
+      throw Error("lost PUT receipt");
+    }
+    row.status = "ready";
+    row.submissionId = submissionId;
+    return { submissionId };
+  };
+  return {
+    flow: createSubmissionAttempt({ api, remote, preview, fields: { name: "n", notes: "notes", resourceId: null } }),
+    calls,
+    records,
+    submissionId,
+  };
+}
+test("replays the lost first intent and abandons its unclaimed id before issuing a new key", async () => {
+  const x = await attempt({ lostIntent: true });
+  await expect(x.flow.run()).rejects.toThrow();
+  expect((await x.flow.run()).submissionId).toBe(x.submissionId);
+  expect(x.calls.map((c) => c[0])).toEqual(["intent", "intent", "abandon", "intent", "upload"]);
+  expect(x.calls[0][1]).toBe(x.calls[1][1]);
+  expect(x.calls[3][1]).not.toBe(x.calls[1][1]);
+});
+test("a claimed uncertain write reconciles the same id and token without sending replacement bytes", async () => {
+  const x = await attempt({ lostPut: true });
+  await expect(x.flow.run()).rejects.toThrow();
+  expect((await x.flow.run()).submissionId).toBe(x.submissionId);
+  expect(x.calls.map((c) => c[0])).toEqual(["intent", "upload", "reconcile"]);
+  expect(x.calls[1][1]).toBe(x.calls[2][1]);
+});
+test("changed sources abandon the old confirmation; an expired intent requires a fresh confirmation", async () => {
+  const x = await attempt({ changed: true });
+  expect((await x.flow.run()).changed.sha256).toBe("e".repeat(64));
+  expect(x.calls.at(-1)[0]).toBe("abandon");
+  const expired = await attempt({ lostPut: true });
+  await expect(expired.flow.run()).rejects.toThrow();
+  [...expired.records.values()][0].status = "expired";
+  await expect(expired.flow.run()).rejects.toMatchObject({ status: 410 });
+  expect(expired.calls.map((c) => c[0])).toEqual(["intent", "upload"]);
+});
+test("cancel reconciles a claimed write and reports its frozen submission", async () => {
+  const x = await attempt({ lostPut: true });
+  await expect(x.flow.run()).rejects.toThrow();
+  expect((await x.flow.cancel())?.submissionId).toBe(x.submissionId);
+  expect(x.calls.map((c) => c[0])).toEqual(["intent", "upload", "reconcile"]);
+});
+
+test("a definitive intent rejection leaves the author free to close and select another package", async () => {
+  const { createSubmissionAttempt } = await import("../image/plugins/author-attempt.mjs");
+  let requests = 0;
+  const flow = createSubmissionAttempt({
+    preview: {},
+    fields: {},
+    api: {
+      async intent() {
+        requests++;
+        throw { status: 409 };
+      },
+    },
+  });
+  await expect(flow.run()).rejects.toMatchObject({ status: 409 });
+  await flow.cancel();
+  expect(requests).toBe(1);
+});
+
+test("author client pins its original gateway binding across intent, status and abandon", async () => {
+  const { createMarketApi } = await import("../image/plugins/api.mjs");
+  const id = crypto.randomUUID();
+  let activeBinding = "author-one";
+  const status = {
+    id,
+    status: "uploading",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    claimed: false,
+    submissionId: null,
+  };
+  const seen = [];
+  const api = createMarketApi(async (url, init) => {
+    const expected = new Headers(init.headers).get("x-mothership-plugin-binding");
+    if (expected && expected !== activeBinding) return new Response(null, { status: 401 });
+    seen.push(url);
+    return Response.json(
+      url.endsWith("/submissions")
+        ? []
+        : url.endsWith("/abandon")
+          ? { ...status, status: "invalid" }
+          : init.method === "POST"
+            ? { ...status, token: "A".repeat(43) }
+            : status,
+      { headers: { "x-mothership-plugin-binding": activeBinding } },
+    );
+  });
+  expect(typeof api.intent).toBe("function");
+  await api.submissions();
+  expect((await api.intent({ idempotencyKey: crypto.randomUUID() })).id).toBe(id);
+  expect((await api.uploadStatus(id)).claimed).toBe(false);
+  expect((await api.abandon(id)).status).toBe("invalid");
+  activeBinding = "author-two";
+  await expect(api.uploadStatus(id)).rejects.toMatchObject({ status: 401 });
+  expect(seen).toHaveLength(4);
+});

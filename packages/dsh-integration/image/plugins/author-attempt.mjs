@@ -1,0 +1,87 @@
+/** One frozen user confirmation. A lost response retains its original key, token and claimed object until resolved. */
+export function createSubmissionAttempt({ api, remote, preview, fields }) {
+  const body = {
+    idempotencyKey: crypto.randomUUID(),
+    packageName: preview.packageName,
+    packageVersion: preview.packageVersion,
+    sha256: preview.sha256,
+    size: preview.size,
+    ...fields,
+  };
+  let id,
+    token,
+    issued = false;
+  const receipt = (row) => {
+    token = undefined;
+    return { submissionId: row.submissionId };
+  };
+  async function issue(signal) {
+    issued = true;
+    let info;
+    try {
+      info = await api.intent(body, signal);
+    } catch (error) {
+      // Explicit client errors did not create a new intent. Uncertain network/server failures must replay the same key.
+      if ([400, 401, 403, 404, 409, 410, 413, 415, 422].includes(error?.status)) issued = false;
+      throw error;
+    }
+    id = info.id;
+    token = info.token;
+    return info;
+  }
+  async function run(signal, progress = () => {}) {
+    signal?.throwIfAborted();
+    progress("检查版本包与依赖清单");
+    if (!id) await issue(signal);
+    let state = await api.uploadStatus(id, signal);
+    if (state.status === "ready") return receipt(state);
+    if (state.status !== "uploading" || Date.parse(state.expiresAt) <= Date.now()) throw { status: 410 };
+    if (!token) {
+      // First 201 was lost. A claimed intent can only be polled; a fresh credential requires confirmed abandonment.
+      if (state.claimed) throw { status: 409 };
+      await api.abandon(id, signal);
+      id = undefined;
+      body.idempotencyKey = crypto.randomUUID();
+      state = await issue(signal);
+      if (!token || state.status !== "uploading") throw { status: 409 };
+    }
+    signal?.throwIfAborted();
+    progress(state.claimed ? "正在核对原上传回执" : "上传并重新校验包摘要");
+    const result = await remote(
+      state.claimed ? "reconcile" : "upload",
+      {
+        projectId: preview.projectId,
+        expected: { sha256: preview.sha256, size: preview.size },
+        auth: { id, token },
+      },
+      signal,
+    );
+    if (result.changed) {
+      await api.abandon(id, signal);
+      token = undefined;
+      return result;
+    }
+    progress("冻结投稿，进入待审核");
+    const verified = await api.uploadStatus(id, signal);
+    if (verified.status !== "ready" || verified.submissionId !== result.submissionId) throw { status: 503 };
+    token = undefined;
+    return receipt(verified);
+  }
+  async function cancel() {
+    if (!issued) return;
+    const signal = AbortSignal.timeout(5000);
+    if (!id) await issue(signal);
+    const state = await api.uploadStatus(id, signal);
+    if (state.status === "ready") return receipt(state);
+    if (state.status === "uploading") {
+      if (state.claimed) {
+        // Crossing claim is irreversible. Reconcile the existing write before releasing its only credential.
+        if (!token) throw { status: 409 };
+        return run(signal);
+      }
+      await api.abandon(id, signal);
+    }
+    token = undefined;
+  }
+  return { run, cancel };
+}

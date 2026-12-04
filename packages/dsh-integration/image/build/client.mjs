@@ -13,6 +13,8 @@ export async function buildClient(source, target, clientEntry) {
     entryPoints: [resolve(directory, "host.mjs")],
     bundle: true,
     platform: "node",
+    external: ["@deepseek-ai/*"],
+    banner: { js: 'import { createRequire as __msRequire } from "node:module";const require=__msRequire(import.meta.url);' },
     format: "esm",
     outfile: resolve(output, "host.mjs"),
   });

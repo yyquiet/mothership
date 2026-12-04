@@ -8,6 +8,8 @@ export function Submissions({ api, connection, AuthorForm }) {
   const [state, snapshot] = useMarketView(connection, api.submissions);
   const [id, setId] = useState(null);
   const [confirm, setConfirm] = useState(false);
+  const [resubmit, setResubmit] = useState(null);
+  const [success, setSuccess] = useState(null);
   const submitting = useRef(false);
   const list = snapshot.list,
     detail = snapshot.detail,
@@ -46,7 +48,22 @@ export function Submissions({ api, connection, AuthorForm }) {
   return h(
     "section",
     { className: "ms-plugin-market" },
-    AuthorForm && !snapshot.denied && h(AuthorForm, { api, onSubmitted: refresh }),
+    success && list?.data?.some((row) => row.id === success && row.status === "pending") && h("p", { role: "status" }, "投稿已进入待审核。"),
+    AuthorForm &&
+      list?.status === "ready" &&
+      !snapshot.denied &&
+      h(AuthorForm, {
+        key: resubmit?.id,
+        api,
+        records: list.data,
+        draftRecord: resubmit,
+        onDenied: () => state.reset(true),
+        onSubmitted: (id) => {
+          setSuccess(id);
+          setResubmit(null);
+          refresh();
+        },
+      }),
     list?.status !== "ready"
       ? h(Feedback, { result: list, denied: snapshot.denied, retry: refresh })
       : h(
@@ -81,6 +98,18 @@ export function Submissions({ api, connection, AuthorForm }) {
               h("h3", null, "更新说明"),
               h("p", null, row.notes || "无更新说明"),
               row.reason && h("p", null, "审核意见 · ", row.reason),
+              AuthorForm &&
+                ["rejected", "withdrawn"].includes(row.status) &&
+                h(
+                  Button,
+                  {
+                    onClick: () => {
+                      setResubmit(row);
+                      close();
+                    },
+                  },
+                  "重新提交",
+                ),
               row.status === "pending" && h(Button, { onClick: () => setConfirm(true) }, "撤回投稿"),
             ),
         confirm &&

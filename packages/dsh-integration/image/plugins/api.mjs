@@ -31,6 +31,13 @@ const receipt = (row) =>
   ["missing", "disabled", "running", "restart-required", "failed", "unknown"].includes(row.observed) &&
   ["allowed", "denied", "unknown"].includes(row.policy) &&
   typeof row.userEnabled === "boolean";
+const uploadState = (row) =>
+  uuid(row?.id) &&
+  ["uploading", "ready", "invalid", "expired", "deleting", "deleted"].includes(row.status) &&
+  typeof row.claimed === "boolean" &&
+  Number.isFinite(Date.parse(row.expiresAt)) &&
+  (row.status === "ready" ? uuid(row.submissionId) : row.submissionId === null);
+const intentPath = (id) => "/upload-intents/" + encodeURIComponent(id);
 const versionPath = (id) => "/catalog/" + encodeURIComponent(id) + "/versions";
 
 /** Uses the original browser handoff. The first verified scope is pinned for the lifetime of the Client contribution. */
@@ -64,6 +71,26 @@ export function createMarketApi(fetcher = fetch) {
     return data;
   }
   return {
+    currentBinding() {
+      if (!binding) throw { status: 401 };
+      return binding;
+    },
+    intent: (body, signal) =>
+      read(
+        "/upload-intents",
+        signal,
+        (row) => uploadState(row) && (row.token === null || /^[A-Za-z0-9_-]{43}$/.test(row.token)),
+        body,
+      ),
+    uploadStatus: (id, signal) =>
+      read(intentPath(id), signal, (row) => uploadState(row) && row.id === id && !("token" in row)),
+    abandon: (id, signal) =>
+      read(
+        intentPath(id) + "/abandon",
+        signal,
+        (row) => uploadState(row) && row.id === id && row.status === "invalid",
+        {},
+      ),
     catalog: (signal) =>
       read(
         "/catalog",

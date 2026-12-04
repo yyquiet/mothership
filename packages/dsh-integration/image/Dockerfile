@@ -10,7 +10,14 @@ COPY packages/dsh-integration/image/build/client.mjs /build/packages/dsh-integra
 COPY packages/dsh-integration/image/resources /build/packages/dsh-integration/image/resources/
 RUN node packages/dsh-integration/image/resources/build.mjs /opt/mothership/resources
 
+COPY packages/plugins/package.json /build/inspection-package.json
+# The Host runs the same bounded archive inspection as the platform, with its exact parser dependencies.
+RUN node --input-type=commonjs -e "const d=require('./inspection-package.json').dependencies;require('child_process').execFileSync('npm',['install','--no-save','esbuild@0.25.12',...['acorn','acorn-walk','eslint-scope','resolve.exports','semver','tar-stream','yaml'].map(k=>k+'@'+d[k])],{stdio:'inherit'})"
 COPY packages/plugins/package.json packages/plugins/contracts.ts /build/node_modules/@mothership/plugins/
+COPY packages/plugins/src/services /build/node_modules/@mothership/plugins/src/services/
+COPY packages/dsh-integration/plugin-compatibility.ts packages/dsh-integration/plugin-image-catalog.json /build/packages/dsh-integration/
+COPY packages/dsh-integration/image/plugin-packager.mjs /build/packages/dsh-integration/image/
+
 COPY packages/dsh-integration/image/plugins /build/packages/dsh-integration/image/plugins/
 RUN node packages/dsh-integration/image/plugins/build.mjs /opt/mothership/plugins
 

@@ -71,7 +71,11 @@ cmp /tmp/mothership-plugin-image-catalog.json packages/dsh-integration/plugin-im
 
 浏览器从 `/_mothership/plugins` 读取服务端授权后的版本和本工作台最近安装回报。首次成功读取会固定网关返回的 `x-mothership-plugin-binding`。后续请求携带相同值；在同一域名重新交接至其他账号、成员或实例后，网关在分发前拒绝旧页面请求。工作台仍按原始登录会话独立验权。
 
-`image/plugins/client.mjs` 的 `registerMarket(ctx, { AuthorForm, actions })` 显式装配可选作者组件与受管操作。安装确认复核精确版本，再以资源 ID、版本 ID、摘要和操作 ID 调用 `actions.install`。受管 bundle 详情通过 `plugins.detail.actions` 将原生包引用交给 `actions.resolveManaged`，有本地账本匹配时才显示状态和可选的 `actions.Controls`。账本已确认没有匹配时返回 null；读取失败应 reject，身份拒绝携带 401/403。原生详情保留失败重试，并独立显示平台策略和运行观察。确认框从工作台回报、授权历史与制品清单展示旧版本、目标版本和随包依赖。原始交接失效时清空视图，单个精确版本已不可用时只移除该版本。当前镜像装配目录和作者记录，安装动作及项目打包入口随各自的 Host 服务装配。
+`image/plugins/client.mjs` 的 `registerMarket(ctx, { AuthorForm, actions })` 显式装配可选作者组件与受管操作。安装确认复核精确版本，再以资源 ID、版本 ID、摘要和操作 ID 调用 `actions.install`。受管 bundle 详情通过 `plugins.detail.actions` 将原生包引用交给 `actions.resolveManaged`，有本地账本匹配时才显示状态和可选的 `actions.Controls`。账本已确认没有匹配时返回 null；读取失败应 reject，身份拒绝携带 401/403。原生详情保留失败重试，并独立显示平台策略和运行观察。确认框从工作台回报、授权历史与制品清单展示旧版本、目标版本和随包依赖。原始交接失效时清空视图，单个精确版本已不可用时只移除该版本。当前镜像装配原生作者表单和打包 Host。
+
+在「我的投稿」选择 `/data/workspace` 自身、其直接子项目或原生管理器列出的当前 profile 安装包。Host 在 UUID 临时目录暂存有界快照，以 `npm pack --ignore-scripts --offline` 生成实际发布文件，并用平台同一检查器验证原生入口、离线依赖和镜像兼容性。构建请在投稿前完成。源项目含秘密配置或分发文件链接时检查失败，发布文件以抽屉内的路径、大小和摘要为准。
+
+提交时浏览器通过原工作台身份冻结包名、版本、摘要、大小、展示名、更新说明和目标资源。原生 `POST /api/mothershipPluginAuthor/invoke` 携带相同浏览器绑定摘要，网关在转发至确定实例前和返回数据前复核。Host 重新打包，只向固定运行时地址递交相符字节。源文件改变时回到文件预览。首次意图回包丢失时重试相同幂等键，确认旧意图未认领且已放弃后才替换。已认领的上传使用原意图和内存中的单用途凭据核对原对象；待审记录由服务端返回的投稿 ID 定位，撤回时校验修订号。
 
 在前述固定镜像、内部网络和只读 `/probe` 测试目录中运行 `node /probe/runtime-plugin-market.mjs` 可验证生产 overlay、原生客户端启动图与模块加载。`--managed-browser` 打开生产扩展与受控浏览器 API 的核查窗口。`--browser` 使用临时 bundle 检查安装确认接缝和热卸载，先用 `node packages/dsh-integration/__tests__/build-plugin-market-fixture.mjs <临时目录>` 生成夹具，把输出只读挂到容器的 `/fixture`。出现 READY 后执行 `node packages/dsh-integration/__tests__/open-plugin-market-browser.mjs <探针容器名>`，用返回的 agent-browser 会话核验。夹具模式在容器内创建 `/tmp/d1-probe-withdraw` 触发原生卸载。完成后在容器内创建 `/tmp/d1-probe-done`，结束客户端转发并清理专属网络和镜像。
 

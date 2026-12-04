@@ -37,4 +37,17 @@ export const marketStyles = `
 .ms-plugin-market .mp-install-facts dd { margin:0; }
 .ms-plugin-market .mp-history article>span { margin-inline-start:8px; }
 .ms-plugin-market .mp-history button[aria-pressed=true] { color:var(--ms-brand,var(--dsw-alias-brand-primary)); border-color:currentColor; }
+.ms-plugin-market .mp-author { margin-block:12px 22px; }
+.ms-plugin-market .mp-author>.mp-card { margin-block-start:10px; }
+.ms-plugin-market .mp-author .mp-tools { justify-content:space-between; margin-block:0; }
+.ms-plugin-market .mp-author-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.ms-plugin-market .mp-author-grid label { display:grid; gap:5px; min-width:0; }
+.ms-plugin-market .mp-wide { grid-column:1/-1; }
+.ms-plugin-market .mp-author-grid input,.ms-plugin-market .mp-author-grid textarea { font:inherit; color:inherit; background:var(--ms-surface,var(--dsw-alias-bg-layer-1)); border:1px solid var(--ms-border,var(--dsw-alias-border-l3)); border-radius:6px; padding:7px 9px; width:100%; }
+.ms-plugin-market .mp-author-grid textarea { min-height:75px; resize:vertical; }
+.ms-plugin-market .mp-author .mp-foot,.ms-plugin-market .mp-files li { justify-content:space-between; }
+.ms-plugin-market .mp-files { padding:0; list-style:none; }
+.ms-plugin-market .mp-files li,.ms-plugin-market .mp-projects { display:flex; flex-wrap:wrap; gap:8px; margin-block:6px; }
+.ms-plugin-market .mp-hash { font-family:monospace; }
+
 `;
