@@ -182,6 +182,8 @@ networks:
 
 volumes:
   rustfs:
+    external: ${RUSTFS_DATA_EXTERNAL_VOLUME:-false}
+    name: ${RUSTFS_DATA_VOLUME:-${COMPOSE_PROJECT_NAME:-mothership}_rustfs}
   litellm-db:
     external: ${LITELLM_DB_EXTERNAL_VOLUME:-false}
     name: ${LITELLM_DB_VOLUME:-${COMPOSE_PROJECT_NAME:-mothership}-litellm-db}

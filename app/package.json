@@ -6,6 +6,7 @@
   "dependencies": {
     "@elysiajs/openapi": "1.4.15",
     "@mothership/identity": "workspace:*",
+    "@mothership/oss": "workspace:*",
     "@mothership/sandboxes": "workspace:*",
     "@tanstack/react-query": "^5.108.2",
     "@tanstack/react-router": "^1.170.46",

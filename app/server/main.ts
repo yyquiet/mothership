@@ -4,10 +4,11 @@ import { createMcpModule } from "@mothership/mcp";
 import { createSkillsModule } from "@mothership/skills";
 import { createModelsModule } from "@mothership/models";
 import { createKnowledgeModule, createKnowledgeNativeGateway } from "@mothership/knowledge";
+import { createS3ObjectStore } from "@mothership/oss";
 import { createWorkbench } from "./workbench/gateway";
 import { credentialInstance, planMemberWorkspaces, createCluster, createSandboxesModule, createToolSandboxRuntime } from "@mothership/sandboxes";
 import type { ResourceDependencyImpact } from "@mothership/publications/contracts";
-import { knowledgeConfig, knowledgeOidcConfig, modelGatewayConfig, runtimeOrigin, sandboxConfig, systemResourceConfig } from "./config";
+import { knowledgeConfig, knowledgeOidcConfig, modelGatewayConfig, runtimeOrigin, sandboxConfig, storageConfig, systemResourceConfig } from "./config";
 import { createIdentityModule } from "@mothership/identity";
 import { createApp } from "./app";
 import { openDatabase } from "./db/database";
@@ -18,6 +19,7 @@ const { DATABASE_URL, BETTER_AUTH_SECRET, MOTHERSHIP_URL } = process.env;
 if (!DATABASE_URL || !BETTER_AUTH_SECRET || !MOTHERSHIP_URL) {
   throw new Error("DATABASE_URL, BETTER_AUTH_SECRET, and MOTHERSHIP_URL are required");
 }
+const storage = storageConfig();
 const { db, client } = openDatabase(DATABASE_URL);
 const knowledgeSettings = knowledgeConfig();
 const knowledgeOidc = knowledgeOidcConfig(process.env, knowledgeSettings);
@@ -75,6 +77,7 @@ const workbench = domain && sandboxes && settings ? createWorkbench({
   relaySecret: BETTER_AUTH_SECRET,
   viewer: resourceViewer,
 }) : null;
+const objectStore = storage ? createS3ObjectStore(storage) : null;
 const app = createApp(identity.plugin, models.plugin, skills.plugin, mcp.plugin, knowledge.plugin, agents.plugin, integration, ...(sandboxes ? [sandboxes.plugin] : []),
   ...(knowledgeNative ? [knowledgeNative] : []),
   ...(workbench ? [workbench.plugin] : [])).listen({ hostname: process.env.HOST ?? "127.0.0.1", port,
@@ -129,6 +132,7 @@ const stop = async () => {
   // Closing MCP ends SSE streams that the HTTP server otherwise waits for during shutdown.
   const mcpClosing = mcp.close();
   await Promise.all([reconciliation, modelReconciliation, mcpReconciliation, skillReconciliation, knowledgeReconciliation, knowledge.close(), mcpClosing, app.stop(), workbenchServer?.stop()]);
+  objectStore?.close();
   await client.end();
 };
 process.once("SIGTERM", stop);

@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { storageConfig } from "../app/server/config";
 
 /** Writes operator-owned secrets and derives host/container configuration from one input. */
 export async function configure(input: Record<string, string> = {}) {
@@ -8,6 +9,7 @@ export async function configure(input: Record<string, string> = {}) {
     COMPOSE_PROJECT_NAME: "mothership", APP_BIND: "127.0.0.1",
     WEB_PORT: "5173", API_PORT: "3000", WORKBENCH_PORT: "3001", WORKBENCH_PUBLIC_PORT: "3001", POSTGRES_PORT: "15432",
     CLUSTER_PORT: "19228", NODE_PORT: "19229", TOOL_NODE_PORT: "19429", GATEWAY_PORT: "14000",
+    RUSTFS_PORT: "19000", RUSTFS_CONSOLE_PORT: "19001", RUSTFS_DATA_EXTERNAL_VOLUME: "false",
     SANDBOX_BRIDGE_CIDR: "172.30.0.1/24", SANDBOX_PORT_MIN: "19230", SANDBOX_PORT_MAX: "19330",
     TOOL_SANDBOX_BRIDGE_CIDR: "172.31.0.1/24", TOOL_SANDBOX_PORT_MIN: "19430", TOOL_SANDBOX_PORT_MAX: "19530",
     POSTGRES_DB: "mothership", POSTGRES_PASSWORD: secret(), BETTER_AUTH_SECRET: secret(),
@@ -16,39 +18,70 @@ export async function configure(input: Record<string, string> = {}) {
     TOOL_CLUSTER_POOL: "tool-default", TOOL_NODE_ID: "tool-local-node",
     DSH_IMAGE: "mothership-dsh:0.1.0", ADMIN_EMAIL: "admin@example.com", ADMIN_PASSWORD: secret().slice(0, 24),
     LITELLM_API_KEY: `sk-${secret()}`, LITELLM_DB_PASSWORD: secret(), LITELLM_SALT_KEY: secret(),
+    RUSTFS_ROOT_ACCESS_KEY: secret().slice(0, 20), RUSTFS_ROOT_SECRET_KEY: secret().slice(0, 40),
+    S3_ACCESS_KEY: secret().slice(0, 20), S3_SECRET_KEY: secret().slice(0, 40),
+    S3_BUCKET: "mothership", S3_REGION: "us-east-1",
     WORKBENCH_DOMAIN: "localhost", WORKBENCH_HTTP: "true", MOTHERSHIP_INTERNAL_HTTP: "true",
     SANDBOX_VERIFIED_PERSISTENCE: "false",
     MOTHERSHIP_SKILL_ARTIFACT_DIR: "data/skills", MOTHERSHIP_MCP_RUNNER_IMAGE: "mothership-mcp-runner:1.0.0",
     ...input,
   };
   const port = (name: string) => {
-    if (!/^\d+$/.test(values[name]!) || Number(values[name]) < 1 || Number(values[name]) > 65535)
+    const number = Number(values[name]);
+    if (!/^\d+$/.test(values[name]!) || number < 1 || number > 65535)
       throw new Error(`${name} must be a TCP port`);
-    return values[name];
+    return number;
   };
-  for (const key of ["WEB_PORT", "API_PORT", "WORKBENCH_PORT", "WORKBENCH_PUBLIC_PORT", "POSTGRES_PORT", "CLUSTER_PORT", "NODE_PORT", "TOOL_NODE_PORT", "GATEWAY_PORT", "SANDBOX_PORT_MIN", "SANDBOX_PORT_MAX", "TOOL_SANDBOX_PORT_MIN", "TOOL_SANDBOX_PORT_MAX"]) port(key);
-  if (Number(values.SANDBOX_PORT_MAX) - Number(values.SANDBOX_PORT_MIN) < 100) throw new Error("OpenSandbox needs a range of at least 100 ports");
-  if (Number(values.TOOL_SANDBOX_PORT_MAX) - Number(values.TOOL_SANDBOX_PORT_MIN) < 100) throw new Error("Tool OpenSandbox needs a range of at least 100 ports");
+  // The public workbench port is advertised to clients and may belong to a reverse proxy.
+  port("WORKBENCH_PUBLIC_PORT");
+  const workspaceStart = port("SANDBOX_PORT_MIN"), workspaceEnd = port("SANDBOX_PORT_MAX");
+  const toolStart = port("TOOL_SANDBOX_PORT_MIN"), toolEnd = port("TOOL_SANDBOX_PORT_MAX");
+  if (workspaceEnd - workspaceStart < 100) throw new Error("SANDBOX_PORT_MIN and SANDBOX_PORT_MAX need a range of at least 100 ports");
+  if (toolEnd - toolStart < 100) throw new Error("TOOL_SANDBOX_PORT_MIN and TOOL_SANDBOX_PORT_MAX need a range of at least 100 ports");
+  if (toolStart <= workspaceEnd && workspaceStart <= toolEnd) {
+    throw new Error("SANDBOX_PORT_MIN/MAX and TOOL_SANDBOX_PORT_MIN/MAX must not overlap");
+  }
+  const publishedPorts = new Map<number, string>();
+  for (const key of ["WEB_PORT", "API_PORT", "WORKBENCH_PORT", "POSTGRES_PORT", "CLUSTER_PORT", "NODE_PORT",
+    "TOOL_NODE_PORT", "GATEWAY_PORT", "RUSTFS_PORT", "RUSTFS_CONSOLE_PORT"]) {
+    const value = port(key);
+    const previous = publishedPorts.get(value);
+    if (previous) throw new Error(`${key} conflicts with ${previous}`);
+    if (value >= workspaceStart && value <= workspaceEnd) throw new Error(`${key} conflicts with SANDBOX_PORT_MIN/MAX`);
+    if (value >= toolStart && value <= toolEnd) throw new Error(`${key} conflicts with TOOL_SANDBOX_PORT_MIN/MAX`);
+    publishedPorts.set(value, key);
+  }
   for (const key of ["CLUSTER_POOL","NODE_ID","TOOL_CLUSTER_POOL","TOOL_NODE_ID"])
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(values[key]!)) throw new Error("Invalid resource identifier: " + key);
   if (values.CLUSTER_POOL === values.TOOL_CLUSTER_POOL || values.NODE_ID === values.TOOL_NODE_ID) throw new Error("Workspace and tool builtin identities must be distinct");
-  const toolStart = Number(values.TOOL_SANDBOX_PORT_MIN), toolEnd = Number(values.TOOL_SANDBOX_PORT_MAX), toolPort = Number(values.TOOL_NODE_PORT);
-  const existingPorts = ["WEB_PORT","API_PORT","WORKBENCH_PORT","POSTGRES_PORT","CLUSTER_PORT","NODE_PORT","GATEWAY_PORT"].map(key => Number(values[key]));
-  const workspaceStart = Number(values.SANDBOX_PORT_MIN), workspaceEnd = Number(values.SANDBOX_PORT_MAX);
-  if ((toolStart <= workspaceEnd && workspaceStart <= toolEnd) || (toolPort >= workspaceStart && toolPort <= workspaceEnd) ||
-    existingPorts.some(value => value === toolPort || (value >= toolStart && value <= toolEnd)) || (toolPort >= toolStart && toolPort <= toolEnd))
-    throw new Error("Workspace and tool node ports must not overlap");
   const volumeDefaults = { POSTGRES_VOLUME: "mothership-postgres", LITELLM_DB_VOLUME: `${values.COMPOSE_PROJECT_NAME}-litellm-db`, CLUSTER_VOLUME: "mothership-cluster",
     DOCKER_VOLUME: "mothership-docker", OPENSANDBOX_VOLUME: "mothership-opensandbox", WORKSPACE_VOLUME: "mothership-workspace",
     TOOL_DOCKER_VOLUME: "mothership-tool-docker", TOOL_OPENSANDBOX_VOLUME: "mothership-tool-opensandbox", TOOL_WORKSPACE_VOLUME: "mothership-tool-workspace",
-    SKILL_ARTIFACT_VOLUME: `${values.COMPOSE_PROJECT_NAME}-skills` };
-  const volumeNames = Object.entries(volumeDefaults).map(([key, fallback]) => values[key] || fallback);
-  if (new Set(volumeNames).size !== volumeNames.length) throw new Error("Resource data volumes must have distinct names");
+    SKILL_ARTIFACT_VOLUME: `${values.COMPOSE_PROJECT_NAME}-skills`, RUSTFS_DATA_VOLUME: `${values.COMPOSE_PROJECT_NAME || "mothership"}_rustfs` };
+  const volumes = new Map<string, string>();
+  for (const [key, fallback] of Object.entries(volumeDefaults)) {
+    const name = values[key] || fallback;
+    const previous = volumes.get(name);
+    if (previous) throw new Error(`Resource data volume ${key} conflicts with ${previous}`);
+    volumes.set(name, key);
+  }
+  if (values.RUSTFS_DATA_EXTERNAL_VOLUME !== "true" && values.RUSTFS_DATA_EXTERNAL_VOLUME !== "false") {
+    throw new Error("Invalid RUSTFS_DATA_EXTERNAL_VOLUME");
+  }
   if (new TextEncoder().encode(values.CLUSTER_ENCRYPTION_KEY).length !== 32) throw new Error("Cluster encryption key must be 32 bytes");
   // These values are interpolated into PostgreSQL URLs and TOML, so keep them URL-safe.
   for (const key of ["POSTGRES_PASSWORD", "POSTGRES_DB", "LITELLM_DB_PASSWORD", "NODE_KEY", "TOOL_NODE_KEY"])
     if (!/^[A-Za-z0-9_-]+$/.test(values[key]!)) throw new Error(`${key} must contain only letters, numbers, _ and -`);
   if (values.LITELLM_DB_PASSWORD === values.POSTGRES_PASSWORD) throw new Error("LiteLLM and application database passwords must be different");
+  const rootCredentials = ["RUSTFS_ROOT_ACCESS_KEY", "RUSTFS_ROOT_SECRET_KEY"];
+  for (const key of rootCredentials) {
+    const value = values[key]!;
+    if (!value || value.trim() !== value || /\p{Cc}/u.test(value)) throw new Error(`Invalid ${key}`);
+  }
+  for (const key of ["S3_ACCESS_KEY", "S3_SECRET_KEY"]) {
+    const rootField = rootCredentials.find(field => values[field] === values[key]);
+    if (rootField) throw new Error(`${key} must differ from ${rootField}`);
+  }
   const consoleOrigin = values.MOTHERSHIP_URL ?? `http://localhost:${values.WEB_PORT}`;
   const resourceOrigin = values.MOTHERSHIP_RESOURCE_ORIGIN ?? `http://host.docker.internal:${values.API_PORT}`;
   const app: Record<string, string> = {
@@ -61,11 +94,15 @@ export async function configure(input: Record<string, string> = {}) {
     WORKBENCH_DOMAIN: values.WORKBENCH_DOMAIN!, WORKBENCH_PORT: values.WORKBENCH_PORT!, WORKBENCH_PUBLIC_PORT: values.WORKBENCH_PUBLIC_PORT!, WORKBENCH_HTTP: values.WORKBENCH_HTTP!,
     MOTHERSHIP_RESOURCE_ORIGIN: resourceOrigin, MOTHERSHIP_INTERNAL_HTTP: values.MOTHERSHIP_INTERNAL_HTTP!,
     LITELLM_URL: `http://127.0.0.1:${values.GATEWAY_PORT}/v1/`, LITELLM_API_KEY: values.LITELLM_API_KEY!, LITELLM_MODELS: values.LITELLM_MODELS ?? "",
+    MOTHERSHIP_S3_ENDPOINT: `http://127.0.0.1:${Number(values.RUSTFS_PORT)}`,
+    MOTHERSHIP_S3_REGION: values.S3_REGION!, MOTHERSHIP_S3_BUCKET: values.S3_BUCKET!,
+    MOTHERSHIP_S3_ACCESS_KEY: values.S3_ACCESS_KEY!, MOTHERSHIP_S3_SECRET_KEY: values.S3_SECRET_KEY!, MOTHERSHIP_S3_FORCE_PATH_STYLE: "true",
     ADMIN_EMAIL: values.ADMIN_EMAIL!, ADMIN_PASSWORD: values.ADMIN_PASSWORD!,
     SANDBOX_VERIFIED_PERSISTENCE: values.SANDBOX_VERIFIED_PERSISTENCE!, DSH_ALLOWED_IMAGES: values.DSH_ALLOWED_IMAGES!,
     SANDBOX_CPU: values.SANDBOX_CPU!, SANDBOX_MEMORY_MB: values.SANDBOX_MEMORY_MB!, SANDBOX_DISK_GB: values.SANDBOX_DISK_GB!,
     MOTHERSHIP_SKILL_ARTIFACT_DIR: values.MOTHERSHIP_SKILL_ARTIFACT_DIR!, MOTHERSHIP_MCP_RUNNER_IMAGE: values.MOTHERSHIP_MCP_RUNNER_IMAGE!,
   };
+  storageConfig(app);
   // The knowledge engine is operated independently; never add it to the required Compose services.
   for (const key of ["KNOWLEDGE_PROVIDER", "WEKNORA_URL", "WEKNORA_FRONTEND_URL", "WEKNORA_API_KEY", "WEKNORA_INSTANCE_ID",
     "WEKNORA_WORKSPACE_ID", "WEKNORA_OIDC_CLIENT_ID", "WEKNORA_OIDC_CLIENT_SECRET", "WEKNORA_MCP_ENDPOINT_ID", "WEKNORA_MCP_TOKEN"]) {

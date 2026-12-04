@@ -50,6 +50,7 @@ test.skipIf(process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== '1')(
       EXTERNAL_VOLUMES: 'false', LITELLM_DB_EXTERNAL_VOLUME: 'false',
       RUSTFS_IMAGE: 'rustfs/rustfs:1.0.7', RUSTFS_INIT_IMAGE: `${project}:init`,
       RUSTFS_PORT: '0', RUSTFS_CONSOLE_PORT: '0',
+      RUSTFS_DATA_VOLUME: `${project}_rustfs`, RUSTFS_DATA_EXTERNAL_VOLUME: 'false',
       RUSTFS_ROOT_ACCESS_KEY: rootAccess, RUSTFS_ROOT_SECRET_KEY: rootSecret,
       S3_BUCKET: bucket, S3_REGION: 'us-east-1', S3_ACCESS_KEY: appAccess, S3_SECRET_KEY: appSecret,
     };

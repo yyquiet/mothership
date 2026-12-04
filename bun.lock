@@ -24,6 +24,7 @@
         "@mothership/knowledge": "workspace:*",
         "@mothership/mcp": "workspace:*",
         "@mothership/models": "workspace:*",
+        "@mothership/oss": "workspace:*",
         "@mothership/publications": "workspace:*",
         "@mothership/sandboxes": "workspace:*",
         "@mothership/skills": "workspace:*",

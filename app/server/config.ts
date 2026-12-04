@@ -1,4 +1,36 @@
 import { resolve } from "node:path";
+import type { S3Config } from "@mothership/oss";
+
+/** Reads the optional server-only object store connection before startup. */
+export function storageConfig(input: Record<string, string | undefined> = process.env): S3Config | null {
+  const {
+    MOTHERSHIP_S3_ENDPOINT: rawEndpoint, MOTHERSHIP_S3_ACCESS_KEY: accessKey, MOTHERSHIP_S3_SECRET_KEY: secretKey,
+    MOTHERSHIP_S3_BUCKET: bucket = "mothership", MOTHERSHIP_S3_REGION: region = "us-east-1",
+    MOTHERSHIP_S3_FORCE_PATH_STYLE: pathStyle = "true",
+  } = input;
+  if ([rawEndpoint, accessKey, secretKey, input.MOTHERSHIP_S3_BUCKET, input.MOTHERSHIP_S3_REGION,
+    input.MOTHERSHIP_S3_FORCE_PATH_STYLE].every(value => value === undefined)) return null;
+
+  if (!rawEndpoint || !accessKey || !secretKey) {
+    throw new Error("MOTHERSHIP_S3_ENDPOINT, MOTHERSHIP_S3_ACCESS_KEY and MOTHERSHIP_S3_SECRET_KEY must be configured together");
+  }
+  const endpoint = URL.parse(rawEndpoint);
+  const authority = /^https?:\/\/([^/?#\\]+)/i.exec(rawEndpoint)?.[1];
+  // URL properties do not reveal empty userinfo, query and fragment delimiters.
+  if (!endpoint || !authority || authority.includes("@") || /[?#\\\p{Cc}]/u.test(rawEndpoint) || rawEndpoint.trim() !== rawEndpoint) {
+    throw new Error("Invalid MOTHERSHIP_S3_ENDPOINT");
+  }
+  for (const [field, value] of [["MOTHERSHIP_S3_ACCESS_KEY", accessKey], ["MOTHERSHIP_S3_SECRET_KEY", secretKey]] as const) {
+    if (value.trim() !== value || /\p{Cc}/u.test(value)) throw new Error(`Invalid ${field}`);
+  }
+  if (bucket.length < 3 || bucket.length > 63 || /^\d+\.\d+\.\d+\.\d+$/.test(bucket) ||
+    !bucket.split(".").every(label => /^[a-z\d](?:[a-z\d-]*[a-z\d])?$/.test(label))) {
+    throw new Error("Invalid MOTHERSHIP_S3_BUCKET");
+  }
+  if (!/^[a-z\d]+(?:-[a-z\d]+)*$/.test(region)) throw new Error("Invalid MOTHERSHIP_S3_REGION");
+  if (pathStyle !== "true" && pathStyle !== "false") throw new Error("Invalid MOTHERSHIP_S3_FORCE_PATH_STYLE");
+  return { endpoint, region, bucket, accessKey, secretKey, forcePathStyle: pathStyle === "true" };
+}
 
 /** Resolves persistent resource storage and the trusted stdio runner image before startup. */
 export function systemResourceConfig(input: Record<string, string | undefined> = process.env) {
