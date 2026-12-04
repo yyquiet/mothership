@@ -4,6 +4,7 @@ import { Button, Dialog } from "../view.mjs";
 import { createSubmissionAttempt } from "../author-attempt.mjs";
 
 const errors = {
+  "upload-closed": "原上传意图已关闭，请重新确认此版本。",
   "unsafe-file": "项目含有链接、特殊文件或超限文件。",
   "sensitive-file": "项目含有秘密配置，请移除后重新检查。",
   "missing-entry": "找不到构建入口，请先在工作台完成构建。",
@@ -43,7 +44,7 @@ function facts(row) {
 }
 
 /** Author workflow in the native submissions tab. Only the browser intent and Host Remote bridge carry the one-use token. */
-export function AuthorForm({ api, remote, records, onSubmitted, onDenied, draftRecord, memory }) {
+export function AuthorForm({ api, remote, records, onSubmitted, onAbandoned, onDenied, draftRecord, memory }) {
   const pending = records.find((row) => row.status === "pending");
   const saved = !pending && memory.recordId === draftRecord?.id ? memory : {};
   const [chosen, choose] = useState(saved.chosen ?? null),
@@ -76,8 +77,11 @@ export function AuthorForm({ api, remote, records, onSubmitted, onDenied, draftR
       if (old)
         void old
           .cancel()
-          .then(() => {
-            if (memory.attempt === old) delete memory.attempt;
+          .then((result) => {
+            if (memory.attempt !== old) return;
+            if (result?.submissionId || result?.closed) {
+              for (const key of Object.keys(memory)) delete memory[key];
+            } else delete memory.attempt;
           })
           .catch(() => {});
     },
@@ -203,6 +207,7 @@ export function AuthorForm({ api, remote, records, onSubmitted, onDenied, draftR
       attempt.current = null;
       show(null);
       if (result?.submissionId) complete(result.submissionId);
+      else onAbandoned();
     });
   }
   const shown = pending ?? chosen;

@@ -7,6 +7,8 @@ import type { PluginArchiveInspection } from "../../contracts";
 import { inspectManifest } from "./manifest";
 import { PluginInspectionError, reject, type ArchiveIndex, type InspectionOptions } from "./inspection-types";
 
+export { validName, validVersion } from "./package-index";
+
 export const defaultArchiveLimits = Object.freeze({
   compressedBytes: 100 * 1024 ** 2,
   unpackedBytes: 256 * 1024 ** 2,

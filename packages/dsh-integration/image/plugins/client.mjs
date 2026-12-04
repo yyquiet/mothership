@@ -13,6 +13,33 @@ const packageName = "@mothership/dsh-plugins";
 /** Registers two native tabs and adds ledger-backed controls only to a confirmed managed bundle. */
 export function registerMarket(ctx, { actions, AuthorForm } = {}) {
   const api = createMarketApi();
+  let generation, binding, memory;
+  // Both the resubmission source and the editable form belong to this authorized Host connection.
+  const authorDraft = {
+    get() {
+      const current = ctx.connection.generation.getSnapshot()?.id;
+      const tag = api.currentBinding();
+      if (!memory || current !== generation || tag !== binding) {
+        memory = {};
+        generation = current;
+        binding = tag;
+      }
+      return memory;
+    },
+    clear() {
+      memory = undefined;
+    },
+  };
+  if (AuthorForm)
+    ctx.effect(() => {
+      const unsubscribe = ctx.connection.generation.subscribe(() => {
+        if (ctx.connection.generation.getSnapshot()?.id !== generation) authorDraft.clear();
+      });
+      return () => {
+        unsubscribe();
+        authorDraft.clear();
+      };
+    });
   ctx.effect(() => {
     const node = document.createElement("style");
     node.dataset.plugin = packageName;
@@ -26,7 +53,7 @@ export function registerMarket(ctx, { actions, AuthorForm } = {}) {
   ]) {
     ctx.slots.inject("plugins.tab", () =>
       ctx.slots.register({ name: "plugins.tab", id: packageName + "/" + id, label: () => label }, () =>
-        h(component, { api, connection: ctx.connection, actions, AuthorForm }),
+        h(component, { api, connection: ctx.connection, actions, AuthorForm, authorDraft }),
       ),
     );
   }
@@ -64,15 +91,7 @@ export function apply(ctx) {
       signal?.removeEventListener("abort", cancel);
     }
   };
-  let generation, memory;
-  // Drafts survive native tab navigation only within the same live Host connection.
-  const author = (props) => {
-    const current = ctx.connection.generation.getSnapshot()?.id;
-    if (!memory || generation !== current) {
-      generation = current;
-      memory = {};
-    }
-    return h(AuthorForm, { ...props, remote: (...args) => remote(props.api.currentBinding(), ...args), memory });
-  };
+  const author = (props) =>
+    h(AuthorForm, { ...props, remote: (...args) => remote(props.api.currentBinding(), ...args) });
   registerMarket(ctx, { AuthorForm: author });
 }

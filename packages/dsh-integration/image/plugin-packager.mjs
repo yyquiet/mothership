@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { basename, join, relative, isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import { defaultArchiveLimits as limits, inspectPluginArchive } from "@mothership/plugins/inspection";
+import {
+  defaultArchiveLimits as limits,
+  inspectPluginArchive,
+  validName,
+  validVersion,
+} from "@mothership/plugins/inspection";
+import { isSensitivePluginPath } from "@mothership/plugins/sensitive-path";
 import { pluginCompatibility } from "../plugin-compatibility.ts";
 
 const run = promisify(execFile);
@@ -16,15 +22,10 @@ const validPart = (name) =>
   name.length <= 255 &&
   ![".", "..", ""].includes(name) &&
   !/[\\/:\x00-\x1f\x7f]/.test(name);
-const packageName = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const fail = (code) => {
   throw Object.assign(new Error(code), { code });
 };
 const same = (a, b) => a.dev === b.dev && a.ino === b.ino;
-const sensitive = (name) =>
-  /^(?:\.npmrc|\.pypirc|\.netrc|\.aws|\.ssh|\.gnupg|id_(?:rsa|ecdsa|ed25519)|credentials\.json)$/i.test(name) ||
-  (/^\.env(?:$|\.)/i.test(name) && !/^\.env\.(?:example|sample|template)$/i.test(name)) ||
-  /\.(?:key|p12|pfx|pem)$/i.test(name);
 
 /** Linux opens children relative to a pinned directory inode. The development fallback verifies each opened ancestor. */
 async function atDirectory(path, fn, parentCheck = async () => {}) {
@@ -46,7 +47,7 @@ async function atDirectory(path, fn, parentCheck = async () => {}) {
 }
 
 /** Opens a regular file without following links, bounds the read and rejects mutations during the snapshot. */
-async function bytesAt(path, max, check) {
+async function fileSnapshot(path, max, check) {
   const before = await lstat(path);
   if (!before.isFile() || before.nlink !== 1 || before.size > max) fail("unsafe-file");
   const handle = await open(path, F.O_RDONLY | F.O_NOFOLLOW | F.O_NONBLOCK);
@@ -64,10 +65,35 @@ async function bytesAt(path, max, check) {
     const after = await handle.stat();
     if (total !== stat.size || after.ctimeMs !== stat.ctimeMs) fail("source-changed");
     await check();
-    return buffer.subarray(0, total);
+    return { bytes: buffer.subarray(0, total), stat };
   } finally {
     await handle.close();
   }
+}
+
+/** Read the manifest before enumerating the selected directory. These same bytes drive dependency selection and npm. */
+async function packageManifest(dir, check, root) {
+  const path = join(dir, "package.json");
+  let file;
+  try {
+    file = await fileSnapshot(path, 1024 * 1024, check);
+  } catch (error) {
+    if (error.code === "ENOENT") fail(root ? "unknown-project" : "open-dependency");
+    throw error;
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(file.bytes));
+  } catch {
+    fail("manifest");
+  }
+  if (
+    !validName(manifest?.name) ||
+    !validVersion(manifest?.version) ||
+    (root && (!manifest.dsh?.bundle || typeof manifest.dsh.bundle !== "object" || Array.isArray(manifest.dsh.bundle)))
+  )
+    fail("manifest");
+  return { ...file, manifest };
 }
 
 /** Copies only ordinary bounded project files into an isolated npm working directory. Development dependencies stay outside. */
@@ -75,23 +101,28 @@ async function snapshot(source, dest, check, signal) {
   let entries = 0,
     size = 0;
   const copied = new Set();
-  async function copyDir(from, to, verify, depth) {
+  async function stageFile(file, target) {
+    size += file.bytes.length;
+    if (size > limits.unpackedBytes) fail("archive-limit");
+    await writeFile(target, file.bytes, { flag: "wx", mode: file.stat.mode & 0o111 ? 0o700 : 0o600 });
+  }
+  async function copyDir(from, to, verify, depth, manifest) {
     if (depth > 48) fail("archive-limit");
     await mkdir(to, { recursive: true });
+    if (manifest) await stageFile(manifest, join(to, "package.json"));
     for await (const entry of await opendir(from)) {
       signal.throwIfAborted();
       if (++entries > limits.files * 3) fail("archive-limit");
       const name = entry.name;
-      if (!validPart(name) || sensitive(name)) fail("sensitive-file");
-      if (name === ".git" || name === "node_modules") continue;
+      if (!validPart(name) || isSensitivePluginPath(join(relative(dest, to), name))) fail("sensitive-file");
+      if ((manifest && name === "package.json") || name === ".git" || name === "node_modules") continue;
       const path = join(from, name),
         target = join(to, name);
       if ((await lstat(path)).isDirectory()) {
         await atDirectory(path, (dir, guard) => copyDir(dir, target, guard, depth + 1), verify);
       } else {
-        const data = await bytesAt(path, Math.min(limits.fileBytes, limits.unpackedBytes - size), verify);
-        size += data.length;
-        await writeFile(target, data, { flag: "wx", mode: (await lstat(path)).mode & 0o111 ? 0o700 : 0o600 });
+        const file = await fileSnapshot(path, Math.min(limits.fileBytes, limits.unpackedBytes - size), verify);
+        await stageFile(file, target);
       }
     }
   }
@@ -104,13 +135,20 @@ async function snapshot(source, dest, check, signal) {
     copied.add(key);
     if (copied.size > limits.files) fail("archive-limit");
     const manifest = await descend(source, check, parts, async (dir, guard) => {
-      await copyDir(dir, join(dest, ...parts), guard, parts.length);
-      return JSON.parse((await bytesAt(join(dir, "package.json"), 1024 * 1024, guard)).toString());
+      const file = await packageManifest(dir, guard, parts.length === 0);
+      await copyDir(dir, join(dest, ...parts), guard, parts.length, file);
+      const current = await lstat(join(dir, "package.json")).catch((error) => {
+        if (error.code === "ENOENT") fail("source-changed");
+        throw error;
+      });
+      if (!same(file.stat, current) || file.stat.ctimeMs !== current.ctimeMs || file.stat.size !== current.size)
+        fail("source-changed");
+      return file.manifest;
     });
     const dependencies = Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies });
     if (dependencies.length > limits.files || queue.length > limits.files * 3) fail("archive-limit");
     for (const name of dependencies) {
-      if (!packageName.test(name)) fail("open-dependency");
+      if (!validName(name)) fail("open-dependency");
       const parents = [parts, ...ancestors];
       for (const [index, parent] of parents.entries()) {
         const candidate = [...parent, "node_modules", ...name.split("/")];
@@ -150,7 +188,7 @@ export function createPackager({
 }) {
   async function native() {
     return (await installed()).filter(
-      (p) => p.installed && p.availability === "profile" && !p.official && !p.error && packageName.test(p.name),
+      (p) => p.installed && p.availability === "profile" && !p.official && !p.error && validName(p.name),
     );
   }
   async function projects() {
@@ -196,7 +234,7 @@ export function createPackager({
       return atDirectory(workspace, (dir, check) => atDirectory(join(dir, name), fn, check));
     }
     const name = typeof id === "string" && id.startsWith("installed/") && id.slice(10);
-    if (!name || !packageName.test(name) || !(await native()).some((row) => row.name === name)) fail("unknown-project");
+    if (!name || !validName(name) || !(await native()).some((row) => row.name === name)) fail("unknown-project");
     // pnpm's profile declaration is a symlink into this same node_modules store. Re-open its proven target component by component.
     if (!within(home, profile)) fail("unknown-project");
     return atDirectory(home, (base, check) =>
@@ -248,7 +286,7 @@ export function createPackager({
       let archive;
       for await (const e of dir) if (e.name.endsWith(".tgz") && e.isFile()) archive = join(job, e.name);
       if (!archive) fail("pack-failed");
-      const bytes = await bytesAt(archive, limits.compressedBytes, async () => {});
+      const { bytes } = await fileSnapshot(archive, limits.compressedBytes, async () => {});
       const { name, definition } = await inspectPluginArchive(bytes, {
         compatibility: pluginCompatibility,
         dshVersion: pluginCompatibility.dshVersion,

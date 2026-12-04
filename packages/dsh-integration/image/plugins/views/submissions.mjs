@@ -4,16 +4,22 @@ import { Button, Dialog, Feedback, useMarketView } from "../view.mjs";
 const statuses = { pending: "待审核", published: "已发布", rejected: "已驳回", withdrawn: "已撤回" };
 
 /** Author-only browser records. A packaging extension may contribute its project form above the list. */
-export function Submissions({ api, connection, AuthorForm }) {
+export function Submissions({ api, connection, AuthorForm, authorDraft }) {
   const [state, snapshot] = useMarketView(connection, api.submissions);
   const [id, setId] = useState(null);
   const [confirm, setConfirm] = useState(false);
-  const [resubmit, setResubmit] = useState(null);
   const [success, setSuccess] = useState(null);
   const submitting = useRef(false);
   const list = snapshot.list,
     detail = snapshot.detail,
     row = detail?.data;
+  const memory = AuthorForm && list?.status === "ready" && !snapshot.denied ? authorDraft.get() : null;
+  const resubmit =
+    memory?.recordId &&
+    list.data.find((row) => row.id === memory.recordId && ["rejected", "withdrawn"].includes(row.status));
+  useLayoutEffect(() => {
+    if (snapshot.denied) authorDraft.clear();
+  }, [snapshot.denied, authorDraft]);
   const close = () => {
     setId(null);
     setConfirm(false);
@@ -48,7 +54,9 @@ export function Submissions({ api, connection, AuthorForm }) {
   return h(
     "section",
     { className: "ms-plugin-market" },
-    success && list?.data?.some((row) => row.id === success && row.status === "pending") && h("p", { role: "status" }, "投稿已进入待审核。"),
+    success &&
+      list?.data?.some((row) => row.id === success && row.status === "pending") &&
+      h("p", { role: "status" }, "投稿已进入待审核。"),
     AuthorForm &&
       list?.status === "ready" &&
       !snapshot.denied &&
@@ -56,11 +64,19 @@ export function Submissions({ api, connection, AuthorForm }) {
         key: resubmit?.id,
         api,
         records: list.data,
+        memory,
         draftRecord: resubmit,
-        onDenied: () => state.reset(true),
+        onDenied: () => {
+          authorDraft.clear();
+          state.reset(true);
+        },
+        onAbandoned: () => {
+          authorDraft.clear();
+          refresh();
+        },
         onSubmitted: (id) => {
           setSuccess(id);
-          setResubmit(null);
+          authorDraft.clear();
           refresh();
         },
       }),
@@ -104,7 +120,10 @@ export function Submissions({ api, connection, AuthorForm }) {
                   Button,
                   {
                     onClick: () => {
-                      setResubmit(row);
+                      if (memory.recordId !== row.id) {
+                        authorDraft.clear();
+                        authorDraft.get().recordId = row.id;
+                      }
                       close();
                     },
                   },

@@ -43,7 +43,7 @@ async function attempt(opts = {}) {
     },
   };
   const remote = async (method, input) => {
-    calls.push([method, input.auth?.id]);
+    calls.push([method, input.auth?.id, input.auth?.token]);
     const row = records.get(input.auth.id);
     if (opts.changed) return { changed: { ...preview, sha256: "e".repeat(64) } };
     row.claimed = true;
@@ -147,4 +147,18 @@ test("author client pins its original gateway binding across intent, status and 
   activeBinding = "author-two";
   await expect(api.uploadStatus(id)).rejects.toMatchObject({ status: 401 });
   expect(seen).toHaveLength(4);
+});
+
+test("an eleven-minute fast browser still reconciles a server-confirmed active claim", async () => {
+  const x = await attempt({ lostPut: true });
+  await expect(x.flow.run()).rejects.toThrow("lost PUT receipt");
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 11 * 60_000;
+    expect((await x.flow.run()).submissionId).toBe(x.submissionId);
+    expect(x.calls.map((c) => c[0])).toEqual(["intent", "upload", "reconcile"]);
+    expect(x.calls[1].slice(1)).toEqual(x.calls[2].slice(1));
+  } finally {
+    Date.now = realNow;
+  }
 });

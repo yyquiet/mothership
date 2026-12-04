@@ -192,3 +192,13 @@ test("checks the absolute inspection deadline when the cancellation timer has no
   ).rejects.toMatchObject({ name: "TimeoutError" });
   expect(signal.aborted).toBe(false);
 });
+
+test.each([
+  ".git-credentials",
+  "nested/.config/git/credentials",
+  "nested/.docker/config.json",
+  "nested/.ssh/known_hosts",
+])("refuses credential path %s in independently supplied archive bytes", async (path) => {
+  const contents = await pluginBundle({ files: { [path]: "inert fixture" } });
+  await expect(inspectPluginArchive(contents, options)).rejects.toMatchObject({ code: "sensitive-file" });
+});

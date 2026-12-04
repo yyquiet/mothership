@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { exports as resolveExports, imports as resolveImports } from "resolve.exports";
 import { satisfies, valid, validRange } from "semver";
+import { isSensitivePluginPath } from "./sensitive-path";
 import { reject, type ArchiveIndex, type PluginCompatibility } from "./inspection-types";
 
 type Data = Record<string, unknown>;
@@ -118,12 +119,7 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
   // Always inspect the root package, even if the tar contains no files at all.
   roots.set("", []);
   for (const file of files.keys()) {
-    const base = posix.basename(file).toLowerCase();
-    if (
-      [".npmrc", ".pypirc", "id_rsa", "id_ed25519"].includes(base) ||
-      (/^\.env(?:$|\.)/.test(base) && ![".env.example", ".env.sample", ".env.template"].includes(base))
-    )
-      reject("sensitive-file");
+    if (isSensitivePluginPath(file)) reject("sensitive-file");
     const root = packageRoot(file);
     const own = roots.get(root);
     if (own) own.push(file);

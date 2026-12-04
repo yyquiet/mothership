@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, writeFile, readFile, rm, readdir, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
 async function fixture(run) {
@@ -135,3 +135,31 @@ test("in-flight cancellation removes the UUID staging directory, blocked install
     );
     await expect(pack.preview(p.id)).rejects.toMatchObject({ code: "install-script" });
   }));
+
+test.each([".git-credentials", ".config/git/credentials", ".docker/config.json"])(
+  "refuses credential path %s before npm packaging",
+  (path) =>
+    fixture(async ({ pack, project, manifest }) => {
+      await mkdir(dirname(join(project, path)), { recursive: true });
+      await writeFile(join(project, path), "inert fixture");
+      await writeFile(join(project, "package.json"), JSON.stringify({ ...manifest, files: [...manifest.files, path] }));
+      await expect(pack.preview("workspace/weekly")).rejects.toMatchObject({ code: "sensitive-file" });
+    }),
+);
+test.each(["workspace", "workspace/unlisted"])("checks the selected %s manifest before entering other content", (id) =>
+  fixture(async ({ pack, project, root }) => {
+    const other = join(root, "workspace", "unlisted");
+    await mkdir(other);
+    await writeFile(join(other, ".npmrc"), "inert fixture");
+    await writeFile(join(project, ".npmrc"), "inert fixture");
+    await expect(pack.preview(id)).rejects.toMatchObject({ code: "unknown-project" });
+  }),
+);
+
+test("validates the root package version before reading the rest of the project", () =>
+  fixture(async ({ pack, project, manifest }) => {
+    await writeFile(join(project, ".npmrc"), "inert fixture");
+    await writeFile(join(project, "package.json"), JSON.stringify({ ...manifest, version: "unreleased" }));
+    await expect(pack.preview("workspace/weekly")).rejects.toMatchObject({ code: "manifest" });
+  }),
+);

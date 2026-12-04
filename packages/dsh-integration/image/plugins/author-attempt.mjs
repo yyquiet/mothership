@@ -35,7 +35,8 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
     if (!id) await issue(signal);
     let state = await api.uploadStatus(id, signal);
     if (state.status === "ready") return receipt(state);
-    if (state.status !== "uploading" || Date.parse(state.expiresAt) <= Date.now()) throw { status: 410 };
+    if (state.status === "expired") throw { status: 410 };
+    if (state.status !== "uploading") throw { status: 422, code: "upload-closed" };
     if (!token) {
       // First 201 was lost. A claimed intent can only be polled; a fresh credential requires confirmed abandonment.
       if (state.claimed) throw { status: 409 };
@@ -82,6 +83,7 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
       await api.abandon(id, signal);
     }
     token = undefined;
+    return { closed: true };
   }
   return { run, cancel };
 }
