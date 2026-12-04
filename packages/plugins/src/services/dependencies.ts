@@ -2,20 +2,24 @@ import { PublicationError, type SystemPublicationContext, type ResourceScope } f
 import type { PluginDefinition, PluginDependency } from "../../contracts";
 type Context = SystemPublicationContext<PluginDefinition>;
 type Pin = { resource: { id: string; organizationIds: string[] | null }; version: { id: string } };
-/** Public domain reads. Administrative validation stays on the publication transaction connection. */
-export type PluginDependencies = Record<
-  PluginDependency["kind"],
-  {
-    publishedVersion(versionId: string, connection: Context["connection"]): Promise<Pin | null>;
-    /** Persisted grants for impact previews when content is under maintenance. */
-    grantScope?(
-      actor: Context["actor"],
-      versionId: string,
-      connection: Context["connection"],
-    ): Promise<string[] | null | undefined>;
-    visible(scope: ResourceScope, versionId: string): Promise<Pin | null>;
-  }
->;
+type GrantContext = Pick<Context, "actor" | "connection" | "organizationIds">;
+type DependencySource = {
+  publishedVersion(versionId: string, connection: Context["connection"]): Promise<Pin | null>;
+  /** Persisted grants for impact previews when content is under maintenance. */
+  grantScope?(
+    actor: Context["actor"],
+    versionId: string,
+    connection: Context["connection"],
+  ): Promise<string[] | null | undefined>;
+  visible(scope: ResourceScope, versionId: string): Promise<(Pin & { policyReferences?: PluginDependency[] }) | null>;
+};
+/** The Agent owner resolves its transitive pins for both administrative grants and the final runtime snapshot. */
+export type PluginDependencies = Record<Exclude<PluginDependency["kind"], "agent">, DependencySource> & {
+  agent: Omit<DependencySource, "visible"> & {
+    publishedForGrant(versionId: string, context: GrantContext): Promise<Pin | null>;
+    visible(scope: ResourceScope, versionId: string): Promise<(Pin & { policyReferences: PluginDependency[] }) | null>;
+  };
+};
 
 /** Checks the exact candidate or all retained versions before widening resource access. */
 export async function validatePluginGrants(context: Context, sources?: PluginDependencies) {
@@ -30,7 +34,10 @@ export async function validatePluginGrants(context: Context, sources?: PluginDep
   for (const { definition } of versions)
     for (const dep of definition.dependencies) {
       if (!sources) throw new PublicationError(503, "Dependency catalog unavailable");
-      const pin = await sources[dep.kind].publishedVersion(dep.versionId, connection);
+      const pin =
+        dep.kind === "agent"
+          ? await sources.agent.publishedForGrant(dep.versionId, { actor: context.actor, connection, organizationIds })
+          : await sources[dep.kind].publishedVersion(dep.versionId, connection);
       const grants = pin?.resource.organizationIds;
       if (
         !pin ||

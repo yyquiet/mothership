@@ -151,6 +151,7 @@ export function createAgentDependencyRules(resources: AgentResources) {
   }
 
   return {
+    validateVersions,
     async prepareDraft(input: AgentDraft, context: Context) {
       const description = input.description.trim(), { instructions } = input;
       if (!description || !instructions.trim() || description.includes("\0") || instructions.includes("\0")) {

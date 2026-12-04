@@ -96,7 +96,7 @@ if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("
 const objectStore = storage ? createS3ObjectStore(storage) : null;
 const plugins = createPluginsModule({
   db, objectStore, compatibility: pluginCompatibility, identity,
-  sources: { skill: skills, mcp, agent: { publishedVersion: agents.publishedVersion, visible: agents.policyVisible },
+  sources: { skill: skills, mcp, agent: { publishedVersion: agents.publishedVersion, publishedForGrant: agents.publishedForGrant, visible: agents.policyVisible },
     knowledge: { publishedVersion: knowledge.publishedVersion, visible: knowledge.policyVisible, grantScope: knowledge.grantScope } },
   verifyUploadProof: async (binding: PluginUploadProof, connection): Promise<boolean> => workbench?.verifyPluginProof(binding, connection) ?? false,
   resolveRuntime: pluginRuntimeIdentity(BETTER_AUTH_SECRET, resourceOrigin && sandboxes ? sandboxes.service : null),

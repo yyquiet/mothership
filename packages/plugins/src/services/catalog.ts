@@ -2,6 +2,7 @@ import type { SystemPublication } from "@mothership/publications/contracts";
 import type {
   PluginCatalogVersion,
   PluginDefinition,
+  PluginDependency,
   PluginPolicyReply,
   PluginWorkspaceIdentity,
 } from "../../contracts";
@@ -56,22 +57,22 @@ export function catalogService(
     const artifact = await repo.artifact(def.artifactId);
     if (artifact?.status !== "ready" || artifact.sha256 !== def.sha256 || artifact.size !== def.size)
       return { reason: "unavailable" };
+    const indirect: PluginDependency[] = [];
     for (const dep of def.dependencies) {
       if (!sources) throw new SubmissionError(503, "dependency-service-unavailable");
       const ref = await sources[dep.kind].visible(scope, dep.versionId);
       if (!ref || ref.resource.id !== dep.resourceId || ref.version.id !== dep.versionId)
         return { reason: "dependency" };
+      if (ref.policyReferences) indirect.push(...ref.policyReferences);
     }
     if (def.dependencies.length) {
       // Finish cross-domain reads against one authorization snapshot so revoked pins cannot be combined.
-      const refs = [{ kind: "plugin", resourceId, versionId }, ...def.dependencies];
+      const refs = [{ kind: "plugin", resourceId, versionId }, ...def.dependencies, ...indirect];
       const grants = new Map(
-        (
-          await store.authorizedVersions(
-            scope,
-            refs.map((ref) => ref.versionId),
-          )
-        ).map((grant) => [grant.versionId, grant]),
+        (await store.authorizedVersions(scope, [...new Set(refs.map((ref) => ref.versionId))])).map((grant) => [
+          grant.versionId,
+          grant,
+        ]),
       );
       if (
         refs.some(

@@ -1,3 +1,5 @@
+import { createSkillsModule } from "@mothership/skills";
+import { pluginAgentFixture } from "./plugin-agent-fixture";
 import { expect, test } from "bun:test";
 import { createS3ObjectStore } from "@mothership/oss";
 import { withRustfs } from "./rustfs-fixture";
@@ -115,6 +117,63 @@ test.skipIf(!testUrl)(
         status: status === 422 ? "pending" : "published",
       });
     }
+  },
+  30000,
+);
+
+test.skipIf(!testUrl)(
+  "real Agent inner Skill revocation fences plugin grants, enable, restore and approval atomically",
+  async () => {
+    await using f = await catalogFixture();
+    await using owners = await pluginAgentFixture(f);
+    const { approve, agentPin, write, grantSkill, skillPath, skillVersion, revision, call } = owners;
+    // Only the caller's connection can see this uncommitted Skill withdrawal of its organization grant.
+    await f.db.transaction(async (tx) => {
+      const localSkills = createSkillsModule({
+        db: tx,
+        identity: f.identity,
+        artifactRoot: owners.artifactRoot,
+        access: async () => f.scope,
+      });
+      const staged = await f.request(localSkills.plugin, skillPath + "/organizations", {
+        cookie: f.cookie,
+        method: "PATCH",
+        body: { organizationIds: [], revision: await revision(skillPath) },
+      });
+      expect(staged.status).toBe(200);
+      await expect(
+        owners.agents.publishedForGrant(agentPin.versionId, {
+          actor: f.actor,
+          organizationIds: [f.scope.organizationId],
+          connection: tx,
+        }),
+      ).rejects.toThrow("授权范围");
+    });
+    await grantSkill(true);
+    const first = await approve([agentPin]);
+    expect(first.status).toBe(200);
+    const v = await first.json(),
+      path = "/api/plugins/" + v.resourceId;
+    const grants = { organizationIds: [f.scope.organizationId] };
+    await grantSkill(false);
+    const unchanged = await revision(path);
+    expect((await write(path, "/organizations", "PATCH", grants)).status).toBe(422);
+    expect(await revision(path)).toBe(unchanged);
+    await grantSkill(true);
+    expect((await write(path, "/organizations", "PATCH", grants)).status).toBe(200);
+    await grantSkill(false);
+    expect((await write(path, "/enabled", "PATCH", { enabled: true })).status).toBe(422);
+    expect((await (await call(path)).json()).enabled).toBe(false);
+    expect((await write(path, "/versions/" + v.id, "DELETE")).status).toBe(200);
+    expect((await write(path, "/versions/" + v.id + "/restore", "POST")).status).toBe(422);
+    expect((await (await call(path)).json()).versions[0].withdrawnAt).toBeTruthy();
+    expect((await write(skillPath, "/versions/" + skillVersion, "DELETE")).status).toBe(200);
+    const pending = await f.pending([agentPin]),
+      route = "/api/plugins/submissions/" + pending.submissionId;
+    const before = (await (await call("/api/plugins")).json()).length;
+    expect((await call(route + "/approve", "POST", pending)).status).toBe(422);
+    expect(await (await call(route)).json()).toMatchObject({ status: "pending", resourceId: null });
+    expect((await (await call("/api/plugins")).json()).length).toBe(before);
   },
   30000,
 );

@@ -2,13 +2,13 @@ import { organizationImpact } from "@mothership/publications";
 import type { createSystemPublications, ResourceScope, SystemPublicationContext, SystemPublicationDependencies } from "@mothership/publications";
 import type { ResourceImpactProposal, ResourceReference, SystemResourceKind } from "@mothership/publications/contracts";
 import type { AgentDefinition, AgentDraft, AgentDependencyImpact, AgentDependencyReference } from "../../contracts";
-import { presentAgentDefinition, resolveVisibleDependencies, type AgentResources } from "./dependencies";
+import { presentAgentDefinition, resolveVisibleDependencies, type createAgentDependencyRules, type AgentResources } from "./dependencies";
 
 export type AgentStore = ReturnType<typeof createSystemPublications<AgentDraft, AgentDefinition>>;
 type Context = SystemPublicationContext<AgentDraft, AgentDefinition>;
 type Kind = "skill" | "mcp" | "knowledge";
 
-const versionReference = (kind: SystemResourceKind, { resource, version }: { resource: { id: string }; version: { id: string } }) =>
+const versionReference = <Kind extends Exclude<SystemResourceKind, "plugin">>(kind: Kind, { resource, version }: { resource: { id: string }; version: { id: string } }) =>
   ({ kind, resourceId: resource.id, versionId: version.id });
 
 /** Finds Agent publications still usable in the workspace and authorizes their exact dependency calls. */
@@ -34,7 +34,7 @@ export function createAgentRuntime(resources: AgentResources, store: Pick<AgentS
         return active?.resourceId === resourceId && active.kind === kind;
       })) return [];
       const { currentVersionId } = snapshot.get(row.version.id)!;
-      return [{ ...row, resource: { ...row.resource, currentVersionId } }];
+      return [{ ...row, policyReferences: references, resource: { ...row.resource, currentVersionId } }];
     });
   }
   const permits = async (scope: ResourceScope, kind: "skills" | "mcp" | "knowledge", agentVersionId: string, versionId: string) => {
@@ -50,7 +50,7 @@ export function createAgentRuntime(resources: AgentResources, store: Pick<AgentS
 
   return {
     roster,
-    /** Resolves an exact Agent and its pinned dependencies under current local platform policy. */
+    /** Includes all exact references checked by local policy so callers can revalidate a larger combined snapshot. */
     async policyVisible(scope: ResourceScope, versionId: string) {
       const entry = await store.visible(scope, versionId);
       return entry && (await authorizedCandidates(scope, [entry], true))[0] || null;
@@ -66,6 +66,15 @@ export function createAgentRuntime(resources: AgentResources, store: Pick<AgentS
       const candidates = (await store.publishedTo(scope)).filter(({ version }) => version.definition.skills?.includes(skillVersionId));
       return (await authorizedCandidates(scope, candidates)).length > 0;
     },
+  };
+}
+
+/** Returns the Agent and its own grant scope; rejects inner pins that cannot serve the proposed organizations. */
+export function createAgentGrantReader(store: AgentStore, rules: ReturnType<typeof createAgentDependencyRules>) {
+  return async (versionId: string, context: Pick<Context, "actor" | "connection" | "organizationIds">) => {
+    const row = await store.publishedVersion(versionId, context.connection);
+    if (row) await rules.validateVersions({ ...context, versions: [row.version] });
+    return row;
   };
 }
 

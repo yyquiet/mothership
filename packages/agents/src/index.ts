@@ -3,7 +3,7 @@ import { Elysia } from "elysia";
 import type { AgentDefinition } from "../contracts";
 import { createAgentCheckRoutes, type AgentReferenceReaders } from "./routes/check";
 import { agentSchema } from "./routes/definition";
-import { createAgentImpact, createAgentRuntime } from "./services/agents";
+import { createAgentGrantReader, createAgentImpact, createAgentRuntime } from "./services/agents";
 import { createAgentDependencyRules, presentAgentDefinition, type AgentResources } from "./services/dependencies";
 
 export type { AgentDefinition } from "../contracts";
@@ -16,5 +16,5 @@ export function createAgentsModule(deps: SystemPublicationDependencies & AgentRe
     ...deps, ...rules, kind: "agent", path, schema: agentSchema, presentVersion: presentAgentDefinition,
   });
   const plugin = new Elysia({ name: "mothership.agents" }).use(publication).use(createAgentCheckRoutes(deps, path, store, rules));
-  return { plugin, publishedVersion: store.publishedVersion, ...createAgentRuntime(deps, store), ...createAgentImpact(deps, store) };
+  return { plugin, publishedVersion: store.publishedVersion, publishedForGrant: createAgentGrantReader(store, rules), ...createAgentRuntime(deps, store), ...createAgentImpact(deps, store) };
 }

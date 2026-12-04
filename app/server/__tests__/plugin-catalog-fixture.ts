@@ -45,10 +45,17 @@ export async function catalogFixture(objectStore: ObjectStore | null = null) {
         return store.visible(scope, id);
       },
     });
-    const sources = {
+    const sources: NonNullable<Parameters<typeof createPluginsModule>[0]["sources"]> = {
       skill: reader(domains.skill),
       mcp: reader(domains.mcp),
-      agent: reader(domains.agent),
+      agent: {
+        publishedVersion: domains.agent.publishedVersion,
+        publishedForGrant: (id, context) => domains.agent.publishedVersion(id, context.connection),
+        async visible(scope: typeof fixture.scope, id: string) {
+          const row = await reader(domains.agent).visible(scope, id);
+          return row && { ...row, policyReferences: [] };
+        },
+      },
       knowledge: reader(domains.knowledge),
     };
     const mod = createPluginsModule({

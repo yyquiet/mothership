@@ -6,6 +6,7 @@ import { DependencyImpactList, OrganizationScope, PublicationSummary, type Resou
 import type { AgentVersion } from "./details";
 import type { AgentEntry } from "./editor";
 import { findUnavailableDependencies, type AgentDependencyCatalog } from "./dependencies";
+import { canConfirmAgentImpact } from "./impact";
 import { DependencyChanges } from "./presentation";
 
 export type AgentAction = { type: "publish" | "discard" | "delete" | "history" } | { type: "enabled"; enabled: boolean } |
@@ -56,7 +57,7 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
   const disable = action.type === "enabled" && !action.enabled;
   const needsImpact = disable || action.type === "delete" || action.type === "withdraw";
   const proposal = action.type === "withdraw" ? { withdrawnVersionId: action.version.id } : { enabled: false };
-  const impact = useQuery({ queryKey: [path,entry.id,"impact",entry.revision,proposal], enabled: needsImpact,
+  const impact = useQuery({ queryKey: [path, entry.id, "impact", action.type, entry.revision, proposal], enabled: needsImpact, staleTime: 0, refetchOnMount: "always", retry: false,
     queryFn: () => api<ResourceDependencyImpact[]>(base + "/impact", "POST", { ...proposal, revision: entry.revision }) });
   const activeVersions = entry.versions.filter(({ withdrawnAt }) => !withdrawnAt);
   const impacted = action.type === "withdraw" ? [action.version] : disable || action.type === "delete" ? activeVersions : [];
@@ -65,12 +66,13 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
   const issues = [...new Set(reactivating.flatMap(({ definition }) => findUnavailableDependencies(definition, catalog, entry.organizationIds)))];
   const publishIssues = check.data?.issues ?? [];
   const publishBlocked = publishing && (!check.data || check.isFetching || !!check.error || !!publishIssues.length);
+  const blocked = publishBlocked || issues.length > 0 || !canConfirmAgentImpact(needsImpact, impact);
   const draft = entry.draft?.definition;
   return <Modal open title={`${title} · ${entry.name}${"version" in action ? ` · v${action.version.number}` : ""}`}
     onCancel={() => { if (!pending) publishing ? onBack(notes) : onClose(); }} closable={!pending} confirmLoading={pending}
     okText={publishing ? "确认发布" : title} cancelText={publishing ? "返回继续编辑" : "取消"}
-    okButtonProps={{ danger: disable || action.type === "discard" || action.type === "delete" || action.type === "withdraw", disabled: publishBlocked || issues.length > 0 }}
-    onOk={() => mutation.mutate()}>
+    okButtonProps={{ danger: disable || action.type === "discard" || action.type === "delete" || action.type === "withdraw", disabled: blocked }}
+    onOk={() => { if (!blocked) mutation.mutate(); }}>
     <Space orientation="vertical" size={16} className="ms-full-width">
       {mutation.error && <Alert type="error" showIcon title={mutation.error.message}/>}
       {publishing && <>
@@ -93,8 +95,12 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
             disabled={pending} maxLength={2000} showCount rows={3} placeholder="写下本次版本的主要变更"/>
         </label>
       </>}
-      {needsImpact && (impact.isPending ? <Spin size="small"/> : impact.error ? <Alert type="error" title={impact.error.message}/> :
-        <DependencyImpactList api={api} impacts={impact.data}/>)}
+      {needsImpact && (impact.isPending || impact.fetchStatus !== "idle"
+        ? <Space><Spin size="small"/>正在读取影响预览…</Space>
+        : impact.error ? <Alert type="error" showIcon title={impact.error.message}
+          action={<Button size="small" onClick={() => void impact.refetch()}>重试影响预览</Button>}/>
+          : impact.data.length ? <DependencyImpactList api={api} impacts={impact.data}/>
+            : <Typography.Text type="secondary">没有受影响的插件引用。</Typography.Text>)}
       {impacted.length > 0 && <Alert type="warning" showIcon title="受影响的 Agent 版本与组织" description={<>
         <div>{impacted.map(({ number }) => `v${number}`).join("、")}</div>
         <OrganizationScope api={api} organizationIds={entry.organizationIds}/>

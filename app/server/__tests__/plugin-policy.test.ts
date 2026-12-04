@@ -1,3 +1,4 @@
+import { pluginAgentFixture } from "./plugin-agent-fixture";
 import { test, expect } from "bun:test";
 import { catalogFixture, digest, testUrl } from "./plugin-catalog-fixture";
 
@@ -197,6 +198,54 @@ test.skipIf(!testUrl)(
     };
     expect((await f.runtimeRequest("/receipts", report)).status).toBe(422);
     expect((await f.runtimeRequest("/receipts", { ...report, resourceId: f.entry.id })).status).toBe(200);
+  },
+  30000,
+);
+
+test.skipIf(!testUrl)(
+  "final plugin snapshot includes the real Agent's inner Skill across interleaved grants",
+  async () => {
+    await using f = await catalogFixture();
+    await using owners = await pluginAgentFixture(f);
+    const mcp = f.domains.mcp;
+    const m = await mcp.create(f.actor, { key: "tool", name: "Tool", definition: { fixture: true } }),
+      mv = await mcp.publishDraft(f.actor, m.id, m.revision);
+    const grantMcp = async (on: boolean) =>
+      mcp.setOrganizations(f.actor, m.id, on ? [f.scope.organizationId] : [], (await mcp.get(f.actor, m.id))!.revision);
+    await grantMcp(true);
+    const approve = await owners.approve([owners.agentPin, { kind: "mcp", resourceId: m.id, versionId: mv.id }]);
+    expect(approve.status).toBe(200);
+    const v = await approve.json(),
+      path = "/api/plugins/" + v.resourceId;
+    expect(
+      (await owners.write(path, "/organizations", "PATCH", { organizationIds: [f.scope.organizationId] })).status,
+    ).toBe(200);
+    expect((await owners.write(path, "/enabled", "PATCH", { enabled: true })).status).toBe(200);
+    const items = [{ resourceId: v.resourceId, versionId: v.id }];
+    const policy = async () =>
+      (
+        await owners.call("/api/runtime/plugins/policy", "POST", {
+          format: 1,
+          generation: 1,
+          requestDigest: digest(JSON.stringify(items)),
+          items,
+        })
+      ).json();
+    expect((await policy()).items[0].allowed).toBe(true);
+    const interleave = async () => {
+      await grantMcp(false);
+      await owners.grantSkill(true);
+      owners.beforeMcp(async () => {
+        await owners.grantSkill(false);
+        await grantMcp(true);
+      });
+    };
+    await interleave();
+    expect((await policy()).items[0]).toMatchObject({ allowed: false, reason: "dependency" });
+    await interleave();
+    expect(
+      (await owners.call("/api/runtime/plugins/catalog/" + v.resourceId + "/versions/" + v.id + "/download")).status,
+    ).toBe(404);
   },
   30000,
 );
