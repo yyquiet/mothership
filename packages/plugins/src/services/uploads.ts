@@ -217,7 +217,7 @@ export function uploadService(
       const token = randomBytes(32).toString("base64url");
       const row = await repo.insertIntent({
         id,
-        objectKey: "plugins/uploads/" + id + "/package.tgz",
+        objectKey: "plugins/artifacts/" + id + "/package.tgz",
         tokenDigest: hash(token),
         expiresAt: new Date(Date.now() + 600_000),
         uploaderId: userId,

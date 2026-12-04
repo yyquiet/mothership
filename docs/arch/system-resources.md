@@ -22,7 +22,7 @@ Skill、MCP、Agent 均支持停用与不可恢复的资源删除。`DELETE /api
 
 已登录成员从自己的托管工作台创建上传意图，确认展示名称、说明、原生包名和版本、大小、SHA-256 及可选的目标插件 ID。网关从原工作台会话获取作者和成员身份，签发绑定本次上传与运行实例的十分钟证明。更新已登记的插件还须匹配维护者和包名。
 
-Host 使用首次签发的专用令牌向 `PUT /api/runtime/plugins/uploads/:id` 流式上传。控制层为每个意图只写一次私有对象，重新读取对象以检查归档、大小和摘要，再在一个 PostgreSQL 事务内将制品标记为 ready 并创建 pending 投稿。Host 以同一 ID 和令牌重试可恢复丢失的存储回执。首次回包丢失时，作者可先放弃尚未被 Host 认领的意图，再创建新意图。放弃与认领竞争同一行锁。到期会中止上传和对象读取。作者可查询自己的投稿和上传状态，按修订号撤回待审版本。管理员可从 `/api/plugins/submissions` 查询全部投稿。
+Host 使用首次签发的专用令牌向 `PUT /api/runtime/plugins/uploads/:id` 流式上传。每个意图的 UUID 同时用作制品 ID。控制层只写一次私有对象 `plugins/artifacts/<artifact-id>/package.tgz`，重新读取对象以检查归档、大小和摘要，再在一个 PostgreSQL 事务内将制品标记为 ready 并创建 pending 投稿。Host 以同一 ID 和令牌重试可恢复丢失的存储回执。首次回包丢失时，作者可先放弃尚未被 Host 认领的意图，再创建新意图。放弃与认领竞争同一行锁。到期会中止上传和对象读取。作者可查询自己的投稿和上传状态，按修订号撤回待审版本。管理员可从 `/api/plugins/submissions` 查询全部投稿。
 
 ## Skill 包
 

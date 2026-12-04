@@ -127,6 +127,8 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           const { id, token } = await created.json();
           expect(token).toHaveLength(43);
           const [row] = await db.select().from(pluginArtifact).where(eq(pluginArtifact.id, id));
+          const artifactKey = `plugins/artifacts/${id}/package.tgz`;
+          expect(row!.objectKey).toBe(artifactKey);
           expect(row!.tokenDigest).not.toBe(token);
           expect(row!.uploaderId).toBe(identity.userId);
           expect((await (await intent()).json()).id).toBe(id);
@@ -148,6 +150,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           validProof = true;
           loseResponse = true;
           expect((await send(id, token)).status).toBe(503);
+          expect(await store.head(artifactKey)).toMatchObject({ size: bytes.length });
           expect(await db.select().from(pluginSubmission)).toHaveLength(0);
           loseResponse = false;
           const repeated = await Promise.all([send(id, token, new Uint8Array([1])), send(id, token)]);
