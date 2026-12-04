@@ -33,10 +33,11 @@ function classifyFailure(command: S3Command, error: unknown): ObjectStoreError {
     const status = error.$metadata.httpStatusCode;
     if (status === 403 || status === 401) return new ObjectStoreError('denied', 'Object store access denied');
     if (status === 404 && !(command instanceof PutObjectCommand)) {
-      const code = error.Code ?? error.code ?? error.name;
-      const objectMissing = code === 'NoSuchKey' || code === 'NotFound';
-      // HEAD error responses need not carry an S3 error code.
-      const bareHead = command instanceof HeadObjectCommand && (code === undefined || code === '404' || code === 'Error');
+      const serviceCode = error.Code ?? error.code;
+      const objectMissing = (serviceCode ?? error.name) === 'NoSuchKey' || serviceCode === 'NotFound';
+      // The SDK synthesizes NotFound for bare 404s. Only HEAD expects an empty error response.
+      const bareHead = command instanceof HeadObjectCommand && serviceCode === undefined
+        && (error.name === undefined || error.name === 'NotFound' || error.name === '404' || error.name === 'Error');
       if (objectMissing || bareHead) return new ObjectStoreError('missing', 'Object not found');
     }
   }

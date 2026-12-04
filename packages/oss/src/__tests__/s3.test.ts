@@ -84,13 +84,36 @@ test('writes and reads identical bytes through the SDK with explicit length and 
   }
 });
 
-test.each(['NoSuchKey', 'NotFound'])('an object 404 (%s) yields a null head, missing read, and idempotent delete', async (name) => {
+test.each([
+  ['NoSuchKey name', { name: 'NoSuchKey' }],
+  ['NotFound Code', { name: 'NotFound', Code: 'NotFound' }],
+  ['NotFound code', { name: 'NotFound', code: 'NotFound' }],
+] as const)('an object 404 (%s) yields a null head, missing read, and idempotent delete', async (_label, failure) => {
   const store = createS3ObjectStore(config, {
-    async send() { throw { name, $metadata: { httpStatusCode: 404 } }; },
+    async send() { throw { ...failure, $metadata: { httpStatusCode: 404 } }; },
   });
   await expect(store.head(key)).resolves.toBeNull();
   await expect(store.read(key)).rejects.toMatchObject({ code: 'missing' });
   await expect(store.delete(key)).resolves.toBeUndefined();
+});
+
+test('through the SDK, an empty 404 signals HEAD absence and GET or DELETE unavailability', async () => {
+  using server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch() { return new Response(null, { status: 404 }); },
+  });
+  const store = createS3ObjectStore({ ...config, endpoint: server.url });
+  try {
+    const results = await Promise.allSettled([store.head(key), store.read(key), store.delete(key)]);
+    expect(results).toMatchObject([
+      { status: 'fulfilled', value: null },
+      { status: 'rejected', reason: { code: 'unavailable' } },
+      { status: 'rejected', reason: { code: 'unavailable' } },
+    ]);
+  } finally {
+    store.close();
+  }
 });
 
 test('accepts an empty HEAD 404 but treats an empty PUT 404 as a store failure', async () => {
