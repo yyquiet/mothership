@@ -1,0 +1,91 @@
+import { execFileSync } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+export const bundleName = "@mothership/dsh-plugin-manager-probe";
+export const bundleVersion = "1.0.0";
+export const probeRemote = "mothershipPluginManagerProbe/status";
+
+const host = `import { Context } from "@deepseek-ai/cordis";
+import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
+
+const service = "mothershipPluginManagerProbe";
+
+class ProbeService extends TypertRemoteService {
+  constructor(ctx) {
+    super(ctx, service);
+  }
+
+  status() {
+    return { contribution: "mothership-plugin-manager-probe", sharedCordis: this.ctx instanceof Context };
+  }
+}
+
+export const inject = ["typert"];
+export function apply(ctx) {
+  ctx.plugin(ProbeService);
+  ctx.effect(() => ctx.typert.register({
+    package: ${JSON.stringify(bundleName)},
+    face: "host",
+    schemas: [],
+    model: { services: [], events: [], objects: [] },
+    invocations: [{
+      id: ${JSON.stringify(`${bundleName}#${probeRemote}`)},
+      service,
+      namespace: service,
+      method: "status",
+      invocation: { kind: "direct" },
+      parameters: [],
+      result: { mode: "src-json" },
+    }],
+  }));
+}
+`;
+
+const client = `window.__ModuleLoader__.load({
+  id: ${JSON.stringify(bundleName)},
+  factory(require) {
+    const { createElement } = require("react");
+    return {
+      inject: ["slots"],
+      apply(ctx) {
+        const name = ${JSON.stringify(bundleName)};
+        ctx.slots.inject("plugins.tab", () => ctx.slots.register({
+          name: "plugins.tab", id: name, label: () => "Mothership probe tab",
+        }, () => createElement("p", null, "Mothership probe tab body")));
+        ctx.slots.inject("plugins.detail.actions", () => ctx.slots.register({
+          name: "plugins.detail.actions", id: name,
+        }, ({ subject }) => subject.kind === "bundle" && subject.pkg.name === name
+          ? createElement("button", { type: "button" }, "Mothership probe action") : null));
+      },
+    };
+  },
+});
+`;
+
+/** Pack a prebuilt Host and Client, optionally adding a marker script to test build blocking. */
+export async function packBundle(directory, postinstallMarker) {
+  const root = join(directory, "package");
+  await mkdir(root, { recursive: true });
+  await writeFile(join(root, "package.json"), JSON.stringify({
+    name: bundleName,
+    version: bundleVersion,
+    type: "module",
+    ...(postinstallMarker ? { scripts: { postinstall: "node ./postinstall.cjs" } } : {}),
+    exports: { ".": "./host.mjs", "./client": "./client.js", "./package.json": "./package.json" },
+    peerDependencies: { "@deepseek-ai/cordis": "~4.1.0", "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5" },
+    dsh: {
+      bundle: { patch: "./cordis.patch.yml" },
+      client: { platform: "web", immediately: true, inject: ["@deepseek-ai/dsh-client-ui-renderer"] },
+    },
+  }));
+  await writeFile(join(root, "cordis.patch.yml"), JSON.stringify([{ insert: [{ id: bundleName, name: bundleName }] }]));
+  await writeFile(join(root, "host.mjs"), host);
+  await writeFile(join(root, "client.js"), client);
+  if (postinstallMarker) {
+    await writeFile(join(root, "postinstall.cjs"), `require("node:fs").writeFileSync(${JSON.stringify(postinstallMarker)}, "ran");\n`);
+  }
+  const archive = join(directory, "fixture.tgz");
+  execFileSync("tar", ["-czf", archive, "-C", directory, "package"]);
+  return archive;
+}

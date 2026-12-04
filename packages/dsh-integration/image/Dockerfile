@@ -10,7 +10,8 @@ COPY packages/dsh-integration/image/resources /build/packages/dsh-integration/im
 RUN node packages/dsh-integration/image/resources/build.mjs /opt/mothership/resources
 
 FROM node:24-bookworm-slim
-RUN npm install --global @deepseek-ai/dsh@0.2.2-rc.5 \
+# Plugin Manager invokes pnpm directly, including for local tarballs.
+RUN npm install --global @deepseek-ai/dsh@0.2.2-rc.5 pnpm@11.28.5 \
  && npm install --prefix /opt/mothership --omit=dev ws@8.21.0 \
  && mkdir -p /data/home /data/workspace && chown -R node:node /data
 # The released adapter exposes PiAiAdapter; compile its shipped profile resolver

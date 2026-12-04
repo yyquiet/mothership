@@ -19,6 +19,30 @@ docker run --rm --network none --user 1000:1000 --entrypoint node \
 
 将镜像发布到 Cluster 节点可读的仓库，并以 digest 配置 `DSH_IMAGE`。DSH_ALLOWED_IMAGES 可用逗号列出具备相同启动约定的可信镜像，默认仅 DSH_IMAGE。历史工作台应先备份并迁移数据，再重建实例。无企业配置时仍加载外观插件，不启动企业资源同步。
 
+## 原生插件管理兼容探针
+
+镜像固定 DSH `0.2.2-rc.5` 和 pnpm `11.28.5`，版本与上游标签一致。原生 Plugin Manager 即使安装本地 tarball 也直接从 `PATH` 调用 pnpm。 [DSH 发行标签的 package.json](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/package.json)
+
+在独立 Docker 内部网络运行探针。`--network none` 只有 loopback，relay 会因缺少非 loopback IPv4 无法启动。内部网络保留容器 IPv4，探针检查无 IPv4 和 IPv6 默认路由，并确认系统拒绝到网络外的 IPv4 连接。所有插件操作使用临时 `DSH_HOME` 下的原生 `web` profile，无需模型或网关凭据。
+
+```sh
+docker build -t mothership-dsh:plugins-compat -f packages/dsh-integration/image/Dockerfile .
+(
+  network="mothership-dsh-plugins-compat-$$"
+  docker network create --internal "$network" >/dev/null || exit
+  trap 'docker network rm "$network" >/dev/null' EXIT
+  docker run --rm --user 1000:1000 --cap-drop ALL --network "$network" --dns 127.0.0.1 --entrypoint node \
+    -v "$PWD/packages/dsh-integration/__tests__:/probe:ro" \
+    mothership-dsh:plugins-compat /probe/runtime-plugin-manager.mjs
+)
+```
+
+本地无脚本 tarball 使用宿主提供的 DSH peer，离线安装和启停均由原生 RPC 执行。原生 `installBundle(spec, { enabled: false, expected: { name, version } })` 成功后包已安装且关闭，可用 `setBundleEnabled(name, true)` 单独启用。版本不符返回 `unexpected-package`。探针对原生回执要求 `application: 'applied'`，并检查关闭后同一进程的 Host Remote 已撤销，新页面的 Client 启动图已移除条目，重启后保持关闭。带 `postinstall` 的反例在新 profile 中被 pnpm 拒绝，脚本未执行。
+
+固定版本的浏览器扩展槽是 `plugins.tab` 和 `plugins.detail.actions`。前者提供 `install`、`update` 和 `openPackage`，后者接收 `subject`，可按 bundle、row 或官方 item 决定是否渲染。另用真实浏览器验证了夹具标签页与详情动作，原生停用后两者从当前页面撤销。
+
+## 外观插件
+
 外观插件 `@mothership/dsh-appearance` 从 `@mothership/ui` 的公开主题和品牌数据构建，经 DSH 原生客户端模块加载。主题服务覆盖配色和基础几何，具名插槽替换侧栏及首页标识，`data-slot` 限定侧栏文字与交互色；不修改 DSH 包文件，不另建会话界面，不移动原生折叠按钮。浅色使用暖白主区、白色面板；深色复用控制台的炭灰主区、灰色面板和输入区，侧栏均保持深绿。浏览器沿用 DSH 保存的浅色、深色或系统偏好，原生代码和终端维持对应模式的专用配色。卸载插件撤回颜色覆盖、局部样式、品牌和 favicon。首屏通过官方 `webserver/index-inject` 扩展事件衔接主题及加载屏，控制层网关不改写 HTML。
 
 控制层为新建工作台传入公开的 `MOTHERSHIP_CONSOLE_URL`，用于「返回控制台」链接；不传内部 API 地址或凭据。旧工作台在重建前可能没有返回链接。构建必须使用仓库根上下文，以免共享主题和镜像外观产生分叉。只重启旧镜像不会获得新插件；需重建、导入新镜像并按工作台维护流程安排实例重建。
