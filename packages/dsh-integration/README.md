@@ -37,7 +37,18 @@ docker build -t mothership-dsh:plugins-compat -f packages/dsh-integration/image/
 )
 ```
 
-本地无脚本 tarball 使用宿主提供的 DSH peer，离线安装和启停均由原生 RPC 执行。原生 `installBundle(spec, { enabled: false, expected: { name, version } })` 成功后包已安装且关闭，可用 `setBundleEnabled(name, true)` 单独启用。版本不符返回 `unexpected-package`。探针对原生回执要求 `application: 'applied'`，并检查关闭后同一进程的 Host Remote 已撤销，新页面的 Client 启动图已移除条目，重启后保持关闭。带 `postinstall` 的反例在新 profile 中被 pnpm 拒绝，脚本未执行。
+本地无脚本 tarball 使用宿主提供的 DSH peer。安装与启停通过下表的原生 RPC 执行。具名参数放在 `payload.args` 中，表中的 `name` 是包名，`version` 是提交安装的确切版本。
+
+| 操作 | RPC 方法 | 具名参数 | 探针所见成功结果 |
+| --- | --- | --- | --- |
+| 查询 | `pluginManager/listBundles` | `{}` | 直接返回 bundle 数组，按 `name` 查询其 `installed`、`enabled`、`version`。 |
+| 安装并启用 | `pluginManager/installBundle` | `{ spec, options: { expected: { name, version } } }` | `application: 'applied'`、`changed: true`、`stage: 'enable'`、`target: name`、`enabled: true`，以及 `bundle: name`、`version`、`packageResult.exitCode: 0`。 |
+| 安装并保持关闭 | `pluginManager/installBundle` | `{ spec, options: { enabled: false, expected: { name, version } } }` | `application: 'applied'`、`changed: true`、`stage: 'enable'`、`target: name`、`enabled: false`，以及 `bundle: name`、`version`、`packageResult.exitCode: 0`。列表显示已安装且关闭。 |
+| 启用或停用 | `pluginManager/setBundleEnabled` | `{ name, enabled }` | `application: 'applied'`、`changed: true`、`stage: 'enable'`、`target: name`，`enabled` 回显请求值。 |
+
+安装版本与 `expected.version` 不符时，回执为 `application: 'failed'`，`error.code` 为 `unexpected-package`。在新 profile 中安装带未批准 `postinstall` 的包时，回执为 `application: 'failed'`，`packageResult.kind` 为 `build-blocked`，脚本未执行。
+
+探针在收到停用的 `applied` 回执后，检查同一进程的 Host Remote 已撤销、新页面的 Client 启动图已移除条目，以及重启后列表仍为关闭。
 
 固定版本的浏览器扩展槽是 `plugins.tab` 和 `plugins.detail.actions`。前者提供 `install`、`update` 和 `openPackage`，后者接收 `subject`，可按 bundle、row 或官方 item 决定是否渲染。另用真实浏览器验证了夹具标签页与详情动作，原生停用后两者从当前页面撤销。
 
