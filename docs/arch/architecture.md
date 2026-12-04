@@ -18,6 +18,7 @@ mothership/
 │   ├── publications/              # 资源版本、发布范围和发布记录
 │   ├── models/                     # 系统模型网关、组织授权、账号预算和聚合用量
 │   ├── knowledge/                  # 可选知识库、上游关联、资料管理与受控检索
+│   ├── oss/                        # 服务端私有 S3 字节存储适配
 │   ├── skills/                     # Skill 包上传、校验、发布与分发
 │   ├── mcp/                        # 企业 MCP 登记、测试、发布、托管调用
 │   ├── agents/                     # Agent 定义、版本、受众与依赖校验
@@ -55,6 +56,7 @@ mothership/
 | `publications` | 拥有资源 ID、不可变发布版本、受众和成功的发布操作记录；功能包负责各自定义校验和授权接入 | PostgreSQL |
 | `models` | 拥有系统级模型目录、供应商配置、组织授权、账号费用预算、受限凭据及聚合用量；密钥加密保存，LiteLLM 执行上游调用与计费 | LiteLLM，通过包内适配 |
 | `knowledge` | 拥有知识库关联、管理页面、维护任务和受控检索；publications 保存平台访问策略，资料及高级配置读取上游 | 独立、可选的 WeKnora 服务，通过包内引擎适配 |
+| `oss` | 提供服务端 `ObjectStore`，负责字节和流读写、大小校验、请求取消及错误分类。调用方生成对象键，负责业务授权、SHA-256 校验和制品回收 | AWS SDK for S3，默认接入 Compose 内置的私有 RustFS |
 | `skills` | 拥有目录/ZIP 导入、原始字节制品、差异与只读预览 | publications 提供系统授权与版本，持久制品目录保存文件 |
 | `mcp` | 拥有在线配置、候选测试、工具快照、代理鉴权与会话回收；上游凭据加密保留在平台 | Streamable HTTP 服务；通过 sandboxes 的通用工具沙盒接口托管 stdio |
 | `agents` | 拥有指令、Skill/MCP/知识库多选、发布版本固定与依赖授权校验；不选择模型，不授予依赖 | 通过公开接口读取其他资源，不读它们的表 |
@@ -65,6 +67,7 @@ mothership/
 
 - 控制层服务端使用 TypeScript、Bun、Elysia、OpenAPI、PostgreSQL、Drizzle 和 Better Auth；管理后台使用 React、Vite、TanStack Router/Query 和 Ant Design。
 - 应用显式装配各功能包。跨包业务调用走公开入口，由应用传入依赖；浏览器只导入浏览器入口。数据库连接与统一迁移由应用管理，每张业务表由一个功能包拥有。
+- 应用管理 `ObjectStore` 客户端生命周期，使用指定 bucket 的受限凭据。部署初始化任务单独管理 RustFS 私有 bucket 和应用账户。对象存储无公开下载路由，Skill 制品继续使用其持久目录。引用对象的数据库记录与对象数据应在同一维护窗口备份和恢复，见[部署与运维](../operations/deployment.md#私有对象存储)。
 - 成员工作台通过独立的 HTTP / WebSocket 入口接入原生 DSH，应用核验浏览器身份、组织、成员与沙盒归属。Cluster 管理节点、资源池和沙盒生命周期，控制层通过服务 API 调用。
 - 平台服务和 DSH 分开运行。DSH 的版本适配、企业资源清单和镜像集成由 `dsh-integration` 负责；企业上游密钥留在控制层与网关侧。
 - Cluster 保持业务无关。工作台目录、数据清理、内置容量与租期策略由 `sandboxes` 经通用 API 适配，不进入 Cluster 的表、任务或专用接口。具体约束见[独立基础服务边界](../developer/development.md#independent-services)。

@@ -5,7 +5,7 @@
 | 入口 | 运行内容 | 使用场景 |
 | --- | --- | --- |
 | `compose.yaml` | 以下所有依赖 + Mothership API / 工作台代理 + Nginx 静态前端 + 数据迁移 / 管理员初始化 | 完整部署 |
-| `compose.dependencies.yaml` | PostgreSQL 16、OpenSandbox Cluster、工作台和工具沙盒两个 OpenSandbox DinD 节点、LiteLLM 和节点注册任务 | 本地开发 |
+| `compose.dependencies.yaml` | PostgreSQL 16、OpenSandbox Cluster、工作台和工具沙盒两个 OpenSandbox DinD 节点、LiteLLM、RustFS、节点注册和对象存储初始化任务 | 本地开发 |
 
 主机需要 Docker Engine / Docker Desktop 和 Compose **2.20.0+**（使用 `include`），支持 Linux privileged DinD。源码开发另外需要 Bun。两个入口针对同一套状态，不能同时启动；切换前停止另一种模式的主服务。未引入 Redis、FRP 或邮件服务；内置节点使用 direct 连接，不使用 FRP。
 
@@ -29,7 +29,7 @@
 
 部署不包含模拟模型或演示 MCP。旧 `MODEL_*` 配置不再生成静态 LiteLLM 模型，`LITELLM_MODELS` 仅供旧模块兼容，不控制系统目录。沿用旧演示环境时清理 `COMPOSE_PROFILES`、`DEMO_PORT` 和演示 MCP 配置，运行 configure 后按管理页重新接入真实模型。定制 Agent 不再选择或覆盖模型，沿用 DSH 当前模型。`preview/`、`demo/` 模型别名不可创建。MCP 在系统资源管理页在线配置，旧静态端点配置不再使用；旧 MCP 需重新保存、测试和发布后才能调用。
 
-启动脚本负责：构建 Cluster、控制层资源初始化镜像 / 主服务（完整模式）、构建 DSH 与 stdio MCP runner 镜像、启动依赖并等待健康、分别把镜像导入工作台节点与工具节点内部独立的 Docker daemon、分别幂等注册两类内置资源池与节点，最后执行迁移、管理员初始化和主服务启动。首次构建需要联网下载依赖和镜像。DSH 使用已固定的上游版本，定义在 `packages/dsh-integration/image/Dockerfile`；镜像从仓库根构建，包含复用共享主题的外观插件，详见 [DSH 镜像说明](../../packages/dsh-integration/README.md)。只在宿主 Docker 中构建镜像不能让节点使用它，因此镜像导入不能省略。已准备好全部预构建镜像时，用 `STACK_BUILD=false ./scripts/stack up all` 跳过构建（镜像须先 pull / load）。只准备好匹配源码的预构建 DSH 镜像时，可以用 `DSH_BUILD=false ./scripts/stack up all`（或 deps）跳过 DSH 构建；节点中已有相同 image ID 则跳过导入。匹配当前源码的 runner 镜像可通过 `MCP_RUNNER_BUILD=false` 跳过构建；`STACK_BUILD=false` 会同时跳过这两类构建。
+启动脚本负责：构建 Cluster、控制层资源初始化镜像 / 主服务（完整模式）、构建 DSH 与 stdio MCP runner 镜像、启动依赖并等待健康、分别把镜像导入工作台节点与工具节点内部独立的 Docker daemon、幂等初始化内置资源和对象存储，最后执行迁移、管理员初始化和主服务启动。首次构建需要联网下载依赖和镜像。DSH 使用已固定的上游版本，定义在 `packages/dsh-integration/image/Dockerfile`；镜像从仓库根构建，包含复用共享主题的外观插件，详见 [DSH 镜像说明](../../packages/dsh-integration/README.md)。只在宿主 Docker 中构建镜像不能让节点使用它，因此镜像导入不能省略。已准备好全部预构建镜像时，用 `STACK_BUILD=false ./scripts/stack up all` 跳过构建（镜像须先 pull / load）。只准备好匹配源码的预构建 DSH 镜像时，可以用 `DSH_BUILD=false ./scripts/stack up all`（或 deps）跳过 DSH 构建；节点中已有相同 image ID 则跳过导入。匹配当前源码的 runner 镜像可通过 `MCP_RUNNER_BUILD=false` 跳过构建；`STACK_BUILD=false` 会同时跳过这两类构建。
 
 `init` 不覆盖已有配置。私有文件 `deploy/private/compose.env`、`deploy/app.env`、`deploy/sandbox.toml`、`deploy/daemon.json` 被 Git 和构建上下文排除。修改私有配置的格式为 `KEY='value'`，再运行 `configure` 派生配置。不要只改生成的 app.env 或 TOML；下次 configure 会重写。保留已有 `BETTER_AUTH_SECRET`、`CLUSTER_ENCRYPTION_KEY`、`LITELLM_SALT_KEY`、`LITELLM_DB_PASSWORD` 和各服务密钥，否则现有会话、沙盒凭据和节点加密数据无法继续使用。
 
@@ -59,10 +59,11 @@ bun run dev:stack
 | sandbox-node | 19229 | 工作台节点 API，独立凭据 |
 | tool-sandbox-node | 19429 | 工具沙盒节点 API，独立凭据 |
 | model-gateway | 14000 | LiteLLM 模型网关，服务密钥 |
+| rustfs | 19000 / 19001 | 私有 S3 API / RustFS 管理控制台 |
 | 工作台节点端口池 | 19230–19330 | 工作台内部沙盒映射，应用经 Cluster 访问 |
 | 工具节点端口池 | 19430–19530 | 工具沙盒映射，与工作台独立 |
 
-依赖端口只绑定主机 `127.0.0.1`。完整模式容器用服务名访问 PostgreSQL / Cluster / 网关；源码主服务使用映射端口。OpenSandbox 返回节点 DNS 名 `sandbox-node`，Cluster 能在 Compose 网络中解析。
+依赖端口只绑定主机 `127.0.0.1`。完整模式容器用服务名访问 PostgreSQL / Cluster / 网关 / RustFS；源码主服务使用映射端口。OpenSandbox 返回节点 DNS 名 `sandbox-node`，Cluster 能在 Compose 网络中解析。
 
 DSH 沙盒运行在 `sandbox-node` 内部的 Docker 网络中。节点启动脚本幂等创建 `mothership-sandboxes` 自定义 bridge，OpenSandbox 将新沙盒接入该网络，通过 Docker 内置 DNS 转发到节点的解析器。默认 bridge 会过滤节点的回环 DNS 并回退到公共解析器，无法可靠解析 `host.docker.internal`；自定义网络保留这条解析路径，同时让每个沙盒拥有独立的端口空间。
 
@@ -110,7 +111,7 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 
 工作台的数据布局与持久化边界以[成员工作台持久化存储](../arch/workspace-storage.md)为准。工作台统一使用 `<workspaceRoot>/workspaces/<workspaces.id>/data` 挂载 `/data`，备份应覆盖整个 `workspaces/<id>/`。目录约定只由控制层 sandboxes 维护；Cluster 提供通用节点代理，不包含工作台业务表或清理接口。复用现有节点时，应先在节点容器内创建并校验 `workspaces/` 父目录为非符号链接的 root:root 0755 目录，再运行持久化验证；不要为更新目录初始化脚本而直接重启承载用户工作台的节点。
 
-十个具名卷分别保存控制层 PostgreSQL、LiteLLM 专用 PostgreSQL、Cluster SQLite，以及两类节点各自的 Docker、OpenSandbox SQLite 和数据根目录，另有 Skill 原始文件制品卷。工作台卷名由 `DOCKER_VOLUME`、`OPENSANDBOX_VOLUME`、`WORKSPACE_VOLUME` 覆盖，工具节点对应 `TOOL_DOCKER_VOLUME`、`TOOL_OPENSANDBOX_VOLUME`、`TOOL_WORKSPACE_VOLUME`；另外保留 `POSTGRES_VOLUME`、`CLUSTER_VOLUME` 和 `LITELLM_DB_VOLUME`。Skill 卷通过 `SKILL_ARTIFACT_VOLUME` 指定，默认 `<COMPOSE_PROJECT_NAME>-skills`。配置会按 Compose 的实际默认值检查全部卷名不可重复。同机第二套环境必须使用不同的项目名、全部卷名和端口。设置 `EXTERNAL_VOLUMES=true` 时，原有八个卷须事先准备好；LiteLLM 独立使用 `LITELLM_DB_EXTERNAL_VOLUME=true`，启用时也须预建对应卷。Skill 独立使用 `SKILL_ARTIFACT_EXTERNAL_VOLUME=true`，启用时须预建制品卷；默认由 Compose 创建卷。
+完整模式的 11 个具名卷分别保存控制层 PostgreSQL、LiteLLM 专用 PostgreSQL、Cluster SQLite、两类节点各自的 Docker、OpenSandbox SQLite 和数据根目录，以及 Skill 原始文件制品和 RustFS 数据。工作台卷名由 `DOCKER_VOLUME`、`OPENSANDBOX_VOLUME`、`WORKSPACE_VOLUME` 覆盖，工具节点对应 `TOOL_DOCKER_VOLUME`、`TOOL_OPENSANDBOX_VOLUME`、`TOOL_WORKSPACE_VOLUME`；另外保留 `POSTGRES_VOLUME`、`CLUSTER_VOLUME` 和 `LITELLM_DB_VOLUME`。Skill 卷通过 `SKILL_ARTIFACT_VOLUME` 指定，默认 `<COMPOSE_PROJECT_NAME>-skills`。配置会按 Compose 的实际默认值检查全部卷名不可重复。同机第二套环境必须使用不同的项目名、全部卷名和端口。设置 `EXTERNAL_VOLUMES=true` 时，原有八个卷须事先准备好；LiteLLM 独立使用 `LITELLM_DB_EXTERNAL_VOLUME=true`，启用时也须预建对应卷。Skill 独立使用 `SKILL_ARTIFACT_EXTERNAL_VOLUME=true`，启用时须预建制品卷；默认由 Compose 创建卷。
 
 ```sh
 ./scripts/stack stop deps       # 或 stop all；停止，不删除数据
@@ -120,13 +121,13 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 # docker compose --env-file deploy/private/compose.env -f compose.yaml ps -a
 ```
 
-保留数据的环境须保留全部十个具名卷。首次部署默认关闭 `SANDBOX_VERIFIED_PERSISTENCE`；关闭时服务端拒绝新分配。运行 `./scripts/stack verify-persistence` 在内置节点独占创建随机 UUID 目录，使用已导入的默认 DSH 镜像在两个独立容器间以 UID 1000 写入并读取 home、workspace、agents 三个目录的标记，再清理该探测目录。通过后在私有配置启用开关，执行 `./scripts/stack configure` 并重新加载控制层。每个远程节点须单独验证实际持久卷、容器重建与删除回执后才允许调度。
+保留数据的环境须保留所用具名卷。首次部署默认关闭 `SANDBOX_VERIFIED_PERSISTENCE`；关闭时服务端拒绝新分配。运行 `./scripts/stack verify-persistence` 在内置节点独占创建随机 UUID 目录，使用已导入的默认 DSH 镜像在两个独立容器间以 UID 1000 写入并读取 home、workspace、agents 三个目录的标记，再清理该探测目录。通过后在私有配置启用开关，执行 `./scripts/stack configure` 并重新加载控制层。每个远程节点须单独验证实际持久卷、容器重建与删除回执后才允许调度。
 
 节点根目录及其 workspaces 父目录由运维独占，使用真实目录、root:root、0755。清理助手将整个节点根目录作为只读见证，其下不得有任何子挂载，包括其他 UUID 或无关分支的只读挂载。每个远程节点启用前须检查原生服务挂载命名空间的 `/proc/self/mountinfo`，并验证实际清理回执。有子挂载时助手拒绝确认清理，工作台记录保留；运维应核实挂载用途，安全迁出或卸载子挂载后重试。
 
 启动脚本仅设置节点根目录与 workspaces 父目录元数据。成员容器只挂载 `workspaces/<id>/data` 到 `/data`；仅可信清理助手可挂载受控父目录，验证指定 UUID 的清理结果。停止、重启、到期及移出保留固定在原数据节点，节点离线时恢复连接后重试。移出时立即收回该组织访问，保留的工作台可在原账号重新加入后手动启动；选择删除会清理数据。显示处理中或报错时仍需读取进度或重试，收到原节点清理确认后记录才消失。
 
-升级前备份数据库、Skill 制品、Cluster 和节点卷及私有配置，安排维护窗口。保留现有密钥与卷标识，执行 `./scripts/stack configure`。重建匹配当前源码的 Cluster、DSH 和 MCP runner 镜像、导入节点并补齐内置资源（`./scripts/stack up deps`），复验持久化。完整模式运行 `./scripts/stack up all`；源码模式运行 `bun run dev:stack`，两者均执行数据库迁移。升级保留已有工作台标识及其数据目录。
+升级前备份数据库、RustFS 卷、Skill 制品、Cluster 和节点卷及私有配置，安排维护窗口。保留现有密钥与卷标识，执行 `./scripts/stack configure`。重建匹配当前源码的 Cluster、DSH 和 MCP runner 镜像、导入节点并补齐内置资源（`./scripts/stack up deps`），复验持久化。完整模式运行 `./scripts/stack up all`；源码模式运行 `bun run dev:stack`，两者均执行数据库迁移。升级保留已有工作台标识及其数据目录。
 
 LiteLLM 固定使用 1.93.0，Compose 同时只读挂载 `deploy/litellm.yaml` 和 `deploy/litellm_compat.py`；回调自动处理 DeepSeek Anthropic 普通客户端工具的协议兼容，修改后需重建网关容器加载。由独立 `litellm-db` 保存模型、虚拟 Key、账号累计费用和用量日志；数据库不映射主机端口。升级此网关需先运行 configure 生成缺失的数据库密码和加密盐，再启动新数据库、网关，执行控制层迁移并重建 DSH 镜像。不要只升级控制层代码。禁止清空 LiteLLM 的累计 spend 或只恢复一边数据库：额度重置使用控制层基线与原生累计值相减，原生计数回退时服务会拒绝发放额度。备份和恢复须协调停写、同时包含控制层 PostgreSQL、LiteLLM PostgreSQL 及原 `BETTER_AUTH_SECRET` / `LITELLM_SALT_KEY` / 数据库凭据。
 
@@ -141,6 +142,32 @@ Skill 制品必须与控制层 PostgreSQL 协调停写并同时备份、恢复�
 备份 PostgreSQL 可使用 `docker compose ... exec -T postgres pg_dump -U mothership -Fc <数据库名>`。Cluster SQLite 和 OpenSandbox SQLite 使用在线一致性备份，或停止写入后连同其 WAL 一起复制；节点 Docker 数据必须先停止节点，再备份整个 Docker 卷和工作区卷。恢复时同时还原数据库、节点 Docker 数据、OpenSandbox SQLite 与原密钥，避免逻辑绑定指向已不存在的容器。
 
 数据节点位置与持久化挂载必须保持一致。更换节点或数据根前，暂停写入并验证文件备份，在维护窗口搬移整个工作台目录；确认新挂载和文件内容后再更新工作台的数据节点配置。
+
+## 私有对象存储
+
+Compose 默认使用 `rustfs/rustfs:1.0.7`，通过 `RUSTFS_IMAGE` 和 `RUSTFS_INIT_IMAGE` 可指定镜像。`rustfs-init` 在存储健康后运行。`./scripts/stack up deps` 显式运行初始化任务，完整模式的控制层等待其成功退出后才启动。已有部署升级时先运行 `./scripts/stack configure` 生成缺失的设置，再启动对应模式。
+
+| 私有 Compose 配置 | 用途 |
+| --- | --- |
+| `RUSTFS_PORT`、`RUSTFS_CONSOLE_PORT` | 主机回环监听端口，默认 `19000`、`19001` |
+| `RUSTFS_DATA_VOLUME`、`RUSTFS_DATA_EXTERNAL_VOLUME` | 默认 `<COMPOSE_PROJECT_NAME>_rustfs`，挂载到 `/data`。开启外部卷时预建卷并保障容器用户 `10001:10001` 可读写 |
+| `RUSTFS_ROOT_ACCESS_KEY`、`RUSTFS_ROOT_SECRET_KEY` | 安装时生成的管理员凭据，服务只注入 `rustfs` 和 `rustfs-init` |
+| `S3_BUCKET`、`S3_REGION` | 私有应用 bucket 和区域，默认 `mothership`、`us-east-1` |
+| `S3_ACCESS_KEY`、`S3_SECRET_KEY` | 单独生成的应用凭据，只能列出配置的 bucket 并在其中读取、写入和删除对象 |
+
+`configure` 为服务端生成 `MOTHERSHIP_S3_ENDPOINT`、`MOTHERSHIP_S3_BUCKET`、`MOTHERSHIP_S3_REGION`、`MOTHERSHIP_S3_ACCESS_KEY`、`MOTHERSHIP_S3_SECRET_KEY` 和 `MOTHERSHIP_S3_FORCE_PATH_STYLE=true`。源码模式访问 `http://127.0.0.1:<RUSTFS_PORT>`，完整模式访问 `http://rustfs:9000`。保持 S3 API 和管理控制台仅供受信服务与运维访问，凭据留在服务端私有配置。Skill 原始制品继续使用 `MOTHERSHIP_SKILL_ARTIFACT_DIR` 或完整模式的 `SKILL_ARTIFACT_VOLUME`。
+
+初始化创建缺失的私有 bucket 和受限账户。已有 bucket 只能无策略或仅包含 `Deny`，任何 `Allow` 都会导致任务失败并保留现有策略。已有应用账户的凭据、归属与授权范围须匹配当前配置，重复初始化不会轮换密钥、改写策略或扩大授权。初始化失败时核对目标卷、bucket 策略和受限账户的访问范围后再重试。
+
+在同一维护窗口停止控制层和其他对象写入方，确保 PostgreSQL 与对象卷处于同一恢复点。导出控制层 PostgreSQL 后停止 RustFS，备份整个 `RUSTFS_DATA_VOLUME`，包含对象、bucket 和账户元数据，同时妥善保管对应的私有配置和凭据。恢复时保持业务停写，配套还原数据库与整个对象卷，保留原 UID/GID、挂载位置、bucket、区域和凭据。先启动存储并通过初始化核对私有策略和受限账户，再校验数据库引用的对象和内容摘要，最后恢复流量。单独恢复数据库或对象卷会使对象引用与字节处于不同恢复点。
+
+开发机可运行以下验收。测试使用独立的 Compose 项目、卷与随机端口，在临时目录生成配置，验证受限账号、流、容器重建和停机错误。
+
+```sh
+MOTHERSHIP_TEST_RUSTFS_LIVE=1 bun test app/server/__tests__/s3-live.test.ts
+```
+
+验证独立测试服务时，设置 `MOTHERSHIP_TEST_S3_ENDPOINT`、`MOTHERSHIP_TEST_S3_BUCKET`、`MOTHERSHIP_TEST_S3_ACCESS_KEY`、`MOTHERSHIP_TEST_S3_SECRET_KEY`，运行 `bun test app/server/__tests__/s3-live.test.ts`。外部模式仅读写测试创建的 UUID 对象，使用 `us-east-1` 和路径式访问。
 
 ## 当前本机体验
 
