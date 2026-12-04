@@ -6,15 +6,19 @@
 .plugin-review-heading .ant-typography { margin-bottom: 4px; }
 .plugin-review-heading .ms-resource-reference > .ant-space { margin-top: 6px; }
 .plugin-version-header { justify-content: space-between; }
-.plugin-file-changes { border: 1px solid var(--ms-border); border-radius: 9px; }
-.plugin-file-change { display: flex; align-items: flex-start; gap: 12px; padding: 8px 12px; overflow-wrap: anywhere; }
+.plugin-file-change { display: flex; align-items: flex-start; gap: 8px; padding: 8px; overflow-wrap: anywhere; }
 .plugin-file-change + .plugin-file-change { border-top: 1px solid var(--ms-divider); }
-.plugin-file-change .ant-btn { white-space: normal; text-align: start; height: auto; padding: 0; }
+.plugin-file-change .ant-btn { min-width: 0; min-height: 0; height: auto; padding: 0; }
+.plugin-file-change .ant-btn[aria-pressed="true"] { font-weight: 600; text-decoration: underline; }
 .plugin-files { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); gap: 16px; }
 .plugin-file-list { width: 100%; max-height: 320px; overflow: auto; padding: 4px; border: 1px solid var(--ms-border); border-radius: 9px; }
 .plugin-file-list .ant-btn { justify-content: start; text-align: start; height: auto; min-height: 38px; overflow-wrap: anywhere; white-space: normal; }
 .plugin-file-content { min-width: 0; display: grid; gap: 12px; align-content: start; }
 .plugin-source { margin: 0; padding: 12px; max-height: 450px; overflow: auto; background: var(--ms-paper); color: var(--ms-ink); border: 1px solid var(--ms-border); border-radius: 9px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plugin-diff-line { display: block; }
+.plugin-diff-added { background: var(--ms-info-bg); color: var(--ms-success); }
+.plugin-diff-removed { background: var(--ms-error-bg); color: var(--ms-error); }
+.plugin-publish-steps { display: grid; gap: 8px; margin: 8px 0 0; padding-inline-start: 24px; }
 .plugin-review-modal .ant-modal-body { max-height: min(64dvh, 550px); overflow-y: auto; }
 @media (max-width: 760px) {
   .plugin-files { grid-template-columns: minmax(0, 1fr); gap: 12px; }

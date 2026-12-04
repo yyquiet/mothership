@@ -52,9 +52,11 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
   const close = () => setOverlay(undefined);
   const openDetail = (id: string) => setOverlay({ type: "detail", id });
   const openReview = (id: string) => setOverlay({ type: "review", id });
-  function refreshLists() {
-    void client.invalidateQueries({ queryKey: [pluginPath] });
-    void client.invalidateQueries({ queryKey: [submissionsPath], exact: true });
+  async function refreshLists() {
+    await Promise.all([
+      client.invalidateQueries({ queryKey: [pluginPath] }),
+      client.invalidateQueries({ queryKey: [submissionsPath], exact: true }),
+    ]);
   }
 
   return <section className="ms-page">
@@ -68,7 +70,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
         <Typography.Text type="secondary">组织授权作用于全部可用版本。</Typography.Text>
         {entries.error && <Alert type="error" showIcon title="已发布插件读取失败" description={entries.error.message}
           action={<Button loading={entries.isFetching} onClick={() => void entries.refetch()}>重试</Button>}/>}
-        <Table<PluginEntry> rowKey="id" dataSource={entries.data} loading={entries.isPending} scroll={{ x: 800 }} pagination={{ hideOnSinglePage: true }}
+        <Table<PluginEntry> rowKey="id" dataSource={entries.data} loading={entries.isFetching} scroll={{ x: 800 }} pagination={{ hideOnSinglePage: true }}
           locale={{ emptyText: entries.isError ? "列表读取失败" : <Empty description="还没有已发布插件"><Button onClick={() => setTab("pending")}>查看待审核</Button></Empty> }}
           columns={[
             { title: "插件", render: (_, entry) => <>
@@ -90,7 +92,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
       { key: "pending", label: <Space size={6}>待审核{pending.length > 0 && <Tag color="warning">{pending.length}</Tag>}</Space>,
         children: <div className="plugin-list-panel">
           <Typography.Text type="secondary">每个版本都需要审核。待审期间，原发布版本继续沿用当前策略。</Typography.Text>
-          <Table<PluginSubmission> rowKey="id" dataSource={pending} loading={submissions.isPending} scroll={{ x: 830 }}
+          <Table<PluginSubmission> rowKey="id" dataSource={pending} loading={submissions.isFetching} scroll={{ x: 830 }}
             pagination={{ hideOnSinglePage: true }} locale={{ emptyText: submissions.error ? "列表读取失败" : <Empty description="当前没有待审投稿"/> }}
             columns={[
               { title: "投稿插件", render: (_, row) => <><strong>{row.name}</strong><small className="ms-cell-note plugin-break">{row.packageName}</small></> },

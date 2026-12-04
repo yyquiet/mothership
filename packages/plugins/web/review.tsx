@@ -18,6 +18,21 @@ const dependencyLabels = { skill: "Skill", mcp: "MCP", agent: "定制 Agent", kn
 type ReviewAction = "approve" | "reject";
 type ReviewAttempt = { action: ReviewAction; operationId: string; reason: string };
 
+const publicationSteps = ["复核待审内容与资源修订", "保存不可变发布版本", "更新发布指针并记录审核结果"];
+
+function PublicationProgress({ state }: { state: "pending" | "completed" | "no-receipt" }) {
+  // The API reports a single transaction result, so none of its steps has an independent status.
+  return <section aria-label="发布流程" aria-live="polite" className="ms-resource-reference">
+    <div role="status">{state === "pending" ? <Space><Spin size="small"/>正在处理，请勿重复操作</Space>
+      : state === "completed" ? <Typography.Text strong>发布流程已完成</Typography.Text>
+        : <Typography.Text strong>未取得成功发布回执</Typography.Text>}</div>
+    <ol className="plugin-publish-steps">
+      {publicationSteps.map(step => <li key={step}><Space wrap size={8}>{step}
+        {state === "completed" && <Tag color="success">已完成</Tag>}</Space></li>)}
+    </ol>
+  </section>;
+}
+
 function ReviewOverview({ submission }: { submission: PluginSubmission }) {
   const { description, dshRange, size, sha256 } = submission.definition;
   return <Space orientation="vertical" size={16} className="ms-full-width">
@@ -30,8 +45,12 @@ function ReviewOverview({ submission }: { submission: PluginSubmission }) {
       { key: "digest", label: "制品摘要", children: <Typography.Text code>sha256: {sha256}</Typography.Text> },
       { key: "submitted", label: "投稿时间", children: <TableDateTime value={submission.submittedAt}/> },
     ]}/>
-    <Alert type="info" showIcon title="包检查通过，等待人工审阅"
+    {submission.status === "pending" ? <Alert type="info" showIcon title="包检查通过，等待人工审阅"
       description="此版本的包、依赖和更新说明已冻结。请核对实际文件、依赖和使用影响，审核通过后发布此制品。"/>
+      : <Alert type={submission.status === "published" ? "success" : "info"} showIcon
+        title={`投稿${submissionStatus[submission.status].text}`}
+        description={submission.status === "published" ? "审核结论已保存，可在已发布插件中查看版本。"
+          : "本次投稿已结束，冻结内容仍可查看。"}/>}
   </Space>;
 }
 
@@ -90,8 +109,9 @@ function ReviewTabs({ api, review, author, organization }: {
     <Tabs activeKey={tab} onChange={setTab} destroyOnHidden items={[
       { key: "overview", label: "概览", children: <ReviewOverview submission={submission}/> },
       { key: "diff", label: "版本差异", children: <Space orientation="vertical" className="ms-full-width">
-        <Typography.Text type="secondary">{previous ? `与当前发布 v${previous.definition.packageVersion} 比较文件清单和摘要。` : "首次发布，与空版本比较。"}</Typography.Text>
-        <PluginFileDiff previous={previous?.definition.files ?? []} files={definition.files} onOpen={file => { setPath(file); setTab("files"); }}/>
+        <Typography.Text type="secondary">{previous ? `与当前发布 v${previous.definition.packageVersion} 比较包内文件。` : "首次发布，与空版本比较。"}</Typography.Text>
+        <PluginFileDiff api={api} previous={previous ? { target: { resourceId: previous.resourceId, versionId: previous.id },
+          files: previous.definition.files } : undefined} next={{ target: { submissionId: submission.id }, files: definition.files }}/>
       </Space> },
       { key: "files", label: "包内文件", children: <PluginFiles api={api} files={definition.files} target={{ submissionId: submission.id }}
         path={path} onSelect={setPath}/> },
@@ -104,30 +124,37 @@ function reviewConflict(error: unknown) {
   return error instanceof Error && "status" in error && error.status === 409;
 }
 
+function resultUnknown(error: Error) {
+  return !("status" in error) || typeof error.status !== "number" || error.status >= 500;
+}
+
 /** Reviews the exact submission and current resource revision, preserving failed attempts until explicit re-review. */
 export function PluginReviewDrawer({ api, id, authorName, organizationName, onClose, onChanged, onPublished }: {
   api: BrowserApi; id: string; authorName: (id: string) => string; organizationName: (id: string) => string;
-  onClose: () => void; onChanged: () => void; onPublished: () => void;
+  onClose: () => void; onChanged: () => Promise<void>; onPublished: () => void;
 }) {
   const plugins = pluginAdminApi(api);
   const snapshot = useQuery({ queryKey: [submissionsPath, id, "review"], queryFn: ({ signal }) => plugins.review(id, signal),
     refetchOnMount: "always", refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: 0 });
   const [decision, setDecision] = useState<ReviewAction>();
   const [conflict, setConflict] = useState(false);
+  const [rereading, setRereading] = useState(false);
   const [reason, setReason] = useState("");
   const [form] = Form.useForm<{ reason: string }>();
   const attempt = useRef<ReviewAttempt | null>(null);
   const submitting = useRef(false);
   const { requestLeave } = usePageLeaveGuard();
-  const review = snapshot.isSuccess && !snapshot.isFetching ? snapshot.data : undefined;
+  const reading = snapshot.isFetching || rereading;
+  const review = snapshot.isSuccess && !reading ? snapshot.data : undefined;
   const mutation = useMutation({
     mutationFn: async ({ input, reviewed }: { input: ReviewAttempt; reviewed: PluginReview }) => input.action === "approve"
       ? plugins.approve(reviewed, input.operationId) : plugins.reject(reviewed.submission, input.reason, input.operationId),
     onError: error => { if (reviewConflict(error)) setConflict(true); },
-    onSuccess: onChanged,
+    onSuccess: () => { void onChanged(); },
   });
   const pending = mutation.isPending;
   const completed = mutation.isSuccess;
+  const approvalUnconfirmed = decision === "approve" && mutation.error && resultUnknown(mutation.error);
   const permitted = review?.submission.status === "pending" && !conflict && !completed;
   const first = review?.entry === null;
   const release = review?.entry ? currentPluginVersion(review.entry) : undefined;
@@ -158,14 +185,22 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
   }
 
   async function reviewAgain() {
-    if (submitting.current || snapshot.isFetching || (reason && !(await requestLeave({ content: "重新审阅后，需要重新确认本次决定。", okText: "放弃原因并重新审阅" })))) return;
+    if (submitting.current || reading || (reason && !(await requestLeave({ content: "重新审阅后，需要重新确认本次决定。", okText: "放弃原因并重新审阅" })))) return;
+    setRereading(true);
     attempt.current = null;
     mutation.reset();
     if (decision === "reject") form.resetFields();
     setReason("");
     setDecision(undefined);
-    const refreshed = await snapshot.refetch();
-    if (refreshed.isSuccess) setConflict(false);
+    try {
+      const refreshed = await snapshot.refetch();
+      if (refreshed.isSuccess) {
+        await onChanged();
+        setConflict(false);
+      }
+    } finally {
+      setRereading(false);
+    }
   }
 
   return <>
@@ -175,7 +210,7 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
         <Button danger disabled={!permitted || !!decision} onClick={() => setDecision("reject")}>驳回</Button>
         <Button type="primary" disabled={!permitted || !!decision} onClick={() => setDecision("approve")}>审核通过并发布</Button>
       </> : <Button onClick={close} disabled={!!decision}>关闭</Button>}>
-      {snapshot.isFetching ? <Spin aria-label="读取待审版本"/> : snapshot.isError ? <Alert type="error" showIcon title="投稿读取失败"
+      {reading ? <Spin aria-label="读取投稿和发布列表"/> : snapshot.isError ? <Alert type="error" showIcon title="投稿读取失败"
         description={snapshot.error.message} action={<Button onClick={() => void reviewAgain()}>重试</Button>}/>
         : !review ? <Empty description="暂无可审阅内容"/> : <>
           {conflict && !decision && <Alert type="warning" showIcon title="审核内容已变化"
@@ -194,19 +229,22 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
       cancelButtonProps={{ disabled: pending }} okButtonProps={{ danger: decision === "reject", disabled: !permitted }}
       onOk={() => decision === "reject" ? form.submit() : submit()}>
       <Space orientation="vertical" size={16} className="ms-full-width">
+        {decision === "approve" && !completed &&
+          <Typography.Text>发布 {review.submission.name} v{review.submission.packageVersion}，审核结论绑定当前冻结制品。</Typography.Text>}
+        {decision === "approve" && (pending || completed || mutation.error) &&
+          <PublicationProgress state={completed ? "completed" : pending ? "pending" : "no-receipt"}/>}
         {completed ? <Alert type="success" showIcon
           title={decision === "approve" ? `已审核发布 v${review.submission.packageVersion}` : `v${review.submission.packageVersion} 已驳回`}
           description={decision === "reject" ? "投稿作者可查看驳回原因并重新投稿。" : first
             ? "首版默认未授权且停用。请分别设置组织授权和启用。" : "组织授权与启停状态保持原值，成员可以主动更新。"}/>
-          : decision === "approve" ? <>
-            <Typography.Text>发布 {review.submission.name} v{review.submission.packageVersion}，审核结论绑定当前冻结制品。</Typography.Text>
+          : decision === "approve" ? !pending && !mutation.error &&
             <PublicationSummary api={api} organizationIds={review.entry ? review.entry.organizationIds : []}
               checks="包结构、入口和随包依赖检查通过。"
               availability={!review.entry?.enabled ? "资源保持停用；发布不会自动启用或授权。" : review.entry.organizationIds?.length === 0
                 ? "资源已启用，当前无组织授权。" : "保留当前授权和启用状态；固定企业资源仍需独立验权。"}
               impact={release ? `当前发布从 v${release.definition.packageVersion} 切换到 v${review.submission.packageVersion}。已有版本和工作台安装保留原内容。`
                 : "创建首个发布版本，等待独立授权与启用。"}/>
-          </> : <>
+          : <>
             <Typography.Text>驳回 {review.submission.name} v{review.submission.packageVersion}。原发布版本保留，投稿作者可查看原因。</Typography.Text>
             <Form form={form} layout="vertical" disabled={pending} onFinish={values => submit(values.reason)}
               onValuesChange={(_, values) => setReason(values.reason ?? "")}>
@@ -217,9 +255,11 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
               </Form.Item>
             </Form>
           </>}
-        {pending && <div role="status"><Space><Spin size="small"/>{decision === "approve" ? "正在复核并保存不可变发布版本…" : "正在保存审核结果…"}</Space></div>}
-        {mutation.error && <Alert type={conflict ? "warning" : "error"} showIcon title={conflict ? "审核内容已变化" : "审核操作未完成"}
-          description={conflict ? "重新审阅投稿和当前发布后再确认。" : mutation.error.message}/>}
+        {pending && decision === "reject" && <div role="status"><Space><Spin size="small"/>正在保存审核结果…</Space></div>}
+        {mutation.error && <Alert type={conflict ? "warning" : "error"} showIcon
+          title={conflict ? "审核内容已变化" : approvalUnconfirmed ? "发布结果尚未确认" : "审核操作未完成"}
+          description={conflict ? "重新审阅投稿和当前发布后再确认。" : approvalUnconfirmed
+            ? `${mutation.error.message}。可重试同次操作以读取结果。` : mutation.error.message}/>}
       </Space>
     </Modal>}
   </>;

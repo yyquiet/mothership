@@ -5,7 +5,7 @@ import type { SystemPublicationEvent, SystemResourceEntry, SystemVersion } from 
 
 type Entry = SystemResourceEntry<PluginDefinition>;
 type Version = SystemVersion<PluginDefinition>;
-const scenarios = ["update", "reject-failure", "conflict", "first", "member", "org-admin"] as const;
+const scenarios = ["update", "reject-failure", "publish-failure", "conflict", "first", "member", "org-admin"] as const;
 type Scenario = typeof scenarios[number];
 const id = () => crypto.randomUUID();
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -19,7 +19,7 @@ const pendingId = id(), resourceId = id(), workspaceId = id();
 const name = "工作周报助手", packageName = "@team/weekly-helper";
 const markdown = "# 工作周报\n\n按照进展、问题和计划整理。\n\n<script>document.body.dataset.executed = 'bad'</script>\n\n[不可信链接](javascript:alert(1))";
 const oldContents = { "package.json": JSON.stringify({ name: packageName, version: "1.0.0" }, null, 2),
-  "dist/host.mjs": "export default {}\n", "dist/client.js": "// 仅预览周报\n", "old.txt": "旧入口" };
+  "dist/host.mjs": "export default {}\n", "dist/client.js": "// 仅预览周报\n", "old.txt": "旧入口\n", "assets/data.bin": "\u0000old" };
 
 /** Generates fixture metadata from the same bytes returned by the file API. */
 function definition(contents: Record<string, string>, packageVersion: string): PluginDefinition {
@@ -35,7 +35,8 @@ function seed(scenario: Scenario) {
   const first = scenario === "first";
   const packageVersion = first ? "1.0.0" : "1.1.0";
   const contents = { "package.json": JSON.stringify({ name: packageName, version: packageVersion }, null, 2),
-    "dist/host.mjs": "export default {}\n", "dist/client.js": "// 增加 Markdown 导出和标题换行\n", "resources/weekly/SKILL.md": markdown };
+    "dist/host.mjs": "export default {}\n", "dist/client.js": "// 增加 Markdown 导出和标题换行\n", "resources/weekly/SKILL.md": markdown,
+    "assets/data.bin": "\u0000new" };
   const old: Version = { id: id(), resourceId, number: 1, name, definition: definition(oldContents, "1.0.0"),
     notes: "提供周报预览。", publishedAt: "2026-12-03T03:04:05.000Z", withdrawnAt: null };
   const candidate = definition(contents, packageVersion);
@@ -56,10 +57,22 @@ let state = seed(scenario);
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 const failure = (status: number, code: string) => json({ code }, status);
 
+/** Commits one fixture publication, either for this reviewer or for the concurrent-admin scenario. */
+function publish({ entry, submission }: typeof state) {
+  const version: Version = { id: id(), resourceId, name, number: (entry?.versions[0]?.number ?? 0) + 1, definition: submission.definition,
+    notes: submission.notes, publishedAt: new Date().toISOString(), withdrawnAt: null };
+  state.entry = { ...(entry ?? { id: resourceId, kind: "plugin", key: submission.id, name, enabled: false, organizationIds: [], draft: null }),
+    revision: (entry?.revision ?? 0) + 1, versions: [version, ...(entry?.versions ?? [])], currentVersionId: version.id, updatedAt: version.publishedAt };
+  state.submission = { ...submission, resourceId, status: "published", revision: submission.revision + 1, publishedVersionId: version.id };
+  return version;
+}
+
 const api = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const { pathname, search, searchParams } = new URL(request.url);
   const method = request.method;
   if (pathname === "/api/__plugin-preview" && method === "POST") {
+    const advance = searchParams.get("advance");
+    if (advance === "publish" && state.submission.status === "pending") return json(publish(state));
     const next = searchParams.get("scenario") as Scenario;
     if (!scenarios.includes(next)) return failure(422, "unknown-scenario");
     scenario = next;
@@ -98,7 +111,7 @@ const api = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const text = contents[file.path]!;
     if (searchParams.has("download")) return new Response(text, { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.path.split("/").at(-1)!)}` } });
-    return json({ ...file, text });
+    return json({ ...file, text: text.includes("\u0000") ? null : text });
   }
   const approve = pathname === `/api/plugins/submissions/${submission.id}/approve`;
   if (method === "POST" && (approve || pathname === `/api/plugins/submissions/${submission.id}/reject`)) {
@@ -111,7 +124,7 @@ const api = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
       entry.revision++;
       entry.organizationIds = [support.id];
     }
-    await Bun.sleep(850);
+    await Bun.sleep(approve ? 1750 : 850);
     if (state.submission !== submission || submission.status !== "pending" || decision.submissionRevision !== submission.revision)
       return failure(409, "submission-changed");
     if (approve) {
@@ -119,13 +132,9 @@ const api = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
       if (Object.keys(input).length !== 5 || input.submissionId !== submission.id || input.artifactSha256 !== submission.definition.sha256)
         return failure(422, "invalid-review-input");
       if (input.resourceRevision !== (entry?.revision ?? null)) return failure(409, "resource-revision-changed");
-      const version: Version = { id: id(), resourceId, name, number: (entry?.versions[0]?.number ?? 0) + 1, definition: submission.definition,
-        notes: submission.notes, publishedAt: new Date().toISOString(), withdrawnAt: null };
-      state.entry = { ...(entry ?? { id: resourceId, kind: "plugin", key: submission.id, name, enabled: false, organizationIds: [], draft: null }),
-        revision: (entry?.revision ?? 0) + 1, versions: [version, ...(entry?.versions ?? [])], currentVersionId: version.id, updatedAt: version.publishedAt };
-      state.submission = { ...submission, resourceId, status: "published", revision: submission.revision + 1, publishedVersionId: version.id };
+      const version = publish(state);
       state.receipts.set(input.operationId, { body, reply: version });
-      return json(version);
+      return scenario === "publish-failure" ? failure(503, "submission-service-unavailable") : json(version);
     }
     const input = decision as PluginRejectionInput;
     if (Object.keys(input).length !== 3 || !input.reason?.trim()) return failure(422, "invalid-rejection-reason");
