@@ -81,8 +81,8 @@ test.skipIf(process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== '1')(
       expect((await runInit()).code).toBe(0);
 
       const {
-        CreateBucketCommand, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand,
-        PutObjectCommand, S3Client,
+        CreateBucketCommand, DeleteBucketPolicyCommand, DeleteObjectCommand, GetBucketPolicyCommand, GetObjectCommand,
+        HeadBucketCommand, HeadObjectCommand, PutBucketPolicyCommand, PutObjectCommand, S3Client,
       } = await import('@aws-sdk/client-s3');
       const endpoint = `http://${await composeOk('find S3 port', 'port', 'rustfs', '9000')}`;
       const client = (accessKeyId: string, secretAccessKey: string) => new S3Client({
@@ -131,13 +131,35 @@ test.skipIf(process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== '1')(
         expect(scope.stderr).toContain('policy');
         expect(await (await broad.send(new GetObjectCommand(external))).Body?.transformToString()).toBe(payload);
 
-        await rc('set existing public policy', 'bucket', 'anonymous', 'set', 'download', `bootstrap/${bucket}`);
-        expect((await fetch(`${endpoint}/${bucket}/${key}`)).status).toBe(200);
+        const bucketInput = { Bucket: bucket };
+        const getPolicy = async () => (await root.send(new GetBucketPolicyCommand(bucketInput))).Policy;
+        const putPolicy = (Statement: object[]) => root.send(new PutBucketPolicyCommand({
+          ...bucketInput, Policy: JSON.stringify({ Version: '2012-10-17', Statement }),
+        }));
+        await putPolicy([{
+          Effect: 'Deny', Principal: { AWS: ['*'] }, Action: ['s3:GetObject'], Resource: [`arn:aws:s3:::${bucket}/reserved`],
+        }]);
+        const privatePolicy = await getPolicy();
+        expect(privatePolicy).toBeDefined();
+        expect((await runInit()).code).toBe(0);
+        expect(await getPolicy()).toBe(privatePolicy);
+
+        await putPolicy([{
+          Effect: 'Allow', Principal: { AWS: ['*'] }, Action: ['s3:GetObject'], Resource: [`arn:aws:s3:::${bucket}/${key}`],
+        }]);
+        const publicPolicy = await getPolicy();
+        expect(publicPolicy).toBeDefined();
+        const anonymous = await fetch(`${endpoint}/${bucket}/${key}`);
+        expect(anonymous.status).toBe(200);
+        expect(await anonymous.text()).toBe(payload);
+        const listing = await fetch(`${endpoint}/${bucket}?list-type=2`);
+        expect(listing.status).toBe(403);
+        await listing.body?.cancel();
         const publicBucket = await runInit();
         expect(publicBucket.code).toBe(1);
         expect(publicBucket.stderr).toContain('private');
-        expect((await fetch(`${endpoint}/${bucket}/${key}`)).status).toBe(200);
-        await rc('restore test bucket to private', 'bucket', 'anonymous', 'set', 'private', `bootstrap/${bucket}`);
+        expect(await getPolicy()).toBe(publicPolicy);
+        await root.send(new DeleteBucketPolicyCommand(bucketInput));
         await app.send(new DeleteObjectCommand(object));
         await expect(app.send(new HeadObjectCommand(object))).rejects.toMatchObject({ $metadata: { httpStatusCode: 404 } });
       } finally {

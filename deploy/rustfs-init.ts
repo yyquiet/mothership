@@ -1,5 +1,5 @@
 import {
-  CreateBucketCommand, GetBucketAclCommand, GetBucketPolicyStatusCommand, HeadBucketCommand,
+  CreateBucketCommand, GetBucketAclCommand, GetBucketPolicyCommand, HeadBucketCommand,
   S3Client, S3ServiceException,
 } from '@aws-sdk/client-s3';
 import { Hash } from '@smithy/core/serde';
@@ -115,11 +115,27 @@ async function ensureBucket(client: S3Client, bucket: string): Promise<void> {
   }
 }
 
+/** Accepts bucket policies whose statements cannot grant access. */
+function isDenyOnlyBucketPolicy(policy: unknown): boolean {
+  if (typeof policy !== 'string') return false;
+  let document: unknown;
+  try {
+    document = JSON.parse(policy);
+  } catch {
+    return false;
+  }
+  return isRecord(document) && Array.isArray(document.Statement) && document.Statement.length > 0
+    && document.Statement.every(statement => isRecord(statement) && statement.Effect === 'Deny');
+}
+
 async function requirePrivateBucket(client: S3Client, bucket: string): Promise<void> {
   const input = { Bucket: bucket };
   try {
-    const { PolicyStatus } = await client.send(new GetBucketPolicyStatusCommand(input), { abortSignal: AbortSignal.timeout(10_000) });
-    if (PolicyStatus?.IsPublic !== false) throw new BootstrapError('RustFS bucket must be private');
+    // RustFS 1.0.7 can report a policy that grants anonymous object reads as private.
+    const { Policy } = await client.send(new GetBucketPolicyCommand(input), { abortSignal: AbortSignal.timeout(10_000) });
+    if (!isDenyOnlyBucketPolicy(Policy)) {
+      throw new BootstrapError('RustFS bucket must be private and its bucket policy may only deny access');
+    }
   } catch (error) {
     if (error instanceof BootstrapError) throw error;
     if (!(error instanceof S3ServiceException) || error.$metadata.httpStatusCode !== 404
