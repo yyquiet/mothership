@@ -7,7 +7,8 @@ import { IdentityError, type Actor, type createIdentityModule } from "@mothershi
 import type { ResourceScope } from "@mothership/publications";
 import { relayKey, WorkspaceError, type createSandboxesModule } from "@mothership/sandboxes";
 import type { PluginBrowserHandler, PluginUploadProof } from "@mothership/plugins";
-import { pluginBrowserPath } from "@mothership/plugins/contracts";
+import { createHash } from "node:crypto";
+import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createWorkbenchSessions } from "./sessions";
 
 type Identity = Pick<ReturnType<typeof createIdentityModule>, "actor">;
@@ -225,6 +226,11 @@ export function createWorkbench(options: {
             if (url.pathname === dshResourceViewerPath + "/usage")
               server.timeout(request, Math.ceil(dshUsageRequestTimeoutMs / 1000) + 10);
             const binding = { userId: context.actor.userId, workspaceId, ...context.scope, instanceId: context.target.instanceId };
+            // A second handoff can replace the cookie under an already open tab. Reject its old view before dispatch.
+            const scopeTag = isPlugin ? createHash("sha256").update(JSON.stringify(binding)).digest("hex") : null;
+            const expected = request.headers.get(pluginBrowserBindingHeader);
+            if (isPlugin && expected !== null && expected !== scopeTag)
+              return viewerError(401, "工作台身份已变化，请重新打开插件页。");
             const response = isPlugin ? await options.plugins!.browser(request, {
               identity: binding,
               verify: connection => verifyBinding(binding, () => sessions.read(key, workspaceId), connection),
@@ -236,7 +242,9 @@ export function createWorkbench(options: {
               await response.body?.cancel();
               return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
             }
-            return viewerResponse(response);
+            const reply = viewerResponse(response);
+            if (scopeTag) reply.headers.set(pluginBrowserBindingHeader, scopeTag);
+            return reply;
           } catch (error) {
             if ((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status))
               return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");

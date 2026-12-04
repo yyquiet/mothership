@@ -6,8 +6,13 @@ COPY packages/ui/src /build/node_modules/@mothership/ui/src/
 COPY packages/dsh-integration/image/appearance /build/packages/dsh-integration/image/appearance/
 RUN node packages/dsh-integration/image/appearance/build.mjs /opt/mothership/appearance
 COPY packages/dsh-integration/contracts.ts /build/packages/dsh-integration/contracts.ts
+COPY packages/dsh-integration/image/build/client.mjs /build/packages/dsh-integration/image/build/client.mjs
 COPY packages/dsh-integration/image/resources /build/packages/dsh-integration/image/resources/
 RUN node packages/dsh-integration/image/resources/build.mjs /opt/mothership/resources
+
+COPY packages/plugins/package.json packages/plugins/contracts.ts /build/node_modules/@mothership/plugins/
+COPY packages/dsh-integration/image/plugins /build/packages/dsh-integration/image/plugins/
+RUN node packages/dsh-integration/image/plugins/build.mjs /opt/mothership/plugins
 
 FROM node:24-bookworm-slim
 # Plugin Manager invokes pnpm directly, including for local tarballs.
@@ -25,6 +30,7 @@ RUN modules="$(npm root -g)/@deepseek-ai/dsh/node_modules" \
 COPY packages/dsh-integration/image/*.mjs /opt/mothership/
 COPY --from=appearance /opt/mothership/appearance /opt/mothership/appearance
 COPY --from=appearance /opt/mothership/resources /opt/mothership/resources
+COPY --from=appearance /opt/mothership/plugins /opt/mothership/plugins
 ENV DSH_HOME=/data/home DSH_AGENTS_HOME=/data/agents
 WORKDIR /opt/mothership
 USER root

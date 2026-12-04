@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer, request } from "node:http";
+import { connect } from "node:net";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { randomBytes, randomUUID } from "node:crypto";
+import { networkInterfaces, tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
+import { marketFixture } from "./plugin-market-fixture.mjs";
+
+const fixtureBundle = process.argv.includes("--browser");
+const browser = fixtureBundle || process.argv.includes("--managed-browser");
+assert.equal(execFileSync("dsh", ["--version"], { encoding: "utf8" }).trim(), "0.2.2-rc.5");
+assert.equal(execFileSync("pnpm", ["--version"], { encoding: "utf8" }).trim(), "11.28.5");
+const home = await mkdtemp(join(tmpdir(), "native-market-"));
+const key = randomBytes(32).toString("base64url");
+const token = randomUUID(),
+  name = "@mothership/dsh-plugins";
+const address = Object.values(networkInterfaces())
+  .flat()
+  .find((item) => item?.family === "IPv4" && !item.internal)?.address;
+assert(address);
+const origin = createServer((req, res) => {
+  if (req.url !== "/api/runtime/manifest" || req.headers.authorization !== "Bearer " + token)
+    return res.writeHead(403).end();
+  res.setHeader("content-type", "application/json");
+  res.end(
+    JSON.stringify({ format: 1, defaultModel: null, models: [], skills: [], directSkillIds: [], mcp: [], agents: [] }),
+  );
+});
+await new Promise((resolve) => origin.listen(0, "127.0.0.1", resolve));
+const relay = spawn("node", ["/opt/mothership/relay.mjs"], {
+  env: {
+    PATH: process.env.PATH,
+    HOME: home,
+    DSH_HOME: home,
+    DSH_AGENTS_HOME: join(home, "agents"),
+    MOTHERSHIP_RELAY_KEY: key,
+    ...(!fixtureBundle && {
+      MOTHERSHIP_RESOURCE_ORIGIN: "http://127.0.0.1:" + origin.address().port,
+      MOTHERSHIP_RESOURCE_TOKEN: token,
+    }),
+  },
+  stdio: "ignore",
+});
+let cookie, proxy;
+const local = (path, options = {}) =>
+  fetch("http://" + address + ":3080" + path, {
+    ...options,
+    headers: {
+      "x-mothership-relay-key": key,
+      ...(cookie && { "x-mothership-dsh-cookie": cookie }),
+      ...options.headers,
+    },
+    signal: AbortSignal.timeout(30_000),
+  });
+async function rpc(method, args) {
+  const rpcId = randomUUID();
+  const res = await local("/api/" + method, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "client-request", rpcId, method, payload: { args } }),
+  });
+  const msg = await res.json();
+  assert.equal(msg.rpcId, rpcId);
+  assert(msg.result.ok, method);
+  return msg.result.value;
+}
+async function graph() {
+  const page = await local("/");
+  const html = await page.text();
+  assert(!html.includes(key) && !html.includes(token));
+  const code = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)]
+    .map((x) => x[1])
+    .find((s) => /^\s*globalThis\["__DSH_BOOT__"\]/.test(s));
+  assert(code);
+  const globals = {};
+  runInNewContext(code, { globalThis: globals }, { timeout: 500 });
+  return globals.__DSH_BOOT__.entries;
+}
+async function until(check, ms = 60_000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await check()) return;
+    await sleep(200);
+  }
+  throw new Error("Timed out waiting for native probe condition");
+}
+try {
+  await until(async () => (await local("/__mothership/ready").catch(() => null))?.status === 204);
+  cookie = (await (await local("/__mothership/session", { method: "POST" })).json()).cookie;
+  if (fixtureBundle) {
+    // The disposable package adds a real bundle layer so we can exercise native hot removal.
+    // The entry under /fixture is built from the same views with an explicit, controlled operations adapter.
+    const pkg = join(home, "package");
+    await mkdir(pkg);
+    await cp("/fixture", pkg, { recursive: true });
+    const manifest = JSON.parse(await readFile(join(pkg, "package.json"), "utf8"));
+    manifest.dsh.bundle = { patch: "./cordis.patch.yml" };
+    await writeFile(join(pkg, "cordis.patch.yml"), JSON.stringify([{ insert: [{ id: "d1-probe-market", name }] }]));
+    await writeFile(join(pkg, "package.json"), JSON.stringify(manifest));
+    const archive = join(home, "market.tgz");
+    execFileSync("tar", ["-czf", archive, "-C", home, "package"]);
+    assert.equal(
+      (await rpc("pluginManager/installBundle", { spec: archive, options: { expected: { name, version: "1.0.0" } } }))
+        .application,
+      "applied",
+    );
+  }
+  const entries = await graph();
+  assert(entries.some((e) => e.id === "@deepseek-ai/dsh-client-ui-plugin-manager"));
+  const entry = entries.find((e) => e.id === name);
+  assert(entry);
+  const res = await local("/" + entry.url.replace(/^\//, ""));
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /window\.__ModuleLoader__\.load/);
+  console.log("PASS native Plugin Manager and market Client in the fixed DSH boot graph.");
+  if (browser) {
+    proxy = createServer((req, res) => {
+      if (req.url.startsWith("/_mothership/plugins/")) return marketFixture(req, res);
+      const upstream = request(
+        { host: "127.0.0.1", port: 3081, path: req.url, method: req.method, headers: req.headers },
+        (reply) => {
+          res.writeHead(reply.statusCode, reply.headers);
+          reply.pipe(res);
+        },
+      );
+      req.on("aborted", () => upstream.destroy());
+      res.on("close", () => upstream.destroy());
+      upstream.on("error", () => res.destroy());
+      req.pipe(upstream);
+    });
+    proxy.on("upgrade", (req, socket, head) => {
+      const upstream = connect(3081, "127.0.0.1", () => {
+        upstream.write(
+          req.method +
+            " " +
+            req.url +
+            " HTTP/1.1\r\n" +
+            req.rawHeaders.reduce((s, v, i) => s + v + (i % 2 ? "\r\n" : ": "), "") +
+            "\r\n",
+        );
+        upstream.write(head);
+        socket.pipe(upstream).pipe(socket);
+      });
+      socket.on("error", () => upstream.destroy());
+      upstream.on("error", () => socket.destroy());
+      socket.on("close", () => upstream.destroy());
+    });
+    await new Promise((resolve) => proxy.listen(3091, "127.0.0.1", resolve));
+    await writeFile("/tmp/d1-probe-session", cookie, { mode: 0o600 });
+    console.log("READY browser proxy, native DSH and controlled member API.");
+    if (fixtureBundle) {
+      await until(
+        () =>
+          readFile("/tmp/d1-probe-withdraw").then(
+            () => true,
+            () => false,
+          ),
+        900_000,
+      );
+      assert.equal((await rpc("pluginManager/removeBundle", { name })).application, "applied");
+      assert(!(await graph()).some((e) => e.id === name));
+      console.log("PASS native removal withdrew the market Client from the boot graph.");
+    }
+    await until(
+      () =>
+        readFile("/tmp/d1-probe-done").then(
+          () => true,
+          () => false,
+        ),
+      240_000,
+    );
+  }
+} finally {
+  proxy?.closeAllConnections();
+  proxy?.close();
+  origin.closeAllConnections();
+  origin.close();
+  if (relay.exitCode === null && relay.signalCode === null) {
+    const exited = once(relay, "exit");
+    relay.kill();
+    await exited;
+  }
+  await rm(home, { recursive: true, force: true });
+}

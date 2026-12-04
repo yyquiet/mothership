@@ -74,6 +74,7 @@
         "elysia": "1.4.28",
       },
       "devDependencies": {
+        "@mothership/plugins": "workspace:*",
         "@mothership/ui": "workspace:*",
       },
     },

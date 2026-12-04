@@ -1,0 +1,113 @@
+import { createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ResourceIcon } from "../resources/view.mjs";
+import { createMarketState } from "./state.mjs";
+
+/** Starts fresh reads when the native connection or visible workbench changes. Unmount invalidates pending replies. */
+export function useMarketView(connection, load) {
+  const [state] = useState(createMarketState);
+  const snapshot = useSyncExternalStore(state.subscribe, state.getSnapshot);
+  useLayoutEffect(() => {
+    const refresh = () => {
+      state.reset();
+      if (!document.hidden && navigator.onLine && connection.generation.getSnapshot()) void state.read("list", load);
+    };
+    refresh();
+    const unsubscribe = connection.generation.subscribe(refresh);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("offline", refresh);
+    window.addEventListener("online", refresh);
+    return () => {
+      unsubscribe();
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("offline", refresh);
+      window.removeEventListener("online", refresh);
+      state.reset();
+    };
+  }, [state, connection, load]);
+  return [state, snapshot];
+}
+
+/** Keeps request failures distinct from a confirmed empty list; reads may be retried in place. */
+export function Feedback({ result, denied, retry }) {
+  const message = denied
+    ? "工作台访问已失效，请重新进入工作台。"
+    : ({
+        loading: "正在读取…",
+        unavailable: "内容已下架或当前工作台无权访问。",
+        error: "读取失败，请稍后重试。",
+      }[result?.status] ?? "正在等待工作台连接。");
+  return h(
+    "div",
+    { className: "mp-feedback", role: "status" },
+    message,
+    !denied && ["error", "unavailable"].includes(result?.status) && h(Button, { onClick: retry }, "重试"),
+  );
+}
+
+/** Button within the scoped market surface. */
+export function Button({ children, primary, ...props }) {
+  return h("button", { type: "button", className: primary ? "mp-primary" : undefined, ...props }, children);
+}
+
+/** Accessible native modal with built-in focus restoration, focus trap and Escape handling. */
+export function Dialog({ title, close, busy, confirm, children, footer }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  return h(
+    "dialog",
+    {
+      className: "ms-plugin-market mp-dialog " + (confirm ? "mp-confirm" : "mp-drawer"),
+      ref,
+      "aria-label": title,
+      onCancel: (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!busy) close();
+      },
+      onKeyDown: (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!busy) close();
+        }
+      },
+      onClick: (event) => {
+        if (!busy && event.target === ref.current) close();
+      },
+    },
+    h(
+      "div",
+      { className: "mp-frame" },
+      h(
+        "header",
+        null,
+        h("h2", null, title),
+        h(Button, { disabled: busy, onClick: close, "aria-label": "关闭" }, h(ResourceIcon, { name: "close" })),
+      ),
+      h("section", { className: "mp-body" }, children),
+      footer && h("footer", null, footer),
+    ),
+  );
+}
+
+/** Human-readable labels for immutable version availability and last observed installation reports. */
+export const reasonLabel = {
+  allowed: "可用",
+  withdrawn: "已下架",
+  unavailable: "版本不可用",
+  organization: "组织未获授权",
+  dependency: "企业资源依赖不可用",
+  identity: "工作台身份失效",
+};
+export const observedLabel = {
+  missing: "未安装",
+  disabled: "已停用",
+  running: "运行中",
+  "restart-required": "需要重启",
+  failed: "失败",
+  unknown: "未知",
+};

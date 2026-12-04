@@ -17,11 +17,12 @@ export const pluginCompatibility = Object.freeze({
   clientGraph: Object.freeze(image.clientGraph),
   clientSeeds: Object.freeze(image.clientSeeds),
   profileRows: Object.freeze(image.profileRows.map((row) => Object.freeze(row))),
-  reservedPackages: Object.freeze([...reservedPackages, "@mothership/dsh-resources", "@mothership/dsh-appearance"]),
+  reservedPackages: Object.freeze([...reservedPackages, "@mothership/dsh-resources", "@mothership/dsh-appearance", "@mothership/dsh-plugins"]),
   reservedRows: Object.freeze([
     "mothership-appearance",
     "mothership-managed-resources",
     "mothership-resource-viewer",
+    "mothership-plugin-market",
     "plugin-manager",
     "tool-plugin-manager",
     "ui-plugin-manager",

@@ -1,0 +1,105 @@
+import { createElement as h, useLayoutEffect, useRef, useState } from "react";
+import { Button, Dialog, Feedback, useMarketView } from "../view.mjs";
+
+const statuses = { pending: "待审核", published: "已发布", rejected: "已驳回", withdrawn: "已撤回" };
+
+/** Author-only browser records. A packaging extension may contribute its project form above the list. */
+export function Submissions({ api, connection, AuthorForm }) {
+  const [state, snapshot] = useMarketView(connection, api.submissions);
+  const [id, setId] = useState(null);
+  const [confirm, setConfirm] = useState(false);
+  const submitting = useRef(false);
+  const list = snapshot.list,
+    detail = snapshot.detail,
+    row = detail?.data;
+  const close = () => {
+    setId(null);
+    setConfirm(false);
+    state.clear("detail");
+    state.clear("withdraw");
+  };
+  const refresh = () => {
+    close();
+    void state.read("list", api.submissions);
+  };
+  const open = (key) => {
+    setId(key);
+    void state.read("detail", (s) => api.submission(key, s));
+  };
+  useLayoutEffect(() => {
+    if (list?.status !== "ready") {
+      setId(null);
+      setConfirm(false);
+    }
+  }, [list]);
+  const withdraw = async () => {
+    if (submitting.current) return;
+    submitting.current = true;
+    try {
+      await state.read("withdraw", (signal) => api.withdraw(row, signal));
+      if (state.getSnapshot().withdraw?.status === "ready") refresh();
+    } finally {
+      submitting.current = false;
+    }
+  };
+  const busy = snapshot.withdraw?.status === "loading";
+  return h(
+    "section",
+    { className: "ms-plugin-market" },
+    AuthorForm && !snapshot.denied && h(AuthorForm, { api, onSubmitted: refresh }),
+    list?.status !== "ready"
+      ? h(Feedback, { result: list, denied: snapshot.denied, retry: refresh })
+      : h(
+          "div",
+          null,
+          h("div", { className: "mp-tools" }, h("h3", null, "投稿记录"), h(Button, { onClick: refresh }, "刷新")),
+          !list.data.length && h("p", { className: "mp-feedback" }, "暂无投稿记录。"),
+          list.data.map((row) =>
+            h(
+              "article",
+              { key: row.id, className: "mp-record" },
+              h("div", null, h("strong", null, row.name), h("p", null, row.packageName, " · v", row.packageVersion)),
+              h("span", null, statuses[row.status]),
+              h(Button, { onClick: () => open(row.id) }, "查看投稿"),
+            ),
+          ),
+        ),
+    id &&
+      list?.status === "ready" &&
+      h(
+        Dialog,
+        { title: "投稿详情", close, busy },
+        !row
+          ? h(Feedback, { result: detail, retry: () => open(id) })
+          : h(
+              "div",
+              null,
+              h("h3", null, row.name),
+              h("p", null, row.packageName, " · v", row.packageVersion),
+              h("p", null, "状态 · ", statuses[row.status]),
+              h("p", null, "提交时间 · ", new Date(row.submittedAt).toLocaleString("zh-CN")),
+              h("h3", null, "更新说明"),
+              h("p", null, row.notes || "无更新说明"),
+              row.reason && h("p", null, "审核意见 · ", row.reason),
+              row.status === "pending" && h(Button, { onClick: () => setConfirm(true) }, "撤回投稿"),
+            ),
+        confirm &&
+          row &&
+          h(
+            Dialog,
+            {
+              title: "撤回投稿",
+              confirm: true,
+              busy,
+              close: () => setConfirm(false),
+              footer: [
+                h(Button, { key: "cancel", disabled: busy, onClick: () => setConfirm(false) }, "取消"),
+                h(Button, { key: "submit", primary: true, disabled: busy, onClick: withdraw }, "确认撤回"),
+              ],
+            },
+            h("p", null, "撤回 ", row.name, " v", row.packageVersion, " 的待审版本？"),
+            snapshot.withdraw?.status === "error" && h("p", { role: "alert" }, "撤回失败，请关闭并刷新投稿状态。"),
+          ),
+      ),
+  );
+}

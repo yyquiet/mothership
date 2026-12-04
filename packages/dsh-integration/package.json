@@ -9,6 +9,7 @@
     "./plugin-compatibility": "./plugin-compatibility.ts"
   },
   "devDependencies": {
+    "@mothership/plugins": "workspace:*",
     "@mothership/ui": "workspace:*"
   },
   "dependencies": {

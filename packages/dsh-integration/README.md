@@ -65,6 +65,16 @@ cmp /tmp/mothership-plugin-image-catalog.json packages/dsh-integration/plugin-im
 
 固定版本的浏览器扩展槽是 `plugins.tab` 和 `plugins.detail.actions`。前者提供 `install`、`update` 和 `openPackage`，后者接收 `subject`，可按 bundle、row 或官方 item 决定是否渲染。另用真实浏览器验证了夹具标签页与详情动作，原生停用后两者从当前页面撤销。
 
+## 企业插件目录
+
+受管工作台通过 `mothership-plugin-market` 行加载 `@mothership/dsh-plugins`。「企业插件」「我的投稿」属于原生插件页的 `plugins.tab`。目录支持搜索、精确版本详情、更新说明和下架记录。作者可查看和撤回本人的待审投稿。客户端使用 DSH 提供的 React 与渲染器，深浅色跟随原生主题。撤销扩展时，DSH 注销插槽并移除局部样式。
+
+浏览器从 `/_mothership/plugins` 读取服务端授权后的版本和本工作台最近安装回报。首次成功读取会固定网关返回的 `x-mothership-plugin-binding`。后续请求携带相同值；在同一域名重新交接至其他账号、成员或实例后，网关在分发前拒绝旧页面请求。工作台仍按原始登录会话独立验权。
+
+`image/plugins/client.mjs` 的 `registerMarket(ctx, { AuthorForm, actions })` 显式装配可选作者组件与受管操作。安装确认复核精确版本，再以资源 ID、版本 ID、摘要和操作 ID 调用 `actions.install`。受管 bundle 详情通过 `plugins.detail.actions` 将原生包引用交给 `actions.resolveManaged`，有本地账本匹配时才显示状态和可选的 `actions.Controls`。当前镜像装配目录和作者记录，安装动作及项目打包入口随各自的 Host 服务装配。
+
+在前述固定镜像、内部网络和只读 `/probe` 测试目录中运行 `node /probe/runtime-plugin-market.mjs` 可验证生产 overlay、原生客户端启动图与模块加载。`--managed-browser` 打开生产扩展与受控浏览器 API 的核查窗口。`--browser` 使用临时 bundle 检查安装确认接缝和热卸载，先用 `node packages/dsh-integration/__tests__/build-plugin-market-fixture.mjs <临时目录>` 生成夹具，把输出只读挂到容器的 `/fixture`。出现 READY 后执行 `node packages/dsh-integration/__tests__/open-plugin-market-browser.mjs <探针容器名>`，用返回的 agent-browser 会话核验。夹具模式在容器内创建 `/tmp/d1-probe-withdraw` 触发原生卸载。完成后在容器内创建 `/tmp/d1-probe-done`，结束客户端转发并清理专属网络和镜像。
+
 ## 外观插件
 
 外观插件 `@mothership/dsh-appearance` 从 `@mothership/ui` 的公开主题和品牌数据构建，经 DSH 原生客户端模块加载。主题服务覆盖配色和基础几何，具名插槽替换侧栏及首页标识，`data-slot` 限定侧栏文字与交互色；不修改 DSH 包文件，不另建会话界面，不移动原生折叠按钮。浅色使用暖白主区、白色面板；深色复用控制台的炭灰主区、灰色面板和输入区，侧栏均保持深绿。浏览器沿用 DSH 保存的浅色、深色或系统偏好，原生代码和终端维持对应模式的专用配色。卸载插件撤回颜色覆盖、局部样式、品牌和 favicon。首屏通过官方 `webserver/index-inject` 扩展事件衔接主题及加载屏，控制层网关不改写 HTML。

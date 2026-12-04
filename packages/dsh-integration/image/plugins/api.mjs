@@ -1,0 +1,96 @@
+import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
+
+const uuid = (value) => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
+const strings = (row, fields) => row && fields.every((key) => typeof row[key] === "string");
+const list = (check) => (rows) => Array.isArray(rows) && rows.every(check);
+const metadata = (row) =>
+  strings(row, ["name", "packageName", "packageVersion", "publishedAt"]) &&
+  uuid(row.resourceId) &&
+  uuid(row.versionId) &&
+  typeof row.current === "boolean" &&
+  (row.notes === null || typeof row.notes === "string");
+const detail = (row) =>
+  metadata(row) &&
+  /^[a-f0-9]{64}$/.test(row.definition?.sha256) &&
+  strings(row.definition, ["description", "dshRange"]) &&
+  row.definition.packageName === row.packageName &&
+  row.definition.packageVersion === row.packageVersion;
+const reasons = ["allowed", "unavailable", "organization", "dependency", "identity", "withdrawn"];
+const submission = (row) =>
+  strings(row, ["name", "packageName", "packageVersion", "submittedAt", "notes"]) &&
+  uuid(row.id) &&
+  ["pending", "published", "rejected", "withdrawn"].includes(row.status) &&
+  (row.reason === null || typeof row.reason === "string") &&
+  Number.isSafeInteger(row.revision) &&
+  row.revision >= 1;
+const receipt = (row) =>
+  row?.source === "workspace-report" &&
+  uuid(row.resourceId) &&
+  (row.versionId === null || uuid(row.versionId)) &&
+  ["missing", "disabled", "running", "restart-required", "failed", "unknown"].includes(row.observed) &&
+  ["allowed", "denied", "unknown"].includes(row.policy) &&
+  typeof row.userEnabled === "boolean";
+const versionPath = (id) => "/catalog/" + encodeURIComponent(id) + "/versions";
+
+/** Uses the original browser handoff. The first verified scope is pinned for the lifetime of the Client contribution. */
+export function createMarketApi(fetcher = fetch) {
+  let binding;
+  async function read(path, signal, validate, body) {
+    const headers = new Headers({ Accept: "application/json" });
+    if (binding) headers.set(pluginBrowserBindingHeader, binding);
+    if (body) {
+      if (!binding) throw { status: 401 };
+      headers.set("Content-Type", "application/json");
+    }
+    const response = await fetcher(pluginBrowserPath + path, {
+      method: body ? "POST" : "GET",
+      headers,
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      signal,
+      body: body && JSON.stringify(body),
+    });
+    if (!response.ok) throw { status: response.status };
+    const tag = response.headers.get(pluginBrowserBindingHeader);
+    if (!tag || (binding && binding !== tag)) throw { status: 401 };
+    if (response.headers.get("content-type")?.split(";")[0] !== "application/json") throw { invalid: true };
+    const data = await response.json();
+    signal?.throwIfAborted();
+    if (binding && binding !== tag) throw { status: 401 };
+    if (!validate(data)) throw { invalid: true };
+    binding = tag;
+    return data;
+  }
+  return {
+    catalog: (signal) =>
+      read(
+        "/catalog",
+        signal,
+        list((row) => detail(row) && row.current && row.withdrawnAt === null),
+      ),
+    installed: (signal) => read("/installed", signal, list(receipt)),
+    history: (id, signal) =>
+      read(
+        versionPath(id),
+        signal,
+        list((row) => metadata(row) && row.resourceId === id && reasons.includes(row.reason)),
+      ),
+    version: (id, version, signal) =>
+      read(
+        versionPath(id) + "/" + encodeURIComponent(version),
+        signal,
+        (row) => detail(row) && row.resourceId === id && row.versionId === version && row.withdrawnAt === null,
+      ),
+    submissions: (signal) => read("/submissions", signal, list(submission)),
+    submission: (id, signal) =>
+      read("/submissions/" + encodeURIComponent(id), signal, (row) => submission(row) && row.id === id),
+    withdraw: (row, signal) =>
+      read(
+        "/submissions/" + encodeURIComponent(row.id) + "/withdraw",
+        signal,
+        (result) => submission(result) && result.id === row.id && result.status === "withdrawn",
+        { revision: row.revision },
+      ),
+  };
+}

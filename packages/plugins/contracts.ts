@@ -90,6 +90,9 @@ export type PluginInstallation = {
 /** Reserved browser gateway namespace for the managed workspace plugin center. */
 export const pluginBrowserPath = "/_mothership/plugins";
 
+/** Optional browser precondition binding a plugin view to the same proven workbench identity. */
+export const pluginBrowserBindingHeader = "x-mothership-plugin-binding";
+
 /** Fields the author confirms before any Host upload. */
 export interface PluginUploadIntent {
   resourceId: string | null;

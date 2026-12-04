@@ -100,12 +100,17 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
       });
     expect((await post({ cookie })).status).toBe(403);
     expect((await post({ ...headers, authorization: "Bearer runtime" })).status).toBe(401);
-    expect((await post({ ...headers, cookie })).status).toBe(200);
+    const first = await post({ ...headers, cookie });
+    expect(first.status).toBe(200);
+    const binding = first.headers.get("x-mothership-plugin-binding");
+    expect(binding).toBeTruthy();
     const proof = proofs[0]!;
     expect(proof.proofId).not.toContain(cookie);
     expect(await bench.verifyPluginProof(proof)).toBe(true);
     expect(await bench.verifyPluginProof({ ...proof, workspaceId: crypto.randomUUID() })).toBe(false);
     activeUser = "other";
+    expect((await post({ ...headers, cookie, "x-mothership-plugin-binding": binding! })).status).toBe(401);
+    expect(proofs).toHaveLength(1);
     expect(await bench.verifyPluginProof(proof)).toBe(false);
     activeUser = null;
     expect(await bench.verifyPluginProof(proof)).toBe(false);
