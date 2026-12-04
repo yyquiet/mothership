@@ -2,6 +2,8 @@ import { createSkillsModule } from "@mothership/skills";
 import { pluginAgentFixture } from "./plugin-agent-fixture";
 import { expect, test } from "bun:test";
 import { createS3ObjectStore } from "@mothership/oss";
+import type { PluginDefinition } from "@mothership/plugins/contracts";
+import type { SystemPublicationEvent, SystemResourceEntry } from "@mothership/publications/contracts";
 import { withRustfs } from "./rustfs-fixture";
 import { catalogFixture, testUrl } from "./plugin-catalog-fixture";
 
@@ -37,6 +39,91 @@ test.skipIf(!testUrl)(
     ]) {
       expect((await call(suffix!, method, { revision: await f.revision() })).status).toBe(404);
     }
+  },
+  30000,
+);
+
+test.skipIf(!testUrl)(
+  "grant, enable and version writes preserve independent state and reject stale and unprivileged requests",
+  async () => {
+    await using f = await catalogFixture();
+    const path = "/api/plugins/" + f.entry.id;
+    const read = async (): Promise<SystemResourceEntry<PluginDefinition>> => (await f.request(f.app, path, { cookie: f.cookie })).json();
+    const write = (method: string, suffix: string, body: unknown, cookie?: string) =>
+      f.request(f.app, path + suffix, { method, body, cookie });
+    const current = await read();
+    const draft = await f.store.saveDraft(f.actor, current.id, {
+      name: current.name, definition: { ...f.definition, packageVersion: "1.1.0" }, revision: current.revision,
+    });
+    const v2 = await f.store.publishDraft(f.actor, current.id, draft.revision);
+    const initial = await read();
+    const versionPath = `/versions/${v2.id}`;
+    const orgAdminEmail = `org-admin-${crypto.randomUUID()}@example.test`;
+    const password = "unique integration password";
+    const invite = await f.request(f.identity.plugin, `/api/organizations/${f.scope.organizationId}/invitations`, {
+      cookie: f.cookie, body: { email: orgAdminEmail, role: "admin" },
+    });
+    expect(invite.ok).toBe(true);
+    const { token } = await invite.json();
+    const accepted = await f.request(f.identity.plugin, "/api/invitations/accept", { body: { token, name: "Org admin", password } });
+    expect(accepted.ok).toBe(true);
+    const signedIn = await f.request(f.identity.plugin, "/api/auth/sign-in/email", { body: { email: orgAdminEmail, password } });
+    expect(signedIn.ok).toBe(true);
+    const orgAdmin = signedIn.headers.getSetCookie().map((line) => line.split(";")[0]).join("; ");
+    const member = await f.signInMember();
+    for (const [method, suffix, input] of [
+      ["PATCH", "/organizations", { organizationIds: null }], ["PATCH", "/enabled", { enabled: false }],
+      ["DELETE", versionPath, {}], ["POST", versionPath + "/restore", {}],
+    ] as const) {
+      for (const [cookie, status] of [[undefined, 401], [member, 403], [orgAdmin, 403]] as const) {
+        expect((await write(method, suffix, { ...input, revision: initial.revision }, cookie)).status).toBe(status);
+      }
+    }
+    expect(await read()).toEqual(initial);
+
+    const grant = (organizationIds: string[] | null, revision: number) => write("PATCH", "/organizations", { organizationIds, revision }, f.cookie);
+    const enable = (enabled: boolean, revision: number) => write("PATCH", "/enabled", { enabled, revision }, f.cookie);
+    expect((await enable(false, initial.revision)).status).toBe(200);
+    const disabled = await read();
+    expect((await grant(null, initial.revision)).status).toBe(409);
+    expect(await read()).toEqual(disabled);
+    expect((await grant(null, disabled.revision)).status).toBe(200);
+    const granted = await read();
+    expect(granted).toMatchObject({ enabled: false, organizationIds: null, currentVersionId: v2.id, versions: initial.versions });
+    expect(await (await f.runtimeRequest("/catalog")).json()).toEqual([]);
+    expect((await enable(true, disabled.revision)).status).toBe(409);
+    expect((await enable(true, granted.revision)).status).toBe(200);
+    const enabled = await read();
+    expect(await (await f.runtimeRequest("/catalog")).json()).toMatchObject([{ versionId: v2.id }]);
+
+    expect((await write("DELETE", versionPath, { revision: granted.revision }, f.cookie)).status).toBe(409);
+    expect((await write("DELETE", versionPath, { revision: enabled.revision }, f.cookie)).status).toBe(200);
+    const withdrawn = await read();
+    expect(withdrawn).toMatchObject({ enabled: true, organizationIds: null, currentVersionId: v2.id,
+      versions: [{ id: v2.id, withdrawnAt: expect.any(String) }, { id: f.v1.id, withdrawnAt: null }] });
+    expect(await (await f.runtimeRequest("/catalog")).json()).toEqual([]);
+    expect((await f.runtimeRequest(`/catalog/${initial.id}/versions/${f.v1.id}`)).status).toBe(200);
+    expect((await enable(false, withdrawn.revision)).status).toBe(200);
+    const held = await read();
+    expect((await write("POST", versionPath + "/restore", { revision: withdrawn.revision }, f.cookie)).status).toBe(409);
+    expect((await write("POST", versionPath + "/restore", { revision: held.revision }, f.cookie)).status).toBe(200);
+    const restored = await read();
+    expect(restored).toMatchObject({ enabled: false, organizationIds: null, currentVersionId: v2.id, versions: initial.versions });
+    expect((await grant([f.scope.organizationId], restored.revision)).status).toBe(200);
+    expect(await read()).toMatchObject({ enabled: false, organizationIds: [f.scope.organizationId], currentVersionId: v2.id, versions: initial.versions });
+    expect(await (await f.runtimeRequest("/catalog")).json()).toEqual([]);
+
+    const history: SystemPublicationEvent[] = await (await f.request(f.app, path + "/history", { cookie: f.cookie })).json();
+    expect(history.filter(({ operation }) => ["organizations", "enabled", "withdraw", "restore"].includes(operation))
+      .map(({ operation, versionId, details }) => ({ operation, versionId, details }))).toMatchObject([
+      { operation: "organizations", details: { actorEmail: f.actor.email, organizationIds: [f.scope.organizationId] } },
+      { operation: "restore", versionId: v2.id, details: { actorEmail: f.actor.email, versionNumber: 2 } },
+      { operation: "enabled", details: { enabled: false } },
+      { operation: "withdraw", versionId: v2.id, details: { actorEmail: f.actor.email, versionNumber: 2 } },
+      { operation: "enabled", details: { enabled: true } },
+      { operation: "organizations", details: { actorEmail: f.actor.email, organizationIds: null } },
+      { operation: "enabled", details: { enabled: false } },
+    ]);
   },
   30000,
 );

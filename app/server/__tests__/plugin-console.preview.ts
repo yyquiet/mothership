@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { PluginApprovalInput, PluginDefinition, PluginRejectionInput, PluginSubmission } from "@mothership/plugins/contracts";
 import type { SystemPublicationEvent, SystemResourceEntry, SystemVersion } from "@mothership/publications/contracts";
+import type { SkillDefinition, SkillManifest } from "@mothership/skills/contracts";
 
 type Entry = SystemResourceEntry<PluginDefinition>;
 type Version = SystemVersion<PluginDefinition>;
-const scenarios = ["update", "reject-failure", "publish-failure", "conflict", "first", "member", "org-admin"] as const;
+const scenarios = ["update", "reject-failure", "publish-failure", "conflict", "first", "member", "org-admin", "management", "action-failure"] as const;
 type Scenario = typeof scenarios[number];
 const id = () => crypto.randomUUID();
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -16,6 +17,8 @@ const author = { id: id(), email: "author@preview.invalid", name: "林可", plat
 const team = { id: id(), name: "产品研发部", active: true };
 const support = { id: id(), name: "客户支持部", active: true };
 const pendingId = id(), resourceId = id(), workspaceId = id();
+const skillId = id();
+const skillVersionId = id();
 const name = "工作周报助手", packageName = "@team/weekly-helper";
 const markdown = "# 工作周报\n\n按照进展、问题和计划整理。\n\n<script>document.body.dataset.executed = 'bad'</script>\n\n[不可信链接](javascript:alert(1))";
 const oldContents = { "package.json": JSON.stringify({ name: packageName, version: "1.0.0" }, null, 2),
@@ -48,7 +51,18 @@ function seed(scenario: Scenario) {
     revision: 6, currentVersionId: old.id, updatedAt: old.publishedAt, draft: null, versions: [old] };
   const previous = first ? [] : [{ ...submission, id: id(), artifactId: old.definition.artifactId, packageVersion: old.definition.packageVersion,
     notes: old.notes!, definition: old.definition, submittedAt: old.publishedAt, status: "published" as const, publishedVersionId: old.id }];
-  return { entry, submission, previous, contents, injected: false,
+  if (entry && (scenario === "management" || scenario === "action-failure")) {
+    const current: Version = { id: id(), resourceId, number: 2, name, definition: candidate, notes: submission.notes, publishedAt: at, withdrawnAt: null };
+    entry.organizationIds = null;
+    entry.currentVersionId = current.id;
+    entry.versions.unshift(current);
+    previous.push({ ...submission, id: id(), status: "published", publishedVersionId: current.id });
+  }
+  const skill: SystemResourceEntry<SkillManifest, SkillDefinition> = { id: skillId, kind: "skill", key: "weekly-summary", name: "周报整理 Skill",
+    revision: 6, enabled: true, organizationIds: null, currentVersionId: skillVersionId, updatedAt: at, draft: null,
+    versions: [{ id: skillVersionId, resourceId: skillId, number: 1, name: "周报整理 Skill", publishedAt: at, withdrawnAt: null, notes: null,
+      definition: { description: "按周整理团队进展。", instructions: "按模块总结本周进展。" } }] };
+  return { entry, submission, previous, contents, skill, injected: false, history: [] as SystemPublicationEvent[],
     receipts: new Map<string, { body: unknown; reply: Version | PluginSubmission }>(),
     requests: [] as { method: string; path: string; account?: string; body?: unknown }[] };
 }
@@ -67,12 +81,26 @@ function publish({ entry, submission }: typeof state) {
   return version;
 }
 
+/** Records a management change after the request has passed the revision guard. */
+function managementChange(entry: Entry, operation: SystemPublicationEvent["operation"], versionId: string | null,
+  details: Omit<NonNullable<SystemPublicationEvent["details"]>, "actorEmail">) {
+  entry.revision++;
+  entry.updatedAt = new Date().toISOString();
+  state.history.unshift({ id: id(), resourceId: entry.id, versionId, userId: admin.userId, operation, at: entry.updatedAt,
+    details: { ...details, actorEmail: admin.email } });
+}
+
 const api = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const { pathname, search, searchParams } = new URL(request.url);
   const method = request.method;
   if (pathname === "/api/__plugin-preview" && method === "POST") {
     const advance = searchParams.get("advance");
     if (advance === "publish" && state.submission.status === "pending") return json(publish(state));
+    if (advance === "grant" && state.entry) {
+      state.entry.organizationIds = [support.id];
+      managementChange(state.entry, "organizations", null, { organizationIds: state.entry.organizationIds });
+      return json(state.entry);
+    }
     const next = searchParams.get("scenario") as Scenario;
     if (!scenarios.includes(next)) return failure(422, "unknown-scenario");
     scenario = next;
@@ -80,7 +108,8 @@ const api = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     return json({ scenario });
   }
   if (pathname === "/api/__plugin-preview" && method === "GET") return json({ scenario, requests: state.requests,
-    status: state.submission.status, resourceRevision: state.entry?.revision, enabled: state.entry?.enabled, organizationIds: state.entry?.organizationIds });
+    status: state.submission.status, resourceRevision: state.entry?.revision, enabled: state.entry?.enabled, organizationIds: state.entry?.organizationIds,
+    currentVersionId: state.entry?.currentVersionId, versions: state.entry?.versions.map(({ id, definition, withdrawnAt }) => ({ id, packageVersion: definition.packageVersion, withdrawnAt })) });
   const actor = scenario === "member" || scenario === "org-admin" ? { userId: author.id, name: author.name, email: author.email, platformAdmin: false } : admin;
   if (pathname === "/api/me") return json(actor);
   if (pathname === "/api/account-sessions") return json([]);
@@ -91,17 +120,54 @@ const api = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   if (pathname.endsWith("/sandboxes")) return json([]);
   if (pathname === "/api/users") return json([author]);
   if (pathname.startsWith("/api/plugins") && !actor.platformAdmin) return failure(403, "admin-required");
-  const body = method === "POST" ? await request.json() : undefined;
+  const body = ["POST", "PATCH", "DELETE"].includes(method) ? await request.json() : undefined;
   state.requests.push({ method, path: pathname + search, account, body });
   const { entry, submission } = state;
+  if (method === "GET" && pathname === "/api/skills") return json([state.skill]);
+  if (method === "POST" && pathname === `/api/skills/${skillId}/impact`) return json([]);
+  if (method === "PATCH" && pathname === `/api/skills/${skillId}/organizations`) {
+    if (body?.revision !== state.skill.revision) return failure(409, "revision-changed");
+    state.skill = { ...state.skill, organizationIds: body.organizationIds, revision: state.skill.revision + 1 };
+    return json(state.skill);
+  }
   if (pathname === "/api/plugins") return json(entry ? [entry] : []);
   if (pathname === "/api/plugins/submissions") return json([submission, ...state.previous]);
   if (pathname === `/api/plugins/submissions/${submission.id}`) return json(submission);
   if (pathname === `/api/plugins/${resourceId}` && entry) return json(entry);
-  if (pathname === `/api/plugins/${resourceId}/history` && entry) return json(entry.versions.map(version => ({
+  if (pathname === `/api/plugins/${resourceId}/history` && entry) return json([...state.history, ...entry.versions.map(version => ({
     id: version.id, resourceId, versionId: version.id, userId: admin.userId, operation: "publish", at: version.publishedAt,
     details: { actorEmail: admin.email, versionNumber: version.number },
-  } satisfies SystemPublicationEvent)));
+  } satisfies SystemPublicationEvent))]);
+  if (entry && (method === "PATCH" || method === "DELETE" || method === "POST") && pathname.startsWith(`/api/plugins/${resourceId}/`)) {
+    const path = pathname.slice(`/api/plugins/${resourceId}`.length);
+    const grant = method === "PATCH" && path === "/organizations";
+    const enable = method === "PATCH" && path === "/enabled";
+    const version = method === "PATCH" ? undefined
+      : entry.versions.find(({ id }) => path === `/versions/${id}${method === "POST" ? "/restore" : ""}`);
+    if (!grant && !enable && !version) return failure(404, "not-found");
+    if (grant && body?.organizationIds !== null && (!Array.isArray(body?.organizationIds) ||
+      !body.organizationIds.every((org: unknown) => org === team.id || org === support.id))) return failure(422, "invalid-organization");
+    if (enable && typeof body?.enabled !== "boolean") return failure(422, "invalid-enabled");
+    if (Object.keys(body ?? {}).length !== (grant || enable ? 2 : 1)) return failure(422, "invalid-management-input");
+    await Bun.sleep(1000);
+    if (state.entry !== entry || body?.revision !== entry.revision) return json({ error: "资源修订已变化" }, 409);
+    if (!grant && scenario === "action-failure" && !state.injected) {
+      state.injected = true;
+      return json({ error: "发布服务暂不可用" }, 503);
+    }
+    if (grant) {
+      entry.organizationIds = body.organizationIds;
+      managementChange(entry, "organizations", null, { organizationIds: entry.organizationIds });
+    } else if (enable) {
+      entry.enabled = body.enabled;
+      managementChange(entry, "enabled", null, { enabled: entry.enabled });
+    } else if (version) {
+      const withdraw = method === "DELETE";
+      version.withdrawnAt = withdraw ? new Date().toISOString() : null;
+      managementChange(entry, withdraw ? "withdraw" : "restore", version.id, { versionNumber: version.number });
+    }
+    return json(version ?? entry);
+  }
   const requestedVersion = entry?.versions.find(version => pathname === `/api/plugins/${resourceId}/versions/${version.id}/file`);
   if (pathname === `/api/plugins/submissions/${submission.id}/file` || requestedVersion) {
     const files = requestedVersion?.definition.files ?? submission.definition.files;

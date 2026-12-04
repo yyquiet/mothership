@@ -1,12 +1,13 @@
 import { Alert, Button, Empty, Select, Space, Spin, Table, Tabs, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { OrganizationScope, ResourceHistory } from "@mothership/publications/web";
+import { OrganizationGrantDrawer, OrganizationScope, ResourceHistory } from "@mothership/publications/web";
 import { PageHeader, TableDateTime, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import type { PluginSubmission } from "../contracts";
+import { PluginAvailabilityDialog } from "./actions";
 import { PluginDetailDrawer, PluginPublicationStatus } from "./detail";
 import { PluginReviewDrawer } from "./review";
-import { currentPluginVersion, pluginAdminApi, pluginPath, submissionsPath, type PluginEntry } from "./resource";
+import { currentPluginVersion, pluginAdminApi, pluginPath, submissionsPath, type PluginAvailabilityAction, type PluginEntry } from "./resource";
 import "./plugins.css";
 
 type Overlay = { type: "review" | "detail"; id: string } | { type: "history" };
@@ -30,6 +31,8 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
   const client = useQueryClient();
   const [tab, setTab] = useState("published");
   const [overlay, setOverlay] = useState<Overlay>();
+  const [grant, setGrant] = useState<PluginEntry>();
+  const [confirmation, setConfirmation] = useState<{ entry: PluginEntry; action: PluginAvailabilityAction }>();
   const entries = useQuery({ queryKey: [pluginPath], queryFn: ({ signal }) => plugins.entries(signal) });
   const submissions = useQuery({ queryKey: [submissionsPath], queryFn: ({ signal }) => plugins.submissions(signal) });
   const users = useQuery({ queryKey: ["users"], enabled: !!submissions.data?.length,
@@ -38,6 +41,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
     queryFn: ({ signal }) => api<DirectoryRow[]>("/api/organizations", "GET", undefined, signal) });
   const detail = useQuery({ queryKey: [pluginPath, overlay?.type === "detail" ? overlay.id : null], enabled: overlay?.type === "detail",
     queryFn: ({ signal }) => plugins.entry(overlay?.type === "detail" ? overlay.id : "", signal) });
+  const shown = detail.data;
   const pending = submissions.data?.filter(row => row.status === "pending") ?? [];
   const authorsByVersion = new Map(submissions.data?.filter(row => row.publishedVersionId)
     .map(row => [row.publishedVersionId, row.authorId]));
@@ -52,9 +56,16 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
   const close = () => setOverlay(undefined);
   const openDetail = (id: string) => setOverlay({ type: "detail", id });
   const openReview = (id: string) => setOverlay({ type: "review", id });
+  const refresh = () => client.invalidateQueries({ queryKey: [pluginPath] });
+  function closeGrant() {
+    setGrant(undefined);
+    // A dismissed conflict must not reopen on the same stale revision.
+    const listed = client.getQueryData<PluginEntry[]>([pluginPath])?.find(entry => entry.id === grant?.id);
+    if (grant && listed?.revision === grant.revision) void refresh();
+  }
   async function refreshLists() {
     await Promise.all([
-      client.invalidateQueries({ queryKey: [pluginPath] }),
+      refresh(),
       client.invalidateQueries({ queryKey: [submissionsPath], exact: true }),
     ]);
   }
@@ -85,7 +96,13 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
             { title: "上架状态", width: 150, render: (_, entry) => <PluginPublicationStatus entry={entry}/> },
             { title: "组织授权", width: 136, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
             { title: "发布时间", width: 120, render: (_, entry) => <TableDateTime value={currentPluginVersion(entry)?.publishedAt}/> },
-            { title: "操作", width: 80, fixed: "right", render: (_, entry) => <Button type="link" onClick={() => openDetail(entry.id)}>查看</Button> },
+            { title: "操作", width: 175, fixed: "right", render: (_, entry) => <Space size={8} wrap>
+              <Button type="link" onClick={() => openDetail(entry.id)}>查看</Button>
+              <Button type="link" onClick={() => setGrant(entry)}>授权</Button>
+              <Button type="link" danger={entry.enabled} onClick={() => setConfirmation({ entry, action: { type: entry.enabled ? "disable" : "enable" } })}>
+                {entry.enabled ? "停用" : "上架"}
+              </Button>
+            </Space> },
           ]}/>
         {Boolean(entries.data?.length) && <Typography.Text type="secondary">明确失权后，受管插件在工作台下一次成功同步时停用，已安装文件保留。</Typography.Text>}
       </div> },
@@ -108,12 +125,19 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
     ]}/>
     {overlay?.type === "review" && <PluginReviewDrawer key={overlay.id} id={overlay.id} api={api} authorName={authorName}
       organizationName={organizationName} onClose={close} onChanged={refreshLists} onPublished={() => { close(); setTab("published"); }}/>}
-    {overlay?.type === "detail" && (detail.isSuccess ? <PluginDetailDrawer open key={overlay.id} api={api} entry={detail.data}
-      author={releaseAuthor(detail.data)} onClose={close}/>
+    {overlay?.type === "detail" && (shown ? <PluginDetailDrawer open={grant === undefined} key={overlay.id} api={api} entry={shown}
+      author={releaseAuthor(shown)} onClose={close}
+      actions={<Button onClick={() => setGrant(shown)}>组织授权</Button>}
+      versionActions={version => <Button type="link" danger={!version.withdrawnAt}
+        onClick={() => setConfirmation({ entry: shown, action: { type: version.withdrawnAt ? "restore" : "withdraw", version } })}>
+        {version.withdrawnAt ? "恢复版本" : "下架版本"}
+      </Button>}/>
       : <WorkDrawer open title="资源详情" size={1080} footer={null} onClose={close}>
         {detail.isError ? <Alert type="error" showIcon title="插件详情读取失败" description={detail.error.message}
           action={<Button loading={detail.isFetching} onClick={() => void detail.refetch()}>重试</Button>}/> : <Spin aria-label="加载插件详情"/>}
       </WorkDrawer>)}
     {overlay?.type === "history" && <PublicationHistoryDrawer api={api} entries={entries.data ?? []} onClose={close}/>}
+    <OrganizationGrantDrawer api={api} path="/api/plugins" entry={grant} open={grant !== undefined} onClose={closeGrant} onSaved={refresh}/>
+    {confirmation && <PluginAvailabilityDialog api={api} {...confirmation} refresh={refresh} onClose={() => setConfirmation(undefined)}/>}
   </section>;
 }

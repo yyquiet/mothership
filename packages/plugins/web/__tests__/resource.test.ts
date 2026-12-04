@@ -90,3 +90,22 @@ test("preview encodes an exact manifest path on both immutable file endpoints", 
   expect(await (await plugins.download({ resourceId, versionId }, path)).text()).toBe("data");
   expect(calls).toEqual([["GET", pending, undefined], ["GET", published, undefined], ["GET", `${published}&download=1`, undefined]]);
 });
+
+test("availability changes submit the confirmed resource revision and exact version target", async () => {
+  const path = `/api/plugins/${resourceId}`;
+  const versionPath = `${path}/versions/${versionId}`;
+  const conflict = Object.assign(new Error("资源已变更"), { status: 409 });
+  const { api, calls } = transport({ [`PATCH ${path}/enabled`]: entry, [`DELETE ${versionPath}`]: conflict,
+    [`POST ${versionPath}/restore`]: version });
+  const plugins = pluginAdminApi(api);
+  await plugins.changeAvailability(entry, { type: "enable" });
+  await plugins.changeAvailability(entry, { type: "disable" });
+  await expect(plugins.changeAvailability(entry, { type: "withdraw", version })).rejects.toBe(conflict);
+  await plugins.changeAvailability(entry, { type: "restore", version });
+  expect(calls).toEqual([
+    ["PATCH", `${path}/enabled`, { enabled: true, revision: 7 }],
+    ["PATCH", `${path}/enabled`, { enabled: false, revision: 7 }],
+    ["DELETE", versionPath, { revision: 7 }],
+    ["POST", `${versionPath}/restore`, { revision: 7 }],
+  ]);
+});

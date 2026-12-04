@@ -8,6 +8,11 @@ import type {
 export type PluginEntry = SystemResourceEntry<PluginDefinition>;
 export type PluginVersion = SystemVersion<PluginDefinition>;
 
+/** An availability change confirmed against one observed resource revision. */
+export type PluginAvailabilityAction =
+  | { type: "enable" | "disable" }
+  | { type: "withdraw" | "restore"; version: PluginVersion };
+
 /** Both responses are pinned together for the duration of one review. */
 export type PluginReview = { submission: PluginSubmission; entry: PluginEntry | null };
 
@@ -49,6 +54,16 @@ export function pluginAdminApi(api: BrowserApi) {
     reject(submission: PluginSubmission, reason: string, operationId: string) {
       const input: PluginRejectionInput = { submissionRevision: submission.revision, reason: reason.trim(), operationId };
       return api<PluginRejectionReply>(`${submissionsPath}/${submission.id}/reject`, "POST", input);
+    },
+    changeAvailability(entry: PluginEntry, action: PluginAvailabilityAction) {
+      const base = `${pluginPath}/${entry.id}`;
+      const revision = entry.revision;
+      if ("version" in action) {
+        const version = `${base}/versions/${action.version.id}`;
+        return action.type === "restore" ? api<PluginVersion>(`${version}/restore`, "POST", { revision })
+          : api<PluginVersion>(version, "DELETE", { revision });
+      }
+      return api<PluginEntry>(`${base}/enabled`, "PATCH", { enabled: action.type === "enable", revision });
     },
     file: (target: PluginFileTarget, path: string, signal?: AbortSignal) => api<PluginFilePreview>(filePath(target, path), "GET", undefined, signal),
     download: (target: PluginFileTarget, path: string) => api.raw(`${filePath(target, path)}&download=1`),
