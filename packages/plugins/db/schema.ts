@@ -98,6 +98,7 @@ export const pluginSubmission = pgTable(
     updatedAt: time("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    index().on(t.artifactId),
     uniqueIndex("plugin_submissions_pending_name_idx")
       .on(t.packageName)
       .where(sql`${t.status} = 'pending'`),
@@ -153,6 +154,7 @@ export const pluginOperation = pgTable("plugin_operations", {
   operationId: uuid("operation_id").notNull().unique(),
   kind: text().notNull(),
   actorId: text("actor_id").notNull(),
+  artifactId: uuid("artifact_id").references(() => pluginArtifact.id),
   submissionId: uuid("submission_id").references(() => pluginSubmission.id),
   versionId: uuid("version_id"),
   resourceId: uuid("resource_id"),
@@ -162,4 +164,4 @@ export const pluginOperation = pgTable("plugin_operations", {
   result: jsonb(),
   createdAt: created(),
   updatedAt: time("updated_at").notNull().defaultNow(),
-});
+}, (t) => [unique().on(t.kind, t.artifactId)]);

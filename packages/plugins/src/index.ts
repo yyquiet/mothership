@@ -18,6 +18,8 @@ import { receiptRepository } from "./repositories/receipts";
 import { catalogService } from "./services/catalog";
 import { pluginReferences } from "./services/references";
 import { publicationStore } from "./services/publication-store";
+import { artifactReconciliation } from "./services/reconciliation";
+import { reconciliationRepository } from "./repositories/reconciliation";
 import { artifactService } from "./services/artifacts";
 import type { PluginDependencies } from "./services/dependencies";
 
@@ -44,6 +46,7 @@ export function createPluginsModule(options: {
     receipts = receiptRepository(options.db);
   const artifacts = artifactService(repo, options.objectStore);
   return {
+    reconcile: artifactReconciliation(reconciliationRepository(options.db, store.storedDefinitions), options.objectStore),
     ...pluginReferences(store, options),
     browser: browserRoutes(uploads, submissions, catalog, receipts),
     plugin: new Elysia({ name: "mothership.plugins" })

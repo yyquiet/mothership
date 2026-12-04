@@ -156,11 +156,19 @@ const skillWorker = setInterval(() => {
     .finally(() => { skillReconciliation = undefined; });
 }, 60_000);
 skillWorker.unref();
+let pluginReconciliation: Promise<void> | undefined;
+const pluginWorker = objectStore ? setInterval(() => {
+  if (pluginReconciliation) return;
+  pluginReconciliation = plugins.reconcile().catch(() => console.warn({ stage: "reconcile", errorCode: "unavailable" }))
+    .finally(() => { pluginReconciliation = undefined; });
+}, 60_000) : undefined;
+pluginWorker?.unref();
 const stop = async () => {
   if (worker) clearInterval(worker);
   clearInterval(modelWorker);
   clearInterval(mcpWorker);
   clearInterval(skillWorker);
+  if (pluginWorker) clearInterval(pluginWorker);
   if (knowledgeWorker) clearInterval(knowledgeWorker);
   await finishAppShutdown([
     // Closing MCP ends SSE streams that the HTTP server otherwise waits for during shutdown.
@@ -172,6 +180,7 @@ const stop = async () => {
     () => modelReconciliation,
     () => mcpReconciliation,
     () => skillReconciliation,
+    () => pluginReconciliation,
     () => knowledgeReconciliation,
   ], () => objectStore?.close(), () => client.end());
 };

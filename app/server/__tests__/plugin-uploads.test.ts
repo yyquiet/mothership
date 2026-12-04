@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { fixtureBundle } from "./plugin-upload-fixture";
 import { eq, sql } from "drizzle-orm";
 import { createS3ObjectStore, ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import * as plugins from "@mothership/plugins";
@@ -21,38 +21,6 @@ const identity = {
   instanceId: uuid(),
 };
 const context = { identity, verify: async () => true, issueProof: () => uuid() };
-const fixtureBundle = async (description = "Test upload") => {
-  const packageName = "@example/test-upload";
-  const archive = new Bun.Archive(
-    {
-      "package/package.json": JSON.stringify({
-        name: packageName,
-        version: "1.0.0",
-        type: "module",
-        main: "host.mjs",
-        description,
-        engines: { dsh: pluginCompatibility.dshVersion },
-        dsh: { bundle: { patch: "patch.yml" } },
-      }),
-      "package/host.mjs": "export function apply() {}",
-      "package/patch.yml": JSON.stringify([{ insert: [{ id: "test-upload", name: packageName }] }]),
-    },
-    { compress: "gzip" },
-  );
-  const bytes = new Uint8Array(await (await archive.blob()).arrayBuffer());
-  const input = {
-    packageName,
-    packageVersion: "1.0.0",
-    resourceId: null,
-    name: "Frozen name",
-    notes: "Frozen notes",
-    sha256: createHash("sha256").update(bytes).digest("hex"),
-    size: bytes.length,
-    idempotencyKey: uuid(),
-  };
-  return { bytes, input };
-};
-
 test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
   "real PG and RustFS freeze one authorized submission, recover committed bytes and reject changed bindings",
   async () => {
