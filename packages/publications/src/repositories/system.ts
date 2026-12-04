@@ -4,7 +4,8 @@ import { systemPublicationEvent as event, systemResource as resource, systemVers
 import type { SystemPublication, SystemResource, SystemResourceEntry, SystemResourceKind, SystemVersion } from "../../contracts";
 
 type ResourceRow = typeof resource.$inferSelect;
-const availableVersion = and(isNull(resource.deletedAt), eq(resource.enabled, true), isNull(version.withdrawnAt));
+const enabledResource = and(isNull(resource.deletedAt), eq(resource.enabled, true));
+const availableVersion = and(enabledResource, isNull(version.withdrawnAt));
 const grantedTo = (organizationId: string) => or(isNull(resource.organizationIds),
   sql`${resource.organizationIds} @> ${JSON.stringify([organizationId])}::jsonb`);
 
@@ -58,11 +59,16 @@ export function createSystemPublicationRepository<Draft, Definition>(db: Postgre
       if (!found) return null;
       return db.select().from(event).where(eq(event.resourceId, id)).orderBy(desc(event.at), desc(event.id)).limit(100);
     },
-    async published({ resourceId, versionId, current, organizationId }: {
-      resourceId?: string; versionId?: string; current?: boolean; organizationId?: string;
+    async versionOwner(versionId: string) {
+      const [row] = await db.select({ resourceId: version.resourceId }).from(version).innerJoin(resource, eq(resource.id, version.resourceId))
+        .where(and(matches(undefined, true), eq(version.id, versionId)));
+      return row?.resourceId;
+    },
+    async published({ resourceId, versionId, current, organizationId, includeWithdrawn }: {
+      resourceId?: string; versionId?: string; current?: boolean; organizationId?: string; includeWithdrawn?: boolean;
     }): Promise<SystemPublication<Definition, Date>[]> {
       const rows = await db.select({ resource, version }).from(resource).innerJoin(version, eq(resource.id, version.resourceId))
-        .where(and(matches(resourceId, true), availableVersion,
+        .where(and(matches(resourceId, true), includeWithdrawn ? enabledResource : availableVersion,
           versionId === undefined ? undefined : eq(version.id, versionId),
           current ? eq(version.id, resource.currentVersionId) : undefined,
           organizationId === undefined ? undefined : grantedTo(organizationId)))

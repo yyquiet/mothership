@@ -1,0 +1,202 @@
+import { test, expect } from "bun:test";
+import { catalogFixture, digest, testUrl } from "./plugin-catalog-fixture";
+
+test.skipIf(!testUrl)(
+  "exact installed versions survive publication updates and distinguish grant, withdrawal and failures",
+  async () => {
+    await using f = await catalogFixture();
+    const items = [{ resourceId: f.entry.id, versionId: f.v1.id }];
+    const body = { format: 1, generation: 8, requestDigest: digest(JSON.stringify(items)), items };
+    const decision = async () => (await f.runtimeRequest("/policy", body)).json();
+    expect(await decision()).toMatchObject({
+      generation: 8,
+      complete: true,
+      items: [{ ...items[0], allowed: false, reason: "organization" }],
+    });
+    await f.setGrants(null);
+    const draft = await f.store.saveDraft(f.actor, f.entry.id, {
+      name: "New",
+      definition: f.definition,
+      revision: await f.revision(),
+    });
+    const current = await f.store.publishDraft(f.actor, f.entry.id, draft.revision);
+    expect((await decision()).items[0].allowed).toBe(true);
+    await f.store.withdraw(f.actor, f.entry.id, current.id, await f.revision());
+    expect(await (await f.runtimeRequest("/catalog")).json()).toEqual([]);
+    expect((await decision()).items[0].allowed).toBe(true);
+    expect(await (await f.runtimeRequest("/catalog/" + f.entry.id + "/versions")).json()).toMatchObject([
+      { versionId: current.id, current: true, reason: "withdrawn" },
+      { versionId: f.v1.id, current: false, reason: "allowed" },
+    ]);
+    await f.store.setEnabled(f.actor, f.entry.id, false, await f.revision());
+    expect((await decision()).items[0].reason).toBe("unavailable");
+    expect((await f.runtimeRequest("/policy", { ...body, items: [...items, ...items] })).status).toBe(422);
+    expect((await f.runtimeRequest("/policy", { ...body, requestDigest: "a".repeat(64) })).status).toBe(422);
+    for (const invalid of [
+      { ...body, generation: -1 },
+      { ...body, generation: 2147483648 },
+      { ...body, generation: "1" },
+      { ...body, items: [{ resourceId: f.entry.id }] },
+      {
+        ...body,
+        items: Array.from({ length: 129 }, () => ({ resourceId: crypto.randomUUID(), versionId: crypto.randomUUID() })),
+      },
+    ]) {
+      expect((await f.runtimeRequest("/policy", invalid)).status).toBe(422);
+    }
+    const history = await (await f.runtimeRequest("/catalog/" + f.entry.id + "/versions")).json();
+    expect(history).toMatchObject({ code: "resource-unavailable" });
+    f.runtime(null);
+    expect((await f.runtimeRequest("/policy", body)).status).toBe(401);
+    f.runtime("denied");
+    expect(await (await f.runtimeRequest("/policy", body)).json()).toEqual({ code: "PLUGIN_WORKSPACE_DENIED" });
+    f.offline();
+    expect((await f.runtimeRequest("/policy", body)).status).toBe(503);
+  },
+  30000,
+);
+
+test.skipIf(!testUrl)(
+  "account, organization and member suspension each return an explicit workspace denial",
+  async () => {
+    await using f = await catalogFixture();
+    for (const path of [
+      "/api/users/" + f.workspace.userId,
+      "/api/organizations/" + f.scope.organizationId,
+      "/api/organizations/" + f.scope.organizationId + "/members/" + f.scope.memberId,
+    ]) {
+      const patch = (active: boolean) =>
+        f.request(f.identity.plugin, path, { method: "PATCH", cookie: f.cookie, body: { active } });
+      expect((await patch(false)).status).toBe(200);
+      const response = await f.runtimeRequest("/catalog");
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ code: "PLUGIN_WORKSPACE_DENIED" });
+      expect((await patch(true)).status).toBe(200);
+    }
+  },
+  30000,
+);
+
+test.skipIf(!testUrl)(
+  "all four pinned enterprise domains constrain grants, downloads, impact and runtime policy",
+  async () => {
+    await using f = await catalogFixture();
+    const pins = [];
+    for (const kind of ["skill", "mcp", "knowledge", "agent"] as const) {
+      const domain = f.domains[kind],
+        resource = await domain.create(f.actor, { key: "pin", name: "Pin", definition: { fixture: true } });
+      const version = await domain.publishDraft(f.actor, resource.id, resource.revision);
+      await domain.setOrganizations(
+        f.actor,
+        resource.id,
+        [f.scope.organizationId],
+        (await domain.get(f.actor, resource.id))!.revision,
+      );
+      pins.push({ kind, resourceId: resource.id, versionId: version.id });
+    }
+    const draft = await f.store.saveDraft(f.actor, f.entry.id, {
+      name: "Pinned",
+      definition: { ...f.definition, dependencies: pins },
+      revision: await f.revision(),
+    });
+    const v2 = await f.store.publishDraft(f.actor, f.entry.id, draft.revision);
+    const change = async (organizationIds: string[] | null) =>
+      f.request(f.app, "/api/plugins/" + f.entry.id + "/organizations", {
+        cookie: f.cookie,
+        method: "PATCH",
+        body: { organizationIds, revision: await f.revision() },
+      });
+    expect((await change(null)).status).toBe(422);
+    expect((await change([f.scope.organizationId])).status).toBe(200);
+    const items = [{ resourceId: f.entry.id, versionId: v2.id }],
+      body = { format: 1, generation: 2, requestDigest: digest(JSON.stringify(items)), items };
+    for (const pin of pins) {
+      const domain = f.domains[pin.kind];
+      const grant = async (orgs: string[]) =>
+        domain.setOrganizations(f.actor, pin.resourceId, orgs, (await domain.get(f.actor, pin.resourceId))!.revision);
+      const impact = await f.mod.dependencyImpact(f.actor, pin.kind, [pin.versionId], { organizationIds: [] });
+      expect(impact).toMatchObject([
+        { kind: "plugin", versionId: v2.id, reason: "organization", organizationIds: [f.scope.organizationId] },
+      ]);
+      await grant([]);
+      const policy = await f.runtimeRequest("/policy", body);
+      expect(await policy.json()).toMatchObject({ items: [{ reason: "dependency", allowed: false }] });
+      expect((await f.runtimeRequest("/catalog/" + f.entry.id + "/versions/" + v2.id + "/download")).status).toBe(404);
+      await grant([f.scope.organizationId]);
+    }
+    expect(await (await f.runtimeRequest("/policy", body)).json()).toMatchObject({
+      items: [{ reason: "allowed", allowed: true }],
+    });
+    const wrong = [{ resourceId: crypto.randomUUID(), versionId: v2.id }];
+    expect(
+      (await f.runtimeRequest("/policy", { ...body, items: wrong, requestDigest: digest(JSON.stringify(wrong)) }))
+        .status,
+    ).toBe(422);
+    f.dependencyOffline();
+    expect((await f.runtimeRequest("/policy", body)).status).toBe(503);
+    expect((await f.runtimeRequest("/catalog")).status).toBe(503);
+  },
+  30000,
+);
+
+test.skipIf(!testUrl)(
+  "workspace observations fence old generations and cannot write a different workspace",
+  async () => {
+    await using f = await catalogFixture();
+    const report = {
+      resourceId: f.entry.id,
+      versionId: f.v1.id,
+      generation: 4,
+      operationId: crypto.randomUUID(),
+      observed: "running",
+      policy: "allowed",
+      userEnabled: true,
+    };
+    const call = (body: unknown) => f.runtimeRequest("/receipts", body);
+    const result = await (await call(report)).json();
+    expect(result).toMatchObject({ ...report, workspaceId: f.workspace.workspaceId, source: "workspace-report" });
+    expect(await (await call(report)).json()).toEqual(result);
+    expect((await call({ ...report, generation: 3 })).status).toBe(409);
+    expect((await call({ ...report, observed: "failed" })).status).toBe(409);
+    expect((await call({ ...report, workspaceId: crypto.randomUUID() })).status).toBe(422);
+    f.runtime({ ...f.workspace, workspaceId: crypto.randomUUID() });
+    expect((await (await call(report)).json()).id).not.toBe(result.id);
+  },
+  30000,
+);
+
+test("signed Host still bootstrapping or changing binding must retry without a revocation verdict", async () => {
+  const { pluginRuntimeIdentity } = await import("../workbench/plugin-runtime");
+  const { resourceKey } = await import("@mothership/sandboxes");
+  const id = crypto.randomUUID(),
+    secret = "test-only",
+    request = new Request("http://localhost", { headers: { authorization: "Bearer " + resourceKey(secret, id) } });
+  const lookup = pluginRuntimeIdentity(secret, {
+    runtimeIdentity: async () => null,
+    runtimeScope: async () => ({ organizationId: crypto.randomUUID(), memberId: crypto.randomUUID() }),
+  });
+  await expect(lookup(request)).rejects.toThrow("Runtime identity not ready");
+  const missing = pluginRuntimeIdentity(secret, { runtimeIdentity: async () => null, runtimeScope: async () => null });
+  expect(await missing(request)).toBe("denied");
+  expect(await missing(new Request("http://localhost"))).toBeNull();
+  await expect(pluginRuntimeIdentity(secret, null)(request)).rejects.toThrow("Runtime unavailable");
+});
+
+test.skipIf(!testUrl)(
+  "a versionless report cannot invent plugin resource IDs",
+  async () => {
+    await using f = await catalogFixture();
+    const report = {
+      resourceId: crypto.randomUUID(),
+      versionId: null,
+      userEnabled: false,
+      policy: "unknown",
+      observed: "missing",
+      generation: 1,
+      operationId: null,
+    };
+    expect((await f.runtimeRequest("/receipts", report)).status).toBe(422);
+    expect((await f.runtimeRequest("/receipts", { ...report, resourceId: f.entry.id })).status).toBe(200);
+  },
+  30000,
+);

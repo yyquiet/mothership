@@ -7,6 +7,7 @@ import type { SystemResourceKind } from "../contracts";
 import { createSystemPublicationRoutes, type SystemPublicationPresentation } from "./routes/system";
 import { createSystemPublicationService, type SystemPublicationDependencies, type SystemPublicationHooks } from "./services/system";
 
+export { organizationImpact } from "./services/impact";
 export { guardedUpstream } from "./adapters/upstream";
 export { uuid } from "./routes/publications";
 export { PublicationError } from "./types";

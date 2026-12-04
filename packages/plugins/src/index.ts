@@ -1,8 +1,8 @@
-import type { SystemPublicationDependencies } from "@mothership/publications";
-import { Elysia } from "elysia";
+import { createSystemPublicationRoutes, type SystemPublicationDependencies } from "@mothership/publications";
+import { Elysia, t } from "elysia";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { ObjectStore } from "@mothership/oss";
-import type { PluginWorkspaceIdentity } from "../contracts";
+import type { PluginDefinition } from "../contracts";
 import { submissionRepository } from "./repositories/submissions";
 import { adminSubmissionRoutes } from "./routes/admin";
 import { browserRoutes } from "./routes/browser";
@@ -12,6 +12,14 @@ import { reviewService } from "./services/review";
 import { submissionService } from "./services/submissions";
 import type { VerifyUploadProof } from "./services/submission-types";
 import { uploadService } from "./services/uploads";
+
+import { runtimeCatalogRoutes, type ResolvePluginRuntime } from "./routes/runtime-catalog";
+import { receiptRepository } from "./repositories/receipts";
+import { catalogService } from "./services/catalog";
+import { pluginReferences } from "./services/references";
+import { publicationStore } from "./services/publication-store";
+import { artifactService } from "./services/artifacts";
+import type { PluginDependencies } from "./services/dependencies";
 
 export { defaultArchiveLimits, inspectPluginArchive } from "./services/archive";
 export { PluginInspectionError } from "./services/inspection-types";
@@ -25,15 +33,41 @@ export function createPluginsModule(options: {
   compatibility: PluginCompatibility;
   identity: SystemPublicationDependencies["identity"];
   verifyUploadProof: VerifyUploadProof;
-  resolveRuntime(request: Request): Promise<PluginWorkspaceIdentity | null>;
+  resolveRuntime: ResolvePluginRuntime;
+  sources?: PluginDependencies;
 }) {
   const repo = submissionRepository(options.db);
   const submissions = submissionService(repo);
   const uploads = uploadService(repo, options.objectStore, options.compatibility, options.verifyUploadProof);
+  const store = publicationStore(options.db, options.identity, options.sources);
+  const catalog = catalogService(store, repo, options.sources),
+    receipts = receiptRepository(options.db);
+  const artifacts = artifactService(repo, options.objectStore);
   return {
-    browser: browserRoutes(uploads, submissions),
+    ...pluginReferences(store, options),
+    browser: browserRoutes(uploads, submissions, catalog, receipts),
     plugin: new Elysia({ name: "mothership.plugins" })
+      .use(
+        createSystemPublicationRoutes({
+          identity: options.identity,
+          kind: "plugin",
+          path: "/api/plugins",
+          schema: t.Unsafe<PluginDefinition>({}),
+          reviewedOnly: true,
+          store,
+        }),
+      )
+      .use(
+        runtimeCatalogRoutes(
+          options.resolveRuntime,
+          options.identity,
+          catalog,
+          artifacts,
+          receipts,
+          store.versionOwner,
+        ),
+      )
       .use(uploadRoutes(uploads))
-      .use(adminSubmissionRoutes(submissions, reviewService(options), options.identity.actor)),
+      .use(adminSubmissionRoutes(submissions, reviewService(options), options.identity.actor, artifacts, store)),
   };
 }

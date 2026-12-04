@@ -1,7 +1,7 @@
 import { systemPublicationRoutes, type SystemPublicationDependencies } from "@mothership/publications";
 import { Elysia } from "elysia";
 import type { AgentDefinition } from "../contracts";
-import { createAgentCheckRoutes } from "./routes/check";
+import { createAgentCheckRoutes, type AgentReferenceReaders } from "./routes/check";
 import { agentSchema } from "./routes/definition";
 import { createAgentImpact, createAgentRuntime } from "./services/agents";
 import { createAgentDependencyRules, presentAgentDefinition, type AgentResources } from "./services/dependencies";
@@ -9,12 +9,12 @@ import { createAgentDependencyRules, presentAgentDefinition, type AgentResources
 export type { AgentDefinition } from "../contracts";
 
 /** Assembles platform Agent publishing, dependency impact and runtime access. */
-export function createAgentsModule(deps: SystemPublicationDependencies & AgentResources) {
+export function createAgentsModule(deps: SystemPublicationDependencies & AgentResources & AgentReferenceReaders) {
   const path = "/api/agents";
   const rules = createAgentDependencyRules(deps);
   const { plugin: publication, store } = systemPublicationRoutes<typeof agentSchema, AgentDefinition>({
     ...deps, ...rules, kind: "agent", path, schema: agentSchema, presentVersion: presentAgentDefinition,
   });
   const plugin = new Elysia({ name: "mothership.agents" }).use(publication).use(createAgentCheckRoutes(deps, path, store, rules));
-  return { plugin, ...createAgentRuntime(deps, store), ...createAgentImpact(deps, store) };
+  return { plugin, publishedVersion: store.publishedVersion, ...createAgentRuntime(deps, store), ...createAgentImpact(deps, store) };
 }

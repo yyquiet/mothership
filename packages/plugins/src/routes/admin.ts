@@ -3,6 +3,8 @@ import { PublicationError, type SystemPublicationDependencies } from "@mothershi
 import type { reviewService } from "../services/review";
 import type { submissionService } from "../services/submissions";
 import { SubmissionError } from "../services/submission-types";
+import type { artifactService } from "../services/artifacts";
+import type { publicationStore } from "../services/publication-store";
 import { errorResponse } from "./errors";
 
 const uuid = t.String({ format: "uuid" });
@@ -22,6 +24,8 @@ function reviewBody<Schema extends TSchema>(body: Schema) {
     },
   };
 }
+
+const fileQuery = t.Object({ path: t.String({ minLength: 1, maxLength: 4096 }), download: t.Optional(t.Literal("1")) });
 
 const approval = reviewBody(
   t.Object(
@@ -44,6 +48,8 @@ export function adminSubmissionRoutes(
   service: ReturnType<typeof submissionService>,
   review: ReturnType<typeof reviewService>,
   lookup: SystemPublicationDependencies["identity"]["actor"],
+  artifacts: ReturnType<typeof artifactService>,
+  store: ReturnType<typeof publicationStore>,
 ) {
   async function admin(request: Request) {
     const user = await lookup(request.headers);
@@ -74,6 +80,29 @@ export function adminSubmissionRoutes(
         return service.detail(params.id);
       },
       { params },
+    )
+    .get(
+      path + "/:id/file",
+      async ({ request, params, query }) => {
+        await admin(request);
+        const submission = await service.detail(params.id);
+        const file = await artifacts.file(submission.definition, query.path, request.signal, query.download === "1");
+        await admin(request);
+        return file;
+      },
+      { params, query: fileQuery },
+    )
+    .get(
+      "/api/plugins/:id/versions/:versionId/file",
+      async ({ request, params, query }) => {
+        const entry = await store.get(await admin(request), params.id);
+        const version = entry?.versions.find((v) => v.id === params.versionId.toLowerCase());
+        if (!version) throw new SubmissionError(404, "version-unavailable");
+        const file = await artifacts.file(version.definition, query.path, request.signal, query.download === "1");
+        await admin(request);
+        return file;
+      },
+      { params: t.Object({ id: uuid, versionId: uuid }), query: fileQuery },
     )
     .post(
       path + "/:id/approve",

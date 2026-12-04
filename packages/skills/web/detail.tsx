@@ -2,7 +2,7 @@ import { WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Descriptions, Dropdown, Empty, Select, Space, Spin, Table, Tabs, Tag, Typography } from "antd";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useState } from "react";
-import type { ResourceReference } from "@mothership/publications/contracts";
+import { referenceLabel, type ResourceReference } from "@mothership/publications/contracts";
 import { OrganizationScope, ResourceHistory, SystemResourceDrawer } from "@mothership/publications/web";
 import { TableDateTime } from "@mothership/ui";
 import { isSkillManifest, skillArtifactName } from "../contracts";
@@ -22,13 +22,13 @@ function versionState(entry: SkillEntry, version?: SkillVersion) {
 function SkillReferences({ api, references }: { api: SkillApi; references: UseQueryResult<ResourceReference[]> }) {
   return <section className="skill-references">
     <Typography.Title level={5}>当前引用{references.data ? ` · ${references.data.length}` : ""}</Typography.Title>
-    <Typography.Paragraph type="secondary">包含固定此 Skill 已发布版本的 Agent 版本和草稿。复制或发布新版本不会改写已有引用。</Typography.Paragraph>
+    <Typography.Paragraph type="secondary">包含固定此 Skill 已发布版本的 Agent 版本、草稿和插件版本。复制或发布新版本不会改写已有引用。</Typography.Paragraph>
     {references.isPending ? <Spin size="small"/> : references.error ? <Alert type="error" showIcon title={references.error.message}/> :
       references.data?.length ? <ul className="skill-reference-list">{references.data.map((reference) =>
-        <li key={`${reference.agentId}:${reference.agentVersionId ?? "draft"}`}>
-          <Typography.Text strong>{reference.agentName} · {reference.agentVersionNumber === null ? "草稿" : `v${reference.agentVersionNumber}`}</Typography.Text>
+        <li key={referenceLabel(reference).key}>
+          <Typography.Text strong>{referenceLabel(reference).label}</Typography.Text>
           <Typography.Text type="secondary"><OrganizationScope api={api} organizationIds={reference.organizationIds}/></Typography.Text>
-        </li>)}</ul> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无 Agent 引用"/>}
+        </li>)}</ul> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无引用"/>}
   </section>;
 }
 
@@ -132,7 +132,7 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
           { key: "scope", label: "组织授权", children: <Space wrap><OrganizationScope api={api} organizationIds={entry.organizationIds}/><Button type="link" size="small" onClick={onGrant}>修改授权</Button></Space> },
           { key: "default", label: "默认规则", children: "新资源默认无授权；查看、配置和发布不要求先授权。全部组织包含以后新增的启用组织。" },
           { key: "status", label: "资源状态", children: <><Tag color={entry.enabled ? "success" : "default"}>{entry.enabled ? "已启用" : "已停用"}</Tag>启停与授权、发布分别管理。</> },
-          { key: "impact", label: "撤权影响", children: "收窄授权前列出失权组织与受影响的 Agent，再由管理员确认。" },
+          { key: "impact", label: "撤权影响", children: "收窄授权前列出失权组织与受影响的引用，再由管理员确认。" },
         ]}/>
         <SkillReferences api={api} references={references}/>
       </Space>,

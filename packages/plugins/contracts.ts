@@ -55,7 +55,10 @@ export type PluginPolicyReply = {
     reason: "allowed" | "unavailable" | "organization" | "dependency" | "identity";
   }[];
 };
-/** The server recomputes requestDigest from the normalized bounded item set. */
+/** requestDigest = hex SHA-256 of UTF-8 JSON(items), lowercase UUIDs sorted by resourceId, fields resourceId then versionId.
+ * policyDigest uses the same encoding over the returned items (resourceId, versionId, allowed, reason).
+ * generation is echoed separately. Each resource and version appears at most once.
+ */
 export type PluginPolicyRequest = {
   format: 1;
   generation: number;
@@ -130,3 +133,33 @@ export type PluginApprovalReply = import("@mothership/publications/contracts").S
 
 /** Frozen terminal submission returned by the rejection operation. */
 export type PluginRejectionReply = PluginSubmission;
+
+/** Host synchronization bounds shared with native clients. */
+export const pluginPolicyLimits = { maxItems: 128, maxGeneration: 2147483647 } as const;
+/** Scoped catalog metadata never exposes organizational grants or private object keys. */
+export type PluginCatalogVersion = {
+  resourceId: string;
+  versionId: string;
+  number: number;
+  name: string;
+  packageName: string;
+  packageVersion: string;
+  notes: string | null;
+  publishedAt: string;
+  withdrawnAt: string | null;
+  current: boolean;
+};
+/** Only a currently usable exact version includes its full manifest. */
+export type PluginVersionDetail = PluginCatalogVersion & { definition: PluginDefinition };
+/** Authorized history includes withdrawn metadata and a current availability reason. */
+export type PluginVersionHistory = PluginCatalogVersion & {
+  reason: "withdrawn" | PluginPolicyReply["items"][number]["reason"];
+};
+/** Last observation is an assertion made by the workspace; server authorization is independently calculated. */
+export type PluginReceipt = Pick<
+  PluginInstallation,
+  "resourceId" | "versionId" | "userEnabled" | "policy" | "observed" | "generation" | "operationId"
+>;
+export type PluginReceiptReply = PluginInstallation & { source: "workspace-report" };
+/** UTF-8 source is always carried as JSON. Binary or large content has metadata only. */
+export type PluginFilePreview = PluginFile & { text: string | null };

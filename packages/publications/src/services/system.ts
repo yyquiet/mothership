@@ -291,6 +291,10 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     async authorizedVersions(scope: ResourceScope, versionIds: readonly string[]) {
       return versionIds.length ? authorized(scope, () => readAuthorizedSystemVersions(db, scope.organizationId, versionIds)) : [];
     },
+    /** Returns history only for enabled resources granted to the active member. Callers project withdrawn metadata. */
+    visibleHistory: (scope: ResourceScope, resourceId: string) => authorized(scope, () => repository().published({ resourceId, organizationId: scope.organizationId, includeWithdrawn: true })),
+    /** Internal binding check also covers withdrawn versions. */
+    versionOwner: (versionId: string) => repository().versionOwner(versionId),
     current: (scope: ResourceScope) => authorized(scope, () => repository().published({ organizationId: scope.organizationId, current: true })),
     publishedTo: (scope: ResourceScope) => authorized(scope, () => repository().published({ organizationId: scope.organizationId })),
   };

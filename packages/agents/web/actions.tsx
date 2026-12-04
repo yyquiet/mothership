@@ -1,7 +1,8 @@
 import { Alert, Button, Input, Modal, Space, Spin, Tag, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { OrganizationScope, PublicationSummary, type ResourcePageProps } from "@mothership/publications/web";
+import type { ResourceDependencyImpact } from "@mothership/publications/contracts";
+import { DependencyImpactList, OrganizationScope, PublicationSummary, type ResourcePageProps } from "@mothership/publications/web";
 import type { AgentVersion } from "./details";
 import type { AgentEntry } from "./editor";
 import { findUnavailableDependencies, type AgentDependencyCatalog } from "./dependencies";
@@ -53,6 +54,10 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
   const title = actionTitle(action, entry);
   const pending = mutation.isPending;
   const disable = action.type === "enabled" && !action.enabled;
+  const needsImpact = disable || action.type === "delete" || action.type === "withdraw";
+  const proposal = action.type === "withdraw" ? { withdrawnVersionId: action.version.id } : { enabled: false };
+  const impact = useQuery({ queryKey: [path,entry.id,"impact",entry.revision,proposal], enabled: needsImpact,
+    queryFn: () => api<ResourceDependencyImpact[]>(base + "/impact", "POST", { ...proposal, revision: entry.revision }) });
   const activeVersions = entry.versions.filter(({ withdrawnAt }) => !withdrawnAt);
   const impacted = action.type === "withdraw" ? [action.version] : disable || action.type === "delete" ? activeVersions : [];
   const reactivating = action.type === "restore" ? [action.version]
@@ -88,6 +93,8 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
             disabled={pending} maxLength={2000} showCount rows={3} placeholder="写下本次版本的主要变更"/>
         </label>
       </>}
+      {needsImpact && (impact.isPending ? <Spin size="small"/> : impact.error ? <Alert type="error" title={impact.error.message}/> :
+        <DependencyImpactList api={api} impacts={impact.data}/>)}
       {impacted.length > 0 && <Alert type="warning" showIcon title="受影响的 Agent 版本与组织" description={<>
         <div>{impacted.map(({ number }) => `v${number}`).join("、")}</div>
         <OrganizationScope api={api} organizationIds={entry.organizationIds}/>

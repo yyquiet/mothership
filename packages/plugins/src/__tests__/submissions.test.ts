@@ -43,7 +43,7 @@ test("a completed withdrawal body requires a fresh browser authorization before 
       record.revision++;
       return record;
     },
-  } as unknown as ReturnType<typeof submissionService>);
+  } as unknown as ReturnType<typeof submissionService>, null!, null!);
   let authorized = true;
   const body = new ReadableStream<Uint8Array>(
     {

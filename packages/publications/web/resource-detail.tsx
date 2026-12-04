@@ -2,6 +2,7 @@ import { Alert, Button, Descriptions, Empty, Space, Spin, Typography } from "ant
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { TableDateTime, WorkDrawer } from "@mothership/ui";
+import { referenceLabel } from "../contracts";
 import type { OrganizationIds, ResourceReference, SystemPublicationEvent, SystemPublicationOperation } from "../contracts";
 import type { ResourcePageProps } from "./index";
 import { resourceScopeLabel } from "./organization-grant";
@@ -17,13 +18,13 @@ export function OrganizationScope({ api, organizationIds }: { api: Api; organiza
   return <>{organizationIds.map((id) => names.get(id) ?? (organizations.isPending ? "加载组织名称…" : "组织信息不可用")).join("、")}</>;
 }
 
-/** Displays referenced Agent versions and drafts with their organization scopes. */
+/** Displays referenced releases and drafts with their organization scopes. */
 export function ResourceReferenceList({ api, references }: { api: Api; references: ResourceReference[] }) {
   return references.length ? <div className="ms-resource-references">{references.map(reference =>
-    <div key={`${reference.agentId}:${reference.agentVersionId ?? "draft"}`} className="ms-resource-reference">
-      <strong>{reference.agentName} · {reference.agentVersionNumber === null ? "草稿" : `v${reference.agentVersionNumber}`}</strong>
+    <div key={referenceLabel(reference).key} className="ms-resource-reference">
+      <strong>{referenceLabel(reference).label}</strong>
       <div><OrganizationScope api={api} organizationIds={reference.organizationIds}/></div>
-    </div>)}</div> : <Typography.Text type="secondary">暂无 Agent 引用。</Typography.Text>;
+    </div>)}</div> : <Typography.Text type="secondary">暂无引用。</Typography.Text>;
 }
 
 /** Shared resource detail shell; domain pages supply their own actions and tabs. */

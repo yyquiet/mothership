@@ -9,6 +9,7 @@ import { dependencyKinds, dependencyUpdates, findUnavailableDependencies, toAgen
   type AgentDependencyCatalog, type DependencyResource } from "./dependencies";
 import { AgentDetails, currentAgentVersion, type AgentTab, type AgentVersion } from "./details";
 import { AgentEditor, type AgentEntry } from "./editor";
+import type { ResourceDependencyImpact } from "@mothership/publications/contracts";
 import "./agents.css";
 
 const path = "/api/agents";
@@ -150,7 +151,8 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
     {editing && <AgentEditor key={editing.entry ? `${editing.entry.id}:${editing.entry.revision}` : "new"}
       api={api} path={path} entry={editing.entry} refreshDependencies={editing.refreshDependencies} catalog={catalog}
       reloadCatalog={reloadCatalog} onClose={() => setEditing(undefined)} onSaved={saveEditor}/>}
-    <OrganizationGrantDrawer api={api} path={path} entry={grant} open={!!grant} onClose={() => setGrant(undefined)} onSaved={refresh}/>
+    <OrganizationGrantDrawer api={api} path={path} entry={grant} open={!!grant}
+      checkImpact={(current, organizationIds) => api<ResourceDependencyImpact[]>(path + "/" + current.id + "/impact", "POST", { organizationIds, revision: current.revision })} onClose={() => setGrant(undefined)} onSaved={refresh}/>
     {pending?.action.type === "history" && <WorkDrawer open title={`操作记录 · ${pending.entry.name}`} footer={null} onClose={() => setPending(undefined)}>
       <ResourceHistory api={api} path={path} resourceId={pending.entry.id}/>
     </WorkDrawer>}

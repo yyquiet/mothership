@@ -78,17 +78,31 @@ export type ResourceImpactProposal = {
 };
 
 /** An Agent version or draft affected by a dependency's proposed policy. */
-export type ResourceDependencyImpact = {
+export type AgentReferenceFields = {
   agentId: string;
   agentName: string;
   agentVersionId: string | null;
   agentVersionNumber: number | null;
+};
+
+/** Discriminator keeps immutable plugin releases distinct from legacy Agent drafts and versions. */
+export type PluginReferenceFields = { kind: "plugin"; resourceId: string; resourceName: string; versionId: string; versionNumber: number };
+type ReferenceFields = AgentReferenceFields | PluginReferenceFields;
+/** Exact versions and organizational access affected by a proposed dependency change. */
+export type ResourceDependencyImpact = ReferenceFields & {
   dependencyVersionIds: string[];
   organizationIds: OrganizationIds;
   reason: "organization" | "disabled" | "withdrawn";
   futureOrganizations?: boolean;
 };
 
-/** Fixed references include drafts and ungranted Agents, independently of policy-change impact. */
-export type ResourceReference = Pick<ResourceDependencyImpact,
-  "agentId" | "agentName" | "agentVersionId" | "agentVersionNumber" | "organizationIds"> & { dependencyVersionIds?: string[] };
+/** Fixed references include drafts, immutable releases and ungranted resources, independently of policy-change impact. */
+export type ResourceReference = ReferenceFields & { organizationIds: OrganizationIds; dependencyVersionIds?: string[] };
+
+/** Supplies a stable list key and a human-facing reference label without changing existing Agent DTOs. */
+export function referenceLabel(reference: ResourceReference) {
+  if ("kind" in reference) return { key: reference.resourceId + ":" + reference.versionId,
+    label: "插件 " + reference.resourceName + " · v" + reference.versionNumber };
+  return { key: reference.agentId + ":" + (reference.agentVersionId ?? "draft"),
+    label: reference.agentName + " · " + (reference.agentVersionNumber === null ? "草稿" : "v" + reference.agentVersionNumber) };
+}

@@ -7,9 +7,11 @@ import { createKnowledgeModule, createKnowledgeNativeGateway } from "@mothership
 import { createS3ObjectStore } from "@mothership/oss";
 import { createPluginsModule, type PluginUploadProof } from "@mothership/plugins";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
+import { pluginRuntimeIdentity } from "./workbench/plugin-runtime";
 import { createWorkbench } from "./workbench/gateway";
 import { credentialInstance, planMemberWorkspaces, createCluster, createSandboxesModule, createToolSandboxRuntime } from "@mothership/sandboxes";
-import type { ResourceDependencyImpact } from "@mothership/publications/contracts";
+import type { SystemPublicationContext } from "@mothership/publications";
+import type { ResourceReference, ResourceDependencyImpact, ResourceImpactProposal } from "@mothership/publications/contracts";
 import { knowledgeConfig, knowledgeOidcConfig, modelGatewayConfig, runtimeOrigin, sandboxConfig, storageConfig, systemResourceConfig } from "./config";
 import { createIdentityModule } from "@mothership/identity";
 import { createApp } from "./app";
@@ -41,11 +43,26 @@ const models = createModelsModule({ db, identity, access, gateway: modelGatewayC
   runtimeReference: request => credentialInstance(BETTER_AUTH_SECRET, request.headers.get("Authorization")),
   runtimeScope: async reference => sandboxes ? sandboxes.service.runtimeScope(reference) : null,
 } });
+type PublicationContext = SystemPublicationContext<unknown>;
+/** Delegates reference reads to both owners on the caller's connection. */
+async function dependencyReferences(actor: PublicationContext["actor"], ids: readonly string[], connection?: PublicationContext["connection"]): Promise<ResourceReference[]> {
+  const [agentRefs, pluginRefs] = await Promise.all([
+    agents.dependencyReferences(actor, ids, connection), plugins.dependencyReferences(actor, ids, connection),
+  ]);
+  return [...agentRefs, ...pluginRefs];
+}
+/** Combines previews without changing either domain's fixed-reference or grant semantics. */
+async function dependencyImpact(actor: PublicationContext["actor"], kind: "skill" | "mcp" | "knowledge", ids: readonly string[],
+  proposal: ResourceImpactProposal, connection?: PublicationContext["connection"]): Promise<ResourceDependencyImpact[]> {
+  const [agentImpact, pluginImpact] = await Promise.all([
+    agents.dependencyImpact(actor, kind, ids, proposal, connection), plugins.dependencyImpact(actor, kind, ids, proposal, connection),
+  ]);
+  return [...agentImpact, ...pluginImpact];
+}
 const skills = createSkillsModule({ db, identity, access, artifactRoot: resources.artifactRoot,
   allowRuntimeVersion: (scope, versionId): Promise<boolean> => agents.canUseSkillVersion(scope, versionId),
-  dependencyImpact: (actor, versionIds, proposed, connection): Promise<ResourceDependencyImpact[]> =>
-    agents.dependencyImpact(actor, "skill", versionIds, proposed, connection),
-  dependencyReferences: (actor, versionIds, connection) => agents.dependencyReferences(actor, versionIds, connection),
+  dependencyImpact: (actor, ids, proposal, connection) => dependencyImpact(actor, "skill", ids, proposal, connection),
+  dependencyReferences,
 });
 const toolRuntime = settings ? createToolSandboxRuntime({ url: settings.url, key: settings.key, poolId: settings.toolPoolId }) : undefined;
 const mcp = createMcpModule({ db, identity, access, secret: BETTER_AUTH_SECRET, runnerImage: resources.mcpRunnerImage,
@@ -54,19 +71,21 @@ const mcp = createMcpModule({ db, identity, access, secret: BETTER_AUTH_SECRET, 
     return toolRuntime.launch(input);
   } },
   authorizeAgent: (scope, agentVersionId, mcpVersionId): Promise<boolean> => agents.canUseMcp(scope, agentVersionId, mcpVersionId),
-  dependencyImpact: (actor, kind, versionIds, proposed): Promise<ResourceDependencyImpact[]> =>
-    agents.dependencyImpact(actor, kind, versionIds, proposed),
-  dependencyReferences: (actor, versionIds) => agents.dependencyReferences(actor, versionIds),
+  dependencyImpact,
+  dependencyReferences,
 });
 const knowledge = createKnowledgeModule({ db, identity, access, config: knowledgeSettings, consoleOrigin: new URL(MOTHERSHIP_URL).origin,
   authorizeAgent: (scope, agentVersionId, versionId): Promise<boolean> => agents.canUseKnowledge(scope, agentVersionId, versionId),
-  dependencyReferences: (actor, versionIds, connection) => agents.dependencyReferences(actor, versionIds, connection),
-  dependencyImpact: (actor, kind, versionIds, proposal) => agents.dependencyImpact(actor, kind, versionIds, proposal),
+  dependencyReferences,
+  dependencyImpact,
   ...(knowledgeOidc && knowledgeSettings ? { nativeLaunch: async (_actor, binding) => ({
     url: new URL(binding ? "/mothership/knowledge/" + encodeURIComponent(binding.knowledgeBaseId) : "/api/v1/auth/oidc/start", knowledgeSettings.frontendURL).href,
   }) } : {}),
 });
-const agents = createAgentsModule({ db, identity, skills, mcp, knowledge });
+const agents = createAgentsModule({ db, identity, skills, mcp, knowledge,
+  dependencyImpact: (actor, ids, proposal): Promise<ResourceDependencyImpact[]> => plugins.dependencyImpact(actor, "agent", ids, proposal),
+  dependencyReferences: (actor, ids): Promise<ResourceReference[]> => plugins.dependencyReferences(actor, ids),
+});
 const knowledgeNative = knowledgeSettings ? createKnowledgeNativeGateway({ identity, serviceKey: knowledgeSettings.key,
   consoleOrigin: new URL(MOTHERSHIP_URL).origin, nativeOrigin: knowledgeSettings.frontendURL.origin, oidcEnabled: !!knowledgeOidc }) : null;
 const integration = createDshIntegration({ access, models, skills, mcp, knowledge, agents });
@@ -77,11 +96,10 @@ if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("
 const objectStore = storage ? createS3ObjectStore(storage) : null;
 const plugins = createPluginsModule({
   db, objectStore, compatibility: pluginCompatibility, identity,
+  sources: { skill: skills, mcp, agent: { publishedVersion: agents.publishedVersion, visible: agents.policyVisible },
+    knowledge: { publishedVersion: knowledge.publishedVersion, visible: knowledge.policyVisible, grantScope: knowledge.grantScope } },
   verifyUploadProof: async (binding: PluginUploadProof, connection): Promise<boolean> => workbench?.verifyPluginProof(binding, connection) ?? false,
-  resolveRuntime: async request => {
-    const instanceId = credentialInstance(BETTER_AUTH_SECRET, request.headers.get("Authorization"));
-    return resourceOrigin && instanceId && sandboxes ? sandboxes.service.runtimeIdentity(instanceId) : null;
-  },
+  resolveRuntime: pluginRuntimeIdentity(BETTER_AUTH_SECRET, resourceOrigin && sandboxes ? sandboxes.service : null),
 });
 const workbench = domain && sandboxes && settings ? createWorkbench({
   identity, workspaces: sandboxes.service, cluster: settings, domain,

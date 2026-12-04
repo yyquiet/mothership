@@ -2,7 +2,7 @@ import { Alert, Button, Checkbox, Form, Radio, Space, Typography } from "antd";
 import { WorkDrawer } from "@mothership/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import type { OrganizationIds, ResourceDependencyImpact } from "../contracts";
+import { referenceLabel, type OrganizationIds, type ResourceDependencyImpact } from "../contracts";
 import type { ResourcePageProps } from "./index";
 import { isScopeReduction, lostOrganizationIds } from "./grant-policy";
 
@@ -35,15 +35,18 @@ export function DependencyImpactList({ api, impacts }: { api: ResourcePageProps[
     enabled: impacts.some((entry) => !!entry.organizationIds?.length) });
   if (!impacts.length) return null;
   const names = new Map(organizations.data?.map(({ id, name }) => [id, name]));
-  return <Alert type="warning" showIcon title="影响的 Agent" description={<ul style={{ paddingInlineStart: 18, marginBlock: "8px 0" }}>
-    {impacts.map(({ agentId, agentName, agentVersionId, agentVersionNumber, organizationIds, reason, futureOrganizations }) =>
-      <li key={agentId + agentVersionId + reason}>
-        {agentName} · {agentVersionNumber === null ? "草稿" : "v" + agentVersionNumber}
+  return <Alert type="warning" showIcon title="受影响的引用" description={<ul style={{ paddingInlineStart: 18, marginBlock: "8px 0" }}>
+    {impacts.map(reference => {
+      const { organizationIds, reason, futureOrganizations } = reference;
+      const { key, label } = referenceLabel(reference);
+      return <li key={key + reason}>
+        {label}
         <Typography.Text type="secondary"> · {organizationIds?.length
           ? organizationIds.map((id) => names.get(id) ?? id).join("、")
           : futureOrganizations ? "当前已有组织的权限保持不变" : resourceScopeLabel(organizationIds)}
           {futureOrganizations && "；以后新增组织不再自动获得依赖授权"}</Typography.Text>
-      </li>)}
+      </li>;
+    })}
   </ul>}/>;
 }
 
@@ -116,7 +119,7 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
           {entry.organizationIds === null && <div>以后新增的组织将不再自动获得授权。</div>}
           <div>配置、当前发布与启用状态保持原值。</div>
         </>}/>
-        {impact.length ? <DependencyImpactList api={api} impacts={impact}/> : <Typography.Text type="secondary">{checkImpact ? "暂无受影响的 Agent 引用，失权组织仍将无法使用此资源。" : "失权组织与成员将无法继续使用此资源。"}</Typography.Text>}
+        {impact.length ? <DependencyImpactList api={api} impacts={impact}/> : <Typography.Text type="secondary">{checkImpact ? "暂无受影响的引用，失权组织仍将无法使用此资源。" : "失权组织与成员将无法继续使用此资源。"}</Typography.Text>}
       </>}
       <Typography.Text type="secondary">只修改组织授权，不创建内容版本，不自动发布或启用。</Typography.Text>
     </Space>

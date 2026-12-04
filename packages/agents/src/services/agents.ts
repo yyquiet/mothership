@@ -1,3 +1,4 @@
+import { organizationImpact } from "@mothership/publications";
 import type { createSystemPublications, ResourceScope, SystemPublicationContext, SystemPublicationDependencies } from "@mothership/publications";
 import type { ResourceImpactProposal, ResourceReference, SystemResourceKind } from "@mothership/publications/contracts";
 import type { AgentDefinition, AgentDraft, AgentDependencyImpact, AgentDependencyReference } from "../../contracts";
@@ -49,6 +50,11 @@ export function createAgentRuntime(resources: AgentResources, store: Pick<AgentS
 
   return {
     roster,
+    /** Resolves an exact Agent and its pinned dependencies under current local platform policy. */
+    async policyVisible(scope: ResourceScope, versionId: string) {
+      const entry = await store.visible(scope, versionId);
+      return entry && (await authorizedCandidates(scope, [entry], true))[0] || null;
+    },
     /** Intended for the scoped MCP proxy. A different Agent version cannot borrow this pin. */
     canUseMcp: (scope: ResourceScope, agentVersionId: string, mcpVersionId: string) => permits(scope, "mcp", agentVersionId, mcpVersionId),
     /** Only the selected binding can be invoked by this Agent; current library policy still applies. */
@@ -108,23 +114,8 @@ export function createAgentImpact(resources: AgentResources & Pick<SystemPublica
         const publication = await dependencies.publishedVersion(id, connection);
         return [id, publication ? publication.resource.organizationIds : []] as const;
       })));
-      const wasUniversal = (ref: AgentDependencyReference) => ref.dependencyVersionIds.some((id) => previous.get(id) === null);
-      const needsDirectory = refs.some((ref) => ref.organizationIds === null && wasUniversal(ref));
-      const directory = needsDirectory ? await resources.identity.directory?.organizations(actor) : undefined;
-      const currentOrganizations = directory?.filter(({ active }) => active).map(({ id }) => id) ?? [];
-      const retained = new Set(allowed);
-      return refs.flatMap((ref) => {
-        const before = ref.dependencyVersionIds.map((id) => previous.get(id));
-        const scope = ref.organizationIds;
-        const universal = wasUniversal(ref);
-        const futureOrganizations = scope === null && universal;
-        const previousIds = new Set(before.flatMap((ids) => ids ?? []));
-        const previousScope = scope ?? (universal ? currentOrganizations : [...previousIds]);
-        const affected = previousScope.filter((id) => !retained.has(id) && (universal || previousIds.has(id)));
-        return affected.length || futureOrganizations ? [
-          { ...ref, organizationIds: affected, reason: "organization", ...(futureOrganizations && { futureOrganizations }) },
-        ] : [];
-      });
+      return organizationImpact(refs, allowed, previous, async () =>
+        (await resources.identity.directory?.organizations(actor))?.filter(row => row.active).map(row => row.id) ?? []);
     },
   };
 }

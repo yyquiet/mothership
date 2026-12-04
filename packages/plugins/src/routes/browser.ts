@@ -5,38 +5,16 @@ import { uuidPattern, type uploadService } from "../services/uploads";
 
 import { errorResponse } from "./errors";
 
-/** Bound metadata separately from the larger, streaming Host upload. */
-async function metadata(request: Request) {
-  if (request.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json")
-    throw new SubmissionError(415, "json-required");
-  const reader = request.body?.getReader();
-  if (!reader) throw new SubmissionError(400, "json-required");
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      length += value.length;
-      if (length > 32 * 1024) {
-        await reader.cancel();
-        throw new SubmissionError(413, "metadata-too-large");
-      }
-      chunks.push(value);
-    }
-    return JSON.parse(Buffer.concat(chunks, length).toString("utf8")) as unknown;
-  } catch (error) {
-    if (error instanceof SubmissionError) throw error;
-    throw new SubmissionError(400, "invalid-json");
-  } finally {
-    reader.releaseLock();
-  }
-}
+import { metadata } from "./metadata";
+import type { catalogService } from "../services/catalog";
+import type { receiptRepository } from "../repositories/receipts";
 
 /** Only invoked after workspace host, browser origin and original session checks in the gateway. */
 export function browserRoutes(
   uploads: ReturnType<typeof uploadService>,
   submissions: ReturnType<typeof submissionService>,
+  catalog: ReturnType<typeof catalogService>,
+  receipts: ReturnType<typeof receiptRepository>,
 ): PluginBrowserHandler {
   return async (request, ctx) => {
     try {
@@ -44,6 +22,20 @@ export function browserRoutes(
       if (!pathname.startsWith(pluginBrowserPath + "/")) throw new SubmissionError(404, "route-not-found");
       const route = pathname.slice(pluginBrowserPath.length + 1).split("/");
       const [group, id, action] = route;
+      if (request.method === "GET" && (group === "catalog" || group === "installed")) {
+        let data;
+        if (route.length === 1)
+          data =
+            group === "installed" ? await receipts.list(ctx.identity.workspaceId) : await catalog.current(ctx.identity);
+        else if (group === "catalog" && id && uuidPattern.test(id) && action === "versions") {
+          if (route.length === 3) data = await catalog.history(ctx.identity, id.toLowerCase());
+          if (route.length === 4 && uuidPattern.test(route[3]!))
+            data = await catalog.exact(ctx.identity, id.toLowerCase(), route[3]!.toLowerCase());
+        }
+        if (data === undefined) throw new SubmissionError(404, "route-not-found");
+        await requireBrowser(ctx);
+        return Response.json(data, { headers: { "Cache-Control": "no-store" } });
+      }
       if (route.length === 1 && group === "upload-intents" && request.method === "POST") {
         const body = await metadata(request);
         await requireBrowser(ctx);

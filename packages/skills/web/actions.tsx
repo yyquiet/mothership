@@ -78,8 +78,8 @@ export function SkillActionDialog({ api, entry, action, notes, onNotes, onClose,
       </> : <Typography.Text>{descriptions[action.type]}</Typography.Text>}
       {proposed && (impacts.isPending ? <Spin size="small"/> : impacts.data?.length
         ? <DependencyImpactList api={api} impacts={impacts.data}/>
-        : impacts.isSuccess && <Typography.Text type="secondary">没有受此操作影响的 Agent。</Typography.Text>)}
-      {action.type === "delete" && <section><Typography.Title level={5}>相关 Agent</Typography.Title>
+        : impacts.isSuccess && <Typography.Text type="secondary">没有受此操作影响的引用。</Typography.Text>)}
+      {action.type === "delete" && <section><Typography.Title level={5}>引用资源</Typography.Title>
         {references.isPending ? <Spin size="small"/> : references.isSuccess && <ResourceReferenceList api={api} references={references.data}/>}
       </section>}
       {error && <Alert type="error" showIcon title={error.message}/>}

@@ -135,7 +135,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
           { title: "内容摘要", width: 140, render: (_, row) => row.version ? `${row.version.definition.transport.toUpperCase()} · ${row.version.definition.tools.length} 个工具` : <>{entry.draft?.definition.transport.toUpperCase()} · {passed ? "测试通过" : "待测试"}</> },
           { title: "更新说明", width: 145, render: (_, row) => row.version?.notes || "—" },
           { title: "引用 / 发布时间", width: 142, render: (_, row) => row.version ? <div>
-            {refs.data && <Typography.Text type="secondary">{refs.data.filter(ref => ref.dependencyVersionIds?.includes(row.id)).length} 个 Agent 版本 / 草稿</Typography.Text>}
+            {refs.data && <Typography.Text type="secondary">{refs.data.filter(ref => ref.dependencyVersionIds?.includes(row.id)).length} 个固定引用</Typography.Text>}
             <TableDateTime value={row.version.publishedAt}/></div> : "尚未发布" },
           { title: "操作", width: screens.sm ? 220 : 116, fixed: "right", render: (_, row) => <Space wrap size={8}>
             <Button type="link" onClick={() => { select(row.id); setTab("config"); }}>查看内容</Button>
@@ -157,7 +157,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
         { key: "scope", label: "组织授权", children: <Space wrap><OrganizationScope api={api} organizationIds={entry.organizationIds}/><Button type="link" onClick={grant}>修改授权</Button></Space> },
         { key: "policy", label: "默认规则", children: "新资源默认无授权。全部组织包含以后新增的启用组织。" },
         { key: "state", label: "资源状态", children: <Tag color={entry.enabled ? "success" : "default"}>{entry.enabled ? "已启用" : "已停用"}</Tag> },
-        { key: "impact", label: "撤权影响", children: "收窄授权前会列出失权组织和受影响的 Agent 引用。" },
+        { key: "impact", label: "撤权影响", children: "收窄授权前会列出失权组织和受影响的固定引用。" },
       ]}/><Typography.Title level={5}>当前引用{refs.data ? " · " + refs.data.length : ""}</Typography.Title>{refView}</div> },
     ]}/>
     {action && <McpActionDialog api={api} entry={entry} action={action}

@@ -51,11 +51,11 @@ export function KnowledgeActionDialog({ api, entry: openedEntry, action, onClose
         : action === "disable" ? "获授权组织将无法继续检索或读取原文。资料、配置和组织授权保留；恢复后按当前授权重新可用。"
           : "只启用平台访问，不自动授权组织。实际检索仍须满足当前组织授权、上游可用和资料就绪条件。"}</Typography.Paragraph>
       {entry.maintenance && <Alert type="warning" showIcon title="知识库仍在维护中" description={action === "unlink" ? "请先在操作记录核实恢复，不能通过解除关联跳过维护屏障；仍可停用或收窄授权。" : "启用访问不会绕过维护期间的检索限制。"}/>}
-      <div><Typography.Text strong>引用此知识库的 Agent</Typography.Text>
+      <div><Typography.Text strong>引用此知识库的资源</Typography.Text>
         {references.isPending ? <Spin/> : references.error ? <Alert type="error" title={references.error.message}
           action={<Button onClick={() => void references.refetch()}>重试</Button>}/> : <ResourceReferenceList api={api} references={references.data ?? []}/>}
       </div>
-      {action !== "enable" && <Typography.Text type="secondary">相关 Agent 在访问此知识库时将失去可用依赖；已进入对话历史的片段无法远程撤回。</Typography.Text>}
+      {action !== "enable" && <Typography.Text type="secondary">关联的 Agent 和插件将失去此依赖；已进入对话历史的片段无法远程撤回。</Typography.Text>}
     </Space>
   </Modal>;
 }

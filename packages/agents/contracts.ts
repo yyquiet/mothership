@@ -1,4 +1,4 @@
-import type { ResourceDependencyImpact } from "@mothership/publications/contracts";
+import type { AgentReferenceFields, ResourceDependencyImpact } from "@mothership/publications/contracts";
 
 /** Text shown and applied by a published Agent. */
 export type AgentInstructions = { description: string; instructions: string };
@@ -22,10 +22,10 @@ export type AgentDraft = AgentInstructions & {
 export type AgentDefinition = AgentInstructions & { skills?: string[]; mcp?: string[]; knowledge?: string[] };
 
 /** A draft or active publication that pins a given dependency version. */
-export type AgentDependencyReference = Omit<ResourceDependencyImpact, "reason">;
+export type AgentDependencyReference = Omit<AgentDependencyImpact, "reason">;
 
 /** The same reference limited to the organizations affected by a proposed change. */
-export type AgentDependencyImpact = ResourceDependencyImpact;
+export type AgentDependencyImpact = Extract<ResourceDependencyImpact, AgentReferenceFields>;
 
 /** Keeps missing version IDs in the draft so an administrator can explicitly remove them. */
 export function selectionsFromVersionIds(versionIds: string[], catalog: { id: string; versions: { id: string }[] }[]) {

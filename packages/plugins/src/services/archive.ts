@@ -48,11 +48,10 @@ function indexPaths(maxNodes: number) {
 }
 
 /** Inspects gzip/tar bytes in one pass. Limits apply before buffering each entry or parsing any candidate source. */
-export async function inspectPluginArchive(
+export async function readPluginArchive(
   input: Uint8Array | ReadableStream<Uint8Array>,
-  options: InspectionOptions,
-): Promise<PluginArchiveInspection> {
-  if (!options?.compatibility || options.compatibility.dshVersion !== options.dshVersion) reject("dsh-version");
+  options: Pick<InspectionOptions, "limits" | "signal" | "deadline">,
+) {
   const checkDeadline = () => {
     options.signal?.throwIfAborted();
     if (options.deadline !== undefined && Date.now() >= options.deadline)
@@ -146,6 +145,16 @@ export async function inspectPluginArchive(
     reject("invalid-archive");
   }
   checkDeadline();
+  return { files, sha256: hash.digest("hex"), compressed, unpackedBytes };
+}
+
+/** Inspects immutable file contents without executing the candidate. */
+export async function inspectPluginArchive(
+  input: Uint8Array | ReadableStream<Uint8Array>,
+  options: InspectionOptions,
+): Promise<PluginArchiveInspection> {
+  if (!options?.compatibility || options.compatibility.dshVersion !== options.dshVersion) reject("dsh-version");
+  const { files, sha256, compressed, unpackedBytes } = await readPluginArchive(input, options);
   const { name, ...manifest } = inspectManifest(files, options);
   return {
     name,
@@ -153,7 +162,7 @@ export async function inspectPluginArchive(
     definition: {
       format: 1,
       ...manifest,
-      sha256: hash.digest("hex"),
+      sha256,
       size: compressed,
       files: Array.from(files, ([path, file]) => ({ path, size: file.bytes.length, sha256: file.sha256 })).sort(
         (a, b) => (a.path < b.path ? -1 : 1),

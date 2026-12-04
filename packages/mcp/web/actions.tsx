@@ -46,7 +46,7 @@ export function McpActionDialog({ api, entry, action, publication, working, erro
         impact="新请求使用新发布；既有会话和 Agent 固定引用继续使用各自的版本。"/>
         <label>更新说明（可选）<Input.TextArea aria-label="更新说明" value={publication.notes} maxLength={2000} rows={3} onChange={e => publication.setNotes(e.target.value)}/></label></>}
       {action.copy && entry.draft && <Alert type="warning" showIcon title="已有待发布草稿将被替换。"/>}
-      {(action.stop || action.deleteResource) && <section><Typography.Title level={5}>相关 Agent</Typography.Title>
+      {(action.stop || action.deleteResource) && <section><Typography.Title level={5}>引用资源</Typography.Title>
         {refs.isSuccess ? <ResourceReferenceList api={api} references={refs.data}/> : "正在读取引用…"}</section>}
       {impact.data && <DependencyImpactList api={api} impacts={impact.data}/>}
       {failure && <Alert type="error" showIcon title={failure.message}/>}

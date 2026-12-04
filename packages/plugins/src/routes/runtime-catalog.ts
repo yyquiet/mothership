@@ -1,0 +1,140 @@
+import { Elysia, t, getSchemaValidator, type Static, type TSchema } from "elysia";
+import { uuid, type SystemPublicationDependencies } from "@mothership/publications";
+import { pluginPolicyLimits, type PluginWorkspaceIdentity } from "../../contracts";
+import type { receiptRepository } from "../repositories/receipts";
+import type { artifactService } from "../services/artifacts";
+import type { catalogService } from "../services/catalog";
+import { pluginPolicy } from "../services/policy";
+import { SubmissionError } from "../services/submission-types";
+import { metadata } from "./metadata";
+import { errorResponse } from "./errors";
+
+const strict = { additionalProperties: false } as const;
+const generation = t.Number({ multipleOf: 1, minimum: 0, maximum: pluginPolicyLimits.maxGeneration });
+const policy = t.Object(
+  {
+    format: t.Literal(1),
+    generation,
+    requestDigest: t.String({ pattern: "^[a-f0-9]{64}$" }),
+    items: t.Array(t.Object({ resourceId: uuid, versionId: uuid }, strict), { maxItems: pluginPolicyLimits.maxItems }),
+  },
+  strict,
+);
+const receipt = t.Object(
+  {
+    resourceId: uuid,
+    versionId: t.Nullable(uuid),
+    userEnabled: t.Boolean(),
+    policy: t.Union([t.Literal("unknown"), t.Literal("allowed"), t.Literal("denied")]),
+    observed: t.Union([
+      t.Literal("unknown"),
+      t.Literal("missing"),
+      t.Literal("disabled"),
+      t.Literal("running"),
+      t.Literal("restart-required"),
+      t.Literal("failed"),
+    ]),
+    generation,
+    operationId: t.Nullable(uuid),
+  },
+  strict,
+);
+function read<Schema extends TSchema>(schema: Schema) {
+  const validator = getSchemaValidator(schema);
+  return async (request: Request): Promise<Static<Schema>> => {
+    const raw = await metadata(request);
+    if (!validator.Check(raw)) throw new SubmissionError(422, "invalid-runtime-input");
+    return raw as Static<Schema>;
+  };
+}
+const readPolicy = read(policy),
+  readReceipt = read(receipt);
+const versionParams = t.Object({ id: uuid, versionId: uuid });
+/** Null means unverified credentials. Only a proven credential with a lost binding returns denied. */
+export type ResolvePluginRuntime = (request: Request) => Promise<PluginWorkspaceIdentity | null | "denied">;
+
+/** Runtime routes accept only the server-resolved workspace and never take a workspace ID from the caller. */
+export function runtimeCatalogRoutes(
+  resolve: ResolvePluginRuntime,
+  identity: SystemPublicationDependencies["identity"],
+  catalog: ReturnType<typeof catalogService>,
+  artifacts: ReturnType<typeof artifactService>,
+  receipts: ReturnType<typeof receiptRepository>,
+  versionOwner: (id: string) => Promise<string | undefined>,
+) {
+  async function workspace(request: Request, expected?: PluginWorkspaceIdentity) {
+    const found = await resolve(request);
+    if (!found) throw new SubmissionError(401, "invalid-runtime-credential");
+    if (
+      found === "denied" ||
+      !(await identity.activeMember(found.organizationId, found.memberId)) ||
+      (expected &&
+        (Object.keys(expected) as (keyof PluginWorkspaceIdentity)[]).some((key) => expected[key] !== found[key]))
+    )
+      throw new SubmissionError(403, "PLUGIN_WORKSPACE_DENIED");
+    return found;
+  }
+  const path = "/api/runtime/plugins";
+  const version = path + "/catalog/:id/versions/:versionId";
+  return new Elysia({ name: "plugins.runtime.catalog" })
+    .onError(({ code, error }) =>
+      errorResponse(code === "VALIDATION" ? new SubmissionError(422, "invalid-runtime-input") : error),
+    )
+    .onAfterHandle(({ set }) => {
+      set.headers["cache-control"] = "no-store";
+    })
+    .get(path + "/catalog", async ({ request }) => {
+      const scope = await workspace(request),
+        rows = await catalog.current(scope);
+      await workspace(request, scope);
+      return rows;
+    })
+    .get(
+      path + "/catalog/:id/versions",
+      async ({ request, params }) => catalog.history(await workspace(request), params.id),
+      { params: t.Object({ id: uuid }) },
+    )
+    .get(
+      version,
+      async ({ request, params }) =>
+        catalog.exact(await workspace(request), params.id.toLowerCase(), params.versionId.toLowerCase()),
+      { params: versionParams },
+    )
+    .get(
+      version + "/download",
+      async ({ request, params }) => {
+        const scope = await workspace(request);
+        const check = () => catalog.exact(scope, params.id.toLowerCase(), params.versionId.toLowerCase());
+        return artifacts.download((await check()).definition, request.signal, async () => {
+          await check();
+          await workspace(request, scope);
+        });
+      },
+      { params: versionParams },
+    )
+    .post(
+      path + "/policy",
+      async ({ request }) => {
+        const scope = await workspace(request);
+        const result = await pluginPolicy(scope, await readPolicy(request), catalog);
+        await workspace(request, scope);
+        return result;
+      },
+      { parse: "none" },
+    )
+    .post(
+      path + "/receipts",
+      async ({ request }) => {
+        const scope = await workspace(request);
+        const report = await readReceipt(request);
+        report.resourceId = report.resourceId.toLowerCase();
+        report.versionId = report.versionId?.toLowerCase() ?? null;
+        report.operationId = report.operationId?.toLowerCase() ?? null;
+        if (report.versionId && (await versionOwner(report.versionId)) !== report.resourceId)
+          throw new SubmissionError(422, "version-binding-mismatch");
+        await workspace(request, scope);
+        return receipts.record(scope.workspaceId, report);
+      },
+      { parse: "none" },
+    );
+}

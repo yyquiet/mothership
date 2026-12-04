@@ -140,5 +140,6 @@ test.skipIf(!url)("only a running bound instance resolves to the currently activ
     sql`update workspaces set state = 'starting', create_pending = true, operation='start' where id = ${workspace}`,
   );
   expect(await service.runtimeIdentity(instance)).toBeNull();
+  expect(await service.runtimeScope(instance)).toEqual({organizationId: org, memberId: member});
   expect(await db.transaction((tx) => service.lockWorkbenchTarget(tx, binding))).toBeNull();
 });

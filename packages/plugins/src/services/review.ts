@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
-  createSystemPublications,
   requireSystemPublicationAdmin,
   systemPublicationTransaction,
   type SystemPublicationContext,
@@ -19,31 +18,12 @@ import type {
 import { reviewRepository } from "../repositories/review";
 import { submissionRepository } from "../repositories/submissions";
 import { checkMaintainer } from "./maintainer";
-import { comparePluginVersions } from "./version";
+import { publicationStore } from "./publication-store";
+import type { PluginDependencies } from "./dependencies";
 import { SubmissionError, validText } from "./submission-types";
 
 type Actor = SystemPublicationContext<PluginDefinition>["actor"];
 type ReviewStore = ReturnType<typeof reviewRepository>;
-
-/** Withdrawn versions retain both their SemVer precedence and immutable byte identity. */
-function publicationStore(connection: PostgresJsDatabase, identity: SystemPublicationDependencies["identity"]) {
-  return createSystemPublications<PluginDefinition>({
-    db: connection,
-    identity,
-    kind: "plugin",
-    preparePublish(definition, context) {
-      if (
-        context.entry?.versions.some(
-          (v) =>
-            comparePluginVersions(definition.packageVersion, v.definition.packageVersion) <= 0 ||
-            definition.sha256 === v.definition.sha256,
-        )
-      )
-        throw new SubmissionError(409, "version-not-new");
-      return definition;
-    },
-  });
-}
 
 /** Recheck the B2 snapshot under row locks before registering or updating its resource. */
 async function assertReviewedSnapshot(
@@ -88,7 +68,7 @@ async function preparePublicationDraft(
 }
 
 /** Atomically commits a review decision and its replayable original result. */
-export function reviewService({ db, identity }: SystemPublicationDependencies) {
+export function reviewService({ db, identity, sources }: SystemPublicationDependencies & { sources?: PluginDependencies }) {
   async function decide<Result extends PluginApprovalReply | PluginRejectionReply>(
     actor: Actor,
     kind: "plugin-approve" | "plugin-reject",
@@ -138,7 +118,7 @@ export function reviewService({ db, identity }: SystemPublicationDependencies) {
         [input.resourceRevision, input.artifactSha256],
         async (connection, repo, submission) => {
           await assertReviewedSnapshot(connection, repo, submission, input);
-          const store = publicationStore(connection, identity);
+          const store = publicationStore(connection, identity, sources);
           const entry = await preparePublicationDraft(store, actor, submission, input.resourceRevision);
           if (!submission.resourceId) await repo.claimName(entry.id, submission.packageName, submission.authorId);
           const version = await store.publishDraft(actor, entry.id, entry.revision, submission.notes);

@@ -92,7 +92,7 @@ export function KnowledgeWorkspace({ api, resourceId, initialTab, hidden, servic
               { key: "scope", label: "组织授权", children: <Space wrap><OrganizationScope api={api} organizationIds={entry.organizationIds}/><Button type="link" size="small" disabled={!serviceConfigured} onClick={() => onGrant(entry)}>修改授权</Button></Space> },
               { key: "default", label: "默认规则", children: "新资源默认无授权；管理员仍可管理与测试。全部组织包含以后新增的启用组织。" },
               { key: "status", label: "资源状态", children: <><AccessStatus entry={entry}/>启停与组织授权分别管理。</> },
-              { key: "impact", label: "撤权影响", children: "收窄授权前列出失权组织与受影响的 Agent，再由管理员确认。" },
+              { key: "impact", label: "撤权影响", children: "收窄授权前列出失权组织与受影响的引用，再由管理员确认。" },
             ]}/>
             <Typography.Title level={5}>当前引用</Typography.Title>
             {references.isPending ? <Spin/> : references.error ? <Alert type="error" title={references.error.message} action={<Button onClick={() => void references.refetch()}>重试</Button>}/>
