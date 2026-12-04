@@ -12,6 +12,7 @@ import { knowledgeConfig, knowledgeOidcConfig, modelGatewayConfig, runtimeOrigin
 import { createIdentityModule } from "@mothership/identity";
 import { createApp } from "./app";
 import { openDatabase } from "./db/database";
+import { finishAppShutdown } from "./shutdown";
 
 const port = Number(process.env.PORT ?? "3000");
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PORT must be between 1 and 65535");
@@ -129,11 +130,18 @@ const stop = async () => {
   clearInterval(mcpWorker);
   clearInterval(skillWorker);
   if (knowledgeWorker) clearInterval(knowledgeWorker);
-  // Closing MCP ends SSE streams that the HTTP server otherwise waits for during shutdown.
-  const mcpClosing = mcp.close();
-  await Promise.all([reconciliation, modelReconciliation, mcpReconciliation, skillReconciliation, knowledgeReconciliation, knowledge.close(), mcpClosing, app.stop(), workbenchServer?.stop()]);
-  objectStore?.close();
-  await client.end();
+  await finishAppShutdown([
+    // Closing MCP ends SSE streams that the HTTP server otherwise waits for during shutdown.
+    () => mcp.close(),
+    () => knowledge.close(),
+    () => app.stop(),
+    () => workbenchServer?.stop(),
+    () => reconciliation,
+    () => modelReconciliation,
+    () => mcpReconciliation,
+    () => skillReconciliation,
+    () => knowledgeReconciliation,
+  ], () => objectStore?.close(), () => client.end());
 };
 process.once("SIGTERM", stop);
 process.once("SIGINT", stop);

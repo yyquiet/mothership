@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +7,10 @@ import { storageConfig } from "../config";
 
 const configurePath = fileURLToPath(new URL("../../../deploy/configure.ts", import.meta.url));
 const mainPath = fileURLToPath(new URL("../main.ts", import.meta.url));
+const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const stackEnv = "deploy/private/compose.env";
+const literalAccessKey = "fixture-$PORT-access";
+const literalSecretKey = "fixture-${PORT}-\\$PORT-\\secret";
 const settings = {
   MOTHERSHIP_S3_ENDPOINT: "http://127.0.0.1:19000",
   MOTHERSHIP_S3_ACCESS_KEY: "fixture-app-key",
@@ -44,6 +47,66 @@ async function envValues(path: string) {
   return Object.fromEntries(Array.from(contents.matchAll(/^([A-Z][A-Z0-9_]*)='([^']*)'$/gm),
     ([, key, value]) => [key!, value!]));
 }
+
+async function configureLiteralCredentials(directory: string) {
+  expect((await configure(directory)).code).toBe(0);
+  const path = join(directory, stackEnv);
+  await writeFile(path, (await Bun.file(path).text()) + `S3_ACCESS_KEY='${literalAccessKey}'\nS3_SECRET_KEY='${literalSecretKey}'\n`);
+  expect((await configure(directory, "--update")).code).toBe(0);
+}
+
+test("source startup gives Bun the generated S3 credentials as literal values", async () => {
+  await withDeployment(async directory => {
+    await configureLiteralCredentials(directory);
+    await Promise.all(["scripts", "bin", "app/server"].map(path => mkdir(join(directory, path), { recursive: true })));
+    const dev = join(directory, "scripts/dev");
+    await copyFile(join(repo, "scripts/dev"), dev);
+    // Keep the source launch and Bun env loading. The other dev commands would start unrelated services.
+    await writeFile(join(directory, "bin/bun"), `#!/bin/sh
+if [ "\${3:-}" = app/server/main.ts ]; then
+  exec "$FIXTURE_BUN" "$1" "$3"
+fi
+`, { mode: 0o700 });
+    await writeFile(join(directory, "app/server/main.ts"), `console.log(JSON.stringify([process.env.MOTHERSHIP_S3_ACCESS_KEY, process.env.MOTHERSHIP_S3_SECRET_KEY]));\n`);
+    const readCredentials = async () => {
+      const child = Bun.spawn(["/bin/sh", dev], {
+        cwd: directory, env: { PATH: `${join(directory, "bin")}:${process.env.PATH}`, FIXTURE_BUN: process.execPath },
+        stdout: "pipe", stderr: "pipe",
+      });
+      const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+      expect(code).toBe(0);
+      return JSON.parse(stdout);
+    };
+    expect(await readCredentials()).toEqual([literalAccessKey, literalSecretKey]);
+
+    const appEnv = join(directory, "deploy/app.env");
+    const legacyConfig = (await Bun.file(appEnv).text()).replace(/^MOTHERSHIP_S3_.*\n/gm, "");
+    await writeFile(appEnv, legacyConfig);
+    expect(await readCredentials()).toEqual([null, null]);
+  });
+});
+
+const composeAvailable = Bun.which("docker") && Bun.spawnSync(["docker", "compose", "version"], {
+  stdout: "ignore", stderr: "ignore",
+}).exitCode === 0;
+
+test.skipIf(!composeAvailable)("Compose reads the same literal S3 credentials for the initializer and application", async () => {
+  await withDeployment(async directory => {
+    await configureLiteralCredentials(directory);
+    await Promise.all(["compose.yaml", "compose.dependencies.yaml"].map(file => copyFile(join(repo, file), join(directory, file))));
+    const result = Bun.spawnSync(["docker", "compose", "--env-file", stackEnv, "-f", "compose.yaml", "config", "--format", "json"], {
+      cwd: directory, env: { PATH: process.env.PATH }, stdout: "pipe", stderr: "pipe",
+    });
+    expect(result.exitCode).toBe(0);
+    const { services } = JSON.parse(result.stdout.toString());
+    // Config escapes dollar signs to preserve their literal value if the model is loaded again.
+    const literal = (value: string) => value.replaceAll("$$", "$");
+    expect(literal(services["rustfs-init"].environment.S3_ACCESS_KEY)).toBe(literalAccessKey);
+    expect(literal(services["rustfs-init"].environment.S3_SECRET_KEY)).toBe(literalSecretKey);
+    expect(literal(services.mothership.environment.MOTHERSHIP_S3_ACCESS_KEY)).toBe(literalAccessKey);
+    expect(literal(services.mothership.environment.MOTHERSHIP_S3_SECRET_KEY)).toBe(literalSecretKey);
+  });
+});
 
 test("S3 is optional and uses stable bucket, region and path-style defaults", () => {
   expect(storageConfig({})).toBeNull();

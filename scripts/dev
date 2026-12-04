@@ -5,7 +5,20 @@ test -f deploy/app.env || { echo 'Run scripts/stack init first' >&2; exit 1; }
 app_env="$PWD/deploy/app.env"
 bun --env-file="$app_env" run db:migrate
 bun --env-file="$app_env" run admin:bootstrap
-bun --env-file="$app_env" --watch app/server/main.ts &
+(
+  # Bun expands dollar references in env files, even in generated single-quoted credentials.
+  while IFS= read -r line; do
+    case "$line" in
+      MOTHERSHIP_S3_ACCESS_KEY=\'*\') [ -z "${MOTHERSHIP_S3_ACCESS_KEY+x}" ] || continue ;;
+      MOTHERSHIP_S3_SECRET_KEY=\'*\') [ -z "${MOTHERSHIP_S3_SECRET_KEY+x}" ] || continue ;;
+      *) continue ;;
+    esac
+    key=${line%%=*}
+    value=${line#*=\'}
+    export "$key=${value%\'}"
+  done < "$app_env"
+  exec bun --env-file="$app_env" --watch app/server/main.ts
+) &
 api=$!
 bun --env-file="$app_env" run --cwd app dev:web &
 web=$!

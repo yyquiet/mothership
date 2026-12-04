@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,11 +7,11 @@ const configureUrl = new URL("../../../deploy/configure.ts", import.meta.url).hr
 const configUrl = new URL("../config.ts", import.meta.url).href;
 
 /** Runs configuration in its own process and directory so tests never rewrite operator-owned files. */
-async function configured(input: Record<string,string>, run: (directory:string) => Promise<void>) {
+async function configured(input: Record<string,string>, run: (directory:string) => Promise<void>, env = process.env) {
   const directory = mkdtempSync(join(tmpdir(),"mothership-resource-config-"));
   try {
-    const child = Bun.spawn([process.execPath,"-e","const {configure}=await import(process.argv[1]);await configure(JSON.parse(process.argv[2]));",configureUrl,JSON.stringify(input)], {
-      cwd:directory,stdout:"pipe",stderr:"pipe",
+    const child = Bun.spawn([process.execPath,"--no-env-file","-e","const {configure}=await import(process.argv[1]);await configure(JSON.parse(process.argv[2]));",configureUrl,JSON.stringify(input)], {
+      cwd:directory,env:{...env,STACK_ENV:"deploy/private/compose.env"},stdout:"pipe",stderr:"pipe",
     });
     const error = await new Response(child.stderr).text();
     const code = await child.exited;
@@ -23,6 +23,21 @@ const envValues = (text:string) => Object.fromEntries(text.trim().split("\n").ma
   const match=/^([A-Z][A-Z0-9_]*)='(.*)'$/.exec(line)!;
   return [match[1]!,match[2]!];
 }));
+
+test("the configure fixture ignores an inherited absolute STACK_ENV path", async () => {
+  const outer = mkdtempSync(join(tmpdir(), "mothership-resource-config-sentinel-"));
+  const sentinel = join(outer, "compose.env");
+  const original = "# fixture sentinel\n";
+  try {
+    writeFileSync(sentinel, original);
+    await configured({}, async directory => {
+      expect((await Bun.file(sentinel).text()) === original).toBe(true);
+      expect(await Bun.file(join(directory, "deploy/private/compose.env")).exists()).toBe(true);
+    }, { ...process.env, STACK_ENV: sentinel });
+  } finally {
+    rmSync(outer, { recursive: true, force: true });
+  }
+});
 
 test("deployment config provides distinct builtin node identities, credentials, listeners and storage config", async () => {
   await configured({ NODE_ID:"workspace-node",TOOL_NODE_ID:"tool-node",CLUSTER_POOL:"workspaces",TOOL_CLUSTER_POOL:"tools",
