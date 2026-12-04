@@ -1,0 +1,276 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
+import type {
+  PluginUploadIntent,
+  PluginUploadIntentReply,
+  PluginUploadStatus,
+  PluginWorkspaceIdentity,
+} from "../../contracts";
+import type { Artifact, SubmissionRepository } from "../repositories/submissions";
+import { defaultArchiveLimits, inspectPluginArchive } from "./archive";
+import { PluginInspectionError, type PluginCompatibility } from "./inspection-types";
+import { observeStream } from "./upload-stream";
+import { validName, validVersion } from "./package-index";
+import { SubmissionError, type PluginBrowserContext, type PluginUploadProof } from "./submission-types";
+
+const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+export const uuidPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+
+/** Match PostgreSQL text limits in Unicode characters, including supplementary planes. */
+function validText(value: string, max?: number) {
+  return !/[\u0000\uD800-\uDFFF]/u.test(value) && (max === undefined || Array.from(value).length <= max);
+}
+
+/** Reduces external input to the exact fields and canonical values confirmed by the author. */
+function normalized(value: unknown): PluginUploadIntent {
+  if (!value || typeof value !== "object") throw new SubmissionError(422, "invalid-intent");
+  const p = value as Record<string, unknown>;
+  if (
+    !(p.resourceId == null || (typeof p.resourceId === "string" && uuidPattern.test(p.resourceId))) ||
+    !validName(p.packageName) ||
+    !validVersion(p.packageVersion) ||
+    typeof p.name !== "string" ||
+    !p.name.trim() ||
+    !validText(p.name.trim(), 120) ||
+    typeof p.notes !== "string" ||
+    !validText(p.notes, 2000) ||
+    typeof p.sha256 !== "string" ||
+    !/^[a-f\d]{64}$/i.test(p.sha256) ||
+    typeof p.size !== "number" ||
+    !Number.isSafeInteger(p.size) ||
+    p.size < 1 ||
+    p.size > defaultArchiveLimits.compressedBytes ||
+    typeof p.idempotencyKey !== "string" ||
+    !uuidPattern.test(p.idempotencyKey)
+  )
+    throw new SubmissionError(422, "invalid-intent");
+  return {
+    resourceId: p.resourceId?.toLowerCase() ?? null,
+    packageName: p.packageName,
+    packageVersion: p.packageVersion,
+    name: p.name.trim(),
+    notes: p.notes,
+    sha256: p.sha256.toLowerCase(),
+    size: p.size,
+    idempotencyKey: p.idempotencyKey.toLowerCase(),
+  };
+}
+
+function sameWorkspace(row: Artifact, identity: PluginWorkspaceIdentity) {
+  return (
+    row.uploaderId === identity.userId &&
+    row.workspaceId === identity.workspaceId &&
+    row.organizationId === identity.organizationId &&
+    row.memberId === identity.memberId &&
+    row.instanceId === identity.instanceId
+  );
+}
+
+function checkMaintainer(
+  owner: Awaited<ReturnType<SubmissionRepository["maintainer"]>>,
+  resourceId: string | null,
+  packageName: string,
+  userId: string,
+) {
+  if (!resourceId && owner) throw new SubmissionError(409, "package-already-registered");
+  if (resourceId && (!owner || owner.userId !== userId)) throw new SubmissionError(403, "maintainer-required");
+  if (owner && owner.packageName !== packageName) throw new SubmissionError(409, "package-name-changed");
+}
+
+/** Accepts exactly one write per intent and independently inspects the bytes stored at its private key. */
+export function uploadService(
+  repo: SubmissionRepository,
+  store: ObjectStore | null,
+  compatibility: PluginCompatibility,
+  verifyUploadProof: (binding: PluginUploadProof) => Promise<boolean>,
+) {
+  const requireStore = () => {
+    if (!store) throw new SubmissionError(503, "storage-unavailable");
+    return store;
+  };
+  const state = async (row: Artifact): Promise<PluginUploadStatus> => ({
+    id: row.id,
+    status: row.status === "uploading" && row.expiresAt <= new Date() ? "expired" : row.status,
+    expiresAt: row.expiresAt.toISOString(),
+    claimed: await repo.claimed(row.id),
+    submissionId: row.status === "ready" ? ((await repo.forArtifact(row.id))?.id ?? null) : null,
+  });
+  async function owned(identity: PluginWorkspaceIdentity, id: string) {
+    const row = await repo.artifact(id);
+    if (!row || !sameWorkspace(row, identity)) throw new SubmissionError(404, "upload-not-found");
+    return row;
+  }
+  async function verify(row: Artifact) {
+    if (row.expiresAt <= new Date()) throw new SubmissionError(410, "upload-expired");
+    if (
+      !row.sourceProofId ||
+      !(await verifyUploadProof({
+        uploadId: row.id,
+        proofId: row.sourceProofId,
+        userId: row.uploaderId,
+        organizationId: row.organizationId,
+        workspaceId: row.workspaceId,
+        memberId: row.memberId,
+        instanceId: row.instanceId,
+      }))
+    )
+      throw new SubmissionError(403, "upload-proof-invalid");
+    if (row.expiresAt <= new Date()) throw new SubmissionError(410, "upload-expired");
+  }
+  async function receive(
+    row: Artifact,
+    body: ReadableStream<Uint8Array> | null,
+    storage: ObjectStore,
+    signal: AbortSignal,
+  ) {
+    const id = row.id;
+    await verify(row);
+    if (row.status === "ready") return repo.forArtifact(id);
+    if (row.status !== "uploading") throw new SubmissionError(409, "upload-closed");
+    const claim = await repo.claim(row);
+    if (claim === "closed") throw new SubmissionError(409, "upload-closed");
+    if (claim === "acquired") {
+      if (!body) {
+        await repo.invalidate(id);
+        throw new SubmissionError(422, "upload-incomplete");
+      }
+      const incoming = observeStream(body, signal, row);
+      try {
+        await storage.put(row.objectKey, incoming.body, {
+          size: row.expectedSize,
+          contentType: "application/gzip",
+          signal,
+        });
+      } catch (error) {
+        const failure = incoming.failure();
+        if (failure || (error instanceof ObjectStoreError && error.code === "invalid")) {
+          await repo.invalidate(id);
+          throw failure ?? new SubmissionError(422, "upload-incomplete");
+        }
+        // A lost PUT acknowledgement cannot authorize a second PUT, even after a process restart.
+        throw new SubmissionError(503, "upload-unconfirmed");
+      } finally {
+        incoming.close();
+      }
+    }
+    let object;
+    try {
+      object = await storage.read(row.objectKey, signal);
+    } catch (error) {
+      if (error instanceof ObjectStoreError && error.code === "missing")
+        throw new SubmissionError(409, "upload-in-progress");
+      throw error;
+    }
+    const stored = observeStream(object.body, signal);
+    try {
+      const inspection = await inspectPluginArchive(stored.body, {
+        compatibility,
+        dshVersion: compatibility.dshVersion,
+      });
+      const d = inspection.definition;
+      // The archive can carry JSON strings PostgreSQL cannot represent in text or jsonb.
+      if (
+        ![inspection.name, d.description, d.dshRange].every((value) => validText(value)) ||
+        d.bundledDependencies.some((item) => item.license !== null && !validText(item.license))
+      )
+        throw new SubmissionError(422, "archive-metadata-invalid");
+      if (
+        d.sha256 !== row.expectedSha256 ||
+        d.size !== row.expectedSize ||
+        d.packageName !== row.expectedPackageName ||
+        d.packageVersion !== row.expectedPackageVersion
+      )
+        throw new SubmissionError(422, "archive-mismatch");
+      await verify(row);
+      const submission = await repo.freeze(row, inspection, (owner) =>
+        checkMaintainer(owner, row.targetResourceId, row.expectedPackageName, row.uploaderId),
+      );
+      if (!submission) throw new SubmissionError(409, "submission-conflict");
+      return submission;
+    } catch (error) {
+      if (stored.failure() || signal.aborted) throw new SubmissionError(503, "storage-unavailable");
+      if (error instanceof PluginInspectionError || error instanceof SubmissionError) {
+        await repo.invalidate(id);
+        if (error instanceof PluginInspectionError) throw new SubmissionError(422, error.code);
+      }
+      throw error;
+    } finally {
+      stored.close();
+    }
+  }
+  return {
+    async intent(ctx: PluginBrowserContext, value: unknown): Promise<PluginUploadIntentReply> {
+      requireStore();
+      const p = normalized(value);
+      const { userId, organizationId, memberId, workspaceId, instanceId } = ctx.identity;
+      const intentDigest = hash(JSON.stringify([userId, organizationId, memberId, workspaceId, instanceId, p]));
+      async function repeat(row: Artifact) {
+        if (row.intentDigest !== intentDigest) throw new SubmissionError(409, "idempotency-conflict");
+        return { ...(await state(row)), token: null };
+      }
+      const old = await repo.existing(workspaceId, userId, p.idempotencyKey);
+      if (old) return repeat(old);
+      checkMaintainer(await repo.maintainer(p.resourceId, p.packageName), p.resourceId, p.packageName, userId);
+      const id = crypto.randomUUID();
+      const sourceProofId = ctx.issueProof(id);
+      if (!sourceProofId) throw new SubmissionError(503, "proof-unavailable");
+      const token = randomBytes(32).toString("base64url");
+      const row = await repo.insertIntent({
+        id,
+        objectKey: "plugins/uploads/" + id + "/package.tgz",
+        tokenDigest: hash(token),
+        expiresAt: new Date(Date.now() + 600_000),
+        uploaderId: userId,
+        organizationId,
+        memberId,
+        workspaceId,
+        instanceId,
+        sourceProofId,
+        intentDigest,
+        expectedSize: p.size,
+        expectedSha256: p.sha256,
+        idempotencyKey: p.idempotencyKey,
+        expectedPackageName: p.packageName,
+        expectedPackageVersion: p.packageVersion,
+        targetResourceId: p.resourceId,
+        submissionName: p.name,
+        submissionNotes: p.notes,
+      });
+      if (row) return { ...(await state(row)), token };
+      const winner = await repo.existing(workspaceId, userId, p.idempotencyKey);
+      if (!winner) throw new SubmissionError(503, "intent-unavailable");
+      return repeat(winner);
+    },
+    async status(identity: PluginWorkspaceIdentity, id: string) {
+      return state(await owned(identity, id));
+    },
+    async abandon(identity: PluginWorkspaceIdentity, id: string) {
+      await owned(identity, id);
+      const closed = await repo.abandon(id);
+      if (!closed) throw new SubmissionError(409, "upload-already-claimed");
+      return state(closed);
+    },
+    async accept(id: string, token: string, request: Request) {
+      const storage = requireStore();
+      const row = await repo.artifact(id);
+      if (!row || !timingSafeEqual(Buffer.from(hash(token), "hex"), Buffer.from(row.tokenDigest, "hex")))
+        throw new SubmissionError(401, "upload-token-invalid");
+      const deadline = new AbortController();
+      const remaining = row.expiresAt.getTime() - Date.now();
+      if (remaining <= 0) throw new SubmissionError(410, "upload-expired");
+      const timer = setTimeout(() => deadline.abort(), remaining);
+      const signal = AbortSignal.any([request.signal, deadline.signal]);
+      try {
+        return await receive(row, request.body, storage, signal);
+      } catch (error) {
+        if (deadline.signal.aborted || row.expiresAt <= new Date()) {
+          await repo.invalidate(id);
+          throw new SubmissionError(410, "upload-expired");
+        }
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}

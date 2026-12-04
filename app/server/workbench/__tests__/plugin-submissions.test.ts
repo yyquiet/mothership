@@ -1,0 +1,243 @@
+import { expect, test } from "bun:test";
+import { createWorkbench } from "../gateway";
+import { createWorkbenchSessions } from "../sessions";
+import { createPluginsModule, type PluginUploadProof } from "@mothership/plugins";
+import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
+import { createS3ObjectStore } from "@mothership/oss";
+import { openDatabase } from "../../db/database";
+import { temporaryDatabase } from "../../__tests__/temporary-database";
+import { enterpriseFixture } from "../../__tests__/enterprise-fixture";
+
+test("proofs expire after ten minutes and only resolve the issuing workspace session and upload", () => {
+  let now = Date.now();
+  const sessions = createWorkbenchSessions(() => now);
+  const workspace = crypto.randomUUID();
+  const session = sessions.redeem(
+    sessions.issue({ workspaceId: workspace, organizationId: "org", identityCookie: "original" })!,
+    workspace,
+  )!;
+  const upload = crypto.randomUUID();
+  const proof = sessions.issueProof(session, workspace, upload)!;
+  expect(proof).not.toBe(session);
+  expect(sessions.proofSession("unknown", workspace, upload)).toBeNull();
+  expect(sessions.proofSession(proof, crypto.randomUUID(), upload)).toBeNull();
+  expect(sessions.proofSession(proof, workspace, crypto.randomUUID())).toBeNull();
+  expect(sessions.proofSession(proof, workspace, upload)?.identityCookie).toBe("original");
+  now += 600_000;
+  expect(sessions.proofSession(proof, workspace, upload)).toBeNull();
+});
+
+test("browser handoff issues isolated upload proofs and rechecks original login, membership and instance", async () => {
+  const workspaceId = crypto.randomUUID(),
+    organizationId = crypto.randomUUID();
+  const target = {
+    instanceId: crypto.randomUUID(),
+    memberId: crypto.randomUUID(),
+    providerId: "native",
+    expiresAt: new Date(Date.now() + 60_000),
+  };
+  let activeUser: string | null = "author";
+  const relay = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const portProbe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const port = portProbe.port!;
+  await portProbe.stop(true);
+  const proofs: PluginUploadProof[] = [];
+  const bench = createWorkbench({
+    domain: "localhost",
+    port,
+    secure: false,
+    relaySecret: "fixture",
+    cluster: { url: relay.url, key: "fixture" },
+    identity: {
+      actor: async (headers) =>
+        headers.get("cookie") === "login=original" && activeUser
+          ? { userId: activeUser, name: "Author", email: "author@example.test", platformAdmin: false }
+          : null,
+    },
+    workspaces: {
+      ownedTarget: async () => target,
+      adminTarget: async () => {
+        throw Error();
+      },
+    },
+    plugins: async (_request, ctx) => {
+      const uploadId = crypto.randomUUID();
+      const proofId = ctx.issueProof(uploadId)!;
+      proofs.push({ ...ctx.identity, uploadId, proofId });
+      if (new URL(_request.url).pathname.endsWith("/late")) activeUser = null;
+      return Response.json({ user: ctx.identity.userId });
+    },
+  });
+  const server = bench.start({ hostname: "127.0.0.1", port });
+  const base = "http://127.0.0.1:" + port;
+  try {
+    const res = await bench.plugin.handle(
+      new Request("http://localhost/api/organizations/" + organizationId + "/sandboxes/" + workspaceId + "/connect", {
+        method: "POST",
+        headers: { cookie: "login=original" },
+      }),
+    );
+    const handoff = new URL((await res.json()).url);
+    const headers = { origin: handoff.origin, host: handoff.host };
+    const exchange = await fetch(base + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
+    const cookie = exchange.headers.get("set-cookie")!.split(";")[0]!;
+    const post = (extra: Record<string, string>) =>
+      fetch(base + "/_mothership/plugins/upload-intents", {
+        method: "POST",
+        headers: { host: handoff.host, ...extra },
+      });
+    expect((await post({ cookie })).status).toBe(403);
+    expect((await post({ ...headers, authorization: "Bearer runtime" })).status).toBe(401);
+    expect((await post({ ...headers, cookie })).status).toBe(200);
+    const proof = proofs[0]!;
+    expect(proof.proofId).not.toContain(cookie);
+    expect(await bench.verifyPluginProof(proof)).toBe(true);
+    expect(await bench.verifyPluginProof({ ...proof, workspaceId: crypto.randomUUID() })).toBe(false);
+    activeUser = "other";
+    expect(await bench.verifyPluginProof(proof)).toBe(false);
+    activeUser = null;
+    expect(await bench.verifyPluginProof(proof)).toBe(false);
+    activeUser = "author";
+    const late = await fetch(base + "/_mothership/plugins/late", { headers: { ...headers, cookie } });
+    expect(late.status).toBe(401);
+    expect(await late.text()).not.toContain("author");
+    activeUser = "author";
+    const originalMember = target.memberId;
+    target.memberId = crypto.randomUUID();
+    expect(await bench.verifyPluginProof(proof)).toBe(false);
+    target.memberId = originalMember;
+    target.instanceId = crypto.randomUUID();
+    expect(await bench.verifyPluginProof(proof)).toBe(false);
+  } finally {
+    await server.stop();
+    await relay.stop(true);
+  }
+});
+
+test.skipIf(!process.env.MOTHERSHIP_TEST_DATABASE_URL)(
+  "a real signed-out Better Auth login invalidates the issued Host upload even while another login stays active",
+  async () => {
+    const url = process.env.MOTHERSHIP_TEST_DATABASE_URL!;
+    const admin = openDatabase(url).client;
+    try {
+      await using catalog = await temporaryDatabase(url, admin);
+      const accounts = await enterpriseFixture(catalog.db);
+      const cookie = await accounts.signInMember();
+      const otherLogin = await accounts.signInMember();
+      const member = await accounts.identity.actor(new Headers({ cookie }));
+      const workspaceId = crypto.randomUUID();
+      const { organizationId, memberId } = accounts.scope;
+      const target = {
+        instanceId: crypto.randomUUID(),
+        memberId,
+        providerId: "native",
+        expiresAt: new Date(Date.now() + 60_000),
+      };
+      const relay = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+      const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+      const port = probe.port!;
+      await probe.stop(true);
+      let puts = 0;
+      const store = createS3ObjectStore({
+        endpoint: new URL("http://127.0.0.1:1"),
+        bucket: "unused",
+        region: "us-east-1",
+        accessKey: "fixture",
+        secretKey: "fixture",
+        forcePathStyle: true,
+      });
+      const mod = createPluginsModule({
+        db: catalog.db,
+        objectStore: {
+          ...store,
+          async put() {
+            puts++;
+            throw Error("Unexpected write");
+          },
+        },
+        actor: accounts.identity.actor,
+        compatibility: pluginCompatibility,
+        verifyUploadProof: async (binding): Promise<boolean> => bench.verifyPluginProof(binding),
+        resolveRuntime: async () => null,
+      });
+      const bench = createWorkbench({
+        domain: "localhost",
+        port,
+        secure: false,
+        relaySecret: "fixture",
+        cluster: { url: relay.url, key: "fixture" },
+        identity: accounts.identity,
+        workspaces: {
+          ownedTarget: async (actor, org, w) =>
+            actor.userId === member?.userId &&
+            org === organizationId &&
+            w === workspaceId &&
+            (await accounts.identity.directory.member({ organizationId, memberId }))?.userId === actor.userId
+              ? target
+              : null,
+          adminTarget: async () => {
+            throw Error("Unexpected admin action");
+          },
+        },
+        plugins: mod.browser,
+      });
+      const server = bench.start({ hostname: "127.0.0.1", port });
+      const base = "http://127.0.0.1:" + port;
+      try {
+        const connect = await accounts.request(
+          bench.plugin,
+          "/api/organizations/" + organizationId + "/sandboxes/" + workspaceId + "/connect",
+          { cookie, method: "POST" },
+        );
+        const handoff = new URL((await connect.json()).url);
+        const headers = { Origin: handoff.origin, Host: handoff.host };
+        const exchange = await fetch(base + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
+        const workbenchCookie = exchange.headers.getSetCookie()[0]!.split(";")[0]!;
+        const request = (path: string, body?: unknown) =>
+          fetch(base + "/_mothership/plugins/" + path, {
+            method: body === undefined ? "GET" : "POST",
+            headers: { ...headers, Cookie: workbenchCookie, "Content-Type": "application/json" },
+            body: body === undefined ? undefined : JSON.stringify(body),
+          });
+        const intent = await request("upload-intents", {
+          idempotencyKey: crypto.randomUUID(),
+          name: "Real login",
+          notes: "",
+          size: 4,
+          packageName: "test-login",
+          packageVersion: "1.0.0",
+          sha256: "0".repeat(64),
+          userId: "forged",
+        });
+        expect(intent.status).toBe(201);
+        const { id, token } = await intent.json();
+        const result = await request("upload-intents/" + id);
+        expect(result.status).toBe(200);
+        const receipt = await result.json();
+        expect(receipt).toMatchObject({ id, status: "uploading", submissionId: null });
+        expect(receipt).not.toHaveProperty("token");
+        expect(
+          (await accounts.request(accounts.identity.plugin, "/api/auth/sign-out", { cookie, body: {} })).status,
+        ).toBe(200);
+        expect(await accounts.identity.actor(new Headers({ cookie: otherLogin }))).not.toBeNull();
+        expect((await request("upload-intents/" + id)).status).toBe(401);
+        const put = await mod.plugin.handle(
+          new Request("http://localhost/api/runtime/plugins/uploads/" + id, {
+            method: "PUT",
+            headers: { authorization: "PluginUpload " + token },
+            body: "test",
+          }),
+        );
+        expect(put.status).toBe(403);
+        expect(puts).toBe(0);
+      } finally {
+        await server.stop();
+        await relay.stop(true);
+        store.close();
+      }
+    } finally {
+      await admin.end();
+    }
+  },
+  20_000,
+);

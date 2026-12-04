@@ -5,6 +5,8 @@ import { createSkillsModule } from "@mothership/skills";
 import { createModelsModule } from "@mothership/models";
 import { createKnowledgeModule, createKnowledgeNativeGateway } from "@mothership/knowledge";
 import { createS3ObjectStore } from "@mothership/oss";
+import { createPluginsModule, type PluginUploadProof } from "@mothership/plugins";
+import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
 import { createWorkbench } from "./workbench/gateway";
 import { credentialInstance, planMemberWorkspaces, createCluster, createSandboxesModule, createToolSandboxRuntime } from "@mothership/sandboxes";
 import type { ResourceDependencyImpact } from "@mothership/publications/contracts";
@@ -72,14 +74,22 @@ const resourceViewer = createDshResourceViewer({ identity, models, skills, mcp, 
 const domain = process.env.WORKBENCH_DOMAIN;
 const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
 if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("Invalid WORKBENCH_DOMAIN");
+const objectStore = storage ? createS3ObjectStore(storage) : null;
+const plugins = createPluginsModule({
+  db, objectStore, compatibility: pluginCompatibility, actor: identity.actor,
+  verifyUploadProof: async (binding: PluginUploadProof): Promise<boolean> => workbench?.verifyPluginProof(binding) ?? false,
+  resolveRuntime: async request => {
+    const instanceId = credentialInstance(BETTER_AUTH_SECRET, request.headers.get("Authorization"));
+    return resourceOrigin && instanceId && sandboxes ? sandboxes.service.runtimeIdentity(instanceId) : null;
+  },
+});
 const workbench = domain && sandboxes && settings ? createWorkbench({
   identity, workspaces: sandboxes.service, cluster: settings, domain,
   port: Number(process.env.WORKBENCH_PUBLIC_PORT ?? 0), secure: process.env.WORKBENCH_HTTP !== "true",
   relaySecret: BETTER_AUTH_SECRET,
-  viewer: resourceViewer,
+  viewer: resourceViewer, plugins: plugins.browser,
 }) : null;
-const objectStore = storage ? createS3ObjectStore(storage) : null;
-const app = createApp(identity.plugin, models.plugin, skills.plugin, mcp.plugin, knowledge.plugin, agents.plugin, integration, ...(sandboxes ? [sandboxes.plugin] : []),
+const app = createApp(identity.plugin, plugins.plugin, models.plugin, skills.plugin, mcp.plugin, knowledge.plugin, agents.plugin, integration, ...(sandboxes ? [sandboxes.plugin] : []),
   ...(knowledgeNative ? [knowledgeNative] : []),
   ...(workbench ? [workbench.plugin] : [])).listen({ hostname: process.env.HOST ?? "127.0.0.1", port,
     maxRequestBodySize: resources.maxRequestBodySize });

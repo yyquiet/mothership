@@ -4,6 +4,8 @@ import { dshResourceViewerPath, dshUsageRequestTimeoutMs } from "@mothership/dsh
 import { IdentityError, type Actor, type createIdentityModule } from "@mothership/identity";
 import type { ResourceScope } from "@mothership/publications";
 import { relayKey, WorkspaceError, type createSandboxesModule } from "@mothership/sandboxes";
+import type { PluginBrowserHandler, PluginUploadProof } from "@mothership/plugins";
+import { pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createWorkbenchSessions } from "./sessions";
 
 type Identity = Pick<ReturnType<typeof createIdentityModule>, "actor">;
@@ -36,6 +38,7 @@ export function createWorkbench(options: {
   identity: Identity; workspaces: Workspaces; cluster: { url: URL; key: string };
   domain: string; port: number; secure: boolean; relaySecret: string;
   viewer?: WorkbenchResourceViewer;
+  plugins?: PluginBrowserHandler;
 }) {
   const { identity, workspaces, cluster, domain, port, secure } = options;
   const sessions = createWorkbenchSessions();
@@ -117,6 +120,22 @@ export function createWorkbench(options: {
     return result.cookie;
   };
 
+  /** Rechecks the original login and live owned target for this one frozen upload. */
+  async function verifyPluginProof(binding: PluginUploadProof): Promise<boolean> {
+    const session = sessions.proofSession(binding.proofId, binding.workspaceId, binding.uploadId);
+    if (!session || session.organizationId !== binding.organizationId) return false;
+    try {
+      const actor = await identity.actor(new Headers({ cookie: session.identityCookie }));
+      if (!actor || actor.userId !== binding.userId) return false;
+      const target = await workspaces.ownedTarget(actor, session.organizationId, session.workspaceId);
+      return !!target && target.instanceId === binding.instanceId && target.memberId === binding.memberId &&
+        !!sessions.proofSession(binding.proofId, binding.workspaceId, binding.uploadId);
+    } catch (error) {
+      if ((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status)) return false;
+      throw error;
+    }
+  }
+
   function start(address: { hostname: string; port: number }) {
     const host = Bun.serve<Socket>({
       ...address, reusePort: false,
@@ -156,16 +175,22 @@ export function createWorkbench(options: {
         };
         // This reserved namespace terminates at the browser gateway, before any DSH login or relay.
         if (url.pathname.startsWith("/_mothership/")) {
-          if (!options.viewer || !url.pathname.startsWith(dshResourceViewerPath + "/"))
-            return viewerError(404, "找不到资源查看接口。");
-          if (request.method !== "GET") return viewerError(405, "资源查看仅支持读取。");
+          const isPlugin = url.pathname.startsWith(pluginBrowserPath + "/") && !!options.plugins;
+          const isViewer = url.pathname.startsWith(dshResourceViewerPath + "/") && !!options.viewer;
+          if (!isPlugin && !isViewer) return viewerError(404, "找不到工作台接口。");
+          if (isViewer && request.method !== "GET") return viewerError(405, "资源查看仅支持读取。");
+          if (isPlugin && request.method !== "GET" && origin !== external(workspaceId).origin)
+            return viewerError(403, "无效的工作台来源。");
           try {
             const context = await lookupContext();
-            if (!context) return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
+            if (!key || !context) return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
             // Let the browser's usage deadline govern a slow report, with time for the final authorization check.
             if (url.pathname === dshResourceViewerPath + "/usage")
               server.timeout(request, Math.ceil(dshUsageRequestTimeoutMs / 1000) + 10);
-            const response = await options.viewer(request, context);
+            const response = isPlugin ? await options.plugins!(request, {
+              identity: { userId: context.actor.userId, workspaceId, ...context.scope, instanceId: context.target.instanceId },
+              issueProof: uploadId => sessions.issueProof(key, workspaceId, uploadId),
+            }) : await options.viewer!(request, context);
             const current = await lookupContext();
             if (!current || current.actor.userId !== context.actor.userId || current.scope.memberId !== context.scope.memberId ||
               current.target.instanceId !== context.target.instanceId) {
@@ -273,7 +298,7 @@ export function createWorkbench(options: {
     timer.unref();
     return { port: host.port, async stop() { clearInterval(timer); await host.stop(true); } };
   }
-  return { plugin, start };
+  return { plugin, start, verifyPluginProof };
 }
 
 function waitForOpen(socket: WebSocket) {

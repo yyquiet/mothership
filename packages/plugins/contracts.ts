@@ -81,3 +81,30 @@ export type PluginInstallation = {
   operationId: string | null;
   observedAt: string | null;
 };
+
+/** Reserved browser gateway namespace for the managed workspace plugin center. */
+export const pluginBrowserPath = "/_mothership/plugins";
+
+/** Fields the author confirms before any Host upload. */
+export interface PluginUploadIntent {
+  resourceId: string | null;
+  packageName: string;
+  packageVersion: string;
+  name: string;
+  notes: string;
+  sha256: string;
+  size: number;
+  idempotencyKey: string;
+}
+
+/** Author-visible receipt. Only an unclaimed uploading intent can be abandoned for replacement. */
+export interface PluginUploadStatus {
+  id: string;
+  status: "uploading" | "ready" | "invalid" | "expired" | "deleting" | "deleted";
+  expiresAt: string;
+  claimed: boolean;
+  submissionId: string | null;
+}
+
+/** First creation returns the one Host credential. Idempotent lookups return null in its place. */
+export type PluginUploadIntentReply = PluginUploadStatus & { token: string | null };

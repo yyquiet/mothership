@@ -37,7 +37,8 @@ export function readJson(files: ArchiveIndex, path: string): Data {
   return object(value);
 }
 
-function validName(value: unknown): value is string {
+/** Checks native package names at both intent and manifest boundaries. */
+export function validName(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length <= 214 &&

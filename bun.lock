@@ -155,9 +155,11 @@
     "packages/plugins": {
       "name": "@mothership/plugins",
       "dependencies": {
+        "@mothership/oss": "workspace:*",
         "acorn": "8.19.0",
         "acorn-walk": "8.3.5",
         "drizzle-orm": "0.45.2",
+        "elysia": "1.4.28",
         "eslint-scope": "9.1.2",
         "resolve.exports": "2.0.4",
         "semver": "7.8.6",
