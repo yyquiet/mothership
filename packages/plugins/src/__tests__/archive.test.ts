@@ -110,3 +110,51 @@ test("directory headers do not use a regular file slot", async () => {
     (await inspectPluginArchive(bytes, { ...options, limits: { ...limits, files: 4 } })).definition.files,
   ).toHaveLength(4);
 });
+test("directory headers and implicit nodes have budgets before index expansion", async () => {
+  const bounded = { ...options, limits: { ...limits, files: 5 } };
+  const paths = Array.from({ length: 60 }, (_, i) => ({ name: "package/folder" + i, type: "directory" as const }));
+  await expect(inspectPluginArchive(await pluginBundle({ entries: paths }), bounded)).rejects.toMatchObject({
+    code: "archive-limit",
+  });
+  await expect(
+    inspectPluginArchive(
+      await pluginBundle({
+        entries: [{ name: "package/" + Array.from({ length: 80 }, (_, i) => "p" + i).join("/") + "/notes" }],
+      }),
+      bounded,
+    ),
+  ).rejects.toMatchObject({ code: "archive-limit" });
+});
+
+test("an index budget failure cancels an unfinished upload stream", async () => {
+  const entries = [
+    ...Array.from({ length: 26 }, (_, i) => ({ name: "package/dir" + i, type: "directory" as const })),
+    { name: "package/last", body: Array.from({ length: 1024 }, () => crypto.randomUUID()).join("") },
+  ];
+  const bytes = await pluginBundle({ entries });
+  let consumed = 0,
+    cancelled = false;
+  const source = new ReadableStream<Uint8Array>(
+    {
+      async pull(c) {
+        await Bun.sleep(1);
+        if (consumed === bytes.length) {
+          c.close();
+          return;
+        }
+        const chunk = bytes.subarray(consumed, consumed + 256);
+        consumed += chunk.length;
+        c.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  await expect(inspectPluginArchive(source, { ...options, limits: { ...limits, files: 5 } })).rejects.toMatchObject({
+    code: "archive-limit",
+  });
+  expect(cancelled).toBe(true);
+  expect(consumed).toBeLessThan(bytes.length);
+});

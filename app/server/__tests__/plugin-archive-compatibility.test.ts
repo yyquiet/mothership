@@ -29,3 +29,17 @@ test("the checked distribution is the one exercised by the pinned native Plugin 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("the native browser fixture ships the actual automatic-JSX build", async () => {
+  const { transform } = await import("esbuild");
+  const root = new URL("../../../packages/dsh-integration/__tests__/", import.meta.url);
+  const source = await Bun.file(new URL("plugin-probe-panel.jsx", root)).text();
+  const built = await transform(source, {
+    loader: "jsx",
+    jsx: "automatic",
+    format: "cjs",
+    target: "es2022",
+    legalComments: "none",
+  });
+  expect(await Bun.file(new URL("plugin-probe-panel.cjs", root)).text()).toBe(built.code);
+});

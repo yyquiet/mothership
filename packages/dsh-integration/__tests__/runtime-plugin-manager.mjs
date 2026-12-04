@@ -95,7 +95,7 @@ async function assertRemoteUnavailable(previouslyActive) {
   }
 }
 
-async function bootEntries() {
+async function bootGraph() {
   const page = await local("/", { headers: { "x-mothership-dsh-cookie": cookie } });
   assert.equal(page.status, 200);
   const boot = [...(await page.text()).matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)]
@@ -103,8 +103,10 @@ async function bootEntries() {
   assert(boot, "The native web page supplies a Client boot graph");
   const globals = {};
   runInNewContext(boot, { globalThis: globals }, { timeout: 1000 });
-  return globals.__DSH_BOOT__.entries;
+  return globals.__DSH_BOOT__;
 }
+
+const bootEntries = async () => (await bootGraph()).entries;
 
 const findBundle = async () => (await rpc("pluginManager/listBundles")).find(bundle => bundle.name === bundleName);
 const dshPid = async () => (await readFile(`/proc/${relay.pid}/task/${relay.pid}/children`, "utf8")).trim();
@@ -118,7 +120,8 @@ function assertApplied(receipt, { stage, target, enabled }) {
   assert.equal(receipt.error, undefined);
 }
 
-try {
+/** Exercise install, hot activation and durable withdrawal through the native RPC. */
+async function verifyPackages() {
   const spec = await packBundle(home);
   const expected = { name: bundleName, version: bundleVersion };
   await startRelay();
@@ -142,7 +145,7 @@ try {
   assert.equal(active?.enabled, true);
   assert.equal(active.installed, true);
   assert.equal(active.version, bundleVersion);
-  assert.deepEqual(await rpc(probeRemote), { contribution: "mothership-plugin-manager-probe", sharedCordis: true });
+  assert.deepEqual(await rpc(probeRemote), { contribution: "mothership-plugin-manager-probe", sharedSdk: true, sharedCordis: true });
   const client = (await bootEntries()).find(entry => entry.id === bundleName);
   assert(client, "A new native Client boot graph contains the enabled bundle");
   const asset = await local("/" + client.url.replace(/^\//, ""), { headers: { "x-mothership-dsh-cookie": cookie } });
@@ -183,8 +186,20 @@ try {
   const enable = await rpc("pluginManager/setBundleEnabled", { name: bundleName, enabled: true });
   assertApplied(enable, { stage: "enable", target: bundleName, enabled: true });
   assert.equal((await findBundle())?.enabled, true);
-  assert.deepEqual(await rpc(probeRemote), { contribution: "mothership-plugin-manager-probe", sharedCordis: true });
+  assert.deepEqual(await rpc(probeRemote), { contribution: "mothership-plugin-manager-probe", sharedSdk: true, sharedCordis: true });
+  const { runTemplates } = await import("./native-template-probe.mjs");
+  await runTemplates(home,rpc,bootEntries,cookie,process.argv.includes("--browser-probe"));
   console.log("PASS: native offline install with bundled dependency, version check, blocked install script, staged activation, and persistent hot withdrawal.");
+}
+
+try {
+  if (process.argv.includes("--catalog")) {
+    await startRelay();
+    const { imageCatalog } = await import("./plugin-image-catalog.mjs");
+    console.log(JSON.stringify(await imageCatalog(home, await bootGraph()), null, 2));
+  } else {
+    await verifyPackages();
+  }
 } finally {
   await stopRelay();
   await rm(home, { recursive: true, force: true });

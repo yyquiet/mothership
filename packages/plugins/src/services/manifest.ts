@@ -1,4 +1,4 @@
-import { isBuiltin } from "node:module";
+import { inspectClients } from "./client-modules";
 import { satisfies } from "semver";
 import { exports as resolveExports } from "resolve.exports";
 import type { PluginDependency } from "../../contracts";
@@ -92,12 +92,7 @@ function displayFields(files: ArchiveIndex, pkg: PackageInfo) {
 
 /** Validates native bundle declarations and reachable built code against an exact off-line host target. */
 export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility }: InspectionOptions) {
-  if (
-    !validVersion(dshVersion) ||
-    (compatibility &&
-      (compatibility.dshVersion !== dshVersion ||
-        Object.values(compatibility.hostPeers).some((value) => !validVersion(value))))
-  )
+  if (!validVersion(dshVersion) || Object.values(compatibility.hostPeers).some((value) => !validVersion(value)))
     reject("dsh-version");
   const packages = indexPackages(files, compatibility);
   const root = packages.root;
@@ -114,32 +109,28 @@ export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility
   const check = createModuleCheck(files, packages);
   for (const pkg of packages.packages.values()) {
     checkExports(files, pkg);
-    if (pkg.manifest.main !== undefined) check(localFile(files, pkg.root, pkg.manifest.main), false);
+    if (pkg.manifest.main !== undefined) check(localFile(files, pkg.root, pkg.manifest.main));
     const host = optionalExport(pkg, ".");
-    if (host) check(localFile(files, pkg.root, host), false);
+    if (host) check(localFile(files, pkg.root, host));
   }
-  if (dsh.client !== undefined) {
-    const client = object(dsh.client);
-    if (client.platform !== "web") reject("manifest");
-    for (const list of [client.inject, client.external]) {
-      if (
-        list !== undefined &&
-        (!Array.isArray(list) || list.some((x) => typeof x !== "string" || !compatibility?.clientModules.includes(x)))
-      )
-        reject("open-dependency");
-    }
-    check(packages.entry(root, root.name + "/client"), true);
-  }
+  const mounted = new Set<PackageInfo>();
+  const rowKinds = new Map([
+    ...compatibility.groupRows.map((id) => [id, true] as const),
+    ...compatibility.nonGroupRows.map((id) => [id, false] as const),
+  ]);
   const patches = Array.isArray(bundle.patch) ? bundle.patch : [bundle.patch];
   if (!patches.length) reject("manifest");
   for (const target of patches) {
     const path = localFile(files, "", target);
-    inspectPatch(files, path, compatibility, (name) => {
-      if (isBuiltin(name) || name.startsWith(".") || name.startsWith("/")) reject("open-dependency");
-      const entry = packages.resolve("package.json", name, false);
-      if (entry) check(entry, false);
+    inspectPatch(files, path, compatibility, rowKinds, (name) => {
+      const local = packages.patchEntry(name);
+      if (!local) return;
+      check(local.path);
+      // The native Client graph only derives package metadata for exact package-root Loader names.
+      if (name === local.owner.name) mounted.add(local.owner);
     });
   }
+  inspectClients(files, root, mounted, compatibility);
   return {
     ...displayFields(files, root),
     packageName: root.name,

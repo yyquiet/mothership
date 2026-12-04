@@ -17,12 +17,14 @@ test("accepts a config-only bundle and leaves YAML JS expressions inert", async 
     description: "Workspace notes",
   });
 });
-test("root with no host references does not need compatibility metadata", async () => {
+test("all packages require explicit compatibility metadata, including standalone packages", async () => {
   const bytes = await pluginBundle({
     manifest: { exports: { ".": "./dist/host.mjs" }, dsh: { bundle: defaults.dsh.bundle } },
     omit: ["dist/client.js"],
   });
-  expect((await inspectPluginArchive(bytes, { dshVersion })).definition.packageName).toBe(name);
+  // @ts-expect-error Exercise an untyped runtime caller with missing compatibility metadata.
+  await expect(inspectPluginArchive(bytes, { dshVersion })).rejects.toThrow();
+  expect((await inspectPluginArchive(bytes, options)).definition.packageName).toBe(name);
 });
 test("allows a declared shared peer only for the exact proven host image", async () => {
   const bytes = await pluginBundle({
@@ -30,6 +32,7 @@ test("allows a declared shared peer only for the exact proven host image", async
     files: { "dist/host.mjs": "export { Context } from '@deepseek-ai/cordis'" },
   });
   expect((await inspectPluginArchive(bytes, options)).definition.bundledDependencies).toEqual([]);
+  // @ts-expect-error Untrusted runtime call lacks the image metadata.
   await expect(inspectPluginArchive(bytes, { dshVersion })).rejects.toThrow();
   await expect(
     inspectPluginArchive(bytes, { ...options, compatibility: { ...options.compatibility, dshVersion: "0.2.0" } }),
@@ -105,7 +108,8 @@ const cases: [string, Parameters<typeof pluginBundle>[0], string][] = [
     "unknown client module",
     {
       files: {
-        "dist/client.js": "window.__ModuleLoader__.load({ factory(require) { return require('unknown-package') } });",
+        "dist/client.js":
+          "window.__ModuleLoader__.load({ id: '@example/workbench-notes', factory(require) { return require('unknown-package') } });",
       },
     },
     "open-dependency",
@@ -225,7 +229,8 @@ test("a bundled npm dependency is not an implicit browser ModuleLoader external"
       files: {
         "node_modules/notes/package.json": JSON.stringify({ name: "notes", version: "1.0.0", main: "index.js" }),
         "node_modules/notes/index.js": "exports.x=1;",
-        "dist/client.js": "window.__ModuleLoader__.load({factory(require){return require('notes')}});",
+        "dist/client.js":
+          "window.__ModuleLoader__.load({id:'@example/workbench-notes',factory(require){return require('notes')}});",
       },
     }),
   ).rejects.toMatchObject({ code: "open-dependency" });

@@ -2,7 +2,15 @@
 export interface PluginCompatibility {
   readonly dshVersion: string;
   readonly hostPeers: Readonly<Record<string, string>>;
-  readonly clientModules: readonly string[];
+  readonly clientBootstrap: readonly string[];
+  readonly clientGraph: readonly string[];
+  readonly clientSeeds: readonly string[];
+  readonly hostImports: readonly string[];
+  readonly hostRequires: readonly string[];
+  readonly patchModules: readonly string[];
+  readonly nodeBuiltins: readonly string[];
+  readonly groupRows: readonly string[];
+  readonly nonGroupRows: readonly string[];
   readonly reservedPackages: readonly string[];
   readonly reservedRows: readonly string[];
 }
@@ -19,7 +27,7 @@ export interface ArchiveLimits {
 export interface InspectionOptions {
   dshVersion: string;
   limits?: ArchiveLimits;
-  compatibility?: PluginCompatibility;
+  compatibility: PluginCompatibility;
 }
 
 /** Stable rejection classification, without echoing untrusted source into diagnostics. */

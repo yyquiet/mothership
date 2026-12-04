@@ -9,11 +9,11 @@ type Packages = ReturnType<typeof indexPackages>;
 /** Walks literal module requests only. A candidate is never installed or evaluated during inspection. */
 export function createModuleCheck(files: ArchiveIndex, packages: Packages) {
   const visited = new Set<string>();
-  return (entry: string, client: boolean) => {
+  return (entry: string) => {
     const pending = [entry];
     while (pending.length) {
       const path = pending.pop()!;
-      const key = (client ? "web:" : "host:") + path;
+      const key = path;
       if (visited.has(key)) continue;
       visited.add(key);
       if (!/\.(?:c|m)?js$/i.test(path)) reject("missing-entry");
@@ -27,7 +27,7 @@ export function createModuleCheck(files: ArchiveIndex, packages: Packages) {
       function request(source: Node | undefined, requireMode = false) {
         if (!source || source.type !== "Literal" || !("value" in source) || typeof source.value !== "string")
           reject("open-dependency");
-        const target = packages.resolve(path, source.value, client, requireMode);
+        const target = packages.resolve(path, source.value, requireMode);
         if (target?.endsWith(".json")) {
           // JSON modules may contain scalar or array roots.
           try {

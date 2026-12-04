@@ -5,7 +5,8 @@ import { reject, type ArchiveIndex, type PluginCompatibility } from "./inspectio
 export function inspectPatch(
   files: ArchiveIndex,
   path: string,
-  compatibility: PluginCompatibility | undefined,
+  compatibility: PluginCompatibility,
+  rowKinds: Map<string, boolean>,
   inspectEntry: (specifier: string) => void,
 ) {
   const doc = parseDocument(files.get(path)!.bytes.toString("utf8"), {
@@ -26,7 +27,9 @@ export function inspectPatch(
     )
       reject("manifest");
   });
-  const pending: { row: unknown; inserted: boolean }[] = doc.contents.items.map((row) => ({ row, inserted: false }));
+  const pending: { row: unknown; inserted: boolean }[] = doc.contents.items
+    .map((row) => ({ row, inserted: false }))
+    .reverse();
   function field(row: YAMLMap, key: string) {
     const value = row.get(key, true);
     if (value === undefined) return;
@@ -38,25 +41,27 @@ export function inspectPatch(
     if (!isMap(row) || row.tag) reject("manifest");
     const id = field(row, "id"),
       name = field(row, "name");
-    if (id && compatibility?.reservedRows.includes(id)) reject("reserved");
+    if (id && compatibility.reservedRows.includes(id)) reject("reserved");
     const insert = row.get("insert", true);
     if (insert !== undefined) {
-      if (inserted || !isSeq(insert) || insert.tag || (id && !compatibility)) reject("manifest");
-      for (const entry of insert.items) pending.push({ row: entry, inserted: true });
+      if (inserted || !isSeq(insert) || insert.tag) reject("manifest");
+      for (const entry of [...insert.items].reverse()) pending.push({ row: entry, inserted: true });
       continue;
     }
-    if (!inserted && (!id || !compatibility)) reject("manifest");
+    if (!inserted && !id) reject("manifest");
     if (inserted && !name) reject("missing-entry");
     const group = row.get("group", true);
     if (group !== undefined && (!isScalar(group) || group.tag || typeof group.value !== "boolean")) reject("manifest");
     const config = row.get("config", true);
-    // A patch can replace the config of an existing group without restating group:true.
-    if (isSeq(config)) {
-      for (const entry of config.items) {
-        if (group?.value || (!inserted && isMap(entry) && entry.has("name") && entry.has("id")))
+    const isGroup = (group?.value as boolean | undefined) ?? (inserted ? false : id ? rowKinds.get(id) : undefined);
+    if (id && isGroup !== undefined) rowKinds.set(id, isGroup);
+    if (isSeq(config) && isGroup !== false) {
+      // An unknown existing group can hold anonymous entries. Ordinary known plugin config is opaque.
+      for (const entry of [...config.items].reverse()) {
+        if (isGroup || (isMap(entry) && (entry.has("name") || entry.has("group"))))
           pending.push({ row: entry, inserted: true });
       }
     }
-    if (inserted && name && !(name === "cordis:group" && compatibility && group?.value)) inspectEntry(name);
+    if (inserted && name && !(name === "cordis:group" && group?.value)) inspectEntry(name);
   }
 }

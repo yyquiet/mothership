@@ -46,7 +46,18 @@ docker build -t mothership-dsh:plugins-compat -f packages/dsh-integration/image/
 | 安装并保持关闭 | `pluginManager/installBundle` | `{ spec, options: { enabled: false, expected: { name, version } } }` | `application: 'applied'`、`changed: true`、`stage: 'enable'`、`target: name`、`enabled: false`，以及 `bundle: name`、`version`、`packageResult.exitCode: 0`。列表显示已安装且关闭。 |
 | 启用或停用 | `pluginManager/setBundleEnabled` | `{ name, enabled }` | `application: 'applied'`、`changed: true`、`stage: 'enable'`、`target: name`，`enabled` 回显请求值。 |
 
-纯数据子入口 `@mothership/dsh-integration/plugin-compatibility` 提供已核实的宿主 peer 精确版本、Client ModuleLoader 名称、内置包名及管理行 ID。镜像升级或增加管理行时同步复核该数据。应用将其注入插件包检查器。
+企业插件检查器必须显式接收 `@mothership/dsh-integration/plugin-compatibility` 导出的镜像数据。受管镜像使用 Node 24.23.0。目录记录 Node 内置模块、原生 web profile 的 Host peer 版本和逐个验证的 ESM、CJS、patch 入口，以及浏览器的启动图模块与静态 seed。升级镜像时从正常启动的原生 web profile 重新导出。`__tests__/plugin-image-catalog.mjs` 通过固定镜像内公开的 `loadProfile` 和 `createRuntimeResolution`、目标 Node 的实际解析结果、原生 HTML 启动图及已构建前端的静态模块表生成数据。通配导出只对已核实的具体运行入口开放。Mothership 增加管理行时同步更新保留 ID。
+
+在前面创建的独立内部网络上，用以下命令重建目录并与仓库记录比较。生成文件不含工作台凭据。
+
+```sh
+docker run --rm --user 1000:1000 --cap-drop ALL --network "$network" --dns 127.0.0.1 --entrypoint node \
+  -v "$PWD/packages/dsh-integration/__tests__:/probe:ro" mothership-dsh:plugins-compat \
+  --experimental-import-meta-resolve /probe/runtime-plugin-manager.mjs --catalog > /tmp/mothership-plugin-image-catalog.json
+cmp /tmp/mothership-plugin-image-catalog.json packages/dsh-integration/plugin-image-catalog.json
+```
+
+原生探针还会用镜像自带的 decoration 和 MCP 模板进行离线安装，验证 web 启动图及 MCP 工具枚举。增加 `--browser-probe` 后，探针会等待真实 Chrome。使用 `--name mothership-plugins-browser` 启动该临时容器，看到 READY 后，在仓库根目录执行 `node packages/dsh-integration/__tests__/verify-plugin-browser.mjs mothership-plugins-browser`。宿主需安装 agent-browser 和 Chrome，临时转发占用 127.0.0.1:3081，以匹配原生会话凭据绑定的地址。验证程序读取专属临时会话，在页面检查异步分块网络请求与自动 JSX 运行时返回的文本，随后关闭浏览器与转发。
 
 安装版本与 `expected.version` 不符时，回执为 `application: 'failed'`，`error.code` 为 `unexpected-package`。在新 profile 中安装带未批准 `postinstall` 的包时，回执为 `application: 'failed'`，`packageResult.kind` 为 `build-blocked`，脚本未执行。
 

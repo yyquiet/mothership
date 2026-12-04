@@ -1,15 +1,23 @@
-import reservedPackages from "./plugin-reserved-packages.json";
+import image from "./plugin-image-catalog.json";
 
-/** Offline publication capabilities verified against the pinned DSH web image and native ModuleLoader. */
+// Generated inside the pinned image by runtime-plugin-manager.mjs --catalog (see README).
+const entries = (use: string) =>
+  Object.freeze(image.hostEntries.filter((group) => group.uses.includes(use)).flatMap((group) => group.names));
+const reservedPackages = Object.keys(image.hostPeers).filter((name) => name.startsWith("@deepseek-ai/"));
+
+/** Published capabilities of the exact Node/DSH web image recorded by the native compatibility probe. */
 export const pluginCompatibility = Object.freeze({
-  dshVersion: "0.2.2-rc.5",
-  hostPeers: Object.freeze({
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5",
-    "@deepseek-ai/schemastery": "3.19.0",
-    "@deepseek-ai/dsh-client-ui-renderer": "0.2.2-rc.5",
-  }),
-  clientModules: Object.freeze(["react", "@deepseek-ai/dsh-client-ui-renderer"]),
+  dshVersion: image.dshVersion,
+  hostPeers: Object.freeze(image.hostPeers),
+  hostImports: entries("import"),
+  hostRequires: entries("require"),
+  patchModules: entries("patch"),
+  nodeBuiltins: Object.freeze(image.nodeBuiltins),
+  clientBootstrap: Object.freeze(image.clientBootstrap),
+  clientGraph: Object.freeze(image.clientGraph),
+  clientSeeds: Object.freeze(image.clientSeeds),
+  groupRows: Object.freeze(image.groupRows),
+  nonGroupRows: Object.freeze(image.nonGroupRows),
   reservedPackages: Object.freeze([...reservedPackages, "@mothership/dsh-resources", "@mothership/dsh-appearance"]),
   reservedRows: Object.freeze([
     "mothership-appearance",

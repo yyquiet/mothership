@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 export const bundleName = "@mothership/dsh-plugin-manager-probe";
@@ -7,6 +7,7 @@ export const bundleVersion = "1.0.0";
 export const probeRemote = "mothershipPluginManagerProbe/status";
 
 const host = `import { contribution } from "mothership-bundled-probe-marker";
+import { apply as sdkApply } from "@deepseek-ai/dsh-sdk-app";
 import { Context } from "@deepseek-ai/cordis";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 
@@ -18,7 +19,7 @@ class ProbeService extends TypertRemoteService {
   }
 
   status() {
-    return { contribution: contribution(), sharedCordis: this.ctx instanceof Context };
+    return { contribution: contribution(), sharedSdk: typeof sdkApply === "function", sharedCordis: this.ctx instanceof Context };
   }
 }
 
@@ -50,6 +51,7 @@ const client = `window.__ModuleLoader__.load({
     return {
       inject: ["slots"],
       apply(ctx) {
+        void require.async("./client.notes.js").then(({ panel }) => { document.documentElement.dataset.mothershipNativeProbe = panel().props.children; });
         const name = ${JSON.stringify(bundleName)};
         ctx.slots.inject("plugins.tab", () => ctx.slots.register({
           name: "plugins.tab", id: name, label: () => "Mothership probe tab",
@@ -77,15 +79,17 @@ export async function packBundle(directory, postinstallMarker) {
     engines: { dsh: "0.2.2-rc.5" },
     dependencies: { "mothership-bundled-probe-marker": "1.0.0" },
     bundledDependencies: ["mothership-bundled-probe-marker"],
-    peerDependencies: { "@deepseek-ai/cordis": "~4.1.0", "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5" },
+    peerDependencies: { "@deepseek-ai/dsh-sdk-app": "0.2.2-rc.5", "@deepseek-ai/cordis": "~4.1.0", "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5" },
     dsh: {
       bundle: { patch: "./cordis.patch.yml" },
-      client: { platform: "web", immediately: true, inject: ["@deepseek-ai/dsh-client-ui-renderer"] },
+      client: { platform: "web", immediately: true, inject: ["@deepseek-ai/dsh-client-ui-renderer", "@deepseek-ai/dsh-client-ui-conversation"] },
     },
   }));
   await writeFile(join(root, "cordis.patch.yml"), JSON.stringify([{ insert: [{ id: bundleName, name: bundleName }] }]));
   await writeFile(join(root, "host.mjs"), host);
   await writeFile(join(root, "client.js"), client);
+  const panel = await readFile(new URL("./plugin-probe-panel.cjs",import.meta.url),"utf8");
+  await writeFile(join(root,"client.notes.js"), 'window.__ModuleLoader__.load({id:'+JSON.stringify(bundleName)+',chunk:"client.notes.js",factory(require){const module={exports:{}};'+panel+';return module.exports;}})');
   if (postinstallMarker) {
     await writeFile(join(root, "postinstall.cjs"), `require("node:fs").writeFileSync(${JSON.stringify(postinstallMarker)}, "ran");\n`);
   }

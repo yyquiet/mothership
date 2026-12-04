@@ -15,7 +15,8 @@ export const defaultArchiveLimits = Object.freeze({
 });
 
 /** Tracks implicit parent directories too, to detect file/directory and spelling collisions in either order. */
-function indexPaths() {
+function indexPaths(maxNodes: number) {
+  let nodes = 0;
   type PathNode = { original: string; directory: boolean; explicit: boolean; children?: Map<string, PathNode> };
   const roots = new Map<string, PathNode>();
   return (name: string, directory: boolean) => {
@@ -36,6 +37,7 @@ function indexPaths() {
       const known = siblings.get(key);
       if (known && (part !== known.original || known.directory !== isDir || (last && known.explicit)))
         reject("archive-path");
+      if (!known && ++nodes > maxNodes) reject("archive-limit");
       const node = known ?? { original: part, directory: isDir, explicit: false };
       if (!known) siblings.set(key, node);
       if (last) node.explicit = true;
@@ -50,6 +52,7 @@ export async function inspectPluginArchive(
   input: Uint8Array | ReadableStream<Uint8Array>,
   options: InspectionOptions,
 ): Promise<PluginArchiveInspection> {
+  if (!options?.compatibility || options.compatibility.dshVersion !== options.dshVersion) reject("dsh-version");
   const limits = options.limits ?? defaultArchiveLimits;
   for (const k of Object.keys(defaultArchiveLimits) as (keyof typeof limits)[]) {
     if (!Number.isSafeInteger(limits[k]) || limits[k] < 1) reject("archive-limit");
@@ -61,10 +64,14 @@ export async function inspectPluginArchive(
     unpackedBytes = 0,
     entries = 0;
   const files: ArchiveIndex = new Map();
-  const register = indexPaths();
+  // Preserve all regular-file slots while bounding explicit directories and retained implicit parents.
+  const register = indexPaths(1 + 4 * limits.files);
+  const maxEntries = 1 + 2 * limits.files;
+  let totalEntries = 0;
   const reader = extract();
   reader.on("entry", (header, stream, next) => {
     try {
+      if (++totalEntries > maxEntries) reject("archive-limit");
       const directory = header.type === "directory";
       if (!directory && ++entries > limits.files) reject("archive-limit");
       if (

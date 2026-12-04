@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { isBuiltin } from "node:module";
 import { posix } from "node:path";
 import { exports as resolveExports, imports as resolveImports } from "resolve.exports";
 import { satisfies, valid, validRange } from "semver";
@@ -113,7 +112,7 @@ function mainTarget(pkg: PackageInfo, specifier: string, requireMode: boolean) {
 }
 
 /** Models package-local Node lookup over the archive index and the explicitly verified image peers. */
-export function indexPackages(files: ArchiveIndex, compatibility?: PluginCompatibility) {
+export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatibility) {
   const roots = new Map<string, string[]>();
   // Always inspect the root package, even if the tar contains no files at all.
   roots.set("", []);
@@ -135,10 +134,7 @@ export function indexPackages(files: ArchiveIndex, compatibility?: PluginCompati
     const manifest = readJson(files, posix.join(root, "package.json"));
     const { name, version } = manifest;
     if (!validName(name) || !validVersion(version)) reject("manifest");
-    if (
-      compatibility?.reservedPackages.includes(name) ||
-      (compatibility && Object.hasOwn(compatibility.hostPeers, name))
-    )
+    if (compatibility.reservedPackages.includes(name) || (!root && Object.hasOwn(compatibility.hostPeers, name)))
       reject("reserved");
     if (root && root.split("node_modules/").at(-1) !== name) reject("open-dependency");
     if (
@@ -184,21 +180,19 @@ export function indexPackages(files: ArchiveIndex, compatibility?: PluginCompati
       if (!found || !satisfies(found.version, range)) reject("open-dependency");
     }
     for (const [name, range] of pkg.peers) {
-      const host =
-        compatibility && Object.hasOwn(compatibility.hostPeers, name) ? compatibility.hostPeers[name] : undefined;
-      const actual = host ?? findLocal(pkg, name)?.version;
+      const host = Object.hasOwn(compatibility.hostPeers, name) ? compatibility.hostPeers[name] : undefined;
+      const actual = findLocal(pkg, name)?.version ?? host;
       if (!validVersion(actual) || !satisfies(actual, range)) reject("open-dependency");
     }
   }
   function entry(pkg: PackageInfo, specifier: string, requireMode = false) {
     return localFile(files, pkg.root, mainTarget(pkg, specifier, requireMode));
   }
-  function resolve(from: string, ref: string, client: boolean, requireMode = false): string | undefined {
+  const builtins = new Set(compatibility.nodeBuiltins);
+  const imports = new Set(compatibility.hostImports),
+    requires = new Set(compatibility.hostRequires);
+  function resolve(from: string, ref: string, requireMode = false): string | undefined {
     const pkg = packages.get(packageRoot(from))!;
-    if (client && requireMode) {
-      if (compatibility?.clientModules.includes(ref)) return;
-      reject("open-dependency");
-    }
     if (ref.startsWith("#")) {
       let target;
       try {
@@ -223,8 +217,7 @@ export function indexPackages(files: ArchiveIndex, compatibility?: PluginCompati
       }
       reject("missing-entry");
     }
-    if (client && compatibility?.clientModules.includes(ref)) return;
-    if (!client && isBuiltin(ref)) return;
+    if (builtins.has(ref)) return;
     const parts = ref.split("/");
     const name = parts.slice(0, ref.startsWith("@") ? 2 : 1).join("/");
     if (!validName(name) || parts.some((part) => !part || part === "." || part === "..")) reject("open-dependency");
@@ -232,15 +225,21 @@ export function indexPackages(files: ArchiveIndex, compatibility?: PluginCompati
     if (!pkg.dependencies.has(name) && !pkg.peers.has(name)) reject("open-dependency");
     const found = findLocal(pkg, name);
     if (found) return entry(found, ref, requireMode);
-    // Only exact verified host entry points can satisfy a bare import.
-    if (
-      client ||
-      name !== ref ||
-      !pkg.peers.has(name) ||
-      !compatibility ||
-      !Object.hasOwn(compatibility.hostPeers, name)
-    )
-      reject("open-dependency");
+    if (!pkg.peers.has(name) || !(requireMode ? requires : imports).has(ref)) reject("open-dependency");
   }
-  return { root: packages.get("")!, packages, bundledDependencies, entry, resolve };
+  const root = packages.get("")!;
+  const nativePatch = new Set(compatibility.patchModules);
+  function patchEntry(ref: string) {
+    const name = ref
+      .split("/")
+      .slice(0, ref.startsWith("@") ? 2 : 1)
+      .join("/");
+    // Native profile packages take precedence over an image fallback. Inspect both faces of any local mount.
+    if (name !== root.name && !findLocal(root, name) && nativePatch.has(ref)) return;
+    if (ref.startsWith(".") || ref.startsWith("/") || ref.includes(":")) reject("open-dependency");
+    const path = resolve("package.json", ref);
+    if (!path) reject("open-dependency");
+    return { path, owner: packages.get(packageRoot(path))! };
+  }
+  return { root, packages, bundledDependencies, resolve, patchEntry };
 }
