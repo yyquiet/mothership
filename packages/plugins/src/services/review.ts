@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { gt } from "semver";
 import {
   createSystemPublications,
   requireSystemPublicationAdmin,
@@ -20,6 +19,7 @@ import type {
 import { reviewRepository } from "../repositories/review";
 import { submissionRepository } from "../repositories/submissions";
 import { checkMaintainer } from "./maintainer";
+import { comparePluginVersions } from "./version";
 import { SubmissionError, validText } from "./submission-types";
 
 type Actor = SystemPublicationContext<PluginDefinition>["actor"];
@@ -35,7 +35,8 @@ function publicationStore(connection: PostgresJsDatabase, identity: SystemPublic
       if (
         context.entry?.versions.some(
           (v) =>
-            !gt(definition.packageVersion, v.definition.packageVersion) || definition.sha256 === v.definition.sha256,
+            comparePluginVersions(definition.packageVersion, v.definition.packageVersion) <= 0 ||
+            definition.sha256 === v.definition.sha256,
         )
       )
         throw new SubmissionError(409, "version-not-new");

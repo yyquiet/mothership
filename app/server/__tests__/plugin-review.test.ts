@@ -399,3 +399,25 @@ dbTest(
     await approveFirst(row);
   },
 );
+
+dbTest("reviews compare adjacent large numeric prereleases exactly, rejecting downgrade and equal precedence", async () => {
+  const lower = "1.0.0-9007199254740992", higher = "1.0.0-9007199254740993";
+  const initial = await candidate({ version: lower });
+  const { resourceId } = await approveFirst(initial);
+  const target = { resourceId, packageName: initial.packageName };
+  const store = publications();
+  const first = (await store.get(fixture.actor, resourceId))!;
+  const upgrade = await candidate({ ...target, version: higher });
+  const approved = await post(upgrade.id, "approve", { ...upgrade.input, resourceRevision: first.revision });
+  expect(approved.status).toBe(200);
+  expect(await approved.json()).toMatchObject({ number: 2, definition: { packageVersion: higher } });
+  const current = (await store.get(fixture.actor, resourceId))!;
+  for (const version of [lower, higher + "+new-build"]) {
+    const blocked = await candidate({ ...target, version });
+    const response = await post(blocked.id, "approve", { ...blocked.input, resourceRevision: current.revision });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ code: "version-not-new" });
+    expect((await post(blocked.id, "reject", { submissionRevision: 1, reason: "version", operationId: uuid() })).status).toBe(200);
+  }
+  expect(await store.get(fixture.actor, resourceId)).toEqual(current);
+});
