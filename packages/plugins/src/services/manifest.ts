@@ -6,7 +6,7 @@ import type { ArchiveIndex, InspectionOptions } from "./inspection-types";
 import { reject } from "./inspection-types";
 import { indexPackages, localFile, object, readJson, validVersion, type PackageInfo } from "./package-index";
 import { createModuleCheck } from "./module-closure";
-import { inspectPatch } from "./patch";
+import { inspectPatch, PatchRows } from "./patch";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const kinds = new Set(["skill", "agent", "mcp", "knowledge"]);
@@ -114,15 +114,12 @@ export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility
     if (host) check(localFile(files, pkg.root, host));
   }
   const mounted = new Set<PackageInfo>();
-  const rowKinds = new Map([
-    ...compatibility.groupRows.map((id) => [id, true] as const),
-    ...compatibility.nonGroupRows.map((id) => [id, false] as const),
-  ]);
+  const rows = new PatchRows(compatibility);
   const patches = Array.isArray(bundle.patch) ? bundle.patch : [bundle.patch];
   if (!patches.length) reject("manifest");
   for (const target of patches) {
     const path = localFile(files, "", target);
-    inspectPatch(files, path, compatibility, rowKinds, (name) => {
+    inspectPatch(files, path, compatibility, rows, (name) => {
       const local = packages.patchEntry(name);
       if (!local) return;
       check(local.path);
@@ -130,7 +127,7 @@ export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility
       if (name === local.owner.name) mounted.add(local.owner);
     });
   }
-  inspectClients(files, root, mounted, compatibility);
+  inspectClients(files, root, mounted, rows.activeNames(), compatibility);
   return {
     ...displayFields(files, root),
     packageName: root.name,

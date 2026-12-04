@@ -41,16 +41,14 @@ function staticModules(frontend) {
 }
 
 /** Machine-reproducible metadata for a freshly booted native web profile, independent of the control-plane runtime. */
-export async function imageCatalog(home, boot) {
+export async function imageCatalog(home, boot, inventory) {
   const launcher = await import(pathToFileURL(installed.resolve("@deepseek-ai/dsh-app-boot")));
   const profile = launcher.loadProfile("dsh", "web", installAnchor, home);
   const resolution = await launcher.createRuntimeResolution({ installAnchor, home, profile });
   const peers = {},
     esm = [],
     cjs = [],
-    patch = [],
-    groupRows = [],
-    otherRows = [];
+    patch = [];
   for (const pkg of resolution.entries) {
     assert(pkg.version, pkg.name + " lacks a concrete version");
     peers[pkg.name] = pkg.version;
@@ -66,13 +64,34 @@ export async function imageCatalog(home, boot) {
       if (resolveEntry(pkg, spec, true)) cjs.push(spec);
     }
   }
-  const walk = (rows) => {
+  // Record only profile row identity and effective enablement from the native Loader.
+  const observed = new Map(inventory.entries.map((entry) => [entry.entryId, entry]));
+  const profileRows = [];
+  function visitRows(rows, parent) {
     for (const row of rows) {
-      (row.group ? groupRows : otherRows).push(row.id);
-      if (row.group && Array.isArray(row.config)) walk(row.config);
+      const entry = observed.get("include:" + row.id);
+      if (row.group) {
+        assert(
+          row.disabled === undefined || typeof row.disabled === "boolean",
+          "conditional group requires a native enablement observation",
+        );
+      } else {
+        assert(entry && entry.moduleName === row.name, "missing profile inventory row " + row.id);
+      }
+      const enabled = entry ? entry.enabled : !row.disabled && (parent?.enabled ?? true);
+      const fact = {
+        id: row.id,
+        name: row.name,
+        enabled,
+        ...(parent && { parent: parent.id }),
+        ...(row.group && { group: true }),
+      };
+      profileRows.push(fact);
+      if (row.group && Array.isArray(row.config)) visitRows(row.config, fact);
     }
-  };
-  walk(launcher.composeEntries(profile.layers.map((layer) => layer.patches)));
+  }
+  visitRows(launcher.composeEntries(profile.layers.map((layer) => layer.patches)));
+  assert.equal(new Set(profileRows.map((row) => row.id)).size, profileRows.length);
   const seeds = staticModules(dirname(installed.resolve("@deepseek-ai/dsh-web-frontend/package.json")));
   const nodeBuiltins = sorted(builtinModules.flatMap((n) => [n, "node:" + n]).filter(isBuiltin));
   assert(esm.includes("@deepseek-ai/dsh-sdk-app") && seeds.includes("react/jsx-runtime"));
@@ -107,8 +126,7 @@ export async function imageCatalog(home, boot) {
     hostPeers: Object.fromEntries(Object.entries(peers).sort(([a], [b]) => (a < b ? -1 : 1))),
     hostEntries,
     nodeBuiltins,
-    groupRows: sorted(groupRows),
-    nonGroupRows: sorted(otherRows),
+    profileRows,
     clientBootstrap: sorted(
       boot.batches.filter((batch) => batch.phase === "bootstrap").flatMap((batch) => batch.entries),
     ),

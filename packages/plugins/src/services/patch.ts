@@ -1,12 +1,70 @@
 import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, visit, type YAMLMap } from "yaml";
 import { reject, type ArchiveIndex, type PluginCompatibility } from "./inspection-types";
 
-/** Inspect only declarative Loader entry fields. JS-tagged config values stay as unevaluated YAML nodes. */
+interface Row {
+  name: string;
+  group: boolean;
+  enabled: boolean;
+  children: Row[];
+  config?: unknown;
+}
+
+/** The composed tree controls activation. The native id index also retains detached targets. */
+export class PatchRows {
+  readonly roots: Row[] = [];
+  readonly byId = new Map<string, Row>();
+
+  constructor(compatibility: PluginCompatibility) {
+    for (const fact of compatibility.profileRows) {
+      const row = { name: fact.name, enabled: fact.enabled, group: Boolean(fact.group), children: [] };
+      const parent = fact.parent ? this.byId.get(fact.parent) : undefined;
+      if (fact.parent && !parent) reject("manifest");
+      (parent?.children ?? this.roots).push(row);
+      this.byId.set(fact.id, row);
+    }
+  }
+
+  /** Only reachable, enabled mounts can supply other factories. */
+  activeNames() {
+    const names = new Set<string>();
+    const pending = [...this.roots];
+    while (pending.length) {
+      const row = pending.pop()!;
+      if (!row.enabled) continue;
+      names.add(row.name);
+      if (row.group) for (const child of row.children) pending.push(child);
+    }
+    return names;
+  }
+}
+
+function field(row: YAMLMap, key: string) {
+  const value = row.get(key, true);
+  if (value === undefined) return;
+  if (!isScalar(value) || value.tag || typeof value.value !== "string" || !value.value.trim()) reject("manifest");
+  return value.value;
+}
+
+function groupFlag(row: YAMLMap) {
+  const node = row.get("group", true);
+  if (node === undefined) return;
+  if (!isScalar(node) || node.tag || typeof node.value !== "boolean") reject("manifest");
+  return node.value;
+}
+
+/** A conditional disable expression is opaque to offline inspection and cannot prove availability. */
+function enabled(row: YAMLMap, previous: boolean) {
+  const node = row.get("disabled", true);
+  if (node === undefined) return previous;
+  return isScalar(node) && !node.tag && (node.value === false || node.value === null);
+}
+
+/** Inspect declarative entries and project the effects of native guarded overrides and group insertion. */
 export function inspectPatch(
   files: ArchiveIndex,
   path: string,
   compatibility: PluginCompatibility,
-  rowKinds: Map<string, boolean>,
+  rows: PatchRows,
   inspectEntry: (specifier: string) => void,
 ) {
   const doc = parseDocument(files.get(path)!.bytes.toString("utf8"), {
@@ -27,41 +85,66 @@ export function inspectPatch(
     )
       reject("manifest");
   });
-  const pending: { row: unknown; inserted: boolean }[] = doc.contents.items
-    .map((row) => ({ row, inserted: false }))
-    .reverse();
-  function field(row: YAMLMap, key: string) {
-    const value = row.get(key, true);
-    if (value === undefined) return;
-    if (!isScalar(value) || value.tag || typeof value.value !== "string" || !value.value.trim()) reject("manifest");
-    return value.value;
-  }
-  while (pending.length) {
-    const { row, inserted } = pending.pop()!;
-    if (!isMap(row) || row.tag) reject("manifest");
-    const id = field(row, "id"),
-      name = field(row, "name");
+
+  function identity(value: unknown) {
+    if (!isMap(value) || value.tag) reject("manifest");
+    const id = field(value, "id");
     if (id && compatibility.reservedRows.includes(id)) reject("reserved");
+    return { row: value, id, name: field(value, "name") };
+  }
+
+  // applyPatches indexes explicit insert trees, but replacing a config does not add its children to that index.
+  function mount(items: unknown[], siblings: Row[], indexed: boolean) {
+    const pending = items.map((value) => ({ value, siblings })).reverse();
+    while (pending.length) {
+      const next = pending.pop()!;
+      const { row, id, name } = identity(next.value);
+      if (!name || row.has("insert")) reject("missing-entry");
+      const group = groupFlag(row) ?? false;
+      const config = row.get("config", true);
+      const target: Row = { name, group, enabled: enabled(row, true), children: [], config };
+      if (indexed && id) rows.byId.set(id, target);
+      next.siblings.push(target);
+      if (!(name === "cordis:group" && group)) inspectEntry(name);
+      if (group && isSeq(config))
+        for (const value of [...config.items].reverse()) pending.push({ value, siblings: target.children });
+    }
+  }
+
+  for (const item of doc.contents.items) {
+    const { row, id, name } = identity(item);
+    const target = id ? rows.byId.get(id) : undefined;
     const insert = row.get("insert", true);
     if (insert !== undefined) {
-      if (inserted || !isSeq(insert) || insert.tag) reject("manifest");
-      for (const entry of [...insert.items].reverse()) pending.push({ row: entry, inserted: true });
+      if (!isSeq(insert) || insert.tag) reject("manifest");
+      const destination = id ? (target?.group ? target.children : undefined) : rows.roots;
+      // A missing group cannot mount a provider. Its declared files still receive package inspection.
+      mount(insert.items, destination ?? [], destination !== undefined);
       continue;
     }
-    if (!inserted && !id) reject("manifest");
-    if (inserted && !name) reject("missing-entry");
-    const group = row.get("group", true);
-    if (group !== undefined && (!isScalar(group) || group.tag || typeof group.value !== "boolean")) reject("manifest");
+    if (!id) reject("manifest");
+    if (target && name && name !== target.name) continue;
+    const group = groupFlag(row);
     const config = row.get("config", true);
-    const isGroup = (group?.value as boolean | undefined) ?? (inserted ? false : id ? rowKinds.get(id) : undefined);
-    if (id && isGroup !== undefined) rowKinds.set(id, isGroup);
-    if (isSeq(config) && isGroup !== false) {
-      // An unknown existing group can hold anonymous entries. Ordinary known plugin config is opaque.
-      for (const entry of [...config.items].reverse()) {
-        if (isGroup || (isMap(entry) && (entry.has("name") || entry.has("group"))))
-          pending.push({ row: entry, inserted: true });
+    if (!target) {
+      // An unknown target can be a group in another composition. Never credit it as a provider.
+      if (isSeq(config) && group !== false) {
+        const candidates = group
+          ? config.items
+          : config.items.filter(
+              (entry) => isMap(entry) && (entry.has("name") || entry.has("group") || entry.has("id")),
+            );
+        mount(candidates, [], false);
       }
+      continue;
     }
-    if (inserted && name && !(name === "cordis:group" && group?.value)) inspectEntry(name);
+    target.enabled = enabled(row, target.enabled);
+    const becameGroup = group === true && !target.group;
+    target.group = group ?? target.group;
+    if (config !== undefined) target.config = config;
+    if (config !== undefined || (becameGroup && !target.children.length)) {
+      target.children = [];
+      if (target.group && isSeq(target.config)) mount(target.config.items, target.children, false);
+    }
   }
 }

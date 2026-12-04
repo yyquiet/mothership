@@ -15,8 +15,10 @@ export const options = {
     clientGraph: ["@deepseek-ai/dsh-client-ui-renderer", "@deepseek-ai/dsh-client-ui-conversation"],
     clientSeeds: ["react", "react/jsx-runtime"],
     nodeBuiltins: ["fs", "node:fs"],
-    groupRows: ["example-group"],
-    nonGroupRows: ["example-setting"],
+    profileRows: [
+      { id: "example-group", name: "cordis:group", group: true, enabled: true },
+      { id: "example-setting", name: "notes-settings", enabled: true },
+    ],
     patchModules: ["@deepseek-ai/dsh-mcp-client"],
     reservedRows: ["plugin-manager", "mothership-managed-resources"],
     reservedPackages: ["@mothership/dsh-resources", "@deepseek-ai/cordis"],

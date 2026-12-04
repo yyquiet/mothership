@@ -26,7 +26,7 @@ function property(node: ObjectExpression, key: string): Property | undefined {
   );
 }
 
-function isRegistration(callee: Node) {
+function isRegistration(callee: Node, globalReferences: Set<object>) {
   if (callee.type !== "MemberExpression") return false;
   const member = callee as Extract<Expression, { type: "MemberExpression" }>;
   const word = (expr: typeof member, key: string) =>
@@ -36,6 +36,7 @@ function isRegistration(callee: Node) {
     member.object.type === "MemberExpression" &&
     word(member.object, "__ModuleLoader__") &&
     member.object.object.type === "Identifier" &&
+    globalReferences.has(member.object.object) &&
     ["window", "globalThis"].includes(member.object.object.name)
   );
 }
@@ -53,6 +54,11 @@ function requests(bytes: Buffer, owner: string, chunk?: string) {
   } catch {
     reject("missing-entry");
   }
+  const globalReferences = new Set<object>(
+    scopes.globalScope?.through
+      .filter((ref) => !scopes.globalScope?.set.has(ref.identifier.name))
+      .map((ref) => ref.identifier),
+  );
   const freeRequire = new Set<object>(
     scopes.globalScope?.through.filter((ref) => ref.identifier.name === "require").map((ref) => ref.identifier),
   );
@@ -61,7 +67,7 @@ function requests(bytes: Buffer, owner: string, chunk?: string) {
     CallExpression(call) {
       if (freeRequire.has(call.callee.type === "MemberExpression" ? call.callee.object : call.callee))
         reject("open-dependency");
-      if (!isRegistration(call.callee)) return;
+      if (!isRegistration(call.callee, globalReferences)) return;
       if (call.arguments.length !== 1 || call.arguments[0]?.type !== "ObjectExpression") reject("missing-entry");
       registrations.push(call.arguments[0]);
     },
@@ -108,9 +114,9 @@ function requests(bytes: Buffer, owner: string, chunk?: string) {
           : member.property.type === "Identifier"
             ? member.property.name
             : undefined
-        : "require";
+        : undefined;
       if (method === "asset") return;
-      if (method !== "require" && method !== "async") reject("open-dependency");
+      if (member && method !== "async") reject("open-dependency");
       const request = literal(call.arguments[0]);
       if (!request || call.arguments.length !== 1) reject("open-dependency");
       found.push({ request, async: method === "async" });
@@ -126,9 +132,13 @@ export function inspectClients(
   files: ArchiveIndex,
   root: PackageInfo,
   mounted: Set<PackageInfo>,
+  activeRows: ReadonlySet<string>,
   compatibility: PluginCompatibility,
 ) {
-  const graph = new Set(compatibility.clientGraph);
+  const fromProfile = new Set(compatibility.profileRows.map((row) => row.name));
+  const stillActive = (id: string) => !fromProfile.has(id) || activeRows.has(id);
+  const graph = new Set(compatibility.clientGraph.filter(stillActive));
+  const bootstrap = new Set(compatibility.clientBootstrap.filter(stillActive));
   const seed = new Set(compatibility.clientSeeds);
   const candidates = new Set([root, ...mounted]);
   const clients = [];
@@ -138,17 +148,18 @@ export function inspectClients(
     const client = object(dsh.client);
     if (client.platform !== "web" || (client.immediately !== undefined && typeof client.immediately !== "boolean"))
       reject("manifest");
-    if (mounted.has(pkg)) graph.add(pkg.name);
+    if (mounted.has(pkg) && activeRows.has(pkg.name)) graph.add(pkg.name);
     const declared = object(pkg.manifest.exports ?? {})["./client"];
     const selected = typeof declared === "string" ? declared : declared && object(declared).default;
     clients.push({ pkg, client, entry: localFile(files, pkg.root, selected) });
   }
+  const externals = new Map<string, string[]>();
   const provided = (request: string) =>
-    seed.has(request) ||
-    graph.has(stripClient(request)) ||
-    compatibility.clientBootstrap.includes(stripClient(request));
+    seed.has(request) || graph.has(stripClient(request)) || bootstrap.has(stripClient(request));
   for (const { pkg, client, entry } of clients) {
-    const arrived = new Set(compatibility.clientBootstrap);
+    const arrived = new Set(bootstrap);
+    const edges: string[] = [];
+    if (activeRows.has(pkg.name)) externals.set(pkg.name, edges);
     for (const [field, offer] of [
       ["inject", (n: string) => graph.has(n)],
       ["external", provided],
@@ -163,7 +174,10 @@ export function inspectClients(
         for (const dep of declarations) {
           const id = stripClient(dep);
           if (id === pkg.name) reject("open-dependency");
-          arrived.add(id);
+          if (graph.has(id)) {
+            arrived.add(id);
+            if (field === "external") edges.push(id);
+          }
         }
     }
     const pending: [string, string?][] = [[entry]],
@@ -175,7 +189,7 @@ export function inspectClients(
       for (const edge of requests(files.get(path)!.bytes, pkg.name, chunk)) {
         if (edge.async && edge.request.startsWith("./")) {
           const file = edge.request.slice(2);
-          if (!chunkName.test(file)) reject("open-dependency");
+          if (!chunkName.test(file) || file.startsWith("client.node.")) reject("open-dependency");
           pending.push([localFile(files, posix.dirname(entry), file), file]);
         } else if (
           edge.async ? !provided(edge.request) : !seed.has(edge.request) && !arrived.has(stripClient(edge.request))
@@ -184,4 +198,32 @@ export function inspectClients(
       }
     }
   }
+  checkExternalOrder(externals);
+}
+
+/** Remove ready rows in dependency order, as native boot forbids cycles before any factory runs. */
+function checkExternalOrder(externals: Map<string, string[]>) {
+  const consumers = new Map<string, string[]>();
+  const remaining = new Map<string, number>();
+  const ready: string[] = [];
+  for (const [id, names] of externals) {
+    const local = names.filter((name) => externals.has(name));
+    remaining.set(id, local.length);
+    if (!local.length) ready.push(id);
+    for (const dep of local) {
+      const rows = consumers.get(dep) ?? [];
+      rows.push(id);
+      consumers.set(dep, rows);
+    }
+  }
+  while (ready.length) {
+    const id = ready.pop()!;
+    remaining.delete(id);
+    for (const row of consumers.get(id) ?? []) {
+      const count = remaining.get(row)! - 1;
+      remaining.set(row, count);
+      if (!count) ready.push(row);
+    }
+  }
+  if (remaining.size) reject("open-dependency");
 }

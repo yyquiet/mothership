@@ -9,8 +9,13 @@ export interface PluginCompatibility {
   readonly hostRequires: readonly string[];
   readonly patchModules: readonly string[];
   readonly nodeBuiltins: readonly string[];
-  readonly groupRows: readonly string[];
-  readonly nonGroupRows: readonly string[];
+  readonly profileRows: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly group?: boolean;
+    readonly parent?: string;
+    readonly enabled: boolean;
+  }[];
   readonly reservedPackages: readonly string[];
   readonly reservedRows: readonly string[];
 }

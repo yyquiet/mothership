@@ -46,7 +46,7 @@ docker build -t mothership-dsh:plugins-compat -f packages/dsh-integration/image/
 | 安装并保持关闭 | `pluginManager/installBundle` | `{ spec, options: { enabled: false, expected: { name, version } } }` | `application: 'applied'`、`changed: true`、`stage: 'enable'`、`target: name`、`enabled: false`，以及 `bundle: name`、`version`、`packageResult.exitCode: 0`。列表显示已安装且关闭。 |
 | 启用或停用 | `pluginManager/setBundleEnabled` | `{ name, enabled }` | `application: 'applied'`、`changed: true`、`stage: 'enable'`、`target: name`，`enabled` 回显请求值。 |
 
-企业插件检查器必须显式接收 `@mothership/dsh-integration/plugin-compatibility` 导出的镜像数据。受管镜像使用 Node 24.23.0。目录记录 Node 内置模块、原生 web profile 的 Host peer 版本和逐个验证的 ESM、CJS、patch 入口，以及浏览器的启动图模块与静态 seed。升级镜像时从正常启动的原生 web profile 重新导出。`__tests__/plugin-image-catalog.mjs` 通过固定镜像内公开的 `loadProfile` 和 `createRuntimeResolution`、目标 Node 的实际解析结果、原生 HTML 启动图及已构建前端的静态模块表生成数据。通配导出只对已核实的具体运行入口开放。Mothership 增加管理行时同步更新保留 ID。
+企业插件检查器必须显式接收 `@mothership/dsh-integration/plugin-compatibility` 导出的镜像数据。受管镜像使用 Node 24.23.0。目录记录 Node 内置模块、原生 web profile 的 Host peer 版本和逐个验证的 ESM、CJS、patch 入口，以及浏览器的启动图模块与静态 seed。升级镜像时从正常启动的原生 web profile 重新导出。`__tests__/plugin-image-catalog.mjs` 通过固定镜像内公开的 `loadProfile` 和 `createRuntimeResolution`、目标 Node 的实际解析结果、原生 HTML 启动图及已构建前端的静态模块表生成数据。通配导出只对已核实的具体运行入口开放。目录中的 profile 行按组合顺序记录 ID、模块名、上级和组标记，普通行的有效启用状态来自同一临时实例的原生 `pluginInventory/list`。Mothership 增加管理行时同步更新保留 ID。
 
 在前面创建的独立内部网络上，用以下命令重建目录并与仓库记录比较。生成文件不含工作台凭据。
 

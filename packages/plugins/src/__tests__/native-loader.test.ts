@@ -180,3 +180,139 @@ test("sync graph imports require arrival while async graph imports can fetch the
   ).resolves.toBeDefined();
   await expect(inspect(script('load("@deepseek-ai/dsh-client-modules/client")'))).resolves.toBeDefined();
 });
+
+const registration = (body: string) => js(factory(body));
+const client = (external: string[] = []) => ({ platform: "web", external });
+
+for (const global of ["window", "globalThis"]) {
+  test("registration must use the browser's global " + global, async () => {
+    const declaration = "const " + global + " = { __ModuleLoader__: { load() {} } };";
+    await expect(
+      inspect(js(declaration + factory("return {}").replace("window.", global + "."))),
+    ).rejects.toMatchObject({
+      code: "missing-entry",
+    });
+  });
+}
+for (const file of ["client.node.js", "client.node.settings.js"]) {
+  test("the web chunk route excludes " + file, async () => {
+    await expect(
+      inspect({
+        files: {
+          "dist/client.js": factory("return load.async('./" + file + "')"),
+          ["dist/" + file]: factory("return {}", name, file),
+        },
+      }),
+    ).rejects.toMatchObject({ code: "open-dependency" });
+  });
+}
+test("the factory parameter has no require method", async () => {
+  await expect(inspect(registration("return load.require('react')"))).rejects.toMatchObject({
+    code: "open-dependency",
+  });
+});
+test("external seeds keep their original name", async () => {
+  const manifest = { dsh: { ...defaults.dsh, client: client(["react"]) } };
+  await expect(inspect({ manifest, ...registration("return load('react/client')") })).rejects.toMatchObject({
+    code: "open-dependency",
+  });
+  await expect(inspect({ manifest, ...registration("return load('react')") })).resolves.toBeDefined();
+});
+
+const childName = "notes-tools";
+const rootRow = { id: "notes-root", name };
+const childRow = { id: "notes-provider", name: childName };
+function withChild(rows: unknown[], request: string, external: string[], childExternal: string[] = []) {
+  return inspect({
+    patch: JSON.stringify(rows),
+    manifest: {
+      dependencies: { [childName]: "1.0.0" },
+      bundledDependencies: [childName],
+      dsh: { ...defaults.dsh, client: client(external) },
+    },
+    files: {
+      "dist/client.js": factory(request),
+      ["node_modules/" + childName + "/package.json"]: JSON.stringify({
+        name: childName,
+        version: "1.0.0",
+        exports: { ".": "./index.js", "./client": "./client.js" },
+        dsh: { client: client(childExternal) },
+      }),
+      ["node_modules/" + childName + "/index.js"]: "exports.apply=()=>{};",
+      ["node_modules/" + childName + "/client.js"]: factory("return {}", childName),
+    },
+  });
+}
+for (const [label, rows] of [
+  ["disabled row", [{ insert: [rootRow, { ...childRow, disabled: true }] }]],
+  [
+    "disabled group",
+    [{ insert: [rootRow, { name: "cordis:group", group: true, disabled: true, config: [childRow] }] }],
+  ],
+  ["later disabled row", [{ insert: [rootRow, childRow] }, { id: childRow.id, disabled: true }]],
+  ["unknown target group", [{ insert: [rootRow] }, { id: "unused-group", insert: [childRow] }]],
+  [
+    "replaced group",
+    [
+      { insert: [rootRow, { id: "local-group", name: "cordis:group", group: true, config: [childRow] }] },
+      { id: "local-group", config: [] },
+    ],
+  ],
+] as const) {
+  test("an unavailable provider cannot satisfy Client edges in a " + label, async () => {
+    await expect(withChild([...rows], "return load.async('notes-tools')", [])).rejects.toMatchObject({
+      code: "open-dependency",
+    });
+    await expect(withChild([...rows], "return load('notes-tools')", [childName])).rejects.toMatchObject({
+      code: "open-dependency",
+    });
+  });
+}
+test("active local providers must form an acyclic external graph", async () => {
+  const rows = [{ insert: [rootRow, childRow] }];
+  await expect(withChild(rows, "return {}", [childName + "/client"], [name])).rejects.toMatchObject({
+    code: "open-dependency",
+  });
+  await expect(withChild(rows, "return load('notes-tools')", [childName])).resolves.toBeDefined();
+});
+for (const [label, id, initial] of [
+  ["profile", "example-group", []],
+  ["inserted", "added-group", [{ insert: [{ name: "cordis:group", id: "added-group", group: true }] }]],
+] as const) {
+  test("the native name guard preserves the " + label + " group's children", async () => {
+    const rows = [
+      ...initial,
+      { id, name: "unrelated-setting", group: false },
+      { id, config: [childRow] },
+      { insert: [rootRow] },
+    ];
+    await expect(withChild(rows, "return load('notes-tools')", [childName])).resolves.toBeDefined();
+  });
+}
+
+test("only a matching explicit enable makes a local provider available again", async () => {
+  const insert = { insert: [rootRow, { ...childRow, disabled: true }] };
+  await expect(
+    withChild([insert, { id: childRow.id, name, disabled: false }], "return load.async('notes-tools')", []),
+  ).rejects.toMatchObject({ code: "open-dependency" });
+  await expect(
+    withChild([insert, { id: childRow.id, name: childName, disabled: false }], "return load.async('notes-tools')", []),
+  ).resolves.toBeDefined();
+});
+test("disabling an image row removes its Client from the target boot graph", async () => {
+  const moduleName = options.compatibility.clientGraph[0]!;
+  const bytes = await pluginBundle({
+    manifest: { dsh: { ...defaults.dsh, client: client() } },
+    patch: JSON.stringify([{ insert: [rootRow] }, { id: "renderer", disabled: true }]),
+    ...registration("return load.async(" + JSON.stringify(moduleName) + ")"),
+  });
+  await expect(
+    inspectPluginArchive(bytes, {
+      ...options,
+      compatibility: {
+        ...options.compatibility,
+        profileRows: [...options.compatibility.profileRows, { id: "renderer", name: moduleName, enabled: true }],
+      },
+    }),
+  ).rejects.toMatchObject({ code: "open-dependency" });
+});

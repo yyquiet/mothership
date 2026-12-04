@@ -16,8 +16,7 @@ export const pluginCompatibility = Object.freeze({
   clientBootstrap: Object.freeze(image.clientBootstrap),
   clientGraph: Object.freeze(image.clientGraph),
   clientSeeds: Object.freeze(image.clientSeeds),
-  groupRows: Object.freeze(image.groupRows),
-  nonGroupRows: Object.freeze(image.nonGroupRows),
+  profileRows: Object.freeze(image.profileRows.map((row) => Object.freeze(row))),
   reservedPackages: Object.freeze([...reservedPackages, "@mothership/dsh-resources", "@mothership/dsh-appearance"]),
   reservedRows: Object.freeze([
     "mothership-appearance",

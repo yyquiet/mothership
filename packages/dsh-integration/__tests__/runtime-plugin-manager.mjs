@@ -196,7 +196,7 @@ try {
   if (process.argv.includes("--catalog")) {
     await startRelay();
     const { imageCatalog } = await import("./plugin-image-catalog.mjs");
-    console.log(JSON.stringify(await imageCatalog(home, await bootGraph()), null, 2));
+    console.log(JSON.stringify(await imageCatalog(home, await bootGraph(), await rpc("pluginInventory/list")), null, 2));
   } else {
     await verifyPackages();
   }
