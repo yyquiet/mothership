@@ -53,6 +53,12 @@ export async function inspectPluginArchive(
   options: InspectionOptions,
 ): Promise<PluginArchiveInspection> {
   if (!options?.compatibility || options.compatibility.dshVersion !== options.dshVersion) reject("dsh-version");
+  const checkDeadline = () => {
+    options.signal?.throwIfAborted();
+    if (options.deadline !== undefined && Date.now() >= options.deadline)
+      throw new DOMException("Plugin inspection deadline exceeded", "TimeoutError");
+  };
+  checkDeadline();
   const limits = options.limits ?? defaultArchiveLimits;
   for (const k of Object.keys(defaultArchiveLimits) as (keyof typeof limits)[]) {
     if (!Number.isSafeInteger(limits[k]) || limits[k] < 1) reject("archive-limit");
@@ -132,11 +138,14 @@ export async function inspectPluginArchive(
         },
       }),
       reader,
+      { signal: options.signal },
     );
   } catch (error) {
+    options.signal?.throwIfAborted();
     if (error instanceof PluginInspectionError) throw error;
     reject("invalid-archive");
   }
+  checkDeadline();
   const { name, ...manifest } = inspectManifest(files, options);
   return {
     name,

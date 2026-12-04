@@ -1,3 +1,5 @@
+import { browserRoutes } from "../routes/browser";
+import type { submissionService } from "../services/submissions";
 import { expect, test } from "bun:test";
 import * as api from "../index";
 import { options } from "./bundle-fixture";
@@ -25,4 +27,38 @@ test("module construction defers gateway callbacks and unconfigured storage give
   );
   expect(response.status).toBe(503);
   expect((await response.json()).code).toBe("storage-unavailable");
+});
+
+test("a completed withdrawal body requires a fresh browser authorization before mutation", async () => {
+  const id = crypto.randomUUID();
+  const identity = { userId: "a", organizationId: id, memberId: id, workspaceId: id, instanceId: id };
+  const record = { revision: 1, status: "pending" };
+  const app = browserRoutes(null!, {
+    async withdraw() {
+      record.status = "withdrawn";
+      record.revision++;
+      return record;
+    },
+  } as unknown as ReturnType<typeof submissionService>);
+  let authorized = true;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(c) {
+        c.enqueue(new TextEncoder().encode('{"revision":1}'));
+        authorized = false;
+        c.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const result = await app(
+    new Request("http://localhost/_mothership/plugins/submissions/" + id + "/withdraw", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    }),
+    { identity, issueProof: () => null, verify: async () => authorized },
+  );
+  expect(result.status).toBe(401);
+  expect(record).toEqual({ revision: 1, status: "pending" });
 });

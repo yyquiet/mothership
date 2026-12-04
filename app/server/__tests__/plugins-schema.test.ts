@@ -126,6 +126,12 @@ test.skipIf(!url)("only a running bound instance resolves to the currently activ
     workspaceId: workspace,
     instanceId: instance,
   });
+  const binding = { organizationId: org, memberId: member, workspaceId: workspace, instanceId: instance };
+  await db.transaction(async (tx) => {
+    expect(await service.lockWorkbenchTarget(tx, binding)).toMatchObject({ memberId: member, instanceId: instance });
+    expect(await service.lockWorkbenchTarget(tx, { ...binding, instanceId: crypto.randomUUID() })).toBeNull();
+    expect(await service.lockWorkbenchTarget(tx, { ...binding, memberId: crypto.randomUUID() })).toBeNull();
+  });
   expect(await service.runtimeIdentity(crypto.randomUUID())).toBeNull();
   await db.execute(sql`update users set active = false where id = ${userId}`);
   expect(await service.runtimeIdentity(instance)).toBeNull();
@@ -134,4 +140,5 @@ test.skipIf(!url)("only a running bound instance resolves to the currently activ
     sql`update workspaces set state = 'starting', create_pending = true, operation='start' where id = ${workspace}`,
   );
   expect(await service.runtimeIdentity(instance)).toBeNull();
+  expect(await db.transaction((tx) => service.lockWorkbenchTarget(tx, binding))).toBeNull();
 });

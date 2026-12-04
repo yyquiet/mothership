@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { and, eq, gt, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { platformAdmin, member, organization, invitation, session, user } from "../../db/schema";
-import type { Role } from "../types";
+import type { Role, WorkbenchLoginAnchor } from "../types";
 
 const publicInvitation = {
   id: invitation.id, email: invitation.email, organizationId: invitation.organizationId, role: invitation.role,
@@ -186,6 +187,39 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
   };
 }
 
+/** A renewed credential may share its old session id; retain only its digest outside Better Auth. */
+export function workbenchLoginAnchor(source: { id: string; token: string }): WorkbenchLoginAnchor {
+  return { id: source.id, tokenDigest: createHash("sha256").update(source.token).digest("hex") };
+}
+
+/** Holds the original active login, account, organization and membership through a caller's commit. */
+export async function lockWorkbenchMemberSession(
+  connection: PostgresJsDatabase,
+  anchor: WorkbenchLoginAnchor,
+  binding: { userId: string; organizationId: string; memberId: string },
+): Promise<Date | null> {
+  const [current] = await connection
+    .select({ id: session.id, token: session.token, expiresAt: session.expiresAt })
+    .from(session)
+    .innerJoin(user, eq(user.id, session.userId))
+    .innerJoin(member, eq(member.userId, user.id))
+    .innerJoin(organization, eq(organization.id, member.organizationId))
+    .where(
+      and(
+        eq(session.id, anchor.id),
+        eq(session.userId, binding.userId),
+        eq(user.active, true),
+        eq(organization.id, binding.organizationId),
+        eq(organization.active, true),
+        eq(member.id, binding.memberId),
+        eq(member.active, true),
+        isNull(member.removedAt),
+        gt(session.expiresAt, sql`clock_timestamp()`),
+      ),
+    )
+    .for("share", { noWait: true });
+  return current && workbenchLoginAnchor(current).tokenDigest === anchor.tokenDigest ? current.expiresAt : null;
+}
 /** Runs all writes, including account creation via the same connection, in one transaction. */
 export function createIdentityTransaction(db: PostgresJsDatabase) {
   return <T>(run: (repository: ReturnType<typeof createIdentityRepository>, connection: PostgresJsDatabase) => Promise<T>) =>

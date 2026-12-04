@@ -70,6 +70,22 @@ export function createWorkspaceRepository(db: PostgresJsDatabase) {
           .where(and(eq(sandbox.id, id), eq(sandbox.organizationId, org)))
       )[0];
     },
+    /** Pins the current workspace binding during a caller's authorization transaction. */
+    async lockTarget(id: string, organizationId: string, memberId: string, instanceId: string) {
+      const [row] = await db
+        .select()
+        .from(sandbox)
+        .where(
+          and(
+            eq(sandbox.id, id),
+            eq(sandbox.organizationId, organizationId),
+            eq(sandbox.memberId, memberId),
+            eq(sandbox.instanceId, instanceId),
+          ),
+        )
+        .for("share", { noWait: true });
+      return row;
+    },
     async byInstance(id: string) {
       return (await db.select().from(sandbox).where(eq(sandbox.instanceId, id)))[0];
     },

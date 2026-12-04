@@ -1,5 +1,5 @@
 import type { createAuthFactory } from "../adapters/better-auth";
-import type { createIdentityRepository, createIdentityTransaction } from "../repositories/identity";
+import { workbenchLoginAnchor, type createIdentityRepository, type createIdentityTransaction } from "../repositories/identity";
 import { IdentityError, type Actor, type Role, type MemberLifecycle } from "../types";
 import { createInvitationService } from "./invitations";
 
@@ -15,14 +15,28 @@ const sluglessName = (name: string) => {
 /** Provides server-side identities and tenant administration. */
 export function createIdentityService(auth: ReturnType<ReturnType<typeof createAuthFactory>>,
   authFor: ReturnType<typeof createAuthFactory>, repository: Repository, transaction: ReturnType<typeof createIdentityTransaction>, lifecycle?: MemberLifecycle) {
-  const actor = async (headers: Headers): Promise<(Actor & { name: string }) | null> => {
+  const authenticated = async (headers: Headers) => {
     const current = await auth.api.getSession({ headers });
     if (!current) return null;
     if (!(await repository.account(current.user.id))?.active) return null;
     const expected = headers.get("X-Mothership-Account");
-    if (expected && expected !== current.user.id) throw new IdentityError(409, "账号已在其他标签页切换，请确认当前账号后重试。", "ACCOUNT_CHANGED");
-    return { userId: current.user.id, email: current.user.email, name: current.user.name,
-      platformAdmin: await repository.isPlatformAdmin(current.user.id) };
+    if (expected && expected !== current.user.id)
+      throw new IdentityError(409, "账号已在其他标签页切换，请确认当前账号后重试。", "ACCOUNT_CHANGED");
+    return {
+      session: current.session,
+      actor: {
+        userId: current.user.id,
+        email: current.user.email,
+        name: current.user.name,
+        platformAdmin: await repository.isPlatformAdmin(current.user.id),
+      },
+    };
+  };
+  const actor = async (headers: Headers) => (await authenticated(headers))?.actor ?? null;
+  /** The gateway keeps this signed-in anchor in its server-side handoff session. */
+  const actorSession = async (headers: Headers) => {
+    const current = await authenticated(headers);
+    return current ? { actor: current.actor, anchor: workbenchLoginAnchor(current.session) } : null;
   };
   const membership = async (organizationId: string, userId: string) => {
     const result = await repository.membership(organizationId, userId);
@@ -48,7 +62,7 @@ export function createIdentityService(auth: ReturnType<ReturnType<typeof createA
     return org;
   }
   return {
-    actor, membership, activeMember: repository.activeMember, workspaceMember: repository.workspaceMember, requireOrg,
+    actor, actorSession, membership, activeMember: repository.activeMember, workspaceMember: repository.workspaceMember, requireOrg,
     /** Serializes password changes that may replace sessions against account suspension. */
     async changePassword(current: Actor, request: Request) {
       return transaction(async (tx, connection) => {

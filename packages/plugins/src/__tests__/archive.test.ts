@@ -158,3 +158,37 @@ test("an index budget failure cancels an unfinished upload stream", async () => 
   expect(cancelled).toBe(true);
   expect(consumed).toBeLessThan(bytes.length);
 });
+
+test("cancels archive processing after the compressed source reaches EOF", async () => {
+  const bytes = await pluginBundle({ files: { "notes.txt": "a".repeat(2 * 1024 * 1024) } });
+  const aborted = new AbortController();
+  let supplied = false,
+    eof = false;
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(c) {
+        if (!supplied) {
+          supplied = true;
+          c.enqueue(bytes);
+          return;
+        }
+        c.close();
+        eof = true;
+        setImmediate(() => aborted.abort());
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  await expect(inspectPluginArchive(stream, { ...options, signal: aborted.signal })).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  expect(eof).toBe(true);
+});
+
+test("checks the absolute inspection deadline when the cancellation timer has not run", async () => {
+  const signal = new AbortController().signal;
+  await expect(
+    inspectPluginArchive(await pluginBundle(), { ...options, signal, deadline: Date.now() - 1 }),
+  ).rejects.toMatchObject({ name: "TimeoutError" });
+  expect(signal.aborted).toBe(false);
+});

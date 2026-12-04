@@ -5,6 +5,7 @@ import { pluginArtifact, pluginMaintainer, pluginOperation, pluginSubmission } f
 import type { PluginArchiveInspection, PluginSubmission } from "../../contracts";
 
 export type Artifact = typeof pluginArtifact.$inferSelect;
+type VerifyCommit = (connection: PostgresJsDatabase) => Promise<void>;
 type Candidate = typeof pluginSubmission.$inferSelect;
 
 /** Maps private database fields to the public frozen submission contract. */
@@ -82,15 +83,18 @@ export function submissionRepository(db: PostgresJsDatabase) {
     maintainer,
     forArtifact,
     existing,
-    async insertIntent(row: typeof pluginArtifact.$inferInsert) {
-      const [created] = await db
-        .insert(pluginArtifact)
-        .values(row)
-        .onConflictDoNothing({
-          target: [pluginArtifact.workspaceId, pluginArtifact.uploaderId, pluginArtifact.idempotencyKey],
-        })
-        .returning();
-      return created;
+    async insertIntent(row: typeof pluginArtifact.$inferInsert, verify: VerifyCommit) {
+      return db.transaction(async (tx) => {
+        const [created] = await tx
+          .insert(pluginArtifact)
+          .values(row)
+          .onConflictDoNothing({
+            target: [pluginArtifact.workspaceId, pluginArtifact.uploaderId, pluginArtifact.idempotencyKey],
+          })
+          .returning();
+        if (created) await verify(tx);
+        return created;
+      });
     },
     async artifact(id: string) {
       const [row] = await db.select().from(pluginArtifact).where(eq(pluginArtifact.id, id));
@@ -121,7 +125,7 @@ export function submissionRepository(db: PostgresJsDatabase) {
       });
     },
     /** Serializes replacement of an unclaimed intent with the late arrival of the original Host. */
-    async abandon(id: string) {
+    async abandon(id: string, verify: VerifyCommit) {
       return db.transaction(async (tx) => {
         const [row] = await tx.select().from(pluginArtifact).where(eq(pluginArtifact.id, id)).for("update");
         if (!row || (await claimed(id, tx))) return;
@@ -132,6 +136,7 @@ export function submissionRepository(db: PostgresJsDatabase) {
           .set({ status: "invalid", updatedAt: new Date() })
           .where(eq(pluginArtifact.id, id))
           .returning();
+        await verify(tx);
         return closed;
       });
     },
@@ -145,10 +150,14 @@ export function submissionRepository(db: PostgresJsDatabase) {
       row: Artifact,
       inspected: PluginArchiveInspection,
       authorize: (owner: Awaited<ReturnType<typeof maintainer>>) => void,
+      verify: VerifyCommit,
     ) {
       return db.transaction(async (tx) => {
         const [locked] = await tx.select().from(pluginArtifact).where(eq(pluginArtifact.id, row.id)).for("update");
-        if (locked?.status === "ready") return forArtifact(row.id, tx);
+        if (locked?.status === "ready") {
+          await verify(tx);
+          return forArtifact(row.id, tx);
+        }
         if (locked?.status !== "uploading" || locked.expiresAt <= new Date()) return;
         const definition = { ...inspected.definition, artifactId: row.id };
         const [created] = await tx
@@ -182,6 +191,8 @@ export function submissionRepository(db: PostgresJsDatabase) {
           .where(and(eq(pluginArtifact.id, row.id), gt(pluginArtifact.expiresAt, sql`clock_timestamp()`)))
           .returning({ id: pluginArtifact.id });
         if (!ready) throw new SubmissionError(410, "upload-expired");
+        // Every potentially blocking insert/update is complete. A failed proof rolls both writes back.
+        await verify(tx);
         return present(created);
       });
     },
@@ -205,20 +216,23 @@ export function submissionRepository(db: PostgresJsDatabase) {
         );
       return row && present(row);
     },
-    async withdraw(id: string, authorId: string, revision: number) {
-      const [row] = await db
-        .update(pluginSubmission)
-        .set({ status: "withdrawn", revision: sql`${pluginSubmission.revision} + 1`, updatedAt: new Date() })
-        .where(
-          and(
-            eq(pluginSubmission.id, id),
-            eq(pluginSubmission.authorId, authorId),
-            eq(pluginSubmission.status, "pending"),
-            eq(pluginSubmission.revision, revision),
-          ),
-        )
-        .returning();
-      return row && present(row);
+    async withdraw(id: string, authorId: string, revision: number, verify: VerifyCommit) {
+      return db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(pluginSubmission)
+          .set({ status: "withdrawn", revision: sql`${pluginSubmission.revision} + 1`, updatedAt: new Date() })
+          .where(
+            and(
+              eq(pluginSubmission.id, id),
+              eq(pluginSubmission.authorId, authorId),
+              eq(pluginSubmission.status, "pending"),
+              eq(pluginSubmission.revision, revision),
+            ),
+          )
+          .returning();
+        if (row) await verify(tx);
+        return row && present(row);
+      });
     },
   };
 }

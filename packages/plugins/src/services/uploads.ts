@@ -1,3 +1,4 @@
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import type {
@@ -11,7 +12,7 @@ import { defaultArchiveLimits, inspectPluginArchive } from "./archive";
 import { PluginInspectionError, type PluginCompatibility } from "./inspection-types";
 import { observeStream } from "./upload-stream";
 import { validName, validVersion } from "./package-index";
-import { SubmissionError, type PluginBrowserContext, type PluginUploadProof } from "./submission-types";
+import { requireBrowser, SubmissionError, type PluginBrowserContext, type VerifyUploadProof } from "./submission-types";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 export const uuidPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -82,7 +83,7 @@ export function uploadService(
   repo: SubmissionRepository,
   store: ObjectStore | null,
   compatibility: PluginCompatibility,
-  verifyUploadProof: (binding: PluginUploadProof) => Promise<boolean>,
+  verifyUploadProof: VerifyUploadProof,
 ) {
   const requireStore = () => {
     if (!store) throw new SubmissionError(503, "storage-unavailable");
@@ -100,19 +101,22 @@ export function uploadService(
     if (!row || !sameWorkspace(row, identity)) throw new SubmissionError(404, "upload-not-found");
     return row;
   }
-  async function verify(row: Artifact) {
+  async function verify(row: Artifact, connection?: PostgresJsDatabase) {
     if (row.expiresAt <= new Date()) throw new SubmissionError(410, "upload-expired");
     if (
       !row.sourceProofId ||
-      !(await verifyUploadProof({
-        uploadId: row.id,
-        proofId: row.sourceProofId,
-        userId: row.uploaderId,
-        organizationId: row.organizationId,
-        workspaceId: row.workspaceId,
-        memberId: row.memberId,
-        instanceId: row.instanceId,
-      }))
+      !(await verifyUploadProof(
+        {
+          uploadId: row.id,
+          proofId: row.sourceProofId,
+          userId: row.uploaderId,
+          organizationId: row.organizationId,
+          workspaceId: row.workspaceId,
+          memberId: row.memberId,
+          instanceId: row.instanceId,
+        },
+        connection,
+      ))
     )
       throw new SubmissionError(403, "upload-proof-invalid");
     if (row.expiresAt <= new Date()) throw new SubmissionError(410, "upload-expired");
@@ -165,6 +169,8 @@ export function uploadService(
     try {
       const inspection = await inspectPluginArchive(stored.body, {
         compatibility,
+        signal,
+        deadline: row.expiresAt.getTime(),
         dshVersion: compatibility.dshVersion,
       });
       const d = inspection.definition;
@@ -182,8 +188,11 @@ export function uploadService(
       )
         throw new SubmissionError(422, "archive-mismatch");
       await verify(row);
-      const submission = await repo.freeze(row, inspection, (owner) =>
-        checkMaintainer(owner, row.targetResourceId, row.expectedPackageName, row.uploaderId),
+      const submission = await repo.freeze(
+        row,
+        inspection,
+        (owner) => checkMaintainer(owner, row.targetResourceId, row.expectedPackageName, row.uploaderId),
+        (connection) => verify(row, connection),
       );
       if (!submission) throw new SubmissionError(409, "submission-conflict");
       return submission;
@@ -215,27 +224,30 @@ export function uploadService(
       const sourceProofId = ctx.issueProof(id);
       if (!sourceProofId) throw new SubmissionError(503, "proof-unavailable");
       const token = randomBytes(32).toString("base64url");
-      const row = await repo.insertIntent({
-        id,
-        objectKey: "plugins/artifacts/" + id + "/package.tgz",
-        tokenDigest: hash(token),
-        expiresAt: new Date(Date.now() + 600_000),
-        uploaderId: userId,
-        organizationId,
-        memberId,
-        workspaceId,
-        instanceId,
-        sourceProofId,
-        intentDigest,
-        expectedSize: p.size,
-        expectedSha256: p.sha256,
-        idempotencyKey: p.idempotencyKey,
-        expectedPackageName: p.packageName,
-        expectedPackageVersion: p.packageVersion,
-        targetResourceId: p.resourceId,
-        submissionName: p.name,
-        submissionNotes: p.notes,
-      });
+      const row = await repo.insertIntent(
+        {
+          id,
+          objectKey: "plugins/artifacts/" + id + "/package.tgz",
+          tokenDigest: hash(token),
+          expiresAt: new Date(Date.now() + 600_000),
+          uploaderId: userId,
+          organizationId,
+          memberId,
+          workspaceId,
+          instanceId,
+          sourceProofId,
+          intentDigest,
+          expectedSize: p.size,
+          expectedSha256: p.sha256,
+          idempotencyKey: p.idempotencyKey,
+          expectedPackageName: p.packageName,
+          expectedPackageVersion: p.packageVersion,
+          targetResourceId: p.resourceId,
+          submissionName: p.name,
+          submissionNotes: p.notes,
+        },
+        (tx) => requireBrowser(ctx, tx),
+      );
       if (row) return { ...(await state(row)), token };
       const winner = await repo.existing(workspaceId, userId, p.idempotencyKey);
       if (!winner) throw new SubmissionError(503, "intent-unavailable");
@@ -244,9 +256,9 @@ export function uploadService(
     async status(identity: PluginWorkspaceIdentity, id: string) {
       return state(await owned(identity, id));
     },
-    async abandon(identity: PluginWorkspaceIdentity, id: string) {
-      await owned(identity, id);
-      const closed = await repo.abandon(id);
+    async abandon(ctx: PluginBrowserContext, id: string) {
+      await owned(ctx.identity, id);
+      const closed = await repo.abandon(id, (tx) => requireBrowser(ctx, tx));
       if (!closed) throw new SubmissionError(409, "upload-already-claimed");
       return state(closed);
     },

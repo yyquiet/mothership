@@ -473,6 +473,19 @@ export function createWorkspaceService(
     async stop(actor: Actor, org: string, id: string) {
       return (await perform(actor, org, id, "stop"))!;
     },
+    /** The caller holds an active membership lock and supplies the same transaction connection. */
+    async lockWorkbenchTarget(
+      connection: import("drizzle-orm/postgres-js").PostgresJsDatabase,
+      binding: { workspaceId: string; organizationId: string; memberId: string; instanceId: string },
+    ) {
+      const row = await createWorkspaceRepository(connection).lockTarget(
+        binding.workspaceId,
+        binding.organizationId,
+        binding.memberId,
+        binding.instanceId,
+      );
+      return row ? liveTarget(row) : null;
+    },
     async ownedTarget(actor: Actor, org: string, id: string) {
       await identity.requireOrg(actor, org);
       const access = await identity.membership(org, actor.userId);

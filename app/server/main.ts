@@ -77,7 +77,7 @@ if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("
 const objectStore = storage ? createS3ObjectStore(storage) : null;
 const plugins = createPluginsModule({
   db, objectStore, compatibility: pluginCompatibility, actor: identity.actor,
-  verifyUploadProof: async (binding: PluginUploadProof): Promise<boolean> => workbench?.verifyPluginProof(binding) ?? false,
+  verifyUploadProof: async (binding: PluginUploadProof, connection): Promise<boolean> => workbench?.verifyPluginProof(binding, connection) ?? false,
   resolveRuntime: async request => {
     const instanceId = credentialInstance(BETTER_AUTH_SECRET, request.headers.get("Authorization"));
     return resourceOrigin && instanceId && sandboxes ? sandboxes.service.runtimeIdentity(instanceId) : null;
@@ -87,7 +87,11 @@ const workbench = domain && sandboxes && settings ? createWorkbench({
   identity, workspaces: sandboxes.service, cluster: settings, domain,
   port: Number(process.env.WORKBENCH_PUBLIC_PORT ?? 0), secure: process.env.WORKBENCH_HTTP !== "true",
   relaySecret: BETTER_AUTH_SECRET,
-  viewer: resourceViewer, plugins: plugins.browser,
+  viewer: resourceViewer,
+  plugins: {
+    browser: plugins.browser, actorSession: identity.actorSession,
+    lockMemberSession: identity.lockWorkbenchMemberSession, lockTarget: sandboxes.service.lockWorkbenchTarget,
+  },
 }) : null;
 const app = createApp(identity.plugin, plugins.plugin, models.plugin, skills.plugin, mcp.plugin, knowledge.plugin, agents.plugin, integration, ...(sandboxes ? [sandboxes.plugin] : []),
   ...(knowledgeNative ? [knowledgeNative] : []),

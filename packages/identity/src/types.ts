@@ -7,6 +7,8 @@ export type MemberLifecycle = (connection: PostgresJsDatabase, orgId: string, me
 /** Registers the single server-side WeKnora OIDC client; omit to disable the provider. */
 export interface IdentityOidcConfig { clientId: string; clientSecret: string; redirectURI: string }
 export interface IdentityDependencies { db: PostgresJsDatabase; baseURL: string; secret: string; memberLifecycle?: MemberLifecycle; oidc?: IdentityOidcConfig }
+/** Server-only anchor for the exact signed-in login used by a workbench handoff. */
+export interface WorkbenchLoginAnchor { id: string; tokenDigest: string }
 export interface Actor { userId: string; email: string; platformAdmin: boolean }
 export class IdentityError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }

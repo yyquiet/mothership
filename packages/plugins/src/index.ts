@@ -8,7 +8,7 @@ import { browserRoutes } from "./routes/browser";
 import { uploadRoutes } from "./routes/runtime";
 import type { PluginCompatibility } from "./services/inspection-types";
 import { submissionService } from "./services/submissions";
-import type { PluginUploadProof } from "./services/submission-types";
+import type { VerifyUploadProof } from "./services/submission-types";
 import { uploadService } from "./services/uploads";
 
 export { defaultArchiveLimits, inspectPluginArchive } from "./services/archive";
@@ -22,7 +22,7 @@ export function createPluginsModule(options: {
   objectStore: ObjectStore | null;
   compatibility: PluginCompatibility;
   actor: PluginActorLookup;
-  verifyUploadProof(binding: PluginUploadProof): Promise<boolean>;
+  verifyUploadProof: VerifyUploadProof;
   resolveRuntime(request: Request): Promise<PluginWorkspaceIdentity | null>;
 }) {
   const repo = submissionRepository(options.db);

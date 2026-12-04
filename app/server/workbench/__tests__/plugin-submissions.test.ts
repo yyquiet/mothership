@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { expect, test } from "bun:test";
 import { createWorkbench } from "../gateway";
 import { createWorkbenchSessions } from "../sessions";
@@ -60,12 +61,23 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
         throw Error();
       },
     },
-    plugins: async (_request, ctx) => {
-      const uploadId = crypto.randomUUID();
-      const proofId = ctx.issueProof(uploadId)!;
-      proofs.push({ ...ctx.identity, uploadId, proofId });
-      if (new URL(_request.url).pathname.endsWith("/late")) activeUser = null;
-      return Response.json({ user: ctx.identity.userId });
+    plugins: {
+      actorSession: async (headers) =>
+        headers.get("cookie") === "login=original" && activeUser
+          ? {
+              anchor: { id: "fixture-session", tokenDigest: "fixture" },
+              actor: { userId: activeUser, name: "Author", email: "author@example.test", platformAdmin: false },
+            }
+          : null,
+      lockMemberSession: async () => null,
+      lockTarget: async () => null,
+      browser: async (_request, ctx) => {
+        const uploadId = crypto.randomUUID();
+        const proofId = ctx.issueProof(uploadId)!;
+        proofs.push({ ...ctx.identity, uploadId, proofId });
+        if (new URL(_request.url).pathname.endsWith("/late")) activeUser = null;
+        return Response.json({ user: ctx.identity.userId });
+      },
     },
   });
   const server = bench.start({ hostname: "127.0.0.1", port });
@@ -124,7 +136,8 @@ test.skipIf(!process.env.MOTHERSHIP_TEST_DATABASE_URL)(
       const accounts = await enterpriseFixture(catalog.db);
       const cookie = await accounts.signInMember();
       const otherLogin = await accounts.signInMember();
-      const member = await accounts.identity.actor(new Headers({ cookie }));
+      const login = await accounts.identity.actorSession(new Headers({ cookie }));
+      const member = login!.actor;
       const workspaceId = crypto.randomUUID();
       const { organizationId, memberId } = accounts.scope;
       const target = {
@@ -157,7 +170,8 @@ test.skipIf(!process.env.MOTHERSHIP_TEST_DATABASE_URL)(
         },
         actor: accounts.identity.actor,
         compatibility: pluginCompatibility,
-        verifyUploadProof: async (binding): Promise<boolean> => bench.verifyPluginProof(binding),
+        verifyUploadProof: async (binding, connection): Promise<boolean> =>
+          bench.verifyPluginProof(binding, connection),
         resolveRuntime: async () => null,
       });
       const bench = createWorkbench({
@@ -179,7 +193,12 @@ test.skipIf(!process.env.MOTHERSHIP_TEST_DATABASE_URL)(
             throw Error("Unexpected admin action");
           },
         },
-        plugins: mod.browser,
+        plugins: {
+          browser: mod.browser,
+          actorSession: accounts.identity.actorSession,
+          lockMemberSession: accounts.identity.lockWorkbenchMemberSession,
+          lockTarget: async () => target,
+        },
       });
       const server = bench.start({ hostname: "127.0.0.1", port });
       const base = "http://127.0.0.1:" + port;
@@ -199,7 +218,7 @@ test.skipIf(!process.env.MOTHERSHIP_TEST_DATABASE_URL)(
             headers: { ...headers, Cookie: workbenchCookie, "Content-Type": "application/json" },
             body: body === undefined ? undefined : JSON.stringify(body),
           });
-        const intent = await request("upload-intents", {
+        const input = {
           idempotencyKey: crypto.randomUUID(),
           name: "Real login",
           notes: "",
@@ -208,7 +227,8 @@ test.skipIf(!process.env.MOTHERSHIP_TEST_DATABASE_URL)(
           packageVersion: "1.0.0",
           sha256: "0".repeat(64),
           userId: "forged",
-        });
+        };
+        const intent = await request("upload-intents", input);
         expect(intent.status).toBe(201);
         const { id, token } = await intent.json();
         const result = await request("upload-intents/" + id);
@@ -216,9 +236,26 @@ test.skipIf(!process.env.MOTHERSHIP_TEST_DATABASE_URL)(
         const receipt = await result.json();
         expect(receipt).toMatchObject({ id, status: "uploading", submissionId: null });
         expect(receipt).not.toHaveProperty("token");
+        const binding = { userId: member.userId, organizationId, memberId };
+        const checkLogin = (anchor = login!.anchor) =>
+          catalog.db.transaction((tx) => accounts.identity.lockWorkbenchMemberSession(tx, anchor, binding));
+        expect(await checkLogin()).toBeInstanceOf(Date);
+        await catalog.db.transaction(async (tx) => {
+          await tx.execute(sql`savepoint replacement`);
+          await tx.execute(sql`update sessions set token=gen_random_uuid()::text where id=${login!.anchor.id}`);
+          expect(await accounts.identity.lockWorkbenchMemberSession(tx, login!.anchor, binding)).toBeNull();
+          await tx.execute(sql`rollback to savepoint replacement`);
+        });
+        const busyInput = { ...input, idempotencyKey: crypto.randomUUID() };
+        await catalog.db.transaction(async (tx) => {
+          await tx.execute(sql`select id from organizations where id=${organizationId} for update`);
+          expect((await request("upload-intents", busyInput)).status).toBe(503);
+        });
+        expect((await request("upload-intents", busyInput)).status).toBe(201);
         expect(
           (await accounts.request(accounts.identity.plugin, "/api/auth/sign-out", { cookie, body: {} })).status,
         ).toBe(200);
+        expect(await checkLogin()).toBeNull();
         expect(await accounts.identity.actor(new Headers({ cookie: otherLogin }))).not.toBeNull();
         expect((await request("upload-intents/" + id)).status).toBe(401);
         const put = await mod.plugin.handle(

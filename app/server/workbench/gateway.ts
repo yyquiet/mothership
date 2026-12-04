@@ -1,3 +1,5 @@
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { PluginWorkspaceIdentity } from "@mothership/plugins/contracts";
 import type { ServerWebSocket } from "bun";
 import { Elysia, t } from "elysia";
 import { dshResourceViewerPath, dshUsageRequestTimeoutMs } from "@mothership/dsh-integration/contracts";
@@ -38,7 +40,12 @@ export function createWorkbench(options: {
   identity: Identity; workspaces: Workspaces; cluster: { url: URL; key: string };
   domain: string; port: number; secure: boolean; relaySecret: string;
   viewer?: WorkbenchResourceViewer;
-  plugins?: PluginBrowserHandler;
+  plugins?: {
+    browser: PluginBrowserHandler;
+    actorSession: ReturnType<typeof createIdentityModule>["actorSession"];
+    lockMemberSession: ReturnType<typeof createIdentityModule>["lockWorkbenchMemberSession"];
+    lockTarget: ReturnType<typeof createSandboxesModule>["service"]["lockWorkbenchTarget"];
+  };
 }) {
   const { identity, workspaces, cluster, domain, port, secure } = options;
   const sessions = createWorkbenchSessions();
@@ -76,7 +83,8 @@ export function createWorkbench(options: {
     }, { params })
     .post(workspacePath + "/connect",
     async ({ request, params, status }) => {
-      const actor = await identity.actor(request.headers);
+      const login = options.plugins ? await options.plugins.actorSession(request.headers) : null;
+      const actor = options.plugins ? login?.actor : await identity.actor(request.headers);
       const cookie = request.headers.get("cookie");
       if (!actor || !cookie) return status(401, { error: "Sign in required" });
       let target;
@@ -90,7 +98,8 @@ export function createWorkbench(options: {
         if (!(await sendRelay(target, "/__mothership/ready", "GET", 4000)).ok)
           return status(425, { error: "DSH is starting" });
       } catch { return status(425, { error: "DSH is not ready" }); }
-      const handoff = sessions.issue({ workspaceId: params.id, organizationId: params.organizationId, identityCookie: cookie });
+      const handoff = sessions.issue({ workspaceId: params.id, organizationId: params.organizationId,
+        identityCookie: cookie, login: login?.anchor });
       if (!handoff) return status(503, { error: "Too many pending connections" });
       const url = external(params.id);
       url.pathname = "/_handoff";
@@ -120,20 +129,48 @@ export function createWorkbench(options: {
     return result.cookie;
   };
 
-  /** Rechecks the original login and live owned target for this one frozen upload. */
-  async function verifyPluginProof(binding: PluginUploadProof): Promise<boolean> {
-    const session = sessions.proofSession(binding.proofId, binding.workspaceId, binding.uploadId);
-    if (!session || session.organizationId !== binding.organizationId) return false;
+  /** In a plugin transaction the original signed-in session and live member workspace stay locked until commit. */
+  async function verifyBinding(
+    binding: PluginWorkspaceIdentity,
+    read: () => ReturnType<typeof sessions.read>,
+    connection?: PostgresJsDatabase,
+  ): Promise<boolean> {
+    const session = read();
+    if (!session || session.organizationId !== binding.organizationId || session.workspaceId !== binding.workspaceId)
+      return false;
     try {
+      if (connection) {
+        if (!session.login || !options.plugins) return false;
+        const loginExpiry = await options.plugins.lockMemberSession(connection, session.login, binding);
+        if (!loginExpiry) return false;
+        const target = await options.plugins.lockTarget(connection, binding);
+        const now = new Date();
+        return (
+          !!target &&
+          target.instanceId === binding.instanceId &&
+          target.memberId === binding.memberId &&
+          target.expiresAt > now &&
+          loginExpiry > now &&
+          !!read()
+        );
+      }
       const actor = await identity.actor(new Headers({ cookie: session.identityCookie }));
       if (!actor || actor.userId !== binding.userId) return false;
       const target = await workspaces.ownedTarget(actor, session.organizationId, session.workspaceId);
-      return !!target && target.instanceId === binding.instanceId && target.memberId === binding.memberId &&
-        !!sessions.proofSession(binding.proofId, binding.workspaceId, binding.uploadId);
+      return !!target && target.instanceId === binding.instanceId && target.memberId === binding.memberId && !!read();
     } catch (error) {
-      if ((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status)) return false;
+      if ((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status))
+        return false;
       throw error;
     }
+  }
+
+  function verifyPluginProof(binding: PluginUploadProof, connection?: PostgresJsDatabase) {
+    return verifyBinding(
+      binding,
+      () => sessions.proofSession(binding.proofId, binding.workspaceId, binding.uploadId),
+      connection,
+    );
   }
 
   function start(address: { hostname: string; port: number }) {
@@ -187,8 +224,10 @@ export function createWorkbench(options: {
             // Let the browser's usage deadline govern a slow report, with time for the final authorization check.
             if (url.pathname === dshResourceViewerPath + "/usage")
               server.timeout(request, Math.ceil(dshUsageRequestTimeoutMs / 1000) + 10);
-            const response = isPlugin ? await options.plugins!(request, {
-              identity: { userId: context.actor.userId, workspaceId, ...context.scope, instanceId: context.target.instanceId },
+            const binding = { userId: context.actor.userId, workspaceId, ...context.scope, instanceId: context.target.instanceId };
+            const response = isPlugin ? await options.plugins!.browser(request, {
+              identity: binding,
+              verify: connection => verifyBinding(binding, () => sessions.read(key, workspaceId), connection),
               issueProof: uploadId => sessions.issueProof(key, workspaceId, uploadId),
             }) : await options.viewer!(request, context);
             const current = await lookupContext();

@@ -30,6 +30,9 @@ export interface ArchiveLimits {
 
 /** The caller chooses an exact DSH image and supplies its independently verified capabilities. */
 export interface InspectionOptions {
+  signal?: AbortSignal;
+  /** Wall-clock cutoff also checked before synchronous manifest analysis. */
+  deadline?: number;
   dshVersion: string;
   limits?: ArchiveLimits;
   compatibility: PluginCompatibility;

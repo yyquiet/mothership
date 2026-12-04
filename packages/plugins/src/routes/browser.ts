@@ -1,6 +1,6 @@
 import { pluginBrowserPath } from "../../contracts";
 import type { submissionService } from "../services/submissions";
-import { SubmissionError, type PluginBrowserHandler } from "../services/submission-types";
+import { requireBrowser, SubmissionError, type PluginBrowserHandler } from "../services/submission-types";
 import { uuidPattern, type uploadService } from "../services/uploads";
 
 import { errorResponse } from "./errors";
@@ -45,7 +45,9 @@ export function browserRoutes(
       const route = pathname.slice(pluginBrowserPath.length + 1).split("/");
       const [group, id, action] = route;
       if (route.length === 1 && group === "upload-intents" && request.method === "POST") {
-        const result = await uploads.intent(ctx, await metadata(request));
+        const body = await metadata(request);
+        await requireBrowser(ctx);
+        const result = await uploads.intent(ctx, body);
         return Response.json(result, { status: result.token ? 201 : 200 });
       }
       if (route.length === 2 && group === "upload-intents" && id && uuidPattern.test(id) && request.method === "GET")
@@ -57,8 +59,10 @@ export function browserRoutes(
         uuidPattern.test(id) &&
         action === "abandon" &&
         request.method === "POST"
-      )
-        return Response.json(await uploads.abandon(ctx.identity, id));
+      ) {
+        await requireBrowser(ctx);
+        return Response.json(await uploads.abandon(ctx, id));
+      }
       if (group === "submissions") {
         if (route.length === 1 && request.method === "GET")
           return Response.json(await submissions.list(ctx.identity.userId));
@@ -76,7 +80,8 @@ export function browserRoutes(
               body.revision < 1
             )
               throw new SubmissionError(422, "invalid-revision");
-            return Response.json(await submissions.withdraw(id, ctx.identity.userId, body.revision));
+            await requireBrowser(ctx);
+            return Response.json(await submissions.withdraw(id, ctx, body.revision));
           }
         }
       }

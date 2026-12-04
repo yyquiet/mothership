@@ -19,7 +19,7 @@ const identity = {
   organizationId: uuid(),
   instanceId: uuid(),
 };
-const context = { identity, issueProof: () => uuid() };
+const context = { identity, verify: async () => true, issueProof: () => uuid() };
 const fixtureBundle = async (description = "Test upload") => {
   const packageName = "@example/test-upload";
   const archive = new Bun.Archive(
@@ -67,9 +67,14 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           loseResponse = false,
           validProof = true;
         let pause: { entered: () => void; resume: Promise<void> } | undefined;
+        let beforeRead: (() => Promise<void>) | undefined;
         let host: Bun.Server<undefined> | undefined;
         const faultStore: ObjectStore = {
           ...store,
+          async read(...args) {
+            await beforeRead?.();
+            return store.read(...args);
+          },
           async put(...args) {
             puts++;
             if (pause) {
@@ -82,11 +87,20 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           },
         };
         try {
+          let denyAtCommit = false;
           const mod = plugins.createPluginsModule({
             db,
             objectStore: faultStore,
             compatibility: pluginCompatibility,
-            verifyUploadProof: async () => validProof,
+            verifyUploadProof: async (binding, connection) => {
+              if (!connection || !denyAtCommit) return validProof;
+              const [staged] = await connection
+                .select()
+                .from(pluginSubmission)
+                .where(eq(pluginSubmission.artifactId, binding.uploadId));
+              expect(staged?.status).toBe("pending");
+              return false;
+            },
             resolveRuntime: async () => null,
             actor: async (headers) => ({ userId: "viewer", platformAdmin: headers.get("cookie") === "admin" }),
           });
@@ -192,6 +206,29 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
             mod.plugin.handle(new Request("http://localhost/api/plugins/submissions", { headers: { cookie } }));
           expect((await adminList("member")).status).toBe(403);
           expect(await (await adminList("admin")).json()).toHaveLength(1);
+          let originalBinding = true;
+          const slowRevision = new ReadableStream<Uint8Array>(
+            {
+              pull(c) {
+                c.enqueue(new TextEncoder().encode('{"revision":1}'));
+                originalBinding = false;
+                c.close();
+              },
+            },
+            { highWaterMark: 0 },
+          );
+          const stale = await mod.browser(
+            new Request("http://workbench.local/_mothership/plugins/submissions/" + frozen.id + "/withdraw", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: slowRevision,
+            }),
+            { ...context, verify: async () => originalBinding },
+          );
+          expect(stale.status).toBe(401);
+          expect((await db.select().from(pluginSubmission).where(eq(pluginSubmission.id, frozen.id)))[0]).toMatchObject(
+            { status: "pending", revision: 1 },
+          );
           const duplicate = await (await intent({ idempotencyKey: uuid() })).json();
           expect((await send(duplicate.id, duplicate.token)).status).toBe(409);
           expect((await db.select().from(pluginArtifact).where(eq(pluginArtifact.id, duplicate.id)))[0]?.status).toBe(
@@ -201,6 +238,63 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           expect(
             await (await browser("submissions/" + frozen.id + "/withdraw", "POST", { revision: 1 })).json(),
           ).toMatchObject({ revision: 2, status: "withdrawn" });
+          // Both database waits must finish before the transaction asks the original proof to authorize commit.
+          for (const lock of ["artifact", "pending-name"]) {
+            const finalCheck = await (await intent({ idempotencyKey: uuid() })).json();
+            const entered = Promise.withResolvers<void>(),
+              resume = Promise.withResolvers<void>();
+            beforeRead = async () => {
+              entered.resolve();
+              await resume.promise;
+            };
+            const attempt = send(finalCheck.id, finalCheck.token);
+            try {
+              await entered.promise;
+              await db.transaction(async (blocker) => {
+                if (lock === "artifact") {
+                  await blocker
+                    .select({ id: pluginArtifact.id })
+                    .from(pluginArtifact)
+                    .where(eq(pluginArtifact.id, finalCheck.id))
+                    .for("update");
+                } else {
+                  await blocker
+                    .update(pluginSubmission)
+                    .set({ status: "pending" })
+                    .where(eq(pluginSubmission.id, frozen.id));
+                }
+                resume.resolve();
+                // Observe an actual blocking edge on this isolated database, without depending on scheduler timing.
+                let waiting = false;
+                const until = Date.now() + 5000;
+                while (!waiting && Date.now() < until) {
+                  const [edge] = await blocker.execute(sql`select exists(select 1 from pg_stat_activity a where
+                    a.datname=current_database() and pg_backend_pid() = any(pg_blocking_pids(a.pid))) as waiting`);
+                  waiting = edge?.waiting === true;
+                  if (!waiting) await Bun.sleep(10);
+                }
+                expect(waiting).toBe(true);
+                denyAtCommit = true;
+                if (lock === "pending-name")
+                  await blocker
+                    .update(pluginSubmission)
+                    .set({ status: "withdrawn" })
+                    .where(eq(pluginSubmission.id, frozen.id));
+              });
+              expect((await attempt).status).toBe(403);
+              expect(
+                await db.select().from(pluginSubmission).where(eq(pluginSubmission.artifactId, finalCheck.id)),
+              ).toHaveLength(0);
+              expect(
+                (await db.select().from(pluginArtifact).where(eq(pluginArtifact.id, finalCheck.id)))[0]?.status,
+              ).toBe("invalid");
+            } finally {
+              resume.resolve();
+              await attempt;
+              beforeRead = undefined;
+              denyAtCommit = false;
+            }
+          }
           const bad = await (await intent({ idempotencyKey: uuid(), sha256: "0".repeat(64) })).json();
           expect((await send(bad.id, bad.token)).status).toBe(422);
           const [badArtifact] = await db.select().from(pluginArtifact).where(eq(pluginArtifact.id, bad.id));
