@@ -1,6 +1,7 @@
 import { createElement as h } from "react";
 import { dshPluginAuthorMethod } from "../../contracts.ts";
 import { createMarketApi } from "./api.mjs";
+import { createInstallActions } from "./install-actions.mjs";
 import { marketStyles } from "./styles.mjs";
 import { Catalog } from "./views/catalog.mjs";
 import { InstalledActions } from "./views/installed.mjs";
@@ -11,8 +12,7 @@ export const inject = ["slots", "connection"];
 const packageName = "@mothership/dsh-plugins";
 
 /** Registers two native tabs and adds ledger-backed controls only to a confirmed managed bundle. */
-export function registerMarket(ctx, { actions, AuthorForm } = {}) {
-  const api = createMarketApi();
+export function registerMarket(ctx, { actions, AuthorForm, api = createMarketApi() } = {}) {
   let generation, binding, memory;
   // Both the resubmission source and the editable form belong to this authorized Host connection.
   const authorDraft = {
@@ -93,5 +93,6 @@ export function apply(ctx) {
   };
   const author = (props) =>
     h(AuthorForm, { ...props, remote: (...args) => remote(props.api.currentBinding(), ...args) });
-  registerMarket(ctx, { AuthorForm: author });
+  const api = createMarketApi();
+  registerMarket(ctx, { api, AuthorForm: author, actions: createInstallActions(ctx.connection, api) });
 }

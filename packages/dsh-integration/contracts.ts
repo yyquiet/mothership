@@ -83,3 +83,6 @@ export type DshPersonalUsage = {
 
 /** Native unary Remote carrying author operations on the fixed managed DSH image. */
 export const dshPluginAuthorMethod = "mothershipPluginAuthor/invoke";
+
+/** Exact native unary adapter for managed package changes and their receipts. */
+export const dshPluginInstallMethod = "mothershipPluginInstall/invoke";

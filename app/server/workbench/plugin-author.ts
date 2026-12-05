@@ -6,8 +6,8 @@ export function pluginBinding(identity: PluginWorkspaceIdentity) {
   return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
 }
 
-/** Reads only the dedicated native author's small unary RPC envelope. Its private transfer token stays in transit. */
-export async function readAuthorEnvelope(request: Request) {
+/** Reads only the dedicated managed plugin small unary RPC envelope. Its private transfer token stays in transit. */
+export async function readPluginEnvelope(request: Request) {
   if (
     request.method !== "POST" ||
     !request.body ||

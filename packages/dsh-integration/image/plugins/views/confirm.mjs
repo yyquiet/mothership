@@ -1,4 +1,5 @@
 import { createElement as h, useLayoutEffect, useRef, useState } from "react";
+import { installationError, resultText } from "../install-actions.mjs";
 import { Button, Dialog } from "../view.mjs";
 
 /** True when the latest workspace receipt identifies an installed version, including a version absent from history. */
@@ -7,7 +8,7 @@ export function installedVersion(report) {
 }
 
 /** Rechecks the reviewed target and invalidates rejected views before any managed Host dispatch. */
-export async function installVersion({ api, actions, state, row, operationId, signal, onDispatch }) {
+export async function installVersion({ api, actions, state, row, operationId, signal, onDispatch, onProgress }) {
   try {
     const readSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
     const fresh = await api.version(row.resourceId, row.versionId, readSignal);
@@ -27,6 +28,7 @@ export async function installVersion({ api, actions, state, row, operationId, si
     return await actions.install(
       { resourceId: row.resourceId, versionId: row.versionId, sha256: row.definition.sha256, operationId },
       signal,
+      onProgress,
     );
   } catch (error) {
     if (!signal.aborted && [401, 403].includes(error?.status)) state.reset(true);
@@ -75,7 +77,8 @@ export function InstallFacts({ row, installed, versions, loading }) {
 /** Only dispatches the managed operation after confirmation of the selected immutable version. */
 export function InstallConfirm({ api, actions, state, snapshot, row, installed, versions, close, done }) {
   const [phase, setPhase] = useState("idle");
-  const [operationId] = useState(() => crypto.randomUUID());
+  const [message, setMessage] = useState("");
+  const [operationId, setOperationId] = useState(() => crypto.randomUUID());
   const active = useRef(null);
   const oldId = installedVersion(installed);
   useLayoutEffect(() => {
@@ -90,18 +93,33 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
     active.current = request;
     setPhase("checking");
     try {
-      await installVersion({
+      const result = await installVersion({
         api,
         actions,
         state,
         row,
         operationId,
         signal: request.signal,
-        onDispatch: () => setPhase("dispatch"),
+        onDispatch: () => {
+          setMessage("正在等待工作台回执…");
+          setPhase("dispatch");
+        },
+        onProgress: (text) => {
+          if (text && !request.signal.aborted) setMessage(text);
+        },
       });
-      if (!request.signal.aborted) done();
-    } catch {
-      if (!request.signal.aborted) setPhase("error");
+      if (!request.signal.aborted) {
+        if (result?.observed) {
+          setMessage(resultText(result));
+          setPhase("complete");
+        } else done();
+      }
+    } catch (error) {
+      if (!request.signal.aborted) {
+        setMessage(installationError(error?.error));
+        setPhase("error");
+        if (error?.error === "restored" || error?.error === "restore-failed") setOperationId(crypto.randomUUID());
+      }
     } finally {
       active.current = null;
     }
@@ -117,14 +135,17 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
       close,
       confirm: true,
       busy: pending,
-      footer: [
-        h(Button, { key: "cancel", onClick: close, disabled: pending }, "取消"),
-        h(
-          Button,
-          { key: "submit", onClick: commit, primary: true, disabled: pending || loadingHistory },
-          oldId ? "确认更新" : "确认安装",
-        ),
-      ],
+      footer:
+        phase === "complete"
+          ? h(Button, { onClick: done, primary: true }, "完成")
+          : [
+              h(Button, { key: "cancel", onClick: close, disabled: pending }, "取消"),
+              h(
+                Button,
+                { key: "submit", onClick: commit, primary: true, disabled: pending || loadingHistory },
+                phase === "error" ? "重试" : oldId ? "确认更新" : "确认安装",
+              ),
+            ],
     },
     h(InstallFacts, {
       row,
@@ -132,13 +153,6 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
       versions: versions ?? snapshot.installHistory?.data,
       loading: loadingHistory,
     }),
-    phase !== "idle" &&
-      h(
-        "p",
-        { role: "status" },
-        { checking: "正在重新检查版本…", dispatch: "正在等待工作台回执…", error: "操作未得到成功回执，请重试。" }[
-          phase
-        ],
-      ),
+    phase !== "idle" && h("p", { role: "status" }, phase === "checking" ? "正在重新检查版本…" : message),
   );
 }

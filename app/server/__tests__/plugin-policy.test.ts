@@ -6,6 +6,7 @@ test.skipIf(!testUrl)(
   "exact installed versions survive publication updates and distinguish grant, withdrawal and failures",
   async () => {
     await using f = await catalogFixture();
+    expect(await (await f.runtimeRequest("/context")).json()).toEqual(f.workspace);
     const items = [{ resourceId: f.entry.id, versionId: f.v1.id }];
     const body = { format: 1, generation: 8, requestDigest: digest(JSON.stringify(items)), items };
     const decision = async () => (await f.runtimeRequest("/policy", body)).json();
@@ -48,8 +49,10 @@ test.skipIf(!testUrl)(
     const history = await (await f.runtimeRequest("/catalog/" + f.entry.id + "/versions")).json();
     expect(history).toMatchObject({ code: "resource-unavailable" });
     f.runtime(null);
+    expect((await f.runtimeRequest("/context")).status).toBe(401);
     expect((await f.runtimeRequest("/policy", body)).status).toBe(401);
     f.runtime("denied");
+    expect(await (await f.runtimeRequest("/context")).json()).toEqual({ code: "PLUGIN_WORKSPACE_DENIED" });
     expect(await (await f.runtimeRequest("/policy", body)).json()).toEqual({ code: "PLUGIN_WORKSPACE_DENIED" });
     f.offline();
     expect((await f.runtimeRequest("/policy", body)).status).toBe(503);

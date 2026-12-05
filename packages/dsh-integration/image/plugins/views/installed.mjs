@@ -30,6 +30,6 @@ export function InstalledActions({ subject, actions, connection }) {
     "div",
     { className: "ms-plugin-market mp-installed" },
     h("span", null, "企业受管 · ", installationStatus(row)),
-    actions.Controls && h(actions.Controls, { installation: row }),
+    actions.Controls && h(actions.Controls, { installation: row, refresh: () => state.read("list", resolve) }),
   );
 }

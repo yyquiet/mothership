@@ -1,0 +1,328 @@
+import { afterEach, expect, test } from "bun:test";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile, link } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
+const dirs = [];
+afterEach(async () => {
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
+});
+const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+async function fixture() {
+  const root = await mkdtemp(join(tmpdir(), "ms-plugin-install-"));
+  dirs.push(root);
+  const { createLedger } = await import("../image/plugin-ledger.mjs");
+  const { createInstaller } = await import("../image/plugin-installer.mjs");
+  const ledger = createLedger(root);
+  const workspaceId = randomUUID(),
+    resourceId = randomUUID(),
+    packageName = "weekly-report";
+  const publications = new Map(),
+    calls = [],
+    reports = [];
+  let bundle,
+    linkId = 0;
+  const f = {
+    calls,
+    reports,
+    ledger,
+    root,
+    workspaceId,
+    resourceId,
+    packageName,
+    personal(source = "/personal.tgz") {
+      linkId++;
+      bundle = {
+        name: packageName,
+        version: "1.0.0",
+        installed: true,
+        availability: "profile",
+        enabled: true,
+        source: "file:" + source,
+        rows: [{ entryId: "entry", moduleName: packageName }],
+      };
+    },
+    selection(enabled) {
+      bundle.enabled = enabled;
+      bundle.rows = enabled ? [{ entryId: "entry", moduleName: packageName }] : [];
+    },
+    source() {
+      return bundle?.source;
+    },
+    publish(version = "1.0.0") {
+      const versionId = randomUUID(),
+        bytes = Buffer.from("archive-" + version),
+        sha256 = digest(bytes);
+      publications.set(versionId, {
+        resourceId,
+        versionId,
+        current: true,
+        definition: { packageName, packageVersion: version, size: bytes.length, sha256 },
+        bytes,
+      });
+      return { resourceId, versionId, sha256, operationId: randomUUID() };
+    },
+  };
+  const runtime = {
+    context: async () => ({ workspaceId }),
+    exact: async (id, version) => {
+      if (f.beforeExact) {
+        const hook = f.beforeExact;
+        f.beforeExact = null;
+        await hook();
+      }
+      if (f.denied === version) throw Object.assign(Error("denied"), { status: 404 });
+      return publications.get(version);
+    },
+    download: async (id, version) => new Response(f.download ?? publications.get(version).bytes),
+    receipt: async (report) => {
+      reports.push(report);
+      if (f.loseReceipt) {
+        f.loseReceipt = false;
+        throw Error("lost platform receipt");
+      }
+    },
+  };
+  const manager = {
+    listPlugins: async () =>
+      bundle?.rows.map((r) => ({ ...r, moduleName: f.packageName, fiberPhase: f.fiberPhase ?? "active" })) ?? [],
+    listBundles: async () => (bundle ? [structuredClone(bundle)] : []),
+    async installBundle(path, options) {
+      calls.push("install:" + options.expected.version);
+      expect(digest(await readFile(path))).toBe(digest(Buffer.from("archive-" + options.expected.version)));
+      expect(options.enabled).toBe(false);
+      if (f.lock) throw Error("timeout acquiring lock");
+      linkId++;
+      bundle = {
+        name: packageName,
+        version: options.expected.version,
+        installed: true,
+        availability: "profile",
+        source: "file:" + path,
+        enabled: false,
+        rows: [],
+      };
+      if (f.afterInstall) f.afterInstall(options.expected.version);
+      if (f.lost) {
+        f.lost = false;
+        throw Error("lost reply");
+      }
+      return { application: "applied", warnings: [] };
+    },
+    async setBundleEnabled(name, enabled) {
+      calls.push(enabled ? "on" : "off");
+      if (enabled && f.failEnable?.includes(bundle.version))
+        return { application: "failed", error: { code: "operation-error", diagnostic: "private diagnostic" } };
+      if (f.restart) {
+        bundle.enabled = enabled;
+        return { application: "restart-required", restartReason: "no-hmr", warnings: ["existing-row"] };
+      }
+      f.selection(enabled);
+      return { application: "applied", warnings: [] };
+    },
+    async removeBundle() {
+      calls.push("remove");
+      bundle = undefined;
+      return { application: "applied" };
+    },
+  };
+  f.reopen = () => createInstaller({ ledger, manager, runtime, fingerprint: async () => String(linkId) });
+  f.service = f.reopen();
+  return f;
+}
+
+test("generated private archive and atomic ledger reject symlink ancestors, symlink and hardlinked records", async () => {
+  const f = await fixture(),
+    target = f.publish();
+  await f.service.install(target);
+  const dir = join(f.root, "mothership", "plugins");
+  const names = await readdir(dir);
+  const record = names.find((x) => x.endsWith(".json"));
+  expect(record).toBeDefined();
+  const path = join(dir, record);
+  const outside = join(f.root, "outside");
+  await writeFile(outside, "private");
+  await rm(path);
+  await symlink(outside, path);
+  await expect(f.service.install({ ...target, operationId: randomUUID() })).rejects.toThrow();
+  await rm(path);
+  await link(outside, path);
+  await expect(f.service.install({ ...target, operationId: randomUUID() })).rejects.toThrow();
+  expect(await readFile(outside, "utf8")).toBe("private");
+  await rm(join(f.root, "mothership"), { recursive: true });
+  await mkdir(join(f.root, "elsewhere"));
+  await symlink(join(f.root, "elsewhere"), join(f.root, "mothership"));
+  await expect(f.service.install({ ...target, operationId: randomUUID() })).rejects.toThrow();
+  expect(await readdir(join(f.root, "elsewhere"))).toEqual([]);
+});
+
+test("staged install, repeated operation and Host restart preserve native off preference with one association", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  expect(await f.service.install(v)).toMatchObject({ observed: "running", versionId: v.versionId });
+  expect(f.calls).toEqual(["install:1.0.0", "on"]);
+  f.selection(false);
+  const row = await f.reopen().install({ ...v, operationId: randomUUID() });
+  expect(row).toMatchObject({ observed: "disabled", userEnabled: false });
+  expect(f.calls).toEqual(["install:1.0.0", "on"]);
+  expect(f.reports.at(-1)).toMatchObject({ resourceId: f.resourceId, versionId: v.versionId, userEnabled: false });
+});
+test.each(["short", "archive-X.0.0"])("rejects truncated or wrong bytes %s before native changes", async (bytes) => {
+  const f = await fixture();
+  f.download = Buffer.from(bytes);
+  await expect(f.service.install(f.publish())).rejects.toThrow();
+  expect(f.calls).toEqual([]);
+});
+test("revocation after staging cannot activate", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  f.afterInstall = () => {
+    f.denied = v.versionId;
+  };
+  await expect(f.service.install(v)).rejects.toThrow();
+  expect(f.calls).toEqual(["install:1.0.0"]);
+});
+test("personal same-name installation before or after managed install never gains managed controls", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  await f.service.install(v);
+  f.personal();
+  expect(await f.service.resolveManaged(f.packageName)).toBeNull();
+  await expect(f.service.install(f.publish("2.0.0"))).rejects.toThrow();
+  const other = await fixture();
+  other.personal();
+  await expect(other.service.install(other.publish())).rejects.toThrow();
+  expect(other.calls).toEqual([]);
+});
+test("lost native install reply is reconciled from exact staged source and activated only on retry", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  f.lost = true;
+  await expect(f.service.install(v)).rejects.toThrow();
+  expect(f.calls).toEqual(["install:1.0.0"]);
+  expect(await f.reopen().install(v)).toMatchObject({ observed: "running" });
+  expect(f.calls).toEqual(["install:1.0.0", "on"]);
+});
+test("native lock rejection leaves retryable absent install", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  f.lock = true;
+  await expect(f.service.install(v)).rejects.toThrow();
+  f.lock = false;
+  expect(await f.reopen().install(v)).toMatchObject({ observed: "running" });
+});
+test.each(["allowed", "denied", "failed"])("failed update permits only authorized restoration (%s)", async (mode) => {
+  const f = await fixture(),
+    v1 = f.publish();
+  await f.service.install(v1);
+  const v2 = f.publish("2.0.0");
+  f.failEnable = mode === "failed" ? ["1.0.0", "2.0.0"] : ["2.0.0"];
+  f.afterInstall = (version) => {
+    if (version === "2.0.0" && mode === "denied") f.denied = v1.versionId;
+  };
+  await expect(f.service.install(v2)).rejects.toThrow();
+  expect(f.calls.filter((c) => c === "install:1.0.0")).toHaveLength(mode === "denied" ? 1 : 2);
+  if (mode === "allowed") expect(f.reports.at(-1)).toMatchObject({ versionId: v1.versionId, observed: "running" });
+  else expect(f.reports.at(-1)?.observed).not.toBe("running");
+});
+test("disable with pending restart preserves actual live state and safe native diagnostics", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  await f.service.install(v);
+  f.restart = true;
+  expect(await f.service.setEnabled({ ...v, operationId: randomUUID(), enabled: false })).toMatchObject({
+    observed: "restart-required",
+    running: true,
+    native: { application: "restart-required", restartReason: "no-hmr", warnings: ["existing-row"] },
+  });
+});
+test("a lost platform receipt replays the settled generation without another native operation", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  f.loseReceipt = true;
+  await expect(f.service.install(v)).rejects.toThrow();
+  const report = f.reports[0];
+  await f.reopen().install(v);
+  expect(f.reports.at(-1)).toEqual(report);
+  expect(f.calls).toEqual(["install:1.0.0", "on"]);
+});
+test("rollback associates the newly installed native link and rejects individual reuse of the same archived source", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  await f.service.install(v);
+  f.failEnable = ["2.0.0"];
+  await expect(f.service.install(f.publish("2.0.0"))).rejects.toThrow();
+  expect(await f.service.resolveManaged(f.packageName)).toMatchObject({
+    observed: "running",
+    versionId: v.versionId,
+  });
+  const source = f.source().slice(5);
+  f.personal(source);
+  expect(await f.service.resolveManaged(f.packageName)).toBeNull();
+});
+test("external native mutation already waiting for its profile lock blocks managed native calls", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  f.service.nativeOperation({ id: "outside", phase: "started", reason: "remove", target: f.packageName });
+  await expect(f.service.install(v)).rejects.toThrow("busy");
+  expect(f.calls).toEqual([]);
+  f.service.nativeOperation({
+    id: "outside",
+    phase: "settled",
+    reason: "remove",
+    target: f.packageName,
+    application: "failed",
+  });
+  expect(await f.service.install(v)).toMatchObject({ observed: "running" });
+});
+test("interleaving native mutation during install halts before activation", async () => {
+  const f = await fixture();
+  f.afterInstall = () =>
+    f.service.nativeOperation({ id: "outside", phase: "started", reason: "bundle", target: f.packageName });
+  await expect(f.service.install(f.publish())).rejects.toThrow();
+  expect(f.calls).toEqual(["install:1.0.0"]);
+});
+test("an applied external native removal permanently retires the original source even when its file is reused", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  await f.service.install(v);
+  await f.service.nativeOperation({ id: "delete", phase: "started", reason: "remove", target: f.packageName });
+  await f.service.nativeOperation({
+    id: "delete",
+    phase: "settled",
+    reason: "remove",
+    target: f.packageName,
+    application: "applied",
+  });
+  expect(await f.reopen().resolveManaged(f.packageName)).toBeNull();
+});
+test("a configured entry with a failed native fiber cannot become a running receipt", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  f.fiberPhase = "failed";
+  await expect(f.service.install(v)).rejects.toThrow();
+  expect(f.reports.at(-1)).toMatchObject({ observed: "failed" });
+});
+test("a newer local policy generation during activation check survives the stale install", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  f.afterInstall = () => {
+    f.beforeExact = async () => {
+      const row = await f.ledger.get(f.resourceId);
+      row.generation++;
+      row.policy = "denied";
+      row.userEnabled = false;
+      row.phase = "policy-disabled";
+      await f.ledger.save(row);
+    };
+  };
+  await expect(f.service.install(v)).rejects.toThrow();
+  expect(await f.ledger.get(f.resourceId)).toMatchObject({
+    phase: "policy-disabled",
+    policy: "denied",
+    userEnabled: false,
+  });
+  expect(f.calls).toEqual(["install:1.0.0"]);
+});

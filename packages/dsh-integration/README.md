@@ -71,7 +71,7 @@ cmp /tmp/mothership-plugin-image-catalog.json packages/dsh-integration/plugin-im
 
 浏览器从 `/_mothership/plugins` 读取服务端授权后的版本和本工作台最近安装回报。首次成功读取会固定网关返回的 `x-mothership-plugin-binding`。后续请求携带相同值；在同一域名重新交接至其他账号、成员或实例后，网关在分发前拒绝旧页面请求。工作台仍按原始登录会话独立验权。
 
-`image/plugins/client.mjs` 的 `registerMarket(ctx, { AuthorForm, actions })` 显式装配可选作者组件与受管操作。安装确认复核精确版本，再以资源 ID、版本 ID、摘要和操作 ID 调用 `actions.install`。受管 bundle 详情通过 `plugins.detail.actions` 将原生包引用交给 `actions.resolveManaged`，有本地账本匹配时才显示状态和可选的 `actions.Controls`。账本已确认没有匹配时返回 null；读取失败应 reject，身份拒绝携带 401/403。原生详情保留失败重试，并独立显示平台策略和运行观察。确认框从工作台回报、授权历史与制品清单展示旧版本、目标版本和随包依赖。原始交接失效时清空视图，单个精确版本已不可用时只移除该版本。当前镜像装配原生作者表单和打包 Host。
+`image/plugins/client.mjs` 的 `registerMarket(ctx, { AuthorForm, actions })` 显式装配可选作者组件与受管操作。安装确认复核精确版本，再以资源 ID、版本 ID、摘要和操作 ID 调用 `actions.install`。受管 bundle 详情通过 `plugins.detail.actions` 将原生包引用交给 `actions.resolveManaged`，有本地账本匹配时才显示状态和可选的 `actions.Controls`。账本已确认没有匹配时返回 null；读取失败应 reject，身份拒绝携带 401/403。原生详情保留失败重试，并独立显示平台策略和运行观察。确认框从工作台回报、授权历史与制品清单展示旧版本、目标版本和随包依赖。原始交接失效时清空视图，单个精确版本已不可用时只移除该版本。当前镜像装配原生作者表单、打包与安装 Host 及受管操作。
 
 在「我的投稿」选择 `/data/workspace` 自身、其直接子项目或原生管理器列出的当前 profile 安装包。Host 固定目录后先打开并验证根清单，再以同一份清单在 UUID 临时目录暂存有界快照，以 `npm pack --ignore-scripts --offline` 生成实际发布文件，并用平台同一检查器验证原生入口、离线依赖和镜像兼容性。构建请在投稿前完成。Host 与平台归档检查复用 `@mothership/plugins/sensitive-path`，拒绝已知凭据路径（例如 `.git-credentials` 和 `.docker/config.json`）。源项目含分发文件链接时检查失败，发布文件以抽屉内的路径、大小和摘要为准。
 
@@ -147,3 +147,9 @@ docker run --rm --network none --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__:/opt/mothership/probe:ro" \
   mothership-dsh:0.1.0 /opt/mothership/probe/runtime-gateway-errors.mjs
 ```
+
+### 企业插件安装与恢复
+
+工作台 Host 使用签名实例凭据读取 `GET /api/runtime/plugins/context`，以该身份下的精确发布版本下载归档。原生 Plugin Manager 以生成的本地 tgz 路径和预期包名、版本进行离线安装。Host 在启用前重新核验当前授权、摘要和操作代次。更新保留原生 profile 配置层和成员数据。候选版本失败后，只有旧版仍获授权且缓存归档完整才尝试恢复。原生返回等待重启时，工作台显示当前运行观察，由成员决定何时重启。
+
+`/data/home/mothership/plugins/` 保存每项资源的安装账本和恢复归档。移动或恢复工作台时，应与同一工作台的原生 profile 一起保留。管理操作核对原生本地包来源及安装实例，原生卸载成功会使该来源失效。工作台回执带有代次，确认框重试会使用同一操作核对未知结果。原生管理器按包名执行启停和卸载，公开接口没有按来源条件执行的原子操作。Host 在检测到并发原生操作时中止后续步骤。

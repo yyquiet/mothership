@@ -2,12 +2,12 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { PluginWorkspaceIdentity } from "@mothership/plugins/contracts";
 import type { ServerWebSocket } from "bun";
 import { Elysia, t } from "elysia";
-import { dshPluginAuthorMethod, dshResourceViewerPath, dshUsageRequestTimeoutMs } from "@mothership/dsh-integration/contracts";
+import { dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceViewerPath, dshUsageRequestTimeoutMs } from "@mothership/dsh-integration/contracts";
 import { IdentityError, type Actor, type createIdentityModule } from "@mothership/identity";
 import type { ResourceScope } from "@mothership/publications";
 import { relayKey, WorkspaceError, type createSandboxesModule } from "@mothership/sandboxes";
 import type { PluginBrowserHandler, PluginUploadProof } from "@mothership/plugins";
-import { pluginBinding, readAuthorEnvelope } from "./plugin-author";
+import { pluginBinding, readPluginEnvelope } from "./plugin-author";
 import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createWorkbenchSessions } from "./sessions";
 
@@ -257,17 +257,18 @@ export function createWorkbench(options: {
           const context = await lookupContext(true);
           const target = context?.target;
           if (!key || !target) return new Response("Return to Mothership to open your workspace", { status: 401 });
-          let authorBody: string | undefined;
-          let authorBinding: PluginWorkspaceIdentity | undefined;
-          if (request.method === "POST" && url.pathname === "/api/" + dshPluginAuthorMethod) {
+          let pluginRpcBody: string | undefined;
+          let pluginRpcBinding: PluginWorkspaceIdentity | undefined;
+          const pluginRpc = url.pathname === "/api/" + dshPluginAuthorMethod || url.pathname === "/api/" + dshPluginInstallMethod;
+          if (request.method === "POST" && pluginRpc) {
             if (!options.plugins || origin !== external(workspaceId).origin)
               return viewerError(403, "无效的工作台来源。");
-            const envelope = await readAuthorEnvelope(request);
+            const envelope = await readPluginEnvelope(request);
             if (envelope instanceof Response) return envelope;
-            authorBinding = { userId: context.actor.userId, workspaceId, ...context.scope, instanceId: target.instanceId };
-            if (envelope.binding !== pluginBinding(authorBinding))
+            pluginRpcBinding = { userId: context.actor.userId, workspaceId, ...context.scope, instanceId: target.instanceId };
+            if (envelope.binding !== pluginBinding(pluginRpcBinding))
               return viewerError(401, "工作台身份已变化，请重新打开插件页。");
-            authorBody = envelope.body;
+            pluginRpcBody = envelope.body;
           }
           let cookie = await dshCookie(key, target);
           if (!cookie) return new Response("DSH is starting. Return to Mothership and retry shortly.", { status: 503 });
@@ -308,10 +309,10 @@ export function createWorkbench(options: {
             if (value) headers.set(name, value);
           }
           const init = { method: request.method, headers,
-            body: ["GET", "HEAD"].includes(request.method) ? undefined : authorBody ?? request.body,
+            body: ["GET", "HEAD"].includes(request.method) ? undefined : pluginRpcBody ?? request.body,
             duplex: "half" as const, redirect: "manual" as const, signal: request.signal };
           const upstream = upstreamUrl(target, url.pathname + url.search);
-          const stillBound = () => !authorBinding || verifyBinding(authorBinding, () => sessions.read(key, workspaceId));
+          const stillBound = () => !pluginRpcBinding || verifyBinding(pluginRpcBinding, () => sessions.read(key, workspaceId));
           if (!await stillBound()) return viewerError(401, "工作台访问已失效。");
           let response = await fetch(upstream, init);
           if (!await stillBound()) {

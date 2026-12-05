@@ -1,6 +1,8 @@
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { createPackager } from "../plugin-packager.mjs";
 
+import { InstallHost, installService } from "./install-host.mjs";
+
 const service = "mothershipPluginAuthor",
   pkg = "@mothership/dsh-plugins";
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -77,26 +79,25 @@ class AuthorHost extends TypertRemoteService {
   }
 }
 
-/** Registers one native Remote using the pinned DSH Host invocation contract. */
+/** Registers the native author and installation Remotes using the pinned DSH Host invocation contract. */
 export function apply(ctx) {
   ctx.plugin(AuthorHost);
+  ctx.plugin(InstallHost);
   ctx.effect(() =>
     ctx.typert.register({
       package: pkg,
       face: "host",
       schemas: [],
       model: { services: [], events: [], objects: [] },
-      invocations: [
-        {
-          id: pkg + "#" + service + "/invoke",
-          service,
-          namespace: service,
-          method: "invoke",
-          invocation: { kind: "direct" },
-          parameters: [{ name: "input", wire: "input", source: "json", codec: { mode: "src-json" } }],
-          result: { mode: "src-json" },
-        },
-      ],
+      invocations: [service, installService].map((service) => ({
+        id: pkg + "#" + service + "/invoke",
+        service,
+        namespace: service,
+        method: "invoke",
+        invocation: { kind: "direct" },
+        parameters: [{ name: "input", wire: "input", source: "json", codec: { mode: "src-json" } }],
+        result: { mode: "src-json" },
+      })),
     }),
   );
 }

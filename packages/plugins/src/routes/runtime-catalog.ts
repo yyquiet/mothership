@@ -83,6 +83,7 @@ export function runtimeCatalogRoutes(
     .onAfterHandle(({ set }) => {
       set.headers["cache-control"] = "no-store";
     })
+    .get(path + "/context", ({ request }) => workspace(request))
     .get(path + "/catalog", async ({ request }) => {
       const scope = await workspace(request),
         rows = await catalog.current(scope);
