@@ -125,10 +125,16 @@ async function fixture() {
     async removeBundle() {
       calls.push("remove");
       bundle = undefined;
+      if (f.lostRemove) {
+        f.lostRemove = false;
+        throw Error("lost remove receipt");
+      }
       return { application: "applied" };
     },
   };
   f.reopen = () => createInstaller({ ledger, manager, runtime, fingerprint: async () => String(linkId) });
+  f.reboot = () =>
+    createInstaller({ ledger, manager, runtime, fingerprint: async () => String(linkId), bootId: randomUUID() });
   f.service = f.reopen();
   return f;
 }
@@ -325,4 +331,152 @@ test("a newer local policy generation during activation check survives the stale
     userEnabled: false,
   });
   expect(f.calls).toEqual(["install:1.0.0"]);
+});
+
+test("an observed uninstall retires a staged source whose native receipt was lost", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  f.lost = true;
+  await expect(f.service.install(v)).rejects.toThrow("outcome-unknown");
+  const source = f.source().slice(5);
+  await f.service.nativeOperation({ id: "external", phase: "started", reason: "remove", target: f.packageName });
+  await f.service.nativeOperation({
+    id: "external",
+    phase: "settled",
+    reason: "remove",
+    target: f.packageName,
+    application: "applied",
+  });
+  f.personal(source);
+  f.selection(false);
+  await expect(f.reopen().install(v)).rejects.toThrow("personal-conflict");
+  expect(f.calls).toEqual(["install:1.0.0"]);
+  expect(await f.service.resolveManaged(f.packageName)).toBeNull();
+  expect(f.reports.at(-1).observed).toBe("unknown");
+});
+
+test("when removal finished without a reply and the candidate is withdrawn, the original authorized version is restored", async () => {
+  const f = await fixture(),
+    old = f.publish(),
+    candidate = f.publish("2.0.0");
+  await f.service.install(old);
+  f.lostRemove = true;
+  await expect(f.service.install(candidate)).rejects.toThrow("outcome-unknown");
+  expect(f.source()).toBeUndefined();
+  f.denied = candidate.versionId;
+  await expect(f.reopen().install({ ...candidate, operationId: randomUUID() })).rejects.toThrow("restored");
+  expect(f.calls).toEqual(["install:1.0.0", "on", "off", "remove", "install:1.0.0", "on"]);
+  expect(f.reports.at(-1)).toMatchObject({
+    versionId: old.versionId,
+    policy: "allowed",
+    observed: "running",
+    operationId: candidate.operationId,
+  });
+});
+
+test("a managed toggle keeps the profile locked until the final ledger write settles", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  await f.service.install(v);
+  const entered = Promise.withResolvers(),
+    release = Promise.withResolvers(),
+    save = f.ledger.save;
+  f.ledger.save = async (row) => {
+    if (row.phase === "done" && !row.userEnabled) {
+      entered.resolve();
+      await release.promise;
+    }
+    return save(row);
+  };
+  const change = f.service.setEnabled({ ...v, operationId: randomUUID(), enabled: false });
+  try {
+    await Promise.race([
+      entered.promise,
+      new Promise((_, reject) => setTimeout(() => reject(Error("save not reached")), 1500)),
+    ]);
+    await expect(f.service.install({ ...v, operationId: randomUUID() })).rejects.toThrow("busy");
+  } finally {
+    release.resolve();
+    await change;
+  }
+  expect(f.reports.at(-1).observed).toBe("disabled");
+});
+
+test("pending native restore keeps the original operation, actual running state and authorized old version across restart", async () => {
+  const f = await fixture(),
+    old = f.publish(),
+    candidate = f.publish("2.0.0");
+  await f.service.install(old);
+  f.failEnable = ["2.0.0"];
+  f.afterInstall = (version) => {
+    f.restart = version === "1.0.0";
+  };
+  const pending = await f.service.install(candidate);
+  expect(pending).toMatchObject({
+    operationId: candidate.operationId,
+    phase: "waiting-restart",
+    recovering: true,
+    versionId: old.versionId,
+    observed: "restart-required",
+    running: false,
+    native: { application: "restart-required", restartReason: "no-hmr" },
+  });
+  const resume = { resourceId: f.resourceId, operationId: candidate.operationId };
+  expect(await f.service.resume(resume)).toMatchObject({
+    phase: "waiting-restart",
+    operationId: candidate.operationId,
+  });
+  f.selection(true);
+  f.restart = false;
+  const boot = await f.reboot();
+  await expect(boot.resume({ ...resume, operationId: randomUUID() })).rejects.toThrow();
+  await expect(boot.resume(resume)).rejects.toThrow("restored");
+  expect(f.reports.at(-1)).toMatchObject({
+    versionId: old.versionId,
+    operationId: candidate.operationId,
+    observed: "running",
+  });
+  expect(f.calls.filter((c) => c === "install:1.0.0")).toHaveLength(2);
+});
+
+test("a withdrawn candidate never sets the active old version's policy to denied", async () => {
+  const f = await fixture(),
+    old = f.publish(),
+    candidate = f.publish("2.0.0");
+  await f.service.install(old);
+  f.denied = candidate.versionId;
+  await expect(f.service.install(candidate)).rejects.toThrow();
+  expect(f.reports.at(-1)).toMatchObject({ versionId: old.versionId, observed: "running", policy: "allowed" });
+  f.denied = old.versionId;
+  await expect(f.service.setEnabled({ ...old, enabled: true, operationId: randomUUID() })).rejects.toThrow();
+  expect(f.reports.at(-1)).toMatchObject({ versionId: old.versionId, policy: "denied" });
+});
+
+test("successfully restored retries release only the unreferenced failed candidate archive", async () => {
+  const f = await fixture(),
+    old = f.publish(),
+    candidate = f.publish("2.0.0");
+  await f.service.install(old);
+  f.failEnable = ["2.0.0"];
+  const oldFile = f.source().slice(5),
+    dir = join(f.root, "mothership", "plugins");
+  for (let i = 0; i < 3; i++) {
+    await expect(f.service.install({ ...candidate, operationId: randomUUID() })).rejects.toThrow("restored");
+    expect((await readdir(dir)).filter((n) => n.endsWith(".tgz"))).toEqual([oldFile.split("/").at(-1)]);
+    expect(await readFile(oldFile, "utf8")).toBe("archive-1.0.0");
+  }
+});
+
+test("a restarted Host leaves a matching unsealed native source unknown", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  f.lost = true;
+  await expect(f.service.install(v)).rejects.toThrow("outcome-unknown");
+  const pending = await f.ledger.get(f.resourceId);
+  // A process can exit after the native operation and before it records the observed installation fingerprint.
+  delete pending.target.identity;
+  await f.ledger.save(pending);
+  await expect(f.reboot().install(v)).rejects.toThrow("outcome-unknown");
+  expect(f.calls).toEqual(["install:1.0.0"]);
+  expect(f.reports.at(-1).observed).toBe("unknown");
 });

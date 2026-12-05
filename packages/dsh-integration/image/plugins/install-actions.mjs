@@ -33,7 +33,11 @@ export const installationError = (code) => reasons[code] ?? "操作未得到成�
 /** Describes the observed running state alongside a saved change waiting for restart. */
 function resultText(row) {
   if (row.observed === "restart-required")
-    return (row.running ? "当前插件仍在运行。" : "当前插件尚未运行。") + "请手动重启工作台以应用更改。";
+    return (
+      (row.recovering ? "恢复旧版本的更改已保存。" : "") +
+      (row.running ? "当前插件仍在运行。" : "当前插件尚未运行。") +
+      "请手动重启工作台以应用更改。"
+    );
   return installationStatus(row);
 }
 
@@ -56,6 +60,37 @@ export function createInstallActions(connection, api) {
       if (status) throw { status: Number(status) };
       throw error;
     }
+  }
+  const resume = ({ resourceId, operationId }, signal) => invoke("resume", { resourceId, operationId }, signal);
+  /** Reuse the saved operation after a member explicitly restarts the workspace. */
+  function Continue({ installation, refresh }) {
+    const [message, setMessage] = useState(""),
+      [busy, setBusy] = useState(false),
+      [finished, setFinished] = useState(false);
+    async function check() {
+      if (busy) return;
+      setBusy(true);
+      try {
+        const row = await resume(installation);
+        setMessage(resultText(row));
+        setFinished(row.phase !== "waiting-restart");
+      } catch (error) {
+        setMessage(installationError(error?.error));
+        setFinished(error?.error === "restored");
+      } finally {
+        setBusy(false);
+      }
+    }
+    return h(
+      "div",
+      null,
+      message && h("p", { role: "status" }, message),
+      h(
+        Button,
+        { disabled: busy, onClick: finished ? refresh : check },
+        finished ? "完成" : busy ? "正在核对…" : "核对重启结果",
+      ),
+    );
   }
   function Controls({ installation, refresh }) {
     const [row, setRow] = useState(installation),
@@ -89,16 +124,20 @@ export function createInstallActions(connection, api) {
       "div",
       null,
       (error || row.observed === "restart-required") && h("p", { role: "status" }, error || resultText(row)),
-      row.observed !== "restart-required" &&
-        h(
-          Button,
-          { onClick: toggle, disabled: busy },
-          busy ? "等待回执…" : row.userEnabled ? "关闭企业插件" : "开启企业插件",
-        ),
+      row.phase === "waiting-restart"
+        ? h(Continue, { installation: row, refresh })
+        : row.observed !== "restart-required" &&
+            h(
+              Button,
+              { onClick: toggle, disabled: busy },
+              busy ? "等待回执…" : row.userEnabled ? "关闭企业插件" : "开启企业插件",
+            ),
     );
   }
   return {
     Controls,
+    Continue,
+    resume,
     async resolveManaged(pkg, signal) {
       // Native installed details may be the first tab opened after the handoff.
       await api.installed(signal);

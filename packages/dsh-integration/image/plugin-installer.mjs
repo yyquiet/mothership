@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { archiveLimit, validDigest, validId } from "./plugin-ledger.mjs";
 
 const locks = new Set();
-const processId = randomUUID();
+const processId = (globalThis[Symbol.for("mothership.pluginInstaller.boot")] ??= randomUUID());
 const namePattern = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const fail = (code) => {
   throw Object.assign(new Error(code), { code });
@@ -54,6 +54,10 @@ async function bytesOf(response, size) {
   }
 }
 
+function archives(row) {
+  return [row?.active, row?.target, row?.previous].filter(Boolean);
+}
+
 function output(row) {
   return {
     id: row.id,
@@ -67,13 +71,14 @@ function output(row) {
     policy: row.policy,
     phase: row.phase,
     running: row.running,
+    recovering: row.recovering === true,
     native: row.native,
     reason: row.reason,
   };
 }
 
 /** Serializes managed mutations of a native profile and journals every side effect before calling the manager. */
-export function createInstaller({ ledger, manager, runtime, fingerprint = async () => null }) {
+export function createInstaller({ ledger, manager, runtime, fingerprint, bootId = processId }) {
   const external = new Set();
   let nativeGeneration = 0,
     startGeneration;
@@ -87,7 +92,9 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
     try {
       if (event.reason === "remove" && event.phase === "settled" && event.application === "applied") {
         for (const row of await ledger.list()) {
-          if (row.active?.packageName === event.target) await ledger.retire(row.active.archiveId);
+          // Installation may have taken effect even when its receipt was lost before target became active.
+          const affected = archives(row).filter((bundle) => bundle.packageName === event.target);
+          for (const id of new Set(affected.map((bundle) => bundle.archiveId))) await ledger.retire(id);
         }
       }
     } finally {
@@ -110,7 +117,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
       })),
     };
   }
-  async function owned(pkg, bundle) {
+  async function sourceMatches(pkg, bundle) {
     if (
       !pkg ||
       !bundle ||
@@ -121,10 +128,12 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
       pkg.source !== "file:" + ledger.source(bundle.archiveId)
     )
       return false;
-    return (
-      !(await ledger.retired(bundle.archiveId)) &&
-      (!bundle.identity || bundle.identity === (await fingerprint(pkg.name)))
-    );
+    return !(await ledger.retired(bundle.archiveId));
+  }
+  async function owned(pkg, bundle) {
+    if (!(await sourceMatches(pkg, bundle))) return false;
+    if (!bundle.identity) fail("outcome-unknown");
+    return bundle.identity === (await fingerprint(pkg.name));
   }
   async function scope() {
     const { workspaceId } = await runtime.context();
@@ -139,9 +148,30 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
   async function save(row, phase = row.phase) {
     const current = await ledger.get(row.resourceId);
     if ((current?.generation ?? 0) !== row.generation || (current && current.id !== row.id)) fail("stale-operation");
+    const retained = new Set(archives(row).map((bundle) => bundle.archiveId));
+    const detached = archives(current)
+      .map((bundle) => bundle.archiveId)
+      .filter((id) => !retained.has(id));
+    row.discard = [...new Set([...(row.discard ?? []), ...detached])].filter((id) => !retained.has(id));
     row.phase = phase;
     row.generation++;
     await ledger.save(row);
+    if (row.discard.length) await releaseDetached(row);
+  }
+
+  /** Keep recovery material and any native dependency source. Failed cleanup is retried from the durable record. */
+  async function releaseDetached(row) {
+    try {
+      const nativeSources = new Set((await manager.listBundles()).map((pkg) => pkg.source));
+      const referenced = new Set((await ledger.list()).flatMap(archives).map((bundle) => bundle.archiveId));
+      for (const id of [...row.discard]) {
+        if (referenced.has(id) || nativeSources.has("file:" + ledger.source(id))) continue;
+        await ledger.discard(id);
+        row.discard = row.discard.filter((pending) => pending !== id);
+      }
+    } catch {
+      // The on-disk discard list survives transient filesystem or native inventory failures.
+    }
   }
   async function report(row) {
     const { resourceId, versionId, userEnabled, observed, policy, generation, operationId } = output(row);
@@ -153,7 +183,13 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
   }
   async function authorize(row, bundle, current = false) {
     const generation = row.generation;
-    const exact = await runtime.exact(row.resourceId, bundle.versionId);
+    let exact;
+    try {
+      exact = await runtime.exact(row.resourceId, bundle.versionId);
+    } catch (error) {
+      if (error.status === 404 && row.active?.versionId === bundle.versionId) row.policy = "denied";
+      throw error;
+    }
     if (
       exact?.resourceId !== row.resourceId ||
       exact?.versionId !== bundle.versionId ||
@@ -163,6 +199,8 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
       fail("version-unavailable");
     if ((await scope()) !== row.workspaceId || (await ledger.get(row.resourceId))?.generation !== generation)
       fail("stale-operation");
+    bundle.policy = "allowed";
+    if (row.active?.versionId === bundle.versionId) row.policy = "allowed";
     return exact.definition;
   }
   async function observe(row, pkg) {
@@ -172,7 +210,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
       return;
     }
     row.running = live(pkg);
-    if (row.observed === "restart-required" && row.process === processId) return;
+    if (row.observed === "restart-required" && row.process === bootId) return;
     if (pkg.error || pkg.rows?.some((row) => row.fiberPhase === "failed")) {
       row.observed = "failed";
       return;
@@ -198,7 +236,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
     row.native = nativeResult(raw);
     row.history = [...(row.history ?? []), { phase, ...row.native }].slice(-12);
     if (row.native.application === "restart-required") {
-      row.process = processId;
+      row.process = bootId;
       row.observed = "restart-required";
       await save(row, phase);
       return false;
@@ -207,27 +245,49 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
     return true;
   }
   async function stage(row, bundle) {
+    if (await ledger.retired(bundle.archiveId)) fail("personal-conflict");
     const path = await ledger.verify(bundle);
     let pkg = await getPackage(bundle.packageName);
     if (pkg && !(await owned(pkg, bundle))) fail("personal-conflict");
     if (!pkg) {
-      const applied = await change(row, "installing", () =>
-        manager.installBundle(path, {
-          enabled: false,
-          expected: { name: bundle.packageName, version: bundle.packageVersion },
-        }),
-      );
+      let applied;
+      try {
+        applied = await change(row, "installing", () =>
+          manager.installBundle(path, {
+            enabled: false,
+            expected: { name: bundle.packageName, version: bundle.packageVersion },
+          }),
+        );
+      } catch (error) {
+        if (error.code === "outcome-unknown" && !external.size && startGeneration === nativeGeneration) {
+          // A lost reply still permits collecting local evidence before this Host releases its managed lock.
+          try {
+            const found = await getPackage(bundle.packageName);
+            if (await sourceMatches(found, bundle)) {
+              const identity = await fingerprint(found.name);
+              fenced();
+              bundle.identity = identity;
+            }
+          } catch {
+            // Missing ownership evidence keeps this installation uncertain on retry.
+          }
+        }
+        throw error;
+      }
       pkg = await getPackage(bundle.packageName);
-      if (!(await owned(pkg, { ...bundle, identity: null }))) fail("outcome-unknown");
-      bundle.identity = await fingerprint(pkg.name);
+      if (!(await sourceMatches(pkg, bundle))) fail("outcome-unknown");
+      const identity = await fingerprint(pkg.name);
+      fenced();
+      bundle.identity = identity;
       row.active = bundle;
+      row.policy = bundle.policy ?? "unknown";
       if (!applied) {
         row.running = live(pkg);
         return false;
       }
     } else {
-      bundle.identity ??= await fingerprint(pkg.name);
       row.active = bundle;
+      row.policy = bundle.policy ?? "unknown";
     }
     await save(row, "staged");
     return true;
@@ -263,7 +323,9 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
     if (pkg.enabled && !(await select(row, bundle, false))) return false;
     pkg = await getPackage(bundle.packageName);
     if (!(await owned(pkg, bundle)) || live(pkg)) fail("outcome-unknown");
-    return change(row, "removing", () => manager.removeBundle(bundle.packageName));
+    const applied = await change(row, "removing", () => manager.removeBundle(bundle.packageName));
+    if (!applied) row.running = live(await getPackage(bundle.packageName));
+    return applied;
   }
   async function complete(row, phase, reason = null) {
     row.reason = reason;
@@ -279,19 +341,52 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
     const pkg = await getPackage(old.packageName);
     if (pkg && !(await owned(pkg, old))) {
       if (!(await owned(pkg, row.target))) fail("personal-conflict");
-      if (!(await remove(row, row.target))) fail("restart-required");
+      if (!(await remove(row, row.target))) return false;
     }
     await authorize(row, old);
-    if (!(await stage(row, old)) || !(await select(row, old, row.userEnabled))) fail("restart-required");
+    return (await stage(row, old)) && (await select(row, old, row.userEnabled));
+  }
+  async function recover(row) {
+    row.recovering = true;
+    await save(row, "restoring");
+    try {
+      if (!(await restore(row))) return await complete(row, "waiting-restart", "restore-pending");
+    } catch (error) {
+      if (["receipt-pending", "stale-operation"].includes(error.code)) throw error;
+      if (error.code === "outcome-unknown") {
+        row.observed = "unknown";
+        await complete(row, "uncertain", "outcome-unknown");
+        throw error;
+      }
+      row.recovering = false;
+      row.replacing = false;
+      row.observed = "failed";
+      await complete(row, "failed", "restore-failed");
+      fail("restore-failed");
+    }
     row.recovering = false;
+    row.replacing = false;
+    row.previous = null;
+    row.target = null;
     await complete(row, "restored", "restored");
+    fail("restored");
+  }
+  /** Reconcile a possibly completed destructive native step before acting on a retried candidate. */
+  async function replacementDisplacedOld(row) {
+    if (!row.previous || !row.target) return false;
+    const pkg = await getPackage(row.previous.packageName);
+    if (!pkg) return true;
+    if (await owned(pkg, row.previous)) return pkg.enabled !== row.userEnabled;
+    if (await owned(pkg, row.target)) return true;
+    fail("personal-conflict");
   }
   async function execute(input, mode) {
     if (
       !validId(input?.operationId) ||
       !validId(input?.resourceId) ||
-      !validId(input?.versionId) ||
-      (mode === "install" ? !validDigest(input.sha256) : typeof input.enabled !== "boolean")
+      (mode !== "resume" &&
+        (!validId(input?.versionId) ||
+          (mode === "install" ? !validDigest(input.sha256) : typeof input.enabled !== "boolean")))
     )
       fail("invalid-request");
     if (locks.has(ledger.home) || external.size) fail("busy");
@@ -301,12 +396,23 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
       const workspaceId = await scope();
       let row = await load(input.resourceId, workspaceId);
       const previousOp = row?.operationId === input.operationId;
+      if (mode === "resume") {
+        if (!previousOp || !["waiting-restart", "uncertain", "restored", "done"].includes(row.phase))
+          fail("reconcile-required");
+        const [savedMode, versionId, value] = JSON.parse(row.signature);
+        mode = savedMode;
+        input = { ...input, versionId, ...(mode === "install" ? { sha256: value } : { enabled: value }) };
+      }
       const signature = JSON.stringify([mode, input.versionId, mode === "install" ? input.sha256 : input.enabled]);
       if (previousOp && row.signature !== signature) fail("operation-conflict");
+      const interrupted =
+        row?.signature === signature &&
+        (row.recovering || (!!row.target && !["done", "failed", "restored"].includes(row.phase)));
       if (
-        previousOp &&
-        (["done", "restored"].includes(row.phase) || (row.phase === "waiting-restart" && row.process === processId))
+        (previousOp || interrupted) &&
+        (["done", "restored"].includes(row.phase) || (row.phase === "waiting-restart" && row.process === bootId))
       ) {
+        if (row.discard?.length) await releaseDetached(row);
         await report(row);
         if (row.phase === "restored") fail("restored");
         return output(row);
@@ -325,7 +431,8 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
           active: null,
         };
       }
-      if (!previousOp) {
+      if (row.recovering && row.signature !== signature) fail("reconcile-required");
+      if (!previousOp && !interrupted) {
         if (row.operationId && !["done", "restored", "failed", "waiting-restart"].includes(row.phase)) {
           // A lost response is reconciled against its original target before accepting an unrelated mutation.
           if (row.signature !== signature) fail("reconcile-required");
@@ -339,9 +446,10 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
           row.observed !== "restart-required"
         )
           row.userEnabled = pkg.enabled;
-        if (row.observed === "restart-required" && row.process === processId) fail("restart-required");
+        if (row.observed === "restart-required" && row.process === bootId) fail("restart-required");
         if (row.signature !== signature || ["done", "restored"].includes(row.phase)) {
           row.recovering = false;
+          row.replacing = false;
           row.previous = pkg ? row.active : null;
           row.target = null;
         }
@@ -350,27 +458,25 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
         row.reason = null;
         await save(row, "checking");
       }
+      if (row.recovering) return await recover(row);
+      let displaced = false;
       try {
-        if (row.recovering) {
-          await restore(row);
-          fail("restored");
-        }
+        if (interrupted) displaced = await replacementDisplacedOld(row);
         if (mode === "toggle") {
           if (row.active?.versionId !== input.versionId) fail("not-managed");
           row.userEnabled = input.enabled;
           const applied = await select(row, row.active, input.enabled);
-          return complete(row, applied ? "done" : "waiting-restart");
+          return await complete(row, applied ? "done" : "waiting-restart");
         }
         const spec = { versionId: input.versionId, sha256: input.sha256 };
         const definition = await authorize(row, spec, true);
-        row.policy = "allowed";
         if (!namePattern.test(definition.packageName) || typeof definition.packageVersion !== "string")
           fail("version-unavailable");
         const pkg = await getPackage(definition.packageName);
         if (pkg && !(await owned(pkg, row.active)) && !(await owned(pkg, row.target))) fail("personal-conflict");
         if (row.active?.versionId === input.versionId && (await owned(pkg, row.active)) && !row.target) {
           await observe(row, pkg);
-          return complete(row, "done");
+          return await complete(row, "done");
         }
         if (!row.target) {
           await save(row, "downloading");
@@ -388,16 +494,15 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
           await ledger.verify(row.previous);
           await ledger.verify(row.target);
           await authorize(row, row.target, true);
-          if (!(await remove(row, row.previous))) return complete(row, "waiting-restart");
+          row.replacing = true;
+          if (!(await remove(row, row.previous))) return await complete(row, "waiting-restart");
         }
-        if (!(await stage(row, row.target))) return complete(row, "waiting-restart");
-        if (!(await select(row, row.target, row.userEnabled, true))) return complete(row, "waiting-restart");
-        const old = row.previous;
+        if (!(await stage(row, row.target))) return await complete(row, "waiting-restart");
+        if (!(await select(row, row.target, row.userEnabled, true))) return await complete(row, "waiting-restart");
+        row.replacing = false;
         row.previous = null;
         row.target = null;
-        const result = await complete(row, "done");
-        if (old && old.archiveId !== row.active.archiveId) await ledger.discard(old.archiveId);
-        return result;
+        return await complete(row, "done");
       } catch (error) {
         if (["restored", "receipt-pending", "stale-operation"].includes(error.code)) throw error;
         if (error.code === "outcome-unknown") {
@@ -405,26 +510,17 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
           await complete(row, "uncertain", "outcome-unknown");
           throw error;
         }
-        if (row.previous && row.target && ["installing", "staged", "activating", "removing"].includes(row.phase)) {
-          try {
-            row.recovering = true;
-            await save(row, "restoring");
-            await restore(row);
-          } catch (recovery) {
-            if (["receipt-pending", "stale-operation"].includes(recovery.code)) throw recovery;
-            if (recovery.code === "outcome-unknown") {
-              row.observed = "unknown";
-              await complete(row, "uncertain", "outcome-unknown");
-              throw recovery;
-            }
-            if (recovery.code !== "restart-required") row.observed = "failed";
-            await complete(row, "failed", "restore-failed");
-            fail("restore-failed");
-          }
-          fail("restored");
-        }
-        if (error.status === 404 || error.code === "version-unavailable") row.policy = "denied";
-        if (row.active) await observe(row, await getPackage(row.active.packageName));
+        if (
+          error.code !== "personal-conflict" &&
+          row.previous &&
+          row.target &&
+          (displaced || (row.replacing && (await replacementDisplacedOld(row))))
+        )
+          return await recover(row);
+        if (error.code === "personal-conflict") {
+          row.observed = "unknown";
+          row.running = false;
+        } else if (row.active) await observe(row, await getPackage(row.active.packageName));
         await complete(row, "failed", error.code ?? "version-unavailable");
         throw error;
       }
@@ -434,6 +530,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint = async 
   }
   return {
     nativeOperation,
+    resume: (input) => execute(input, "resume"),
     install: (input) => execute(input, "install"),
     setEnabled: (input) => execute(input, "toggle"),
     async status(resourceId, operationId) {

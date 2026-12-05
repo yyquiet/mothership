@@ -144,6 +144,7 @@ export function Catalog({ api, connection, actions }) {
       s.toLowerCase().includes(search.trim().toLowerCase()),
     ),
   );
+  const waiting = result.data.receipts.filter((r) => r.observed === "restart-required");
   const receipt = (id) => result.data.receipts.find((row) => row.resourceId === id);
   return h(
     "section",
@@ -187,6 +188,7 @@ export function Catalog({ api, connection, actions }) {
             h("span", null, receiptLabel(row, receipt(row.resourceId))),
             h(Button, { onClick: () => setItem(row) }, "查看详情"),
             actions?.install &&
+              receipt(row.resourceId)?.observed !== "restart-required" &&
               (receipt(row.resourceId)?.versionId !== row.versionId ||
                 receipt(row.resourceId)?.observed === "missing") &&
               h(
@@ -198,6 +200,19 @@ export function Catalog({ api, connection, actions }) {
         ),
       ),
     ),
+    actions?.Continue &&
+      waiting.map((report) =>
+        h(
+          "div",
+          { key: report.resourceId, className: "mp-tools" },
+          h(
+            "span",
+            null,
+            (result.data.rows.find((r) => r.resourceId === report.resourceId)?.name ?? "企业插件") + " · 等待重启",
+          ),
+          h(actions.Continue, { installation: report, refresh }),
+        ),
+      ),
     snapshot.versionUnavailable && h("p", { role: "status" }, "所选版本已下架或不可用，请刷新目录。"),
     !rows.length &&
       h("p", { className: "mp-feedback" }, search ? "没有匹配的企业插件。" : "当前工作台暂无可用企业插件。"),

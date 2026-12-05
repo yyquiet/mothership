@@ -134,3 +134,38 @@ test("a malformed ledger result has recovery and no enterprise controls", () => 
   expect(html).toContain("重试");
   expect(html).not.toContain("管理控件");
 });
+
+test("a recovery checkpoint shows the observed state and resumes only the original bound operation", async () => {
+  const { resultText, createInstallActions } = component("../install-actions");
+  const pending = {
+    observed: "restart-required",
+    recovering: true,
+    running: true,
+    resourceId: row.resourceId,
+    operationId: crypto.randomUUID(),
+  };
+  expect(resultText(pending)).toContain("恢复旧版本");
+  expect(resultText(pending)).toContain("仍在运行");
+  expect(resultText({ ...pending, running: false })).toContain("尚未运行");
+  let request;
+  const actions = createInstallActions(
+    {
+      rpc: {
+        call: async (path, method, args) => {
+          request = { path, remote: method, ...args.args.input };
+          return { ok: true, value: { ok: pending } };
+        },
+      },
+    },
+    { currentBinding: () => "original-handoff" },
+  );
+  expect(await actions.resume(pending)).toEqual(pending);
+  expect(request).toEqual({
+    path: "/api",
+    remote: "mothershipPluginInstall/invoke",
+    resourceId: pending.resourceId,
+    operationId: pending.operationId,
+    binding: "original-handoff",
+    method: "resume",
+  });
+});

@@ -92,6 +92,9 @@ export class InstallHost extends TypertRemoteService {
         case "install":
           value = await this.installer.install(input);
           break;
+        case "resume":
+          value = await this.installer.resume(input);
+          break;
         case "toggle":
           value = await this.installer.setEnabled(input);
           break;
