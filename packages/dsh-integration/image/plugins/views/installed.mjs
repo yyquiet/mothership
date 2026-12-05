@@ -1,4 +1,4 @@
-import { createElement as h, useCallback } from "react";
+import { createElement as h, useCallback, useEffect } from "react";
 import { Button, Feedback, installationStatus, useMarketView } from "../view.mjs";
 
 /** Only the Host ledger may identify an enterprise bundle, including one removed from the catalog. */
@@ -6,6 +6,15 @@ export function InstalledActions({ subject, actions, connection }) {
   const resolve = useCallback((signal) => actions.resolveManaged(subject.pkg, signal), [actions, subject.pkg]);
   const [state, snapshot] = useMarketView(connection, resolve);
   const row = snapshot.list?.data;
+  const managed = snapshot.list?.status === "ready" && !!row;
+  useEffect(() => {
+    if (!managed) return;
+    const timer = setInterval(() => {
+      if (!document.hidden && navigator.onLine && connection.generation.getSnapshot())
+        void state.read("list", resolve, true);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [managed, connection, state, resolve]);
   if (snapshot.list?.status === "ready" && row === null) return null;
   if (
     !snapshot.denied &&

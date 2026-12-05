@@ -33,6 +33,8 @@ const reasons = {
 export const installationError = (code) => reasons[code] ?? "操作未得到成功回执，请重试。";
 /** Describes the observed running state alongside a saved change waiting for restart. */
 function resultText(row) {
+  if ((row.policy === "denied" || row.manualEnableRequired) && row.observed === "restart-required" && row.running)
+    return "当前仍在运行，需要显式重启才能完成停用。请手动重启工作台。";
   if (row.observed === "restart-required")
     return (
       (row.recovering ? "恢复旧版本的更改已保存。" : "") +
@@ -110,7 +112,7 @@ export function createInstallActions(connection, api) {
           await invoke("toggle", {
             resourceId: row.resourceId,
             versionId: row.versionId,
-            enabled: !row.userEnabled,
+            enabled: row.manualEnableRequired || !row.userEnabled,
             operationId: crypto.randomUUID(),
           }),
         );
@@ -125,13 +127,22 @@ export function createInstallActions(connection, api) {
       "div",
       null,
       (error || row.observed === "restart-required") && h("p", { role: "status" }, error || resultText(row)),
+      row.manualEnableRequired &&
+        row.observed === "disabled" &&
+        row.policy === "allowed" &&
+        h("p", { role: "status" }, "授权已恢复，插件保持关闭。可手动开启。"),
+      row.policy === "denied" &&
+        row.native?.application === "overridden" &&
+        row.observed !== "disabled" &&
+        h("p", { role: "status" }, "更高优先级的原生配置仍在生效，工作台将重试停用。"),
       row.phase === "waiting-restart" || (row.recovering && row.phase !== "failed")
         ? h(Continue, { installation: row, refresh })
-        : row.observed !== "restart-required" &&
+        : row.policy !== "denied" &&
+            row.observed !== "restart-required" &&
             h(
               Button,
               { onClick: toggle, disabled: busy },
-              busy ? "等待回执…" : row.userEnabled ? "关闭企业插件" : "开启企业插件",
+              busy ? "等待回执…" : row.userEnabled && !row.manualEnableRequired ? "关闭企业插件" : "开启企业插件",
             ),
     );
   }

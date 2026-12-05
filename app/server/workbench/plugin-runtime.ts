@@ -4,6 +4,7 @@ import { credentialInstance } from "@mothership/sandboxes";
 
 type WorkspaceRuntime = {
   runtimeIdentity(id: string): Promise<PluginWorkspaceIdentity | null>;
+  runtimeBinding(id: string): Promise<Pick<PluginWorkspaceIdentity, "instanceId" | "workspaceId"> | null>;
   runtimeScope(id: string): Promise<ResourceScope | null>;
 };
 
@@ -17,6 +18,7 @@ export function pluginRuntimeIdentity(secret: string, runtime: WorkspaceRuntime 
     if (identity) return identity;
     // The scope used by manifest bootstrap can be live before the running Host binding is ready.
     if (await runtime.runtimeScope(instanceId)) throw new Error("Runtime identity not ready");
-    return "denied" as const;
+    const binding = await runtime.runtimeBinding(instanceId);
+    return binding ? { denied: binding } : ("denied" as const);
   };
 }

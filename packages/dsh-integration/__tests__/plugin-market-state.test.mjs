@@ -110,3 +110,21 @@ test("backend errors and malformed rows never become an empty successful list", 
     createMarketApi(async () => Response.json([{}], { headers: { "x-mothership-plugin-binding": "scope" } })).catalog(),
   ).rejects.toMatchObject({ invalid: true });
 });
+test("an open detail keeps its controls mounted during a periodic observation and clears them on identity loss", async () => {
+  const state = createMarketState();
+  await state.read("list", async () => ({ observed: "running" }));
+  let deny;
+  const refreshing = state.read(
+    "list",
+    () =>
+      new Promise((_, reject) => {
+        deny = reject;
+      }),
+    true,
+  );
+  const during = state.getSnapshot();
+  deny({ status: 403 });
+  await refreshing;
+  expect(during.list).toEqual({ status: "ready", data: { observed: "running" } });
+  expect(state.getSnapshot()).toEqual({ denied: true });
+});

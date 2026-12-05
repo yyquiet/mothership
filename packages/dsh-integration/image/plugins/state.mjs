@@ -56,8 +56,8 @@ export function createMarketState({ now = () => performance.now() } = {}) {
       }
       publish(next);
     },
-    async read(channel, load) {
-      if (snapshot.denied) return;
+    async read(channel, load, background = false) {
+      if (snapshot.denied || (background && pending.has(channel))) return;
       cancel(channel);
       const req = { controller: new AbortController(), deadline: now() + timeoutMs };
       const finish = (value) => {
@@ -67,11 +67,12 @@ export function createMarketState({ now = () => performance.now() } = {}) {
       };
       pending.set(channel, req);
       req.timer = setTimeout(() => finish({ status: "error" }), timeoutMs);
-      publish({
-        ...snapshot,
-        ...(channel === "list" && { versionUnavailable: false }),
-        [channel]: { status: "loading" },
-      });
+      if (!background || snapshot[channel]?.status !== "ready")
+        publish({
+          ...snapshot,
+          ...(channel === "list" && { versionUnavailable: false }),
+          [channel]: { status: "loading" },
+        });
       try {
         const data = await load(req.controller.signal);
         finish(now() >= req.deadline ? { status: "error" } : { status: "ready", data });

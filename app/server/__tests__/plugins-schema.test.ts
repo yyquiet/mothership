@@ -135,6 +135,8 @@ test.skipIf(!url)("only a running bound instance resolves to the currently activ
   expect(await service.runtimeIdentity(crypto.randomUUID())).toBeNull();
   await db.execute(sql`update users set active = false where id = ${userId}`);
   expect(await service.runtimeIdentity(instance)).toBeNull();
+  expect(await service.runtimeBinding(instance)).toEqual({ instanceId: instance, workspaceId: workspace });
+  expect(await service.runtimeBinding(crypto.randomUUID())).toBeNull();
   await db.execute(sql`update users set active = true where id = ${userId}`);
   await db.execute(
     sql`update workspaces set state = 'starting', create_pending = true, operation='start' where id = ${workspace}`,

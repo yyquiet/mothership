@@ -66,14 +66,20 @@ async function fixture() {
     },
   };
   const runtime = {
-    context: async () => ({ workspaceId }),
+    context: async () => {
+      if (f.contextError) throw f.contextError;
+      return { workspaceId, instanceId: f.instanceId };
+    },
+    instanceId: (f.instanceId = randomUUID()),
+    policy: (req) => f.policyReply(req),
+    binding: "fixture-binding",
     exact: async (id, version) => {
       if (f.beforeExact) {
         const hook = f.beforeExact;
         f.beforeExact = null;
         await hook(id, version);
       }
-      if (f.denied === version) throw Object.assign(Error("denied"), { status: 404 });
+      if (f.denied === version) throw Object.assign(Error("denied"), { status: 404, code: "version-unavailable" });
       return publications.get(version);
     },
     download: async (id, version) => new Response(f.download ?? publications.get(version).bytes),
@@ -83,6 +89,7 @@ async function fixture() {
         f.loseReceipt = false;
         throw Error("lost platform receipt");
       }
+      return { ...report, workspaceId, source: "workspace-report", ...f.receiptOverride };
     },
   };
   const manager = {
@@ -113,6 +120,7 @@ async function fixture() {
     },
     async setBundleEnabled(name, enabled) {
       calls.push(enabled ? "on" : "off");
+      if (!enabled && f.override) return { application: "overridden", warnings: [] };
       if (enabled && f.failEnable?.includes(bundle.version))
         return { application: "failed", error: { code: "operation-error", diagnostic: "private diagnostic" } };
       if (f.restart) {
@@ -549,4 +557,159 @@ test("a reopened Host can resume a recovery interrupted immediately after its re
     observed: "running",
     policy: "allowed",
   });
+});
+
+function answer(request, allowed = true) {
+  const items = request.items.map((item) => ({ ...item, allowed, reason: allowed ? "allowed" : "organization" }));
+  return { ...request, complete: true, items, policyDigest: digest(JSON.stringify(items)) };
+}
+test("synchronizes the installed exact version, retains intent and corrects a known denial even offline", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  await f.service.install(v);
+  f.publish("2.0.0");
+  let allowed = false;
+  f.policyReply = (req) => {
+    expect(req.items).toEqual([{ resourceId: f.resourceId, versionId: v.versionId }]);
+    return answer(req, allowed);
+  };
+  await f.service.syncPolicy();
+  const denied = f.reports.at(-1);
+  expect(denied).toMatchObject({ userEnabled: true, policy: "denied", observed: "disabled" });
+  const source = f.source();
+  f.selection(true);
+  const reply = f.policyReply;
+  f.policyReply = () => {
+    throw Error("offline");
+  };
+  await f.reopen().syncPolicy();
+  expect(f.calls).toEqual(["install:1.0.0", "on", "off", "off"]);
+  f.policyReply = reply;
+  allowed = true;
+  await f.service.syncPolicy();
+  expect(f.reports.at(-1)).toMatchObject({ policy: "allowed", observed: "disabled", userEnabled: true });
+  expect(f.reports.at(-1).generation).toBeGreaterThan(denied.generation);
+  expect(f.source()).toBe(source);
+  expect(await f.service.resolveManaged(f.packageName)).toMatchObject({ manualEnableRequired: true });
+  await f.service.setEnabled({ ...v, enabled: true, operationId: randomUUID() });
+  expect(f.reports.at(-1)).toMatchObject({ policy: "allowed", observed: "running", userEnabled: true });
+});
+test("policy disabling reports an active native fiber until an explicit process restart", async () => {
+  const f = await fixture();
+  await f.service.install(f.publish());
+  f.restart = true;
+  f.policyReply = (req) => answer(req, false);
+  await f.service.syncPolicy();
+  expect(f.reports.at(-1)).toMatchObject({ observed: "restart-required", userEnabled: true, policy: "denied" });
+  expect(await f.service.resolveManaged(f.packageName)).toMatchObject({ running: true });
+  f.selection(false);
+  await f.reboot().syncPolicy();
+  expect(f.reports.at(-1)).toMatchObject({ observed: "disabled", userEnabled: true, policy: "denied" });
+});
+test("a failed policy request cannot switch off a personally owned installation or change a member's off intent", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  await f.service.install(v);
+  f.selection(false);
+  f.policyReply = () => {
+    throw Error("host unavailable");
+  };
+  await f.service.syncPolicy();
+  expect(f.reports.at(-1)).toMatchObject({ userEnabled: false, observed: "disabled", policy: "allowed" });
+  f.policyReply = (req) => answer(req, false);
+  f.personal();
+  await f.service.syncPolicy();
+  expect(f.calls).toEqual(["install:1.0.0", "on"]);
+  expect(f.reports.at(-1)).toMatchObject({ userEnabled: false, observed: "unknown" });
+});
+test("a first-boot denied context can revoke a D3 ledger only with a matching workspace and current instance", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  await f.service.install(v);
+  const row = await f.ledger.get(f.resourceId);
+  delete row.runtimeBinding;
+  await f.ledger.save(row);
+  for (const binding of [
+    undefined,
+    { workspaceId: randomUUID(), instanceId: f.instanceId },
+    { workspaceId: f.workspaceId, instanceId: randomUUID() },
+    { workspaceId: f.workspaceId, instanceId: f.instanceId },
+  ]) {
+    f.contextError = Object.assign(Error("workspace-denied"), { status: 403, code: "workspace-denied", binding });
+    await f.reopen().syncPolicy();
+    expect((await f.ledger.get(f.resourceId)).policy).toBe(
+      binding?.workspaceId === f.workspaceId && binding.instanceId === f.instanceId ? "denied" : "allowed",
+    );
+  }
+  expect(f.calls).toEqual(["install:1.0.0", "on", "off"]);
+});
+test("a newer member generation wins over a delayed background denial", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  await f.service.install(v);
+  f.policyReply = async (req) => {
+    await f.service.setEnabled({ ...v, enabled: false, operationId: randomUUID() });
+    return answer(req, false);
+  };
+  await f.service.syncPolicy();
+  expect(await f.ledger.get(f.resourceId)).toMatchObject({
+    policy: "allowed",
+    observed: "disabled",
+    userEnabled: false,
+  });
+});
+test("a profile override retains running observations and retries until the effective selection turns off", async () => {
+  const f = await fixture();
+  await f.service.install(f.publish());
+  f.override = true;
+  f.policyReply = (req) => answer(req, false);
+  await f.service.syncPolicy();
+  expect(await f.ledger.get(f.resourceId)).toMatchObject({
+    policy: "denied",
+    userEnabled: true,
+    observed: "running",
+    native: { application: "overridden" },
+  });
+  f.override = false;
+  await f.service.syncPolicy();
+  expect(await f.ledger.get(f.resourceId)).toMatchObject({ policy: "denied", userEnabled: true, observed: "disabled" });
+});
+test("a restarted Host issues a later policy generation even after unchanged successful polls", async () => {
+  const f = await fixture(),
+    issued = [];
+  await f.service.install(f.publish());
+  f.policyReply = (req) => {
+    issued.push(req.generation);
+    return answer(req);
+  };
+  for (let i = 0; i < 5; i++) await f.service.syncPolicy();
+  await f.reopen().syncPolicy();
+  expect(issued.at(-1)).toBeGreaterThan(issued.at(-2));
+});
+test("wrong workspace or generation in the platform receipt leaves the local observation pending for replay", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  f.receiptOverride = { workspaceId: randomUUID() };
+  await expect(f.service.install(v)).rejects.toThrow("receipt-pending");
+  f.receiptOverride = { generation: -1 };
+  await expect(f.service.install(v)).rejects.toThrow("receipt-pending");
+  f.receiptOverride = {};
+  expect(await f.service.install(v)).toMatchObject({ observed: "running", policy: "allowed" });
+  expect(new Set(f.reports.map((r) => r.generation)).size).toBe(1);
+  expect(f.calls).toEqual(["install:1.0.0", "on"]);
+});
+test("an unclassified exact lookup failure cannot turn into a background revocation", async () => {
+  const f = await fixture(),
+    v = f.publish();
+  await f.service.install(v);
+  f.beforeExact = () => {
+    throw Object.assign(Error("proxy not found"), { status: 404 });
+  };
+  await expect(f.service.setEnabled({ ...v, enabled: true, operationId: randomUUID() })).rejects.toThrow();
+  f.policyReply = () => {
+    throw Error("offline");
+  };
+  await f.service.syncPolicy();
+  expect(await f.ledger.get(f.resourceId)).toMatchObject({ policy: "allowed", observed: "running" });
+  expect(f.calls).toEqual(["install:1.0.0", "on"]);
 });

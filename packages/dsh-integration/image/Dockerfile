@@ -16,7 +16,7 @@ RUN node --input-type=commonjs -e "const d=require('./inspection-package.json').
 COPY packages/plugins/package.json packages/plugins/contracts.ts /build/node_modules/@mothership/plugins/
 COPY packages/plugins/src/services /build/node_modules/@mothership/plugins/src/services/
 COPY packages/dsh-integration/plugin-compatibility.ts packages/dsh-integration/plugin-image-catalog.json /build/packages/dsh-integration/
-COPY packages/dsh-integration/image/plugin-packager.mjs packages/dsh-integration/image/plugin-installer.mjs packages/dsh-integration/image/plugin-ledger.mjs /build/packages/dsh-integration/image/
+COPY packages/dsh-integration/image/plugin-packager.mjs packages/dsh-integration/image/plugin-installer.mjs packages/dsh-integration/image/plugin-policy.mjs packages/dsh-integration/image/plugin-ledger.mjs /build/packages/dsh-integration/image/
 
 COPY packages/dsh-integration/image/plugins /build/packages/dsh-integration/image/plugins/
 RUN node packages/dsh-integration/image/plugins/build.mjs /opt/mothership/plugins

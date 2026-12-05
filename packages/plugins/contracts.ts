@@ -43,6 +43,11 @@ export type PluginWorkspaceIdentity = {
   workspaceId: string;
   instanceId: string;
 };
+/** A signed denied context may still prove which physical installation belongs to the current instance. */
+export type PluginWorkspaceDenial = {
+  code: "PLUGIN_WORKSPACE_DENIED";
+  binding?: Pick<PluginWorkspaceIdentity, "workspaceId" | "instanceId">;
+};
 /** A complete answer to one exact set of installed versions. */
 export type PluginPolicyReply = {
   format: 1;

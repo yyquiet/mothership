@@ -1,3 +1,4 @@
+import { policyForReply, policyRequests } from "./plugin-policy.mjs";
 import { randomUUID } from "node:crypto";
 import { archiveLimit, validDigest, validId } from "./plugin-ledger.mjs";
 
@@ -83,6 +84,7 @@ function output(row) {
     policy: row.policy,
     phase: row.phase,
     running: row.running,
+    manualEnableRequired: row.manualEnableRequired === true,
     recovering: row.recovering === true,
     native: row.native,
     reason: row.reason,
@@ -91,7 +93,10 @@ function output(row) {
 
 /** Serializes managed mutations of a native profile and journals every side effect before calling the manager. */
 export function createInstaller({ ledger, manager, runtime, fingerprint, bootId = processId }) {
-  const external = new Set();
+  const external = new Set(),
+    reported = new Map();
+  let requestGeneration = 0,
+    reservedGeneration = 0;
   let nativeGeneration = 0,
     startGeneration;
   /** External invocations announce starts before their lock wait. Retire a removed instance across restarts. */
@@ -148,8 +153,9 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     return bundle.identity === (await fingerprint(pkg.name));
   }
   async function scope() {
-    const { workspaceId } = await readRuntime(() => runtime.context());
-    if (!validId(workspaceId)) fail("identity-unavailable");
+    const { workspaceId, instanceId } = await readRuntime(() => runtime.context());
+    if ((runtime.instanceId && instanceId !== runtime.instanceId) || !validId(workspaceId))
+      fail("identity-unavailable");
     return workspaceId;
   }
   async function load(id, workspaceId) {
@@ -188,7 +194,15 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
   async function report(row) {
     const { resourceId, versionId, userEnabled, observed, policy, generation, operationId } = output(row);
     try {
-      await runtime.receipt({ resourceId, versionId, userEnabled, observed, policy, generation, operationId });
+      const body = { resourceId, versionId, userEnabled, observed, policy, generation, operationId };
+      const ack = await runtime.receipt(body);
+      if (
+        ack?.workspaceId !== row.workspaceId ||
+        ack.source !== "workspace-report" ||
+        Object.keys(body).some((key) => ack[key] !== body[key])
+      )
+        fail("receipt-pending");
+      reported.set(row.id, Math.max(reported.get(row.id) ?? 0, generation));
     } catch {
       fail("receipt-pending");
     }
@@ -199,7 +213,10 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     try {
       exact = await readRuntime(() => runtime.exact(row.resourceId, bundle.versionId));
     } catch (error) {
-      if (error.status === 404 && row.active?.versionId === bundle.versionId) row.policy = "denied";
+      if (error.status === 404 && error.code === "version-unavailable" && row.active?.versionId === bundle.versionId) {
+        row.policy = "denied";
+        row.manualEnableRequired = true;
+      }
       throw error;
     }
     if (
@@ -235,8 +252,10 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
         ? "unknown"
         : "disabled";
   }
-  async function change(row, phase, invoke) {
-    await save(row, phase);
+  async function change(row, phase, invoke, policySync = false) {
+    // Background enforcement has its own checkpoint and must preserve a member's resumable operation.
+    const checkpoint = policySync ? row.phase : phase;
+    await save(row, checkpoint);
     let raw;
     fenced();
     try {
@@ -250,7 +269,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     if (row.native.application === "restart-required") {
       row.process = bootId;
       row.observed = "restart-required";
-      await save(row, phase);
+      await save(row, checkpoint);
       return false;
     }
     if (row.native.application !== "applied") fail("native-failed");
@@ -304,7 +323,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     await save(row, "staged");
     return true;
   }
-  async function select(row, bundle, enabled, requireCurrent = false) {
+  async function select(row, bundle, enabled, requireCurrent = false, policySync = false) {
     let pkg = await getPackage(bundle.packageName);
     if (!(await owned(pkg, bundle))) fail("personal-conflict");
     if (enabled) {
@@ -312,8 +331,11 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       row.policy = "allowed";
     }
     if (pkg.enabled !== enabled) {
-      const applied = await change(row, enabled ? "activating" : "disabling", () =>
-        manager.setBundleEnabled(bundle.packageName, enabled),
+      const applied = await change(
+        row,
+        enabled ? "activating" : "disabling",
+        () => manager.setBundleEnabled(bundle.packageName, enabled),
+        policySync,
       );
       pkg = await getPackage(bundle.packageName);
       if (!(await owned(pkg, bundle))) fail("outcome-unknown");
@@ -356,7 +378,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       if (!(await remove(row, row.target))) return false;
     }
     await authorize(row, old);
-    return (await stage(row, old)) && (await select(row, old, row.userEnabled));
+    return (await stage(row, old)) && (await select(row, old, row.userEnabled && !row.manualEnableRequired));
   }
   async function recover(row) {
     row.recovering = true;
@@ -437,6 +459,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           id: randomUUID(),
           resourceId: input.resourceId,
           workspaceId,
+          runtimeBinding: runtime.binding,
           generation: 0,
           userEnabled: true,
           policy: "unknown",
@@ -457,6 +480,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           pkg &&
           ["done", "restored"].includes(row.phase) &&
           row.policy === "allowed" &&
+          !row.manualEnableRequired &&
           row.observed !== "restart-required"
         )
           row.userEnabled = pkg.enabled;
@@ -478,8 +502,10 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
         if (interrupted) displaced = await replacementDisplacedOld(row);
         if (mode === "toggle") {
           if (row.active?.versionId !== input.versionId) fail("not-managed");
+          if (input.enabled && row.manualEnableRequired) await authorize(row, row.active);
           row.userEnabled = input.enabled;
           const applied = await select(row, row.active, input.enabled);
+          if (input.enabled) row.manualEnableRequired = false;
           return await complete(row, applied ? "done" : "waiting-restart");
         }
         const spec = { versionId: input.versionId, sha256: input.sha256 };
@@ -512,7 +538,8 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           if (!(await remove(row, row.previous))) return await complete(row, "waiting-restart");
         }
         if (!(await stage(row, row.target))) return await complete(row, "waiting-restart");
-        if (!(await select(row, row.target, row.userEnabled, true))) return await complete(row, "waiting-restart");
+        if (!(await select(row, row.target, row.userEnabled && !row.manualEnableRequired, true)))
+          return await complete(row, "waiting-restart");
         row.replacing = false;
         row.previous = null;
         row.target = null;
@@ -542,7 +569,142 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       locks.delete(ledger.home);
     }
   }
+  /** Reconcile one still-current snapshot under the same profile lock as member operations. */
+  async function applyPolicy(snapshot, decision, verifiedScope, signal, boundDenial) {
+    if (locks.has(ledger.home) || external.size || signal?.aborted) return;
+    locks.add(ledger.home);
+    startGeneration = nativeGeneration;
+    let pending;
+    try {
+      const row = await ledger.get(snapshot.resourceId);
+      if (
+        row?.id !== snapshot.id ||
+        row.generation !== snapshot.generation ||
+        row.active?.versionId !== snapshot.active.versionId ||
+        row.workspaceId !== snapshot.workspaceId
+      )
+        return;
+      const before = JSON.stringify(row);
+      if (verifiedScope || boundDenial) row.runtimeBinding = runtime.binding;
+      const previousPolicy = row.policy;
+      if (decision) {
+        row.policy = decision.allowed ? "allowed" : "denied";
+        row.active.policy = row.policy;
+        if (previousPolicy !== row.policy || row.policyReason !== decision.reason || !row.policyGeneration) {
+          row.policyGeneration = decision.generation;
+          row.policyReason = decision.reason;
+        }
+      }
+      const wasHeld = row.manualEnableRequired === true;
+      if (row.policy === "denied") row.manualEnableRequired = true;
+      try {
+        const pkg = await getPackage(row.active.packageName);
+        fenced();
+        if (signal?.aborted) return;
+        const managed = await owned(pkg, row.active);
+        const settled = ["done", "restored"].includes(row.phase);
+        if (managed && previousPolicy === "allowed" && settled && row.observed !== "restart-required") {
+          if (!wasHeld) row.userEnabled = pkg.enabled;
+          else if (row.policy === "allowed" && row.observed === "disabled" && pkg.enabled) {
+            // A native enable after reauthorization is an explicit member action.
+            row.manualEnableRequired = false;
+            row.userEnabled = true;
+          }
+        }
+        if (managed && row.manualEnableRequired && pkg.enabled) {
+          try {
+            await select(row, row.active, false, false, true);
+          } catch {
+            // The effective configuration may override a saved choice. Re-read before reporting.
+            await observe(row, await getPackage(row.active.packageName));
+          }
+        } else await observe(row, pkg);
+        fenced();
+      } catch {
+        row.observed = "unknown";
+        row.running = false;
+      }
+      if (signal?.aborted) return;
+      if (JSON.stringify(row) !== before) await save(row);
+      if (verifiedScope && reported.get(row.id) !== row.generation) pending = row;
+    } finally {
+      locks.delete(ledger.home);
+    }
+    if (pending && !signal?.aborted) await report(pending);
+  }
+
+  /** Read policy without holding the profile lock, then fence edits made while each bound group was in flight. */
+  async function syncPolicy(signal) {
+    const snapshots = (await ledger.list()).filter((row) => row.active?.versionId);
+    if (!snapshots.length || signal?.aborted) return;
+    const rejectedWorkspace = (error) =>
+      error.code === "workspace-denied" &&
+      validId(runtime.instanceId) &&
+      error.binding?.instanceId === runtime.instanceId &&
+      validId(error.binding.workspaceId)
+        ? error.binding.workspaceId
+        : null;
+    let workspaceId, deniedWorkspace;
+    try {
+      workspaceId = await scope();
+    } catch (error) {
+      deniedWorkspace = rejectedWorkspace(error);
+    }
+    const boundWorkspace = workspaceId || deniedWorkspace;
+    const rows = snapshots.filter((row) =>
+      boundWorkspace ? row.workspaceId === boundWorkspace : runtime.binding && row.runtimeBinding === runtime.binding,
+    );
+    if (!rows.length || signal?.aborted) return;
+    const next = Math.max(requestGeneration + 1, ...rows.map((row) => row.generation));
+    if (next > reservedGeneration) {
+      if (locks.has(ledger.home)) return;
+      locks.add(ledger.home);
+      try {
+        const range = await ledger.reservePolicyGenerations(next);
+        requestGeneration = range.first;
+        reservedGeneration = range.last;
+      } finally {
+        locks.delete(ledger.home);
+      }
+    } else requestGeneration = next;
+    const byId = new Map(rows.map((row) => [row.resourceId, row]));
+    for (const request of policyRequests(rows, requestGeneration)) {
+      if (signal?.aborted) break;
+      let decisions;
+      let denied = !!deniedWorkspace;
+      if (workspaceId) {
+        try {
+          const reply = policyForReply(null, request, await runtime.policy(request));
+          decisions = reply && new Map(reply.items.map((item) => [item.resourceId, item]));
+        } catch (error) {
+          // A lost instance binding during evaluation may belong to a replacement. Recheck its current owner.
+          if (error.code === "workspace-denied") {
+            try {
+              await scope();
+            } catch (failure) {
+              denied = rejectedWorkspace(failure) === workspaceId;
+            }
+          }
+        }
+      }
+      for (const { resourceId } of request.items) {
+        const decision = denied ? { allowed: false, reason: "identity" } : decisions?.get(resourceId);
+        try {
+          await applyPolicy(
+            byId.get(resourceId),
+            decision && { ...decision, generation: request.generation },
+            !!workspaceId && !denied,
+            signal,
+            denied,
+          );
+        } catch {
+          // A stale generation or unavailable receipt affects only this resource; retry from a fresh snapshot.
+        }
+      }
+    }
+  }
   return {
+    syncPolicy,
     nativeOperation,
     resume: (input) => execute(input, "resume"),
     install: (input) => execute(input, "install"),
@@ -561,6 +723,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
         if (
           ["done", "restored"].includes(row.phase) &&
           row.policy === "allowed" &&
+          !row.manualEnableRequired &&
           row.observed !== "restart-required"
         )
           row.userEnabled = pkg.enabled;

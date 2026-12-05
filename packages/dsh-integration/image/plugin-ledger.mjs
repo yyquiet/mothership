@@ -109,6 +109,24 @@ export function createLedger(home = "/data/home") {
       Promise.all(
         (await access((dir) => readdir(dir))).filter((n) => n.endsWith(".json")).map((n) => get(n.slice(0, -5))),
       ),
+    /** Reserve a range per Host boot so an unchanged poll needs no disk write and generations survive restart. */
+    reservePolicyGenerations: (minimum) =>
+      access(async (dir, parent) => {
+        const path = join(dir, "policy-generation");
+        const previous = await regular(path, 16).then(
+          (bytes) => Number(bytes.toString()),
+          (error) => {
+            if (error.code === "ENOENT") return 0;
+            throw error;
+          },
+        );
+        if (!Number.isSafeInteger(previous) || previous < 0) invalid();
+        const first = Math.max(minimum, previous + 1);
+        const last = Math.min(first + 255, 2147483647);
+        if (first > last) throw Error("policy-generation-exhausted");
+        await atomic(dir, parent, "policy-generation", String(last));
+        return { first, last };
+      }),
     save: (row) => access((dir, h) => atomic(dir, h, checkedId(row.resourceId) + ".json", JSON.stringify(row))),
     async archive(bytes, digest) {
       if (bytes.length > archiveLimit || sha(bytes) !== digest) throw Error("archive-integrity");

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { workspaceDenial, startPolicySync } from "../plugin-policy.mjs";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { lstat } from "node:fs/promises";
@@ -41,7 +43,21 @@ function runtimeClient(signal) {
       signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
     });
     if (!response.ok) {
-      await response.body?.cancel();
+      if (response.status === 404 && /^\/catalog\/[^/]+\/versions\/[^/]+$/.test(path)) {
+        const json = response.headers.get("content-type")?.split(";")[0].trim() === "application/json";
+        const code = json && (await response.json().catch(() => null))?.code;
+        if (code === "version-unavailable") throw Object.assign(Error(code), { code, status: 404 });
+        if (!response.bodyUsed) await response.body?.cancel();
+        throw Object.assign(Error("runtime-unavailable"), { status: 503 });
+      }
+      const denied = await workspaceDenial(response);
+      if (!response.bodyUsed) await response.body?.cancel();
+      if (denied)
+        throw Object.assign(Error("workspace-denied"), {
+          code: "workspace-denied",
+          status: 403,
+          binding: denied.binding,
+        });
       throw Object.assign(Error("runtime-unavailable"), { status: response.status });
     }
     return response;
@@ -51,6 +67,14 @@ function runtimeClient(signal) {
     return "/catalog/" + id + "/versions/" + version;
   };
   return {
+    // A local fingerprint associates prior verified scope with this credential across an offline restart.
+    binding:
+      process.env.MOTHERSHIP_RESOURCE_TOKEN &&
+      createHash("sha256")
+        .update(JSON.stringify([process.env.MOTHERSHIP_RESOURCE_ORIGIN, process.env.MOTHERSHIP_RESOURCE_TOKEN]))
+        .digest("hex"),
+    instanceId: process.env.MOTHERSHIP_RESOURCE_TOKEN?.split(".")[0],
+    policy: async (body) => (await request("/policy", body)).json(),
     context: async () => (await request("/context")).json(),
     exact: async (id, version) => (await request(versionPath(id, version))).json(),
     download: (id, version) => request(versionPath(id, version) + "/download"),
@@ -82,8 +106,11 @@ export class InstallHost extends TypertRemoteService {
         return [stat.dev, stat.ino, stat.birthtimeNs].join("/");
       },
     });
-    ctx.on("plugin-manager/operation", (event) => {
-      if (!origin.getStore()) return this.installer.nativeOperation(event);
+    const wake = startPolicySync((signal) => this.installer.syncPolicy(signal), lifetime.signal);
+    ctx.on("plugin-manager/operation", async (event) => {
+      if (origin.getStore()) return;
+      await this.installer.nativeOperation(event);
+      if (event.phase === "settled") void wake();
     });
   }
   async invoke(input) {

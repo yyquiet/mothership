@@ -210,7 +210,9 @@ export function Catalog({ api, connection, actions }) {
             null,
             (result.data.rows.find((r) => r.resourceId === report.resourceId)?.name ?? "企业插件") + " · 等待重启",
           ),
-          h(actions.Continue, { installation: report, refresh }),
+          report.policy === "denied"
+            ? h("span", null, "请手动重启工作台以完成停用。")
+            : h(actions.Continue, { installation: report, refresh }),
         ),
       ),
     snapshot.versionUnavailable && h("p", { role: "status" }, "所选版本已下架或不可用，请刷新目录。"),

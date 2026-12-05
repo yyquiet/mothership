@@ -179,3 +179,35 @@ test("reopening managed details during recovery offers reconciliation for the or
   expect(detail).toContain("核对重启结果");
   expect(detail).not.toContain("关闭企业插件");
 });
+test("restored eligibility offers explicit enable and revocation waiting for restart describes active code", () => {
+  const { resultText, createInstallActions } = component("../install-actions");
+  const { Controls } = createInstallActions({}, {});
+  const installation = {
+    ...receipt,
+    userEnabled: true,
+    observed: "disabled",
+    policy: "allowed",
+    manualEnableRequired: true,
+  };
+  const restored = render(Controls, { installation });
+  expect(restored).toContain("开启企业插件");
+  expect(restored).toContain("手动开启");
+  expect(resultText({ ...installation, policy: "denied", observed: "restart-required", running: true })).toContain(
+    "当前仍在运行，需要显式重启才能完成停用",
+  );
+  expect(render(Controls, { installation: { ...installation, policy: "denied" } })).not.toContain("开启企业插件");
+});
+test("restored eligibility during a pending forced stop still explains the live process", () => {
+  const { Controls } = component("../install-actions").createInstallActions({}, {});
+  const html = render(Controls, {
+    installation: {
+      ...receipt,
+      manualEnableRequired: true,
+      policy: "allowed",
+      running: true,
+      observed: "restart-required",
+    },
+  });
+  expect(html).toContain("仍在运行");
+  expect(html).not.toContain("插件保持关闭");
+});

@@ -75,6 +75,10 @@ test.skipIf(!testUrl)(
       const response = await f.runtimeRequest("/catalog");
       expect(response.status).toBe(403);
       expect(await response.json()).toEqual({ code: "PLUGIN_WORKSPACE_DENIED" });
+      expect(await (await f.runtimeRequest("/context")).json()).toEqual({
+        code: "PLUGIN_WORKSPACE_DENIED",
+        binding: { workspaceId: f.workspace.workspaceId, instanceId: f.workspace.instanceId },
+      });
       expect((await patch(true)).status).toBe(200);
     }
   },
@@ -177,12 +181,31 @@ test("signed Host still bootstrapping or changing binding must retry without a r
     request = new Request("http://localhost", { headers: { authorization: "Bearer " + resourceKey(secret, id) } });
   const lookup = pluginRuntimeIdentity(secret, {
     runtimeIdentity: async () => null,
+    runtimeBinding: async () => {
+      throw Error("must retry bootstrap");
+    },
     runtimeScope: async () => ({ organizationId: crypto.randomUUID(), memberId: crypto.randomUUID() }),
   });
   await expect(lookup(request)).rejects.toThrow("Runtime identity not ready");
-  const missing = pluginRuntimeIdentity(secret, { runtimeIdentity: async () => null, runtimeScope: async () => null });
+  const missing = pluginRuntimeIdentity(secret, {
+    runtimeIdentity: async () => null,
+    runtimeScope: async () => null,
+    runtimeBinding: async () => null,
+  });
   expect(await missing(request)).toBe("denied");
   expect(await missing(new Request("http://localhost"))).toBeNull();
+  const binding = { instanceId: id, workspaceId: crypto.randomUUID() };
+  const denied = pluginRuntimeIdentity(secret, {
+    runtimeIdentity: async () => null,
+    runtimeScope: async () => null,
+    runtimeBinding: async (instance) => (instance === id ? binding : null),
+  });
+  expect(await denied(request)).toEqual({ denied: binding });
+  expect(
+    await denied(
+      new Request("http://localhost", { headers: { authorization: "Bearer " + resourceKey("wrong-key", id) } }),
+    ),
+  ).toBeNull();
   await expect(pluginRuntimeIdentity(secret, null)(request)).rejects.toThrow("Runtime unavailable");
 });
 

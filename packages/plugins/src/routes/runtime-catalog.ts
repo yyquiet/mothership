@@ -1,6 +1,6 @@
 import { Elysia, t, getSchemaValidator, type Static, type TSchema } from "elysia";
 import { uuid, type SystemPublicationDependencies } from "@mothership/publications";
-import { pluginPolicyLimits, type PluginWorkspaceIdentity } from "../../contracts";
+import { pluginPolicyLimits, type PluginWorkspaceDenial, type PluginWorkspaceIdentity } from "../../contracts";
 import type { receiptRepository } from "../repositories/receipts";
 import type { artifactService } from "../services/artifacts";
 import type { catalogService } from "../services/catalog";
@@ -50,8 +50,17 @@ function read<Schema extends TSchema>(schema: Schema) {
 const readPolicy = read(policy),
   readReceipt = read(receipt);
 const versionParams = t.Object({ id: uuid, versionId: uuid });
+type RuntimeBinding = NonNullable<PluginWorkspaceDenial["binding"]>;
+/** Exposes only the current target of a signed denied credential through the context route. */
+class BoundDenial extends SubmissionError {
+  constructor(readonly binding: RuntimeBinding) {
+    super(403, "PLUGIN_WORKSPACE_DENIED");
+  }
+}
 /** Null means unverified credentials. Only a proven credential with a lost binding returns denied. */
-export type ResolvePluginRuntime = (request: Request) => Promise<PluginWorkspaceIdentity | null | "denied">;
+export type ResolvePluginRuntime = (
+  request: Request,
+) => Promise<PluginWorkspaceIdentity | null | "denied" | { denied: RuntimeBinding }>;
 
 /** Runtime routes accept only the server-resolved workspace and never take a workspace ID from the caller. */
 export function runtimeCatalogRoutes(
@@ -62,28 +71,39 @@ export function runtimeCatalogRoutes(
   receipts: ReturnType<typeof receiptRepository>,
   versionOwner: (id: string) => Promise<string | undefined>,
 ) {
-  async function workspace(request: Request, expected?: PluginWorkspaceIdentity) {
+  async function workspace(request: Request, expected?: PluginWorkspaceIdentity, includeBinding = false) {
     const found = await resolve(request);
     if (!found) throw new SubmissionError(401, "invalid-runtime-credential");
+    if (found === "denied") throw new SubmissionError(403, "PLUGIN_WORKSPACE_DENIED");
+    if ("denied" in found) {
+      if (includeBinding) throw new BoundDenial(found.denied);
+      throw new SubmissionError(403, "PLUGIN_WORKSPACE_DENIED");
+    }
     if (
-      found === "denied" ||
       !(await identity.activeMember(found.organizationId, found.memberId)) ||
       (expected &&
         (Object.keys(expected) as (keyof PluginWorkspaceIdentity)[]).some((key) => expected[key] !== found[key]))
-    )
+    ) {
+      if (includeBinding) throw new BoundDenial({ workspaceId: found.workspaceId, instanceId: found.instanceId });
       throw new SubmissionError(403, "PLUGIN_WORKSPACE_DENIED");
+    }
     return found;
   }
   const path = "/api/runtime/plugins";
   const version = path + "/catalog/:id/versions/:versionId";
   return new Elysia({ name: "plugins.runtime.catalog" })
     .onError(({ code, error }) =>
-      errorResponse(code === "VALIDATION" ? new SubmissionError(422, "invalid-runtime-input") : error),
+      error instanceof BoundDenial
+        ? Response.json(
+            { code: error.code, binding: error.binding },
+            { status: 403, headers: { "Cache-Control": "no-store" } },
+          )
+        : errorResponse(code === "VALIDATION" ? new SubmissionError(422, "invalid-runtime-input") : error),
     )
     .onAfterHandle(({ set }) => {
       set.headers["cache-control"] = "no-store";
     })
-    .get(path + "/context", ({ request }) => workspace(request))
+    .get(path + "/context", ({ request }) => workspace(request, undefined, true))
     .get(path + "/catalog", async ({ request }) => {
       const scope = await workspace(request),
         rows = await catalog.current(scope);
