@@ -9,24 +9,6 @@ compose_file=compose.dependencies.yaml
 if [ "$mode" = all ]; then compose_file=compose.yaml; fi
 compose() { docker compose --env-file "$STACK_ENV" -f "$compose_file" "$@"; }
 up_dependencies() { compose up -d --wait "$@" postgres sandbox-node tool-sandbox-node sandbox-cluster model-gateway rustfs; }
-transfer_image() {
-  image="$1"
-  node="$2"
-  local_id=$(docker image inspect --format "{{.Id}}" "$image")
-  if [ "$local_id" != "${3:-$local_id}" ]; then echo "Image changed after verification" >&2; exit 1; fi
-  node_id=$(compose exec -T "$node" docker image inspect --format "{{.Id}}" "$image" 2>/dev/null || true)
-  if [ "$local_id" != "$node_id" ]; then
-    archive=$(mktemp "${TMPDIR:-/tmp}/mothership-image.XXXXXX")
-    trap 'rm -f "$archive"' EXIT HUP INT TERM
-    docker image save -o "$archive" "$image"
-    compose cp "$archive" "$node":/tmp/mothership-image.tar
-    compose exec -T "$node" docker load -i /tmp/mothership-image.tar
-    compose exec -T "$node" rm /tmp/mothership-image.tar
-    rm -f "$archive"
-    trap - EXIT HUP INT TERM
-    test "$(compose exec -T "$node" docker image inspect --format "{{.Id}}" "$image")" = "$local_id"
-  fi
-}
 configure() {
   if command -v bun >/dev/null 2>&1; then bun deploy/configure.ts "$@";
   else docker run --rm --user "$(id -u):$(id -g)" -e STACK_ENV -v "$PWD:/repo" -w /repo oven/bun:1.4.3 bun deploy/configure.ts "$@"; fi
@@ -57,8 +39,8 @@ case "$action" in
     fi
     up_dependencies
     # Transfer across the separate DinD daemon; a host image is invisible inside the node.
-    transfer_image "$dsh_image" sandbox-node "$verified_dsh"
-    transfer_image "$runner_image" tool-sandbox-node
+    scripts/transfer-node-image "$compose_file" sandbox-node "$dsh_image" "$verified_dsh" "$verified_dsh"
+    scripts/transfer-node-image "$compose_file" tool-sandbox-node "$runner_image" "$verified_dsh"
     if [ "$mode" = deps ]; then
       compose run --rm cluster-init
       compose run --rm -T rustfs-init

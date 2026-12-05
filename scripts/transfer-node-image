@@ -1,0 +1,52 @@
+#!/bin/sh
+# Import the verified local image into the selected Compose node's independent Docker daemon.
+set -eu
+cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+compose_file=${1:?Expected a Compose file}
+node=${2:?Expected a node service}
+image=${3:?Expected an image reference}
+verifier=${4:?Expected the verified DSH image ID}
+expected=${5:-}
+node_docker() { docker compose --env-file "${STACK_ENV:-deploy/private/compose.env}" -f "$compose_file" exec -T "$node" docker "$@"; }
+format='{{.Id}} {{.Os}}/{{.Architecture}}{{with index . "Variant"}}/{{.}}{{end}} {{json .RootFS.Layers}}'
+local_identity=$(docker image inspect --format "$format" "$image")
+source_id=${local_identity%% *}
+shape=${local_identity#* }
+platform=${shape%% *}
+require_source() {
+  if [ "$(docker image inspect --format '{{.Id}}' "$image")" != "$source_id" ]; then
+    echo "Image changed after verification" >&2
+    exit 1
+  fi
+}
+if [ -n "$expected" ] && [ "$source_id" != "$expected" ]; then
+  echo "Image changed after verification" >&2
+  exit 1
+fi
+if [ "$(node_docker image inspect --format "$format" "$image" 2>/dev/null || true)" = "$local_identity" ]; then
+  require_source
+  exit 0
+fi
+
+archive=$(mktemp "${TMPDIR:-/tmp}/mothership-image.XXXXXXXX")
+trap 'rm -f "$archive"' EXIT
+trap 'exit 1' HUP INT TERM
+# Modern stores resolve an immutable index to a platform manifest. Classic stores use the configuration ID.
+if selected=$(docker image inspect --platform "$platform" --format '{{.Id}}' "$source_id" 2>/dev/null); then
+  docker image save --platform "$platform" -o "$archive" "$image"
+else
+  selected=$source_id
+  docker image save -o "$archive" "$image"
+fi
+config=$(docker run --rm --pull never --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --user "$(id -u):$(id -g)" --entrypoint node \
+  -v "$archive:/image.tar:ro" -v "$PWD/deploy/image-archive-id.mjs:/verify.mjs:ro" \
+  "$verifier" /verify.mjs /image.tar "$selected" "$shape")
+require_source
+node_docker image load < "$archive"
+received=$(node_docker image inspect --format "$format" "$image")
+case "$received" in
+  "$local_identity"|"$selected $shape"|"$config $shape") ;;
+  *) echo "Node image configuration, platform or ordered layers differ from the verified archive" >&2; exit 1 ;;
+esac
+require_source
