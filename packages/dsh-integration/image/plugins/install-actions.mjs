@@ -17,6 +17,7 @@ const phases = {
   done: "已收到工作台回执",
 };
 const reasons = {
+  "stale-operation": "授权状态已变化，请刷新后重新操作。",
   "runtime-unavailable": "平台暂时不可用，请稍后重试。",
   "receipt-pending": "工作台操作已记录，回报暂未确认。请重试以同步回执。",
   "personal-conflict": "同名插件属于个人安装，无法替换。",
@@ -42,6 +43,31 @@ function resultText(row) {
       "请手动重启工作台以应用更改。"
     );
   return installationStatus(row);
+}
+
+/** Keep an interrupted member toggle bound to its observed workspace, version, direction and revocation epoch. */
+export function createMemberToggle(invoke) {
+  let pending;
+  return async (row) => {
+    const enabled = row.manualEnableRequired || !row.userEnabled;
+    const selection = {
+      resourceId: row.resourceId,
+      versionId: row.versionId,
+      enabled,
+      ...(enabled && { enableEpoch: row.enableEpoch === undefined ? 0 : row.enableEpoch }),
+    };
+    const key = JSON.stringify([row.workspaceId, selection]);
+    if (pending?.key !== key) pending = { key, input: { ...selection, operationId: crypto.randomUUID() } };
+    try {
+      const result = await invoke("toggle", pending.input);
+      pending = undefined;
+      return result;
+    } catch (error) {
+      if (error?.error && !["runtime-unavailable", "receipt-pending", "outcome-unknown", "busy"].includes(error.error))
+        pending = undefined;
+      throw error;
+    }
+  };
 }
 
 /** Binds every native call to the verified browser handoff captured for this contribution. */
@@ -96,6 +122,7 @@ export function createInstallActions(connection, api) {
     );
   }
   function Controls({ installation, refresh }) {
+    const [memberToggle] = useState(() => createMemberToggle(invoke));
     const [row, setRow] = useState(installation),
       [error, setError] = useState(""),
       [busy, setBusy] = useState(false);
@@ -108,14 +135,7 @@ export function createInstallActions(connection, api) {
       setBusy(true);
       setError("");
       try {
-        setRow(
-          await invoke("toggle", {
-            resourceId: row.resourceId,
-            versionId: row.versionId,
-            enabled: row.manualEnableRequired || !row.userEnabled,
-            operationId: crypto.randomUUID(),
-          }),
-        );
+        setRow(await memberToggle(row));
         void refresh();
       } catch (e) {
         setError(installationError(e.error));

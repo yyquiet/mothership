@@ -67,9 +67,22 @@ async function readRuntime(read) {
   }
 }
 
-/** Remember the operation which predates a required fresh member enable, including legacy held rows. */
-function holdDisabled(row) {
-  row.holdAfterOperationId ??= row.operationId;
+const maxEnableEpoch = 2147483647;
+const validEnableEpoch = (epoch) => Number.isInteger(epoch) && epoch >= 0 && epoch <= maxEnableEpoch;
+
+/** Legacy held installations need a fresh projection before a new enable can be accepted. */
+function enableEpoch(row) {
+  return row?.enableEpoch === undefined ? (row?.manualEnableRequired ? 1 : 0) : row.enableEpoch;
+}
+
+/** Invalidate all earlier enable requests once per revocation, even when a previous hold never cleared. */
+function holdDisabled(row, previousPolicy) {
+  const current = enableEpoch(row);
+  if (previousPolicy !== "denied" || !row.manualEnableRequired) {
+    // Exhaustion must keep the installation closed rather than wrap and reuse an old epoch.
+    row.enableEpoch = validEnableEpoch(current) && current < maxEnableEpoch ? current + 1 : null;
+    row.holdAfterOperationId = row.operationId;
+  } else row.enableEpoch = current;
   row.manualEnableRequired = true;
 }
 
@@ -91,6 +104,7 @@ function output(row) {
     phase: row.phase,
     running: row.running,
     manualEnableRequired: row.manualEnableRequired === true,
+    enableEpoch: enableEpoch(row),
     recovering: row.recovering === true,
     native: row.native,
     reason: row.reason,
@@ -251,8 +265,8 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       exact = await readRuntime(() => runtime.exact(row.resourceId, bundle.versionId));
     } catch (error) {
       if (error.status === 404 && error.code === "version-unavailable" && row.active?.versionId === bundle.versionId) {
+        holdDisabled(row, row.policy);
         row.policy = "denied";
-        holdDisabled(row);
       }
       throw error;
     }
@@ -455,6 +469,9 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     if (
       !validId(input?.operationId) ||
       !validId(input?.resourceId) ||
+      (mode === "toggle" &&
+        input.enableEpoch !== undefined &&
+        (!input.enabled || !validEnableEpoch(input.enableEpoch))) ||
       (mode !== "resume" &&
         (!validId(input?.versionId) ||
           (mode === "install" ? !validDigest(input.sha256) : typeof input.enabled !== "boolean")))
@@ -467,22 +484,39 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       const workspaceId = await scope();
       let row = await load(input.resourceId, workspaceId);
       const previousOp = row?.operationId === input.operationId;
-      if (row?.manualEnableRequired) {
-        holdDisabled(row);
-        if (!previousOp && row.holdAfterOperationId === input.operationId) fail("stale-operation");
-      }
+      if (row?.manualEnableRequired && !previousOp && row.holdAfterOperationId === input.operationId)
+        fail("stale-operation");
       if (mode === "resume") {
         if (!previousOp) fail("reconcile-required");
-        const recoveryInProgress = row.recovering && row.phase !== "failed";
-        if (!recoveryInProgress && !["waiting-restart", "uncertain", "restored", "done"].includes(row.phase))
-          fail("reconcile-required");
         const [savedMode, versionId, value] = JSON.parse(row.signature);
+        const recoveryInProgress = row.recovering && row.phase !== "failed";
+        const interruptedEnable =
+          savedMode === "toggle" &&
+          value === true &&
+          (row.phase === "checking" ||
+            row.phase === "activating" ||
+            (row.phase === "failed" && row.reason === "runtime-unavailable"));
+        if (
+          !recoveryInProgress &&
+          !interruptedEnable &&
+          !["waiting-restart", "uncertain", "restored", "done"].includes(row.phase)
+        )
+          fail("reconcile-required");
         mode = savedMode;
-        input = { ...input, versionId, ...(mode === "install" ? { sha256: value } : { enabled: value }) };
+        input = {
+          ...input,
+          versionId,
+          ...(mode === "install" ? { sha256: value } : { enabled: value, enableEpoch: row.operationEnableEpoch }),
+        };
       }
       const signature = JSON.stringify([mode, input.versionId, mode === "install" ? input.sha256 : input.enabled]);
       if (previousOp && row.signature !== signature) fail("operation-conflict");
-      if (previousOp && mode === "toggle" && input.enabled && row.manualEnableRequired) {
+      const enabling = mode === "toggle" && input.enabled;
+      const startedEpoch = previousOp ? (row.operationEnableEpoch ?? 0) : (input.enableEpoch ?? 0);
+      if (previousOp && enabling && input.enableEpoch !== undefined && input.enableEpoch !== startedEpoch)
+        fail("operation-conflict");
+      if (enabling && startedEpoch !== enableEpoch(row)) {
+        if (!previousOp) fail("stale-operation");
         // Checking a superseded enable only observes the native result. It never grants a fresh enable intent.
         if (row.active?.versionId !== input.versionId) fail("not-managed");
         const { observed, running, phase } = row;
@@ -492,6 +526,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
         await report(row);
         return output(row);
       }
+      if (enabling && row?.manualEnableRequired && row.policy !== "allowed") fail("version-unavailable");
       const interrupted =
         row?.signature === signature &&
         (row.recovering || (!!row.target && !["done", "failed", "restored"].includes(row.phase)));
@@ -543,6 +578,10 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           row.target = null;
         }
         row.operationId = input.operationId;
+        if (enabling) {
+          row.enableEpoch = enableEpoch(row);
+          row.operationEnableEpoch = startedEpoch;
+        } else delete row.operationEnableEpoch;
         row.signature = signature;
         row.reason = null;
         await save(row, "checking");
@@ -649,7 +688,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
         }
       }
       const wasHeld = row.manualEnableRequired === true;
-      if (row.policy === "denied") holdDisabled(row);
+      if (row.policy === "denied") holdDisabled(row, previousPolicy);
       try {
         const pkg = await getPackage(row.active.packageName);
         fenced();

@@ -603,7 +603,12 @@ test("synchronizes the installed exact version, retains intent and corrects a kn
   expect((await f.lastReport()).generation).toBeGreaterThan(denied.generation);
   expect(f.source()).toBe(source);
   expect(await f.service.resolveManaged(f.packageName)).toMatchObject({ manualEnableRequired: true });
-  await f.service.setEnabled({ ...v, enabled: true, operationId: randomUUID() });
+  await f.service.setEnabled({
+    ...v,
+    enabled: true,
+    operationId: randomUUID(),
+    enableEpoch: (await f.service.resolveManaged(f.packageName)).enableEpoch,
+  });
   expect(await f.lastReport()).toMatchObject({ policy: "allowed", observed: "running", userEnabled: true });
 });
 test("policy disabling reports an active native fiber until an explicit process restart", async () => {
@@ -755,7 +760,13 @@ test("a pre-revocation pending enable can only observe after reboot, until a fre
   await next.setEnabled({ ...version, enabled: false, operationId: randomUUID() });
   await expect(next.setEnabled(earlier)).rejects.toThrow("stale-operation");
   expect(f.calls).toHaveLength(callsBefore);
-  expect(await next.setEnabled({ ...earlier, operationId: randomUUID() })).toMatchObject({
+  expect(
+    await next.setEnabled({
+      ...earlier,
+      operationId: randomUUID(),
+      enableEpoch: (await next.resolveManaged(f.packageName)).enableEpoch,
+    }),
+  ).toMatchObject({
     manualEnableRequired: false,
     observed: "running",
   });
@@ -875,4 +886,112 @@ test("pending delivery coalesces superseded observations and eventually reports 
   } finally {
     release.resolve();
   }
+});
+
+/** Restore eligibility without changing the held native selection. */
+async function reauthorizedFixture() {
+  const f = await fixture(),
+    v = f.publish();
+  await f.service.install(v);
+  async function verdict(allowed) {
+    f.policyReply = (req) => answer(req, allowed);
+    await f.service.syncPolicy();
+  }
+  await verdict(false);
+  await verdict(true);
+  const current = () => f.service.resolveManaged(f.packageName);
+  const start = async () => ({
+    ...v,
+    operationId: randomUUID(),
+    enabled: true,
+    enableEpoch: (await current()).enableEpoch,
+  });
+  return { f, v, verdict, current, start };
+}
+test.each([
+  ["503", "replay"],
+  ["503", "resume"],
+  ["checking", "replay"],
+  ["checking", "resume"],
+])("a fresh enable interrupted at %s survives %s with its original operation epoch", async (point, retry) => {
+  const { f, start } = await reauthorizedFixture(),
+    b = await start();
+  const original = f.ledger.save;
+  if (point === "checking") {
+    f.ledger.save = async (row) => {
+      await original(row);
+      if (row.phase === "checking") throw Error("simulated process exit");
+    };
+  } else
+    f.beforeExact = () => {
+      throw Object.assign(Error("temporary"), { status: 503 });
+    };
+  await expect(f.service.setEnabled(b)).rejects.toThrow();
+  f.ledger.save = original;
+  const before = [...f.calls];
+  const boot = f.reboot();
+  const result =
+    retry === "resume"
+      ? await boot.resume({ resourceId: b.resourceId, operationId: b.operationId })
+      : await boot.setEnabled(b);
+  expect(result).toMatchObject({ operationId: b.operationId, observed: "running", manualEnableRequired: false });
+  expect(f.calls).toEqual([...before, "on"]);
+});
+test("a later revocation invalidates an interrupted enable, including after another operation replaced it", async () => {
+  const { f, v, start, verdict } = await reauthorizedFixture(),
+    b = await start();
+  f.beforeExact = () => {
+    throw Object.assign(Error("temporary"), { status: 503 });
+  };
+  await expect(f.service.setEnabled(b)).rejects.toThrow();
+  await verdict(false);
+  await verdict(true);
+  expect(await f.reboot().resume({ resourceId: b.resourceId, operationId: b.operationId })).toMatchObject({
+    observed: "disabled",
+    manualEnableRequired: true,
+  });
+  await f.service.setEnabled({ ...v, enabled: false, operationId: randomUUID() });
+  const boot = f.reboot(),
+    before = [...f.calls];
+  await expect(boot.setEnabled(b)).rejects.toThrow("stale-operation");
+  await expect(boot.setEnabled({ ...b, operationId: randomUUID() })).rejects.toThrow("stale-operation");
+  expect(f.calls).toEqual(before);
+  const d = await start();
+  expect(d.enableEpoch).toBeGreaterThan(b.enableEpoch);
+  expect(await boot.setEnabled(d)).toMatchObject({ observed: "running", manualEnableRequired: false });
+});
+test("held enable validates its bounded epoch and a missing legacy epoch cannot release the hold", async () => {
+  const { f, current, start } = await reauthorizedFixture(),
+    b = await start();
+  for (const enableEpoch of [-1, 0.5, 2147483648, "1", null]) {
+    await expect(f.service.setEnabled({ ...b, enableEpoch, operationId: randomUUID() })).rejects.toThrow(
+      "invalid-request",
+    );
+  }
+  await expect(f.service.setEnabled({ ...b, enableEpoch: undefined })).rejects.toThrow("stale-operation");
+  f.beforeExact = () => {
+    throw Object.assign(Error("temporary"), { status: 503 });
+  };
+  await expect(f.service.setEnabled(b)).rejects.toThrow("runtime-unavailable");
+  const old = await f.ledger.get(f.resourceId);
+  delete old.enableEpoch;
+  delete old.operationEnableEpoch;
+  delete old.holdAfterOperationId;
+  await f.ledger.save(old);
+  const before = [...f.calls];
+  expect(await f.reboot().resume({ resourceId: b.resourceId, operationId: b.operationId })).toMatchObject({
+    observed: "disabled",
+    manualEnableRequired: true,
+  });
+  await expect(f.reboot().setEnabled({ ...b, operationId: randomUUID(), enableEpoch: undefined })).rejects.toThrow(
+    "stale-operation",
+  );
+  expect(f.calls).toEqual(before);
+  expect((await current()).enableEpoch).toBeGreaterThan(0);
+  expect(await f.reboot().setEnabled(await start())).toMatchObject({
+    observed: "running",
+    manualEnableRequired: false,
+  });
+  await f.service.setEnabled({ ...b, operationId: randomUUID(), enabled: false, enableEpoch: undefined });
+  await expect(f.service.setEnabled({ ...b, enableEpoch: undefined })).rejects.toThrow("stale-operation");
 });

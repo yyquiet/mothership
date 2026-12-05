@@ -211,3 +211,30 @@ test("restored eligibility during a pending forced stop still explains the live 
   expect(html).toContain("仍在运行");
   expect(html).not.toContain("插件保持关闭");
 });
+
+test("member enable retries echo the observed epoch with the same ID, and a later grant needs a new click identity", async () => {
+  const { createMemberToggle } = component("../install-actions");
+  expect(typeof createMemberToggle).toBe("function");
+  const requests = [];
+  const toggle = createMemberToggle(async (method, input) => {
+    requests.push({ method, ...input });
+    if (requests.length !== 3) throw { error: "runtime-unavailable", status: 503 };
+    return { ...receipt, observed: "running" };
+  });
+  const held = {
+    ...receipt,
+    workspaceId: "workspace",
+    policy: "allowed",
+    userEnabled: false,
+    observed: "disabled",
+    manualEnableRequired: true,
+    enableEpoch: 3,
+  };
+  await expect(toggle(held)).rejects.toMatchObject({ status: 503 });
+  await expect(toggle({ ...held, generation: 41 })).rejects.toMatchObject({ status: 503 });
+  expect(requests[1]).toEqual(requests[0]);
+  expect(requests[1]).toMatchObject({ enabled: true, enableEpoch: 3, versionId: held.versionId });
+  expect(await toggle({ ...held, enableEpoch: 4 })).toMatchObject({ observed: "running" });
+  expect(requests[2].operationId).not.toBe(requests[0].operationId);
+  expect(requests[2].enableEpoch).toBe(4);
+});
