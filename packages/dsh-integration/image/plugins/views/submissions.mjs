@@ -1,5 +1,5 @@
 import { createElement as h, useLayoutEffect, useRef, useState } from "react";
-import { Button, Dialog, Feedback, pluginDate, useMarketView } from "../view.mjs";
+import { Button, Dialog, Empty, Feedback, pluginDate, useMarketView } from "../view.mjs";
 
 const statuses = { pending: "待审核", published: "已发布", rejected: "已驳回", withdrawn: "已撤回" };
 
@@ -97,17 +97,17 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
       : h(
           "div",
           null,
-          h("div", { className: "mp-tools" }, h("h3", null, "投稿记录"), h(Button, { onClick: refresh }, "刷新")),
-          !list.data.length && h("p", { className: "mp-feedback" }, "暂无投稿记录。"),
-          list.data.map((row) =>
+          h("div", { className: "mp-section-heading" }, h("h2", { className: "mp-section-title" }, "我的投稿记录"), h(Button, { onClick: refresh }, "刷新")),
+          !list.data.length && h(Empty, { title: "还没有新的投稿", glyph: "↥" }, "选择已构建的项目，提交首个待审版本。"),
+          !!list.data.length && h("div", { className: "mp-card mp-record-list" }, ...list.data.map((row) =>
             h(
               "article",
               { key: row.id, className: "mp-record" },
-              h("div", null, h("strong", null, row.name), h("p", null, row.packageName, " · v", row.packageVersion)),
-              h("span", null, statuses[row.status]),
-              h(Button, { onClick: () => open(row.id) }, "查看投稿"),
+              h("div", { className: "mp-record-summary" }, h("strong", null, row.name), h("p", null, row.packageName, " · v", row.packageVersion), h("p", null, pluginDate(row.submittedAt, true))),
+              h("span", { className: "mp-tag mp-tag-" + ({ pending: "warning", published: "success", rejected: "error" }[row.status] ?? "default") }, statuses[row.status]),
+              h(Button, { link: true, onClick: () => open(row.id) }, "查看投稿"),
             ),
-          ),
+          )),
         ),
     id &&
       list?.status === "ready" &&

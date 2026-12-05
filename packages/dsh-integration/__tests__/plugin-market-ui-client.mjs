@@ -1,0 +1,54 @@
+import { createElement as h, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { AuthorForm } from "../image/plugins/views/author.mjs";
+import { Submissions } from "../image/plugins/views/submissions.mjs";
+import { Catalog } from "../image/plugins/views/catalog.mjs";
+import { marketStyles } from "../image/plugins/styles.mjs";
+
+const parameters = new URLSearchParams(location.search);
+const id = "10000000-0000-4000-8000-000000000001";
+const versionId = "20000000-0000-4000-8000-000000000001";
+const preview = {
+  projectId: "weekly", name: "工作周报助手", packageName: "@team/weekly-helper", packageVersion: "1.1.0",
+  dshRange: ">=0.2.2-rc.5 <0.3.0", size: 2516582, sha256: "a".repeat(64),
+  files: [{ path: "package.json", size: 384 }, { path: "cordis.patch.yml", size: 220 }, { path: "dist/host.mjs", size: 2097152 }, { path: "dist/client.js", size: 262144 }],
+};
+const row = { resourceId: id, versionId, current: true, reason: "allowed", name: preview.name, packageName: preview.packageName,
+  packageVersion: preview.packageVersion, publishedAt: "2026-12-05T06:00:00Z", notes: "增加 Markdown 导出操作，优化长标题换行。",
+  definition: { sha256: preview.sha256, description: "按项目整理本周进展、问题与下周计划，生成可分享的工作周报。", dshRange: preview.dshRange, bundledDependencies: [] } };
+const records = parameters.has("records") ? ["pending", "published", "rejected", "withdrawn"].map((status, i) => ({
+  ...row, id: "40000000-0000-4000-8000-00000000000" + i, packageVersion: "1.0." + i,
+  submittedAt: row.publishedAt, status, revision: 1, reason: status === "rejected" ? "请补充新增功能的使用说明。" : null,
+})) : [];
+const api = {
+  currentBinding: () => "visual-fixture",
+  submissions: async () => records,
+  submission: async id => records.find(row => row.id === id),
+  target: async () => ({ resourceId: null, highest: null }),
+  catalog: async () => parameters.has("empty") ? [] : [row],
+  installed: async () => [],
+  version: async () => row,
+  history: async () => [row, { ...row, versionId: "20000000-0000-4000-8000-000000000002", packageVersion: "1.0.0", current: false, notes: "首个发布版本。" }],
+};
+const connection = { generation: { getSnapshot: () => true, subscribe: () => () => {} } };
+let memory = {};
+const draft = { get: () => memory, clear: () => { memory = {}; } };
+const remote = async method => {
+  if (method === "limits") return { compressedBytes: 104857600, unpackedBytes: 268435456, fileBytes: 52428800, files: 5000 };
+  if (method === "projects") return parameters.has("empty") ? [] : [{ id: "weekly", label: "工作周报助手", location: "/data/workspace/weekly-helper" }];
+  if (method === "preview") return preview;
+  throw Error("Visual fixture does not upload or install packages");
+};
+function PreviewAuthor(props) { return h(AuthorForm, { ...props, remote }); }
+function App() {
+  const [tab, setTab] = useState(parameters.get("tab") ?? "submissions");
+  return h("div", null,
+    h("nav", { className: "preview-tabs", "aria-label": "扩展内容预览" }, ...[["catalog", "企业插件"], ["submissions", "我的投稿"]].map(([id, label]) =>
+      h("button", { key: id, "aria-pressed": id === tab, onClick: () => setTab(id) }, label))),
+    tab === "catalog" ? h(Catalog, { api, connection, actions: { install: async () => { throw Error("Visual preview only"); } } })
+      : h(Submissions, { api, connection, AuthorForm: PreviewAuthor, authorDraft: draft }));
+}
+const style = document.createElement("style");
+style.textContent = marketStyles;
+document.head.append(style);
+createRoot(document.querySelector("#app")).render(h(App));

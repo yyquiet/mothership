@@ -1,6 +1,6 @@
 import { createElement as h, useCallback, useLayoutEffect, useState } from "react";
 import { ResourceIcon } from "../../resources/view.mjs";
-import { Button, Dialog, Feedback, installationStatus, pluginDate, reasonLabel, useMarketView } from "../view.mjs";
+import { Button, Dialog, Empty, Feedback, installationStatus, pluginDate, reasonLabel, useMarketView } from "../view.mjs";
 
 import { InstallConfirm, installedVersion } from "./confirm.mjs";
 
@@ -181,7 +181,7 @@ export function Catalog({ api, connection, actions }) {
     { className: "ms-plugin-market" },
     h(
       "div",
-      { className: "mp-tools" },
+      { className: "mp-tools mp-toolbar" },
       h(
         "label",
         null,
@@ -207,16 +207,17 @@ export function Catalog({ api, connection, actions }) {
           h(
             "div",
             { className: "mp-heading" },
-            h("span", { className: "mp-icon" }, h(ResourceIcon, { name: "layers" })),
+            h("span", { className: "mp-icon" }, h(ResourceIcon, { name: "layers", size: 25 })),
             h("div", null, h("h3", null, row.name), h("div", { className: "mp-package" }, row.packageName)),
+            h("span", { className: "mp-tag mp-tag-success" }, installedVersion(receipt(row.resourceId)) === row.versionId ? "已安装" : installedVersion(receipt(row.resourceId)) ? "有新版本" : "企业审核"),
           ),
-          h("p", null, row.definition.description),
-          h("small", null, "v", row.packageVersion, " · DSH ", row.definition.dshRange),
+          h("p", { className: "mp-description" }, row.definition.description),
+          h("div", { className: "mp-meta" }, h("span", null, "v", row.packageVersion), h("span", null, "兼容 DSH ", row.definition.dshRange)),
+          h("p", { className: "mp-receipt" }, receiptLabel(row, receipt(row.resourceId))),
           h(
             "div",
             { className: "mp-foot" },
-            h("span", null, receiptLabel(row, receipt(row.resourceId))),
-            h(Button, { onClick: () => setItem(row) }, "查看详情"),
+            h(Button, { link: true, onClick: () => setItem(row) }, "查看详情"),
             actions?.install &&
               !receipt(row.resourceId)?.resumable &&
               installedVersion(receipt(row.resourceId)) !== row.versionId &&
@@ -251,8 +252,9 @@ export function Catalog({ api, connection, actions }) {
         ),
       ),
     snapshot.versionUnavailable && h("p", { role: "status" }, "所选版本已下架或不可用，请刷新目录。"),
-    !rows.length &&
-      h("p", { className: "mp-feedback" }, search ? "没有匹配的企业插件。" : "当前工作台暂无可用企业插件。"),
+    !rows.length && h(Empty, { title: search ? "没有匹配的插件" : "暂无可安装的企业插件" },
+      search ? "没有匹配的企业插件，换一个关键词试试。" : "当前工作台暂无可用企业插件。仅展示当前组织获授权、已上架且版本可用的插件。"),
+    h("p", { className: "mp-legend" }, "来自企业插件中心。安装与激活前会再次检查当前组织和版本权限。"),
     installTarget &&
       h(InstallConfirm, {
         api,

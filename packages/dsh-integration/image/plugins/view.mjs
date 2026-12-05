@@ -45,12 +45,24 @@ export function Feedback({ result, denied, retry }) {
 }
 
 /** Button within the scoped market surface. */
-export function Button({ children, primary, ...props }) {
-  return h("button", { type: "button", className: primary ? "mp-primary" : undefined, ...props }, children);
+export function Button({ children, primary, link, className = "", ...props }) {
+  return h("button", { type: "button", className: [primary && "mp-primary", link && "mp-link", className].filter(Boolean).join(" "), ...props }, children);
+}
+
+/** Informational guidance within the enterprise extension's existing theme. */
+export function Notice({ title, children }) {
+  return h("div", { className: "mp-notice" }, h(ResourceIcon, { name: "info", size: 18 }),
+    h("div", null, h("strong", null, title), children && h("p", null, children)));
+}
+
+/** Empty content keeps the same visual hierarchy as the confirmed prototype. */
+export function Empty({ title, children, glyph = "◇" }) {
+  return h("div", { className: "mp-empty", role: "status" }, h("div", { className: "mp-empty-glyph", "aria-hidden": true }, glyph),
+    h("h3", null, title), children && h("p", null, children));
 }
 
 /** Accessible native modal with built-in focus restoration, focus trap and Escape handling. */
-export function Dialog({ title, close, busy, confirm, children, footer }) {
+export function Dialog({ title, subtitle, close, busy, confirm, children, footer }) {
   const ref = useRef(null);
   useLayoutEffect(() => {
     const node = ref.current;
@@ -85,7 +97,7 @@ export function Dialog({ title, close, busy, confirm, children, footer }) {
       h(
         "header",
         null,
-        h("h2", null, title),
+        h("div", { className: "mp-dialog-heading" }, h("h2", null, title), subtitle && h("p", null, subtitle)),
         h(Button, { disabled: busy, onClick: close, "aria-label": "关闭" }, h(ResourceIcon, { name: "close" })),
       ),
       h("section", { className: "mp-body" }, children),

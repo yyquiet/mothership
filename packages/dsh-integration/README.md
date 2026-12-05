@@ -162,3 +162,5 @@ Host 启动时、外部原生管理操作结束后，以及默认每 5 秒，复
 工作台先将本轮策略决定应用到本地并持久保存，再通过独立的有界队列回报原生运行观察。热应用被覆盖时 Host 重试停用；原生管理器要求重启且插件仍在运行时，详情会提示成员显式重启。重启后 Host 重新核对实际组件和生效开关。此机制管理企业插件在该工作台中的受管安装；成员自行复制的代码仍属于其本地执行环境。
 
 从仓库根目录设置专用的 `MOTHERSHIP_TEST_DATABASE_URL` 后运行 `bun app/server/workbench/__tests__/plugin-center.preview.ts`，可从控制台进入两个独立组织的空工作台。夹具另提供平台管理员自己的成员工作台，以及同一普通作者在另一个组织的工作台。作者在「我的投稿」选择 `weekly-report` 发布首版，`weekly-update` 提供激活失败的升级候选，`weekly-fixed` 提供后续可运行版本。三个目录均为预览专用的已构建项目。预览每次构建新标签；升级固定 DSH 时还需重跑原生 Plugin Manager 探针、重导出镜像兼容目录，并核对由 Host 动态注册的 Client 与其提供方。当前 web profile 的浏览目录 Client 依赖 auto picker Host。
+
+只调整扩展界面时，可运行 `bun packages/dsh-integration/__tests__/plugin-market-ui.preview.ts`，在 `http://127.0.0.1:4195` 对照真实展示组件。`?theme=dark` 切换深色，`?empty=1` 展示空项目，`?records=1` 展示投稿记录。该夹具使用共享主题和隔离数据，不连接平台、不执行投稿或安装；原生插槽与实际运行仍由上述 DSH 镜像探针验证。

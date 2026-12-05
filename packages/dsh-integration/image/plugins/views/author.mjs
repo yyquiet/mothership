@@ -1,7 +1,9 @@
 import { publicPluginLocation } from "@mothership/plugins/sensitive-path";
 import { createElement as h, useLayoutEffect, useRef, useState } from "react";
 import { comparePluginVersions } from "@mothership/plugins/version";
-import { Button, Dialog } from "../view.mjs";
+import { Button, Dialog, Empty, Notice } from "../view.mjs";
+import { ResourceIcon } from "../../resources/view.mjs";
+import { formatPluginSize } from "../format.mjs";
 import { createSubmissionAttempt, settleHiddenAuthorAttempt } from "../author-attempt.mjs";
 
 const errors = {
@@ -39,7 +41,7 @@ function facts(row) {
     h("dt", null, "DSH 兼容范围"),
     h("dd", null, row.dshRange),
     h("dt", null, "归档大小"),
-    h("dd", null, row.size, " 字节"),
+    h("dd", null, formatPluginSize(row.size)),
     h("dt", null, "SHA-256"),
     h("dd", { className: "mp-hash" }, row.sha256),
   );
@@ -161,7 +163,6 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
       signal.throwIfAborted();
       list(rows);
       setLimits(policy);
-      if (!rows.length) report("工作台中没有可选项目。");
     });
   }
   async function resolveTarget(preview, signal) {
@@ -253,17 +254,21 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
   return h(
     "div",
     { className: "mp-author" },
-    h("h3", null, "提交新版本"),
+    h(Notice, { title: "从自己的 DSH 提交原生插件" }, "构建由作者在工作台完成；提交后冻结内容，每个版本都需要平台管理员审核。"),
+    h("h2", { className: "mp-section-title" }, "提交新版本"),
     h(
       "div",
       { className: "mp-card" },
       h(
         "div",
-        { className: "mp-tools" },
-        h("strong", null, shown ? shown.name : "选择已构建的插件项目"),
+        { className: "mp-project" },
+        h("span", { className: "mp-project-icon" }, h(ResourceIcon, { name: "layers", size: 28 })),
+        h("div", { className: "mp-project-summary" },
+          h("strong", null, shown ? shown.name + " · 已构建项目" : "选择已构建的插件项目"),
+          h("small", null, pending ? "当前版本待审核，可先撤回再修改。" : "选择工作台中的插件目录，预览实际发布文件")),
         h(Button, { onClick: openPicker }, chosen ? "查看 / 重新选择" : "选择项目"),
       ),
-      h("p", null, pending ? "当前版本待审核，可先撤回再修改。" : "选择工作台中的插件目录，预览实际发布文件。"),
+      chosen && h("div", { className: "mp-checks" }, ...["原生 bundle 声明", "运行依赖已随包", "不执行安装脚本"].map(text => h("span", { key: text }, "✓ ", text))),
       h(
         "div",
         { className: "mp-author-grid" },
@@ -274,15 +279,17 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
           h("input", {
             value: pending?.name ?? name,
             disabled: !!pending || !chosen,
+            placeholder: "选择项目后填写插件名称",
             onChange: (e) => setName(e.target.value),
           }),
         ),
-        h("label", null, "包内版本", h("input", { readOnly: true, value: shown?.packageVersion ?? "" })),
+        h("label", null, "包内版本", h("input", { readOnly: true, value: shown?.packageVersion ?? "", placeholder: "选择项目后自动读取" }),
+          h("small", { className: "mp-help" }, "从所选项目的 package.json 读取")),
         h(
           "label",
           { className: "mp-wide" },
           "原生包名",
-          h("input", { readOnly: true, value: shown?.packageName ?? "" }),
+          h("input", { className: "mp-mono", readOnly: true, value: shown?.packageName ?? "", placeholder: "选择项目后自动读取" }),
         ),
         h(
           "label",
@@ -294,6 +301,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
             placeholder: "说明功能变化、兼容性和使用影响",
             onChange: (e) => setNotes(e.target.value),
           }),
+          h("small", { className: "mp-help" }, "与待审版本一起冻结，最多 2,000 字符。"),
         ),
       ),
       !pending && textError && h("p", { role: "alert" }, textError),
@@ -301,7 +309,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
       h(
         "div",
         { className: "mp-foot" },
-        h("small", null, "包、依赖和更新说明将随投稿冻结。"),
+        h("small", null, pending ? "当前已有待审投稿，可先撤回再修改。" : "上传后平台重新检查实际包及其摘要。"),
         h(
           Button,
           {
@@ -318,6 +326,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
         Dialog,
         {
           title: "选择已构建项目",
+          subtitle: "发布前检查实际文件，不在此执行构建脚本",
           close: closePicker,
           busy: false,
           footer: [
@@ -335,39 +344,39 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
             h(Button, { key: "pick", primary: true, disabled: busy || !candidate, onClick: pick }, "使用这个项目"),
           ],
         },
-        h("p", null, "发布前检查实际文件。构建由作者在工作台完成。"),
         limits &&
           h(
-            "p",
-            null,
-            "投稿上限 · 压缩 ",
-            limits.compressedBytes,
-            " B · 解包 ",
-            limits.unpackedBytes,
-            " B · 单文件 ",
-            limits.fileBytes,
-            " B · 文件数 ",
-            limits.files,
+            "section", { className: "mp-limit-section", "aria-label": "投稿限制" },
+            h("h3", null, "投稿限制"),
+            h("dl", { className: "mp-limits" }, ...[
+              ["压缩包", formatPluginSize(limits.compressedBytes)],
+              ["解压后", formatPluginSize(limits.unpackedBytes)],
+              ["单文件", formatPluginSize(limits.fileBytes)],
+              ["文件数量", limits.files.toLocaleString("zh-CN") + " 个"],
+            ].map(([label, value]) => h("div", { key: label }, h("dt", null, label), h("dd", null, value)))),
           ),
         h(
           "div",
           { className: "mp-projects" },
           projects.map((p) =>
-            h(Button, { key: p.id, disabled: busy, onClick: () => checkProject(p.id) }, p.label, " · ", p.location),
+            h(Button, { key: p.id, className: "mp-project-option", disabled: busy, onClick: () => checkProject(p.id) },
+              h(ResourceIcon, { name: "layers", size: 22 }),
+              h("span", null, h("strong", null, p.label), h("small", null, p.location))),
           ),
         ),
         busy && h("p", { role: "status" }, "正在检查项目…"),
+        !busy && !projects.length && !error && h(Empty, { title: "工作台中没有可选项目", glyph: "▧" }, "先在工作台中准备并构建插件项目，再重新打开此窗口选择。"),
         candidate &&
           h(
             "section",
             null,
-            h("h3", null, "发布文件预览"),
+            h("h3", { className: "mp-section-title" }, "发布文件预览"),
             facts(candidate),
             h(
               "ul",
               { className: "mp-files" },
               candidate.files.map((f) =>
-                h("li", { key: f.path }, h("code", null, f.path), h("small", null, f.size, " B")),
+                h("li", { key: f.path }, h("code", null, f.path), h("small", null, formatPluginSize(f.size))),
               ),
             ),
             h("p", null, "✓ 原生 bundle 与兼容声明\n✓ 运行依赖已随包\n✓ 无需执行安装脚本"),
