@@ -69,6 +69,7 @@ export async function catalogFixture(
       compatibility: pluginCompatibility,
       identity: fixture.identity,
       verifyUploadProof: async () => false,
+      lockReceiptWorkspace: fixture.identity.lockActiveWorkbenchMember,
       resolveRuntime: async () => {
         if (!available) throw Error("offline");
         return runtime;

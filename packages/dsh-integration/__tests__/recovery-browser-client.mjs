@@ -23,10 +23,56 @@ const row = {
   workspaceId: crypto.randomUUID(),
   resourceId: crypto.randomUUID(),
   versionId: crypto.randomUUID(),
-  definition: { bundledDependencies: [], sha256: "a".repeat(64) },
+  definition: { description: "目录验收", bundledDependencies: [], sha256: "a".repeat(64) },
   userEnabled: true,
   observed: "running",
 };
+if (testView?.startsWith("history-")) {
+  const current = { ...row, current: true, reason: "allowed" };
+  const delayed = ["history-slow", "history-stale"].includes(testView);
+  const fresh = testView !== "history-stale";
+  const history = {
+    resourceId: row.resourceId,
+    versionId: crypto.randomUUID(),
+    observed: fresh ? "running" : "unknown",
+    policy: fresh ? "allowed" : "unknown",
+    fresh,
+    source: "workspace-report",
+    observedAt: "2026-12-05T08:00:00Z",
+  };
+  let connected = true,
+    replaced = false,
+    completePrevious;
+  if (testView === "history-switch") {
+    connection.generation.getSnapshot = () => connected;
+    connection.generation.subscribe = (notify) => {
+      const change = (event) => {
+        connected = event.detail;
+        replaced = true;
+        notify();
+        completePrevious?.();
+      };
+      window.addEventListener("fixture-connection", change);
+      return () => window.removeEventListener("fixture-connection", change);
+    };
+  }
+  api.catalog = async () => (replaced ? [] : [current]);
+  api.installed = async () => [history];
+  api.version = async () => current;
+  api.history = async () => [current];
+  actions.observations = async (signal) => {
+    if (testView === "history-denied") throw { status: 403 };
+    if (testView === "history-switch" && !replaced)
+      return new Promise((resolve) => {
+        completePrevious = () => resolve([{ ...row, source: "host", resumable: true }]);
+      });
+    if (!delayed) return [];
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  };
+  // Exercise the production request deadline without holding a Chromium worker for thirty seconds.
+  const timeout = window.setTimeout.bind(window);
+  window.setTimeout = (callback, ms, ...args) => timeout(callback, ms === 30000 && delayed ? 100 : ms, ...args);
+}
 const view =
   testView === "install"
     ? createElement(InstallConfirm, {

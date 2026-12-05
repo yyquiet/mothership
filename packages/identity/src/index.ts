@@ -3,6 +3,7 @@ import {
   activePlatformAdmin,
   createIdentityRepository,
   createIdentityTransaction,
+  lockActiveWorkbenchMember,
   lockWorkbenchMemberSession,
 } from "./repositories/identity";
 import { createIdentityRoutes } from "./routes/identity";
@@ -33,6 +34,7 @@ export function createIdentityModule({ db, memberLifecycle, ...config }: Identit
     actor,
     actorSession,
     activePlatformAdmin,
+    lockActiveWorkbenchMember,
     lockWorkbenchMemberSession,
     membership,
     activeMember,

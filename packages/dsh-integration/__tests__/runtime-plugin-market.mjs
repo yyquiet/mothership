@@ -23,10 +23,42 @@ const address = Object.values(networkInterfaces())
   .flat()
   .find((item) => item?.family === "IPv4" && !item.internal)?.address;
 assert(address);
-const origin = createServer((req, res) => {
-  if (req.url !== "/api/runtime/manifest" || req.headers.authorization !== "Bearer " + token)
-    return res.writeHead(403).end();
+const receiptRetry = process.argv.includes("--receipt-retry");
+const scope = { workspaceId: randomUUID(), instanceId: token };
+const retryTarget = { resourceId: randomUUID(), versionId: randomUUID(), sha256: "a".repeat(64) };
+let downloads = 0;
+const origin = createServer(async (req, res) => {
+  if (req.headers.authorization !== "Bearer " + token) return res.writeHead(403).end();
   res.setHeader("content-type", "application/json");
+  if (receiptRetry) {
+    const path = "/api/runtime/plugins",
+      exact = path + "/catalog/" + retryTarget.resourceId + "/versions/" + retryTarget.versionId;
+    if (req.url === path + "/context") return res.end(JSON.stringify(scope));
+    if (req.url === exact)
+      return res.end(
+        JSON.stringify({
+          ...retryTarget,
+          current: true,
+          definition: { packageName: "receipt-test", packageVersion: "1.0.0", sha256: retryTarget.sha256, size: 8 },
+        }),
+      );
+    if (req.url === exact + "/download") {
+      downloads++;
+      return res.end("short");
+    }
+    if (req.url === path + "/receipts") {
+      const bytes = [];
+      for await (const chunk of req) bytes.push(chunk);
+      return res.end(
+        JSON.stringify({
+          ...JSON.parse(Buffer.concat(bytes)),
+          workspaceId: scope.workspaceId,
+          source: "workspace-report",
+        }),
+      );
+    }
+  }
+  if (req.url !== "/api/runtime/manifest") return res.writeHead(403).end();
   res.end(
     JSON.stringify({ format: 1, defaultModel: null, models: [], skills: [], directSkillIds: [], mcp: [], agents: [] }),
   );
@@ -118,6 +150,21 @@ try {
   assert.equal(res.status, 200);
   assert.match(await res.text(), /window\.__ModuleLoader__\.load/);
   console.log("PASS native Plugin Manager and market Client in the fixed DSH boot graph.");
+  if (receiptRetry) {
+    const method = "mothershipPluginInstall/invoke",
+      operationId = randomUUID();
+    for (const id of [operationId, operationId, randomUUID()]) {
+      const reply = await rpc(method, { input: { method: "install", ...retryTarget, operationId: id } });
+      assert.deepEqual(reply, { error: "archive-integrity", terminal: true });
+      const status = await rpc(method, {
+        input: { method: "status", resourceId: retryTarget.resourceId, operationId: id },
+      });
+      assert.equal(status.ok.phase, "failed");
+      assert.equal(status.ok.operationId, id);
+    }
+    assert.equal(downloads, 2);
+    console.log("PASS native Typert terminal reply, original failure replay, two distinct download attempts.");
+  }
   if (browser) {
     proxy = createServer((req, res) => {
       if (req.url.startsWith("/_mothership/plugins/")) return marketFixture(req, res);

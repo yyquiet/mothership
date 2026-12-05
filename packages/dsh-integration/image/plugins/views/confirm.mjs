@@ -2,9 +2,11 @@ import { createElement as h, useLayoutEffect, useRef, useState } from "react";
 import { installationError, resultText } from "../install-actions.mjs";
 import { Button, Dialog } from "../view.mjs";
 
-/** True when the latest workspace receipt identifies an installed version, including a version absent from history. */
+/** Only a current native observation can identify the installed version for an update decision. */
 export function installedVersion(report) {
-  return report?.observed === "missing" ? null : (report?.versionId ?? null);
+  return report?.source === "host" && ["running", "disabled", "restart-required"].includes(report.observed)
+    ? (report.versionId ?? null)
+    : null;
 }
 
 /** Rechecks the reviewed target and invalidates rejected views before any managed Host dispatch. */
@@ -123,7 +125,8 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
       if (!request.signal.aborted) {
         setMessage(installationError(error?.error) + " " + stage + " · 操作编号 " + operationId);
         setPhase("error");
-        if (error?.error === "restored" || error?.error === "restore-failed") setOperationId(crypto.randomUUID());
+        if (error?.terminal === true || error?.error === "restored" || error?.error === "restore-failed")
+          setOperationId(crypto.randomUUID());
       }
     } finally {
       active.current = null;

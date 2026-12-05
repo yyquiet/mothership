@@ -135,11 +135,10 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
     if (compatibility.reservedPackages.includes(name) || (!root && Object.hasOwn(compatibility.hostPeers, name)))
       reject("reserved");
     if (root && root.split("node_modules/").at(-1) !== name) reject("open-dependency");
-    if (
-      Object.keys(object(manifest.scripts ?? {})).some((key) => installHooks.has(key)) ||
-      files.has(posix.join(root, "binding.gyp"))
-    )
+    if (Object.keys(object(manifest.scripts ?? {})).some((key) => installHooks.has(key)))
       reject("install-script", "package.json#scripts");
+    const nativeBuildFile = posix.join(root, "binding.gyp");
+    if (files.has(nativeBuildFile)) reject("install-script", nativeBuildFile);
     const dependencies = new Map([...ranges(manifest, "dependencies"), ...ranges(manifest, "optionalDependencies")]);
     const peers = ranges(manifest, "peerDependencies");
     packages.set(root, { root, name, version, manifest, dependencies, peers });

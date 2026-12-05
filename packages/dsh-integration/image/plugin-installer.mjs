@@ -21,6 +21,8 @@ const namePattern = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const fail = (code) => {
   throw Object.assign(new Error(code), { code });
 };
+const terminalInstall = (row) =>
+  row?.phase === "restored" || (row?.phase === "failed" && row.reason !== "runtime-unavailable");
 const live = (pkg) => pkg?.rows?.some((row) => row.fiberPhase === "active") ?? false;
 const warn = (value) =>
   typeof value === "string" &&
@@ -485,6 +487,10 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       return await mutate(input, mode, (row) => {
         observation = row;
       });
+    } catch (error) {
+      if (mode === "install" && observation && observation.operationId === input.operationId && terminalInstall(observation))
+        throw Object.assign(error, { terminal: true });
+      throw error;
     } finally {
       if (observation) {
         const current = async () => {
@@ -540,6 +546,10 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       }
       const signature = JSON.stringify([mode, input.versionId, mode === "install" ? input.sha256 : input.enabled]);
       if (previousOp && row.signature !== signature) fail("operation-conflict");
+      if (mode === "install" && previousOp && row.phase === "failed" && terminalInstall(row)) {
+        acknowledge(row);
+        fail(row.reason ?? "native-failed");
+      }
       const enabling = mode === "toggle" && input.enabled;
       const startedEpoch = previousOp ? (row.operationEnableEpoch ?? 0) : (input.enableEpoch ?? 0);
       if (previousOp && enabling && input.enableEpoch !== undefined && input.enableEpoch !== startedEpoch)

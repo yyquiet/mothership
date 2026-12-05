@@ -40,6 +40,7 @@ export function createPluginsModule(options: {
   };
   verifyUploadProof: VerifyUploadProof;
   resolveRuntime: ResolvePluginRuntime;
+  lockReceiptWorkspace?: import("./routes/runtime-catalog").LockReceiptWorkspace;
   currentReportInstance?: (instanceId: string, workspaceId: string) => Promise<boolean>;
   sources?: PluginDependencies;
 }) {
@@ -85,6 +86,7 @@ export function createPluginsModule(options: {
           receipts,
           store.versionOwner,
           limits,
+          options.lockReceiptWorkspace,
         ),
       )
       .use(uploadRoutes(uploads))

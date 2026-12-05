@@ -7,7 +7,7 @@ import { createKnowledgeModule, createKnowledgeNativeGateway } from "@mothership
 import { createS3ObjectStore } from "@mothership/oss";
 import { createPluginsModule, readDeploymentLimits, type PluginUploadProof } from "@mothership/plugins";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
-import { pluginRuntimeIdentity } from "./workbench/plugin-runtime";
+import { pluginRuntimeAccess } from "./workbench/plugin-runtime";
 import { createWorkbench } from "./workbench/gateway";
 import { credentialInstance, planMemberWorkspaces, createCluster, createSandboxesModule, createToolSandboxRuntime } from "@mothership/sandboxes";
 import type { SystemPublicationContext } from "@mothership/publications";
@@ -100,7 +100,7 @@ const plugins = createPluginsModule({
     knowledge: { publishedVersion: knowledge.publishedVersion, visible: knowledge.policyVisible, grantScope: knowledge.grantScope } },
   verifyUploadProof: async (binding: PluginUploadProof, connection): Promise<boolean> => workbench?.verifyPluginProof(binding, connection) ?? false,
   currentReportInstance: async (instanceId, workspaceId) => (await sandboxes?.service.runtimeIdentity(instanceId))?.workspaceId === workspaceId,
-  resolveRuntime: pluginRuntimeIdentity(BETTER_AUTH_SECRET, resourceOrigin && sandboxes ? sandboxes.service : null),
+  ...pluginRuntimeAccess(BETTER_AUTH_SECRET, resourceOrigin && sandboxes ? sandboxes.service : null, identity),
 });
 const workbench = domain && sandboxes && settings ? createWorkbench({
   identity, workspaces: sandboxes.service, cluster: settings, domain,

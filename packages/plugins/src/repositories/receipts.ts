@@ -42,10 +42,10 @@ export function receiptRepository(db: PostgresJsDatabase) {
     async record(
       scope: PluginWorkspaceIdentity,
       report: PluginReceipt,
-      verify: (tx: PostgresJsDatabase) => Promise<void>,
+      verify: (tx: PostgresJsDatabase) => Promise<boolean>,
     ) {
       return db.transaction(async (tx) => {
-        await verify(tx);
+        if (!(await verify(tx))) return null;
         if (!report.versionId) {
           const [claim] = await tx
             .select({ id: pluginMaintainer.id })

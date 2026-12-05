@@ -27,9 +27,7 @@ function Detail({ api, state, snapshot, item, installed, actions, close, refresh
     exact.versionId === selected &&
     selectedMeta?.reason === "allowed" &&
     !installed?.resumable &&
-    (installed?.source !== "host" ||
-      installed.versionId !== selected ||
-      ["unknown", "missing"].includes(installed.observed));
+    installedVersion(installed) !== selected;
   const load = (version) => {
     state.clear("detail");
     setSelected(version.versionId);
@@ -115,28 +113,26 @@ export function Catalog({ api, connection, actions }) {
   const load = useCallback(
     async (signal) => {
       const [rows, receipts] = await Promise.all([api.catalog(signal), api.installed(signal)]);
-      if (!actions?.observations) return { rows, receipts };
-      try {
-        const live = await actions.observations(signal);
-        if (!Array.isArray(live)) throw Error("Invalid workspace observations");
-        const ids = new Set(live.map((row) => row.resourceId));
-        return {
-          rows,
-          receipts: [
-            ...live,
-            ...receipts
-              .filter((row) => !ids.has(row.resourceId))
-              .map((row) => ({ ...row, fresh: false, policy: "unknown", observed: "unknown" })),
-          ],
-        };
-      } catch (error) {
-        if (signal.aborted || [401, 403].includes(error?.status)) throw error;
-        return { rows, receipts };
-      }
+      return { rows, receipts };
     },
-    [api, actions],
+    [api],
   );
   const [state, snapshot] = useMarketView(connection, load);
+  const listing = snapshot.list?.data;
+  // A slow native profile must not consume the platform catalog's independent read deadline.
+  useLayoutEffect(() => {
+    if (!listing || !actions?.observations) return;
+    void state.read("observations", async (signal) => {
+      const live = await actions.observations(signal);
+      if (!Array.isArray(live)) throw Error("Invalid workspace observations");
+      const ids = new Set(live.map((row) => row.resourceId));
+      const missing = listing.receipts
+        .filter((row) => !ids.has(row.resourceId))
+        .map((row) => ({ ...row, fresh: false, policy: "unknown", observed: "unknown" }));
+      return { listing, receipts: [...live, ...missing] };
+    });
+    return () => state.clear("observations");
+  }, [listing, actions, state]);
   useLayoutEffect(() => {
     const timer = setInterval(() => {
       if (!document.hidden && navigator.onLine && connection.generation.getSnapshot())
@@ -176,10 +172,10 @@ export function Catalog({ api, connection, actions }) {
       s.toLowerCase().includes(search.trim().toLowerCase()),
     ),
   );
-  const waiting = result.data.receipts.filter(
-    (r) => r.source === "host" && (r.resumable || r.observed === "restart-required"),
-  );
-  const receipt = (id) => result.data.receipts.find((row) => row.resourceId === id);
+  const observed = snapshot.observations?.data;
+  const receipts = observed?.listing === listing ? observed.receipts : listing.receipts;
+  const waiting = receipts.filter((r) => r.source === "host" && (r.resumable || r.observed === "restart-required"));
+  const receipt = (id) => receipts.find((row) => row.resourceId === id);
   return h(
     "section",
     { className: "ms-plugin-market" },
@@ -223,8 +219,7 @@ export function Catalog({ api, connection, actions }) {
             h(Button, { onClick: () => setItem(row) }, "查看详情"),
             actions?.install &&
               !receipt(row.resourceId)?.resumable &&
-              (receipt(row.resourceId)?.source !== "host" ||
-                receipt(row.resourceId)?.observed !== "restart-required") &&
+              installedVersion(receipt(row.resourceId)) !== row.versionId &&
               (receipt(row.resourceId)?.source !== "host" ||
                 receipt(row.resourceId)?.observed === "unknown" ||
                 receipt(row.resourceId)?.versionId !== row.versionId ||

@@ -143,6 +143,7 @@ export class InstallHost extends TypertRemoteService {
     } catch (error) {
       return {
         error: errors.has(error.code) ? error.code : "operation-failed",
+        ...(error.terminal === true && { terminal: true }),
         status: [401, 403, 404, 503].includes(error.status) ? error.status : undefined,
       };
     }

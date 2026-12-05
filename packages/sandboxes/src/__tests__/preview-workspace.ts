@@ -33,3 +33,10 @@ export async function setPreviewWorkspaceState(db:PostgresJsDatabase,id:string,m
     expiresAt:new Date(Date.now()+(mode==="expired"?-1000:3600000)),
   }).where(eq(sandbox.id,id));
 }
+
+/** Rebind a disposable workspace to its replacement instance while preserving its resource ID. */
+export async function replacePreviewInstance(db: PostgresJsDatabase, id: string) {
+  const instance = crypto.randomUUID();
+  await db.update(sandbox).set({ instanceId: instance, providerId: instance }).where(eq(sandbox.id, id));
+  return instance;
+}

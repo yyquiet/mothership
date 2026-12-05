@@ -248,3 +248,17 @@ test("missing safe entries identify the file while private or malformed declarat
     expect(error.location).toBeUndefined();
   }
 });
+
+for (const prefix of ["", "node_modules/notes/"]) {
+  test("automatic native build identifies its binding file at " + (prefix || "root"), async () => {
+    const path = prefix + "binding.gyp";
+    await expect(
+      inspect({
+        files: {
+          ...(prefix && { [prefix + "package.json"]: JSON.stringify({ name: "notes", version: "1.0.0" }) }),
+          [path]: "{}",
+        },
+      }),
+    ).rejects.toMatchObject({ code: "install-script", location: path });
+  });
+}

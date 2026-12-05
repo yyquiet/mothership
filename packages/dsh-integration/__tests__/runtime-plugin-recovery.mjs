@@ -36,6 +36,7 @@ for (const allowOld of [true, false]) {
   const host = f.reopen(),
     calls = [],
     diagnostics = [];
+  let installFailure = "restore-failed";
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -54,8 +55,14 @@ for (const allowOld of [true, false]) {
           return Response.json({ ok: true, value: { ok: await host.observations() } });
         if (["toggle", "install"].includes(input.method)) {
           diagnostics.push(input.operationId);
-          const error = input.method === "install" ? "restore-failed" : "receipt-pending";
-          return Response.json({ ok: true, value: { error } });
+          const error = input.method === "install" ? installFailure : "receipt-pending";
+          return Response.json({
+            ok: true,
+            value: {
+              error,
+              ...(input.method === "install" && installFailure !== "outcome-unknown" && { terminal: true }),
+            },
+          });
         }
         if (input.method !== "resume") throw Error("unexpected-method");
         calls.push([input.resourceId, input.operationId]);
@@ -78,21 +85,53 @@ for (const allowOld of [true, false]) {
   assert.equal(!!f.source(), allowOld);
   console.log("PASS browser member recovery", saved.phase, "original operation", candidate.operationId);
   if (!allowOld) continue;
-  for (const [view, button] of [
-    ["install", "确认安装"],
-    ["toggle", "关闭企业插件"],
+  for (const mode of ["history-slow", "history-stale", "history-missing", "history-denied"]) {
+    await cli("open", server.url.href + "?view=" + mode);
+    await cli("wait", "350");
+    const page = (await cli("snapshot")).stdout;
+    if (mode === "history-denied") {
+      assert.doesNotMatch(page, /验收插件/);
+      assert.match(page, /权限|授权|访问/);
+    } else {
+      assert.match(page, /验收插件/);
+      assert.match(page, /最近回报/);
+      assert.match(page, mode === "history-slow" ? /运行中/ : /平台策略未知/);
+      assert.doesNotMatch(page, /有新版本/);
+      await cli("find", "role", "button", "click", "--name", "安装", "--exact");
+      const dialog = (await cli("snapshot")).stdout;
+      assert.match(dialog, /安装到当前工作台/);
+      assert.doesNotMatch(dialog, /版本变更|旧版本未知|确认更新/);
+      await cli("screenshot", join(output, mode + ".png"));
+    }
+    console.log("PASS browser", mode, "after the Host read deadline");
+  }
+  await cli("open", server.url.href + "?view=history-switch");
+  await cli("wait", "--text", "验收插件");
+  await cli("eval", 'window.dispatchEvent(new CustomEvent("fixture-connection",{detail:false}))');
+  assert.doesNotMatch((await cli("snapshot")).stdout, /验收插件|上次操作待核对/);
+  await cli("eval", 'window.dispatchEvent(new CustomEvent("fixture-connection",{detail:true}))');
+  await cli("wait", "--text", "当前工作台暂无可用企业插件");
+  assert.doesNotMatch((await cli("snapshot")).stdout, /验收插件|上次操作待核对/);
+  console.log("PASS browser disconnect and replacement discarded late original Host observation");
+  for (const [view, button, failure] of [
+    ["install", "确认安装", "restore-failed"],
+    ["install", "确认安装", "archive-integrity"],
+    ["install", "确认安装", "native-failed"],
+    ["install", "确认安装", "outcome-unknown"],
+    ["toggle", "关闭企业插件", "receipt-pending"],
   ]) {
+    installFailure = failure;
     await cli("open", server.url.href + "?view=" + view);
     await cli("find", "role", "button", "click", "--name", button, "--exact");
     const firstId = diagnostics.at(-1);
     assert.match(firstId, /^[a-f0-9-]{36}$/);
     await cli("wait", "--text", "操作编号 " + firstId);
-    await cli("screenshot", join(output, view + "-failure-id.png"));
+    await cli("screenshot", join(output, view + "-" + failure + "-id.png"));
     await cli("find", "role", "button", "click", "--name", view === "install" ? "重试" : button, "--exact");
     const secondId = diagnostics.at(-1);
     await cli("wait", "--text", "操作编号 " + secondId);
-    if (view === "install") assert.notEqual(firstId, secondId);
+    if (view === "install" && failure !== "outcome-unknown") assert.notEqual(firstId, secondId);
     else assert.equal(firstId, secondId);
-    console.log("PASS browser", view, "failed RPC", firstId, "retry", secondId);
+    console.log("PASS browser", view, failure, "failed RPC", firstId, "retry", secondId);
   }
 }

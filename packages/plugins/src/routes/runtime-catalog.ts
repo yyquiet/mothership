@@ -60,8 +60,10 @@ class BoundDenial extends SubmissionError {
 /** Null means unverified credentials. Only a proven credential with a lost binding returns denied. */
 export type ResolvePluginRuntime = (
   request: Request,
-  connection?: import("drizzle-orm/postgres-js").PostgresJsDatabase,
 ) => Promise<PluginWorkspaceIdentity | null | "denied" | { denied: RuntimeBinding }>;
+
+/** Uses only the supplied transaction to lock the exact signed scope through the write. */
+export type LockReceiptWorkspace = (tx: import("drizzle-orm/postgres-js").PostgresJsDatabase, scope: PluginWorkspaceIdentity) => Promise<boolean>;
 
 /** Runtime routes accept only the server-resolved workspace and never take a workspace ID from the caller. */
 export function runtimeCatalogRoutes(
@@ -72,14 +74,10 @@ export function runtimeCatalogRoutes(
   receipts: ReturnType<typeof receiptRepository>,
   versionOwner: (id: string) => Promise<string | undefined>,
   limits: import("../services/inspection-types").ArchiveLimits,
+  lockReceiptWorkspace?: LockReceiptWorkspace,
 ) {
-  async function workspace(
-    request: Request,
-    expected?: PluginWorkspaceIdentity,
-    includeBinding = false,
-    connection?: import("drizzle-orm/postgres-js").PostgresJsDatabase,
-  ) {
-    const found = await resolve(request, connection);
+  async function workspace(request: Request, expected?: PluginWorkspaceIdentity, includeBinding = false) {
+    const found = await resolve(request);
     if (!found) throw new SubmissionError(401, "invalid-runtime-credential");
     if (found === "denied") throw new SubmissionError(403, "PLUGIN_WORKSPACE_DENIED");
     if ("denied" in found) {
@@ -164,9 +162,12 @@ export function runtimeCatalogRoutes(
         report.operationId = report.operationId?.toLowerCase() ?? null;
         if (report.versionId && (await versionOwner(report.versionId)) !== report.resourceId)
           throw new SubmissionError(422, "version-binding-mismatch");
-        return receipts.record(scope, report, async (tx) => {
-          await workspace(request, scope, false, tx);
-        });
+        if (!lockReceiptWorkspace) throw new SubmissionError(503, "submission-service-unavailable");
+        const receipt = await receipts.record(scope, report, (tx) => lockReceiptWorkspace(tx, scope));
+        if (receipt) return receipt;
+        // The transaction has released its connection. Classify a lost membership or a changing instance normally.
+        await workspace(request, scope);
+        throw new SubmissionError(503, "submission-service-unavailable");
       },
       { parse: "none" },
     );

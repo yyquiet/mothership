@@ -200,6 +200,19 @@ export function workbenchLoginAnchor(source: { id: string; token: string }): Wor
   return { id: source.id, tokenDigest: createHash("sha256").update(source.token).digest("hex") };
 }
 
+/** Locks the verified Host account, organization and membership until its caller commits. */
+export async function lockActiveWorkbenchMember(
+  tx: PostgresJsDatabase,
+  scope: { userId: string; memberId: string; organizationId: string },
+): Promise<boolean> {
+  const [current] = await tx.select({ id: member.id }).from(member)
+    .innerJoin(user, eq(user.id, member.userId))
+    .innerJoin(organization, eq(organization.id, member.organizationId))
+    .where(and(eq(member.id, scope.memberId), eq(user.id, scope.userId), eq(organization.id, scope.organizationId),
+      eq(member.active, true), isNull(member.removedAt), eq(user.active, true), eq(organization.active, true)))
+    .for("share", { noWait: true });
+  return !!current;
+}
 /** Holds the original active login, account, organization and membership through a caller's commit. */
 export async function lockWorkbenchMemberSession(
   connection: PostgresJsDatabase,

@@ -45,7 +45,7 @@ const row = {
   },
 };
 const other = { ...row, resourceId: "other", versionId: "other-version" };
-const receipt = { resourceId, versionId: "old", observed: "running", policy: "denied" };
+const receipt = { source: "host", resourceId, versionId: "old", observed: "running", policy: "denied" };
 const history = [{ resourceId, versionId: "old", packageVersion: "1.0.7" }];
 const render = (c, p) => renderToStaticMarkup(react.createElement(c, p));
 const ledger = (snap) => {
@@ -300,4 +300,17 @@ test("failed managed toggles expose their own operation ID", async () => {
   });
   const error = await toggle({ resourceId, versionId, userEnabled: true }).catch((error) => error);
   expect(error.operationId).toBe(expected);
+});
+
+test("a historical or unknown version never describes the currently installed bundle", () => {
+  for (const installation of [
+    { ...receipt, source: "workspace-report", fresh: false, observed: "unknown" },
+    { ...receipt, source: "workspace-report", fresh: true },
+    { ...receipt, source: "host", observed: "unknown" },
+  ]) {
+    const html = render(InstallFacts, { row, installed: installation, versions: history });
+    expect(html).toContain("安装版本");
+    expect(html).not.toContain("版本变更");
+    expect(html).not.toContain("v1.0.7");
+  }
 });

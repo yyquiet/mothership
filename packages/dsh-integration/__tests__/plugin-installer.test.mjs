@@ -920,3 +920,21 @@ test("foreground receipt delivery preserves concurrent policy checkpoints for bo
   }
   expect(await pending).toBe("stale-operation");
 });
+
+for (const reason of ["archive-integrity", "native-failed"]) {
+  test("confirmed install failure preserves the old operation on replay: " + reason, async () => {
+    const f = await fixture(),
+      target = f.publish();
+    if (reason === "archive-integrity") f.download = "incomplete";
+    else f.failEnable = ["1.0.0"];
+    await expect(f.service.install(target)).rejects.toMatchObject({ code: reason, terminal: true });
+    const failed = await f.ledger.get(target.resourceId);
+    expect(failed).toMatchObject({ operationId: target.operationId, phase: "failed" });
+    f.download = undefined;
+    f.failEnable = [];
+    await expect(f.reopen().install(target)).rejects.toMatchObject({ code: reason, terminal: true });
+    expect((await f.ledger.get(target.resourceId)).generation).toBe(failed.generation);
+    const operationId = randomUUID();
+    expect(await f.service.install({ ...target, operationId })).toMatchObject({ operationId, phase: "done" });
+  });
+}
