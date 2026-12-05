@@ -3,6 +3,7 @@ import { fixtureBundle } from "./plugin-upload-fixture";
 import { eq, sql } from "drizzle-orm";
 import { createS3ObjectStore, ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import * as plugins from "@mothership/plugins";
+import { withRejectedUploadInsert } from "@mothership/plugins/testing";
 import { pluginArtifact, pluginSubmission } from "@mothership/plugins/db";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
 import { createApp } from "../app";
@@ -102,17 +103,13 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           });
           expect(failed.status).toBe(401);
           expect(released).toEqual(["unused-proof"]);
-          // PostgreSQL rejected the insert before the later membership callback could run.
-          await db.execute(sql`alter table plugin_artifacts add constraint lifecycle_test_intent check (submission_name <> 'blocked') not valid`);
-          try {
-            const response = await browser("upload-intents", "POST", { ...input, name: "blocked", idempotencyKey: uuid() }, {
+          await withRejectedUploadInsert(db, async (name) => {
+            const response = await browser("upload-intents", "POST", { ...input, name, idempotencyKey: uuid() }, {
               ...context, issueProof: () => "failed-insert", releaseProof: proof => released.push(proof),
             });
             expect(response.status).toBe(503);
             expect(released).toEqual(["unused-proof", "failed-insert"]);
-          } finally {
-            await db.execute(sql`alter table plugin_artifacts drop constraint lifecycle_test_intent`);
-          }
+          });
           const lostKey = uuid();
           const lost = await (await intent({ idempotencyKey: lostKey })).json();
           expect(await (await intent({ idempotencyKey: lostKey })).json()).toMatchObject({ id: lost.id, token: null });

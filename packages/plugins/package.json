@@ -8,6 +8,7 @@
     "./web": "./web/index.tsx",
     "./contracts": "./contracts.ts",
     "./db": "./db/schema.ts",
+    "./testing": "./src/__tests__/upload-insert-fault.ts",
     "./sensitive-path": "./src/services/sensitive-path.ts",
     "./inspection": "./src/services/archive.ts"
   },

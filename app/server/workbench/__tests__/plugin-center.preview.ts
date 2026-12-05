@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { sandbox } from "@mothership/sandboxes/db";
+import { createPreviewWorkspace } from "@mothership/sandboxes/testing";
 import { relayKey, resourceKey } from "@mothership/sandboxes";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
 import { openDatabase } from "../../db/database";
@@ -143,20 +143,8 @@ try {
       VITE_API_TARGET: api,
     });
     for (const [i, user] of users.entries()) {
-      const instance = crypto.randomUUID(),
-        container = owner + "-" + i;
-      const [row] = await isolated.db
-        .insert(sandbox)
-        .values({
-          ...user.scope,
-          instanceId: instance,
-          providerId: instance,
-          image,
-          persistent: true,
-          state: "ready",
-          expiresAt: new Date(Date.now() + 12 * 3600_000),
-        })
-        .returning();
+      const container = owner + "-" + i;
+      const { workspaceId, instance } = await createPreviewWorkspace(isolated.db, user.scope, image);
       await dockerWithEnv(
         { MOTHERSHIP_RELAY_KEY: relayKey(secret, instance), MOTHERSHIP_RESOURCE_TOKEN: resourceKey(secret, instance) },
         "run",
@@ -193,7 +181,7 @@ try {
       state.users.push({
         email: user.subscriber,
         org: user.scope.organizationId,
-        workspace: row!.id,
+        workspace: workspaceId,
         instance,
         container,
       });

@@ -13,6 +13,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./db": "./db/schema.ts",
+    "./testing": "./src/__tests__/preview-workspace.ts",
     "./web": "./web/index.tsx"
   },
   "peerDependencies": {
