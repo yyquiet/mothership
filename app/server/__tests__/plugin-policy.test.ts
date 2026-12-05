@@ -30,6 +30,7 @@ test.skipIf(!testUrl)(
       { versionId: current.id, current: true, reason: "withdrawn" },
       { versionId: f.v1.id, current: false, reason: "allowed" },
     ]);
+    expect((await f.runtimeRequest("/catalog/" + f.entry.id.toUpperCase() + "/versions")).status).toBe(200);
     await f.store.setEnabled(f.actor, f.entry.id, false, await f.revision());
     expect((await decision()).items[0].reason).toBe("unavailable");
     expect((await f.runtimeRequest("/policy", { ...body, items: [...items, ...items] })).status).toBe(422);

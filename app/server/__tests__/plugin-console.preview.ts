@@ -65,7 +65,7 @@ function seed(scenario: Scenario) {
       definition: { description: "按周整理团队进展。", instructions: "按模块总结本周进展。" } }] };
   return { entry, submission, previous, contents, skill, injected: false, detailRead: "ready" as DetailRead, history: [] as SystemPublicationEvent[],
     receipts: new Map<string, { body: unknown; reply: Version | PluginSubmission }>(),
-    requests: [] as { method: string; path: string; account?: string; body?: unknown; detailRead?: DetailRead; resourceRevision?: number }[] };
+    requests: [] as { method: string; path: string; account?: string; status?: number; body?: unknown; detailRead?: DetailRead; resourceRevision?: number }[] };
 }
 let scenario: Scenario = "update";
 let state = seed(scenario);
@@ -120,12 +120,16 @@ const api = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   if (pathname === "/api/me") return json(actor);
   if (pathname === "/api/account-sessions") return json([]);
   const account = request.headers.get("X-Mothership-Account") ?? undefined;
-  if (account !== actor.userId) return failure(409, "ACCOUNT_CHANGED");
+  const denied = (status: number, code: string) => {
+    state.requests.push({ method, path: pathname, account: actor.userId, status });
+    return failure(status, code);
+  };
+  if (account !== actor.userId) return denied(409, "ACCOUNT_CHANGED");
   if (pathname === "/api/organizations") return json(actor.platformAdmin ? [team, support] : [{ ...team, role: scenario === "org-admin" ? "admin" : "member" }]);
   if (pathname === "/api/knowledge/service") return json({ configured: false });
   if (pathname.endsWith("/sandboxes")) return json([]);
   if (pathname === "/api/users") return json([author]);
-  if (pathname.startsWith("/api/plugins") && !actor.platformAdmin) return failure(403, "admin-required");
+  if (pathname.startsWith("/api/plugins") && !actor.platformAdmin) return denied(403, "admin-required");
   const body = ["POST", "PATCH", "DELETE"].includes(method) ? await request.json() : undefined;
   const { entry, submission, detailRead } = state;
   const detail = method === "GET" && pathname === `/api/plugins/${resourceId}`;

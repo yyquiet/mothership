@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createPluginsModule } from "@mothership/plugins";
 import { systemPublicationTransaction } from "@mothership/publications";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
@@ -99,6 +99,7 @@ test.skipIf(!testUrl || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
         const adjacent = key(id) + ".keep";
         await store.put(adjacent, f.bytes, { size: f.bytes.length, contentType: "application/gzip" });
 
+        using warning = spyOn(console, "warn").mockImplementation(() => {});
         await f.mod.reconcile();
         expect(await status(id)).toBe("deleting");
         expect(await store.head(key(id))).toMatchObject({ size: f.bytes.length });
@@ -110,6 +111,9 @@ test.skipIf(!testUrl || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
         expect(await status(id)).toBe("deleting");
         expect(await store.head(key(id))).toBeNull();
         expect((await operations(id))[0]!.result).toEqual({ stage: "retry", errorCode: "unavailable" });
+        expect(warning.mock.calls).toEqual(["denied", "unavailable"].map(errorCode => [{
+          operationId: failed!.operationId, artifactId: id, stage: "retry", errorCode,
+        }]));
         fault = undefined;
         await f.mod.reconcile();
         await f.mod.reconcile();

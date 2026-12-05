@@ -235,6 +235,7 @@ export function createWorkbench(options: {
               identity: binding,
               verify: connection => verifyBinding(binding, () => sessions.read(key, workspaceId), connection),
               issueProof: uploadId => sessions.issueProof(key, workspaceId, uploadId),
+              releaseProof: proofId => sessions.releaseProof(key, proofId),
             }) : await options.viewer!(request, context);
             const current = await lookupContext();
             if (!current || current.actor.userId !== context.actor.userId || current.scope.memberId !== context.scope.memberId ||

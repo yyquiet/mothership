@@ -15,7 +15,7 @@ function enterpriseDependencies(value: unknown): PluginDependency[] {
   if (value === undefined) return [];
   const extension = object(value);
   if (Object.keys(extension).some((k) => k !== "dependencies")) reject("manifest");
-  const items = extension.dependencies ?? [];
+  const items = extension.dependencies === undefined ? [] : extension.dependencies;
   if (!Array.isArray(items)) reject("manifest");
   const seen = new Set<string>();
   return items.map((input) => {

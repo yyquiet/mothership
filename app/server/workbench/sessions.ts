@@ -38,6 +38,10 @@ export function createWorkbenchSessions(now = Date.now) {
       if (!read(sessions, session, workspaceId)) return null;
       return add(proofs, { session, uploadId, expires: now() + 600_000 });
     },
+    /** Release an unused slot only for the original issuing workbench session. */
+    releaseProof(session: string, proofId: string) {
+      if (proofs.get(proofId)?.session === session) proofs.delete(proofId);
+    },
     proofSession(proofId: string, workspaceId: string, uploadId: string) {
       const proof = proofs.get(proofId);
       if (!proof || proof.expires <= now() || proof.uploadId !== uploadId) return null;

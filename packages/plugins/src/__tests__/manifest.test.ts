@@ -186,6 +186,7 @@ for (const [label, input, code] of [
     { patch: "- id: example-group\n  config:\n  - id: plugin-manager\n    name: other" },
     "reserved",
   ],
+  ["explicit null enterprise pins", { manifest: { mothership: { dependencies: null } } }, "manifest"],
   ["duplicate enterprise pin", { manifest: { mothership: { dependencies: [dependency, dependency] } } }, "manifest"],
   [
     "self-reported grant",

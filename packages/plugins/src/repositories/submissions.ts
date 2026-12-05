@@ -85,17 +85,30 @@ export function submissionRepository(db: PostgresJsDatabase) {
     maintainer,
     forArtifact,
     existing,
-    async insertIntent(row: typeof pluginArtifact.$inferInsert, verify: VerifyCommit) {
+    async insertIntent(
+      row: typeof pluginArtifact.$inferInsert,
+      verify: VerifyCommit,
+      issue: () => string,
+      release: (proof: string) => void,
+    ) {
       return db.transaction(async (tx) => {
-        const [created] = await tx
-          .insert(pluginArtifact)
-          .values(row)
-          .onConflictDoNothing({
-            target: [pluginArtifact.workspaceId, pluginArtifact.uploaderId, pluginArtifact.idempotencyKey],
-          })
-          .returning();
-        if (created) await verify(tx);
-        return created;
+        // Issue after BEGIN. A failed or skipped write releases its slot; an uncertain COMMIT keeps it for reconciliation.
+        const proof = issue();
+        try {
+          const [created] = await tx
+            .insert(pluginArtifact)
+            .values({ ...row, sourceProofId: proof })
+            .onConflictDoNothing({
+              target: [pluginArtifact.workspaceId, pluginArtifact.uploaderId, pluginArtifact.idempotencyKey],
+            })
+            .returning();
+          if (created) await verify(tx);
+          else release(proof);
+          return created;
+        } catch (error) {
+          release(proof);
+          throw error;
+        }
       });
     },
     async artifact(id: string) {

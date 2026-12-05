@@ -1,7 +1,14 @@
 import { createElement as h, useLayoutEffect, useRef, useState } from "react";
-import { Button, Dialog, Feedback, useMarketView } from "../view.mjs";
+import { Button, Dialog, Feedback, pluginDate, useMarketView } from "../view.mjs";
 
 const statuses = { pending: "待审核", published: "已发布", rejected: "已驳回", withdrawn: "已撤回" };
+
+/** A terminal withdrawal closes the stale form and re-reads the author's records. */
+export async function withdrawSubmission(state, row, api, settled) {
+  await state.read("withdraw", (signal) => api.withdraw(row, signal));
+  const status = state.getSnapshot().withdraw?.status;
+  if (status === "ready" || status === "unavailable") settled(status);
+}
 
 /** Author-only browser records. A packaging extension may contribute its project form above the list. */
 export function Submissions({ api, connection, AuthorForm, authorDraft }) {
@@ -9,6 +16,7 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
   const [id, setId] = useState(null);
   const [confirm, setConfirm] = useState(false);
   const [success, setSuccess] = useState(null);
+  const [withdrawUnavailable, setWithdrawUnavailable] = useState(false);
   const submitting = useRef(false);
   const list = snapshot.list,
     detail = snapshot.detail,
@@ -31,6 +39,7 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
     void state.read("list", api.submissions);
   };
   const open = (key) => {
+    setWithdrawUnavailable(false);
     setId(key);
     void state.read("detail", (s) => api.submission(key, s));
   };
@@ -44,8 +53,10 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
     if (submitting.current) return;
     submitting.current = true;
     try {
-      await state.read("withdraw", (signal) => api.withdraw(row, signal));
-      if (state.getSnapshot().withdraw?.status === "ready") refresh();
+      await withdrawSubmission(state, row, api, (status) => {
+        setWithdrawUnavailable(status === "unavailable");
+        refresh();
+      });
     } finally {
       submitting.current = false;
     }
@@ -54,6 +65,7 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
   return h(
     "section",
     { className: "ms-plugin-market" },
+    withdrawUnavailable && !snapshot.denied && h("p", { role: "status" }, "该投稿已不可用，已重新读取投稿记录。"),
     success &&
       list?.data?.some((row) => row.id === success && row.status === "pending") &&
       h("p", { role: "status" }, "投稿已进入待审核。"),
@@ -110,7 +122,7 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
               h("h3", null, row.name),
               h("p", null, row.packageName, " · v", row.packageVersion),
               h("p", null, "状态 · ", statuses[row.status]),
-              h("p", null, "提交时间 · ", new Date(row.submittedAt).toLocaleString("zh-CN")),
+              h("p", null, "提交时间 · ", pluginDate(row.submittedAt, true)),
               h("h3", null, "更新说明"),
               h("p", null, row.notes || "无更新说明"),
               row.reason && h("p", null, "审核意见 · ", row.reason),

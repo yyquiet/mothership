@@ -26,8 +26,7 @@ docker run --rm --network none --user 1000:1000 --entrypoint node \
 在独立 Docker 内部网络运行探针。`--network none` 只有 loopback，relay 会因缺少非 loopback IPv4 无法启动。内部网络保留容器 IPv4，探针检查无 IPv4 和 IPv6 默认路由，并确认系统拒绝到网络外的 IPv4 连接。所有插件操作使用临时 `DSH_HOME` 下的原生 `web` profile，无需模型或网关凭据。
 
 ```sh
-docker build -t mothership-dsh:plugins-compat -f packages/dsh-integration/image/Dockerfile .
-(
+docker build -t mothership-dsh:plugins-compat -f packages/dsh-integration/image/Dockerfile . && (
   network="mothership-dsh-plugins-compat-$$"
   docker network create --internal "$network" >/dev/null || exit
   trap 'docker network rm "$network" >/dev/null' EXIT
@@ -159,3 +158,5 @@ Host 启动时、外部原生管理操作结束后，以及默认每 5 秒，复
 原生 Host 在受管状态中返回开启代次 `enableEpoch`。每次明确撤权会更新该值。开启按钮把看到的代次随 `toggle(true)` 提交，Host 在首次写入操作检查点时保存它。授权读取暂时失败时，按钮重试沿用同一操作 ID；Host 重启后也能从检查点核对。新一轮撤权会使更早的开启请求失效。旧格式账本已处于强制关闭时，成员须刷新受管详情后重新点击开启。
 
 工作台先将本轮策略决定应用到本地并持久保存，再通过独立的有界队列回报原生运行观察。热应用被覆盖时 Host 重试停用；原生管理器要求重启且插件仍在运行时，详情会提示成员显式重启。重启后 Host 重新核对实际组件和生效开关。此机制管理企业插件在该工作台中的受管安装；成员自行复制的代码仍属于其本地执行环境。
+
+从仓库根目录设置专用的 `MOTHERSHIP_TEST_DATABASE_URL` 后运行 `bun app/server/workbench/__tests__/plugin-center.preview.ts`，可从控制台实际进入两个独立组织的空工作台。作者在「我的投稿」选择 `weekly-report` 发布首版，`weekly-update` 提供激活失败的升级候选，`weekly-fixed` 提供后续可运行版本。三个目录均为预览专用的已构建项目。预览每次构建新标签；升级固定 DSH 时还需重跑原生 Plugin Manager 探针、重导出镜像兼容目录，并核对由 Host 动态注册的 Client 与其提供方。当前 web profile 的浏览目录 Client 依赖 auto picker Host。

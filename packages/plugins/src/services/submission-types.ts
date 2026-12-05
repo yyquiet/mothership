@@ -12,6 +12,7 @@ export type PluginBrowserContext = {
   identity: PluginWorkspaceIdentity;
   verify(connection?: PostgresJsDatabase): Promise<boolean>;
   issueProof(uploadId: string): string | null;
+  releaseProof?(proofId: string): void;
 };
 export type PluginBrowserHandler = (request: Request, context: PluginBrowserContext) => Promise<Response>;
 

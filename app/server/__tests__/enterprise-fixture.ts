@@ -5,11 +5,11 @@ import type { AnyElysia } from "elysia";
 let client = 20;
 
 /** Creates a dedicated authenticated administrator, organization and subscriber in the integration database. */
-export async function enterpriseFixture(db: PostgresJsDatabase, memberLifecycle?: MemberLifecycle) {
+export async function enterpriseFixture(db: PostgresJsDatabase, memberLifecycle?: MemberLifecycle, options: { password?: string; organizationName?: string } = {}) {
+  const password = options.password ?? "unique integration password";
   const secret = "integration-fixture-local-secret";
   const identity = createIdentityModule({ db, baseURL: "http://localhost", secret, memberLifecycle });
   const email = `enterprise-${crypto.randomUUID()}@example.test`;
-  const password = "unique integration password";
   const userId = await identity.bootstrapAdmin({ email, name: "Publisher", password });
   const ip = `192.0.2.${client++}`;
   const request = (app: Pick<AnyElysia, "handle">, path: string, opts: {
@@ -25,7 +25,7 @@ export async function enterpriseFixture(db: PostgresJsDatabase, memberLifecycle?
   if (!response.ok) throw new Error("Test admin sign-in failed: " + response.status);
   const cookie = response.headers.getSetCookie().map((line) => line.split(";")[0]).join("; ");
   const { id: organizationId } = await (await request(identity.plugin, "/api/organizations", {
-    cookie, body: { name: "Enterprise integration" },
+    cookie, body: { name: options.organizationName ?? "Enterprise integration" },
   })).json() as { id: string };
   const subscriber = `subscriber-${crypto.randomUUID()}@example.test`;
   const { token } = await (await request(identity.plugin, `/api/organizations/${organizationId}/invitations`, {
@@ -42,5 +42,5 @@ export async function enterpriseFixture(db: PostgresJsDatabase, memberLifecycle?
     if (!response.ok) throw new Error("Test member sign-in failed: " + response.status);
     return response.headers.getSetCookie().map((line) => line.split(";")[0]).join("; ");
   };
-  return { identity, actor: { userId, email, platformAdmin: true }, request, cookie, signInMember, scope: { organizationId, memberId } };
+  return { identity, subscriber, actor: { userId, email, platformAdmin: true }, request, cookie, signInMember, scope: { organizationId, memberId } };
 }

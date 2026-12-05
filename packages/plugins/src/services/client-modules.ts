@@ -136,7 +136,10 @@ export function inspectClients(
   compatibility: PluginCompatibility,
 ) {
   const fromProfile = new Set(compatibility.profileRows.map((row) => row.name));
-  const stillActive = (id: string) => !fromProfile.has(id) || activeRows.has(id);
+  const stillActive = (id: string) => {
+    const provider = compatibility.clientProviders?.[id];
+    return provider ? activeRows.has(provider) : !fromProfile.has(id) || activeRows.has(id);
+  };
   const graph = new Set(compatibility.clientGraph.filter(stillActive));
   const bootstrap = new Set(compatibility.clientBootstrap.filter(stillActive));
   const seed = new Set(compatibility.clientSeeds);

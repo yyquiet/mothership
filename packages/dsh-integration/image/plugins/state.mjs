@@ -58,6 +58,9 @@ export function createMarketState({ now = () => performance.now() } = {}) {
     },
     async read(channel, load, background = false) {
       if (snapshot.denied || (background && pending.has(channel))) return;
+      const prior = snapshot[channel];
+      const retry = background && (prior?.retryBackground || (prior?.status === "ready" && !!prior.data))
+        ? { retryBackground: true } : {};
       cancel(channel);
       const req = { controller: new AbortController(), deadline: now() + timeoutMs };
       const finish = (value) => {
@@ -66,20 +69,20 @@ export function createMarketState({ now = () => performance.now() } = {}) {
         publish({ ...snapshot, [channel]: value });
       };
       pending.set(channel, req);
-      req.timer = setTimeout(() => finish({ status: "error" }), timeoutMs);
+      req.timer = setTimeout(() => finish({ status: "error", ...retry }), timeoutMs);
       if (!background || snapshot[channel]?.status !== "ready")
         publish({
           ...snapshot,
           ...(channel === "list" && { versionUnavailable: false }),
-          [channel]: { status: "loading" },
+          [channel]: { status: "loading", ...retry },
         });
       try {
         const data = await load(req.controller.signal);
-        finish(now() >= req.deadline ? { status: "error" } : { status: "ready", data });
+        finish(now() >= req.deadline ? { status: "error", ...retry } : { status: "ready", data });
       } catch (error) {
         if (pending.get(channel) !== req) return;
         if (error?.status === 401 || error?.status === 403) reset(true);
-        else finish({ status: error?.status === 404 ? "unavailable" : "error" });
+        else finish(error?.status === 404 ? { status: "unavailable" } : { status: "error", ...retry });
       }
     },
   };

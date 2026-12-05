@@ -316,3 +316,14 @@ test("disabling an image row removes its Client from the target boot graph", asy
     }),
   ).rejects.toMatchObject({ code: "open-dependency" });
 });
+
+test("a dynamic image Client follows its fixed Host provider when the profile disables it", async () => {
+  const module = "@deepseek-ai/dsh-client-ui-directory-picker-browse";
+  const host = "@deepseek-ai/dsh-host-directory-picker-auto";
+  const compatibility = { ...options.compatibility, clientGraph: [...options.compatibility.clientGraph, module],
+    profileRows:[...options.compatibility.profileRows,{id:"directory-picker",name:host,enabled:true}],
+    clientProviders:{[module]:host} };
+  const bytes = await pluginBundle({ manifest:{dsh:{...defaults.dsh,client:client()}},
+    patch:JSON.stringify([{insert:[rootRow]},{id:"directory-picker",disabled:true}]),...registration("return load.async("+JSON.stringify(module)+")") });
+  await expect(inspectPluginArchive(bytes, {...options,compatibility})).rejects.toMatchObject({code:"open-dependency"});
+});

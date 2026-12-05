@@ -442,3 +442,13 @@ dbTest("reviews compare adjacent large numeric prereleases exactly, rejecting do
   }
   expect(await store.get(fixture.actor, resourceId)).toEqual(current);
 });
+
+dbTest("review checks JSON media type before parsing and accepts case-insensitive types", async () => {
+  const row = await candidate();
+  const send = (type: string, body: string) => app.handle(new Request("http://localhost/api/plugins/submissions/" + row.id + "/approve", {
+    method: "POST", headers: { cookie: fixture.cookie, "content-type": type }, body,
+  }));
+  expect((await send("application/x-www-form-urlencoded", "%")).status).toBe(415);
+  expect((await send("Application/JSON; charset=utf-8", "{")).status).toBe(400);
+  expect((await send("Application/JSON; charset=utf-8", JSON.stringify(row.input))).status).toBe(200);
+});

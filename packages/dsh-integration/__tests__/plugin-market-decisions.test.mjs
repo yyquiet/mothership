@@ -238,3 +238,17 @@ test("member enable retries echo the observed epoch with the same ID, and a late
   expect(requests[2].operationId).not.toBe(requests[0].operationId);
   expect(requests[2].enableEpoch).toBe(4);
 });
+
+test("a disappeared submission closes the stale withdrawal and requests a fresh list", async () => {
+  const { withdrawSubmission } = component("submissions");
+  const state=createMarketState(), settled=[];
+  await withdrawSubmission(state,{id:"old"},{withdraw:async()=>{throw {status:404};}},status=>settled.push(status));
+  expect(settled).toEqual(["unavailable"]);
+  await withdrawSubmission(state,{id:"old"},{withdraw:async()=>{throw {status:503};}},status=>settled.push(status));
+  expect(settled).toEqual(["unavailable"]);
+});
+test("plugin publication and submission times use the same Shanghai calendar day", () => {
+  const { pluginDate } = component("../view");
+  expect(pluginDate("2026-12-04T16:01:00Z")).toBe("2026/12/5");
+  expect(pluginDate("2026-12-04T16:01:00Z",true)).toContain("2026/12/5");
+});

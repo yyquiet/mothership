@@ -129,14 +129,14 @@ export function createLedger(home = "/data/home") {
       }),
     save: (row) => access((dir, h) => atomic(dir, h, checkedId(row.resourceId) + ".json", JSON.stringify(row))),
     async archive(bytes, digest) {
-      if (bytes.length > archiveLimit || sha(bytes) !== digest) throw Error("archive-integrity");
+      if (bytes.length > archiveLimit || sha(bytes) !== digest) throw Object.assign(Error("archive-integrity"), { code: "archive-integrity" });
       const id = randomUUID();
       await access((dir, h) => atomic(dir, h, id + ".tgz", bytes));
       return id;
     },
     async verify(bundle) {
       const bytes = await access((dir) => regular(join(dir, checkedId(bundle.archiveId) + ".tgz"), archiveLimit));
-      if (bytes.length !== bundle.size || sha(bytes) !== bundle.sha256) throw Error("archive-integrity");
+      if (bytes.length !== bundle.size || sha(bytes) !== bundle.sha256) throw Object.assign(Error("archive-integrity"), { code: "archive-integrity" });
       return source(bundle.archiveId);
     },
     retire: (id) => access((dir, h) => atomic(dir, h, checkedId(id) + ".retired", "")),

@@ -198,7 +198,7 @@ test("staged install, repeated operation and Host restart preserve native off pr
 test.each(["short", "archive-X.0.0"])("rejects truncated or wrong bytes %s before native changes", async (bytes) => {
   const f = await fixture();
   f.download = Buffer.from(bytes);
-  await expect(f.service.install(f.publish())).rejects.toThrow();
+  await expect(f.service.install(f.publish())).rejects.toMatchObject({ code: "archive-integrity" });
   expect(f.calls).toEqual([]);
 });
 test("revocation after staging cannot activate", async () => {

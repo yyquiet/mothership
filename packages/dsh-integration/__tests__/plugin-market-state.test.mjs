@@ -128,3 +128,16 @@ test("an open detail keeps its controls mounted during a periodic observation an
   expect(during.list).toEqual({ status: "ready", data: { observed: "running" } });
   expect(state.getSnapshot()).toEqual({ denied: true });
 });
+
+test("a confirmed managed detail retries transient background failures without retaining private data", async () => {
+  const state = createMarketState();
+  await state.read("list", async () => ({ observed: "running" }));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await state.read("list", async () => { throw {status:503}; }, true);
+    expect(state.getSnapshot().list).toEqual({status:"error", retryBackground:true});
+  }
+  await state.read("list", async () => null, true);
+  expect(state.getSnapshot().list).toEqual({status:"ready",data:null});
+  await state.read("list", async () => { throw {status:403}; }, true);
+  expect(state.getSnapshot()).toEqual({denied:true});
+});

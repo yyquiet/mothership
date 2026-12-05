@@ -11,3 +11,14 @@ test("handoffs are single-use and workbench sessions cannot cross workspace host
   expect(sessions.read(session!, "second")).toBeNull();
   expect(sessions.read(session!, "first")?.identityCookie).toBe("private");
 });
+
+test("only the issuing session may release an unused upload proof", () => {
+  const sessions = createWorkbenchSessions(), workspaceId = crypto.randomUUID();
+  const issue = () => sessions.redeem(sessions.issue({ workspaceId, organizationId:"org", identityCookie:"local" })!, workspaceId)!;
+  const owner = issue(), other = issue(), upload = crypto.randomUUID();
+  const proof = sessions.issueProof(owner, workspaceId, upload)!;
+  sessions.releaseProof(other, proof);
+  expect(sessions.proofSession(proof, workspaceId, upload)).not.toBeNull();
+  sessions.releaseProof(owner, proof);
+  expect(sessions.proofSession(proof, workspaceId, upload)).toBeNull();
+});

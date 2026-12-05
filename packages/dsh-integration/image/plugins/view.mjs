@@ -118,3 +118,10 @@ export function installationStatus(report) {
     { denied: "平台已撤权", allowed: "平台已授权", unknown: "平台策略未知" }[report.policy] ?? "平台策略未知";
   return policy + " · " + (observedLabel[report.observed] ?? "未知");
 }
+
+/** Display the publication or submission timestamp on the workbench calendar. */
+export function pluginDate(value, withTime = false) {
+  const date = new Date(value);
+  const options = { timeZone: "Asia/Shanghai" };
+  return withTime ? date.toLocaleString("zh-CN", options) : date.toLocaleDateString("zh-CN", options);
+}

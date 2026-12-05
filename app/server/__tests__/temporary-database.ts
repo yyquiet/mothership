@@ -15,7 +15,7 @@ export async function temporaryDatabase(baseURL: string, admin: ReturnType<typeo
   };
   try {
     await migrate(db, { migrationsFolder: fileURLToPath(new URL("../../drizzle/", import.meta.url)) });
-    return { db, [Symbol.asyncDispose]: dispose };
+    return { db, url: url.href, [Symbol.asyncDispose]: dispose };
   } catch (error) {
     await dispose();
     throw error;

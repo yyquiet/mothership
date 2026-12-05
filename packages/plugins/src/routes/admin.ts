@@ -5,6 +5,7 @@ import type { submissionService } from "../services/submissions";
 import { SubmissionError } from "../services/submission-types";
 import type { artifactService } from "../services/artifacts";
 import type { publicationStore } from "../services/publication-store";
+import { metadata } from "./metadata";
 import { errorResponse } from "./errors";
 
 const uuid = t.String({ format: "uuid" });
@@ -17,10 +18,11 @@ function reviewBody<Schema extends TSchema>(body: Schema) {
   return {
     params,
     body,
-    transform({ request, body: raw }: { request: Request; body: unknown }) {
-      if (request.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json")
-        throw new SubmissionError(415, "json-required");
+    parse: "none" as const,
+    async transform(context: { request: Request; body: unknown }) {
+      const raw = await metadata(context.request);
       if (!validator.Check(raw)) throw new SubmissionError(422, "invalid-review-input");
+      context.body = raw;
     },
   };
 }

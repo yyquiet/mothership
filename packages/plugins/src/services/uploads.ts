@@ -206,8 +206,6 @@ export function uploadService(
       if (old) return repeat(old);
       checkMaintainer(await repo.maintainer(p.resourceId, p.packageName), p.resourceId, p.packageName, userId);
       const id = crypto.randomUUID();
-      const sourceProofId = ctx.issueProof(id);
-      if (!sourceProofId) throw new SubmissionError(503, "proof-unavailable");
       const token = randomBytes(32).toString("base64url");
       const row = await repo.insertIntent(
         {
@@ -220,7 +218,6 @@ export function uploadService(
           memberId,
           workspaceId,
           instanceId,
-          sourceProofId,
           intentDigest,
           expectedSize: p.size,
           expectedSha256: p.sha256,
@@ -232,6 +229,12 @@ export function uploadService(
           submissionNotes: p.notes,
         },
         (tx) => requireBrowser(ctx, tx),
+        () => {
+          const proof = ctx.issueProof(id);
+          if (!proof) throw new SubmissionError(503, "proof-unavailable");
+          return proof;
+        },
+        proof => ctx.releaseProof?.(proof),
       );
       if (row) return { ...(await state(row)), token };
       const winner = await repo.existing(workspaceId, userId, p.idempotencyKey);

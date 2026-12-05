@@ -3,6 +3,8 @@ export interface PluginCompatibility {
   readonly dshVersion: string;
   readonly hostPeers: Readonly<Record<string, string>>;
   readonly clientBootstrap: readonly string[];
+  /** Image Client modules installed dynamically by a named Host. */
+  readonly clientProviders?: Readonly<Record<string, string>>;
   readonly clientGraph: readonly string[];
   readonly clientSeeds: readonly string[];
   readonly hostImports: readonly string[];

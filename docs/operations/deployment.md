@@ -176,3 +176,9 @@ MOTHERSHIP_TEST_RUSTFS_LIVE=1 bun test app/server/__tests__/s3-live.test.ts
 账号不进入文档或 Git。入口继续使用 `http://localhost:39225`，工作台 39226，源码 API 39227；依赖使用 Compose，主服务通过 `bun run dev:stack` 运行。当前源码服务的 PID 和日志分别保存在 `deploy/private/dev.pid`、`deploy/private/dev.log`。
 
 资源初始化容器使用主项目 Dockerfile 的 `cluster-init` 目标，将 `sandboxes` 的公开初始化接口打包后运行；内置池与节点的产品默认值属于控制层，不进入独立 Cluster 镜像。
+
+### 企业插件升级与恢复核验
+
+部署插件中心时应用迁移 `0020_plugin_center_domains`、`0021_plugin_artifact_reconciliation`，按当前源码重建 DSH 镜像并导入工作台节点。保留既有工作台的完整持久化数据，在约定的重启窗口加载新镜像。工作台的原生 profile、包来源链接和 `/data/home/mothership/plugins/` 内的账本与恢复归档属于同一工作台，迁移和备份时一起保留。
+
+按[私有对象存储](#私有对象存储)的停写步骤恢复 PostgreSQL 和 RustFS 后，选取已发布且对测试组织授权的具体版本，用该组织测试工作台下载制品，核对版本记录的大小和 SHA-256，再恢复流量。验证工作台数据恢复时，在原生「已安装」详情核对企业管理状态、成员开关、当前运行组件和待重启提示。策略取得失败会保留此前决定，显式恢复授权后需由成员手动开启。

@@ -1,6 +1,6 @@
 import { createElement as h, useCallback, useLayoutEffect, useState } from "react";
 import { ResourceIcon } from "../../resources/view.mjs";
-import { Button, Dialog, Feedback, installationStatus, reasonLabel, useMarketView } from "../view.mjs";
+import { Button, Dialog, Feedback, installationStatus, pluginDate, reasonLabel, useMarketView } from "../view.mjs";
 
 import { InstallConfirm, installedVersion } from "./confirm.mjs";
 
@@ -83,7 +83,7 @@ function Detail({ api, state, snapshot, item, installed, actions, close, refresh
               h("h3", null, "版本详情"),
               h("p", null, exact.definition.description),
               h("p", null, "兼容 DSH · ", exact.definition.dshRange),
-              h("p", null, "发布时间 · ", new Date(exact.publishedAt).toLocaleDateString("zh-CN")),
+              h("p", null, "发布时间 · ", pluginDate(exact.publishedAt)),
             )
           : h(Feedback, { result: snapshot.detail, retry: () => load(selectedMeta) })),
     confirm &&

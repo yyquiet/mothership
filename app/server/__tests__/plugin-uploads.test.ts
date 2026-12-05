@@ -76,7 +76,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           });
           host = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: createApp(mod.plugin).fetch });
           const hostUrl = host.url;
-          const browser = async (path: string, method: string, body?: unknown, ctx = context) =>
+          const browser = async (path: string, method: string, body?: unknown, ctx: Parameters<typeof mod.browser>[1] = context) =>
             mod.browser(
               new Request("http://workbench.local/_mothership/plugins/" + path, {
                 method,
@@ -95,6 +95,24 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
               body: Buffer.from(data),
             });
           const abandon = (id: string, ctx = context) => browser("upload-intents/" + id + "/abandon", "POST", {}, ctx);
+          const released: string[] = [];
+          const failed = await browser("upload-intents", "POST", { ...input, idempotencyKey: uuid() }, {
+            ...context, verify: async (tx?: unknown) => !tx, issueProof: () => "unused-proof",
+            releaseProof: (proof: string) => released.push(proof),
+          });
+          expect(failed.status).toBe(401);
+          expect(released).toEqual(["unused-proof"]);
+          // PostgreSQL rejected the insert before the later membership callback could run.
+          await db.execute(sql`alter table plugin_artifacts add constraint lifecycle_test_intent check (submission_name <> 'blocked') not valid`);
+          try {
+            const response = await browser("upload-intents", "POST", { ...input, name: "blocked", idempotencyKey: uuid() }, {
+              ...context, issueProof: () => "failed-insert", releaseProof: proof => released.push(proof),
+            });
+            expect(response.status).toBe(503);
+            expect(released).toEqual(["unused-proof", "failed-insert"]);
+          } finally {
+            await db.execute(sql`alter table plugin_artifacts drop constraint lifecycle_test_intent`);
+          }
           const lostKey = uuid();
           const lost = await (await intent({ idempotencyKey: lostKey })).json();
           expect(await (await intent({ idempotencyKey: lostKey })).json()).toMatchObject({ id: lost.id, token: null });

@@ -6,7 +6,7 @@ export function InstalledActions({ subject, actions, connection }) {
   const resolve = useCallback((signal) => actions.resolveManaged(subject.pkg, signal), [actions, subject.pkg]);
   const [state, snapshot] = useMarketView(connection, resolve);
   const row = snapshot.list?.data;
-  const managed = snapshot.list?.status === "ready" && !!row;
+  const managed = (snapshot.list?.status === "ready" && !!row) || !!snapshot.list?.retryBackground;
   useEffect(() => {
     if (!managed) return;
     const timer = setInterval(() => {

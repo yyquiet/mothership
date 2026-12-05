@@ -88,3 +88,14 @@ OpenSandbox Cluster 是可独立使用的基础服务，不能依赖 Mothership 
 - **表主键**：每张资源表使用独立、稳定、不可变的 `id` 作为单列主键。名称、邮箱、slug 和网关模型名等业务字段按需加唯一约束，例如 `(organization_id, slug)`，不作主键。成员关系、发布版本等如果可独立引用或管理，也要有自己的 `id`；仅用于连接的内部关联表可以用复合主键。
 - **接口标识**：资源响应统一返回 `id`，读取、更新、下架与删除通过该 ID 定位，例如 `GET /api/skills/:id`。关联字段使用 `organizationId`、`skillId` 等有业务含义的名称；名称和 slug 可以用于查找。服务端拿到 ID 后仍要检查当前组织、资源归属与操作权限。
 - **外部 ID**：Mothership 持有自己的资源 ID。Cluster 沙盒 ID、供应商模型 ID 等单独存储，由适配层映射；已有第三方表和接口沿用其约定，不因这条规则改造上游源码。
+
+### 企业插件的跨包验收
+
+在仓库根目录设置专用的 `MOTHERSHIP_TEST_DATABASE_URL`，该账号需要 `CREATEDB`。以下测试通过真实 PostgreSQL、私有 RustFS 和插件服务接口，从投稿走到发布、授权、下载和撤权。打开恢复选项会将同一停写窗口的数据库转储和整个对象卷还原到另一数据库及卷，以恢复后的发布引用重新下载并比对 SHA-256。测试需要 Docker。
+
+```sh
+MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP=1 MOTHERSHIP_TEST_PLUGIN_RESTORE=1 \
+  bun test app/server/__tests__/plugin-lifecycle.test.ts
+```
+
+在 Docker Desktop 开发机可运行 `bun app/server/workbench/__tests__/plugin-center.preview.ts`。预览使用同一测试数据库环境变量，创建新库、私有对象存储、独立的原生 DSH 容器和生产工作台网关。测试用 Cluster 转发器将 HTTP/WebSocket 发往对应容器。启动后从终端给出的地址登录控制台，从仅当前用户可读的临时文件取得测试账号。成员从「我的工作台」进入 DSH，管理员在「插件中心」处理投稿。Ctrl+C 结束并清理本次资源。

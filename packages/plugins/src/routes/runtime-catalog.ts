@@ -112,7 +112,7 @@ export function runtimeCatalogRoutes(
     })
     .get(
       path + "/catalog/:id/versions",
-      async ({ request, params }) => catalog.history(await workspace(request), params.id),
+      async ({ request, params }) => catalog.history(await workspace(request), params.id.toLowerCase()),
       { params: t.Object({ id: uuid }) },
     )
     .get(

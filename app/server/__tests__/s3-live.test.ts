@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { CreateBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import { createS3ObjectStore, ObjectStoreError, type ObjectStore, type S3Config } from '@mothership/oss';
 import { storageConfig } from '../config';
@@ -43,6 +43,25 @@ async function expectStored(store: ObjectStore, key: string, bytes: Uint8Array) 
   expect(sha256(received)).toBe(sha256(bytes));
 }
 
+/** Keep the original verification failure when an unavailable store also prevents cleanup. */
+async function withStorageCleanup(run: () => Promise<void>, cleanup: () => Promise<void>) {
+  try {
+    await run();
+  } catch (primary) {
+    try { await cleanup(); } catch { console.warn("Could not clean up the S3 test fixture"); }
+    throw primary;
+  }
+  await cleanup();
+}
+
+test("storage cleanup keeps the primary error and only logs a public cleanup diagnosis", async () => {
+  using warning = spyOn(console, "warn").mockImplementation(() => {});
+  const primary = new Error("verification failed");
+  const cleanup = async () => { throw Error("private backend response"); };
+  await expect(withStorageCleanup(async () => { throw primary; }, cleanup)).rejects.toBe(primary);
+  expect(warning.mock.calls).toEqual([["Could not clean up the S3 test fixture"]]);
+});
+
 /** Removes only keys this case could have written, including any interrupted upload. */
 async function deleteOwnedKeys(store: ObjectStore, keys: readonly string[]) {
   const cleanup = await Promise.allSettled(keys.map(key => store.delete(key, AbortSignal.timeout(5_000))));
@@ -60,7 +79,7 @@ async function verifyPrivateStorage(config: S3Config) {
   const prefix = `mothership-s3-test/${crypto.randomUUID()}`;
   const [bytesKey, streamKey, canceledKey, missingKey] = ['bytes', 'stream', 'canceled', 'missing']
     .map(suffix => `${prefix}/${suffix}`);
-  try {
+  await withStorageCleanup(async () => {
     const expected = { size: binary.length, contentType };
     expect(await store.put(bytesKey, binary, expected)).toMatchObject(expected);
     await expectStored(store, bytesKey, binary);
@@ -106,13 +125,13 @@ async function verifyPrivateStorage(config: S3Config) {
     await store.delete(bytesKey);
     await store.delete(bytesKey);
     expect(await store.head(bytesKey)).toBeNull();
-  } finally {
+  }, async () => {
     try {
       await deleteOwnedKeys(store, [bytesKey, streamKey, canceledKey]);
     } finally {
       store.close();
     }
-  }
+  });
 }
 
 /** Checks a representative artifact with only per-chunk allocations in the test. */
@@ -139,7 +158,7 @@ async function verifyLargeStream(config: S3Config) {
     },
   }, { highWaterMark: 0 });
 
-  try {
+  await withStorageCleanup(async () => {
     const options = { size, contentType };
     expect(await store.put(key, upload, options)).toMatchObject(options);
     expect(produced).toBe(size);
@@ -159,13 +178,13 @@ async function verifyLargeStream(config: S3Config) {
     expect(received).toBe(size);
     expect(downloadChunks).toBeGreaterThan(1);
     expect(receivedHash.digest('hex')).toBe(expectedHash.digest('hex'));
-  } finally {
+  }, async () => {
     try {
       await deleteOwnedKeys(store, [key]);
     } finally {
       store.close();
     }
-  }
+  });
 }
 
 test.skipIf(!Object.values(external).every(Boolean))('external S3 keeps UUID-scoped objects private', async () => {
@@ -201,7 +220,7 @@ test.skipIf(process.env.MOTHERSHIP_TEST_RUSTFS_LIVE !== '1')(
       const limited = createS3ObjectStore({ ...config, bucket: outsideBucket });
       const store = createS3ObjectStore(config);
       const options = { size: binary.length, contentType };
-      try {
+      await withStorageCleanup(async () => {
         await root.put(key, binary, options);
         await expect(limited.read(key)).rejects.toMatchObject({ code: 'denied' });
         await expect(limited.put(key, new Uint8Array(binary.length), options)).rejects.toMatchObject({ code: 'denied' });
@@ -220,7 +239,7 @@ test.skipIf(process.env.MOTHERSHIP_TEST_RUSTFS_LIVE !== '1')(
         } finally {
           rebuilt.close();
         }
-      } finally {
+      }, async () => {
         try {
           // Restart only this fixture so cleanup can reach the original named volume.
           await fixture.start();
@@ -238,7 +257,7 @@ test.skipIf(process.env.MOTHERSHIP_TEST_RUSTFS_LIVE !== '1')(
           limited.close();
           store.close();
         }
-      }
+      });
     });
   }, 180_000,
 );
