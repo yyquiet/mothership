@@ -169,3 +169,13 @@ test("a recovery checkpoint shows the observed state and resumes only the origin
     method: "resume",
   });
 });
+
+test("reopening managed details during recovery offers reconciliation for the original operation", () => {
+  const { createInstallActions } = component("../install-actions");
+  const { Controls } = createInstallActions({}, {});
+  const detail = render(Controls, {
+    installation: { ...receipt, recovering: true, phase: "restoring", userEnabled: true },
+  });
+  expect(detail).toContain("核对重启结果");
+  expect(detail).not.toContain("关闭企业插件");
+});

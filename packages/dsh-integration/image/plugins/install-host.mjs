@@ -15,6 +15,7 @@ const errors = new Set([
   "native-failed",
   "outcome-unknown",
   "receipt-pending",
+  "runtime-unavailable",
   "busy",
   "archive-integrity",
   "reconcile-required",

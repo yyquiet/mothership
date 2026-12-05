@@ -17,6 +17,7 @@ const phases = {
   done: "已收到工作台回执",
 };
 const reasons = {
+  "runtime-unavailable": "平台暂时不可用，请稍后重试。",
   "receipt-pending": "工作台操作已记录，回报暂未确认。请重试以同步回执。",
   "personal-conflict": "同名插件属于个人安装，无法替换。",
   "native-failed": "原生插件管理器未能应用更改。",
@@ -124,7 +125,7 @@ export function createInstallActions(connection, api) {
       "div",
       null,
       (error || row.observed === "restart-required") && h("p", { role: "status" }, error || resultText(row)),
-      row.phase === "waiting-restart"
+      row.phase === "waiting-restart" || (row.recovering && row.phase !== "failed")
         ? h(Continue, { installation: row, refresh })
         : row.observed !== "restart-required" &&
             h(

@@ -54,6 +54,18 @@ async function bytesOf(response, size) {
   }
 }
 
+/** A failed policy read can be repeated without making an authorization decision. */
+async function readRuntime(read) {
+  try {
+    return await read();
+  } catch (error) {
+    const status = error?.status;
+    if (status === undefined || status === 408 || status === 429 || status >= 500)
+      throw Object.assign(Error("runtime-unavailable"), { code: "runtime-unavailable", status: status ?? 503 });
+    throw error;
+  }
+}
+
 function archives(row) {
   return [row?.active, row?.target, row?.previous].filter(Boolean);
 }
@@ -136,7 +148,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     return bundle.identity === (await fingerprint(pkg.name));
   }
   async function scope() {
-    const { workspaceId } = await runtime.context();
+    const { workspaceId } = await readRuntime(() => runtime.context());
     if (!validId(workspaceId)) fail("identity-unavailable");
     return workspaceId;
   }
@@ -185,7 +197,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     const generation = row.generation;
     let exact;
     try {
-      exact = await runtime.exact(row.resourceId, bundle.versionId);
+      exact = await readRuntime(() => runtime.exact(row.resourceId, bundle.versionId));
     } catch (error) {
       if (error.status === 404 && row.active?.versionId === bundle.versionId) row.policy = "denied";
       throw error;
@@ -352,7 +364,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     try {
       if (!(await restore(row))) return await complete(row, "waiting-restart", "restore-pending");
     } catch (error) {
-      if (["receipt-pending", "stale-operation"].includes(error.code)) throw error;
+      if (["runtime-unavailable", "receipt-pending", "stale-operation"].includes(error.code)) throw error;
       if (error.code === "outcome-unknown") {
         row.observed = "unknown";
         await complete(row, "uncertain", "outcome-unknown");
@@ -397,7 +409,9 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       let row = await load(input.resourceId, workspaceId);
       const previousOp = row?.operationId === input.operationId;
       if (mode === "resume") {
-        if (!previousOp || !["waiting-restart", "uncertain", "restored", "done"].includes(row.phase))
+        if (!previousOp) fail("reconcile-required");
+        const recoveryInProgress = row.recovering && row.phase !== "failed";
+        if (!recoveryInProgress && !["waiting-restart", "uncertain", "restored", "done"].includes(row.phase))
           fail("reconcile-required");
         const [savedMode, versionId, value] = JSON.parse(row.signature);
         mode = savedMode;

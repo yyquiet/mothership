@@ -71,7 +71,7 @@ async function fixture() {
       if (f.beforeExact) {
         const hook = f.beforeExact;
         f.beforeExact = null;
-        await hook();
+        await hook(id, version);
       }
       if (f.denied === version) throw Object.assign(Error("denied"), { status: 404 });
       return publications.get(version);
@@ -402,7 +402,8 @@ test("a managed toggle keeps the profile locked until the final ledger write set
   expect(f.reports.at(-1).observed).toBe("disabled");
 });
 
-test("pending native restore keeps the original operation, actual running state and authorized old version across restart", async () => {
+/** Drive a failed candidate back to the old version awaiting its native restart. */
+async function pendingRestore() {
   const f = await fixture(),
     old = f.publish(),
     candidate = f.publish("2.0.0");
@@ -412,6 +413,11 @@ test("pending native restore keeps the original operation, actual running state 
     f.restart = version === "1.0.0";
   };
   const pending = await f.service.install(candidate);
+  return { f, old, candidate, pending };
+}
+
+test("pending native restore keeps the original operation, actual running state and authorized old version across restart", async () => {
+  const { f, old, candidate, pending } = await pendingRestore();
   expect(pending).toMatchObject({
     operationId: candidate.operationId,
     phase: "waiting-restart",
@@ -479,4 +485,68 @@ test("a restarted Host leaves a matching unsealed native source unknown", async 
   await expect(f.reboot().install(v)).rejects.toThrow("outcome-unknown");
   expect(f.calls).toEqual(["install:1.0.0"]);
   expect(f.reports.at(-1).observed).toBe("unknown");
+});
+
+test("a temporary exact failure after restart preserves the original recovery until the service returns", async () => {
+  const { f, old, candidate, pending } = await pendingRestore();
+  const input = { resourceId: f.resourceId, operationId: candidate.operationId };
+  f.selection(true);
+  const boot = f.reboot(),
+    priorCalls = [...f.calls];
+  f.beforeExact = () => {
+    throw Object.assign(Error("service unavailable"), { status: 503 });
+  };
+  await expect(boot.resume(input)).rejects.toMatchObject({ code: "runtime-unavailable", status: 503 });
+  const interrupted = await f.ledger.get(f.resourceId);
+  expect(interrupted).toMatchObject({
+    id: pending.id,
+    operationId: input.operationId,
+    recovering: true,
+    previous: { versionId: old.versionId },
+    target: { versionId: candidate.versionId },
+  });
+  expect(f.calls).toEqual(priorCalls);
+  await expect(boot.resume(input)).rejects.toThrow("restored");
+  expect(f.calls).toEqual(priorCalls);
+  expect(f.reports.at(-1)).toMatchObject({
+    versionId: old.versionId,
+    operationId: input.operationId,
+    observed: "running",
+    policy: "allowed",
+  });
+});
+
+test("a reopened Host can resume a recovery interrupted immediately after its restoring checkpoint", async () => {
+  const { f, old, candidate, pending } = await pendingRestore();
+  const input = { resourceId: f.resourceId, operationId: candidate.operationId };
+  f.selection(true);
+  const save = f.ledger.save;
+  f.ledger.save = async (row) => {
+    await save(row);
+    if (row.phase === "restoring") throw Error("simulated process exit");
+  };
+  await expect(f.reboot().resume(input)).rejects.toThrow("simulated process exit");
+  f.ledger.save = save;
+  expect(await f.ledger.get(f.resourceId)).toMatchObject({
+    id: pending.id,
+    phase: "restoring",
+    recovering: true,
+    operationId: input.operationId,
+  });
+  const boot = f.reboot(),
+    priorCalls = [...f.calls];
+  await expect(boot.resume({ ...input, operationId: randomUUID() })).rejects.toThrow("reconcile-required");
+  let checked;
+  f.beforeExact = (resource, version) => {
+    checked = [resource, version];
+  };
+  await expect(boot.resume(input)).rejects.toThrow("restored");
+  expect(checked).toEqual([f.resourceId, old.versionId]);
+  expect(f.calls).toEqual(priorCalls);
+  expect(f.reports.at(-1)).toMatchObject({
+    versionId: old.versionId,
+    operationId: input.operationId,
+    observed: "running",
+    policy: "allowed",
+  });
 });
