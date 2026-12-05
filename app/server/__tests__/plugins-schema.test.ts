@@ -2,7 +2,10 @@ import { afterAll, expect, test } from "bun:test";
 import { pluginArtifact } from "@mothership/plugins/db";
 import { eq, sql } from "drizzle-orm";
 import { createIdentityModule } from "@mothership/identity";
-import { createCluster, createSandboxesModule } from "@mothership/sandboxes";
+import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
+import { createPluginsModule } from "@mothership/plugins";
+import { pluginRuntimeIdentity } from "../workbench/plugin-runtime";
+import { createCluster, createSandboxesModule, resourceKey } from "@mothership/sandboxes";
 import { openDatabase } from "../db/database";
 import { temporaryDatabase } from "./temporary-database";
 
@@ -132,10 +135,52 @@ test.skipIf(!url)("only a running bound instance resolves to the currently activ
     expect(await service.lockWorkbenchTarget(tx, { ...binding, instanceId: crypto.randomUUID() })).toBeNull();
     expect(await service.lockWorkbenchTarget(tx, { ...binding, memberId: crypto.randomUUID() })).toBeNull();
   });
+  const secret = "test-plugin-lifecycle";
+  const runtime = createPluginsModule({
+    db,
+    identity,
+    compatibility: pluginCompatibility,
+    objectStore: null,
+    verifyUploadProof: async () => false,
+    resolveRuntime: pluginRuntimeIdentity(secret, service),
+  });
+  const context = () =>
+    runtime.plugin.handle(
+      new Request("http://localhost/api/runtime/plugins/context", {
+        headers: { authorization: "Bearer " + resourceKey(secret, instance) },
+      }),
+    );
+  for (const transition of [
+    sql`operation='restart'`,
+    sql`operation='stop'`,
+    sql`operation=null, expires_at=now()-interval '1 second'`,
+  ]) {
+    await db.execute(sql`update workspaces set ${transition} where id=${workspace}`);
+    const res = await context();
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ code: "submission-service-unavailable" });
+  }
+  await db.execute(
+    sql`update workspaces set operation='stop', expires_at=now()+interval '1 hour' where id=${workspace}`,
+  );
+  await db.execute(sql`update members set active=false where id=${member}`);
+  const lost = await context();
+  expect(lost.status).toBe(403);
+  expect(await lost.json()).toEqual({
+    code: "PLUGIN_WORKSPACE_DENIED",
+    binding: { workspaceId: workspace, instanceId: instance },
+  });
+  await db.execute(sql`update members set active=true where id=${member}`);
+  await db.execute(sql`update workspaces set operation=null where id=${workspace}`);
+  expect((await context()).status).toBe(200);
   expect(await service.runtimeIdentity(crypto.randomUUID())).toBeNull();
   await db.execute(sql`update users set active = false where id = ${userId}`);
   expect(await service.runtimeIdentity(instance)).toBeNull();
-  expect(await service.runtimeBinding(instance)).toEqual({ instanceId: instance, workspaceId: workspace });
+  expect(await service.runtimeBinding(instance)).toEqual({
+    instanceId: instance,
+    workspaceId: workspace,
+    memberActive: false,
+  });
   expect(await service.runtimeBinding(crypto.randomUUID())).toBeNull();
   await db.execute(sql`update users set active = true where id = ${userId}`);
   await db.execute(

@@ -10,19 +10,20 @@ afterEach(async () => {
 });
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), "ms-plugin-install-"));
-  dirs.push(root);
+async function fixture(options = {}) {
+  const root = options.root ?? (await mkdtemp(join(tmpdir(), "ms-plugin-install-")));
+  if (!options.root) dirs.push(root);
   const { createLedger } = await import("../image/plugin-ledger.mjs");
   const { createInstaller } = await import("../image/plugin-installer.mjs");
   const ledger = createLedger(root);
-  const workspaceId = randomUUID(),
+  const workspaceId = options.workspaceId ?? randomUUID(),
     resourceId = randomUUID(),
-    packageName = "weekly-report";
+    packageName = options.packageName ?? "weekly-report";
   const publications = new Map(),
     calls = [],
     reports = [];
   let bundle,
+    received = Promise.withResolvers(),
     linkId = 0;
   const f = {
     calls,
@@ -32,6 +33,12 @@ async function fixture() {
     workspaceId,
     resourceId,
     packageName,
+    async lastReport() {
+      const { generation } = await ledger.get(resourceId);
+      while (!reports.some((report) => report.resourceId === resourceId && report.generation === generation))
+        await received.promise;
+      return reports.findLast((report) => report.resourceId === resourceId && report.generation === generation);
+    },
     personal(source = "/personal.tgz") {
       linkId++;
       bundle = {
@@ -83,8 +90,11 @@ async function fixture() {
       return publications.get(version);
     },
     download: async (id, version) => new Response(f.download ?? publications.get(version).bytes),
-    receipt: async (report) => {
+    receipt: async (report, signal) => {
       reports.push(report);
+      received.resolve();
+      received = Promise.withResolvers();
+      if (f.beforeReceipt) await f.beforeReceipt(report, signal);
       if (f.loseReceipt) {
         f.loseReceipt = false;
         throw Error("lost platform receipt");
@@ -140,7 +150,9 @@ async function fixture() {
       return { application: "applied" };
     },
   };
-  f.reopen = () => createInstaller({ ledger, manager, runtime, fingerprint: async () => String(linkId) });
+  f.manager = manager;
+  f.reopen = (inventory = manager) =>
+    createInstaller({ ledger, manager: inventory, runtime, fingerprint: async () => String(linkId) });
   f.reboot = () =>
     createInstaller({ ledger, manager, runtime, fingerprint: async () => String(linkId), bootId: randomUUID() });
   f.service = f.reopen();
@@ -574,7 +586,7 @@ test("synchronizes the installed exact version, retains intent and corrects a kn
     return answer(req, allowed);
   };
   await f.service.syncPolicy();
-  const denied = f.reports.at(-1);
+  const denied = await f.lastReport();
   expect(denied).toMatchObject({ userEnabled: true, policy: "denied", observed: "disabled" });
   const source = f.source();
   f.selection(true);
@@ -587,12 +599,12 @@ test("synchronizes the installed exact version, retains intent and corrects a kn
   f.policyReply = reply;
   allowed = true;
   await f.service.syncPolicy();
-  expect(f.reports.at(-1)).toMatchObject({ policy: "allowed", observed: "disabled", userEnabled: true });
-  expect(f.reports.at(-1).generation).toBeGreaterThan(denied.generation);
+  expect(await f.lastReport()).toMatchObject({ policy: "allowed", observed: "disabled", userEnabled: true });
+  expect((await f.lastReport()).generation).toBeGreaterThan(denied.generation);
   expect(f.source()).toBe(source);
   expect(await f.service.resolveManaged(f.packageName)).toMatchObject({ manualEnableRequired: true });
   await f.service.setEnabled({ ...v, enabled: true, operationId: randomUUID() });
-  expect(f.reports.at(-1)).toMatchObject({ policy: "allowed", observed: "running", userEnabled: true });
+  expect(await f.lastReport()).toMatchObject({ policy: "allowed", observed: "running", userEnabled: true });
 });
 test("policy disabling reports an active native fiber until an explicit process restart", async () => {
   const f = await fixture();
@@ -600,11 +612,11 @@ test("policy disabling reports an active native fiber until an explicit process 
   f.restart = true;
   f.policyReply = (req) => answer(req, false);
   await f.service.syncPolicy();
-  expect(f.reports.at(-1)).toMatchObject({ observed: "restart-required", userEnabled: true, policy: "denied" });
+  expect(await f.lastReport()).toMatchObject({ observed: "restart-required", userEnabled: true, policy: "denied" });
   expect(await f.service.resolveManaged(f.packageName)).toMatchObject({ running: true });
   f.selection(false);
   await f.reboot().syncPolicy();
-  expect(f.reports.at(-1)).toMatchObject({ observed: "disabled", userEnabled: true, policy: "denied" });
+  expect(await f.lastReport()).toMatchObject({ observed: "disabled", userEnabled: true, policy: "denied" });
 });
 test("a failed policy request cannot switch off a personally owned installation or change a member's off intent", async () => {
   const f = await fixture(),
@@ -615,12 +627,12 @@ test("a failed policy request cannot switch off a personally owned installation 
     throw Error("host unavailable");
   };
   await f.service.syncPolicy();
-  expect(f.reports.at(-1)).toMatchObject({ userEnabled: false, observed: "disabled", policy: "allowed" });
+  expect(await f.lastReport()).toMatchObject({ userEnabled: false, observed: "disabled", policy: "allowed" });
   f.policyReply = (req) => answer(req, false);
   f.personal();
   await f.service.syncPolicy();
   expect(f.calls).toEqual(["install:1.0.0", "on"]);
-  expect(f.reports.at(-1)).toMatchObject({ userEnabled: false, observed: "unknown" });
+  expect(await f.lastReport()).toMatchObject({ userEnabled: false, observed: "unknown" });
 });
 test("a first-boot denied context can revoke a D3 ledger only with a matching workspace and current instance", async () => {
   const f = await fixture(),
@@ -712,4 +724,155 @@ test("an unclassified exact lookup failure cannot turn into a background revocat
   await f.service.syncPolicy();
   expect(await f.ledger.get(f.resourceId)).toMatchObject({ policy: "allowed", observed: "running" });
   expect(f.calls).toEqual(["install:1.0.0", "on"]);
+});
+
+test("a pre-revocation pending enable can only observe after reboot, until a fresh enable", async () => {
+  const f = await fixture(),
+    version = f.publish();
+  await f.service.install(version);
+  await f.service.setEnabled({ ...version, enabled: false, operationId: randomUUID() });
+  f.restart = true;
+  const earlier = { ...version, enabled: true, operationId: randomUUID() };
+  expect(await f.service.setEnabled(earlier)).toMatchObject({ phase: "waiting-restart" });
+  f.policyReply = (req) => answer(req, false);
+  await f.service.syncPolicy();
+  f.policyReply = (req) => answer(req, true);
+  await f.service.syncPolicy();
+  f.restart = false;
+  f.selection(false);
+  const next = f.reboot();
+  await next.syncPolicy();
+  const callsBefore = f.calls.length;
+  for (const check of [() => next.resume(earlier), () => next.setEnabled(earlier)]) {
+    expect(await check()).toMatchObject({
+      manualEnableRequired: true,
+      policy: "allowed",
+      observed: "disabled",
+      phase: "done",
+    });
+    expect(f.calls).toHaveLength(callsBefore);
+  }
+  await next.setEnabled({ ...version, enabled: false, operationId: randomUUID() });
+  await expect(next.setEnabled(earlier)).rejects.toThrow("stale-operation");
+  expect(f.calls).toHaveLength(callsBefore);
+  expect(await next.setEnabled({ ...earlier, operationId: randomUUID() })).toMatchObject({
+    manualEnableRequired: false,
+    observed: "running",
+  });
+});
+
+test("an effective native selection alone cannot release the hold or erase a personal off preference", async () => {
+  const f = await fixture(),
+    version = f.publish();
+  await f.service.install(version);
+  await f.service.setEnabled({ ...version, enabled: false, operationId: randomUUID() });
+  f.policyReply = (req) => answer(req, false);
+  await f.service.syncPolicy();
+  f.policyReply = (req) => answer(req, true);
+  await f.service.syncPolicy();
+  f.selection(true);
+  f.override = true;
+  const next = f.reboot();
+  await next.syncPolicy();
+  expect(await next.resolveManaged(f.packageName)).toMatchObject({
+    manualEnableRequired: true,
+    policy: "allowed",
+    userEnabled: false,
+    observed: "running",
+  });
+  f.override = false;
+  await next.syncPolicy();
+  expect(await next.resolveManaged(f.packageName)).toMatchObject({
+    manualEnableRequired: true,
+    userEnabled: false,
+    observed: "disabled",
+  });
+});
+
+test("a slow receipt cannot delay another bound stop or the next local sync and disposal aborts it", async () => {
+  const a = await fixture(),
+    b = await fixture({ root: a.root, workspaceId: a.workspaceId, packageName: "weekly-charts" });
+  await a.service.install(a.publish());
+  await b.service.install(b.publish());
+  const both = a.reopen({
+    listBundles: async () => [...(await a.manager.listBundles()), ...(await b.manager.listBundles())],
+    listPlugins: async () => [...(await a.manager.listPlugins()), ...(await b.manager.listPlugins())],
+    setBundleEnabled: (name, enabled) => (name === a.packageName ? a : b).manager.setBundleEnabled(name, enabled),
+  });
+  const entered = Promise.withResolvers(),
+    release = Promise.withResolvers(),
+    life = new AbortController();
+  let aborted = false,
+    attempts = 0;
+  const first = [a.resourceId, b.resourceId].sort()[0];
+  a.beforeReceipt = async (r, signal) => {
+    if (r.resourceId !== first) return;
+    attempts++;
+    signal?.addEventListener(
+      "abort",
+      () => {
+        aborted = true;
+        release.resolve();
+      },
+      { once: true },
+    );
+    entered.resolve();
+    await release.promise;
+  };
+  a.policyReply = (req) => answer(req, false);
+  const sync = both.syncPolicy(life.signal);
+  try {
+    await entered.promise;
+    for (const f of [a, b])
+      expect(await a.ledger.get(f.resourceId)).toMatchObject({ policy: "denied", observed: "disabled" });
+    await Promise.race([
+      sync,
+      Bun.sleep(500).then(() => {
+        throw Error("local sync waited for receipt");
+      }),
+    ]);
+    a.policyReply = (req) => answer(req, true);
+    await both.syncPolicy(life.signal);
+    for (const f of [a, b])
+      expect(await a.ledger.get(f.resourceId)).toMatchObject({
+        policy: "allowed",
+        observed: "disabled",
+        manualEnableRequired: true,
+      });
+    expect(attempts).toBe(1);
+    life.abort();
+    expect(aborted).toBe(true);
+  } finally {
+    release.resolve();
+    await sync;
+  }
+});
+
+test("pending delivery coalesces superseded observations and eventually reports the latest durable generation", async () => {
+  const f = await fixture(),
+    entered = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  await f.service.install(f.publish());
+  let allowed = false;
+  f.policyReply = (req) => answer(req, allowed);
+  f.beforeReceipt = async () => {
+    entered.resolve();
+    await release.promise;
+  };
+  await f.service.syncPolicy();
+  await entered.promise;
+  try {
+    allowed = true;
+    await f.service.syncPolicy();
+    const superseded = (await f.ledger.get(f.resourceId)).generation;
+    allowed = false;
+    await f.service.syncPolicy();
+    const latest = (await f.ledger.get(f.resourceId)).generation;
+    expect(latest).toBeGreaterThan(superseded);
+    release.resolve();
+    expect(await f.lastReport()).toMatchObject({ generation: latest, policy: "denied", observed: "disabled" });
+    expect(f.reports.map((r) => r.generation)).not.toContain(superseded);
+  } finally {
+    release.resolve();
+  }
 });

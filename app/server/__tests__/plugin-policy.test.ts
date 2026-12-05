@@ -198,7 +198,7 @@ test("signed Host still bootstrapping or changing binding must retry without a r
   const denied = pluginRuntimeIdentity(secret, {
     runtimeIdentity: async () => null,
     runtimeScope: async () => null,
-    runtimeBinding: async (instance) => (instance === id ? binding : null),
+    runtimeBinding: async (instance) => (instance === id ? { ...binding, memberActive: false } : null),
   });
   expect(await denied(request)).toEqual({ denied: binding });
   expect(

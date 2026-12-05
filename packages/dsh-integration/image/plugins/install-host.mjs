@@ -29,7 +29,7 @@ const errors = new Set([
 
 /** Uses only the instance-scoped runtime credential and fixed catalog routes on the configured platform origin. */
 function runtimeClient(signal) {
-  async function request(path, body) {
+  async function request(path, body, requestSignal = signal) {
     const origin = process.env.MOTHERSHIP_RESOURCE_ORIGIN,
       token = process.env.MOTHERSHIP_RESOURCE_TOKEN;
     if (!origin || !token) throw Error("runtime-unavailable");
@@ -40,7 +40,7 @@ function runtimeClient(signal) {
       credentials: "omit",
       redirect: "error",
       cache: "no-store",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+      signal: AbortSignal.any([signal, requestSignal, AbortSignal.timeout(60000)]),
     });
     if (!response.ok) {
       if (response.status === 404 && /^\/catalog\/[^/]+\/versions\/[^/]+$/.test(path)) {
@@ -78,7 +78,7 @@ function runtimeClient(signal) {
     context: async () => (await request("/context")).json(),
     exact: async (id, version) => (await request(versionPath(id, version))).json(),
     download: (id, version) => request(versionPath(id, version) + "/download"),
-    receipt: async (body) => (await request("/receipts", body)).json(),
+    receipt: async (body, requestSignal) => (await request("/receipts", body, requestSignal)).json(),
   };
 }
 

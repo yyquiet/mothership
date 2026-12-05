@@ -67,6 +67,12 @@ async function readRuntime(read) {
   }
 }
 
+/** Remember the operation which predates a required fresh member enable, including legacy held rows. */
+function holdDisabled(row) {
+  row.holdAfterOperationId ??= row.operationId;
+  row.manualEnableRequired = true;
+}
+
 function archives(row) {
   return [row?.active, row?.target, row?.previous].filter(Boolean);
 }
@@ -94,7 +100,9 @@ function output(row) {
 /** Serializes managed mutations of a native profile and journals every side effect before calling the manager. */
 export function createInstaller({ ledger, manager, runtime, fingerprint, bootId = processId }) {
   const external = new Set(),
-    reported = new Map();
+    reported = new Map(),
+    queuedReports = new Map(),
+    sendingReports = new Map();
   let requestGeneration = 0,
     reservedGeneration = 0;
   let nativeGeneration = 0,
@@ -191,11 +199,11 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       // The on-disk discard list survives transient filesystem or native inventory failures.
     }
   }
-  async function report(row) {
+  async function report(row, signal) {
     const { resourceId, versionId, userEnabled, observed, policy, generation, operationId } = output(row);
     try {
       const body = { resourceId, versionId, userEnabled, observed, policy, generation, operationId };
-      const ack = await runtime.receipt(body);
+      const ack = await runtime.receipt(body, signal);
       if (
         ack?.workspaceId !== row.workspaceId ||
         ack.source !== "workspace-report" ||
@@ -207,6 +215,35 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       fail("receipt-pending");
     }
   }
+  /** Recheck an asynchronously queued observation against its workspace and latest persisted generation. */
+  async function sendObservation(row, signal) {
+    if (signal?.aborted || (await scope()) !== row.workspaceId) return;
+    const current = await ledger.get(row.resourceId);
+    if (
+      !signal?.aborted &&
+      current?.id === row.id &&
+      current.workspaceId === row.workspaceId &&
+      current.generation === row.generation
+    )
+      await report(row, signal);
+  }
+
+  /** Bound network concurrency; another poll rediscovers failed receipts from the durable ledger. */
+  function drainReports() {
+    for (const [id, { row, signal }] of queuedReports) {
+      if (sendingReports.size >= 2) break;
+      if (sendingReports.has(id)) continue;
+      queuedReports.delete(id);
+      if (signal?.aborted || (reported.get(id) ?? 0) >= row.generation) continue;
+      sendingReports.set(id, row.generation);
+      void sendObservation(row, signal)
+        .catch(() => {})
+        .finally(() => {
+          sendingReports.delete(id);
+          drainReports();
+        });
+    }
+  }
   async function authorize(row, bundle, current = false) {
     const generation = row.generation;
     let exact;
@@ -215,7 +252,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     } catch (error) {
       if (error.status === 404 && error.code === "version-unavailable" && row.active?.versionId === bundle.versionId) {
         row.policy = "denied";
-        row.manualEnableRequired = true;
+        holdDisabled(row);
       }
       throw error;
     }
@@ -430,6 +467,10 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       const workspaceId = await scope();
       let row = await load(input.resourceId, workspaceId);
       const previousOp = row?.operationId === input.operationId;
+      if (row?.manualEnableRequired) {
+        holdDisabled(row);
+        if (!previousOp && row.holdAfterOperationId === input.operationId) fail("stale-operation");
+      }
       if (mode === "resume") {
         if (!previousOp) fail("reconcile-required");
         const recoveryInProgress = row.recovering && row.phase !== "failed";
@@ -441,6 +482,16 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       }
       const signature = JSON.stringify([mode, input.versionId, mode === "install" ? input.sha256 : input.enabled]);
       if (previousOp && row.signature !== signature) fail("operation-conflict");
+      if (previousOp && mode === "toggle" && input.enabled && row.manualEnableRequired) {
+        // Checking a superseded enable only observes the native result. It never grants a fresh enable intent.
+        if (row.active?.versionId !== input.versionId) fail("not-managed");
+        const { observed, running, phase } = row;
+        await observe(row, await getPackage(row.active.packageName));
+        if (row.observed === "disabled") row.phase = "done";
+        if (observed !== row.observed || running !== row.running || phase !== row.phase) await save(row);
+        await report(row);
+        return output(row);
+      }
       const interrupted =
         row?.signature === signature &&
         (row.recovering || (!!row.target && !["done", "failed", "restored"].includes(row.phase)));
@@ -505,7 +556,10 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           if (input.enabled && row.manualEnableRequired) await authorize(row, row.active);
           row.userEnabled = input.enabled;
           const applied = await select(row, row.active, input.enabled);
-          if (input.enabled) row.manualEnableRequired = false;
+          if (input.enabled) {
+            row.manualEnableRequired = false;
+            delete row.holdAfterOperationId;
+          }
           return await complete(row, applied ? "done" : "waiting-restart");
         }
         const spec = { versionId: input.versionId, sha256: input.sha256 };
@@ -574,7 +628,6 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     if (locks.has(ledger.home) || external.size || signal?.aborted) return;
     locks.add(ledger.home);
     startGeneration = nativeGeneration;
-    let pending;
     try {
       const row = await ledger.get(snapshot.resourceId);
       if (
@@ -596,21 +649,15 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
         }
       }
       const wasHeld = row.manualEnableRequired === true;
-      if (row.policy === "denied") row.manualEnableRequired = true;
+      if (row.policy === "denied") holdDisabled(row);
       try {
         const pkg = await getPackage(row.active.packageName);
         fenced();
         if (signal?.aborted) return;
         const managed = await owned(pkg, row.active);
         const settled = ["done", "restored"].includes(row.phase);
-        if (managed && previousPolicy === "allowed" && settled && row.observed !== "restart-required") {
-          if (!wasHeld) row.userEnabled = pkg.enabled;
-          else if (row.policy === "allowed" && row.observed === "disabled" && pkg.enabled) {
-            // A native enable after reauthorization is an explicit member action.
-            row.manualEnableRequired = false;
-            row.userEnabled = true;
-          }
-        }
+        if (managed && !wasHeld && previousPolicy === "allowed" && settled && row.observed !== "restart-required")
+          row.userEnabled = pkg.enabled;
         if (managed && row.manualEnableRequired && pkg.enabled) {
           try {
             await select(row, row.active, false, false, true);
@@ -626,11 +673,10 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       }
       if (signal?.aborted) return;
       if (JSON.stringify(row) !== before) await save(row);
-      if (verifiedScope && reported.get(row.id) !== row.generation) pending = row;
+      if (verifiedScope && reported.get(row.id) !== row.generation) return row;
     } finally {
       locks.delete(ledger.home);
     }
-    if (pending && !signal?.aborted) await report(pending);
   }
 
   /** Read policy without holding the profile lock, then fence edits made while each bound group was in flight. */
@@ -668,6 +714,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       }
     } else requestGeneration = next;
     const byId = new Map(rows.map((row) => [row.resourceId, row]));
+    const observations = [];
     for (const request of policyRequests(rows, requestGeneration)) {
       if (signal?.aborted) break;
       let decisions;
@@ -690,18 +737,24 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       for (const { resourceId } of request.items) {
         const decision = denied ? { allowed: false, reason: "identity" } : decisions?.get(resourceId);
         try {
-          await applyPolicy(
+          const row = await applyPolicy(
             byId.get(resourceId),
             decision && { ...decision, generation: request.generation },
             !!workspaceId && !denied,
             signal,
             denied,
           );
+          if (row) observations.push(row);
         } catch {
           // A stale generation or unavailable receipt affects only this resource; retry from a fresh snapshot.
         }
       }
     }
+    // Local decisions for this round are durable before a receipt may occupy network capacity.
+    for (const row of observations) {
+      if (sendingReports.get(row.id) !== row.generation) queuedReports.set(row.id, { row, signal });
+    }
+    drainReports();
   }
   return {
     syncPolicy,

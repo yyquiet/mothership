@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
-import { createCluster, createSandboxesModule, planMemberWorkspaces } from "@mothership/sandboxes";
+import { pluginRuntimeIdentity } from "../workbench/plugin-runtime";
+import { createCluster, createSandboxesModule, planMemberWorkspaces, resourceKey } from "@mothership/sandboxes";
 import { enterpriseFixture } from "./enterprise-fixture";
 import { temporaryDatabase } from "./temporary-database";
 import { openDatabase } from "../db/database";
@@ -70,6 +71,7 @@ async function fixture(lifecycle = planMemberWorkspaces) {
     historyAvailable: true,
     lostHistoryResponse: false,
     beforeCreate: undefined as undefined | ((instanceId: string) => Promise<Response | undefined>),
+    beforeRelease: undefined as undefined | ((instanceId: string) => Promise<void>),
   };
   const helpers = new Map<string, {attempt: string; nodeId: string}>();
   const nodeTag = (n: typeof nodes[number]) => `"${new Bun.CryptoHasher("sha256").update(JSON.stringify([n.id,n.poolId,n.baseUrl,n.workspaceRoot])).digest("hex")}"`;
@@ -203,6 +205,7 @@ async function fixture(lifecycle = planMemberWorkspaces) {
       const id = p.split("/").at(-1)!;
       if (p.startsWith("/api/v2/sandboxes/") && instances.has(id)) {
         if (req.method === "DELETE") {
+          await controls.beforeRelease?.(id);
           instances.delete(id);
           return new Response(null, { status: 204 });
         }
@@ -522,6 +525,17 @@ test.skipIf(!database)(
       const w = await (
         await f.call(p, "POST", { memberId: f.scope.memberId, poolId: "budget", diskGb: 5, startNow: true })
       ).json();
+      // Inspect the old Host while the real restart intent is committed and Cluster still owns its instance.
+      const oldInstance = [...f.instances.keys()][0]!;
+      const resolve = pluginRuntimeIdentity("fixture", f.module.service);
+      const hostRequest = (id: string) =>
+        new Request("http://localhost", {
+          headers: { authorization: "Bearer " + resourceKey("fixture", id) },
+        });
+      let releaseVerdict: unknown;
+      f.controls.beforeRelease = async (id) => {
+        releaseVerdict = await resolve(hostRequest(id)).catch((error: Error) => error.message);
+      };
       f.setUncertain(true);
       const path = p + "/" + w.id;
       expect(await (await f.call(path, "PATCH", { image: "trusted:2", diskGb: 8 })).json()).toMatchObject({
@@ -530,6 +544,8 @@ test.skipIf(!database)(
         operation: "restart",
         pendingConfig: { image: "trusted:2", diskGb: 8 },
       });
+      expect(releaseVerdict).toBe("Runtime identity not ready");
+      expect(await resolve(hostRequest(oldInstance))).toBe("denied"); // The old credential now has no binding projection.
       expect(await (await f.call("/api/runtime/pools/budget/nodes")).json()).toMatchObject([{ reservedDiskGb: 8 }]);
       const b = [...f.instances.values()][0]!;
       f.instances.set(b.sandbox_id, { ...b, state: "active" });
@@ -540,6 +556,7 @@ test.skipIf(!database)(
         state: "ready",
         pendingConfig: null,
       });
+      expect(await resolve(hostRequest(b.sandbox_id))).toMatchObject({ workspaceId: w.id, instanceId: b.sandbox_id });
       f.setCleanup(204);
       await f.call(path, "DELETE");
     } finally {

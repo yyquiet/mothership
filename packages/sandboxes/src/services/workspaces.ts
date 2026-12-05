@@ -496,10 +496,14 @@ export function createWorkspaceService(
       const row = await authorized(actor, org, id, true);
       return { workspace: await view(row), target: (await active(row)) ? liveTarget(row) : null };
     },
-    /** Current physical association only; retained data and membership grant no runtime access here. */
+    /** Distinguish an inactive membership from an unavailable runtime without granting instance access. */
     async runtimeBinding(instanceId: string) {
       const row = await repo.byInstance(instanceId);
-      return row ? { workspaceId: row.id, instanceId } : null;
+      if (!row) return null;
+      const memberActive = !!(await active(row));
+      const latest = await repo.byInstance(instanceId);
+      if (!latest || latest.id !== row.id || latest.revision !== row.revision) return null;
+      return { workspaceId: row.id, instanceId, memberActive };
     },
     /** Resolves a proven instance credential only while its bound workspace is running. */
     async runtimeIdentity(instanceId: string) {
