@@ -1,7 +1,7 @@
 /** Scoped enterprise contributions follow the confirmed prototype and shared appearance tokens. */
 export const marketStyles = `
 .ms-plugin-market { color:var(--ms-ink,var(--dsw-alias-label-primary)); font:14px/1.6 var(--ms-font,system-ui); min-width:0; overflow-wrap:anywhere; }
-.ms-plugin-market:not(.mp-dialog):not(.mp-installed) { max-width:1324px; margin-inline:auto; }
+.ms-plugin-market:not(.mp-dialog):not(.mp-installed) { width:100%; max-width:1324px; margin-inline:auto; }
 .ms-plugin-market * { box-sizing:border-box; }
 .ms-plugin-market h2,.ms-plugin-market h3,.ms-plugin-market p { margin:0; }
 .ms-plugin-market h2 { font-size:20px; font-weight:600; }
