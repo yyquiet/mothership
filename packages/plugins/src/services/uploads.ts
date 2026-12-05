@@ -219,15 +219,17 @@ export function uploadService(
     async target(ctx: PluginBrowserContext, packageName: string | null) {
       if (!validName(packageName)) throw new SubmissionError(422, "invalid-package");
       const owner = await repo.maintainer(null, packageName);
-      await checkMaintainer(owner, owner?.resourceId ?? null, packageName, ctx.identity.userId, () =>
+      const authorize = () => checkMaintainer(owner, owner?.resourceId ?? null, packageName, ctx.identity.userId, () =>
         activeAdmin(repo.connection, ctx.identity.userId),
       );
+      await authorize();
       const versions = owner ? await repo.publishedVersions(owner.resourceId) : [];
       const highest = versions.reduce<string | null>(
         (max, row) => (max === null || comparePluginVersions(row.version, max) > 0 ? row.version : max),
         null,
       );
       await requireBrowser(ctx);
+      await authorize();
       return { resourceId: owner?.resourceId ?? null, highest };
     },
     async intent(ctx: PluginBrowserContext, value: unknown): Promise<PluginUploadIntentReply> {
