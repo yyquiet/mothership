@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { sandbox } from "../../db/schema";
 
@@ -22,4 +23,13 @@ export async function createPreviewWorkspace(
     })
     .returning({ id: sandbox.id });
   return { workspaceId: workspace!.id, instance };
+}
+
+/** Set a known runtime lifecycle boundary on an isolated workspace for cross-service identity checks. */
+export async function setPreviewWorkspaceState(db:PostgresJsDatabase,id:string,mode:"stop"|"restart"|"expired"|"ready"|"starting") {
+  await db.update(sandbox).set({
+    state:mode==="starting"?"starting":"ready",createPending:mode==="starting",
+    operation:mode==="stop"||mode==="restart"?mode:mode==="starting"?"start":null,
+    expiresAt:new Date(Date.now()+(mode==="expired"?-1000:3600000)),
+  }).where(eq(sandbox.id,id));
 }

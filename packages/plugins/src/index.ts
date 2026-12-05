@@ -23,7 +23,8 @@ import { reconciliationRepository } from "./repositories/reconciliation";
 import { artifactService } from "./services/artifacts";
 import type { PluginDependencies } from "./services/dependencies";
 
-export { defaultArchiveLimits, inspectPluginArchive } from "./services/archive";
+import { defaultArchiveLimits } from "./services/archive";
+export { defaultArchiveLimits, inspectPluginArchive, readDeploymentLimits } from "./services/archive";
 export { PluginInspectionError } from "./services/inspection-types";
 export type { ArchiveLimits, InspectionOptions, PluginCompatibility } from "./services/inspection-types";
 export type { PluginBrowserHandler, PluginUploadProof } from "./services/submission-types";
@@ -33,20 +34,35 @@ export function createPluginsModule(options: {
   db: PostgresJsDatabase;
   objectStore: ObjectStore | null;
   compatibility: PluginCompatibility;
-  identity: SystemPublicationDependencies["identity"];
+  limits?: import("./services/inspection-types").ArchiveLimits;
+  identity: SystemPublicationDependencies["identity"] & {
+    activePlatformAdmin: import("./services/maintainer").ActivePluginAdmin;
+  };
   verifyUploadProof: VerifyUploadProof;
   resolveRuntime: ResolvePluginRuntime;
+  currentReportInstance?: (instanceId: string, workspaceId: string) => Promise<boolean>;
   sources?: PluginDependencies;
 }) {
+  const limits = options.limits ?? defaultArchiveLimits;
   const repo = submissionRepository(options.db);
   const submissions = submissionService(repo);
-  const uploads = uploadService(repo, options.objectStore, options.compatibility, options.verifyUploadProof);
+  const uploads = uploadService(
+    repo,
+    options.objectStore,
+    options.compatibility,
+    options.verifyUploadProof,
+    options.identity.activePlatformAdmin,
+    limits,
+  );
   const store = publicationStore(options.db, options.identity, options.sources);
   const catalog = catalogService(store, repo, options.sources),
     receipts = receiptRepository(options.db);
   const artifacts = artifactService(repo, options.objectStore);
   return {
-    reconcile: artifactReconciliation(reconciliationRepository(options.db, store.storedDefinitions), options.objectStore),
+    reconcile: artifactReconciliation(
+      reconciliationRepository(options.db, store.storedDefinitions),
+      options.objectStore,
+    ),
     ...pluginReferences(store, options),
     browser: browserRoutes(uploads, submissions, catalog, receipts),
     plugin: new Elysia({ name: "mothership.plugins" })
@@ -68,9 +84,14 @@ export function createPluginsModule(options: {
           artifacts,
           receipts,
           store.versionOwner,
+          limits,
         ),
       )
       .use(uploadRoutes(uploads))
-      .use(adminSubmissionRoutes(submissions, reviewService(options), options.identity.actor, artifacts, store)),
+      .use(
+        adminSubmissionRoutes(submissions, reviewService(options), options.identity.actor, artifacts, store, (id) =>
+          receipts.recent(id, options.currentReportInstance ?? (async () => false)),
+        ),
+      ),
   };
 }

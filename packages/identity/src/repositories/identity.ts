@@ -18,6 +18,14 @@ const organizationFields = { id: organization.id, name: organization.name, activ
 type NewInvitation = Pick<typeof invitation.$inferInsert, "organizationId" | "email" | "role" | "expiresAt" | "tokenHash" | "inviterId" | "requiresRegistration">;
 type MemberPatch = Partial<Pick<typeof member.$inferSelect, "role" | "active" | "removedAt">>;
 
+/** Holds the active account and its platform role through a caller's authorization-sensitive transaction. */
+export async function activePlatformAdmin(connection: PostgresJsDatabase, userId: string) {
+  const [row] = await connection.select({id: platformAdmin.id}).from(platformAdmin)
+    .innerJoin(user, eq(platformAdmin.userId, user.id))
+    .where(and(eq(platformAdmin.userId,userId),eq(user.active,true))).for("share");
+  return !!row;
+}
+
 /** Reads identities and persists tenant records on the supplied connection. */
 export function createIdentityRepository(db: PostgresJsDatabase) {
   return {

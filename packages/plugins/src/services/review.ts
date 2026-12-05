@@ -31,6 +31,7 @@ async function assertReviewedSnapshot(
   repo: ReviewStore,
   submission: PluginSubmission,
   input: PluginApprovalInput,
+  activeAdmin: import("./maintainer").ActivePluginAdmin,
 ) {
   const artifact = await repo.lockArtifact(submission.artifactId);
   const { artifactId, ...definition } = submission.definition;
@@ -46,7 +47,9 @@ async function assertReviewedSnapshot(
   )
     throw new SubmissionError(409, "artifact-changed");
   const owner = await submissionRepository(connection).maintainer(submission.resourceId, submission.packageName);
-  checkMaintainer(owner, submission.resourceId, submission.packageName, submission.authorId);
+  await checkMaintainer(owner, submission.resourceId, submission.packageName, submission.authorId, () =>
+    activeAdmin(connection, submission.authorId),
+  );
 }
 
 /** Stages only the approved snapshot; first publication becomes disabled before the transaction commits. */
@@ -68,7 +71,14 @@ async function preparePublicationDraft(
 }
 
 /** Atomically commits a review decision and its replayable original result. */
-export function reviewService({ db, identity, sources }: SystemPublicationDependencies & { sources?: PluginDependencies }) {
+export function reviewService({
+  db,
+  identity,
+  sources,
+}: SystemPublicationDependencies & {
+  sources?: PluginDependencies;
+  identity: { activePlatformAdmin: import("./maintainer").ActivePluginAdmin };
+}) {
   async function decide<Result extends PluginApprovalReply | PluginRejectionReply>(
     actor: Actor,
     kind: "plugin-approve" | "plugin-reject",
@@ -123,7 +133,7 @@ export function reviewService({ db, identity, sources }: SystemPublicationDepend
         input.operationId,
         [input.resourceRevision, input.artifactSha256],
         async (connection, repo, submission) => {
-          await assertReviewedSnapshot(connection, repo, submission, input);
+          await assertReviewedSnapshot(connection, repo, submission, input, identity.activePlatformAdmin);
           const store = publicationStore(connection, identity, sources);
           const entry = await preparePublicationDraft(store, actor, submission, input.resourceRevision);
           if (!submission.resourceId) await repo.claimName(entry.id, submission.packageName, submission.authorId);

@@ -1,0 +1,27 @@
+#!/bin/sh
+# Read the final image's native profile independently of metadata embedded when it was built.
+set -eu
+cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+image=${1:?Expected a DSH image reference}
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/ms-plugin-catalog.XXXXXXXX")
+owner=$(basename "$scratch")
+network=
+container=
+cleanup() {
+  if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi
+  if [ -n "$network" ]; then docker network rm "$network" >/dev/null; fi
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+network=$(docker network create --label "mothership.qa.owner=$owner" --internal "$owner")
+container=$(docker create --label "mothership.qa.owner=$owner" --user 1000:1000 --cap-drop ALL \
+  --network "$network" --dns 127.0.0.1 --entrypoint node \
+  -v "$PWD/packages/dsh-integration/__tests__:/probe:ro" "$image" \
+  --experimental-import-meta-resolve /probe/runtime-plugin-manager.mjs --catalog)
+docker start -a "$container" > "$scratch/catalog.json"
+if ! cmp -s "$scratch/catalog.json" packages/dsh-integration/plugin-image-catalog.json; then
+  echo "DSH image capabilities differ from the reviewed plugin-image-catalog.json; review the image or catalog before deployment." >&2
+  exit 1
+fi
+echo "DSH image matches the reviewed plugin catalog."

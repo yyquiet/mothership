@@ -1,9 +1,11 @@
+import { publicPluginLocation } from "@mothership/plugins/sensitive-path";
 import { createElement as h, useLayoutEffect, useRef, useState } from "react";
-import gt from "semver/functions/gt.js";
+import { comparePluginVersions } from "@mothership/plugins/version";
 import { Button, Dialog } from "../view.mjs";
 import { createSubmissionAttempt, settleHiddenAuthorAttempt } from "../author-attempt.mjs";
 
 const errors = {
+  "maintainer-required": "此包已登记，当前账号无权投稿。",
   "upload-closed": "原上传意图已关闭，请重新确认此版本。",
   "unsafe-file": "项目含有链接、特殊文件或超限文件。",
   "sensitive-file": "项目含有秘密配置，请移除后重新检查。",
@@ -63,26 +65,38 @@ export function AuthorForm(props) {
 }
 
 function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, onDenied, draftRecord, memory }) {
-  const pending = records.find((row) => row.status === "pending");
-  const saved = !pending && memory.recordId === draftRecord?.id ? memory : {};
+  const saved = memory.recordId === draftRecord?.id ? memory : {};
   const [chosen, choose] = useState(saved.chosen ?? null),
     [projects, list] = useState([]),
     [candidate, inspect] = useState(null);
   const [name, setName] = useState(saved.name ?? draftRecord?.name ?? ""),
     [notes, setNotes] = useState(saved.notes ?? draftRecord?.notes ?? "");
+  const pending = chosen && records.find((row) => row.status === "pending" && row.packageName === chosen.packageName);
+  const textError =
+    Array.from(name.trim()).length > 120
+      ? "插件名称最多 120 个字符。"
+      : Array.from(notes.trim()).length > 2000
+        ? "更新说明最多 2000 个字符。"
+        : "";
+  const [limits, setLimits] = useState(null);
   const [dialog, show] = useState(saved.attempt ? "progress" : null),
     [discard, askDiscard] = useState(false),
     [busy, working] = useState(false);
-  const [error, report] = useState(saved.attempt ? "上次投稿结果待确认，请重试。" : ""),
+  const [error, report] = useState(
+      saved.attempt
+        ? "上次投稿结果待确认，请重试。 " + saved.attempt.stage + " · 投稿编号 " + saved.attempt.operationId
+        : "",
+    ),
     [progress, step] = useState("");
   const request = useRef(null),
     attempt = useRef(saved.attempt),
     namedPackage = useRef(saved.chosen?.packageName ?? draftRecord?.packageName);
   const newer =
     !chosen ||
-    records
-      .filter((row) => row.status === "published" && row.packageName === chosen.packageName)
-      .every((row) => gt(chosen.packageVersion, row.packageVersion));
+    ((!chosen.highest || comparePluginVersions(chosen.packageVersion, chosen.highest) > 0) &&
+      records
+        .filter((row) => row.status === "published" && row.packageName === chosen.packageName)
+        .every((row) => comparePluginVersions(chosen.packageVersion, row.packageVersion) > 0));
   useLayoutEffect(() => {
     if (!pending) Object.assign(memory, { recordId: draftRecord?.id, name, notes, chosen, attempt: attempt.current });
   }, [memory, pending, draftRecord, name, notes, chosen, dialog]);
@@ -119,8 +133,15 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
         if ([401, 403].includes(e?.status)) {
           for (const key of Object.keys(memory)) delete memory[key];
           onDenied();
-        } else report(message(e));
-        if ([410, 422].includes(e?.status)) {
+        } else {
+          const location = publicPluginLocation(e?.location);
+          report(
+            message(e) +
+              (location ? " 位置：" + location : "") +
+              (attempt.current ? " " + attempt.current.stage + " · 投稿编号 " + attempt.current.operationId : ""),
+          );
+        }
+        if (attempt.current && [410, 422].includes(e?.status)) {
           attempt.current = null;
           show("confirm");
         }
@@ -136,18 +157,29 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
     show("picker");
     inspect(chosen);
     void action(async (signal) => {
-      const rows = await remote("projects", {}, signal);
+      const [rows, policy] = await Promise.all([remote("projects", {}, signal), remote("limits", {}, signal)]);
       signal.throwIfAborted();
       list(rows);
+      setLimits(policy);
       if (!rows.length) report("工作台中没有可选项目。");
     });
+  }
+  async function resolveTarget(preview, signal) {
+    try {
+      const target = await api.target(preview.packageName, signal);
+      signal.throwIfAborted();
+      return { ...preview, resourceId: target.resourceId, highest: target.highest };
+    } catch (error) {
+      if (error?.status === 403) throw { code: "maintainer-required" };
+      throw error;
+    }
   }
   function checkProject(id) {
     inspect(null);
     void action(async (signal) => {
       const next = await remote("preview", { projectId: id }, signal);
       signal.throwIfAborted();
-      inspect(next);
+      inspect(await resolveTarget(next, signal));
     });
   }
   function closePicker() {
@@ -176,9 +208,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
       fields: {
         name: name.trim(),
         notes: notes.trim(),
-        resourceId:
-          records.find((row) => row.packageName === chosen.packageName && row.status === "published")?.resourceId ??
-          null,
+        resourceId: chosen.resourceId ?? null,
       },
     });
     show("confirm");
@@ -195,9 +225,10 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
       signal.throwIfAborted();
       attempt.current = null;
       if (result.changed) {
-        inspect(result.changed);
         choose(null);
+        inspect(null);
         show("picker");
+        inspect(await resolveTarget(result.changed, signal));
         report("项目文件已变更，请重新核对发布文件。");
         return;
       }
@@ -230,7 +261,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
         "div",
         { className: "mp-tools" },
         h("strong", null, shown ? shown.name : "选择已构建的插件项目"),
-        h(Button, { disabled: !!pending, onClick: openPicker }, chosen ? "查看 / 重新选择" : "选择项目"),
+        h(Button, { onClick: openPicker }, chosen ? "查看 / 重新选择" : "选择项目"),
       ),
       h("p", null, pending ? "当前版本待审核，可先撤回再修改。" : "选择工作台中的插件目录，预览实际发布文件。"),
       h(
@@ -242,7 +273,6 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
           "插件名称",
           h("input", {
             value: pending?.name ?? name,
-            maxLength: 120,
             disabled: !!pending || !chosen,
             onChange: (e) => setName(e.target.value),
           }),
@@ -260,13 +290,13 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
           "本次更新说明",
           h("textarea", {
             value: pending?.notes ?? notes,
-            maxLength: 2000,
             disabled: !!pending,
             placeholder: "说明功能变化、兼容性和使用影响",
             onChange: (e) => setNotes(e.target.value),
           }),
         ),
       ),
+      !pending && textError && h("p", { role: "alert" }, textError),
       !newer && h("p", { role: "alert" }, "包版本必须高于已经发布的最高版本。"),
       h(
         "div",
@@ -276,7 +306,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
           Button,
           {
             primary: true,
-            disabled: !!pending || !chosen || !newer || !name.trim() || !notes.trim(),
+            disabled: !!pending || !!textError || !chosen || !newer || !name.trim() || !notes.trim(),
             onClick: confirm,
           },
           pending ? "当前版本待审核" : "提交审核",
@@ -306,6 +336,19 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
           ],
         },
         h("p", null, "发布前检查实际文件。构建由作者在工作台完成。"),
+        limits &&
+          h(
+            "p",
+            null,
+            "投稿上限 · 压缩 ",
+            limits.compressedBytes,
+            " B · 解包 ",
+            limits.unpackedBytes,
+            " B · 单文件 ",
+            limits.fileBytes,
+            " B · 文件数 ",
+            limits.files,
+          ),
         h(
           "div",
           { className: "mp-projects" },

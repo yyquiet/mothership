@@ -8,7 +8,7 @@ export const validId = (value) =>
   typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 /** Validates the immutable SHA-256 supplied for the reviewed version. */
 export const validDigest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
-/** Matches the platform compressed archive limit for bounded runtime downloads. */
+/** Historical release envelope used for downloads and recovery, independently of current submission limits. */
 export const archiveLimit = 100 * 1024 ** 2;
 const directory = F.O_RDONLY | F.O_DIRECTORY | F.O_NOFOLLOW;
 const invalid = () => {

@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { workbenchIdentityFixture } from "@mothership/identity/testing";
 import { expect, test } from "bun:test";
 import { createWorkbench } from "../gateway";
 import { createWorkbenchSessions } from "../sessions";
@@ -288,15 +288,12 @@ test.skipIf(!process.env.MOTHERSHIP_TEST_DATABASE_URL)(
         const checkLogin = (anchor = login!.anchor) =>
           catalog.db.transaction((tx) => accounts.identity.lockWorkbenchMemberSession(tx, anchor, binding));
         expect(await checkLogin()).toBeInstanceOf(Date);
-        await catalog.db.transaction(async (tx) => {
-          await tx.execute(sql`savepoint replacement`);
-          await tx.execute(sql`update sessions set token=gen_random_uuid()::text where id=${login!.anchor.id}`);
+        const identities = workbenchIdentityFixture(catalog.db);
+        await identities.withReplacedSession(login!.anchor.id, async (tx) => {
           expect(await accounts.identity.lockWorkbenchMemberSession(tx, login!.anchor, binding)).toBeNull();
-          await tx.execute(sql`rollback to savepoint replacement`);
         });
         const busyInput = { ...input, idempotencyKey: crypto.randomUUID() };
-        await catalog.db.transaction(async (tx) => {
-          await tx.execute(sql`select id from organizations where id=${organizationId} for update`);
+        await identities.withOrganizationLock(organizationId, async () => {
           expect((await request("upload-intents", busyInput)).status).toBe(503);
         });
         expect((await request("upload-intents", busyInput)).status).toBe(201);

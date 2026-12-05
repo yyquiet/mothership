@@ -1,3 +1,4 @@
+import { pluginTestState } from "@mothership/plugins/testing";
 import { pluginAgentFixture } from "./plugin-agent-fixture";
 import { test, expect } from "bun:test";
 import { catalogFixture, digest, testUrl } from "./plugin-catalog-fixture";
@@ -164,10 +165,33 @@ test.skipIf(!testUrl)(
     const call = (body: unknown) => f.runtimeRequest("/receipts", body);
     const result = await (await call(report)).json();
     expect(result).toMatchObject({ ...report, workspaceId: f.workspace.workspaceId, source: "workspace-report" });
-    expect(await (await call(report)).json()).toEqual(result);
+    const refreshed = await (await call(report)).json();
+    expect(refreshed).toMatchObject({ ...report, id: result.id, instanceId: f.workspace.instanceId, fresh: true });
+    expect(Date.parse(refreshed.observedAt)).toBeGreaterThanOrEqual(Date.parse(result.observedAt));
+    const installed = async (instanceId: string) =>
+      (
+        await f.mod.browser(new Request("http://workbench.local/_mothership/plugins/installed"), {
+          identity: { ...f.workspace, instanceId },
+          verify: async () => true,
+          issueProof: () => null,
+        })
+      ).json();
+    await pluginTestState(f.db).ageReceipt(result.id, new Date(Date.now() - 240000));
+    expect(await installed(f.workspace.instanceId)).toMatchObject([
+      { fresh: false, observed: "unknown", policy: "unknown" },
+    ]);
+    expect((await (await call(report)).json()).fresh).toBe(true);
+    const replacement = crypto.randomUUID();
+    expect(await installed(replacement)).toMatchObject([{ fresh: false, observed: "unknown" }]);
     expect((await call({ ...report, generation: 3 })).status).toBe(409);
     expect((await call({ ...report, observed: "failed" })).status).toBe(409);
     expect((await call({ ...report, workspaceId: crypto.randomUUID() })).status).toBe(422);
+    f.runtime({ ...f.workspace, instanceId: replacement });
+    expect(await (await call({ ...report, generation: 1 })).json()).toMatchObject({
+      id: result.id,
+      instanceId: replacement,
+      generation: 1,
+    });
     f.runtime({ ...f.workspace, workspaceId: crypto.randomUUID() });
     expect((await (await call(report)).json()).id).not.toBe(result.id);
   },
@@ -273,6 +297,36 @@ test.skipIf(!testUrl)(
     expect(
       (await owners.call("/api/runtime/plugins/catalog/" + v.resourceId + "/versions/" + v.id + "/download")).status,
     ).toBe(404);
+  },
+  30000,
+);
+
+test.skipIf(!testUrl)(
+  "platform administrators read independent latest workspace reports for one resource",
+  async () => {
+    await using f = await catalogFixture();
+    const path = "/api/plugins/" + f.entry.id + "/receipts";
+    const get = (cookie: string) => f.request(f.app, path, { cookie });
+    expect((await get(await f.signInMember())).status).toBe(403);
+    const report = {
+      resourceId: f.entry.id,
+      versionId: f.v1.id,
+      generation: 2,
+      operationId: crypto.randomUUID(),
+      observed: "running",
+      policy: "allowed",
+      userEnabled: true,
+    };
+    for (const workspaceId of [f.workspace.workspaceId, crypto.randomUUID()]) {
+      f.runtime({ ...f.workspace, workspaceId });
+      expect((await f.runtimeRequest("/receipts", report)).status).toBe(200);
+    }
+    const reply = await get(f.cookie);
+    expect(reply.status).toBe(200);
+    const rows = await reply.json();
+    expect(rows.length).toBe(2);
+    expect(new Set(rows.map((r: { workspaceId: string }) => r.workspaceId)).size).toBe(2);
+    for (const row of rows) expect(row).toMatchObject({ source: "workspace-report", versionId: f.v1.id });
   },
   30000,
 );

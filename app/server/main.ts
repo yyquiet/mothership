@@ -5,7 +5,7 @@ import { createSkillsModule } from "@mothership/skills";
 import { createModelsModule } from "@mothership/models";
 import { createKnowledgeModule, createKnowledgeNativeGateway } from "@mothership/knowledge";
 import { createS3ObjectStore } from "@mothership/oss";
-import { createPluginsModule, type PluginUploadProof } from "@mothership/plugins";
+import { createPluginsModule, readDeploymentLimits, type PluginUploadProof } from "@mothership/plugins";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
 import { pluginRuntimeIdentity } from "./workbench/plugin-runtime";
 import { createWorkbench } from "./workbench/gateway";
@@ -95,10 +95,11 @@ const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
 if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("Invalid WORKBENCH_DOMAIN");
 const objectStore = storage ? createS3ObjectStore(storage) : null;
 const plugins = createPluginsModule({
-  db, objectStore, compatibility: pluginCompatibility, identity,
+  db, objectStore, limits: readDeploymentLimits(process.env), compatibility: pluginCompatibility, identity,
   sources: { skill: skills, mcp, agent: { publishedVersion: agents.publishedVersion, publishedForGrant: agents.publishedForGrant, visible: agents.policyVisible },
     knowledge: { publishedVersion: knowledge.publishedVersion, visible: knowledge.policyVisible, grantScope: knowledge.grantScope } },
   verifyUploadProof: async (binding: PluginUploadProof, connection): Promise<boolean> => workbench?.verifyPluginProof(binding, connection) ?? false,
+  currentReportInstance: async (instanceId, workspaceId) => (await sandboxes?.service.runtimeIdentity(instanceId))?.workspaceId === workspaceId,
   resolveRuntime: pluginRuntimeIdentity(BETTER_AUTH_SECRET, resourceOrigin && sandboxes ? sandboxes.service : null),
 });
 const workbench = domain && sandboxes && settings ? createWorkbench({

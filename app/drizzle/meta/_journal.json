@@ -155,6 +155,13 @@
       "when": 1796370131069,
       "tag": "0021_plugin_artifact_reconciliation",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796456959814,
+      "tag": "0022_plugin_receipt_instance",
+      "breakpoints": true
     }
   ]
 }

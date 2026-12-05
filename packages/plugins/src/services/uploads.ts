@@ -1,4 +1,5 @@
-import { checkMaintainer } from "./maintainer";
+import { comparePluginVersions } from "./version";
+import { checkMaintainer, type ActivePluginAdmin } from "./maintainer";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
@@ -13,13 +14,19 @@ import { defaultArchiveLimits, inspectPluginArchive } from "./archive";
 import { PluginInspectionError, type PluginCompatibility } from "./inspection-types";
 import { observeStream } from "./upload-stream";
 import { validName, validVersion } from "./package-index";
-import { requireBrowser, SubmissionError, validText, type PluginBrowserContext, type VerifyUploadProof } from "./submission-types";
+import {
+  requireBrowser,
+  SubmissionError,
+  validText,
+  type PluginBrowserContext,
+  type VerifyUploadProof,
+} from "./submission-types";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 export const uuidPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 
 /** Reduces external input to the exact fields and canonical values confirmed by the author. */
-function normalized(value: unknown): PluginUploadIntent {
+function normalized(value: unknown, limits: import("./inspection-types").ArchiveLimits): PluginUploadIntent {
   if (!value || typeof value !== "object") throw new SubmissionError(422, "invalid-intent");
   const p = value as Record<string, unknown>;
   if (
@@ -36,7 +43,7 @@ function normalized(value: unknown): PluginUploadIntent {
     typeof p.size !== "number" ||
     !Number.isSafeInteger(p.size) ||
     p.size < 1 ||
-    p.size > defaultArchiveLimits.compressedBytes ||
+    p.size > limits.compressedBytes ||
     typeof p.idempotencyKey !== "string" ||
     !uuidPattern.test(p.idempotencyKey)
   )
@@ -69,6 +76,8 @@ export function uploadService(
   store: ObjectStore | null,
   compatibility: PluginCompatibility,
   verifyUploadProof: VerifyUploadProof,
+  activeAdmin: ActivePluginAdmin,
+  limits: import("./inspection-types").ArchiveLimits = defaultArchiveLimits,
 ) {
   const requireStore = () => {
     if (!store) throw new SubmissionError(503, "storage-unavailable");
@@ -105,6 +114,16 @@ export function uploadService(
     )
       throw new SubmissionError(403, "upload-proof-invalid");
     if (row.expiresAt <= new Date()) throw new SubmissionError(410, "upload-expired");
+    if (row.targetResourceId) {
+      const tx = connection ?? repo.connection;
+      await checkMaintainer(
+        await repo.maintainer(row.targetResourceId, row.expectedPackageName, tx),
+        row.targetResourceId,
+        row.expectedPackageName,
+        row.uploaderId,
+        () => activeAdmin(tx, row.uploaderId),
+      );
+    }
   }
   async function receive(
     row: Artifact,
@@ -154,6 +173,7 @@ export function uploadService(
     try {
       const inspection = await inspectPluginArchive(stored.body, {
         compatibility,
+        limits,
         signal,
         deadline: row.expiresAt.getTime(),
         dshVersion: compatibility.dshVersion,
@@ -176,7 +196,10 @@ export function uploadService(
       const submission = await repo.freeze(
         row,
         inspection,
-        (owner) => checkMaintainer(owner, row.targetResourceId, row.expectedPackageName, row.uploaderId),
+        (owner, tx) =>
+          checkMaintainer(owner, row.targetResourceId, row.expectedPackageName, row.uploaderId, () =>
+            activeAdmin(tx, row.uploaderId),
+          ),
         (connection) => verify(row, connection),
       );
       if (!submission) throw new SubmissionError(409, "submission-conflict");
@@ -185,7 +208,7 @@ export function uploadService(
       if (stored.failure() || signal.aborted) throw new SubmissionError(503, "storage-unavailable");
       if (error instanceof PluginInspectionError || error instanceof SubmissionError) {
         await repo.invalidate(id);
-        if (error instanceof PluginInspectionError) throw new SubmissionError(422, error.code);
+        if (error instanceof PluginInspectionError) throw new SubmissionError(422, error.code, error.location);
       }
       throw error;
     } finally {
@@ -193,9 +216,23 @@ export function uploadService(
     }
   }
   return {
+    async target(ctx: PluginBrowserContext, packageName: string | null) {
+      if (!validName(packageName)) throw new SubmissionError(422, "invalid-package");
+      const owner = await repo.maintainer(null, packageName);
+      await checkMaintainer(owner, owner?.resourceId ?? null, packageName, ctx.identity.userId, () =>
+        activeAdmin(repo.connection, ctx.identity.userId),
+      );
+      const versions = owner ? await repo.publishedVersions(owner.resourceId) : [];
+      const highest = versions.reduce<string | null>(
+        (max, row) => (max === null || comparePluginVersions(row.version, max) > 0 ? row.version : max),
+        null,
+      );
+      await requireBrowser(ctx);
+      return { resourceId: owner?.resourceId ?? null, highest };
+    },
     async intent(ctx: PluginBrowserContext, value: unknown): Promise<PluginUploadIntentReply> {
       requireStore();
-      const p = normalized(value);
+      const p = normalized(value, limits);
       const { userId, organizationId, memberId, workspaceId, instanceId } = ctx.identity;
       const intentDigest = hash(JSON.stringify([userId, organizationId, memberId, workspaceId, instanceId, p]));
       async function repeat(row: Artifact) {
@@ -203,8 +240,18 @@ export function uploadService(
         return { ...(await state(row)), token: null };
       }
       const old = await repo.existing(workspaceId, userId, p.idempotencyKey);
+      if (old && old.intentDigest !== intentDigest) throw new SubmissionError(409, "idempotency-conflict");
+      const authorizeTarget = async (tx: PostgresJsDatabase) =>
+        checkMaintainer(
+          await repo.maintainer(p.resourceId, p.packageName, tx),
+          p.resourceId,
+          p.packageName,
+          userId,
+          () => activeAdmin(tx, userId),
+        );
+      // A ready first publication now has a permanent name claim; its original receipt remains replayable.
+      if (!old || p.resourceId) await authorizeTarget(repo.connection);
       if (old) return repeat(old);
-      checkMaintainer(await repo.maintainer(p.resourceId, p.packageName), p.resourceId, p.packageName, userId);
       const id = crypto.randomUUID();
       const token = randomBytes(32).toString("base64url");
       const row = await repo.insertIntent(
@@ -228,13 +275,16 @@ export function uploadService(
           submissionName: p.name,
           submissionNotes: p.notes,
         },
-        (tx) => requireBrowser(ctx, tx),
+        async (tx) => {
+          await requireBrowser(ctx, tx);
+          await authorizeTarget(tx);
+        },
         () => {
           const proof = ctx.issueProof(id);
           if (!proof) throw new SubmissionError(503, "proof-unavailable");
           return proof;
         },
-        proof => ctx.releaseProof?.(proof),
+        (proof) => ctx.releaseProof?.(proof),
       );
       if (row) return { ...(await state(row)), token };
       const winner = await repo.existing(workspaceId, userId, p.idempotencyKey);

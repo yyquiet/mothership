@@ -1,9 +1,16 @@
-import { Button, Descriptions, Empty, Space, Tag, Typography } from "antd";
+import { useQuery } from "@tanstack/react-query";
+import type { PluginReceiptReply } from "../contracts";
+import { Alert, Button, Descriptions, Empty, Space, Tag, Typography } from "antd";
 import { useState, type ReactNode } from "react";
 import { OrganizationScope, SystemResourceDrawer } from "@mothership/publications/web";
 import { TableDateTime, type BrowserApi } from "@mothership/ui";
 import { PluginFiles } from "./files";
 import { currentPluginVersion, type PluginEntry, type PluginVersion } from "./resource";
+
+const receiptStatus = {
+  running: "运行中", disabled: "已停用", missing: "未安装", failed: "失败",
+  unknown: "状态未知", "restart-required": "需要重启",
+};
 
 /** Reflects the resource switch and current version withdrawal as separate signals. */
 export function PluginPublicationStatus({ entry }: { entry: PluginEntry }) {
@@ -25,6 +32,12 @@ export function PluginDetailDrawer({ api, entry, author, open, onClose, actions,
 }) {
   const [filesVersion, setFilesVersion] = useState<string>();
   const current = currentPluginVersion(entry);
+  const receipts = useQuery({
+    queryKey: ["/api/plugins", entry.id, "receipts"],
+    enabled: open,
+    queryFn: ({ signal }) => api<PluginReceiptReply[]>("/api/plugins/" + entry.id + "/receipts", "GET", undefined, signal),
+    refetchInterval: open ? 60000 : false,
+  });
   return <SystemResourceDrawer open={open} title={entry.name} subtitle={current?.definition.packageName}
     status={<PluginPublicationStatus entry={entry}/>} actions={actions} onClose={onClose}>
     <Space orientation="vertical" size={20} className="ms-full-width plugin-break">
@@ -35,6 +48,18 @@ export function PluginDetailDrawer({ api, entry, author, open, onClose, actions,
         { key: "author", label: "投稿作者", children: author ?? "未知" },
         { key: "scope", label: "组织授权", children: <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
       ]}/>
+      <section aria-label="工作台最近回执">
+        <Typography.Title level={5}>工作台最近回执</Typography.Title>
+        {receipts.isError ? <Alert type="error" title="回执读取失败" action={<Button onClick={() => void receipts.refetch()}>重试</Button>}/> :
+          receipts.isPending ? <Typography.Text>正在读取回执…</Typography.Text> :
+          !receipts.data.length ? <Typography.Text type="secondary">暂无工作台回报，安装状态未知。</Typography.Text> :
+          <div className="ms-resource-references">{receipts.data.map(row => <article key={row.id} className="ms-resource-reference">
+            <strong>工作台 {row.workspaceId}</strong>
+            <p>工作台上报 · {entry.versions.find(v => v.id === row.versionId)?.definition.packageVersion ?? row.versionId ?? "版本未知"} ·
+              {receiptStatus[row.observed]}</p>
+            {row.observedAt && <TableDateTime value={row.observedAt}/>}
+          </article>)}</div>}
+      </section>
       <section aria-label="版本记录">
         <Typography.Title level={5}>版本记录</Typography.Title>
         {entry.versions.length ? <div className="ms-resource-references">{entry.versions.map(version => <article className="ms-resource-reference" key={version.id}>

@@ -65,6 +65,8 @@ async function attempt(opts = {}) {
 test("replays the lost first intent and abandons its unclaimed id before issuing a new key", async () => {
   const x = await attempt({ lostIntent: true });
   await expect(x.flow.run()).rejects.toThrow();
+  expect(x.flow.stage).toBe("创建上传意图");
+  expect(x.flow.operationId).toBe(x.calls[0][1]);
   expect((await x.flow.run()).submissionId).toBe(x.submissionId);
   expect(x.calls.map((c) => c[0])).toEqual(["intent", "intent", "abandon", "intent", "upload"]);
   expect(x.calls[0][1]).toBe(x.calls[1][1]);

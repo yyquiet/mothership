@@ -5,13 +5,8 @@ import { tmpdir } from "node:os";
 import { basename, join, relative, isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import {
-  defaultArchiveLimits as limits,
-  inspectPluginArchive,
-  validName,
-  validVersion,
-} from "@mothership/plugins/inspection";
-import { isSensitivePluginPath } from "@mothership/plugins/sensitive-path";
+import { defaultArchiveLimits, inspectPluginArchive, validName, validVersion } from "@mothership/plugins/inspection";
+import { isSensitivePluginPath, publicPluginLocation } from "@mothership/plugins/sensitive-path";
 import { pluginCompatibility } from "../plugin-compatibility.ts";
 
 const run = promisify(execFile);
@@ -49,7 +44,8 @@ async function atDirectory(path, fn, parentCheck = async () => {}) {
 /** Opens a regular file without following links, bounds the read and rejects mutations during the snapshot. */
 async function fileSnapshot(path, max, check) {
   const before = await lstat(path);
-  if (!before.isFile() || before.nlink !== 1 || before.size > max) fail("unsafe-file");
+  if (!before.isFile() || before.nlink !== 1) fail("unsafe-file");
+  if (before.size > max) fail("archive-limit");
   const handle = await open(path, F.O_RDONLY | F.O_NOFOLLOW | F.O_NONBLOCK);
   try {
     await check();
@@ -97,7 +93,7 @@ async function packageManifest(dir, check, root) {
 }
 
 /** Copies only ordinary bounded project files into an isolated npm working directory. Development dependencies stay outside. */
-async function snapshot(source, dest, check, signal) {
+async function snapshot(source, dest, check, signal, limits) {
   let entries = 0,
     size = 0;
   const copied = new Set();
@@ -185,6 +181,7 @@ export function createPackager({
   profile,
   origin,
   fetcher = fetch,
+  readLimits = async () => defaultArchiveLimits,
 }) {
   async function native() {
     return (await installed()).filter(
@@ -247,13 +244,25 @@ export function createPackager({
       }),
     );
   }
+  async function effectiveLimits(signal) {
+    const limits = await readLimits(signal);
+    if (
+      !limits ||
+      Object.entries(defaultArchiveLimits).some(
+        ([key, max]) => !Number.isSafeInteger(limits[key]) || limits[key] < 1 || limits[key] > max,
+      )
+    )
+      fail("limits-unavailable");
+    return limits;
+  }
   async function build(id, signal = AbortSignal.timeout(120_000)) {
     signal.throwIfAborted();
+    const limits = await effectiveLimits(signal);
     const job = join(scratch, randomUUID()),
       stage = join(job, "package");
     await mkdir(job, { mode: 0o700 });
     try {
-      await withProject(id, (dir, check) => snapshot(dir, stage, check, signal));
+      await withProject(id, (dir, check) => snapshot(dir, stage, check, signal, limits));
       signal.throwIfAborted();
       // Fixed flags, private cache, no project/user npm config, scripts, registry access or inherited credentials.
       await run(
@@ -288,6 +297,7 @@ export function createPackager({
       if (!archive) fail("pack-failed");
       const { bytes } = await fileSnapshot(archive, limits.compressedBytes, async () => {});
       const { name, definition } = await inspectPluginArchive(bytes, {
+        limits,
         compatibility: pluginCompatibility,
         dshVersion: pluginCompatibility.dshVersion,
         signal,
@@ -310,8 +320,13 @@ export function createPackager({
       headers: { Authorization: "PluginUpload " + auth.token, "Content-Type": "application/gzip" },
     });
     if (!response.ok) {
-      await response.body?.cancel();
-      throw Object.assign(new Error("upload-failed"), { status: response.status });
+      const rejection = response.status === 422 ? await response.json().catch(() => null) : null;
+      if (!response.bodyUsed) await response.body?.cancel();
+      throw Object.assign(new Error("upload-failed"), {
+        status: response.status,
+        code: rejection?.code,
+        location: publicPluginLocation(rejection?.location),
+      });
     }
     const result = await response.json();
     if (!uuid.test(result?.id)) fail("upload-unconfirmed");
@@ -319,6 +334,7 @@ export function createPackager({
   }
   return {
     projects,
+    limits: effectiveLimits,
     preview: async (id, signal) => (await build(id, signal)).preview,
     async upload(id, expected, auth, signal) {
       const { bytes, preview } = await build(id, signal);

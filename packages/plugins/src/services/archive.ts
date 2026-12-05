@@ -16,6 +16,20 @@ export const defaultArchiveLimits = Object.freeze({
   files: 5000,
 });
 
+/** Reads operator-owned process settings; previously frozen artifacts retain the independently bounded default envelope. */
+export function readDeploymentLimits(env: Record<string, string | undefined>) {
+  const limits = { ...defaultArchiveLimits } as import("./inspection-types").ArchiveLimits;
+  for (const [key, suffix] of Object.entries({ compressedBytes: "COMPRESSED_BYTES", unpackedBytes: "UNPACKED_BYTES", fileBytes: "FILE_BYTES", files: "FILES" }) as [keyof typeof limits,string][]) {
+    const setting = "MOTHERSHIP_PLUGIN_" + suffix;
+    const raw = env[setting];
+    if (raw === undefined) continue;
+    const value = Number(raw);
+    if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(value) || value > defaultArchiveLimits[key]) throw Error("Invalid " + setting);
+    limits[key] = value;
+  }
+  return Object.freeze(limits);
+}
+
 /** Tracks implicit parent directories too, to detect file/directory and spelling collisions in either order. */
 function indexPaths(maxNodes: number) {
   let nodes = 0;

@@ -129,6 +129,7 @@ export const pluginInstallation = pgTable(
   {
     id: id(),
     workspaceId: uuid("workspace_id").notNull(),
+    instanceId: uuid("instance_id"),
     resourceId: uuid("resource_id").notNull(),
     versionId: uuid("installed_version_id"),
     userEnabled: boolean("user_enabled").notNull().default(false),

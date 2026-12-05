@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
-async function fixture(run) {
+async function fixture(run, readLimits) {
   const root = await mkdtemp(join(tmpdir(), "d2-pack-"));
   try {
     const workspace = join(root, "workspace"),
@@ -34,6 +34,7 @@ async function fixture(run) {
     const sent = [];
     const pack = createPackager({
       workspace,
+      readLimits,
       scratch,
       installed: async () => [],
       origin: "http://127.0.0.1",
@@ -163,3 +164,20 @@ test("validates the root package version before reading the rest of the project"
     await expect(pack.preview("workspace/weekly")).rejects.toMatchObject({ code: "manifest" });
   }),
 );
+
+test.each([
+  ["compressedBytes", 32],
+  ["unpackedBytes", 128],
+  ["fileBytes", 8],
+  ["files", 1],
+])("the Host enforces the deployment %s limit on the exact selected project", async (key, value) => {
+  const { defaultArchiveLimits } = await import("@mothership/plugins/inspection");
+  await fixture(
+    async ({ pack }) => {
+      const [project] = await pack.projects();
+      expect((await pack.limits())[key]).toBe(value);
+      await expect(pack.preview(project.id)).rejects.toThrow();
+    },
+    async () => ({ ...defaultArchiveLimits, [key]: value }),
+  );
+});

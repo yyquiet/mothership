@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { fixtureBundle } from "./plugin-upload-fixture";
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { createS3ObjectStore, ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import * as plugins from "@mothership/plugins";
 import { withRejectedUploadInsert } from "@mothership/plugins/testing";
-import { pluginArtifact, pluginSubmission } from "@mothership/plugins/db";
+import { pluginTestState } from "@mothership/plugins/testing";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
@@ -65,10 +65,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
             compatibility: pluginCompatibility,
             verifyUploadProof: async (binding, connection) => {
               if (!connection || !denyAtCommit) return validProof;
-              const [staged] = await connection
-                .select()
-                .from(pluginSubmission)
-                .where(eq(pluginSubmission.artifactId, binding.uploadId));
+              const [staged] = await pluginTestState(connection).forArtifact(binding.uploadId);
               expect(staged?.status).toBe("pending");
               return false;
             },
@@ -125,7 +122,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           expect(created.status).toBe(201);
           const { id, token } = await created.json();
           expect(token).toHaveLength(43);
-          const [row] = await db.select().from(pluginArtifact).where(eq(pluginArtifact.id, id));
+          const [row] = await pluginTestState(db).artifacts(id);
           const artifactKey = `plugins/artifacts/${id}/package.tgz`;
           expect(row!.objectKey).toBe(artifactKey);
           expect(row!.tokenDigest).not.toBe(token);
@@ -150,7 +147,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           loseResponse = true;
           expect((await send(id, token)).status).toBe(503);
           expect(await store.head(artifactKey)).toMatchObject({ size: bytes.length });
-          expect(await db.select().from(pluginSubmission)).toHaveLength(0);
+          expect(await pluginTestState(db).submissions()).toHaveLength(0);
           loseResponse = false;
           const repeated = await Promise.all([send(id, token, new Uint8Array([1])), send(id, token)]);
           expect(repeated.map((x) => x.status)).toEqual([200, 200]);
@@ -166,15 +163,15 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           expect(await (await send(id, token)).json()).toMatchObject({ id: frozen.id });
           expect(puts).toBe(1);
           expect((await abandon(id)).status).toBe(409);
-          expect(await db.select().from(pluginSubmission)).toHaveLength(1);
-          expect((await db.select().from(pluginArtifact).where(eq(pluginArtifact.id, id)))[0]!.status).toBe("ready");
+          expect(await pluginTestState(db).submissions()).toHaveLength(1);
+          expect((await pluginTestState(db).artifacts(id))[0]!.status).toBe("ready");
           const other = { ...context, identity: { ...identity, userId: "other" } };
           expect(await (await browser("submissions", "GET", undefined, other)).json()).toEqual([]);
           const parallelInput = { ...input, idempotencyKey: uuid() };
           const pair = await Promise.all(
             [context, other].map(async (ctx) => {
               const result = await (await browser("upload-intents", "POST", parallelInput, ctx)).json();
-              const [record] = await db.select().from(pluginArtifact).where(eq(pluginArtifact.id, result.id));
+              const [record] = await pluginTestState(db).artifacts(result.id);
               return record?.uploaderId;
             }),
           );
@@ -211,14 +208,13 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
             { ...context, verify: async () => originalBinding },
           );
           expect(stale.status).toBe(401);
-          expect((await db.select().from(pluginSubmission).where(eq(pluginSubmission.id, frozen.id)))[0]).toMatchObject(
-            { status: "pending", revision: 1 },
-          );
+          expect((await pluginTestState(db).submissionById(frozen.id))[0]).toMatchObject({
+            status: "pending",
+            revision: 1,
+          });
           const duplicate = await (await intent({ idempotencyKey: uuid() })).json();
           expect((await send(duplicate.id, duplicate.token)).status).toBe(409);
-          expect((await db.select().from(pluginArtifact).where(eq(pluginArtifact.id, duplicate.id)))[0]?.status).toBe(
-            "invalid",
-          );
+          expect((await pluginTestState(db).artifacts(duplicate.id))[0]?.status).toBe("invalid");
           expect((await browser("submissions/" + frozen.id + "/withdraw", "POST", { revision: 2 })).status).toBe(409);
           expect(
             await (await browser("submissions/" + frozen.id + "/withdraw", "POST", { revision: 1 })).json(),
@@ -237,16 +233,9 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
               await entered.promise;
               await db.transaction(async (blocker) => {
                 if (lock === "artifact") {
-                  await blocker
-                    .select({ id: pluginArtifact.id })
-                    .from(pluginArtifact)
-                    .where(eq(pluginArtifact.id, finalCheck.id))
-                    .for("update");
+                  await pluginTestState(blocker).lockArtifact(finalCheck.id);
                 } else {
-                  await blocker
-                    .update(pluginSubmission)
-                    .set({ status: "pending" })
-                    .where(eq(pluginSubmission.id, frozen.id));
+                  await pluginTestState(blocker).setSubmission(frozen.id, "pending");
                 }
                 resume.resolve();
                 // Observe an actual blocking edge on this isolated database, without depending on scheduler timing.
@@ -261,18 +250,11 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
                 expect(waiting).toBe(true);
                 denyAtCommit = true;
                 if (lock === "pending-name")
-                  await blocker
-                    .update(pluginSubmission)
-                    .set({ status: "withdrawn" })
-                    .where(eq(pluginSubmission.id, frozen.id));
+                  await pluginTestState(blocker).setSubmission(frozen.id, "withdrawn");
               });
               expect((await attempt).status).toBe(403);
-              expect(
-                await db.select().from(pluginSubmission).where(eq(pluginSubmission.artifactId, finalCheck.id)),
-              ).toHaveLength(0);
-              expect(
-                (await db.select().from(pluginArtifact).where(eq(pluginArtifact.id, finalCheck.id)))[0]?.status,
-              ).toBe("invalid");
+              expect(await pluginTestState(db).forArtifact(finalCheck.id)).toHaveLength(0);
+              expect((await pluginTestState(db).artifacts(finalCheck.id))[0]?.status).toBe("invalid");
             } finally {
               resume.resolve();
               await attempt;
@@ -282,11 +264,11 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           }
           const bad = await (await intent({ idempotencyKey: uuid(), sha256: "0".repeat(64) })).json();
           expect((await send(bad.id, bad.token)).status).toBe(422);
-          const [badArtifact] = await db.select().from(pluginArtifact).where(eq(pluginArtifact.id, bad.id));
+          const [badArtifact] = await pluginTestState(db).artifacts(bad.id);
           expect(await store.head(badArtifact!.objectKey)).toBeNull();
           const short = await (await intent({ idempotencyKey: uuid() })).json();
           expect((await send(short.id, short.token, bytes.slice(0, -1))).status).toBe(422);
-          expect(await db.select().from(pluginSubmission)).toHaveLength(1);
+          expect(await pluginTestState(db).submissions()).toHaveLength(1);
           const blocked = await (await intent({ idempotencyKey: uuid() })).json();
           const entered = Promise.withResolvers<void>(),
             resume = Promise.withResolvers<void>();
@@ -307,9 +289,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           expect((await first).status).toBe(403);
           validProof = true;
           pause = undefined;
-          expect((await db.select().from(pluginArtifact).where(eq(pluginArtifact.id, blocked.id)))[0]?.status).toBe(
-            "invalid",
-          );
+          expect((await pluginTestState(db).artifacts(blocked.id))[0]?.status).toBe("invalid");
           const race = await (await intent({ idempotencyKey: uuid(), sha256: "0".repeat(64) })).json();
           const beforeRace = puts;
           const [abandoned, upload] = await Promise.all([abandon(race.id), send(race.id, race.token)]);
@@ -322,10 +302,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
             expect(puts).toBe(beforeRace + 1);
           }
           const stalled = await (await intent({ idempotencyKey: uuid() })).json();
-          await db
-            .update(pluginArtifact)
-            .set({ expiresAt: new Date(Date.now() + 350) })
-            .where(eq(pluginArtifact.id, stalled.id));
+          await pluginTestState(db).setArtifact(stalled.id, { expiresAt: new Date(Date.now() + 350) });
           let canceled = false;
           const stream = new ReadableStream<Uint8Array>({
             start(controller) {
@@ -365,17 +342,11 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           expect((await intent({ idempotencyKey: uuid() })).status).toBe(409);
           const next = await (await intent({ idempotencyKey: uuid(), resourceId })).json();
           // Simulate a statement failure between insertion of the pending version and marking the bytes ready.
-          await db.execute(sql`create function fail_ready() returns trigger language plpgsql as $function$
-            begin if new.status='ready' then raise exception 'fixture fault'; end if; return new; end $function$`);
-          await db.execute(
-            sql`create trigger fail_ready before update on plugin_artifacts for each row execute function fail_ready()`,
-          );
+          const restoreWrite = await pluginTestState(db).failArtifactReady();
           expect((await send(next.id, next.token)).status).toBe(503);
-          expect(await db.select().from(pluginSubmission).where(eq(pluginSubmission.artifactId, next.id))).toHaveLength(
-            0,
-          );
+          expect(await pluginTestState(db).forArtifact(next.id)).toHaveLength(0);
           const count = puts;
-          await db.execute(sql`drop trigger fail_ready on plugin_artifacts`);
+          await restoreWrite();
           const recovered = await (await send(next.id, next.token)).json();
           expect(recovered).toMatchObject({ resourceId, status: "pending" });
           expect(puts).toBe(count);
@@ -394,10 +365,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
             revision: 2,
           });
           const expired = await (await intent({ idempotencyKey: uuid(), resourceId })).json();
-          await db
-            .update(pluginArtifact)
-            .set({ expiresAt: new Date(0) })
-            .where(eq(pluginArtifact.id, expired.id));
+          await pluginTestState(db).setArtifact(expired.id, { expiresAt: new Date(0) });
           expect((await send(expired.id, expired.token)).status).toBe(410);
         } finally {
           await host?.stop(true);

@@ -27,8 +27,8 @@ const errors = new Set([
   "version-unavailable",
 ]);
 
-/** Uses only the instance-scoped runtime credential and fixed catalog routes on the configured platform origin. */
-function runtimeClient(signal) {
+/** Accesses fixed runtime routes using the bound Host credential and caller lifetime. */
+export function runtimeClient(signal) {
   async function request(path, body, requestSignal = signal) {
     const origin = process.env.MOTHERSHIP_RESOURCE_ORIGIN,
       token = process.env.MOTHERSHIP_RESOURCE_TOKEN;
@@ -75,6 +75,7 @@ function runtimeClient(signal) {
         .digest("hex"),
     instanceId: process.env.MOTHERSHIP_RESOURCE_TOKEN?.split(".")[0],
     policy: async (body) => (await request("/policy", body)).json(),
+    limits: async () => (await request("/limits")).json(),
     context: async () => (await request("/context")).json(),
     exact: async (id, version) => (await request(versionPath(id, version))).json(),
     download: (id, version) => request(versionPath(id, version) + "/download"),
@@ -128,6 +129,9 @@ export class InstallHost extends TypertRemoteService {
           break;
         case "status":
           value = await this.installer.status(input.resourceId, input.operationId);
+          break;
+        case "observations":
+          value = await this.installer.observations();
           break;
         case "resolve":
           value = await this.installer.resolveManaged(input.name);

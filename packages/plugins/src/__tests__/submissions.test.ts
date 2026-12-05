@@ -17,9 +17,14 @@ test("module construction defers gateway callbacks and unconfigured storage give
       throw Error("unexpected runtime credential check");
     },
     identity: {
+      activePlatformAdmin: async () => false,
       actor: async () => null,
-      activeMember: async () => { throw Error("Unexpected member lookup"); },
-      requireOrg: async () => { throw Error("Unexpected organization lookup"); },
+      activeMember: async () => {
+        throw Error("Unexpected member lookup");
+      },
+      requireOrg: async () => {
+        throw Error("Unexpected organization lookup");
+      },
     },
   });
   const response = await module.plugin.handle(

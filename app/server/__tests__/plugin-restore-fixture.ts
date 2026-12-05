@@ -1,3 +1,4 @@
+import { startPluginTestContainer } from "./plugin-test-container";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -113,10 +114,15 @@ export async function restoredPluginDigest(
     new URL(restored.url).pathname.slice(1),
     "/backup/database.dump",
   ]);
-  await docker(
+  await startPluginTestContainer(
+    cleanup,
+    (...args) =>
+      docker(args, {
+        RUSTFS_ACCESS_KEY: rustfs.rootAccess,
+        RUSTFS_SECRET_KEY: rustfs.rootSecret,
+        RUSTFS_REGION: config.region,
+      }),
     [
-      "run",
-      "-d",
       "--name",
       name,
       "--label",
@@ -133,9 +139,7 @@ export async function restoredPluginDigest(
       "RUSTFS_REGION",
       image,
     ],
-    { RUSTFS_ACCESS_KEY: rustfs.rootAccess, RUSTFS_SECRET_KEY: rustfs.rootSecret, RUSTFS_REGION: config.region },
   );
-  cleanup.defer(() => docker(["rm", "-f", name]).then(() => {}));
   const endpoint = new URL("http://" + (await docker(["port", name, "9000/tcp"])));
   for (let i = 0; i < 60; i++) {
     if ((await fetch(new URL("/minio/health/ready", endpoint)).catch(() => null))?.ok) break;

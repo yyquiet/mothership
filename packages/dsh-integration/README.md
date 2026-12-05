@@ -47,6 +47,8 @@ docker build -t mothership-dsh:plugins-compat -f packages/dsh-integration/image/
 
 企业插件检查器必须显式接收 `@mothership/dsh-integration/plugin-compatibility` 导出的镜像数据。受管镜像使用 Node 24.23.0。目录记录 Node 内置模块、原生 web profile 的 Host peer 版本和逐个验证的 ESM、CJS、patch 入口，以及浏览器的启动图模块与静态 seed。升级镜像时从正常启动的原生 web profile 重新导出。`__tests__/plugin-image-catalog.mjs` 通过固定镜像内公开的 `loadProfile` 和 `createRuntimeResolution`、目标 Node 的实际解析结果、原生 HTML 启动图及已构建前端的静态模块表生成数据。通配导出只对已核实的具体运行入口开放。目录中的 profile 行按组合顺序记录 ID、模块名、上级和组标记，普通行的有效启用状态来自同一临时实例的原生 `pluginInventory/list`。Mothership 增加管理行时同步更新保留 ID。
 
+正常部署的 `scripts/stack up` 对构建和复用的镜像都运行 `scripts/verify-dsh-image IMAGE`。探针以实际镜像 ID 启动独立工作台，与当前控制层仓库中的目录比对。差异会中止节点导入。单独构建镜像时也运行此命令。
+
 在前面创建的独立内部网络上，用以下命令重建目录并与仓库记录比较。生成文件不含工作台凭据。
 
 ```sh
@@ -159,4 +161,4 @@ Host 启动时、外部原生管理操作结束后，以及默认每 5 秒，复
 
 工作台先将本轮策略决定应用到本地并持久保存，再通过独立的有界队列回报原生运行观察。热应用被覆盖时 Host 重试停用；原生管理器要求重启且插件仍在运行时，详情会提示成员显式重启。重启后 Host 重新核对实际组件和生效开关。此机制管理企业插件在该工作台中的受管安装；成员自行复制的代码仍属于其本地执行环境。
 
-从仓库根目录设置专用的 `MOTHERSHIP_TEST_DATABASE_URL` 后运行 `bun app/server/workbench/__tests__/plugin-center.preview.ts`，可从控制台实际进入两个独立组织的空工作台。作者在「我的投稿」选择 `weekly-report` 发布首版，`weekly-update` 提供激活失败的升级候选，`weekly-fixed` 提供后续可运行版本。三个目录均为预览专用的已构建项目。预览每次构建新标签；升级固定 DSH 时还需重跑原生 Plugin Manager 探针、重导出镜像兼容目录，并核对由 Host 动态注册的 Client 与其提供方。当前 web profile 的浏览目录 Client 依赖 auto picker Host。
+从仓库根目录设置专用的 `MOTHERSHIP_TEST_DATABASE_URL` 后运行 `bun app/server/workbench/__tests__/plugin-center.preview.ts`，可从控制台进入两个独立组织的空工作台。夹具另提供平台管理员自己的成员工作台，以及同一普通作者在另一个组织的工作台。作者在「我的投稿」选择 `weekly-report` 发布首版，`weekly-update` 提供激活失败的升级候选，`weekly-fixed` 提供后续可运行版本。三个目录均为预览专用的已构建项目。预览每次构建新标签；升级固定 DSH 时还需重跑原生 Plugin Manager 探针、重导出镜像兼容目录，并核对由 Host 动态注册的 Client 与其提供方。当前 web profile 的浏览目录 Client 依赖 auto picker Host。

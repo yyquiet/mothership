@@ -81,7 +81,8 @@ export function apply(ctx) {
       const reply = await invoke({ ...args, method, requestId }, signal);
       signal?.throwIfAborted();
       if (!reply.ok) throw new Error("Host unavailable");
-      if (reply.value.error) throw { code: reply.value.error, status: reply.value.status };
+      if (reply.value.error)
+        throw { code: reply.value.error, status: reply.value.status, location: reply.value.location };
       return reply.value.ok;
     } catch (error) {
       const status = /: HTTP (401|403)$/.exec(error?.message)?.[1];

@@ -1,3 +1,4 @@
+import { startPluginTestContainer } from "../../__tests__/plugin-test-container";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,7 +30,11 @@ async function docker(...args: string[]) {
 }
 /** Docker inherits instance credentials by environment name so they never appear in the command line. */
 async function dockerWithEnv(extra: Record<string, string>, ...args: string[]) {
-  const child = Bun.spawn(["docker", ...args], { env: { ...process.env, ...extra }, stdout: "pipe", stderr: "ignore" });
+  const child = Bun.spawn(["docker", ...args], {
+    env: { ...process.env, DOCKER_CONFIG: process.env.DOCKER_CONFIG ?? join(process.env.HOME!, ".docker"), ...extra },
+    stdout: "pipe",
+    stderr: "ignore",
+  });
   const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
   if (code) throw Error("Preview Docker " + args[0] + " failed (" + code + ")");
   return output.trim();
@@ -48,13 +53,15 @@ async function projects() {
     ["weekly-report", "1.0.0", false],
     ["weekly-update", "1.1.0", true],
     ["weekly-fixed", "1.2.0", false],
+    ["monthly-report", "1.0.0-9007199254740993", false],
   ] as const) {
+    const packageName = name === "monthly-report" ? "monthly-report-preview" : "weekly-report-preview";
     const dest = join(base, name);
     await mkdir(dest);
     await writeFile(
       join(dest, "package.json"),
       JSON.stringify({
-        name: "weekly-report-preview",
+        name: packageName,
         version,
         description: "周报助手，整理本周工作与待办事项。",
         type: "module",
@@ -67,10 +74,7 @@ async function projects() {
       join(dest, "host.mjs"),
       fail ? 'export function apply(){throw Error("fixture activation failure")}' : "export function apply(){}",
     );
-    await writeFile(
-      join(dest, "patch.yml"),
-      JSON.stringify([{ insert: [{ id: "weekly-report-preview", name: "weekly-report-preview" }] }]),
-    );
+    await writeFile(join(dest, "patch.yml"), JSON.stringify([{ insert: [{ id: packageName, name: packageName }] }]));
   }
   return base;
 }
@@ -96,6 +100,23 @@ try {
       enterpriseFixture(isolated.db, undefined, { password, organizationName: "北区研发" }),
       enterpriseFixture(isolated.db, undefined, { password, organizationName: "南区研发" }),
     ]);
+    const publisher = users[0]!;
+    async function inviteMember(org: (typeof users)[number], email: string, session: string) {
+      const invite = await org.request(org.identity.plugin, "/api/organizations/" + org.scope.organizationId + "/invitations", {
+        cookie: org.cookie, body: { email, role: "member" },
+      });
+      if (!invite.ok) throw Error("Preview invitation failed " + invite.status);
+      const { token } = await invite.json();
+      const accept = await org.request(org.identity.plugin, "/api/invitations/accept", { cookie: session, body: { token } });
+      if (!accept.ok) throw Error("Preview membership failed " + accept.status);
+      const member = await accept.json();
+      return { subscriber: email, scope: { organizationId: org.scope.organizationId, memberId: member.id } };
+    }
+    const workbenchUsers = [
+      ...users,
+      await inviteMember(publisher, publisher.actor.email, publisher.cookie),
+      await inviteMember(users[1]!, publisher.subscriber, await publisher.signInMember()),
+    ];
     const base = await projects();
     const state = {
       web,
@@ -142,39 +163,48 @@ try {
       WEB_PORT: String(webPort),
       VITE_API_TARGET: api,
     });
-    for (const [i, user] of users.entries()) {
+    for (const [i, user] of workbenchUsers.entries()) {
       const container = owner + "-" + i;
       const { workspaceId, instance } = await createPreviewWorkspace(isolated.db, user.scope, image);
-      await dockerWithEnv(
-        { MOTHERSHIP_RELAY_KEY: relayKey(secret, instance), MOTHERSHIP_RESOURCE_TOKEN: resourceKey(secret, instance) },
-        "run",
-        "-d",
-        "--name",
-        container,
-        "--label",
-        label,
-        "--cap-drop=ALL",
-        "--security-opt",
-        "no-new-privileges",
-        "--user",
-        "1000:1000",
-        "--entrypoint",
-        "node",
-        "-p",
-        "127.0.0.1::3080",
-        ...(process.platform === "linux" ? ["--add-host", "host.docker.internal:host-gateway"] : []),
-        "-e",
-        "HOME=/data/home",
-        "-e",
-        "MOTHERSHIP_RELAY_KEY",
-        "-e",
-        "MOTHERSHIP_RESOURCE_TOKEN",
-        "-e",
-        "MOTHERSHIP_RESOURCE_ORIGIN=" + hostOrigin,
-        image,
-        "/opt/mothership/relay.mjs",
+      await startPluginTestContainer(
+        cleanup,
+        (...args) =>
+          dockerWithEnv(
+            {
+              HOME: "/data/home",
+              MOTHERSHIP_RESOURCE_ORIGIN: hostOrigin,
+              MOTHERSHIP_RELAY_KEY: relayKey(secret, instance),
+              MOTHERSHIP_RESOURCE_TOKEN: resourceKey(secret, instance),
+            },
+            ...args,
+          ),
+        [
+          "--name",
+          container,
+          "--label",
+          label,
+          "--cap-drop=ALL",
+          "--security-opt",
+          "no-new-privileges",
+          "--user",
+          "1000:1000",
+          "--entrypoint",
+          "node",
+          "-p",
+          "127.0.0.1::3080",
+          ...(process.platform === "linux" ? ["--add-host", "host.docker.internal:host-gateway"] : []),
+          "-e",
+          "HOME",
+          "-e",
+          "MOTHERSHIP_RELAY_KEY",
+          "-e",
+          "MOTHERSHIP_RESOURCE_TOKEN",
+          "-e",
+          "MOTHERSHIP_RESOURCE_ORIGIN",
+          image,
+          "/opt/mothership/relay.mjs",
+        ],
       );
-      cleanup.defer(() => docker("rm", "-f", container).then(() => {}));
       await docker("cp", base + "/.", container + ":/data/workspace");
       const nativePort = Number((await docker("port", container, "3080/tcp")).split(":").at(-1));
       ports.set(instance, nativePort);

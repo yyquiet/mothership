@@ -8,6 +8,7 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
     size: preview.size,
     ...fields,
   };
+  let stage = "创建上传意图";
   let id,
     token,
     issued = false;
@@ -31,8 +32,15 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
   }
   async function run(signal, progress = () => {}) {
     signal?.throwIfAborted();
-    progress("检查版本包与依赖清单");
-    if (!id) await issue(signal);
+    const step = (label) => {
+      stage = label;
+      progress(label);
+    };
+    if (!id) {
+      step("创建上传意图");
+      await issue(signal);
+    }
+    step("核对上传意图");
     let state = await api.uploadStatus(id, signal);
     if (state.status === "ready") return receipt(state);
     if (state.status === "expired") throw { status: 410 };
@@ -40,14 +48,16 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
     if (!token) {
       // First 201 was lost. A claimed intent can only be polled; a fresh credential requires confirmed abandonment.
       if (state.claimed) throw { status: 409 };
+      step("关闭原上传意图");
       await api.abandon(id, signal);
       id = undefined;
       body.idempotencyKey = crypto.randomUUID();
+      step("创建上传意图");
       state = await issue(signal);
       if (!token || state.status !== "uploading") throw { status: 409 };
     }
     signal?.throwIfAborted();
-    progress(state.claimed ? "正在核对原上传回执" : "上传并重新校验包摘要");
+    step(state.claimed ? "正在核对原上传回执" : "上传并重新校验包摘要");
     const result = await remote(
       state.claimed ? "reconcile" : "upload",
       {
@@ -62,7 +72,7 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
       token = undefined;
       return result;
     }
-    progress("冻结投稿，进入待审核");
+    step("冻结投稿，进入待审核");
     const verified = await api.uploadStatus(id, signal);
     if (verified.status !== "ready" || verified.submissionId !== result.submissionId) throw { status: 503 };
     token = undefined;
@@ -85,7 +95,16 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
     token = undefined;
     return { closed: true };
   }
-  return { run, cancel };
+  return {
+    run,
+    cancel,
+    get operationId() {
+      return body.idempotencyKey;
+    },
+    get stage() {
+      return stage;
+    },
+  };
 }
 
 /** Settle an unmounted form's upload before another mount can reuse it. An uncertain result retains its recovery credential. */

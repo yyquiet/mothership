@@ -61,6 +61,9 @@ export function marketFixture(req, res) {
   };
   const report = {
     source: "workspace-report",
+    instanceId: "30000000-0000-4000-8000-000000000001",
+    observedAt: new Date().toISOString(),
+    fresh: true,
     resourceId,
     versionId: scenario.unknownVersion ? "20000000-0000-4000-8000-000000000004" : old,
     observed: scenario.observed ?? "running",

@@ -13,6 +13,7 @@ transfer_image() {
   image="$1"
   node="$2"
   local_id=$(docker image inspect --format "{{.Id}}" "$image")
+  if [ "$local_id" != "${3:-$local_id}" ]; then echo "Image changed after verification" >&2; exit 1; fi
   node_id=$(compose exec -T "$node" docker image inspect --format "{{.Id}}" "$image" 2>/dev/null || true)
   if [ "$local_id" != "$node_id" ]; then
     archive=$(mktemp "${TMPDIR:-/tmp}/mothership-image.XXXXXX")
@@ -23,6 +24,7 @@ transfer_image() {
     compose exec -T "$node" rm /tmp/mothership-image.tar
     rm -f "$archive"
     trap - EXIT HUP INT TERM
+    test "$(compose exec -T "$node" docker image inspect --format "{{.Id}}" "$image")" = "$local_id"
   fi
 }
 configure() {
@@ -44,6 +46,8 @@ case "$action" in
     else
       docker image inspect "$dsh_image" >/dev/null
     fi
+    verified_dsh=$(docker image inspect --format "{{.Id}}" "$dsh_image")
+    scripts/verify-dsh-image "$verified_dsh"
     runner_image=$(sed -n "s/^MOTHERSHIP_MCP_RUNNER_IMAGE='\([^']*\)'$/\1/p" "$STACK_ENV")
     runner_image=${runner_image:-mothership-mcp-runner:1.0.0}
     if [ "${MCP_RUNNER_BUILD:-${STACK_BUILD:-true}}" = true ]; then
@@ -53,7 +57,7 @@ case "$action" in
     fi
     up_dependencies
     # Transfer across the separate DinD daemon; a host image is invisible inside the node.
-    transfer_image "$dsh_image" sandbox-node
+    transfer_image "$dsh_image" sandbox-node "$verified_dsh"
     transfer_image "$runner_image" tool-sandbox-node
     if [ "$mode" = deps ]; then
       compose run --rm cluster-init

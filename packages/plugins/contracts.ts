@@ -90,6 +90,7 @@ export type PluginInstallation = {
   generation: number;
   operationId: string | null;
   observedAt: string | null;
+  instanceId: string | null;
 };
 
 /** Reserved browser gateway namespace for the managed workspace plugin center. */
@@ -170,6 +171,6 @@ export type PluginReceipt = Pick<
   PluginInstallation,
   "resourceId" | "versionId" | "userEnabled" | "policy" | "observed" | "generation" | "operationId"
 >;
-export type PluginReceiptReply = PluginInstallation & { source: "workspace-report" };
+export type PluginReceiptReply = PluginInstallation & { source: "workspace-report"; fresh: boolean };
 /** UTF-8 source is always carried as JSON. Binary or large content has metadata only. */
 export type PluginFilePreview = PluginFile & { text: string | null };

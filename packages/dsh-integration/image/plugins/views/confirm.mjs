@@ -92,6 +92,7 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
     const request = new AbortController();
     active.current = request;
     setPhase("checking");
+    let stage = "复核版本";
     try {
       const result = await installVersion({
         api,
@@ -101,11 +102,15 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
         operationId,
         signal: request.signal,
         onDispatch: () => {
+          stage = "等待工作台回执";
           setMessage("正在等待工作台回执…");
           setPhase("dispatch");
         },
         onProgress: (text) => {
-          if (text && !request.signal.aborted) setMessage(text);
+          if (text && !request.signal.aborted) {
+            stage = text;
+            setMessage(text);
+          }
         },
       });
       if (!request.signal.aborted) {
@@ -116,7 +121,7 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
       }
     } catch (error) {
       if (!request.signal.aborted) {
-        setMessage(installationError(error?.error));
+        setMessage(installationError(error?.error) + " " + stage + " · 操作编号 " + operationId);
         setPhase("error");
         if (error?.error === "restored" || error?.error === "restore-failed") setOperationId(crypto.randomUUID());
       }

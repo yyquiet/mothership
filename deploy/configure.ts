@@ -103,6 +103,10 @@ export async function configure(input: Record<string, string> = {}) {
     MOTHERSHIP_SKILL_ARTIFACT_DIR: values.MOTHERSHIP_SKILL_ARTIFACT_DIR!, MOTHERSHIP_MCP_RUNNER_IMAGE: values.MOTHERSHIP_MCP_RUNNER_IMAGE!,
   };
   storageConfig(app);
+  for (const suffix of ["COMPRESSED_BYTES", "UNPACKED_BYTES", "FILE_BYTES", "FILES"]) {
+    const key = "MOTHERSHIP_PLUGIN_" + suffix;
+    if (values[key] !== undefined) app[key] = values[key]!;
+  }
   // The knowledge engine is operated independently; never add it to the required Compose services.
   for (const key of ["KNOWLEDGE_PROVIDER", "WEKNORA_URL", "WEKNORA_FRONTEND_URL", "WEKNORA_API_KEY", "WEKNORA_INSTANCE_ID",
     "WEKNORA_WORKSPACE_ID", "WEKNORA_OIDC_CLIENT_ID", "WEKNORA_OIDC_CLIENT_SECRET", "WEKNORA_MCP_ENDPOINT_ID", "WEKNORA_MCP_TOKEN"]) {

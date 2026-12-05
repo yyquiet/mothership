@@ -60,6 +60,7 @@ class BoundDenial extends SubmissionError {
 /** Null means unverified credentials. Only a proven credential with a lost binding returns denied. */
 export type ResolvePluginRuntime = (
   request: Request,
+  connection?: import("drizzle-orm/postgres-js").PostgresJsDatabase,
 ) => Promise<PluginWorkspaceIdentity | null | "denied" | { denied: RuntimeBinding }>;
 
 /** Runtime routes accept only the server-resolved workspace and never take a workspace ID from the caller. */
@@ -70,9 +71,15 @@ export function runtimeCatalogRoutes(
   artifacts: ReturnType<typeof artifactService>,
   receipts: ReturnType<typeof receiptRepository>,
   versionOwner: (id: string) => Promise<string | undefined>,
+  limits: import("../services/inspection-types").ArchiveLimits,
 ) {
-  async function workspace(request: Request, expected?: PluginWorkspaceIdentity, includeBinding = false) {
-    const found = await resolve(request);
+  async function workspace(
+    request: Request,
+    expected?: PluginWorkspaceIdentity,
+    includeBinding = false,
+    connection?: import("drizzle-orm/postgres-js").PostgresJsDatabase,
+  ) {
+    const found = await resolve(request, connection);
     if (!found) throw new SubmissionError(401, "invalid-runtime-credential");
     if (found === "denied") throw new SubmissionError(403, "PLUGIN_WORKSPACE_DENIED");
     if ("denied" in found) {
@@ -102,6 +109,10 @@ export function runtimeCatalogRoutes(
     )
     .onAfterHandle(({ set }) => {
       set.headers["cache-control"] = "no-store";
+    })
+    .get(path + "/limits", async ({ request }) => {
+      await workspace(request);
+      return limits;
     })
     .get(path + "/context", ({ request }) => workspace(request, undefined, true))
     .get(path + "/catalog", async ({ request }) => {
@@ -153,8 +164,9 @@ export function runtimeCatalogRoutes(
         report.operationId = report.operationId?.toLowerCase() ?? null;
         if (report.versionId && (await versionOwner(report.versionId)) !== report.resourceId)
           throw new SubmissionError(422, "version-binding-mismatch");
-        await workspace(request, scope);
-        return receipts.record(scope.workspaceId, report);
+        return receipts.record(scope, report, async (tx) => {
+          await workspace(request, scope, false, tx);
+        });
       },
       { parse: "none" },
     );

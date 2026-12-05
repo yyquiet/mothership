@@ -32,3 +32,10 @@ export function isSensitivePluginPath(relativePath: string): boolean {
       )
   );
 }
+
+/** Only approved manifest fields and bounded, ordinary package-relative paths can cross the author error boundary. */
+export function publicPluginLocation(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 180 || isSensitivePluginPath(value)) return;
+  if (/^package\.json#(?:dependencies|optionalDependencies|peerDependencies|bundleDependencies|scripts|exports|engines\.dsh)$/.test(value)) return value;
+  if (value.split("/").every(part => /^@?[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(part))) return value;
+}

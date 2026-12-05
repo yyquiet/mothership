@@ -25,8 +25,7 @@ export function browserRoutes(
       if (request.method === "GET" && (group === "catalog" || group === "installed")) {
         let data;
         if (route.length === 1)
-          data =
-            group === "installed" ? await receipts.list(ctx.identity.workspaceId) : await catalog.current(ctx.identity);
+          data = group === "installed" ? await receipts.list(ctx.identity) : await catalog.current(ctx.identity);
         else if (group === "catalog" && id && uuidPattern.test(id) && action === "versions") {
           if (route.length === 3) data = await catalog.history(ctx.identity, id.toLowerCase());
           if (route.length === 4 && uuidPattern.test(route[3]!))
@@ -36,6 +35,10 @@ export function browserRoutes(
         await requireBrowser(ctx);
         return Response.json(data, { headers: { "Cache-Control": "no-store" } });
       }
+      if (route.length === 1 && group === "submission-target" && request.method === "GET")
+        return Response.json(await uploads.target(ctx, new URL(request.url).searchParams.get("packageName")), {
+          headers: { "Cache-Control": "no-store" },
+        });
       if (route.length === 1 && group === "upload-intents" && request.method === "POST") {
         const body = await metadata(request);
         await requireBrowser(ctx);

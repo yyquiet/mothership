@@ -26,6 +26,9 @@ const submission = (row) =>
   row.revision >= 1;
 const receipt = (row) =>
   row?.source === "workspace-report" &&
+  typeof row.fresh === "boolean" &&
+  (row.instanceId === null || uuid(row.instanceId)) &&
+  (row.observedAt === null || Number.isFinite(Date.parse(row.observedAt))) &&
   uuid(row.resourceId) &&
   (row.versionId === null || uuid(row.versionId)) &&
   ["missing", "disabled", "running", "restart-required", "failed", "unknown"].includes(row.observed) &&
@@ -75,6 +78,15 @@ export function createMarketApi(fetcher = fetch) {
       if (!binding) throw { status: 401 };
       return binding;
     },
+    target: (name, signal) =>
+      read(
+        "/submission-target?packageName=" + encodeURIComponent(name),
+        signal,
+        (row) =>
+          row &&
+          (row.resourceId === null || uuid(row.resourceId)) &&
+          (row.highest === null || typeof row.highest === "string"),
+      ),
     intent: (body, signal) =>
       read(
         "/upload-intents",

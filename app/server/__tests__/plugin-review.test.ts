@@ -1,10 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
 import { createPluginsModule } from "@mothership/plugins";
 import type { PluginDefinition } from "@mothership/plugins/contracts";
-import { pluginArtifact, pluginMaintainer, pluginOperation, pluginSubmission } from "@mothership/plugins/db";
+import { seedReviewCandidate, pluginTestState } from "@mothership/plugins/testing";
 import { createSystemPublications } from "@mothership/publications";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
@@ -49,98 +48,8 @@ afterAll(async () => {
   await admin?.end();
 });
 
-/** Start at the committed B2 boundary, with a frozen submission and independently recorded artifact digest. */
-async function candidate(
-  changes: {
-    resourceId?: string;
-    packageName?: string;
-    version?: string;
-    userId?: string;
-    name?: string;
-    notes?: string;
-    submittedAt?: string;
-  } = {},
-) {
-  const id = uuid(),
-    artifactId = uuid(),
-    sha256 = hash(artifactId);
-  const packageName = changes.packageName ?? "@example/p." + id,
-    packageVersion = changes.version ?? "1.0.0";
-  const userId = changes.userId ?? author.userId,
-    resourceId = changes.resourceId ?? null;
-  const name = changes.name ?? "Frozen name",
-    notes = changes.notes ?? "Frozen notes";
-  const definition: PluginDefinition = {
-    artifactId,
-    packageName,
-    packageVersion,
-    sha256,
-    size: 42,
-    description: "Frozen",
-    dshRange: "^1",
-    format: 1,
-    dependencies: [],
-    files: [],
-    bundledDependencies: [],
-  };
-  const { artifactId: _id, ...inspected } = definition;
-  await catalog.db
-    .insert(pluginArtifact)
-    .values({
-      id: artifactId,
-      objectKey: "plugins/artifacts/" + artifactId + "/package.tgz",
-      uploaderId: userId,
-      ...fixture.scope,
-      workspaceId: author.workspaceId,
-      instanceId: author.instanceId,
-      tokenDigest: hash(uuid()),
-      idempotencyKey: uuid(),
-      intentDigest: hash(uuid()),
-      expectedSha256: sha256,
-      sha256,
-      status: "ready",
-      expectedSize: definition.size,
-      size: definition.size,
-      expectedPackageName: packageName,
-      expectedPackageVersion: packageVersion,
-      submissionName: name,
-      submissionNotes: notes,
-      targetResourceId: resourceId,
-      inspection: { name, definition: inspected, unpackedBytes: 42 },
-      expiresAt: new Date(),
-    });
-  await catalog.db
-    .insert(pluginSubmission)
-    .values({
-      id,
-      resourceId,
-      artifactId,
-      packageName,
-      packageVersion,
-      name,
-      notes,
-      definition,
-      authorId: userId,
-      organizationId: fixture.scope.organizationId,
-      workspaceId: author.workspaceId,
-      ...(changes.submittedAt ? { createdAt: new Date(changes.submittedAt) } : {}),
-    });
-  return {
-    id,
-    name,
-    notes,
-    packageName,
-    artifactId,
-    definition,
-    input: {
-      submissionId: id,
-      submissionRevision: 1,
-      resourceRevision: null as number | null,
-      artifactSha256: sha256,
-      operationId: uuid(),
-    },
-  };
-}
+const candidate = (changes?: Parameters<typeof seedReviewCandidate>[2]) =>
+  seedReviewCandidate(catalog.db, { ...author, ...fixture.scope }, changes);
 
 function post(id: string, action: string, body: unknown, cookie = fixture.cookie) {
   return fixture.request(app, "/api/plugins/submissions/" + id + "/" + action, { cookie, body });
@@ -170,7 +79,7 @@ dbTest("administrative list, detail and rejection expose the original submission
 
   // A decision recorded before submittedAt was introduced still replays with the original submission time.
   const { submittedAt: _timestamp, ...oldReceipt } = receipt;
-  await catalog.db.update(pluginOperation).set({ result: oldReceipt }).where(eq(pluginOperation.operationId, input.operationId));
+  await pluginTestState(catalog.db).replaceReviewReceipt(input.operationId, oldReceipt);
   expect(await (await post(row.id, "reject", input)).json()).toEqual(receipt);
 });
 
@@ -214,10 +123,7 @@ dbTest(
       versions: [{ id: first.id, definition: row.definition }],
     });
     expect(await detail(row.id)).toMatchObject({ status: "published", publishedVersionId: first.id, revision: 2 });
-    const [owner] = await catalog.db
-      .select()
-      .from(pluginMaintainer)
-      .where(eq(pluginMaintainer.resourceId, first.resourceId));
+    const [owner] = await pluginTestState(catalog.db).ownersByResource(first.resourceId);
     expect(owner).toMatchObject({ packageName: row.packageName, userId: author.userId });
     expect((await store.history(fixture.actor, first.resourceId)).find((e) => e.operation === "publish")).toMatchObject(
       {
@@ -339,22 +245,18 @@ dbTest(
       history = await store.history(fixture.actor, first.resourceId);
     const next = await candidate({ resourceId: first.resourceId, packageName: original.packageName, version: "2.0.0" });
     const body = { ...next.input, resourceRevision: before!.revision };
-    await catalog.db.update(pluginArtifact).set({ status: "deleting" }).where(eq(pluginArtifact.id, next.artifactId));
+    await pluginTestState(catalog.db).setArtifact(next.artifactId, { status: "deleting" });
     expect((await post(next.id, "approve", body)).status).toBe(409);
-    await catalog.db.update(pluginArtifact).set({ status: "ready" }).where(eq(pluginArtifact.id, next.artifactId));
-    await catalog.db.execute(
-      sql`alter table plugin_submissions add constraint fail_review_commit check (status <> 'published') not valid`,
-    );
+    await pluginTestState(catalog.db).setArtifact(next.artifactId, { status: "ready" });
+    const release = await pluginTestState(catalog.db).failApproval("submission");
     try {
       expect((await post(next.id, "approve", body)).status).toBe(503);
       expect(await detail(next.id)).toMatchObject({ status: "pending", revision: 1, publishedVersionId: null });
       expect(await store.get(fixture.actor, first.resourceId)).toEqual(before);
       expect(await store.history(fixture.actor, first.resourceId)).toEqual(history);
-      expect(
-        await catalog.db.select().from(pluginOperation).where(eq(pluginOperation.operationId, body.operationId)),
-      ).toHaveLength(0);
+      expect(await pluginTestState(catalog.db).reviewOperations(body.operationId)).toHaveLength(0);
     } finally {
-      await catalog.db.execute(sql`alter table plugin_submissions drop constraint fail_review_commit`);
+      await release();
     }
     expect((await post(next.id, "approve", body)).status).toBe(200);
   },
@@ -379,10 +281,7 @@ dbTest(
       409,
     );
     expect(await detail(different.id)).toMatchObject({ status: "pending", revision: 1 });
-    const [operation] = await catalog.db
-      .select()
-      .from(pluginOperation)
-      .where(eq(pluginOperation.operationId, input.operationId));
+    const [operation] = await pluginTestState(catalog.db).reviewOperations(input.operationId);
     expect(operation).toMatchObject({
       actorId: fixture.actor.userId,
       submissionId: row.id,
@@ -399,9 +298,7 @@ dbTest(
     const row = await candidate();
     const store = publications(),
       before = await store.list(fixture.actor);
-    await catalog.db.execute(
-      sql`alter table plugin_operations add constraint fail_new_receipt check (kind <> 'plugin-approve') not valid`,
-    );
+    const release = await pluginTestState(catalog.db).failApproval("receipt");
     try {
       expect((await post(row.id, "approve", row.input)).status).toBe(503);
       expect(await detail(row.id)).toMatchObject({
@@ -411,11 +308,9 @@ dbTest(
         publishedVersionId: null,
       });
       expect(await store.list(fixture.actor)).toEqual(before);
-      expect(
-        await catalog.db.select().from(pluginMaintainer).where(eq(pluginMaintainer.packageName, row.packageName)),
-      ).toHaveLength(0);
+      expect(await pluginTestState(catalog.db).ownersByName(row.packageName)).toHaveLength(0);
     } finally {
-      await catalog.db.execute(sql`alter table plugin_operations drop constraint fail_new_receipt`);
+      await release();
     }
     await approveFirst(row);
   },
@@ -451,4 +346,42 @@ dbTest("review checks JSON media type before parsing and accepts case-insensitiv
   expect((await send("application/x-www-form-urlencoded", "%")).status).toBe(415);
   expect((await send("Application/JSON; charset=utf-8", "{")).status).toBe(400);
   expect((await send("Application/JSON; charset=utf-8", JSON.stringify(row.input))).status).toBe(200);
+});
+
+dbTest("approval of a signed administrator's update keeps the original maintainer", async () => {
+  const own = await candidate();
+  const first = await approveFirst(own);
+  const update = await candidate({
+    resourceId: first.resourceId,
+    packageName: own.definition.packageName,
+    version: "2.0.0",
+    userId: fixture.actor.userId,
+  });
+  const revision = (await publications().get(fixture.actor, first.resourceId))!.revision;
+  expect((await post(update.id, "approve", { ...update.input, resourceRevision: revision })).status).toBe(200);
+  expect((await detail(update.id)).authorId).toBe(fixture.actor.userId);
+  const next = await candidate({
+    resourceId: first.resourceId,
+    packageName: own.definition.packageName,
+    version: "3.0.0",
+  });
+  const latest = (await publications().get(fixture.actor, first.resourceId))!.revision;
+  expect((await post(next.id, "approve", { ...next.input, resourceRevision: latest })).status).toBe(200);
+});
+
+dbTest("an administrator's pending candidate rechecks the submitting account at approval", async () => {
+  const { workbenchIdentityFixture } = await import("@mothership/identity/testing");
+  const actor = await enterpriseFixture(catalog.db);
+  const own = await candidate(),
+    first = await approveFirst(own);
+  const update = await candidate({
+    resourceId: first.resourceId,
+    packageName: own.packageName,
+    version: "1.1.0",
+    userId: actor.actor.userId,
+  });
+  const resourceRevision = (await publications().get(fixture.actor, first.resourceId))!.revision;
+  await workbenchIdentityFixture(catalog.db).accountActive(actor.actor.userId, false);
+  expect((await post(update.id, "approve", { ...update.input, resourceRevision })).status).toBe(403);
+  expect(await detail(update.id)).toMatchObject({ status: "pending", authorId: actor.actor.userId });
 });

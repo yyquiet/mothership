@@ -135,7 +135,27 @@ test.skipIf(!testUrl || !process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP)(
       expect((await rustfs.runInit()).code).toBe(0);
       const s3 = createS3ObjectStore(await rustfs.appConfig());
       try {
-        await using f = await catalogFixture(s3);
+        const limits = { compressedBytes: 32, unpackedBytes: 128, fileBytes: 8, files: 1 };
+        await using f = await catalogFixture(s3, limits);
+        expect(await (await f.runtimeRequest("/limits")).json()).toEqual(limits);
+        const rejected = await f.mod.browser(
+          new Request("http://workbench.local/_mothership/plugins/upload-intents", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              name: "Large",
+              notes: "bytes",
+              resourceId: null,
+              packageName: "new",
+              packageVersion: "1.0.0",
+              sha256: f.definition.sha256,
+              size: f.bytes.length,
+              idempotencyKey: crypto.randomUUID(),
+            }),
+          }),
+          { identity: f.workspace, verify: async () => true, issueProof: () => null },
+        );
+        expect(rejected.status).toBe(422);
         const file = (id: string) => f.runtimeRequest("/catalog/" + f.entry.id + "/versions/" + id + "/download");
         expect((await file(f.v1.id)).status).toBe(404);
         await f.setGrants(null);

@@ -252,3 +252,52 @@ test("plugin publication and submission times use the same Shanghai calendar day
   expect(pluginDate("2026-12-04T16:01:00Z")).toBe("2026/12/5");
   expect(pluginDate("2026-12-04T16:01:00Z",true)).toContain("2026/12/5");
 });
+
+test("pending submissions freeze only the selected native name, including another workspace's records", () => {
+  const { AuthorForm } = component("author");
+  const chosen = { name: "B", packageName: "pkg-b", packageVersion: "1.0.0-9007199254740993" };
+  const memory = { chosen, name: "😀".repeat(100), notes: "更新" };
+  const rows = [
+    { ...chosen, packageName: "pkg-a", status: "pending", workspaceId: "other" },
+    { ...chosen, packageVersion: "1.0.0-9007199254740992", status: "published" },
+  ];
+  const view = (records) => render(AuthorForm, { records, memory });
+  const html = view(rows);
+  expect(html).toContain("查看 / 重新选择");
+  expect(html).not.toMatch(/disabled=""[^>]*>提交审核/);
+  expect(html).not.toContain("包版本必须高于");
+  expect(html).not.toMatch(/maxLength=/i);
+  expect(view([...rows, { ...chosen, status: "pending", workspaceId: "other" }])).toContain("当前版本待审核");
+  expect(view(rows).includes("插件名称最多")).toBe(false);
+  memory.name = "😀".repeat(121);
+  expect(view(rows)).toContain("插件名称最多");
+});
+
+test("the enterprise tab exposes a missing installation's original operation even with an empty directory", () => {
+  const waiting = {
+    resourceId,
+    operationId: "old-operation",
+    phase: "uncertain",
+    observed: "missing",
+    resumable: true,
+    source: "host",
+  };
+  snapshot = { list: { status: "ready", data: { rows: [], receipts: [waiting] } } };
+  const html = render(Catalog, {
+    api: {},
+    connection: {},
+    actions: { Continue: ({ installation }) => installation.operationId },
+  });
+  expect(html).toContain("old-operation");
+});
+
+test("failed managed toggles expose their own operation ID", async () => {
+  const { createMemberToggle } = component("../install-actions");
+  let expected;
+  const toggle = createMemberToggle(async (_, input) => {
+    expected = input.operationId;
+    throw { error: "receipt-pending" };
+  });
+  const error = await toggle({ resourceId, versionId, userEnabled: true }).catch((error) => error);
+  expect(error.operationId).toBe(expected);
+});

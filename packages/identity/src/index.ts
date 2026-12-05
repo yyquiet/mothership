@@ -1,5 +1,10 @@
 import { createAuthFactory } from "./adapters/better-auth";
-import { createIdentityRepository, createIdentityTransaction, lockWorkbenchMemberSession } from "./repositories/identity";
+import {
+  activePlatformAdmin,
+  createIdentityRepository,
+  createIdentityTransaction,
+  lockWorkbenchMemberSession,
+} from "./repositories/identity";
 import { createIdentityRoutes } from "./routes/identity";
 import { createIdentityService } from "./services/identity";
 import { createAccountSessionService } from "./services/account-sessions";
@@ -17,5 +22,23 @@ export function createIdentityModule({ db, memberLifecycle, ...config }: Identit
   const service = createIdentityService(auth, authFor, createIdentityRepository(db), createIdentityTransaction(db), memberLifecycle);
   const { bootstrapAdmin, actor, actorSession, membership, activeMember, requireOrg, workspaceMember, withActiveAssignee, directory } = service;
   const oidc = config.oidc ? createOidcService(config.oidc, auth, service, createOidcRepository(db)) : undefined;
-  return { plugin: createIdentityRoutes(service, auth, createAccountSessionService(auth, createIdentityTransaction(db), authFor), oidc), bootstrapAdmin, actor, actorSession, lockWorkbenchMemberSession, membership, activeMember, requireOrg, workspaceMember, withActiveAssignee, directory };
+  return {
+    plugin: createIdentityRoutes(
+      service,
+      auth,
+      createAccountSessionService(auth, createIdentityTransaction(db), authFor),
+      oidc,
+    ),
+    bootstrapAdmin,
+    actor,
+    actorSession,
+    activePlatformAdmin,
+    lockWorkbenchMemberSession,
+    membership,
+    activeMember,
+    requireOrg,
+    workspaceMember,
+    withActiveAssignee,
+    directory,
+  };
 }

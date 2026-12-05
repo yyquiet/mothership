@@ -52,6 +52,7 @@ export function adminSubmissionRoutes(
   lookup: SystemPublicationDependencies["identity"]["actor"],
   artifacts: ReturnType<typeof artifactService>,
   store: ReturnType<typeof publicationStore>,
+  recent: (id: string) => Promise<import("../../contracts").PluginReceiptReply[]>,
 ) {
   async function admin(request: Request) {
     const user = await lookup(request.headers);
@@ -71,6 +72,17 @@ export function adminSubmissionRoutes(
     .onAfterHandle(({ set }) => {
       set.headers["cache-control"] = "no-store";
     })
+    .get(
+      "/api/plugins/:id/receipts",
+      async ({ request, params }) => {
+        const actor = await admin(request);
+        if (!(await store.get(actor, params.id))) throw new SubmissionError(404, "resource-unavailable");
+        const rows = await recent(params.id);
+        await admin(request);
+        return rows;
+      },
+      { params },
+    )
     .get(path, async ({ request }) => {
       await admin(request);
       return service.list();

@@ -236,3 +236,15 @@ test("a bundled npm dependency is not an implicit browser ModuleLoader external"
     }),
   ).rejects.toMatchObject({ code: "open-dependency" });
 });
+
+test("missing safe entries identify the file while private or malformed declarations disclose no path", async () => {
+  await expect(inspect({ omit: ["dist/client.js"] })).rejects.toMatchObject({
+    code: "missing-entry",
+    location: "dist/client.js",
+  });
+  for (const icon of ["../a.png", ".env", "/private/file"]) {
+    const error = await inspect({ manifest: { icon } }).catch((error) => error);
+    expect(error.code).toBe("missing-entry");
+    expect(error.location).toBeUndefined();
+  }
+});

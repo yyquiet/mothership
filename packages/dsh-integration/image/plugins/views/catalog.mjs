@@ -5,9 +5,14 @@ import { Button, Dialog, Feedback, installationStatus, pluginDate, reasonLabel, 
 import { InstallConfirm, installedVersion } from "./confirm.mjs";
 
 function receiptLabel(row, report) {
-  if (!report) return "企业审核";
+  if (!report) return "暂无安装回报 · 状态未知";
   const update = installedVersion(report) && report.versionId !== row.versionId ? " · 有新版本" : "";
-  return "最近回报 · " + installationStatus(report) + update;
+  return (
+    (report.source === "host" ? "工作台实时观察 · " : "最近回报 · ") +
+    installationStatus(report) +
+    update +
+    (report.observedAt ? " · " + pluginDate(report.observedAt, true) : "")
+  );
 }
 
 function Detail({ api, state, snapshot, item, installed, actions, close, refresh }) {
@@ -21,7 +26,10 @@ function Detail({ api, state, snapshot, item, installed, actions, close, refresh
     exact?.current &&
     exact.versionId === selected &&
     selectedMeta?.reason === "allowed" &&
-    (installed?.versionId !== selected || installed.observed === "missing");
+    !installed?.resumable &&
+    (installed?.source !== "host" ||
+      installed.versionId !== selected ||
+      ["unknown", "missing"].includes(installed.observed));
   const load = (version) => {
     state.clear("detail");
     setSelected(version.versionId);
@@ -51,7 +59,7 @@ function Detail({ api, state, snapshot, item, installed, actions, close, refresh
         ),
     },
     h("p", { className: "mp-package" }, item.packageName),
-    h("p", null, "本地安装 · ", installed ? installationStatus(installed) + "（最近回报）" : "暂无安装回报"),
+    h("p", null, "本地安装 · ", receiptLabel(item, installed)),
     h("p", null, "使用范围 · 当前工作台组织"),
     h("h3", null, "版本记录"),
     history?.status !== "ready"
@@ -107,11 +115,35 @@ export function Catalog({ api, connection, actions }) {
   const load = useCallback(
     async (signal) => {
       const [rows, receipts] = await Promise.all([api.catalog(signal), api.installed(signal)]);
-      return { rows, receipts };
+      if (!actions?.observations) return { rows, receipts };
+      try {
+        const live = await actions.observations(signal);
+        if (!Array.isArray(live)) throw Error("Invalid workspace observations");
+        const ids = new Set(live.map((row) => row.resourceId));
+        return {
+          rows,
+          receipts: [
+            ...live,
+            ...receipts
+              .filter((row) => !ids.has(row.resourceId))
+              .map((row) => ({ ...row, fresh: false, policy: "unknown", observed: "unknown" })),
+          ],
+        };
+      } catch (error) {
+        if (signal.aborted || [401, 403].includes(error?.status)) throw error;
+        return { rows, receipts };
+      }
     },
-    [api],
+    [api, actions],
   );
   const [state, snapshot] = useMarketView(connection, load);
+  useLayoutEffect(() => {
+    const timer = setInterval(() => {
+      if (!document.hidden && navigator.onLine && connection.generation.getSnapshot())
+        void state.read("list", load, true);
+    }, 60000);
+    return () => clearInterval(timer);
+  }, [connection, state, load]);
   const [search, setSearch] = useState("");
   const [item, setItem] = useState(null);
   const [installTarget, setInstallTarget] = useState(null);
@@ -144,7 +176,9 @@ export function Catalog({ api, connection, actions }) {
       s.toLowerCase().includes(search.trim().toLowerCase()),
     ),
   );
-  const waiting = result.data.receipts.filter((r) => r.observed === "restart-required");
+  const waiting = result.data.receipts.filter(
+    (r) => r.source === "host" && (r.resumable || r.observed === "restart-required"),
+  );
   const receipt = (id) => result.data.receipts.find((row) => row.resourceId === id);
   return h(
     "section",
@@ -188,8 +222,12 @@ export function Catalog({ api, connection, actions }) {
             h("span", null, receiptLabel(row, receipt(row.resourceId))),
             h(Button, { onClick: () => setItem(row) }, "查看详情"),
             actions?.install &&
-              receipt(row.resourceId)?.observed !== "restart-required" &&
-              (receipt(row.resourceId)?.versionId !== row.versionId ||
+              !receipt(row.resourceId)?.resumable &&
+              (receipt(row.resourceId)?.source !== "host" ||
+                receipt(row.resourceId)?.observed !== "restart-required") &&
+              (receipt(row.resourceId)?.source !== "host" ||
+                receipt(row.resourceId)?.observed === "unknown" ||
+                receipt(row.resourceId)?.versionId !== row.versionId ||
                 receipt(row.resourceId)?.observed === "missing") &&
               h(
                 Button,
@@ -208,9 +246,11 @@ export function Catalog({ api, connection, actions }) {
           h(
             "span",
             null,
-            (result.data.rows.find((r) => r.resourceId === report.resourceId)?.name ?? "企业插件") + " · 等待重启",
+            (result.data.rows.find((r) => r.resourceId === report.resourceId)?.name ??
+              report.packageName ??
+              "企业插件") + (report.observed === "restart-required" ? " · 等待重启" : " · 上次操作待核对"),
           ),
-          report.policy === "denied"
+          report.policy === "denied" && !report.resumable
             ? h("span", null, "请手动重启工作台以完成停用。")
             : h(actions.Continue, { installation: report, refresh }),
         ),

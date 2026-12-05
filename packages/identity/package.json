@@ -12,7 +12,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./db": "./db/schema.ts",
-    "./web": "./web/index.tsx"
+    "./web": "./web/index.tsx",
+    "./testing": "./src/__tests__/workbench-fixture.ts"
   },
   "peerDependencies": {
     "react": "^19",

@@ -28,7 +28,7 @@ export function object(value: unknown): Data {
 /** Reads a UTF-8 object document from the inspected archive. */
 export function readJson(files: ArchiveIndex, path: string): Data {
   const file = files.get(path);
-  if (!file) reject("missing-entry");
+  if (!file) reject("missing-entry", path);
   let value: unknown;
   try {
     value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(file.bytes));
@@ -74,14 +74,15 @@ export function localFile(files: ArchiveIndex, root: string, target: unknown) {
   )
     reject("missing-entry");
   const file = posix.join(root, target);
-  if (!files.has(file)) reject("missing-entry");
+  if (!files.has(file)) reject("missing-entry", file);
   return file;
 }
 
 function ranges(manifest: Data, field: string) {
   const result = new Map<string, string>();
   for (const [name, range] of Object.entries(object(manifest[field] ?? {}))) {
-    if (!validName(name) || typeof range !== "string" || !range.trim() || !validRange(range)) reject("open-dependency");
+    if (!validName(name) || typeof range !== "string" || !range.trim() || !validRange(range))
+      reject("open-dependency", "package.json#" + field);
     result.set(name, range);
   }
   return result;
@@ -138,7 +139,7 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
       Object.keys(object(manifest.scripts ?? {})).some((key) => installHooks.has(key)) ||
       files.has(posix.join(root, "binding.gyp"))
     )
-      reject("install-script");
+      reject("install-script", "package.json#scripts");
     const dependencies = new Map([...ranges(manifest, "dependencies"), ...ranges(manifest, "optionalDependencies")]);
     const peers = ranges(manifest, "peerDependencies");
     packages.set(root, { root, name, version, manifest, dependencies, peers });
@@ -170,16 +171,18 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
         names.some((name) => typeof name !== "string" || !pkg.dependencies.has(name)) ||
         [...pkg.dependencies.keys()].some((name) => !names.includes(name))
       )
-        reject("open-dependency");
+        reject("open-dependency", "package.json#bundleDependencies");
     }
     for (const [name, range] of pkg.dependencies) {
       const found = findLocal(pkg, name);
-      if (!found || !satisfies(found.version, range)) reject("open-dependency");
+      if (!found || !satisfies(found.version, range))
+        reject("open-dependency", posix.join(pkg.root, "node_modules", name, "package.json"));
     }
     for (const [name, range] of pkg.peers) {
       const host = Object.hasOwn(compatibility.hostPeers, name) ? compatibility.hostPeers[name] : undefined;
       const actual = findLocal(pkg, name)?.version ?? host;
-      if (!validVersion(actual) || !satisfies(actual, range)) reject("open-dependency");
+      if (!validVersion(actual) || !satisfies(actual, range))
+        reject("open-dependency", "package.json#peerDependencies");
     }
   }
   function entry(pkg: PackageInfo, specifier: string, requireMode = false) {
@@ -212,7 +215,7 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
           .find((option) => files.has(option));
         if (resolved) return resolved;
       }
-      reject("missing-entry");
+      reject("missing-entry", path);
     }
     if (builtins.has(ref)) return;
     const parts = ref.split("/");

@@ -1,7 +1,8 @@
+import { publicPluginLocation } from "@mothership/plugins/sensitive-path";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { createPackager } from "../plugin-packager.mjs";
 
-import { InstallHost, installService } from "./install-host.mjs";
+import { InstallHost, installService, runtimeClient } from "./install-host.mjs";
 
 const service = "mothershipPluginAuthor",
   pkg = "@mothership/dsh-plugins";
@@ -30,6 +31,7 @@ class AuthorHost extends TypertRemoteService {
     super(ctx, service);
     this.jobs = new Map();
     this.pack = createPackager({
+      readLimits: (signal) => runtimeClient(signal).limits(),
       installed: () => ctx.pluginManager.listBundles(),
       profile: ctx.profileContext.dir,
       origin: process.env.MOTHERSHIP_RESOURCE_ORIGIN,
@@ -51,6 +53,9 @@ class AuthorHost extends TypertRemoteService {
     try {
       let value;
       switch (input.method) {
+        case "limits":
+          value = await this.pack.limits(signal);
+          break;
         case "projects":
           value = await this.pack.projects();
           break;
@@ -71,6 +76,8 @@ class AuthorHost extends TypertRemoteService {
       const code = ["ELOOP", "ENOTDIR"].includes(error?.code) ? "unsafe-file" : error?.code;
       return {
         error: classifications.has(code) ? code : "operation-failed",
+        location:
+          classifications.has(code) && code !== "sensitive-file" ? publicPluginLocation(error.location) : undefined,
         status: Number.isInteger(error?.status) ? error.status : undefined,
       };
     } finally {

@@ -179,6 +179,19 @@ MOTHERSHIP_TEST_RUSTFS_LIVE=1 bun test app/server/__tests__/s3-live.test.ts
 
 ### 企业插件升级与恢复核验
 
-部署插件中心时应用迁移 `0020_plugin_center_domains`、`0021_plugin_artifact_reconciliation`，按当前源码重建 DSH 镜像并导入工作台节点。保留既有工作台的完整持久化数据，在约定的重启窗口加载新镜像。工作台的原生 profile、包来源链接和 `/data/home/mothership/plugins/` 内的账本与恢复归档属于同一工作台，迁移和备份时一起保留。
+部署插件中心时应用迁移 `0020_plugin_center_domains`、`0021_plugin_artifact_reconciliation`、`0022_plugin_receipt_instance`，按当前源码重建 DSH 镜像并导入工作台节点。保留既有工作台的完整持久化数据，在约定的重启窗口加载新镜像。工作台的原生 profile、包来源链接和 `/data/home/mothership/plugins/` 内的账本与恢复归档属于同一工作台，迁移和备份时一起保留。
+
+在私有 compose.env 中可设置新投稿的容量上限，运行 `./scripts/stack configure` 后随控制层启动生效。值为十进制正整数，下表默认值同时是当前支持的最大值。
+
+| 环境变量 | 默认值 |
+| --- | ---: |
+| MOTHERSHIP_PLUGIN_COMPRESSED_BYTES | 104857600 |
+| MOTHERSHIP_PLUGIN_UNPACKED_BYTES | 268435456 |
+| MOTHERSHIP_PLUGIN_FILE_BYTES | 52428800 |
+| MOTHERSHIP_PLUGIN_FILES | 5000 |
+
+作者选择项目时可以查看实际限制。Host 每次打包向当前控制层读取配置。降低上限后，已冻结版本的下载、单文件预览与原版本恢复仍按原支持范围读取。已创建但尚未冻结的投稿会在重新检查时应用新上限。
+
+正常构建或复用工作台镜像时，stack 在启动依赖和转入节点前以镜像 ID 运行 `scripts/verify-dsh-image`。实际能力变化时，按 DSH 包 README 的升级流程导出并审核目录后再部署。
 
 按[私有对象存储](#私有对象存储)的停写步骤恢复 PostgreSQL 和 RustFS 后，选取已发布且对测试组织授权的具体版本，用该组织测试工作台下载制品，核对版本记录的大小和 SHA-256，再恢复流量。验证工作台数据恢复时，在原生「已安装」详情核对企业管理状态、成员开关、当前运行组件和待重启提示。策略取得失败会保留此前决定，显式恢复授权后需由成员手动开启。

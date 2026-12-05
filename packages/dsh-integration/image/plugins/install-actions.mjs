@@ -58,6 +58,7 @@ export function createMemberToggle(invoke) {
     };
     const key = JSON.stringify([row.workspaceId, selection]);
     if (pending?.key !== key) pending = { key, input: { ...selection, operationId: crypto.randomUUID() } };
+    const operationId = pending.input.operationId;
     try {
       const result = await invoke("toggle", pending.input);
       pending = undefined;
@@ -65,7 +66,7 @@ export function createMemberToggle(invoke) {
     } catch (error) {
       if (error?.error && !["runtime-unavailable", "receipt-pending", "outcome-unknown", "busy"].includes(error.error))
         pending = undefined;
-      throw error;
+      throw Object.assign(new Error("toggle-failed"), { error: error?.error, status: error?.status, operationId });
     }
   };
 }
@@ -104,7 +105,7 @@ export function createInstallActions(connection, api) {
         setMessage(resultText(row));
         setFinished(row.phase !== "waiting-restart");
       } catch (error) {
-        setMessage(installationError(error?.error));
+        setMessage(installationError(error?.error) + " 核对工作台 · 操作编号 " + installation.operationId);
         setFinished(error?.error === "restored");
       } finally {
         setBusy(false);
@@ -117,7 +118,13 @@ export function createInstallActions(connection, api) {
       h(
         Button,
         { disabled: busy, onClick: finished ? refresh : check },
-        finished ? "完成" : busy ? "正在核对…" : "核对重启结果",
+        finished
+          ? "完成"
+          : busy
+            ? "正在核对…"
+            : installation.resumable && installation.observed !== "restart-required"
+              ? "核对上次操作"
+              : "核对重启结果",
       ),
     );
   }
@@ -138,7 +145,7 @@ export function createInstallActions(connection, api) {
         setRow(await memberToggle(row));
         void refresh();
       } catch (e) {
-        setError(installationError(e.error));
+        setError(installationError(e.error) + " 更改启停 · 操作编号 " + e.operationId);
       } finally {
         setBusy(false);
       }
@@ -170,6 +177,7 @@ export function createInstallActions(connection, api) {
     Controls,
     Continue,
     resume,
+    observations: (signal) => invoke("observations", {}, signal),
     async resolveManaged(pkg, signal) {
       // Native installed details may be the first tab opened after the handoff.
       await api.installed(signal);

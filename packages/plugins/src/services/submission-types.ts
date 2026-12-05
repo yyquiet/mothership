@@ -26,6 +26,7 @@ export class SubmissionError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
+    readonly location?: string,
   ) {
     super(code);
   }

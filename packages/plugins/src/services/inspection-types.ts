@@ -1,3 +1,5 @@
+import { publicPluginLocation } from "./sensitive-path";
+
 /** Verified image properties supplied by the application composition root. */
 export interface PluginCompatibility {
   readonly dshVersion: string;
@@ -55,14 +57,15 @@ export class PluginInspectionError extends Error {
       | "dsh-version"
       | "open-dependency"
       | "reserved",
+    readonly location?: string,
   ) {
     super("Plugin inspection rejected: " + code);
   }
 }
 
-/** Ends inspection with a classified, source-independent diagnostic. */
-export function reject(code: PluginInspectionError["code"]): never {
-  throw new PluginInspectionError(code);
+/** Includes a package location only after its public diagnostic projection succeeds. */
+export function reject(code: PluginInspectionError["code"], location?: string): never {
+  throw new PluginInspectionError(code, publicPluginLocation(location));
 }
 
 /** An immutable, memory-bounded package index. No candidate file reaches the filesystem. */
