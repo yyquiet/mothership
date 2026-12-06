@@ -85,7 +85,7 @@ cmp /tmp/mothership-plugin-image-catalog.json packages/dsh-integration/plugin-im
 
 在前述固定镜像、内部网络和只读 `/probe` 测试目录中运行 `node /probe/runtime-plugin-market.mjs` 可验证生产 overlay、原生客户端启动图与模块加载。`--managed-browser` 打开生产扩展与受控浏览器 API 的核查窗口。`--browser` 使用临时 bundle 检查安装确认接缝和热卸载，先用 `node packages/dsh-integration/__tests__/build-plugin-market-fixture.mjs <临时目录>` 生成夹具，把输出只读挂到容器的 `/fixture`。出现 READY 后执行 `node packages/dsh-integration/__tests__/open-plugin-market-browser.mjs <探针容器名>`，用返回的 agent-browser 会话核验。夹具模式在容器内创建 `/tmp/d1-probe-withdraw` 触发原生卸载。完成后在容器内创建 `/tmp/d1-probe-done`，结束客户端转发并清理专属网络和镜像。
 
-仅在专属一次性探针容器中设置 `MOTHERSHIP_TEST_DISPOSABLE=1` 后，可运行 `node /probe/runtime-plugin-market.mjs --author-projects`，通过真实 Plugin Manager 本地安装和 Author Remote，检查 home／workspace 中文嵌套项目的选择、发布文件预览，以及未声明兼容范围时默认当前精确版本并保留源清单。该模式使用容器的 `/data/home`、`/data/workspace`，不能在成员工作台上运行。
+仅在专属一次性探针容器中设置 `MOTHERSHIP_TEST_DISPOSABLE=1` 后，可运行 `node /probe/runtime-plugin-market.mjs --author-projects`，通过真实 Plugin Manager 本地安装和 Author Remote，检查 home／workspace 中文嵌套项目的选择、发布文件预览，以及未声明兼容范围时默认当前精确版本并保留源清单。该模式使用容器的 `/data/home`、`/data/workspace`，不能在成员工作台上运行。它还通过真实 Author Remote 组合 provider/consumer，核对实际上传摘要并交给原生 Plugin Manager 安装，调用 Host 消费者确认提供方生效，再检查双方 Client 启动图。加 `--managed-browser` 时，真实浏览器执行消费者并回报提供方标记；在结束探针前必须收到该标记。Docker 不可用时，这条原生探针不能被单测或视觉夹具替代。
 
 投稿入口在「插件 → 我的投稿 → 新建投稿」。工作抽屉分为选择插件、准备版本、检查并提交三步。先从 `/_mothership/plugins/author-targets` 读取当前作者仍可维护的历史信息并回填自定义名称，也可新建信息；更新包名固定。普通更新使用新版本与新说明，驳回/撤回重提保留原说明。名称与说明沿用 120/2,000 Unicode 字符限制。页面切换与重检保留本连接的草稿，身份拒绝清理缓存。
 

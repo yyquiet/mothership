@@ -120,3 +120,42 @@ test("a final graph failure points to the original source-relative file for Agen
   expect(failure.issues).toEqual(expect.arrayContaining([expect.objectContaining({ scope: "source", projectId: "workspace/reader",
     diagnostic: expect.objectContaining({ file: "dist/host.mjs", rule: "missing-file" }) })]));
 });
+
+test("a consumer need not predeclare bundling when its dependency is supplied by another chosen source", async () => {
+  const { inspectCompositionSource, composePluginBundle } = await api();
+  const consumer = await source("@local/consumer", "consumer", { manifest: { dependencies: { "@local/provider": "1.0.0" } }, files: { "dist/host.mjs": "export * from '@local/provider';" } });
+  expect((await inspectCompositionSource(consumer, options)).selectionMode).toBe("entries");
+  expect((await composePluginBundle({ sources: [consumer, await source("@local/provider", "provider")], target }, options)).preview.components?.items).toHaveLength(2);
+  await expect(composePluginBundle({ sources: [consumer], target }, options)).rejects.toMatchObject({ code: "open-dependency" });
+});
+
+test("same-source insert operations targeting an earlier group remain an indivisible native sequence", async () => {
+  const { inspectCompositionSource, composePluginBundle } = await api();
+  const built = await source("@local/reader", "reader", { patch: JSON.stringify([{ insert: [{ id: "group", name: "cordis:group", group: true, config: [] }] }, { id: "group", insert: [{ id: "reader", name: "@local/reader" }] }]) });
+  expect((await inspectCompositionSource(built, options)).selectionMode).toBe("whole");
+  expect((await composePluginBundle({ sources: [{ ...built, entryIds: ["reader"] }], target }, options)).preview.components?.items[0]?.id).toBe("reader");
+});
+
+test("an edited existing Bundle cannot reuse a recipe that omits its newly declared entries", async () => {
+  const { composePluginBundle } = await api();
+  const result = await composePluginBundle({ sources: [await source("@local/reader", "reader")], target }, options);
+  const archive = await readPluginArchive(result.bytes, {});
+  const entries = Object.fromEntries([...archive.files].map(([path, file]) => ["package/" + path, file.bytes]));
+  entries["package/cordis.patch.yml"] = Buffer.from(archive.files.get("cordis.patch.yml")!.bytes.toString() + "\n- insert:\n    - id: added\n      name: '@local/reader'\n");
+  const edited = new Uint8Array(await (await new Bun.Archive(entries, {compress:"gzip"}).blob()).arrayBuffer());
+  const checked = await inspectPluginArchive(edited, options);
+  expect(checked.definition.components?.items.map(row=>row.id)).toEqual(["reader","added"]);
+  expect(checked.definition.composition).toBeUndefined();
+});
+
+test("a recipe is not reusable when manual dynamic group additions make its member inventory incomplete", async () => {
+  const { composePluginBundle } = await api();
+  const result = await composePluginBundle({ sources: [await source("@local/reader", "reader")], target }, options);
+  const archive = await readPluginArchive(result.bytes, {});
+  const entries = Object.fromEntries([...archive.files].map(([path, file]) => ["package/" + path, file.bytes]));
+  entries["package/cordis.patch.yml"] = Buffer.from(archive.files.get("cordis.patch.yml")!.bytes.toString() + "\n- insert:\n    - id: dynamic\n      name: cordis:group\n      group: true\n      config: !!js '[]'\n");
+  const edited = new Uint8Array(await (await new Bun.Archive(entries, {compress:"gzip"}).blob()).arrayBuffer());
+  const checked = await inspectPluginArchive(edited, options);
+  expect(checked.definition.components?.complete).toBe(false);
+  expect(checked.definition.composition).toBeUndefined();
+});

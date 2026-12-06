@@ -149,7 +149,7 @@ export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility
       }),
     },
     ...(object(manifest.mothership ?? {}).composition !== undefined ? { composition: compositionMetadata(
-      object(manifest.mothership).composition, files, packages.packages, new Set(components.flatMap(row => row.id ? [row.id] : [])),
+      object(manifest.mothership).composition, files, packages.packages, new Set(components.flatMap(row => row.id ? [row.id] : [])), rows.complete,
     ) } : {}),
   };
 }

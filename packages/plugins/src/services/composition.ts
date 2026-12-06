@@ -82,7 +82,7 @@ async function blueprint(input: CompositionSourceInput, options: InspectionOptio
     if (!Array.isArray(data) || !jsonSafe(data)) dynamic = true;
     for (const raw of Array.isArray(data) ? data : []) {
       const operation = object(raw);
-      if (!Array.isArray(operation.insert)) whole = true;
+      if (!Array.isArray(operation.insert) || operation.id !== undefined) whole = true;
       operations.push(operation);
     }
   }
@@ -155,7 +155,7 @@ export async function composePluginBundle(input: CompositionInput, options: Insp
   for (const [index, source] of sources.entries()) {
     const project = source.preview.projectId;
     for (const pkg of source.packages.packages.values()) {
-      if (pkg.name === input.target.packageName) fail("composition-package-conflict", [project], "open-dependency", "package.json");
+      if (pkg.name === input.target.packageName) fail("composition-root-name-conflict", [project], "open-dependency", "package.json");
       const members = ownPackageFiles(source.files, pkg.root);
       const signature = JSON.stringify(members.map(([path, file]) => [path, file.sha256, file.mode ?? 0o644]));
       const previous = signatures.get(pkg.name);

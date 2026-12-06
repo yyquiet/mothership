@@ -168,7 +168,7 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
       const invalid = !Array.isArray(names) || names.some(name => typeof name !== "string" || !pkg.dependencies.has(name));
       const missing = Array.isArray(names) ? [...pkg.dependencies.keys()].find(name => !names.includes(name)) : undefined;
       if (
-        invalid || missing !== undefined
+        invalid || (!deferDependencyClosure && missing !== undefined)
       )
         reject("open-dependency", "package.json#bundleDependencies", {
           rule: invalid ? "invalid-bundled-declaration" : "unbundled-dependency", file: "package.json",

@@ -59,3 +59,10 @@ test("known config-only bundles have an empty complete inventory; only config ch
   const two = await inspect({ patch: JSON.stringify([{ insert: [{ id: "notes", name, config: { a: 2 } }] }]) });
   expect(one.components?.items[0]?.configSha256).not.toBe(two.components?.items[0]?.configSha256);
 });
+
+test("dynamic group membership remains unknown for existing native Bundles", async () => {
+  for (const patch of [
+    "- insert:\n    - id: dynamic-group\n      name: cordis:group\n      group: true\n      config: !!js '[]'\n",
+    "- id: example-group\n  config: !!js '[]'\n",
+  ]) expect((await inspect({ patch })).components?.complete).toBe(false);
+});

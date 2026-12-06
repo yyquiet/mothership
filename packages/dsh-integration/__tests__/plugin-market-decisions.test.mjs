@@ -314,3 +314,23 @@ test("a historical or unknown version never describes the currently installed bu
     expect(html).not.toContain("v1.0.7");
   }
 });
+
+test("an uncertain hidden author write always exposes its original recovery action after remount", () => {
+  const { AuthorForm } = component("author");
+  const memory = { chosen: { packageName: "pkg", packageVersion: "1.0.0", files: [] }, name: "原投稿", notes: "说明", attempt: { operationId: "original-operation", stage: "核对上传回执" } };
+  const html = render(AuthorForm, { records: [], memory });
+  expect(html).toContain("原投稿结果待确认");
+  expect(html).toContain("original-operation");
+  expect(html).toContain("核对原投稿");
+});
+
+test("aggregate recheck discards the React event and classified fallback guidance retains a safe file location", () => {
+  const { AuthorIssues, authorIssueDescription } = component("author-issues");
+  const calls=[];
+  const tree=AuthorIssues({issues:[{scope:"source",projectId:"workspace/a",code:"missing-entry"},{scope:"source",projectId:"workspace/b",code:"missing-entry"}],recheck:(...args)=>calls.push(args)});
+  tree.props.children[0].props.recheck({type:"click"});
+  expect(calls).toEqual([[]]);
+  const info=authorIssueDescription({scope:"source",projectId:"workspace/a",code:"missing-entry",location:"dist/host.mjs"});
+  expect(info.location).toBe("dist/host.mjs");
+  expect(info.copyText).toContain("dist/host.mjs");
+});

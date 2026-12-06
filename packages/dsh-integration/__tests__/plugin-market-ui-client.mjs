@@ -22,22 +22,23 @@ const records = parameters.has("records") ? (parameters.has("pending") ? ["pendi
   ...row, id: "40000000-0000-4000-8000-00000000000" + i, packageVersion: "1.0." + i,
   submittedAt: row.publishedAt, status, revision: 1, reason: status === "rejected" ? "请补充新增功能的使用说明。" : null,
 })) : [];
-let uploadState="uploading";
+let uploadState="uploading", confirmedFields;
 const api = {
   authorTargets: async () => parameters.has("records") ? [{packageName: preview.packageName,name:"我的自定义周报",recordId:records.find(row=>row.status==="published").id,highest:"1.0.0",resourceId:id,pendingId:parameters.has("pending")?records[0].id:null,definition:preview}] : [],
   currentBinding: () => "visual-fixture",
   submissions: async () => records,
   submission: async id => records.find(row => row.id === id),
-  target: async () => ({ resourceId: null, highest: null }),
-  intent: async () => {
-    if(!parameters.has("uploadDiagnostic")) throw Error("Visual fixture only");
+  target: async () => parameters.has("existingTarget") ? ({resourceId:id,highest:"1.0.0",current:{name:"已有名称",definition:preview}}) : ({ resourceId: null, highest: null }),
+  intent: async fields => {
+    confirmedFields=fields;
+    if(!parameters.has("uploadDiagnostic")&&!parameters.has("uploadSuccess")) throw Error("Visual fixture only");
     uploadState="uploading";
     return {id:"50000000-0000-4000-8000-000000000001",token:"A".repeat(43),status:uploadState};
   },
   uploadStatus: async () => {
     if(globalThis.__uploadReady){
       const submissionId="60000000-0000-4000-8000-000000000001";
-      if(!records.some(record=>record.id===submissionId))records.push({...row,id:submissionId,status:"pending",revision:1,notes:"上传前检查失败后保留说明。",submittedAt:row.publishedAt,reason:null});
+      if(!records.some(record=>record.id===submissionId))records.push({...row,id:submissionId,name:confirmedFields?.name??row.name,status:"pending",revision:1,notes:confirmedFields?.notes??"上传前检查失败后保留说明。",submittedAt:row.publishedAt,reason:null,definition:{...preview,components:preview.components}});
       return {status:"ready",claimed:true,submissionId};
     }
     return {status:uploadState,claimed:parameters.has("claimedUpload")||!!globalThis.__claimUpload};
@@ -75,6 +76,7 @@ const remote = async (method, input) => {
     if (["unknown-project", "dsh-version"].includes(parameters.get("projectError"))) throw { code: parameters.get("projectError") };
     return preview;
   }
+  if(method==="upload"&&parameters.has("uploadSuccess")){globalThis.__uploadReady=true;return {submissionId:"60000000-0000-4000-8000-000000000001"};}
   if(method==="upload"&&parameters.has("uploadDiagnostic"))throw {code:"open-dependency",diagnostic:{rule:"client-native-import",file:"client.js",line:168,column:30}};
   if(method==="reconcile"&&(parameters.has("claimedUpload")||globalThis.__claimUpload))throw {status:503};
   throw Error("Visual fixture does not upload or install packages");

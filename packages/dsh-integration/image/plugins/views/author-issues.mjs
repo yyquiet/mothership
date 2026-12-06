@@ -1,3 +1,4 @@
+import { publicPluginLocation } from "@mothership/plugins/sensitive-path";
 import { createElement as h } from "react";
 import { describePluginDiagnostic, publicCompositionIssues } from "@mothership/plugins/diagnostics";
 import { AuthorDiagnostic } from "./author-diagnostic.mjs";
@@ -20,11 +21,12 @@ const errors = {
 /** Keeps source ownership in every copyable diagnosis, including failures without a detailed inspector rule. */
 export function authorIssueDescription(issue) {
   const info = describePluginDiagnostic(issue) ?? { title: "分发检查未通过", reason: errors[issue.code] ?? "操作未完成，请重新检查来源。", suggestions: ["在对应来源项目修复并完成构建，再重新检查完整 Bundle。"] };
+  const location = info.location ?? publicPluginLocation(issue.location);
   const context = [issue.scope === "source" ? "检查范围：来源项目" : "检查范围：完整 Bundle",
     issue.projectId && "项目标识：" + issue.projectId, issue.packageName && "包名：" + issue.packageName,
     issue.packageVersion && "版本：" + issue.packageVersion,
     issue.relatedProjects?.length && "相关来源：" + issue.relatedProjects.join("、")].filter(Boolean);
-  return { ...info, copyText: [...context, "", info.copyText ?? ["Mothership 插件投稿整改说明", "问题：" + info.reason, ...info.suggestions].join("\n")].join("\n") };
+  return { ...info, location, copyText: [...context, "", info.copyText ?? ["Mothership 插件投稿整改说明", "问题：" + info.reason, ...(location ? ["位置：" + location] : []), ...info.suggestions].join("\n")].join("\n") };
 }
 
 /** Reuses individual copy/recheck and manual clipboard fallback; aggregate copying includes every scoped diagnosis. */
@@ -34,6 +36,6 @@ export function AuthorIssues({ issues, busy, recheck }) {
     values.length > 1 && h(AuthorDiagnostic, { key: values.map(row => row.copyText).join("\n"), busy, copyLabel: "复制全部诊断", value: {
       title: "共 " + values.length + " 项问题", reason: "修复所列来源后，再检查完整 Bundle。", suggestions: ["可一次复制全部诊断交给 Agent 整改，也可逐项复制。"],
       copyText: values.map(row => row.copyText).join("\n\n────────\n\n"),
-    }, recheck }),
+    }, recheck: () => recheck() }),
     ...values.map((value, index) => h("div", { key: value.copyText }, h("strong", null, safe[index].projectId ?? "完整 Bundle"), h(AuthorDiagnostic, { value, busy, recheck: () => recheck(safe[index].projectId) }))));
 }

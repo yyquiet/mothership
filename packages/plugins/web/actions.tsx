@@ -1,8 +1,9 @@
+import { pluginComponentCount } from "../components";
 import { Alert, Modal, Space, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { useRef } from "react";
 import { usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
-import { pluginAdminApi, type PluginAvailabilityAction, type PluginEntry } from "./resource";
+import { currentPluginVersion, pluginAdminApi, type PluginAvailabilityAction, type PluginEntry } from "./resource";
 
 const messages = {
   enable: { title: "上架插件", confirm: "确认上架", impact: "保持当前组织授权。先前被平台停用的安装不会自动开启。" },
@@ -41,7 +42,7 @@ export function PluginAvailabilityDialog({ api, entry, action, refresh, onClose 
     onOk={confirm}>
     <Space orientation="vertical" size={12} className="ms-full-width plugin-break">
       <Typography.Text>{message.impact}</Typography.Text>
-      <Typography.Text type="secondary">此操作作用于整个 Bundle，包含该版本的全部组件。</Typography.Text>
+      <Typography.Text type="secondary">此操作作用于整个 Bundle，包含其全部组件。所示版本组件：{pluginComponentCount(("version" in action ? action.version : currentPluginVersion(entry))?.definition.components)}。</Typography.Text>
       {error && <Alert type={conflict ? "warning" : "error"} showIcon title={conflict ? "插件状态已变化" : "操作未完成"}
         description={conflict ? "请关闭后重新打开，核对最新状态再提交。" : error.message}/>}
     </Space>

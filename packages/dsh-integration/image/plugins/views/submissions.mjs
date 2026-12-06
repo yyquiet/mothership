@@ -64,6 +64,10 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
       submitting.current = false;
     }
   };
+  function resubmitRecord(id) {
+    if (memory.recordId !== id) { authorDraft.clear(); authorDraft.get().recordId = id; }
+    close(); resetForm(key => key + 1);
+  }
   const busy = snapshot.withdraw?.status === "loading";
   return h(
     "section",
@@ -82,6 +86,7 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
         memory,
         draftRecord: resubmit,
         onViewSubmission: open,
+        onResubmit: resubmitRecord,
         onDenied: () => {
           authorDraft.clear();
           state.reset(true);
@@ -95,7 +100,11 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
           setSuccess(id);
           authorDraft.clear();
           resetForm(key => key + 1);
-          refresh();
+          close();
+          void state.read("list", api.submissions).then(() => {
+            const latest = state.getSnapshot();
+            if (!latest.denied && latest.list?.status === "ready" && latest.list.data.some(row => row.id === id)) open(id);
+          });
         },
       }),
     list?.status !== "ready"
@@ -139,11 +148,7 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
                   Button,
                   {
                     onClick: () => {
-                      if (memory.recordId !== row.id) {
-                        authorDraft.clear();
-                        authorDraft.get().recordId = row.id;
-                      }
-                      close();
+                      resubmitRecord(row.id);
                     },
                   },
                   "重新提交",

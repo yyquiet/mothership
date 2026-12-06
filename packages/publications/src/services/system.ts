@@ -263,6 +263,11 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       await finishDelete(committed);
       return { id };
     },
+    /** Trusted server-only immutable publication snapshot, including disabled/withdrawn resources. Caller authorizes access. */
+    async publicationSnapshot(id: string, connection?: PostgresJsDatabase) {
+      const entry = (await repository(connection).entries(id))[0];
+      return entry?.versions.find(version => version.id === entry.currentVersionId) ?? null;
+    },
     /** Trusted server-only definitions that still retain domain-owned artifacts, including withdrawn versions. */
     async storedDefinitions(connection?: PostgresJsDatabase): Promise<(Draft | Definition)[]> {
       return (await repository(connection).entries()).flatMap((entry) => [

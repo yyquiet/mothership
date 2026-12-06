@@ -1,3 +1,4 @@
+import { pluginComponentCount } from "../components";
 import { PluginComponentsView, PluginComponentDiff } from "./components";
 import { Alert, Button, Descriptions, Empty, Form, Input, Modal, Space, Spin, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -108,7 +109,8 @@ function ReviewTabs({ api, review, author, organization }: {
     </div>
     {submission.status === "rejected" && <Alert type="warning" showIcon title="驳回原因" description={submission.reason}/>}
     <Tabs activeKey={tab} onChange={setTab} destroyOnHidden items={[
-      { key: "overview", label: "概览", children: <><ReviewOverview submission={submission}/><PluginComponentsView definition={definition} onFile={file => { setPath(file); setTab("files"); }}/></> },
+      { key: "overview", label: "概览", children: <><ReviewOverview submission={submission}/><p>整个 Bundle · 包含组件 {pluginComponentCount(definition.components)}</p></> },
+      { key: "components", label: `包含组件 ${pluginComponentCount(definition.components)}`, children: <PluginComponentsView definition={definition} onFile={file => { setPath(file); setTab("files"); }}/> },
       { key: "diff", label: "版本差异", children: <Space orientation="vertical" className="ms-full-width">
         <Typography.Text type="secondary">{previous ? `与当前发布 v${previous.definition.packageVersion} 比较包内文件。` : "首次发布，与空版本比较。"}</Typography.Text>
         <PluginComponentDiff previous={previous ? previous.definition.components : { complete: true, items: [] }} next={definition.components}/>

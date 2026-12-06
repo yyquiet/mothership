@@ -1,5 +1,6 @@
 import type { PluginComponent, PluginComponents } from "./contracts";
 
+/** A semantic change between two frozen native entries, keyed by their stable ID. */
 export type PluginComponentDifference = {
   id: string;
   kind: "added" | "removed" | "changed";

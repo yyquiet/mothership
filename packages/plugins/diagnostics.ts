@@ -1,6 +1,11 @@
 import { publicPluginLocation } from "./src/services/sensitive-path";
 
 const guidance = {
+  "composition-root-name-conflict": {
+    title: "整包包名与来源模块名相同",
+    reason: "自动组合需要独立的整包包名，来源模块保留自己的名字与实际内容。",
+    suggestions: ["为整包使用不同于来源模块的原生包名。", "更新已有同名插件时，请先整理为完整 Bundle，使用「已有 Bundle」投稿。"],
+  },
   "composition-package-conflict": {
     title: "同名模块包含不同版本或不同内容",
     reason: "所选来源需要不同的同名模块，自动组合不能确定使用哪一份。",
@@ -142,6 +147,7 @@ export function describePluginDiagnostic(failure: unknown): PluginDiagnosticDesc
   return { ...info, reason, location, reference: diagnostic.reference, copyText };
 }
 
+/** Safe source ownership and finite inspection guidance for one composition failure. */
 export type CompositionIssue = {
   scope: "source" | "bundle";
   code: string;

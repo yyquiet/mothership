@@ -27,7 +27,7 @@ await browser("find", "label", "插件展示名称", "fill", "重新投稿的周
 await button("下一步：准备版本");
 await button("使用已有 Bundle");
 await visible(project);
-await evaluate('[...document.querySelectorAll(".mp-source")].find(row=>row.textContent.includes('+JSON.stringify(JSON.stringify(project))+')).querySelector("button").click()');
+await evaluate('[...document.querySelectorAll(".mp-source")].find(row=>row.textContent.includes('+JSON.stringify(project)+')).querySelector("button").click()');
 await button("检查完整 Bundle");
 await visible("检查并提交");
 await browser("find", "label", "本次更新说明", "fill", "重提后补充季度说明并保留所选项目。");
@@ -47,9 +47,9 @@ await visible("未收到成功回执");
 await capture("claimed-unconfirmed");
 await evaluate("window.__authorTestNow=Date.now;Date.now=()=>window.__authorTestNow()+11*60_000;true");
 try {
-  await button("重试");
+  await button("核对原投稿");
   await visible("投稿已进入待审核");
-  await until('!document.querySelector("dialog[open]")');
+  await visible("投稿详情");
   await capture("reconciled-pending");
   const rows = await evaluate(
     'fetch("/_mothership/plugins/submissions").then(r=>r.json()).then(rows=>rows.map(({id,name,notes,status})=>({id,name,notes,status})))',

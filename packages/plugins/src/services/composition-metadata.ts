@@ -28,11 +28,11 @@ export function packageFingerprint(files: ArchiveIndex, root: string) {
 }
 
 /** Reads only bounded recipe hints that refer to frozen package bytes and declared entry IDs. */
-export function compositionMetadata(value: unknown, files: ArchiveIndex, packages: Map<string, PackageInfo>, entryIds: Set<string>) {
+export function compositionMetadata(value: unknown, files: ArchiveIndex, packages: Map<string, PackageInfo>, entryIds: Set<string>, complete = true) {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || !value.length || value.length > 32) reject("manifest");
   const projects = new Set<string>(), selected = new Set<string>();
-  return value.map(input => {
+  const recipe = value.map(input => {
     const row = object(input);
     if (Object.keys(row).sort().join(",") !== "entryIds,packageName,packageVersion,projectId,sha256" ||
       !validCompositionProjectId(row.projectId) || projects.has(row.projectId) || !validName(row.packageName) ||
@@ -47,4 +47,6 @@ export function compositionMetadata(value: unknown, files: ArchiveIndex, package
     projects.add(row.projectId);
     return row as PluginCompositionSource;
   });
+  // Recipe hints may outlive manual Bundle edits. Keep the actual content and require fresh source selection.
+  return complete && selected.size === entryIds.size ? recipe : undefined;
 }

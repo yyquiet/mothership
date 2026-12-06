@@ -93,3 +93,11 @@ test("history authorization failures cannot be hidden as an empty success", asyn
   expect(typeof authorTargets).toBe("function");
   await expect(authorTargets([{ packageName: "a", status: "rejected" }] as any, async () => { throw { status: 401 }; })).rejects.toMatchObject({ status: 401 });
 });
+
+test("author history uses the actual current publication after an administrator publishes for another maintainer", async () => {
+  const { authorTargets } = await import("../services/author-targets");
+  const personal = { id: "my-v1", status: "published", packageName: "@team/a", name: "old personal", definition: { packageVersion: "1.0.0" } };
+  const current = { name: "管理员更新的名称", definition: { packageVersion: "2.0.0", components: { complete: true, items: [{ id: "new-member" }] } } };
+  const rows = await authorTargets([personal] as any, async () => ({resourceId:"resource-a",highest:"2.0.0"}), async () => current as any);
+  expect(rows[0]).toMatchObject({name: current.name, highest:"2.0.0",definition:current.definition});
+});

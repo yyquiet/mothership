@@ -141,6 +141,7 @@ export function inspectPatch(
       if (indexed && id) rows.byId.set(id, target);
       next.siblings.push(target);
       if (!(name === "cordis:group" && group)) inspectEntry(name);
+      if (group && config !== undefined && !isSeq(config)) rows.complete = false;
       if (group && isSeq(config))
         for (const value of [...config.items].reverse()) pending.push({ value, siblings: target.children });
     }
@@ -179,6 +180,7 @@ export function inspectPatch(
     const becameGroup = group === true && !target.group;
     target.group = group ?? target.group;
     if (config !== undefined) target.config = config;
+    if (target.group && target.config !== undefined && !isSeq(target.config)) rows.complete = false;
     if (config !== undefined || (becameGroup && !target.children.length)) {
       target.children = [];
       if (target.group && isSeq(target.config)) mount(target.config.items, target.children, false);
