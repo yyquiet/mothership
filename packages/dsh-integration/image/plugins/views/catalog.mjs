@@ -203,7 +203,7 @@ export function Catalog({ api, connection, actions }) {
       rows.map((row) =>
         h(
           "article",
-          { key: row.resourceId, className: "mp-card" },
+          { key: row.resourceId, className: "mp-card mp-catalog-card" },
           h(
             "div",
             { className: "mp-heading" },

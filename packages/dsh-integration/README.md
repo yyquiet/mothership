@@ -79,6 +79,8 @@ cmp /tmp/mothership-plugin-image-catalog.json packages/dsh-integration/plugin-im
 
 `image/plugins/client.mjs` 的 `registerMarket(ctx, { AuthorForm, actions })` 显式装配可选作者组件与受管操作。安装确认复核精确版本，再以资源 ID、版本 ID、摘要和操作 ID 调用 `actions.install`。受管 bundle 详情通过 `plugins.detail.actions` 将原生包引用交给 `actions.resolveManaged`，有本地账本匹配时才显示状态和可选的 `actions.Controls`。账本已确认没有匹配时返回 null；读取失败应 reject，身份拒绝携带 401/403。原生详情保留失败重试，并独立显示平台策略和运行观察。确认框从工作台回报、授权历史与制品清单展示旧版本、目标版本和随包依赖。原始交接失效时清空视图，单个精确版本已不可用时只移除该版本。当前镜像装配原生作者表单、打包与安装 Host 及受管操作。
 
+企业插件卡片按宽高 5:3 展示，窄屏保留 260px 最小高度以容纳操作。描述最多两行，过长省略；底部版本、安装回报和操作对齐。查看详情仍读取并展示完整描述，不截断存储内容。
+
 在「我的投稿」选择 `/data/workspace` 自身、其直接子项目或原生管理器列出的当前 profile 安装包。原生本地安装链接可指向本工作台 `/data/home` 或 `/data/workspace` 下的已构建项目，包括嵌套、中文目录；Host 解析已安装声明后，从固定的工作台根目录逐级重新打开真实目标。其他目录、凭据目录和项目内的分发文件链接仍拒绝读取。Host 固定目录后先打开并验证根清单，再在 UUID 临时目录暂存有界快照。未声明 `engines.dsh` 的本地开发包，仅在暂存清单补入当前固定 DSH 精确版本，源项目不改写；已有声明保持并检查兼容性。随后以 `npm pack --ignore-scripts --offline` 生成实际发布文件，并用平台同一检查器验证原生入口、离线依赖和镜像兼容性。构建请在投稿前完成。Host 与平台归档检查复用 `@mothership/plugins/sensitive-path`，拒绝已知凭据路径（例如 `.git-credentials` 和 `.docker/config.json`）。发布文件、兼容范围和摘要以抽屉内的预览为准，上传重新生成相同快照。
 
 提交时浏览器通过原工作台身份冻结包名、版本、摘要、大小、展示名、更新说明和目标资源。原生 `POST /api/mothershipPluginAuthor/invoke` 携带相同浏览器绑定摘要，网关在转发至确定实例前和返回数据前复核。Host 重新打包，只向固定运行时地址递交相符字节。源文件改变时回到文件预览。首次意图回包丢失时重试相同幂等键，确认旧意图未认领且已放弃后才替换。已认领的上传使用原意图和内存中的单用途凭据核对原对象，过期以平台返回的状态为准。同一工作台连接内切换原生页签会保留重提草稿，返回时按原投稿 ID 从本人列表恢复。待审记录由服务端返回的投稿 ID 定位，撤回时校验修订号。

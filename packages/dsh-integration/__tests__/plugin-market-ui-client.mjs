@@ -20,6 +20,10 @@ const records = parameters.has("records") ? ["pending", "published", "rejected",
   ...row, id: "40000000-0000-4000-8000-00000000000" + i, packageVersion: "1.0." + i,
   submittedAt: row.publishedAt, status, revision: 1, reason: status === "rejected" ? "请补充新增功能的使用说明。" : null,
 })) : [];
+const catalogRows = parameters.has("longCatalog") ? [
+  { ...row, name: "文件预览（增强版）", packageName: "@local/file-preview-plus", definition: { ...row.definition, description: "在浏览器中预览文档、选择文字并引用到对话。" } },
+  { ...row, resourceId: "10000000-0000-4000-8000-000000000002", name: "工作区文件（增强版）", packageName: "@local/workspace-files-plus", definition: { ...row.definition, description: ("A fuller file page for the right Sidebar. Select files, download folders, upload files, rename and move items. 工作区文件支持多选、拖动与文件预览。\n").repeat(12) + "完整描述末尾" } },
+] : [row];
 let uploadState="uploading";
 const api = {
   currentBinding: () => "visual-fixture",
@@ -45,10 +49,10 @@ const api = {
     uploadState="invalid";
     return {status:uploadState};
   },
-  catalog: async () => parameters.has("empty") ? [] : [row],
+  catalog: async () => parameters.has("empty") ? [] : catalogRows,
   installed: async () => [],
-  version: async () => row,
-  history: async () => [row, { ...row, versionId: "20000000-0000-4000-8000-000000000002", packageVersion: "1.0.0", current: false, notes: "首个发布版本。" }],
+  version: async resourceId => catalogRows.find(item => item.resourceId === resourceId) ?? row,
+  history: async resourceId => [catalogRows.find(item => item.resourceId === resourceId) ?? row, { ...row, versionId: "20000000-0000-4000-8000-000000000002", packageVersion: "1.0.0", current: false, notes: "首个发布版本。" }],
 };
 const connection = { generation: { getSnapshot: () => true, subscribe: () => () => {} } };
 let memory = {};

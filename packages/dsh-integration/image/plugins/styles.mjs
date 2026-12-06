@@ -58,6 +58,19 @@ export const marketStyles = `
 .ms-plugin-market .mp-foot { margin-block-start:20px; padding-block-start:18px; border-block-start:1px solid var(--ms-divider,var(--dsw-alias-border-l1)); }
 .ms-plugin-market .mp-foot>.mp-link { margin-inline-end:auto; }
 .ms-plugin-market .mp-foot>small { margin-inline-end:auto; }
+/* A definite width lets narrow cards keep usable controls without the minimum height widening the grid. */
+.ms-plugin-market .mp-catalog-card { width:100%; aspect-ratio:5/3; min-width:0; min-height:260px; display:flex; flex-direction:column; padding:20px; overflow:hidden; }
+.ms-plugin-market .mp-catalog-card .mp-heading { flex:none; flex-wrap:nowrap; gap:12px; }
+.ms-plugin-market .mp-catalog-card .mp-heading>div { flex:1; }
+.ms-plugin-market .mp-catalog-card .mp-icon { width:44px; height:44px; }
+.ms-plugin-market .mp-catalog-card .mp-heading h3,.ms-plugin-market .mp-catalog-card .mp-package,.ms-plugin-market .mp-catalog-card .mp-receipt { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ms-plugin-market .mp-catalog-card .mp-heading>.mp-tag { margin:0 0 0 auto; flex-shrink:0; }
+.ms-plugin-market .mp-catalog-card .mp-description { flex:0 1 auto; min-height:0; max-height:3.2em; margin:10px 0; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+.ms-plugin-market .mp-catalog-card .mp-meta { flex:none; flex-wrap:nowrap; gap:12px; white-space:nowrap; margin-top:auto; }
+.ms-plugin-market .mp-catalog-card .mp-meta>span:first-child { flex-shrink:0; }
+.ms-plugin-market .mp-catalog-card .mp-meta>span:last-child { overflow:hidden; text-overflow:ellipsis; }
+.ms-plugin-market .mp-catalog-card .mp-receipt { flex:none; margin:6px 0 0; }
+.ms-plugin-market .mp-catalog-card .mp-foot { flex:none; margin-top:12px; padding-top:12px; }
 .ms-plugin-market .mp-feedback { padding:18px; display:flex; align-items:center; gap:12px; }
 .ms-plugin-market .mp-notice { display:flex; align-items:flex-start; gap:10px; border:1px solid var(--ms-border,var(--dsw-alias-border-l3)); border-radius:9px; padding:12px 15px; background:var(--ms-info-bg,var(--dsw-alias-bg-layer-3)); font-size:13px; }
 .ms-plugin-market .mp-notice>svg { flex-shrink:0; color:var(--ms-info,var(--dsw-alias-brand-primary)); margin-top:2px; }
