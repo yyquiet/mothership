@@ -46,6 +46,85 @@ const agentCurrent = { ...publication(40, 41, 3, "assistant", "助理", { descri
 const agentOld = { ...publication(40, 42, 2, "assistant", "旧版助理", { description: "旧版审阅", instructions: "固定依赖指令",
   skills: [skillOld.version.id], mcp: [mcp.version.id] }), current: false, skills: [skillOld], mcp: [mcp] };
 
+test("knowledge is a separate public category with exact Agent pins and no upstream locators", async () => {
+  const f = fixture();
+  const library = publication(50, 51, 2, "handbook", "产品手册", { instanceId: "private-instance", knowledgeBaseId: "private-library" });
+  const historical = publication(50, 52, 1, "handbook", "历史手册", library.version.definition);
+  const source = { ...f.build, knowledge: { current: async () => [library] },
+    agents: { roster: async () => [{ ...agentOld, knowledge: [historical] }] },
+    preferences: { list: async () => new Map([[id(50), { enabled: false, revision: 3 }]]) },
+  };
+  const handle = createDshResourceViewer(source);
+  const send = (path: string) => handle(new Request(origin + dshResourceViewerPath + path), { actor, scope, workspaceId });
+  const catalog = await (await send("/catalog")).json() as DshResourceCatalog;
+  expect(catalog.resources.find(row => row.id === id(50))).toMatchObject({ kind: "knowledge", preference: { enabled: false, revision: 3 },
+    versions: [{ versionId: id(51) }, { versionId: id(52) }], usedByAgents: [{ id: id(40), versionId: id(42), name: "旧版助理" }] });
+  const agent = await (await send(`/items/${id(40)}?versionId=${id(42)}`)).json() as DshResourceDetail;
+  expect(agent.dependencies).toContainEqual({ id: id(50), kind: "knowledge", name: "历史手册", versionId: id(52), number: 1 });
+  const detail = await (await send(`/items/${id(50)}?versionId=${id(52)}`)).json() as DshResourceDetail;
+  expect(detail.resource).toMatchObject({ kind: "knowledge", access: "agent" });
+  expect(JSON.stringify([catalog, agent, detail])).not.toMatch(/private-instance|private-library|knowledgeBaseId|instanceId/);
+});
+
+test("direct resources default on while Agent-only dependencies and model candidates have no ordinary toggle", async () => {
+  const f = fixture();
+  f.removeCurrentMcp();
+  const data = await (await f.send("/catalog")).json() as DshResourceCatalog;
+  expect(data.resources.find(row => row.id === id(20))).toMatchObject({ preference: { enabled: true, revision: 0 } });
+  expect(data.resources.find(row => row.id === id(30))).not.toHaveProperty("preference");
+  expect(data.resources.find(row => row.id === id(10))).not.toHaveProperty("preference");
+});
+
+test("a blocked preference read cannot deliver Agent instructions after that version is revoked", async () => {
+  const f = fixture();
+  let release!: () => void, started!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const reading = new Promise<void>(resolve => { started = resolve; });
+  const handle = createDshResourceViewer({ ...f.build, preferences: { list: async () => {
+    started(); await gate; return new Map();
+  } } });
+  const response = handle(new Request(`${origin}${dshResourceViewerPath}/items/${id(40)}?versionId=${id(42)}`), { actor, scope, workspaceId });
+  await reading;
+  f.revokeOldAgent();
+  release();
+  expect((await response).status).toBe(404);
+});
+
+test("optional knowledge failure preserves other resource categories and reports its unavailable scope", async () => {
+  const f = fixture();
+  const handle = createDshResourceViewer({ ...f.build, knowledge: { current: async () => { throw new Error("upstream is down"); } } });
+  const response = await handle(new Request(`${origin}${dshResourceViewerPath}/catalog`), { actor, scope, workspaceId });
+  expect(response.status).toBe(200);
+  const result = await response.json() as DshResourceCatalog;
+  expect(result.unavailableKinds).toEqual(["knowledge"]);
+  expect(result.resources.some(row => row.kind === "model")).toBe(true);
+  expect(result.resources.some(row => row.kind === "skill")).toBe(true);
+  expect(JSON.stringify(result)).not.toContain("upstream is down");
+});
+
+test("hung optional sources are bounded within the catalog lease", async () => {
+  const f = fixture();
+  const handle = createDshResourceViewer({ ...f.build, knowledge: { current: () => new Promise(() => {}) },
+    agents: { roster: () => new Promise(() => {}) } });
+  const response = await handle(new Request(`${origin}${dshResourceViewerPath}/catalog`), { actor, scope, workspaceId });
+  expect(response.status).toBe(200);
+  const result = await response.json() as DshResourceCatalog;
+  expect(result.unavailableKinds).toEqual(["knowledge", "agent"]);
+  expect(result.resources.some(row => row.kind === "model")).toBe(true);
+}, 7_000);
+
+test("ordinary Skill writes do not wait for optional knowledge or Agent inventories", async () => {
+  const f = fixture();
+  const handle = createDshResourceViewer({ ...f.build, knowledge: { current: () => new Promise(() => {}) },
+    agents: { roster: () => new Promise(() => {}) }, preferences: { list: async () => new Map(),
+      set: async (_scope, _id, enabled, revision) => ({ enabled, revision: revision + 1 }) } });
+  const response = await handle(new Request(`${origin}${dshResourceViewerPath}/items/${id(20)}/preference`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: false, revision: 0 }),
+  }), { actor, scope, workspaceId, verify: async () => true });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ preference: { enabled: false, revision: 1 } });
+}, 2_000);
+
 function fixture({ currentMcp = mcpCurrent, pinnedMcp = mcp } = {}) {
   let roster = [{ ...agentOld, mcp: [pinnedMcp] }, agentCurrent];
   let mcpRows = [currentMcp];
@@ -80,6 +159,24 @@ function fixture({ currentMcp = mcpCurrent, pinnedMcp = mcp } = {}) {
     handle(new Request(origin + dshResourceViewerPath + path, options), { actor: user, scope, workspaceId });
   return { send, build, revokeOldAgent: () => { roster = [agentCurrent]; }, removeCurrentMcp: () => { mcpRows = []; } };
 }
+
+test("account identity remains available when enterprise resource sources are unavailable", async () => {
+  const { send, build } = fixture();
+  build.models.workspaceCatalog = async () => { throw new Error("model backend unavailable"); };
+  const response = await send("/account");
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Cache-Control")).toContain("no-store");
+  expect(await response.json()).toEqual({ name: "成员", email: "member@example.test", organizationName: "研究组" });
+});
+
+test("account identity rejects a different member, missing account, or inactive organization", async () => {
+  const { send, build } = fixture();
+  expect((await send("/account", undefined, { ...actor, userId: id(999) })).status).toBe(403);
+  build.identity.directory.account = async () => null;
+  expect((await send("/account")).status).toBe(403);
+  build.identity.directory.account = async () => ({ ...account, organizations: [{ ...organization, active: false }] });
+  expect((await send("/account")).status).toBe(403);
+});
 
 test("catalog projects public identity, stable resource IDs and current plus pinned versions", async () => {
   const viewer = fixture();
@@ -236,6 +333,8 @@ test("a historical dependency disappearing while another source loads cannot sup
 test("unused parameters, mismatched identities, unknown paths and non-GET methods are rejected", async () => {
   const { send } = fixture();
   expect((await send("/usage?accountId=other")).status).toBe(422);
+  expect((await send("/account?accountId=other")).status).toBe(422);
+  expect((await send("/account", { method: "POST" })).status).toBe(405);
   expect((await send("/catalog?organizationId=other")).status).toBe(422);
   expect((await send(`/items/${id(20)}?versionId=${id(21)}&versionId=${id(22)}`)).status).toBe(422);
   expect((await send(`/items/${id(20)}?versionId=invalid`)).status).toBe(422);

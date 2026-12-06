@@ -27,6 +27,39 @@ function render(snapshot, navigation = {}) {
   }));
 }
 
+test("knowledge rows expose only the ordinary switch and retain Agent usage when turned off", () => {
+  const knowledge = { ...model, kind: "knowledge", preference: { enabled: false, revision: 1 },
+    usedByAgents: [{ id: "agent-id", versionId: "agent-version", name: "产品助理", number: 2 }] };
+  const html = render({ catalog: { ...catalog, resources: [knowledge] } }, { category: "knowledge" });
+  expect(html).toContain('role="switch"');
+  expect(html).toContain('aria-checked="false"');
+  expect(html).toContain("普通对话已关闭");
+  expect(html).toContain("产品助理");
+  expect(html).toContain("Agent");
+  const agentOnly = render({ catalog: { ...catalog, resources: [{ ...knowledge, access: "agent", preference: undefined }] } }, { category: "knowledge" });
+  expect(agentOnly).not.toContain('role="switch"');
+  expect(render()).not.toContain('role="switch"');
+});
+
+test("Agent knowledge dependencies disclose that ordinary off choices do not disable the Agent", () => {
+  const knowledge = { ...model, id: "knowledge-id", kind: "knowledge", preference: { enabled: false, revision: 2 } };
+  const agent = { ...model, kind: "agent" };
+  const html = render({ catalog: { ...catalog, resources: [agent, knowledge] }, stack: [{ id: agent.id, versionId: agent.versionId }],
+    detailStatus: "ready", detail: { resource: agent, version, instructions: "", dependencies: [
+      { id: knowledge.id, kind: "knowledge", name: "产品手册", versionId: knowledge.versionId, number: 1 },
+    ] } }, { category: "agent" });
+  expect(html).toContain("知识库");
+  expect(html).toContain("产品手册");
+  expect(html).toContain("此 Agent 仍可用");
+});
+
+test("an unavailable knowledge source is shown as a temporary failure rather than missing authorization", () => {
+  const html = render({ catalog: { ...catalog, unavailableKinds: ["knowledge"] } }, { category: "knowledge" });
+  expect(html).toContain("暂时无法读取知识库");
+  expect(html).toContain("其他资源和个人用量可继续查看");
+  expect(html).not.toContain("当前组织尚未向你开放此类资源");
+});
+
 test.each([
   ["mcp", { toolCount: 4 }, "4 个已发布工具"],
   ["agent", { skillCount: 2, mcpCount: 1 }, "2 个 Skill · 1 个 MCP"],

@@ -64,7 +64,7 @@ mothership/
 | `skills` | 拥有目录/ZIP 导入、原始字节制品、差异与只读预览 | publications 提供系统授权与版本，持久制品目录保存文件 |
 | `mcp` | 拥有在线配置、候选测试、工具快照、代理鉴权与会话回收；上游凭据加密保留在平台 | Streamable HTTP 服务；通过 sandboxes 的通用工具沙盒接口托管 stdio |
 | `agents` | 拥有指令、Skill/MCP/知识库多选、发布版本固定与依赖授权校验；不选择模型，不授予依赖 | 通过公开接口读取其他资源，不读它们的表 |
-| `dsh-integration` | 把已授权的成员配置转换为 DSH profile、Skill 文件和 Agent preset；管理镜像、外观与只读资源/个人用量插件及版本验证。浏览器查看接口由工作台网关注入已验证身份；外观与面板使用原生插槽，不改布局、会话与折叠交互 | DSH 发布版本与官方插件；不引入 DSH 源码依赖 |
+| `dsh-integration` | 把已授权的成员配置转换为 DSH profile、Skill 文件和 Agent preset；拥有成员普通对话资源偏好，管理镜像、外观及资源/个人用量插件。工作台网关注入浏览器身份与写入事务验证；外观与面板使用原生插槽，不改布局、会话与折叠交互 | DSH 发布版本与官方插件；不引入 DSH 源码依赖 |
 | `opensandbox-cluster` | 独立服务，拥有节点、资源池、容量、租期与到沙盒的传输；保留自己的锁文件、SQLite 迁移和镜像构建 | OpenSandbox Server；由 `sandboxes` 经服务 API 调用，不从 Mothership 导入或挂载 |
 
 ## 运行与依赖边界

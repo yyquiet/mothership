@@ -90,7 +90,10 @@ html[data-mothership-appearance] [data-slot="sidebar"] {
 html[data-mothership-appearance] [data-slot="sidebar.brand.mark"] { color: var(--ms-accent); }
 html[data-mothership-appearance] [data-slot="sidebar.brand.name"] { color: var(--ms-on-forest); }
 .ms-dsh-brand-name { font-family: ${fontFamily}; font-size: 16px; font-weight: 600; letter-spacing: -.3px; }
-.ms-dsh-console-link { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 8px; text-decoration: none; color: var(--ms-muted-on-forest); font-size: 12px; }
+.ms-dsh-console-link { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; padding: 8px; border-radius: 8px; text-decoration: none; color: var(--ms-muted-on-forest); font-size: 12px; }
+.ms-dsh-console-link > svg { flex: none; }
+.ms-dsh-account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-dsh-account-return { flex: none; margin-left: auto; }
 .ms-dsh-console-link:hover { color: var(--ms-on-forest); background: var(--ms-forest-raised); }
 .ms-dsh-console-link:focus-visible { outline: 2px solid var(--ms-accent); outline-offset: 2px; }
 `;

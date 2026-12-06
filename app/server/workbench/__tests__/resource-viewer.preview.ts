@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { createDshResourceViewer, type DshViewerSources } from "@mothership/dsh-integration";
+import { createDshResourceViewer, type DshViewerSources, type DshResourcePreferences } from "@mothership/dsh-integration";
+import { PublicationError } from "@mothership/publications";
 import { relayKey } from "@mothership/sandboxes";
 import { createWorkbench } from "../gateway";
 
@@ -47,28 +48,31 @@ const zentao = mcp("zentao", "禅道", 2, "查询产品需求、任务与 Bug，
   tool("get_bug", "读取 Bug 详情及复现步骤。", "id", "Bug ID"),
   tool("list_tasks", "查询执行中的任务及负责人。", "query", "执行或任务关键词"),
 ]);
-const knowledge = mcp("company-knowledge", "企业知识库", 1, "检索企业文档和已沉淀的业务知识。", [
-  tool("search_documents", "按关键词检索文档，返回摘要和来源。", "query", "检索关键词"),
-  tool("get_document", "读取文档的完整正文和来源信息。", "id", "文档 ID"),
-]);
+const knowledge = publication(crypto.randomUUID(), "product-handbook", "产品手册", crypto.randomUUID(), 1,
+  { instanceId: "private-preview-instance", knowledgeBaseId: "private-preview-library" });
+const engineering = publication(crypto.randomUUID(), "engineering-guide", "研发规范", crypto.randomUUID(), 2,
+  { instanceId: "private-preview-instance", knowledgeBaseId: "private-preview-engineering" });
+const cases = publication(crypto.randomUUID(), "customer-cases", "客户案例", crypto.randomUUID(), 1,
+  { instanceId: "private-preview-instance", knowledgeBaseId: "private-preview-cases" });
 const gitlab = mcp("gitlab", "GitLab", 3, "查看代码仓库、合并请求和流水线信息。", [
   tool("list_projects", "查询可以访问的代码项目。", "query", "项目关键词"),
   tool("get_merge_request", "读取合并请求、变更及审查信息。", "id", "合并请求 ID"),
   tool("list_pipelines", "查看项目的流水线状态。", "projectId", "项目 ID"),
 ]);
 function agent(key: string, name: string, number: number, description: string, instructions: string,
-  agentSkills: typeof skills, agentMcp: typeof zentao[], id = crypto.randomUUID(), current = true) {
+  agentSkills: typeof skills, agentMcp: typeof zentao[], agentKnowledge: typeof knowledge[] = [], id = crypto.randomUUID(), current = true) {
   return { ...publication(id, key, name, crypto.randomUUID(), number, { description, instructions,
-    skills: agentSkills.map(item => item.version.id), mcp: agentMcp.map(item => item.version.id) }), current, skills: agentSkills, mcp: agentMcp };
+    skills: agentSkills.map(item => item.version.id), mcp: agentMcp.map(item => item.version.id), knowledge: agentKnowledge.map(item => item.version.id) }),
+    current, skills: agentSkills, mcp: agentMcp, knowledge: agentKnowledge };
 }
 const productId = crypto.randomUUID();
 const productInstructions = "你是产品分析助手。先明确业务目标、用户角色与场景，再梳理需求、边界和验收条件。\n\n结合已授权的需求分析 Skill 和禅道工具收集信息。信息不足时明确标注待确认项。";
-const product = agent("product-analyst", "产品分析助手", 3, "梳理业务需求，结合项目资料输出分析与评审建议。", productInstructions, [requirements], [zentao], productId);
-const productOld = agent("product-analyst", "产品分析助手", 2, "梳理业务需求，结合项目资料输出分析与评审建议。", productInstructions, [requirementsOld], [zentao], productId, false);
+const product = agent("product-analyst", "产品分析助手", 3, "梳理业务需求，结合项目资料输出分析与评审建议。", productInstructions, [requirements], [zentao], [knowledge], productId);
+const productOld = agent("product-analyst", "产品分析助手", 2, "梳理业务需求，结合项目资料输出分析与评审建议。", productInstructions, [requirementsOld], [zentao], [knowledge], productId, false);
 const developer = agent("engineering-assistant", "研发助手", 2, "结合仓库与团队规范，辅助代码理解和变更审查。",
-  "你是研发助手。根据团队规范分析代码与变更，给出有证据、可验证的建议。", [review], [gitlab]);
+  "你是研发助手。根据团队规范分析代码与变更，给出有证据、可验证的建议。", [review], [gitlab], [engineering]);
 const research = agent("knowledge-assistant", "知识检索助手", 1, "从企业知识库中检索信息，整理带来源的回答。",
-  "你是知识检索助手。先检索，再基于资料作答。区分已有结论与推测，保留来源。", [docs], [knowledge]);
+  "你是知识检索助手。先检索，再基于资料作答。区分已有结论与推测，保留来源。", [docs], [], [knowledge]);
 const period = () => {
   const now = new Date(), shifted = new Date(now.getTime() + 8 * 3600_000);
   const start = new Date(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), 1) - 8 * 3600_000).toISOString();
@@ -76,7 +80,18 @@ const period = () => {
   return { start, end, nextResetAt: end, timeZone: "Asia/Shanghai" as const };
 };
 const totals = { spend: 68.90, inputTokens: 1820000, outputTokens: 670000, requests: 128, pending: 2 };
+// This isolated visual fixture stores sample choices in memory; persistence is covered against real PostgreSQL separately.
+const choices = new Map<string, { enabled: boolean; revision: number }>();
+const preferences: DshResourcePreferences = {
+  list: async () => new Map(choices),
+  async set(_scope, id, enabled, revision) {
+    if ((choices.get(id)?.revision ?? 0) !== revision) throw new PublicationError(409, "Preview revision changed");
+    const value = { enabled, revision: revision + 1 };
+    choices.set(id, value); return value;
+  },
+};
 const sources: DshViewerSources = {
+  preferences,
   identity: { directory: {
     account: async id => id === actor.userId ? { id, name: actor.name, email: actor.email, organizations: [org, otherOrg] } : null,
     member: async value => { if (value.memberId !== memberId || value.organizationId !== organizationId) throw new Error("Unknown member"); return { userId: actor.userId, generation }; },
@@ -100,7 +115,8 @@ const sources: DshViewerSources = {
     if (!file) throw new Error("Unknown file");
     return { path, size: Buffer.byteLength(file.text), text: file.text };
   } },
-  mcp: { current: async () => [zentao, knowledge, gitlab] }, agents: { roster: async () => [product, productOld, developer, research] },
+  mcp: { current: async () => [zentao, gitlab] }, knowledge: { current: async () => [knowledge, engineering, cases] },
+  agents: { roster: async () => [product, productOld, developer, research] },
 };
 const viewer = createDshResourceViewer(sources);
 const container = process.env.DSH_RESOURCE_PREVIEW_CONTAINER ?? "mothership-dsh-resources-preview";
