@@ -162,6 +162,13 @@
       "when": 1796456959814,
       "tag": "0022_plugin_receipt_instance",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796526767629,
+      "tag": "0023_dsh_resource_preferences",
+      "breakpoints": true
     }
   ]
 }

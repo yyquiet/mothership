@@ -71,6 +71,7 @@
         "@mothership/models": "workspace:*",
         "@mothership/publications": "workspace:*",
         "@mothership/skills": "workspace:*",
+        "drizzle-orm": "0.45.2",
         "elysia": "1.4.28",
       },
       "devDependencies": {

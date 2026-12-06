@@ -1,4 +1,4 @@
-import { createDshIntegration, createDshResourceViewer } from "@mothership/dsh-integration";
+import { createDshIntegration, createDshResourcePreferences, createDshResourceViewer } from "@mothership/dsh-integration";
 import { createAgentsModule } from "@mothership/agents";
 import { createMcpModule } from "@mothership/mcp";
 import { createSkillsModule } from "@mothership/skills";
@@ -88,8 +88,9 @@ const agents = createAgentsModule({ db, identity, skills, mcp, knowledge,
 });
 const knowledgeNative = knowledgeSettings ? createKnowledgeNativeGateway({ identity, serviceKey: knowledgeSettings.key,
   consoleOrigin: new URL(MOTHERSHIP_URL).origin, nativeOrigin: knowledgeSettings.frontendURL.origin, oidcEnabled: !!knowledgeOidc }) : null;
-const integration = createDshIntegration({ access, models, skills, mcp, knowledge, agents });
-const resourceViewer = createDshResourceViewer({ identity, models, skills, mcp, agents });
+const resourcePreferences = createDshResourcePreferences({ db });
+const integration = createDshIntegration({ access, models, skills, mcp, knowledge, agents, preferences: resourcePreferences });
+const resourceViewer = createDshResourceViewer({ identity, models, skills, mcp, knowledge, agents, preferences: resourcePreferences });
 const domain = process.env.WORKBENCH_DOMAIN;
 const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
 if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("Invalid WORKBENCH_DOMAIN");

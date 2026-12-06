@@ -2,7 +2,8 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { PluginWorkspaceIdentity } from "@mothership/plugins/contracts";
 import type { ServerWebSocket } from "bun";
 import { Elysia, t } from "elysia";
-import { dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceViewerPath, dshUsageRequestTimeoutMs } from "@mothership/dsh-integration/contracts";
+import { dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceBindingHeader, dshResourceViewerPath, dshUsageRequestTimeoutMs } from "@mothership/dsh-integration/contracts";
+import type { DshViewerContext } from "@mothership/dsh-integration";
 import { IdentityError, type Actor, type createIdentityModule } from "@mothership/identity";
 import type { ResourceScope } from "@mothership/publications";
 import { relayKey, WorkspaceError, type createSandboxesModule } from "@mothership/sandboxes";
@@ -11,8 +12,9 @@ import { pluginBinding, readPluginEnvelope } from "./plugin-author";
 import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createWorkbenchSessions } from "./sessions";
 
-type Identity = Pick<ReturnType<typeof createIdentityModule>, "actor">;
-type Workspaces = Pick<ReturnType<typeof createSandboxesModule>["service"], "ownedTarget" | "adminTarget">;
+type Identity = Pick<ReturnType<typeof createIdentityModule>, "actor"> & Partial<Pick<ReturnType<typeof createIdentityModule>, "actorSession" | "lockWorkbenchMemberSession">>;
+type Workspaces = Pick<ReturnType<typeof createSandboxesModule>["service"], "ownedTarget" | "adminTarget"> &
+  Partial<Pick<ReturnType<typeof createSandboxesModule>["service"], "lockWorkbenchTarget">>;
 type Target = NonNullable<Awaited<ReturnType<Workspaces["ownedTarget"]>>>;
 type Socket = { upstream: WebSocket; verify(): Promise<boolean>; socket?: ServerWebSocket<Socket>; busy?: boolean };
 const limit = 4 * 1024 * 1024;
@@ -20,9 +22,7 @@ const sessionCookie = "mothership-workbench";
 const id = t.String({ format: "uuid" });
 
 /** Browser-only queries receive identity proven by the original handoff, never runtime credentials. */
-export type WorkbenchResourceViewer = (request: Request, context: {
-  actor: Actor; scope: ResourceScope; workspaceId: string;
-}) => Promise<Response>;
+export type WorkbenchResourceViewer = (request: Request, context: DshViewerContext) => Promise<Response>;
 
 /** Keeps personal resource responses out of shared caches and hides transport internals. */
 function viewerResponse(response: Response) {
@@ -84,8 +84,9 @@ export function createWorkbench(options: {
     }, { params })
     .post(workspacePath + "/connect",
     async ({ request, params, status }) => {
-      const login = options.plugins ? await options.plugins.actorSession(request.headers) : null;
-      const actor = options.plugins ? login?.actor : await identity.actor(request.headers);
+      const actorSession = identity.actorSession ?? options.plugins?.actorSession;
+      const login = actorSession ? await actorSession(request.headers) : null;
+      const actor = actorSession ? login?.actor : await identity.actor(request.headers);
       const cookie = request.headers.get("cookie");
       if (!actor || !cookie) return status(401, { error: "Sign in required" });
       let target;
@@ -141,10 +142,12 @@ export function createWorkbench(options: {
       return false;
     try {
       if (connection) {
-        if (!session.login || !options.plugins) return false;
-        const loginExpiry = await options.plugins.lockMemberSession(connection, session.login, binding);
+        const lockMemberSession = identity.lockWorkbenchMemberSession ?? options.plugins?.lockMemberSession;
+        const lockTarget = workspaces.lockWorkbenchTarget ?? options.plugins?.lockTarget;
+        if (!session.login || !lockMemberSession || !lockTarget) return false;
+        const loginExpiry = await lockMemberSession(connection, session.login, binding);
         if (!loginExpiry) return false;
-        const target = await options.plugins.lockTarget(connection, binding);
+        const target = await lockTarget(connection, binding);
         const now = new Date();
         return (
           !!target &&
@@ -216,8 +219,10 @@ export function createWorkbench(options: {
           const isPlugin = url.pathname.startsWith(pluginBrowserPath + "/") && !!options.plugins;
           const isViewer = url.pathname.startsWith(dshResourceViewerPath + "/") && !!options.viewer;
           if (!isPlugin && !isViewer) return viewerError(404, "找不到工作台接口。");
-          if (isViewer && request.method !== "GET") return viewerError(405, "资源查看仅支持读取。");
-          if (isPlugin && request.method !== "GET" && origin !== external(workspaceId).origin)
+          if (isViewer && request.method !== "GET" && !(request.method === "PATCH" &&
+              /^\/_mothership\/resources\/items\/[\da-f-]+\/preference$/i.test(url.pathname)))
+            return viewerError(405, "资源请求方法无效。");
+          if (request.method !== "GET" && origin !== external(workspaceId).origin)
             return viewerError(403, "无效的工作台来源。");
           try {
             const context = await lookupContext();
@@ -227,16 +232,18 @@ export function createWorkbench(options: {
               server.timeout(request, Math.ceil(dshUsageRequestTimeoutMs / 1000) + 10);
             const binding = { userId: context.actor.userId, workspaceId, ...context.scope, instanceId: context.target.instanceId };
             // A second handoff can replace the cookie under an already open tab. Reject its old view before dispatch.
-            const scopeTag = isPlugin ? pluginBinding(binding) : null;
-            const expected = request.headers.get(pluginBrowserBindingHeader);
-            if (isPlugin && expected !== null && expected !== scopeTag)
-              return viewerError(401, "工作台身份已变化，请重新打开插件页。");
+            const scopeTag = pluginBinding(binding);
+            const bindingHeader = isPlugin ? pluginBrowserBindingHeader : dshResourceBindingHeader;
+            const expected = request.headers.get(bindingHeader);
+            if ((expected !== null || request.method !== "GET") && expected !== scopeTag)
+              return viewerError(401, "工作台身份已变化，请重新打开页面。");
             const response = isPlugin ? await options.plugins!.browser(request, {
               identity: binding,
               verify: connection => verifyBinding(binding, () => sessions.read(key, workspaceId), connection),
               issueProof: uploadId => sessions.issueProof(key, workspaceId, uploadId),
               releaseProof: proofId => sessions.releaseProof(key, proofId),
-            }) : await options.viewer!(request, context);
+            }) : await options.viewer!(request, { ...context, binding: scopeTag,
+              verify: connection => verifyBinding(binding, () => sessions.read(key, workspaceId), connection) });
             const current = await lookupContext();
             if (!current || current.actor.userId !== context.actor.userId || current.scope.memberId !== context.scope.memberId ||
               current.target.instanceId !== context.target.instanceId) {
@@ -244,7 +251,7 @@ export function createWorkbench(options: {
               return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
             }
             const reply = viewerResponse(response);
-            if (scopeTag) reply.headers.set(pluginBrowserBindingHeader, scopeTag);
+            reply.headers.set(bindingHeader, scopeTag);
             return reply;
           } catch (error) {
             if ((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status))

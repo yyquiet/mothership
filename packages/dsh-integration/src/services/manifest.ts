@@ -1,9 +1,10 @@
 import type { createAgentsModule } from "@mothership/agents";
 import type { createModelsModule } from "@mothership/models";
 import type { ResourceScope } from "@mothership/publications";
+import type { DshResourcePreferences } from "./resource-preferences";
 
 type Published<D = unknown> = {
-  resource: { key: string; name: string };
+  resource: { id?: string; key: string; name: string };
   version: { id: string; name?: string; number: number; definition: D };
 };
 
@@ -16,6 +17,7 @@ export type ManifestSources = {
   mcp: CurrentResources;
   knowledge?: CurrentResources;
   agents: Pick<ReturnType<typeof createAgentsModule>, "roster">;
+  preferences?: Pick<DshResourcePreferences, "list">;
 };
 
 function record<D>({ resource, version }: Published<D>) {
@@ -27,11 +29,14 @@ function unique<T extends { id: string }>(rows: T[]) {
 }
 
 /** Compiles the workspace's direct grants and immutable Agent configurations. */
-export function createManifestService({ models, skills, mcp, knowledge, agents }: ManifestSources) {
+export function createManifestService({ models, skills, mcp, knowledge, agents, preferences }: ManifestSources) {
   return async (scope: ResourceScope, request?: Request) => {
-    const [modelList, skillList, mcpList, roster, knowledgeList] = await Promise.all([
+    const [modelList, skillList, mcpList, roster, knowledgeList, choices] = await Promise.all([
       models.current(scope), skills.current(scope), mcp.current(scope), agents.roster(scope), knowledge?.current(scope) ?? [],
+      preferences?.list(scope) ?? new Map(),
     ]);
+    const ordinary = (row: Published) => !row.resource.id || choices.get(row.resource.id)?.enabled !== false;
+    const ordinarySkills = skillList.filter(ordinary);
     const modelRows = unique(modelList.map(record).map(({ definition: { contextWindow }, ...row }) => ({ ...row, contextWindow })));
     const remote = ({ definition: _private, ...row }: ReturnType<typeof record>) => row;
     // Changing the catalog signature makes already-running MCP clients rediscover the official tool set.
@@ -41,9 +46,10 @@ export function createManifestService({ models, skills, mcp, knowledge, agents }
       format: 1,
       defaultModel: [...modelList].sort((a, b) => a.resource.key.localeCompare(b.resource.key, "en"))[0]?.version.id ?? null,
       models: modelRows.map((row) => credential === undefined ? row : { ...row, credential }),
-      directSkillIds: unique(skillList.map(record)).map(({ id }) => id),
-      skills: unique([...skillList, ...roster.flatMap((entry) => entry.skills)].map(record)),
-      mcp: unique([...mcpList.map(record).map(remote), ...knowledgeList.map(knowledgeRemote)]),
+      directSkillIds: unique(ordinarySkills.map(record)).map(({ id }) => id),
+      // An ordinary preference must never remove an immutable Agent dependency's installed artifact.
+      skills: unique([...ordinarySkills, ...roster.flatMap((entry) => entry.skills)].map(record)),
+      mcp: unique([...mcpList.filter(ordinary).map(record).map(remote), ...knowledgeList.filter(ordinary).map(knowledgeRemote)]),
       agents: roster.map((item) => {
         const { description, instructions, skills = [], mcp = [], knowledge = [] } = item.version.definition;
         return {

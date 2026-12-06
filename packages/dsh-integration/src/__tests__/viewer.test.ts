@@ -46,6 +46,35 @@ const agentCurrent = { ...publication(40, 41, 3, "assistant", "助理", { descri
 const agentOld = { ...publication(40, 42, 2, "assistant", "旧版助理", { description: "旧版审阅", instructions: "固定依赖指令",
   skills: [skillOld.version.id], mcp: [mcp.version.id] }), current: false, skills: [skillOld], mcp: [mcp] };
 
+test("knowledge is a separate public category with exact Agent pins and no upstream locators", async () => {
+  const f = fixture();
+  const library = publication(50, 51, 2, "handbook", "产品手册", { instanceId: "private-instance", knowledgeBaseId: "private-library" });
+  const historical = publication(50, 52, 1, "handbook", "历史手册", library.version.definition);
+  const source = { ...f.build, knowledge: { current: async () => [library] },
+    agents: { roster: async () => [{ ...agentOld, knowledge: [historical] }] },
+    preferences: { list: async () => new Map([[id(50), { enabled: false, revision: 3 }]]) },
+  };
+  const handle = createDshResourceViewer(source);
+  const send = (path: string) => handle(new Request(origin + dshResourceViewerPath + path), { actor, scope, workspaceId });
+  const catalog = await (await send("/catalog")).json() as DshResourceCatalog;
+  expect(catalog.resources.find(row => row.id === id(50))).toMatchObject({ kind: "knowledge", preference: { enabled: false, revision: 3 },
+    versions: [{ versionId: id(51) }, { versionId: id(52) }], usedByAgents: [{ id: id(40), versionId: id(42), name: "旧版助理" }] });
+  const agent = await (await send(`/items/${id(40)}?versionId=${id(42)}`)).json() as DshResourceDetail;
+  expect(agent.dependencies).toContainEqual({ id: id(50), kind: "knowledge", name: "历史手册", versionId: id(52), number: 1 });
+  const detail = await (await send(`/items/${id(50)}?versionId=${id(52)}`)).json() as DshResourceDetail;
+  expect(detail.resource).toMatchObject({ kind: "knowledge", access: "agent" });
+  expect(JSON.stringify([catalog, agent, detail])).not.toMatch(/private-instance|private-library|knowledgeBaseId|instanceId/);
+});
+
+test("direct resources default on while Agent-only dependencies and model candidates have no ordinary toggle", async () => {
+  const f = fixture();
+  f.removeCurrentMcp();
+  const data = await (await f.send("/catalog")).json() as DshResourceCatalog;
+  expect(data.resources.find(row => row.id === id(20))).toMatchObject({ preference: { enabled: true, revision: 0 } });
+  expect(data.resources.find(row => row.id === id(30))).not.toHaveProperty("preference");
+  expect(data.resources.find(row => row.id === id(10))).not.toHaveProperty("preference");
+});
+
 function fixture({ currentMcp = mcpCurrent, pinnedMcp = mcp } = {}) {
   let roster = [{ ...agentOld, mcp: [pinnedMcp] }, agentCurrent];
   let mcpRows = [currentMcp];

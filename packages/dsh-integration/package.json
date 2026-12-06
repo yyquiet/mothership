@@ -20,6 +20,7 @@
     "@mothership/mcp": "workspace:*",
     "@mothership/skills": "workspace:*",
     "@mothership/publications": "workspace:*",
+    "drizzle-orm": "0.45.2",
     "elysia": "1.4.28"
   }
 }

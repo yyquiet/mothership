@@ -3,6 +3,12 @@ import type { BudgetPeriod, UsageBucket, UsageTotals } from "@mothership/models/
 /** Browser routes reserved by the authenticated workbench gateway. */
 export const dshResourceViewerPath = "/_mothership/resources";
 
+/** Binds browser mutations to the exact account, membership, workspace and running instance. */
+export const dshResourceBindingHeader = "X-Mothership-Resource-Binding";
+
+/** Personal ordinary-preset loading preference; an absent record means enabled at revision zero. */
+export type DshResourcePreference = { enabled: boolean; revision: number };
+
 /** Personal usage can read a full report twice when the billing cycle changes mid-request. */
 export const dshUsageRequestTimeoutMs = 120_000;
 
@@ -12,7 +18,7 @@ export type DshResourceVersion = { versionId: string; number: number; name: stri
 /** One authorized resource, with its current version or latest available historical version selected. */
 export type DshResourceSummary = DshResourceVersion & {
   id: string;
-  kind: "model" | "skill" | "mcp" | "agent";
+  kind: "model" | "skill" | "mcp" | "knowledge" | "agent";
   key: string;
   description: string;
   access: "direct" | "agent";
@@ -23,11 +29,14 @@ export type DshResourceSummary = DshResourceVersion & {
   toolCount?: number;
   skillCount?: number;
   mcpCount?: number;
+  knowledgeCount?: number;
+  preference?: DshResourcePreference;
+  usedByAgents?: { id: string; versionId: string; name: string; number: number }[];
 };
 
 /** Workbench-scoped catalog and the maximum display lease granted by this response. */
 export type DshResourceCatalog = {
-  context: { workspaceId: string; organizationId: string; organizationName: string; accountName: string };
+  context: { workspaceId: string; organizationId: string; organizationName: string; accountName: string; binding?: string };
   leaseMs: 30000;
   updatedAt: string;
   resources: DshResourceSummary[];
@@ -48,7 +57,7 @@ export type DshResourceDetail = {
   files?: { path: string; size: number }[];
   tools?: { name: string; description?: string; inputSchema: Record<string, unknown> }[];
   instructions?: string;
-  dependencies?: { id: string; kind: "skill" | "mcp"; name: string; versionId: string; number: number }[];
+  dependencies?: { id: string; kind: "skill" | "mcp" | "knowledge"; name: string; versionId: string; number: number }[];
 };
 
 /** Plain text decoded from the original Skill bytes, or a reason the file cannot be previewed. */

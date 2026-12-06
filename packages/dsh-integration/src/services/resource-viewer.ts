@@ -4,16 +4,19 @@ import { projectMemberMcp } from "@mothership/mcp";
 import type { BudgetPeriod, PersonalModelUsage, UsageBucket, UsageTotals, WorkspaceModel } from "@mothership/models/contracts";
 import { PublicationError, type ResourceScope } from "@mothership/publications";
 import { skillVersionFiles, type SkillDefinition, type createSkillsModule } from "@mothership/skills";
-import type { DshPersonalUsage, DshResourceCatalog, DshResourceDetail, DshResourceSummary, DshResourceVersion } from "../../contracts";
+import type { DshPersonalUsage, DshResourceCatalog, DshResourceDetail, DshResourcePreference, DshResourceSummary, DshResourceVersion } from "../../contracts";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { DshResourcePreferences } from "./resource-preferences";
 
 /** The gateway supplies a session-bound actor and the workspace's verified membership and instance. */
-export type DshViewerContext = { actor: Actor; scope: ResourceScope; workspaceId: string };
+export type DshViewerContext = { actor: Actor; scope: ResourceScope; workspaceId: string; binding?: string;
+  verify?(connection: PostgresJsDatabase): Promise<boolean> };
 
 type Publication<Definition = unknown> = {
   resource: { id: string; key: string; name: string };
   version: { id: string; name?: string; number: number; definition: Definition };
 };
-type AgentPublication = Publication<AgentDefinition> & { current: boolean; skills: Publication[]; mcp: Publication[] };
+type AgentPublication = Publication<AgentDefinition> & { current: boolean; skills: Publication[]; mcp: Publication[]; knowledge?: Publication[] };
 type CatalogSource = { current(scope: ResourceScope): Promise<Publication[]> };
 type Directory = ReturnType<typeof createIdentityModule>["directory"];
 
@@ -26,15 +29,18 @@ export type DshViewerSources = {
   };
   skills: CatalogSource & Pick<ReturnType<typeof createSkillsModule>, "previewVersion">;
   mcp: CatalogSource;
+  knowledge?: CatalogSource;
   agents: { roster(scope: ResourceScope): Promise<AgentPublication[]> };
+  preferences?: Pick<DshResourcePreferences, "list"> & Partial<Pick<DshResourcePreferences, "set">>;
 };
 
 type Release =
   | { kind: "model"; item: Publication; model: WorkspaceModel; current: true }
-  | { kind: "skill" | "mcp"; item: Publication; current: boolean }
+  | { kind: "skill" | "mcp" | "knowledge"; item: Publication; current: boolean }
   | { kind: "agent"; item: AgentPublication; current: boolean };
 
-const kinds = { model: 0, skill: 1, mcp: 2, agent: 3 };
+const kinds = { model: 0, skill: 1, mcp: 2, knowledge: 3, agent: 4 };
+const ordinaryKind = (kind: string) => kind === "skill" || kind === "mcp" || kind === "knowledge";
 const organization = (account: Awaited<ReturnType<Directory["account"]>>, scope: ResourceScope) =>
   account?.organizations.find(({ id, active }) => id === scope.organizationId && active);
 
@@ -59,11 +65,12 @@ function resourceSummary(releases: Release[], selected = releases[0]!, display =
     ...(selected.kind === "model" && { contextWindow: selected.model.contextWindow,
       supportsTools: selected.model.supportsTools, supportsImages: selected.model.supportsImages }),
     ...(selected.kind === "mcp" && { toolCount: projectMemberMcp(selected.item.version.definition).tools.length }),
-    ...(selected.kind === "agent" && { skillCount: selected.item.skills.length, mcpCount: selected.item.mcp.length }),
+    ...(selected.kind === "agent" && { skillCount: selected.item.skills.length, mcpCount: selected.item.mcp.length,
+      knowledgeCount: selected.item.knowledge?.length ?? 0 }),
   };
 }
 
-function dependencies(kind: "skill" | "mcp", items: Publication[]): NonNullable<DshResourceDetail["dependencies"]> {
+function dependencies(kind: "skill" | "mcp" | "knowledge", items: Publication[]): NonNullable<DshResourceDetail["dependencies"]> {
   return items.map(item => ({ id: item.resource.id, kind, name: publicationDisplay(kind, item).name, versionId: item.version.id, number: item.version.number }));
 }
 
@@ -80,19 +87,23 @@ function resourceDetail(releases: Release[], selected: Release): DshResourceDeta
       return { ...result, files: skillVersionFiles(version.definition as SkillDefinition, resource.key, version.number) };
     case "mcp":
       return { ...result, tools: display.tools };
+    case "knowledge":
+      return result;
     case "agent":
       return { ...result, instructions: selected.item.version.definition.instructions,
-        dependencies: [...dependencies("skill", selected.item.skills), ...dependencies("mcp", selected.item.mcp)] };
+        dependencies: [...dependencies("skill", selected.item.skills), ...dependencies("mcp", selected.item.mcp),
+          ...dependencies("knowledge", selected.item.knowledge ?? [])] };
   }
 }
 
-function dependencyReleases(kind: "skill" | "mcp", items: Publication[], current: boolean): Release[] {
+function dependencyReleases(kind: "skill" | "mcp" | "knowledge", items: Publication[], current: boolean): Release[] {
   return items.map(item => ({ kind, item, current }));
 }
 
 function rosterReleases(roster: AgentPublication[]): Release[] {
   const releases: Release[] = roster.map(item => ({ kind: "agent", item, current: item.current }));
-  for (const item of roster) releases.push(...dependencyReleases("skill", item.skills, false), ...dependencyReleases("mcp", item.mcp, false));
+  for (const item of roster) releases.push(...dependencyReleases("skill", item.skills, false), ...dependencyReleases("mcp", item.mcp, false),
+    ...dependencyReleases("knowledge", item.knowledge ?? [], false));
   return releases;
 }
 
@@ -131,7 +142,7 @@ function usageDto({ quota, period, report, errors }: PersonalModelUsage): DshPer
 }
 
 /** Resolves a browser request against the current scope and explicitly projects its public fields. */
-export function createResourceViewerService({ identity, models, skills, mcp, agents }: DshViewerSources) {
+export function createResourceViewerService({ identity, models, skills, mcp, knowledge, agents, preferences }: DshViewerSources) {
   async function modelReleases(scope: ResourceScope): Promise<Release[]> {
     return (await models.workspaceCatalog(scope)).map(model => ({
       kind: "model", model, current: true,
@@ -141,11 +152,23 @@ export function createResourceViewerService({ identity, models, skills, mcp, age
   }
 
   async function inventory(scope: ResourceScope) {
-    const [models, currentSkills, currentMcp, roster] = await Promise.all([
+    const [models, currentSkills, currentMcp, roster, libraries] = await Promise.all([
       modelReleases(scope), skills.current(scope), mcp.current(scope), agents.roster(scope),
+      knowledge?.current(scope) ?? [],
     ]);
     return groupReleases([...models, ...dependencyReleases("skill", currentSkills, true),
-      ...dependencyReleases("mcp", currentMcp, true), ...rosterReleases(roster)]);
+      ...dependencyReleases("mcp", currentMcp, true), ...dependencyReleases("knowledge", libraries, true), ...rosterReleases(roster)]);
+  }
+
+  function decorate(summary: DshResourceSummary, catalog: Map<string, Release[]>, choices: Map<string, DshResourcePreference>) {
+    if (!ordinaryKind(summary.kind)) return summary;
+    const references = [...catalog.values()].flatMap(rows => rows.filter((row): row is Extract<Release, { kind: "agent" }> => row.kind === "agent"))
+      .filter(({ item }) => [...item.skills, ...item.mcp, ...(item.knowledge ?? [])].some(dep => dep.resource.id === summary.id));
+    return { ...summary,
+      ...(summary.access === "direct" && { preference: choices.get(summary.id) ?? { enabled: true, revision: 0 } }),
+      usedByAgents: references.map(({ item }) => ({ id: item.resource.id, versionId: item.version.id,
+        name: item.version.name ?? item.resource.name, number: item.version.number })),
+    };
   }
 
   async function refreshedReleases(scope: ResourceScope, selected: Release) {
@@ -153,8 +176,8 @@ export function createResourceViewerService({ identity, models, skills, mcp, age
     // The complete inventory can wait on unrelated sources. Recheck the selected version last.
     if (kind === "agent") return rosterReleases(await agents.roster(scope));
     if (kind === "model") return modelReleases(scope);
-    const source = kind === "skill" ? skills : mcp;
-    const readDirect = async () => dependencyReleases(kind, await source.current(scope), true);
+    const source = kind === "skill" ? skills : kind === "knowledge" ? knowledge : mcp;
+    const readDirect = async () => dependencyReleases(kind, await source?.current(scope) ?? [], true);
     const readPinned = async () => rosterReleases(await agents.roster(scope));
     if (current) {
       const pinned = await readPinned();
@@ -169,20 +192,22 @@ export function createResourceViewerService({ identity, models, skills, mcp, age
       if ((await identity.directory.member(scope))?.userId !== actor.userId)
         throw new PublicationError(403, "当前工作台身份已失效");
     },
-    async catalog({ actor, scope, workspaceId }: DshViewerContext, startedAt: number): Promise<DshResourceCatalog> {
-      const [account, catalog] = await Promise.all([identity.directory.account(actor.userId), inventory(scope)]);
+    async catalog({ actor, scope, workspaceId, binding }: DshViewerContext, startedAt: number): Promise<DshResourceCatalog> {
+      const [account, catalog, choices] = await Promise.all([identity.directory.account(actor.userId), inventory(scope), preferences?.list(scope) ?? new Map()]);
       const org = organization(account, scope);
       if (!account || !org) throw new PublicationError(403, "当前工作台身份已失效");
       const leaseMs = 30_000;
       if (Date.now() - startedAt >= leaseMs) throw new PublicationError(503, "资源目录读取超时，请重试");
-      const resources = Array.from(catalog.values(), releases => resourceSummary(releases))
+      const resources = Array.from(catalog.values(), releases => decorate(resourceSummary(releases), catalog, choices))
         .sort((a, b) => kinds[a.kind] - kinds[b.kind] || a.key.localeCompare(b.key) || a.id.localeCompare(b.id));
-      return { context: { workspaceId, organizationId: org.id, organizationName: org.name, accountName: account.name },
+      return { context: { workspaceId, organizationId: org.id, organizationName: org.name, accountName: account.name,
+        ...(binding && { binding }) },
         leaseMs, updatedAt: new Date(startedAt).toISOString(), resources };
     },
     async usage(actor: Actor) { return usageDto(await models.personalUsage(actor)); },
     async detail(scope: ResourceScope, id: string, versionId: string) {
-      const match = (await inventory(scope)).get(id)?.find(release => release.item.version.id === versionId);
+      const catalog = await inventory(scope);
+      const match = catalog.get(id)?.find(release => release.item.version.id === versionId);
       const missing = () => new PublicationError(404, "找不到当前可查看的资源版本");
       if (!match) throw missing();
       const fresh = (await refreshedReleases(scope, match)).filter(row => row.kind === match.kind && row.item.resource.id === id);
@@ -191,7 +216,16 @@ export function createResourceViewerService({ identity, models, skills, mcp, age
       const releases = groupReleases(fresh).get(id);
       const selected = releases?.find(sameVersion);
       if (!releases || !selected) throw missing();
-      return resourceDetail(releases, selected);
+      const detail = resourceDetail(releases, selected);
+      return { ...detail, resource: decorate(detail.resource, catalog, await preferences?.list(scope) ?? new Map()) };
+    },
+    async setPreference(context: DshViewerContext, id: string, enabled: boolean, revision: number) {
+      const { scope, verify } = context;
+      if (!preferences?.set) throw new PublicationError(503, "资源偏好暂时不可用");
+      if (!verify) throw new PublicationError(403, "当前工作台身份已失效");
+      const direct = (await inventory(scope)).get(id)?.find(row => row.current && ordinaryKind(row.kind));
+      if (!direct) throw new PublicationError(404, "资源未直接授权");
+      return { id, preference: await preferences.set(scope, id, enabled, revision, verify) };
     },
     async preview(scope: ResourceScope, id: string, versionId: string, path: string) {
       const file = await skills.previewVersion(scope, id, versionId, path);

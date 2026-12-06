@@ -1,0 +1,26 @@
+import { and, eq, sql } from "drizzle-orm";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { ResourceScope } from "@mothership/publications";
+import { resourcePreference } from "../../db/schema";
+
+/** Stores only personal loading choices; resource visibility is decided by the domain services. */
+export function createResourcePreferenceRepository(db: PostgresJsDatabase) {
+  const ownership = (scope: ResourceScope) => and(eq(resourcePreference.organizationId, scope.organizationId),
+    eq(resourcePreference.memberId, scope.memberId));
+  return {
+    async list(scope: ResourceScope) {
+      const rows = await db.select({ resourceId: resourcePreference.resourceId, enabled: resourcePreference.enabled,
+        revision: resourcePreference.revision }).from(resourcePreference).where(ownership(scope));
+      return new Map(rows.map(({ resourceId, ...preference }) => [resourceId, preference]));
+    },
+    async set(connection: PostgresJsDatabase, scope: ResourceScope, resourceId: string, enabled: boolean, revision: number) {
+      const values = { ...scope, resourceId, enabled };
+      const returning = { enabled: resourcePreference.enabled, revision: resourcePreference.revision };
+      if (revision === 0) return (await connection.insert(resourcePreference).values(values)
+        .onConflictDoNothing().returning(returning))[0];
+      return (await connection.update(resourcePreference).set({ enabled, revision: sql`${resourcePreference.revision} + 1`, updatedAt: new Date() })
+        .where(and(ownership(scope), eq(resourcePreference.resourceId, resourceId), eq(resourcePreference.revision, revision)))
+        .returning(returning))[0];
+    },
+  };
+}

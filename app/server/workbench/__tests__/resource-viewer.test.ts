@@ -70,6 +70,20 @@ test("a reserved viewer path is never forwarded when the viewer is not configure
   expect((await app.request("/_mothership/unknown")).status).toBe(404);
 });
 
+test("resource preference mutations require a same-origin request bound to the original workspace view", async () => {
+  await using app = await fixture(async (_, context) => Response.json(context));
+  const binding = (await (await app.request()).json()).binding;
+  expect(typeof binding).toBe("string");
+  const path = `/_mothership/resources/items/${crypto.randomUUID()}/preference`;
+  const options = { method: "PATCH", body: JSON.stringify({ enabled: false, revision: 0 }),
+    headers: { "Content-Type": "application/json", "X-Mothership-Resource-Binding": binding } };
+  expect((await app.request(path, { ...options, headers: { ...options.headers, Origin: "https://other.test" } })).status).toBe(403);
+  expect((await app.request(path, { ...options, headers: { "Content-Type": "application/json" } })).status).toBe(401);
+  expect((await app.request(path, options)).status).toBe(200);
+  app.replaceInstance();
+  expect((await app.request(path, options)).status).toBe(401);
+});
+
 test("a viewer token parameter reaches viewer validation and returns safe uncached JSON", async () => {
   const unexpected = async (): Promise<never> => { throw new Error("invalid queries must not access resource data"); };
   const viewer = createDshResourceViewer({
