@@ -53,6 +53,13 @@ test("Agent knowledge dependencies disclose that ordinary off choices do not dis
   expect(html).toContain("此 Agent 仍可用");
 });
 
+test("an unavailable knowledge source is shown as a temporary failure rather than missing authorization", () => {
+  const html = render({ catalog: { ...catalog, unavailableKinds: ["knowledge"] } }, { category: "knowledge" });
+  expect(html).toContain("暂时无法读取知识库");
+  expect(html).toContain("其他资源和个人用量可继续查看");
+  expect(html).not.toContain("当前组织尚未向你开放此类资源");
+});
+
 test.each([
   ["mcp", { toolCount: 4 }, "4 个已发布工具"],
   ["agent", { skillCount: 2, mcpCount: 1 }, "2 个 Skill · 1 个 MCP"],

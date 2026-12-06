@@ -272,13 +272,20 @@ export function createResourceViewerState({
     if (!canOpen() || snapshot.preferencePending || !item?.preference || typeof enabled !== "boolean" || item.preference.enabled === enabled) return;
     publish({ preferencePending: id, preferenceError: null, preferenceNotice: null });
     request("preference", { id, enabled, revision: item.preference.revision, binding: snapshot.catalog.context.binding }, result => {
-      if (!canOpen()) return;
+      publish({ preferencePending: null });
+      if (!canOpen()) {
+        if (canRead()) { cancel("catalog"); readCatalog(); }
+        return;
+      }
       // A catalog issued before the mutation may still carry the old revision. It cannot publish after this write.
       const refreshUsage = requests.get("catalog")?.refreshUsage;
       cancel("catalog");
-      const resources = snapshot.catalog.resources.map(resource => resource.id === id ? { ...resource, preference: result.preference } : resource);
-      publish({ catalog: { ...snapshot.catalog, resources }, preferencePending: null,
-        preferenceNotice: "偏好已保存，工作台将自动同步；定制 Agent 不受影响。" });
+      const current = snapshot.catalog.resources.find(resource => resource.id === id);
+      // Polls may already know a newer choice or a loss of direct access. A late write cannot undo either.
+      const applicable = current?.access === "direct" && current.current && current.preference && current.preference.revision <= result.preference.revision;
+      const resources = snapshot.catalog.resources.map(resource => resource.id === id && applicable ? { ...resource, preference: result.preference } : resource);
+      publish({ catalog: { ...snapshot.catalog, resources },
+        preferenceNotice: applicable ? "偏好已保存，工作台将自动同步；定制 Agent 不受影响。" : "目录已有更新结果，已保留最新选择与授权范围。" });
       readCatalog(refreshUsage);
     }, error => {
       publish({ preferencePending: null, preferenceError: error.status === 409

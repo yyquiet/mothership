@@ -44,6 +44,16 @@ const ordinaryKind = (kind: string) => kind === "skill" || kind === "mcp" || kin
 const organization = (account: Awaited<ReturnType<Directory["account"]>>, scope: ResourceScope) =>
   account?.organizations.find(({ id, active }) => id === scope.organizationId && active);
 
+/** Optional upstream work must leave headroom inside the browser's thirty-second catalog lease. */
+async function limited<T>(read: () => Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([read(), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new PublicationError(503, "可选资源暂时无法读取")), 5_000);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
 function publicationDisplay(kind: Release["kind"], { resource, version }: Publication, includeTools = false) {
   const name = version.name ?? resource.name;
   if (kind === "mcp") return projectMemberMcp(version.definition, { name, includeTools });
@@ -152,12 +162,18 @@ export function createResourceViewerService({ identity, models, skills, mcp, kno
   }
 
   async function inventory(scope: ResourceScope) {
+    const unavailable = new Set<"knowledge" | "agent">();
+    const optional = async <T>(kind: "knowledge" | "agent", read: () => Promise<T[]>): Promise<T[]> => {
+      try { return await limited(read); }
+      catch { unavailable.add(kind); return []; }
+    };
     const [models, currentSkills, currentMcp, roster, libraries] = await Promise.all([
-      modelReleases(scope), skills.current(scope), mcp.current(scope), agents.roster(scope),
-      knowledge?.current(scope) ?? [],
+      modelReleases(scope), skills.current(scope), mcp.current(scope), optional("agent", () => agents.roster(scope)),
+      knowledge ? optional("knowledge", () => knowledge.current(scope)) : [],
     ]);
-    return groupReleases([...models, ...dependencyReleases("skill", currentSkills, true),
-      ...dependencyReleases("mcp", currentMcp, true), ...dependencyReleases("knowledge", libraries, true), ...rosterReleases(roster)]);
+    return { catalog: groupReleases([...models, ...dependencyReleases("skill", currentSkills, true),
+      ...dependencyReleases("mcp", currentMcp, true), ...dependencyReleases("knowledge", libraries, true), ...rosterReleases(roster)]),
+      unavailableKinds: (["knowledge", "agent"] as const).filter(kind => unavailable.has(kind)) };
   }
 
   function decorate(summary: DshResourceSummary, catalog: Map<string, Release[]>, choices: Map<string, DshResourcePreference>) {
@@ -174,13 +190,13 @@ export function createResourceViewerService({ identity, models, skills, mcp, kno
   async function refreshedReleases(scope: ResourceScope, selected: Release) {
     const { kind, current } = selected;
     // The complete inventory can wait on unrelated sources. Recheck the selected version last.
-    if (kind === "agent") return rosterReleases(await agents.roster(scope));
+    if (kind === "agent") return rosterReleases(await limited(() => agents.roster(scope)));
     if (kind === "model") return modelReleases(scope);
     const source = kind === "skill" ? skills : kind === "knowledge" ? knowledge : mcp;
-    const readDirect = async () => dependencyReleases(kind, await source?.current(scope) ?? [], true);
-    const readPinned = async () => rosterReleases(await agents.roster(scope));
+    const readDirect = async () => dependencyReleases(kind, source ? await limited(() => source.current(scope)) : [], true);
+    const readPinned = async () => rosterReleases(await limited(() => agents.roster(scope)));
     if (current) {
-      const pinned = await readPinned();
+      const pinned = await readPinned().catch(() => []);
       return [...await readDirect(), ...pinned];
     }
     const direct = await readDirect();
@@ -193,7 +209,7 @@ export function createResourceViewerService({ identity, models, skills, mcp, kno
         throw new PublicationError(403, "当前工作台身份已失效");
     },
     async catalog({ actor, scope, workspaceId, binding }: DshViewerContext, startedAt: number): Promise<DshResourceCatalog> {
-      const [account, catalog, choices] = await Promise.all([identity.directory.account(actor.userId), inventory(scope), preferences?.list(scope) ?? new Map()]);
+      const [account, { catalog, unavailableKinds }, choices] = await Promise.all([identity.directory.account(actor.userId), inventory(scope), preferences?.list(scope) ?? new Map()]);
       const org = organization(account, scope);
       if (!account || !org) throw new PublicationError(403, "当前工作台身份已失效");
       const leaseMs = 30_000;
@@ -202,14 +218,14 @@ export function createResourceViewerService({ identity, models, skills, mcp, kno
         .sort((a, b) => kinds[a.kind] - kinds[b.kind] || a.key.localeCompare(b.key) || a.id.localeCompare(b.id));
       return { context: { workspaceId, organizationId: org.id, organizationName: org.name, accountName: account.name,
         ...(binding && { binding }) },
-        leaseMs, updatedAt: new Date(startedAt).toISOString(), resources };
+        leaseMs, updatedAt: new Date(startedAt).toISOString(), resources, ...(unavailableKinds.length > 0 && { unavailableKinds }) };
     },
     async usage(actor: Actor) { return usageDto(await models.personalUsage(actor)); },
     async detail(scope: ResourceScope, id: string, versionId: string) {
-      const catalog = await inventory(scope);
+      const [{ catalog, unavailableKinds }, choices] = await Promise.all([inventory(scope), preferences?.list(scope) ?? new Map()]);
       const match = catalog.get(id)?.find(release => release.item.version.id === versionId);
       const missing = () => new PublicationError(404, "找不到当前可查看的资源版本");
-      if (!match) throw missing();
+      if (!match) throw unavailableKinds.length ? new PublicationError(503, "资源暂时无法复核") : missing();
       const fresh = (await refreshedReleases(scope, match)).filter(row => row.kind === match.kind && row.item.resource.id === id);
       const sameVersion = (row: Release) => row.item.version.id === versionId && row.item.version.number === match.item.version.number;
       if (!fresh.some(row => sameVersion(row) && (row.kind === "agent" || row.current === match.current))) throw missing();
@@ -217,13 +233,16 @@ export function createResourceViewerService({ identity, models, skills, mcp, kno
       const selected = releases?.find(sameVersion);
       if (!releases || !selected) throw missing();
       const detail = resourceDetail(releases, selected);
-      return { ...detail, resource: decorate(detail.resource, catalog, await preferences?.list(scope) ?? new Map()) };
+      return { ...detail, resource: decorate(detail.resource, catalog, choices) };
     },
     async setPreference(context: DshViewerContext, id: string, enabled: boolean, revision: number) {
       const { scope, verify } = context;
       if (!preferences?.set) throw new PublicationError(503, "资源偏好暂时不可用");
       if (!verify) throw new PublicationError(403, "当前工作台身份已失效");
-      const direct = (await inventory(scope)).get(id)?.find(row => row.current && ordinaryKind(row.kind));
+      // Writes need only a direct grant. Agent dependency resolution and optional knowledge cannot delay unrelated toggles.
+      const [directSkills, directMcp] = await Promise.all([skills.current(scope), mcp.current(scope)]);
+      const direct = [...directSkills, ...directMcp].some(row => row.resource.id === id) ||
+        (knowledge && (await limited(() => knowledge.current(scope))).some(row => row.resource.id === id));
       if (!direct) throw new PublicationError(404, "资源未直接授权");
       return { id, preference: await preferences.set(scope, id, enabled, revision, verify) };
     },

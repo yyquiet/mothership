@@ -16,7 +16,8 @@ const isResource = value => isVersion(value) && textFields(value, ["id", "key", 
   (value.preference === undefined || isPreference(value.preference)) && (value.usedByAgents === undefined ||
     listOf(value.usedByAgents, ref => textFields(ref, ["id", "versionId", "name"]) && numberFields(ref, ["number"])));
 const isCatalog = value => textFields(value, ["updatedAt"]) && numberFields(value, ["leaseMs"]) && value.leaseMs > 0 &&
-  textFields(value.context, ["workspaceId", "organizationId", "organizationName", "accountName"]) && listOf(value.resources, isResource);
+  textFields(value.context, ["workspaceId", "organizationId", "organizationName", "accountName"]) && listOf(value.resources, isResource) &&
+  (value.unavailableKinds === undefined || listOf(value.unavailableKinds, kind => ["knowledge", "agent"].includes(kind)));
 const isTotals = value => numberFields(value, ["spend", "inputTokens", "outputTokens", "requests", "pending"]);
 const isBucket = value => textFields(value, ["id", "name"]) && isTotals(value);
 const isQuota = value => numberFields(value, ["budget", "used", "remaining", "resetCount"]) && textFields(value, ["nextResetAt"]) &&

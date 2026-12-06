@@ -109,6 +109,40 @@ test("a preference conflict refreshes authoritative choices instead of applying 
   expect(f.readNext("catalog").signal.aborted).toBe(false);
 });
 
+test("a successful save during a failed catalog refresh releases controls and recovers through a fresh directory", async () => {
+  const f = fixture();
+  await f.start();
+  f.viewer.setPreference(skill.id, false);
+  const write = f.readNext("preference");
+  f.viewer.refresh();
+  f.readNext("catalog").reject({ status: 503 });
+  await Promise.resolve();
+  expect(f.viewer.getSnapshot().status).toBe("stale");
+  write.resolve({ id: skill.id, preference: { enabled: false, revision: 1 } });
+  await Promise.resolve();
+  expect(f.viewer.getSnapshot().preferencePending).toBeNull();
+  await f.publish("catalog", { ...catalog, resources: [{ ...skill, preference: { enabled: false, revision: 1 } }] });
+  expect(f.viewer.getSnapshot().status).toBe("ready");
+  f.readNext("usage");
+  f.viewer.setPreference(skill.id, true);
+  expect(f.readNext("preference").args).toMatchObject({ enabled: true, revision: 1 });
+});
+
+test.each(["newer", "agent-only"])("a late save cannot overwrite a %s catalog result", async scenario => {
+  const f = fixture();
+  await f.start();
+  f.viewer.setPreference(skill.id, false);
+  const write = f.readNext("preference");
+  f.viewer.refresh();
+  const current = scenario === "newer" ? { ...skill, preference: { enabled: true, revision: 2 } }
+    : { ...skill, current: false, access: "agent", preference: undefined };
+  await f.publish("catalog", { ...catalog, resources: [current] });
+  write.resolve({ id: skill.id, preference: { enabled: false, revision: 1 } });
+  await Promise.resolve();
+  expect(f.viewer.getSnapshot().catalog.resources[0].preference).toEqual(current.preference);
+  expect(f.viewer.getSnapshot().preferencePending).toBeNull();
+});
+
 test("knowledge catalogs and exact Agent knowledge dependencies pass the browser contract", async () => {
   const knowledge = { ...skill, kind: "knowledge", files: undefined };
   const agent = { ...skill, kind: "agent", preference: undefined };

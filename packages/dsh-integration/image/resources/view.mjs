@@ -100,7 +100,7 @@ function ResourceTabs({ category, id, catalog, select }) {
     const selected = tab.id === category;
     return h(Button, { key: tab.id, id: `${id}-${tab.id}`, role: "tab", "aria-selected": selected, tabIndex: selected ? 0 : -1,
       "aria-controls": `${id}-content`, onClick: () => select(tab.id) }, h("span", null, tab.label), catalog &&
-      h("span", { className: "msr-counter" }, catalog.resources.filter(item => item.kind === tab.id).length));
+      h("span", { className: "msr-counter" }, catalog.unavailableKinds?.includes(tab.id) ? "—" : catalog.resources.filter(item => item.kind === tab.id).length));
   }));
 }
 
@@ -180,6 +180,7 @@ function ResourceList({ category, snapshot, query, setQuery, open, refresh, chan
   const { catalog, status, refreshing } = snapshot;
   const [filter, setFilter] = useState("all");
   const items = catalog.resources.filter(item => item.kind === category.id);
+  const unavailable = catalog.unavailableKinds?.includes(category.id);
   const ordinary = ["skill", "mcp", "knowledge"].includes(category.id);
   const controllable = items.filter(item => item.preference);
   const allowance = category.id === "model" && status === "ready" ? allowanceStatus(snapshot.usage?.quota) : null;
@@ -191,7 +192,7 @@ function ResourceList({ category, snapshot, query, setQuery, open, refresh, chan
       h("div", null, h("strong", null, "开关仅影响普通对话"), h("p", null, "新授权默认开启，关闭选择会保留。定制 Agent 继续使用管理员配置的资源。"))),
     h("div", { className: "msr-list-heading" }, h("div", null, h("h2", null, category.title),
       h("p", { className: "msr-muted" }, `${catalog.context.organizationName} · Mothership 提供${category.id === "model" ? "；个人额度跨组织共享"
-        : ordinary ? ` · 已开启 ${controllable.filter(item => item.preference.enabled).length} / ${controllable.length}` : ""}`)),
+        : unavailable ? " · 暂时无法复核" : ordinary ? ` · 已开启 ${controllable.filter(item => item.preference.enabled).length} / ${controllable.length}` : ""}`)),
     h(Search, { label: `搜索${category.label}`, value: query, onChange: setQuery, placeholder: "搜索名称、标识或用途" })),
     ordinary && h("div", { className: "msr-filters", "aria-label": "普通对话启用状态" },
       ...[["all", "全部"], ["on", "已开启"], ["off", "已关闭"]].map(([value, text]) =>
@@ -225,10 +226,10 @@ function ResourceList({ category, snapshot, query, setQuery, open, refresh, chan
           ...item.usedByAgents.map(agent => h(Button, { key: agent.versionId, disabled: status !== "ready",
             onClick: event => open(agent, event.currentTarget) }, `${agent.name} · v${agent.number}`))));
     }))
-      : h(Placeholder, { title: term ? "没有匹配的资源" : "此分类暂无可访问资源",
-        message: term ? "尝试其他名称、标识或用途。" : filter !== "all" ? "可以切换到全部查看。" : "当前组织尚未向你开放此类资源。",
+      : h(Placeholder, { title: unavailable ? `暂时无法读取${category.label}` : term ? "没有匹配的资源" : "此分类暂无可访问资源",
+        message: unavailable ? "连接恢复后可重试，其他资源和个人用量可继续查看。" : term ? "尝试其他名称、标识或用途。" : filter !== "all" ? "可以切换到全部查看。" : "当前组织尚未向你开放此类资源。",
         action: term ? "清空搜索" : filter !== "all" ? "查看全部" : !refreshing && "重试", onAction: term ? () => setQuery("") : filter !== "all" ? () => setFilter("all") : refresh }),
-    h("div", { className: "msr-list-count" }, h("span", { "aria-live": "polite" }, `${term ? `${results.length} / ` : ""}${items.length} 个可访问资源`),
+    h("div", { className: "msr-list-count" }, h("span", { "aria-live": "polite" }, unavailable ? "此分类暂时无法复核" : `${term ? `${results.length} / ` : ""}${items.length} 个可访问资源`),
       h("span", null, "当前工作台组织 · 设置仅影响本人")));
 }
 

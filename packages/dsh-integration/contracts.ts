@@ -40,6 +40,7 @@ export type DshResourceCatalog = {
   leaseMs: 30000;
   updatedAt: string;
   resources: DshResourceSummary[];
+  unavailableKinds?: ("knowledge" | "agent")[];
 };
 
 /** Read-only resource content projected from the selected, currently authorized version. */
