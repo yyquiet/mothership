@@ -36,7 +36,10 @@ const draft = { get: () => memory, clear: () => { memory = {}; } };
 const remote = async method => {
   if (method === "limits") return { compressedBytes: 104857600, unpackedBytes: 268435456, fileBytes: 52428800, files: 5000 };
   if (method === "projects") return parameters.has("empty") ? [] : [{ id: "weekly", label: "工作周报助手", location: "/data/workspace/weekly-helper" }];
-  if (method === "preview") return preview;
+  if (method === "preview") {
+    if (["unknown-project", "dsh-version"].includes(parameters.get("projectError"))) throw { code: parameters.get("projectError") };
+    return preview;
+  }
   throw Error("Visual fixture does not upload or install packages");
 };
 function PreviewAuthor(props) { return h(AuthorForm, { ...props, remote }); }

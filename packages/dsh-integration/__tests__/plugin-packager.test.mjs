@@ -72,6 +72,22 @@ test("a changed source returns its new preview, digest mismatch never uploads un
     expect(result.changed.sha256).not.toBe(preview.sha256);
     expect(result.submissionId).toBeUndefined();
   }));
+test.each([undefined, { node: ">=24" }])("an undeclared local DSH range defaults to the current exact version only in the distribution", (engines) =>
+  fixture(async ({ pack, project, manifest, sent }) => {
+    const local = { ...manifest, engines };
+    const bytes = JSON.stringify(local, null, 2);
+    await writeFile(join(project, "package.json"), bytes);
+    const preview = await pack.preview("workspace/weekly");
+    expect(preview.dshRange).toBe("0.2.2-rc.5");
+    expect(await readFile(join(project, "package.json"), "utf8")).toBe(bytes);
+    expect((await pack.upload("workspace/weekly", preview, auth())).submissionId).toMatch(/^[\da-f-]{36}$/);
+    expect(sent).toEqual([{ sha256: preview.sha256, size: preview.size }]);
+  }));
+test.each(["0.1.0", "", null])("an explicit unsupported DSH declaration is never replaced with a default: %s", (range) =>
+  fixture(async ({ pack, project, manifest }) => {
+    await writeFile(join(project, "package.json"), JSON.stringify({ ...manifest, engines: { dsh: range } }));
+    await expect(pack.preview("workspace/weekly")).rejects.toMatchObject({ code: "dsh-version" });
+  }));
 test("rejects non-projects, links, sensitive config and missing built entries; cancellation cleans up", () =>
   fixture(async ({ pack, project, root }) => {
     const [p] = await pack.projects();
@@ -117,6 +133,52 @@ test("a native selection must match its installed name and stay under this DSH h
       installed,
     });
     await expect(outside.preview("installed/weekly-probe")).rejects.toThrow();
+  }));
+test.each(["home", "workspace"])("previews a scoped native development link inside this workbench's %s", (area) =>
+  fixture(async ({ root, project }) => {
+    const { cp } = await import("node:fs/promises");
+    const home = join(root, "home"), profile = join(home, "profiles", "web");
+    const scope = join(profile, "node_modules", "@local");
+    const source = join(root, area, "测试", "weekly");
+    await mkdir(scope, { recursive: true });
+    await cp(project, source, { recursive: true });
+    const manifest = JSON.parse(await readFile(join(source, "package.json"), "utf8"));
+    await writeFile(join(source, "package.json"), JSON.stringify({ ...manifest, name: "@local/weekly-probe" }));
+    await writeFile(join(source, "patch.json"), JSON.stringify([{ insert: [{ id: "weekly-probe", name: "@local/weekly-probe" }] }]));
+    await symlink(source, join(scope, "weekly-probe"));
+    const { createPackager } = await import("../image/plugin-packager.mjs");
+    const pack = createPackager({
+      workspace: join(root, "workspace"), scratch: join(root, "scratch"), home, profile,
+      installed: async () => [{ name: "@local/weekly-probe", installed: true, availability: "profile" }],
+    });
+    expect(await pack.projects()).toContainEqual({ id: "installed/@local/weekly-probe", label: "@local/weekly-probe", location: "已安装原生包" });
+    const preview = await pack.preview("installed/@local/weekly-probe");
+    expect(preview.packageName).toBe("@local/weekly-probe");
+    expect(preview.projectId).toBe("installed/@local/weekly-probe");
+    expect(preview.files.map(f => f.path)).toEqual(["host.mjs", "package.json", "patch.json"]);
+    expect(preview.sha256).toMatch(/^[a-f0-9]{64}$/);
+  }));
+test("a native development link cannot read outside the workbench roots or through a credential directory", () =>
+  fixture(async ({ root, project }) => {
+    const { cp } = await import("node:fs/promises");
+    const home = join(root, "home"), profile = join(home, "profiles", "web");
+    const modules = join(profile, "node_modules");
+    await mkdir(modules, { recursive: true });
+    const { createPackager } = await import("../image/plugin-packager.mjs");
+    const pack = createPackager({
+      workspace: join(root, "workspace"), scratch: join(root, "scratch"), home, profile,
+      installed: async () => [{ name: "weekly-probe", installed: true, availability: "profile" }],
+    });
+    const link = join(modules, "weekly-probe");
+    const outside = join(root, "outside", "weekly");
+    await cp(project, outside, { recursive: true });
+    await symlink(outside, link);
+    await expect(pack.preview("installed/weekly-probe")).rejects.toMatchObject({ code: "unknown-project" });
+    await rm(link);
+    const sensitive = join(home, ".ssh", "weekly");
+    await cp(project, sensitive, { recursive: true });
+    await symlink(sensitive, link);
+    await expect(pack.preview("installed/weekly-probe")).rejects.toMatchObject({ code: "sensitive-file" });
   }));
 test("in-flight cancellation removes the UUID staging directory, blocked install hooks never run", () =>
   fixture(async ({ pack, project, root, manifest }) => {
