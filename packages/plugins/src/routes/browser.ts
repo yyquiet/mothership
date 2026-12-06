@@ -1,3 +1,4 @@
+import { authorTargets } from "../services/author-targets";
 import { pluginBrowserPath } from "../../contracts";
 import type { submissionService } from "../services/submissions";
 import { requireBrowser, SubmissionError, type PluginBrowserHandler } from "../services/submission-types";
@@ -32,6 +33,11 @@ export function browserRoutes(
             data = await catalog.exact(ctx.identity, id.toLowerCase(), route[3]!.toLowerCase());
         }
         if (data === undefined) throw new SubmissionError(404, "route-not-found");
+        await requireBrowser(ctx);
+        return Response.json(data, { headers: { "Cache-Control": "no-store" } });
+      }
+      if (route.length === 1 && group === "author-targets" && request.method === "GET") {
+        const data = await authorTargets(await submissions.list(ctx.identity.userId), name => uploads.target(ctx, name));
         await requireBrowser(ctx);
         return Response.json(data, { headers: { "Cache-Control": "no-store" } });
       }

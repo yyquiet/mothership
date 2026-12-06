@@ -255,19 +255,19 @@ test("plugin publication and submission times use the same Shanghai calendar day
 
 test("pending submissions freeze only the selected native name, including another workspace's records", () => {
   const { AuthorForm } = component("author");
-  const chosen = { name: "B", packageName: "pkg-b", packageVersion: "1.0.0-9007199254740993" };
-  const memory = { chosen, name: "😀".repeat(100), notes: "更新" };
+  const chosen = { name: "B", packageName: "pkg-b", packageVersion: "1.0.0-9007199254740993", files: [] };
+  const memory = { open: true, step: 3, target: { packageName: "pkg-b" }, chosen, name: "😀".repeat(100), notes: "更新" };
   const rows = [
     { ...chosen, packageName: "pkg-a", status: "pending", workspaceId: "other" },
     { ...chosen, packageVersion: "1.0.0-9007199254740992", status: "published" },
   ];
   const view = (records) => render(AuthorForm, { records, memory });
   const html = view(rows);
-  expect(html).toContain("查看 / 重新选择");
+  expect(html).toContain("检查并提交");
   expect(html).not.toMatch(/disabled=""[^>]*>提交审核/);
   expect(html).not.toContain("包版本必须高于");
   expect(html).not.toMatch(/maxLength=/i);
-  expect(view([...rows, { ...chosen, status: "pending", workspaceId: "other" }])).toContain("当前版本待审核");
+  expect(view([...rows, { ...chosen, status: "pending", workspaceId: "other" }])).toContain("此插件已有待审投稿");
   expect(view(rows).includes("插件名称最多")).toBe(false);
   memory.name = "😀".repeat(121);
   expect(view(rows)).toContain("插件名称最多");

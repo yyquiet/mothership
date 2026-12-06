@@ -13,7 +13,8 @@
     "./testing": "./src/__tests__/testing.ts",
     "./version": "./src/services/version.ts",
     "./sensitive-path": "./src/services/sensitive-path.ts",
-    "./inspection": "./src/services/archive.ts"
+    "./inspection": "./src/services/archive.ts",
+    "./components": "./components.ts"
   },
   "dependencies": {
     "@mothership/oss": "workspace:*",

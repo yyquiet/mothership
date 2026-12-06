@@ -71,3 +71,25 @@ test("a completed withdrawal body requires a fresh browser authorization before 
   expect(result.status).toBe(401);
   expect(record).toEqual({ revision: 1, status: "pending" });
 });
+
+test("author history groups native package identities, prefers published custom names and excludes lost maintenance", async () => {
+  const { authorTargets } = await import("../services/author-targets").catch(() => ({} as any));
+  expect(typeof authorTargets).toBe("function");
+  const record = (packageName: string, status: string, name: string, version: string) => ({
+    id: crypto.randomUUID(), packageName, status, name, packageVersion: version, submittedAt: "2026-12-07T00:00:00.000Z", definition: { components: { complete: true, items: [] } },
+  });
+  const rows = [record("@team/a", "pending", "pending edit", "2.0.0"), record("@team/a", "published", "我的自定义名称", "1.0.0"), record("@team/b", "rejected", "待整改", "1.0.0"), record("@team/other", "published", "旧权限", "1.0.0")];
+  const result = await authorTargets(rows as any, async (name: string) => {
+    if (name === "@team/other") throw { status: 403 };
+    return { resourceId: name === "@team/a" ? "resource-a" : null, highest: name === "@team/a" ? "1.0.0" : null };
+  });
+  expect(result.map((row: any) => [row.packageName, row.name, row.highest, row.pendingId])).toEqual([
+    ["@team/a", "我的自定义名称", "1.0.0", rows[0]!.id], ["@team/b", "待整改", null, null],
+  ]);
+});
+
+test("history authorization failures cannot be hidden as an empty success", async () => {
+  const { authorTargets } = await import("../services/author-targets").catch(() => ({} as any));
+  expect(typeof authorTargets).toBe("function");
+  await expect(authorTargets([{ packageName: "a", status: "rejected" }] as any, async () => { throw { status: 401 }; })).rejects.toMatchObject({ status: 401 });
+});
