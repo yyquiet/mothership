@@ -165,12 +165,15 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
     if (!pkg.root) {
       const bundled = pkg.manifest.bundleDependencies ?? pkg.manifest.bundledDependencies ?? [];
       const names = bundled === true ? [...pkg.dependencies.keys()] : bundled === false ? [] : bundled;
+      const invalid = !Array.isArray(names) || names.some(name => typeof name !== "string" || !pkg.dependencies.has(name));
+      const missing = Array.isArray(names) ? [...pkg.dependencies.keys()].find(name => !names.includes(name)) : undefined;
       if (
-        !Array.isArray(names) ||
-        names.some((name) => typeof name !== "string" || !pkg.dependencies.has(name)) ||
-        [...pkg.dependencies.keys()].some((name) => !names.includes(name))
+        invalid || missing !== undefined
       )
-        reject("open-dependency", "package.json#bundleDependencies", { rule: "unbundled-dependency", file: "package.json", reference: Array.isArray(names) ? [...pkg.dependencies.keys()].find(name => !names.includes(name)) : undefined });
+        reject("open-dependency", "package.json#bundleDependencies", {
+          rule: invalid ? "invalid-bundled-declaration" : "unbundled-dependency", file: "package.json",
+          reference: invalid && Array.isArray(names) ? names.find(name => typeof name === "string" && !pkg.dependencies.has(name)) : missing,
+        });
     }
     for (const [name, range] of pkg.dependencies) {
       const found = findLocal(pkg, name);

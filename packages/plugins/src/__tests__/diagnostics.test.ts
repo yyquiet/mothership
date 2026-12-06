@@ -32,3 +32,11 @@ test("missing dependencies name the required package and do not reuse the unsupp
   expect(result?.suggestions.join(" ")).toContain("bundledDependencies");
   expect(result?.title).not.toContain("暂不支持");
 });
+
+test("an invalid extra bundled entry gives deletion guidance instead of claiming a missing dependency", () => {
+  const result=describePluginDiagnostic({diagnostic:{rule:"invalid-bundled-declaration",file:"package.json",reference:"unused"}});
+  expect(result?.title).toContain("声明无效");
+  expect(result?.reason).toContain("unused");
+  expect(result?.suggestions.join(" ")).toContain("删除");
+  expect(result?.title).not.toContain("缺少");
+});

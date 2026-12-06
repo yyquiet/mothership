@@ -26,6 +26,11 @@ const guidance = {
     reason: "运行依赖未完整列入包的随包依赖声明。",
     suggestions: ["在 bundledDependencies（或 bundleDependencies）中声明所有运行依赖，并准备好对应的 node_modules 文件。", "重新构建后点击「重新检查」，核对实际发布文件。"],
   },
+  "invalid-bundled-declaration": {
+    title: "随包依赖声明无效",
+    reason: "随包依赖声明的类型不合法，或包含未在运行依赖中声明的条目。",
+    suggestions: ["检查 bundledDependencies（或 bundleDependencies）的格式，删除未在 dependencies 或 optionalDependencies 中声明的条目。", "保留需要随包交付的有效运行依赖，重新构建后点击「重新检查」。"],
+  },
   "missing-dependency": {
     title: "发布包缺少运行依赖",
     reason: "运行依赖的文件未包含在实际发布包中。",

@@ -191,10 +191,29 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
   function checkProject(id) {
     selectProject(id);
     inspect(null);
-    void action(async (signal) => {
-      const next = await remote("preview", { projectId: id }, signal);
-      signal.throwIfAborted();
-      inspect(await resolveTarget(next, signal));
+    void action(signal => loadProject(id, signal));
+  }
+  async function loadProject(id, signal) {
+    const next = await remote("preview", { projectId: id }, signal);
+    signal.throwIfAborted();
+    inspect(await resolveTarget(next, signal));
+  }
+  function recheckProject(id) {
+    selectProject(id);
+    inspect(null);
+    void action(async signal => {
+      if (attempt.current) {
+        // Preserve the original upload credential until cancellation confirms closure or its existing receipt.
+        const result = await attempt.current.cancel();
+        signal.throwIfAborted();
+        attempt.current = null;
+        if (result?.submissionId) {
+          complete(result.submissionId);
+          return;
+        }
+      }
+      show("picker");
+      await loadProject(id, signal);
     });
   }
   function closePicker() {
@@ -268,10 +287,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
   const errorView = recheck => diagnostic
     ? h(AuthorDiagnostic, { key: diagnostic.copyText, value: diagnostic, busy, recheck })
     : error && h("p", { role: "alert" }, error);
-  const recheckChosen = chosen && !attempt.current ? () => {
-    show("picker");
-    checkProject(chosen.projectId);
-  } : undefined;
+  const recheckChosen = chosen ? () => recheckProject(chosen.projectId) : undefined;
   return h(
     "div",
     { className: "mp-author" },

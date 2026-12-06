@@ -57,6 +57,11 @@ test("a declared but absent bundled package is reported as genuinely missing", a
   } });
 });
 
+test("extra bundled entries are diagnosed as invalid declarations rather than missing dependencies", async () => {
+  const error = await failure({ manifest: { bundledDependencies: ["unused"] } });
+  expect(error).toMatchObject({code:"open-dependency",diagnostic:{rule:"invalid-bundled-declaration",file:"package.json",reference:"unused"}});
+});
+
 test("an unavailable browser ModuleLoader external is distinguished from a missing archive file", async () => {
   const error = await failure({ files: { "dist/client.js": `window.__ModuleLoader__.load({id:'${name}',factory(require){return require('notes')}});` } });
   expect(error).toMatchObject({ code: "open-dependency", diagnostic: {
