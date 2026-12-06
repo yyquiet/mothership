@@ -284,9 +284,24 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
     });
   }
   const shown = pending ?? chosen;
-  const errorView = recheck => diagnostic
-    ? h(AuthorDiagnostic, { key: diagnostic.copyText, value: diagnostic, busy, recheck })
-    : error && h("p", { role: "alert" }, error);
+  const errorView = recheck => {
+    if (!diagnostic) return error && h("p", { role: "alert" }, error);
+    // Picker failures belong to the newly selected project, even when another plugin remains in the draft.
+    const projectId = dialog === "picker" ? selectedProject : chosen?.projectId;
+    const project = projects.find(row => row.id === projectId);
+    const preview = [candidate, chosen].find(row => row && row.projectId === projectId);
+    const packageName = preview?.packageName ?? (projectId?.startsWith("installed/") ? projectId.slice(10) : null);
+    const context = [
+      packageName && "插件包名：" + packageName,
+      preview?.packageVersion && "已预览版本：" + preview.packageVersion,
+      project?.label && "项目：" + project.label,
+      projectId && "项目标识：" + projectId,
+      packageName && "请先找到 package.json 中 name 与上述包名一致的插件项目，再按下面的包内位置修复。",
+      !packageName && projectId && "请先定位上述项目，并核对其 package.json 中的 name，再修复下面的问题。",
+    ].filter(Boolean);
+    const value = { ...diagnostic, copyText: [...context, "", diagnostic.copyText].join("\n") };
+    return h(AuthorDiagnostic, { key: value.copyText, value, busy, recheck });
+  };
   const recheckChosen = chosen ? () => recheckProject(chosen.projectId) : undefined;
   return h(
     "div",

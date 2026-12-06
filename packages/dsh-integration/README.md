@@ -87,7 +87,7 @@ cmp /tmp/mothership-plugin-image-catalog.json packages/dsh-integration/plugin-im
 
 仅在专属一次性探针容器中设置 `MOTHERSHIP_TEST_DISPOSABLE=1` 后，可运行 `node /probe/runtime-plugin-market.mjs --author-projects`，通过真实 Plugin Manager 本地安装和 Author Remote，检查 home／workspace 中文嵌套项目的选择、发布文件预览，以及未声明兼容范围时默认当前精确版本并保留源清单。该模式使用容器的 `/data/home`、`/data/workspace`，不能在成员工作台上运行。
 
-投稿检查保留拦截，并区分不受当前规范支持的加载方式、缺失文件、未声明或未随包交付的依赖、版本不匹配及不可用的宿主／Client 模块。检查器只返回已知规则、安全包内文件位置和模块引用，平台 HTTP 与原生 Host Remote 传递同一诊断；页面显示原因和修复建议，可「复制诊断与修复说明」交给 DSH 修改，构建后对同一项目「重新检查」。复制不可用时提供可选中文本。每次显示首个已发现问题，重检重新读取实际文件，不自动提交或安装。
+投稿检查保留拦截，并区分不受当前规范支持的加载方式、缺失文件、未声明或未随包交付的依赖、版本不匹配及不可用的宿主／Client 模块。检查器只返回已知规则、安全包内文件位置和模块引用，平台 HTTP 与原生 Host Remote 传递同一诊断；页面显示原因和修复建议，可「复制诊断与修复说明」交给 DSH 修改，构建后对同一项目「重新检查」。复制说明包含当前失败项目的标识、已知包名和版本；尚未读到包名时引导核对该项目的 package.json，避免误改其他插件。复制不可用时提供同一份可选中文本。每次显示首个已发现问题，重检重新读取实际文件，不自动提交或安装。
 
 ## 外观插件
 

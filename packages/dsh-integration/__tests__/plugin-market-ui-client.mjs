@@ -9,7 +9,7 @@ const parameters = new URLSearchParams(location.search);
 const id = "10000000-0000-4000-8000-000000000001";
 const versionId = "20000000-0000-4000-8000-000000000001";
 const preview = {
-  projectId: "weekly", name: "工作周报助手", packageName: "@team/weekly-helper", packageVersion: "1.1.0",
+  projectId: parameters.has("multipleProjects") ? "installed/@team/weekly-helper" : "weekly", name: "工作周报助手", packageName: "@team/weekly-helper", packageVersion: "1.1.0",
   dshRange: ">=0.2.2-rc.5 <0.3.0", size: 2516582, sha256: "a".repeat(64),
   files: [{ path: "package.json", size: 384 }, { path: "cordis.patch.yml", size: 220 }, { path: "dist/host.mjs", size: 2097152 }, { path: "dist/client.js", size: 262144 }],
 };
@@ -53,13 +53,15 @@ const api = {
 const connection = { generation: { getSnapshot: () => true, subscribe: () => () => {} } };
 let memory = {};
 const draft = { get: () => memory, clear: () => { memory = {}; } };
-const remote = async method => {
+const remote = async (method, input) => {
   if (method === "limits") return { compressedBytes: 104857600, unpackedBytes: 268435456, fileBytes: 52428800, files: 5000 };
-  if (method === "projects") return parameters.has("empty") ? [] : [{ id: "weekly", label: "工作周报助手", location: "/data/workspace/weekly-helper" }];
+  if (method === "projects") return parameters.has("empty") ? [] : parameters.has("multipleProjects")
+    ? ["@team/weekly-helper", "@local/file-preview-plus"].map(name => ({ id: "installed/" + name, label: name, location: "已安装原生包" }))
+    : [{ id: "weekly", label: "工作周报助手", location: "/data/workspace/weekly-helper" }];
   if (method === "preview") {
     if (parameters.has("delayPreview")) await new Promise(resolve => setTimeout(() => { globalThis.__previewFinished=true; resolve(); }, 500));
     const problem=parameters.get("projectError");
-    if (["client-native-import", "missing-dependency"].includes(problem)) {
+    if (["client-native-import", "missing-dependency"].includes(problem) && (!parameters.has("multipleProjects") || input.projectId === "installed/@local/file-preview-plus")) {
       if (parameters.has("fixedOnRetry") && remote.checked) return preview;
       remote.checked=true;
       throw {code:"open-dependency",diagnostic:{rule:problem,file:problem==="client-native-import"?"client.js":"package.json",...(problem==="client-native-import"?{line:168,column:30}:{reference:"@team/notes"})}};
