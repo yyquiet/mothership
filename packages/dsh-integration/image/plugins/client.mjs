@@ -9,7 +9,7 @@ import { InstalledActions } from "./views/installed.mjs";
 import { AuthorForm } from "./views/author.mjs";
 import { Submissions } from "./views/submissions.mjs";
 
-export const inject = ["slots", "connection"];
+export const inject = ["slots", "connection", "locale"];
 const packageName = "@mothership/dsh-plugins";
 
 /** Registers two native tabs and adds ledger-backed controls only to a confirmed managed bundle. */
@@ -94,7 +94,7 @@ export function apply(ctx) {
     }
   };
   const author = (props) =>
-    h(AuthorForm, { ...props, remote: (...args) => remote(props.api.currentBinding(), ...args) });
+    h(AuthorForm, { ...props, locale: ctx.locale, remote: (...args) => remote(props.api.currentBinding(), ...args) });
   const api = createMarketApi();
   registerMarket(ctx, { api, AuthorForm: author, actions: createInstallActions(ctx.connection, api) });
 }

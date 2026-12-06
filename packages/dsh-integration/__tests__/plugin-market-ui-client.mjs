@@ -6,6 +6,14 @@ import { Catalog } from "../image/plugins/views/catalog.mjs";
 import { marketStyles } from "../image/plugins/styles.mjs";
 
 const parameters = new URLSearchParams(location.search);
+let language = parameters.get("language") ?? "zh", localeRevision = 0;
+const localeListeners = new Set();
+const locale = {
+  getSnapshot: () => ({ revision: localeRevision }),
+  subscribe: listener => { localeListeners.add(listener); return () => localeListeners.delete(listener); },
+  resolveText: text => typeof text === "string" ? text : text[language] ?? text.en ?? Object.values(text)[0],
+};
+globalThis.__setAuthorLocale = value => { language = value; localeRevision++; for (const listener of localeListeners) listener(); };
 const id = "10000000-0000-4000-8000-000000000001";
 const versionId = "20000000-0000-4000-8000-000000000001";
 const preview = {
@@ -60,7 +68,8 @@ const draft = { get: () => memory, clear: () => { memory = {}; } };
 const remote = async (method, input) => {
   if (method === "limits") return { compressedBytes: 104857600, unpackedBytes: 268435456, fileBytes: 52428800, files: 5000 };
   if (method === "projects") return parameters.has("empty") ? [] : parameters.has("multipleProjects")
-    ? ["@team/weekly-helper", "@local/file-preview-plus"].map(name => ({ id: "installed/" + name, label: name, location: "已安装原生包" }))
+    ? ["@team/weekly-helper", "@local/file-preview-plus"].map(name => ({ id: "installed/" + name, label: name, location: "已安装原生包",
+      displayTitle: name === "@team/weekly-helper" ? { zh: "工作周报助手", en: "Weekly helper" } : { zh: "文档预览（增强）", en: "Document preview (enhanced)" } }))
     : [{ id: "weekly", label: "工作周报助手", location: "/data/workspace/weekly-helper" }];
   if (method === "preview") {
     if (parameters.has("delayPreview")) await new Promise(resolve => setTimeout(() => { globalThis.__previewFinished=true; resolve(); }, 500));
@@ -77,7 +86,7 @@ const remote = async (method, input) => {
   if(method==="reconcile"&&(parameters.has("claimedUpload")||globalThis.__claimUpload))throw {status:503};
   throw Error("Visual fixture does not upload or install packages");
 };
-function PreviewAuthor(props) { return h(AuthorForm, { ...props, remote }); }
+function PreviewAuthor(props) { return h(AuthorForm, { ...props, locale, remote }); }
 function App() {
   const [tab, setTab] = useState(parameters.get("tab") ?? "submissions");
   return h("div", null,

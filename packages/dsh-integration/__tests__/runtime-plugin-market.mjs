@@ -159,28 +159,34 @@ try {
       const project = join("/data", area, "测试", "author-" + area);
       const name = "@local/author-" + area;
       const manifest = { name, version: "1.0.0", type: "module", main: "host.mjs", engines: { dsh: "0.2.2-rc.5" },
-        files: ["host.mjs", "patch.json"], dsh: { bundle: { patch: "./patch.json" } } };
+        exports: { ".": "./host.mjs", "./locale/*.json": "./locale/*.json" },
+        files: ["host.mjs", "patch.json", "locale"], dsh: { bundle: { patch: "./patch.json" } } };
       await mkdir(project, { recursive: true });
+      await mkdir(join(project, "locale"));
+      await writeFile(join(project, "locale/en.json"), JSON.stringify({ meta: { title: "Author probe" } }));
+      await writeFile(join(project, "locale/zh.json"), JSON.stringify({ meta: { title: "投稿探针" } }));
       await writeFile(join(project, "package.json"), JSON.stringify(manifest));
       await writeFile(join(project, "host.mjs"), "export function apply() {}");
       await writeFile(join(project, "patch.json"), JSON.stringify([{ insert: [{ id: "author-" + area, name }] }]));
       const install = await rpc("pluginManager/installBundle", { spec: project, options: { expected: { name, version: "1.0.0" } } });
-      assert.equal(install.application, "applied");
+      assert.equal(install.application, "applied", "Native author fixture install: " + JSON.stringify(install));
       const author = (method, args = {}) => rpc("mothershipPluginAuthor/invoke", { input: { requestId: randomUUID(), method, ...args } });
       const id = "installed/" + name;
-      assert((await author("projects")).ok.some(p => p.id === id));
+      assert.deepEqual((await author("projects")).ok.find(p => p.id === id)?.displayTitle, { en: "Author probe", zh: "投稿探针" });
       const preview = await author("preview", { projectId: id });
       assert(preview.ok, "Native local project rejected: " + preview.error);
       assert.equal(preview.ok.packageName, name);
-      assert.deepEqual(preview.ok.files.map(f => f.path), ["host.mjs", "package.json", "patch.json"]);
+      assert.deepEqual(preview.ok.files.map(f => f.path), ["host.mjs", "locale/en.json", "locale/zh.json", "package.json", "patch.json"]);
+      assert.equal(preview.ok.name, "Author probe");
       delete manifest.engines;
       await writeFile(join(project, "package.json"), JSON.stringify(manifest));
       assert.equal((await author("preview", { projectId: id })).ok?.dshRange, "0.2.2-rc.5");
       assert.equal(JSON.parse(await readFile(join(project, "package.json"), "utf8")).engines, undefined);
-      await writeFile(join(project, "host.mjs"), "export const load = name =>\nimport(name);");
+      // Keep the installed fixture runnable when the next native install reconciles existing bundles.
+      await writeFile(join(project, "host.mjs"), "export function apply() {}\nexport const load = name =>\nimport(name);");
       const rejection = await author("preview", { projectId: id });
       assert.equal(rejection.error, "open-dependency");
-      assert.deepEqual(rejection.diagnostic, { rule: "dynamic-module-request", file: "host.mjs", line: 2, column: 1 });
+      assert.deepEqual(rejection.diagnostic, { rule: "dynamic-module-request", file: "host.mjs", line: 3, column: 1 });
       console.log("PASS native local developer bundle in " + area + ": installed -> selected -> exact file preview; default current DSH compatibility preserves source.");
       console.log("PASS native Author Remote preserves refusal and the exact safe module diagnostic.");
     }

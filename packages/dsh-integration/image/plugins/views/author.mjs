@@ -1,6 +1,6 @@
 import { publicPluginLocation } from "@mothership/plugins/sensitive-path";
 import { describePluginDiagnostic } from "@mothership/plugins/diagnostics";
-import { createElement as h, useLayoutEffect, useRef, useState } from "react";
+import { createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { comparePluginVersions } from "@mothership/plugins/version";
 import { Button, Dialog, Empty, Notice } from "../view.mjs";
 import { ResourceIcon } from "../../resources/view.mjs";
@@ -71,7 +71,9 @@ export function AuthorForm(props) {
   return settling ? h("p", { role: "status" }, "正在确认上次投稿状态…") : h(EditableAuthorForm, props);
 }
 
-function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, onDenied, draftRecord, memory }) {
+function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAbandoned, onDenied, draftRecord, memory }) {
+  useSyncExternalStore(listener => locale?.subscribe(listener) ?? (() => {}), () => locale?.getSnapshot().revision ?? 0);
+  const displayName = row => (row?.displayTitle !== undefined && locale?.resolveText(row.displayTitle)) || row?.name || row?.label || "";
   const saved = memory.recordId === draftRecord?.id ? memory : {};
   const [chosen, choose] = useState(saved.chosen ?? null),
     [projects, list] = useState([]),
@@ -80,6 +82,9 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
   const [diagnostic, setDiagnostic] = useState(null);
   const [name, setName] = useState(saved.name ?? draftRecord?.name ?? ""),
     [notes, setNotes] = useState(saved.notes ?? draftRecord?.notes ?? "");
+  // Drafts from older clients have no marker; a name differing from their package default counts as an edit.
+  const [nameEdited, editName] = useState(saved.nameEdited ?? (!!draftRecord || (!!saved.name && saved.name !== saved.chosen?.name)));
+  const chosenName = displayName(chosen);
   const pending = chosen && records.find((row) => row.status === "pending" && row.packageName === chosen.packageName);
   const textError =
     Array.from(name.trim()).length > 120
@@ -111,8 +116,11 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
         .filter((row) => row.status === "published" && row.packageName === chosen.packageName)
         .every((row) => comparePluginVersions(chosen.packageVersion, row.packageVersion) > 0));
   useLayoutEffect(() => {
-    if (!pending) Object.assign(memory, { recordId: draftRecord?.id, name, notes, chosen, attempt: attempt.current });
-  }, [memory, pending, draftRecord, name, notes, chosen, dialog]);
+    if (!pending) Object.assign(memory, { recordId: draftRecord?.id, name, nameEdited, notes, chosen, attempt: attempt.current });
+  }, [memory, pending, draftRecord, name, nameEdited, notes, chosen, dialog]);
+  useLayoutEffect(() => {
+    if (chosen && !nameEdited && !attempt.current) setName(chosenName);
+  }, [chosenName, nameEdited, chosen?.packageName, dialog]);
   const dirty = !pending && !!(name || notes || chosen);
   useLayoutEffect(
     () => () => {
@@ -182,7 +190,9 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
     try {
       const target = await api.target(preview.packageName, signal);
       signal.throwIfAborted();
-      return { ...preview, resourceId: target.resourceId, highest: target.highest };
+      return { ...preview, displayTitle: preview.displayTitle ?? projects.find(row => row.id === preview.projectId)?.displayTitle ??
+        (chosen?.projectId === preview.projectId ? chosen.displayTitle : undefined),
+        resourceId: target.resourceId, highest: target.highest };
     } catch (error) {
       if (error?.status === 403) throw { code: "maintainer-required" };
       throw error;
@@ -226,7 +236,10 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
   }
   function pick() {
     choose(candidate);
-    if (namedPackage.current !== candidate.packageName) setName(candidate.name);
+    if (namedPackage.current !== candidate.packageName) {
+      editName(false);
+      setName(displayName(candidate));
+    } else if (!nameEdited) setName(displayName(candidate));
     namedPackage.current = candidate.packageName;
     inspect(null);
     show(null);
@@ -294,7 +307,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
     const context = [
       packageName && "插件包名：" + packageName,
       preview?.packageVersion && "已预览版本：" + preview.packageVersion,
-      project?.label && "项目：" + project.label,
+      project && "项目：" + displayName(project),
       projectId && "项目标识：" + projectId,
       packageName && "请先找到 package.json 中 name 与上述包名一致的插件项目，再按下面的包内位置修复。",
       !packageName && projectId && "请先定位上述项目，并核对其 package.json 中的 name，再修复下面的问题。",
@@ -316,7 +329,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
         { className: "mp-project" },
         h("span", { className: "mp-project-icon" }, h(ResourceIcon, { name: "layers", size: 28 })),
         h("div", { className: "mp-project-summary" },
-          h("strong", null, shown ? shown.name + " · 已构建项目" : "选择已构建的插件项目"),
+          h("strong", null, shown ? displayName(shown) + " · 已构建项目" : "选择已构建的插件项目"),
           h("small", null, pending ? "当前版本待审核，可先撤回再修改。" : "选择工作台中的插件目录，预览实际发布文件")),
         h(Button, { onClick: openPicker }, chosen ? "查看 / 重新选择" : "选择项目"),
       ),
@@ -332,7 +345,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
             value: pending?.name ?? name,
             disabled: !!pending || !chosen,
             placeholder: "选择项目后填写插件名称",
-            onChange: (e) => setName(e.target.value),
+            onChange: (e) => { editName(true); setName(e.target.value); },
           }),
         ),
         h("label", null, "包内版本", h("input", { readOnly: true, value: shown?.packageVersion ?? "", placeholder: "选择项目后自动读取" }),
@@ -413,7 +426,8 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
           projects.map((p) =>
             h(Button, { key: p.id, className: "mp-project-option", disabled: busy, onClick: () => checkProject(p.id) },
               h(ResourceIcon, { name: "layers", size: 22 }),
-              h("span", null, h("strong", null, p.label), h("small", null, p.location))),
+              h("span", null, h("strong", null, displayName(p)),
+                h("small", null, p.id.startsWith("installed/") ? p.id.slice(10) + " · " + p.location : p.location))),
           ),
         ),
         busy && h("p", { role: "status" }, "正在检查项目…"),

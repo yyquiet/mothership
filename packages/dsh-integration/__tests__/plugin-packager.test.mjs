@@ -156,9 +156,9 @@ test.each(["home", "workspace"])("previews a scoped native development link insi
     const { createPackager } = await import("../image/plugin-packager.mjs");
     const pack = createPackager({
       workspace: join(root, "workspace"), scratch: join(root, "scratch"), home, profile,
-      installed: async () => [{ name: "@local/weekly-probe", installed: true, availability: "profile" }],
+      installed: async () => [{ name: "@local/weekly-probe", installed: true, availability: "profile", meta: { title: { zh: "周报助手", en: "Weekly helper" } } }],
     });
-    expect(await pack.projects()).toContainEqual({ id: "installed/@local/weekly-probe", label: "@local/weekly-probe", location: "已安装原生包" });
+    expect(await pack.projects()).toContainEqual({ id: "installed/@local/weekly-probe", label: "@local/weekly-probe", location: "已安装原生包", displayTitle: { zh: "周报助手", en: "Weekly helper" } });
     const preview = await pack.preview("installed/@local/weekly-probe");
     expect(preview.packageName).toBe("@local/weekly-probe");
     expect(preview.projectId).toBe("installed/@local/weekly-probe");

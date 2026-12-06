@@ -227,7 +227,8 @@ export function createPackager({
       if (rootManifest?.isFile()) out.push({ id: "workspace", label: basename(workspace), location: "工作台项目" });
     });
     for (const row of await native())
-      out.push({ id: "installed/" + row.name, label: row.name, location: "已安装原生包" });
+      out.push({ id: "installed/" + row.name, label: row.name, location: "已安装原生包",
+        ...(row.meta?.title !== undefined ? { displayTitle: row.meta.title } : {}) });
     return out.sort((a, b) => a.id.localeCompare(b.id));
   }
   async function withProject(id, fn) {
