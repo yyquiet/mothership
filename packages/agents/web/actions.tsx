@@ -1,4 +1,4 @@
-import { Alert, Button, Input, Modal, Space, Spin, Tag, Typography } from "antd";
+import { Alert, Button, Input, Modal, Space, Spin, Tag, Typography, theme } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ResourceDependencyImpact } from "@mothership/publications/contracts";
@@ -30,6 +30,7 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
   initialNotes?: string; onClose: () => void; onBack: (notes: string) => void;
   onSaved: (result: unknown) => void | Promise<void>;
 }) {
+  const { token } = theme.useToken();
   const base = `${path}/${entry.id}`;
   const publishing = action.type === "publish";
   const [notes, setNotes] = useState(initialNotes ?? "");
@@ -68,7 +69,8 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
   const publishBlocked = publishing && (!check.data || check.isFetching || !!check.error || !!publishIssues.length);
   const blocked = publishBlocked || issues.length > 0 || !canConfirmAgentImpact(needsImpact, impact);
   const draft = entry.draft?.definition;
-  return <Modal open title={`${title} · ${entry.name}${"version" in action ? ` · v${action.version.number}` : ""}`}
+  // Match AntD's confirmation layer: a sibling detail drawer may mount after this dialog.
+  return <Modal open zIndex={token.zIndexPopupBase + 1000} title={`${title} · ${entry.name}${"version" in action ? ` · v${action.version.number}` : ""}`}
     onCancel={() => { if (!pending) publishing ? onBack(notes) : onClose(); }} closable={!pending} confirmLoading={pending}
     okText={publishing ? "确认发布" : title} cancelText={publishing ? "返回继续编辑" : "取消"}
     okButtonProps={{ danger: disable || action.type === "discard" || action.type === "delete" || action.type === "withdraw", disabled: blocked }}
