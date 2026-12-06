@@ -114,6 +114,7 @@ export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility
     if (host) check(localFile(files, pkg.root, host));
   }
   const mounted = new Set<PackageInfo>();
+  const entries = new Map<string, { path: string; owner: PackageInfo }>();
   const rows = new PatchRows(compatibility);
   const patches = Array.isArray(bundle.patch) ? bundle.patch : [bundle.patch];
   if (!patches.length) reject("manifest");
@@ -122,6 +123,7 @@ export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility
     inspectPatch(files, path, compatibility, rows, (name) => {
       const local = packages.patchEntry(name);
       if (!local) return;
+      entries.set(name, local);
       check(local.path);
       // The native Client graph only derives package metadata for exact package-root Loader names.
       if (name === local.owner.name) mounted.add(local.owner);
@@ -135,5 +137,13 @@ export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility
     dshRange,
     bundledDependencies: packages.bundledDependencies,
     dependencies: enterpriseDependencies(manifest.mothership),
+    components: {
+      complete: rows.complete,
+      items: rows.components().map((row) => {
+        const local = entries.get(row.moduleName);
+        return { ...row, name: row.moduleName, packageName: local?.owner.name ?? null,
+          packageVersion: local?.owner.version ?? null, entryFile: local?.path ?? null };
+      }),
+    },
   };
 }

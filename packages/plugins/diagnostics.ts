@@ -1,6 +1,11 @@
 import { publicPluginLocation } from "./src/services/sensitive-path";
 
 const guidance = {
+  "bundle-duplicate-entry": {
+    title: "多个声明使用了同一个组件 ID",
+    reason: "完整 Bundle 中的原生组件 ID 重复，后续配置和管理无法唯一定位组件。",
+    suggestions: ["检查相关来源的原生 patch，保留唯一的组件条目或明确区分条目 ID。", "重新构建来源并重新检查完整 Bundle。"],
+  },
   "client-native-import": {
     title: "暂不支持这种动态模块加载",
     reason: "插件 Client 使用浏览器原生 import() 加载模块，当前分发检查仅支持 DSH 原生模块加载器，无法确认该调用的依赖范围。",
