@@ -1,0 +1,99 @@
+import { expect, test } from "bun:test";
+import { inspectPluginArchive, readPluginArchive } from "../services/archive";
+import { defaults, options, pluginBundle } from "./bundle-fixture";
+
+const target = { packageName: "@team/contract-review", packageVersion: "1.0.0", description: "Contract review" };
+async function source(pkg: string, id: string, extra: Parameters<typeof pluginBundle>[0] = {}) {
+  return { projectId: "workspace/" + id, bytes: await pluginBundle({
+    ...extra, manifest: { name: pkg, version: "1.0.0", exports: { ".": "./dist/host.mjs" }, dsh: { bundle: defaults.dsh.bundle }, ...extra.manifest },
+    omit: ["dist/client.js", ...(extra.omit ?? [])], patch: extra.patch ?? JSON.stringify([{ insert: [{ id, name: pkg }] }]),
+  }) };
+}
+async function api() {
+  const module = await import("../../composition").catch(() => null);
+  expect(typeof module?.composePluginBundle).toBe("function");
+  return module!;
+}
+
+test("combines real built sources into one deterministic native bundle with exact component metadata", async () => {
+  const sources = [await source("@local/reader", "reader"), await source("@local/risk", "risk")];
+  const { composePluginBundle } = await api();
+  const first = await composePluginBundle({ sources, target }, options);
+  const second = await composePluginBundle({ sources, target }, options);
+  expect(first.preview.sha256).toBe(second.preview.sha256);
+  expect(first.preview.packageName).toBe(target.packageName);
+  expect(first.preview.components?.items.map(row => row.id)).toEqual(["reader", "risk"]);
+  expect(first.preview.composition?.map(row => row.projectId)).toEqual(["workspace/reader", "workspace/risk"]);
+  const checked = await inspectPluginArchive(first.bytes, options);
+  expect(checked.definition.bundledDependencies.map(row => row.name).sort()).toEqual(["@local/reader", "@local/risk"]);
+  expect(checked.definition.composition).toEqual(first.preview.composition);
+  const { files } = await readPluginArchive(first.bytes, {});
+  expect(files.has("node_modules/@local/reader/dist/host.mjs")).toBe(true);
+  expect(files.get("cordis.patch.yml")?.bytes.toString()).toContain("@local/risk");
+});
+
+test("selects multiple or individual entries and preserves their parent groups and disabled defaults", async () => {
+  const pkg = "@local/reader", built = await source(pkg, "reader", { patch: JSON.stringify([{ insert: [{ id: "group", name: "cordis:group", group: true, disabled: true,
+    config: [{ id: "first", name: pkg }, { id: "second", name: pkg }] }] }]) });
+  const { inspectCompositionSource, composePluginBundle } = await api();
+  const inspected = await inspectCompositionSource(built, options);
+  expect(inspected.components.items.map(row => row.id)).toEqual(["first", "second"]);
+  expect(inspected.selectionMode).toBe("entries");
+  const result = await composePluginBundle({ sources: [{ ...built, entryIds: ["second"] }], target }, options);
+  expect(result.preview.components?.items.map(row => [row.id, row.defaultEnabled])).toEqual([["second", false]]);
+});
+
+test("does not reject missing source-local runtime files if another selected source provides that dependency", async () => {
+  const shared = await source("@local/shared", "shared"), consumer = await source("@local/consumer", "consumer", {
+    manifest: { dependencies: { "@local/shared": "1.0.0" }, bundledDependencies: ["@local/shared"] },
+    files: { "dist/host.mjs": "export * from '@local/shared';" },
+  });
+  const { composePluginBundle } = await api();
+  const result = await composePluginBundle({ sources: [consumer, shared], target }, options);
+  expect(result.preview.components?.items).toHaveLength(2);
+  await expect(composePluginBundle({ sources: [consumer], target }, options)).rejects.toMatchObject({ issues: expect.arrayContaining([
+    expect.objectContaining({ diagnostic: expect.objectContaining({ rule: "missing-dependency" }) }),
+  ]) });
+});
+
+test("same-name packages with conflicting bytes never overwrite each other", async () => {
+  const one = await source("@local/reader", "one"), two = await source("@local/reader", "two", { files: { "dist/host.mjs": "export function apply(){return 2;}" } });
+  const { composePluginBundle } = await api();
+  await expect(composePluginBundle({ sources: [one, two], target }, options)).rejects.toMatchObject({
+    issues: expect.arrayContaining([expect.objectContaining({ scope: "bundle", diagnostic: expect.objectContaining({ rule: "composition-package-conflict" }) })]),
+  });
+});
+
+test("conflicting entry IDs and enterprise pins are blocked with actionable bundle diagnoses", async () => {
+  const { composePluginBundle } = await api();
+  await expect(composePluginBundle({ sources: [await source("@local/reader", "same"), { ...await source("@local/risk", "same"), projectId: "workspace/other" }], target }, options))
+    .rejects.toMatchObject({ issues: expect.arrayContaining([expect.objectContaining({ diagnostic: expect.objectContaining({ rule: "bundle-duplicate-entry" }) })]) });
+  const resourceId = crypto.randomUUID();
+  const sources = await Promise.all(["reader", "risk"].map(id => source("@local/" + id, id, { manifest: { mothership: { dependencies: [{ kind: "mcp", resourceId, versionId: crypto.randomUUID() }] } } })));
+  await expect(composePluginBundle({ sources, target }, options)).rejects.toMatchObject({ issues: expect.arrayContaining([
+    expect.objectContaining({ diagnostic: expect.objectContaining({ rule: "composition-resource-conflict" }) }),
+  ]) });
+});
+
+test("identical fixed enterprise dependencies are collected once into the root publication", async () => {
+  const dependency = { kind: "mcp" as const, resourceId: crypto.randomUUID(), versionId: crypto.randomUUID() };
+  const sources = await Promise.all(["reader", "risk"].map(id => source("@local/" + id, id, { manifest: { mothership: { dependencies: [dependency] } } })));
+  const { composePluginBundle } = await api();
+  expect((await composePluginBundle({ sources, target }, options)).preview.dependencies).toEqual([dependency]);
+});
+
+test("source errors retain the correct local project and do not expose arbitrary thrown fields", async () => {
+  const broken = await source("@local/broken", "broken", { omit: ["cordis.patch.yml"] });
+  const { composePluginBundle } = await api();
+  const error = await composePluginBundle({ sources: [await source("@local/good", "good"), broken], target }, options).catch(error => error);
+  expect(error.issues).toEqual(expect.arrayContaining([expect.objectContaining({ projectId: "workspace/broken", scope: "source" })]));
+  expect(JSON.stringify(error.issues)).not.toContain("stack");
+});
+
+test("rejects unknown selections, unsafe project hints and aggregate archive limits", async () => {
+  const { composePluginBundle, inspectCompositionSource } = await api(), built = await source("@local/reader", "reader");
+  await expect(composePluginBundle({ sources: [{ ...built, entryIds: ["not-there"] }], target }, options)).rejects.toThrow();
+  await expect(inspectCompositionSource({ ...built, projectId: "workspace/../secret" }, options)).rejects.toThrow();
+  await expect(composePluginBundle({ sources: [built], target }, { ...options, limits: { compressedBytes: 20, unpackedBytes: 1024, fileBytes: 1024, files: 20 } })).rejects.toThrow();
+  await expect(composePluginBundle({ sources: [built], target }, { ...options, signal: AbortSignal.abort() })).rejects.toThrow();
+});

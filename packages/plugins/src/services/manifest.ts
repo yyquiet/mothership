@@ -7,14 +7,16 @@ import { reject } from "./inspection-types";
 import { indexPackages, localFile, object, readJson, validVersion, type PackageInfo } from "./package-index";
 import { createModuleCheck } from "./module-closure";
 import { inspectPatch, PatchRows } from "./patch";
+import { compositionMetadata } from "./composition-metadata";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const kinds = new Set(["skill", "agent", "mcp", "knowledge"]);
 
-function enterpriseDependencies(value: unknown): PluginDependency[] {
+/** Validates fixed references without granting access; reused while aggregating selected source manifests. */
+export function enterpriseDependencies(value: unknown): PluginDependency[] {
   if (value === undefined) return [];
   const extension = object(value);
-  if (Object.keys(extension).some((k) => k !== "dependencies")) reject("manifest");
+  if (Object.keys(extension).some((k) => k !== "dependencies" && k !== "composition")) reject("manifest");
   const items = extension.dependencies === undefined ? [] : extension.dependencies;
   if (!Array.isArray(items)) reject("manifest");
   const seen = new Set<string>();
@@ -130,6 +132,7 @@ export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility
     });
   }
   inspectClients(files, root, mounted, rows.activeNames(), compatibility);
+  const components = rows.components();
   return {
     ...displayFields(files, root),
     packageName: root.name,
@@ -139,11 +142,14 @@ export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility
     dependencies: enterpriseDependencies(manifest.mothership),
     components: {
       complete: rows.complete,
-      items: rows.components().map((row) => {
+      items: components.map((row) => {
         const local = entries.get(row.moduleName);
         return { ...row, name: row.moduleName, packageName: local?.owner.name ?? null,
           packageVersion: local?.owner.version ?? null, entryFile: local?.path ?? null };
       }),
     },
+    ...(object(manifest.mothership ?? {}).composition !== undefined ? { composition: compositionMetadata(
+      object(manifest.mothership).composition, files, packages.packages, new Set(components.flatMap(row => row.id ? [row.id] : [])),
+    ) } : {}),
   };
 }

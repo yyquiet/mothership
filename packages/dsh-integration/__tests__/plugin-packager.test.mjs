@@ -53,6 +53,35 @@ async function fixture(run, readLimits, uploadResponse) {
   }
 }
 const auth = () => ({ id: randomUUID(), token: "A".repeat(43) });
+test("multiple workbench sources become one native bundle and all sources are rechecked before upload", () =>
+  fixture(async ({ pack, project, root, manifest, sent }) => {
+    const { cp } = await import("node:fs/promises"), extra = join(root, "workspace", "extra");
+    await cp(project, extra, { recursive: true });
+    await writeFile(join(extra, "package.json"), JSON.stringify({ ...manifest, name: "weekly-extra" }));
+    await writeFile(join(extra, "patch.json"), JSON.stringify([{ insert: [{ id: "weekly-extra", name: "weekly-extra" }] }]));
+    expect(typeof pack.source).toBe("function");
+    const info = await pack.source("workspace/weekly");
+    expect(info.components.items.map(row => row.id)).toEqual(["weekly-probe"]);
+    const input = { target: { packageName: "@team/weekly-suite", packageVersion: "1.0.0" },
+      sources: [{ projectId: "workspace/weekly", entryIds: ["weekly-probe"] }, { projectId: "workspace/extra", entryIds: ["weekly-extra"] }] };
+    const preview = await pack.compose(input);
+    expect(preview.components.items).toHaveLength(2);
+    expect(preview.compositionInput).toEqual(input);
+    expect((await pack.uploadComposition(input, preview, auth())).submissionId).toMatch(/^[\da-f-]{36}$/);
+    expect(sent).toEqual([{ sha256: preview.sha256, size: preview.size }]);
+    await writeFile(join(extra, "host.mjs"), "export function apply(){return 2;}");
+    const changed = await pack.uploadComposition(input, preview, auth());
+    expect(changed.changed.sha256).not.toBe(preview.sha256);
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(await readFile(join(project, "package.json"), "utf8"))).toEqual(manifest);
+  }));
+test("composition failures locate each selected source and keep copyable inspection guidance", () =>
+  fixture(async ({ pack }) => {
+    expect(typeof pack.compose).toBe("function");
+    const error = await pack.compose({ target: { packageName: "@team/test", packageVersion: "1.0.0" },
+      sources: [{ projectId: "workspace/does-not-exist" }] }).catch(error => error);
+    expect(error.issues).toEqual(expect.arrayContaining([expect.objectContaining({ scope: "source", projectId: "workspace/does-not-exist", code: "unknown-project" })]));
+  }));
 test("a platform upload rejection carries its sanitized author diagnosis through the packager", () =>
   fixture(async ({ pack }) => {
     const preview=await pack.preview("workspace/weekly");
