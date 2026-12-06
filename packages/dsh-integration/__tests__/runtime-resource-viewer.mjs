@@ -47,6 +47,9 @@ try {
   const globals = {};
   runInNewContext(boot, { globalThis: globals });
   const graph = globals.__DSH_BOOT__;
+  assert(!graph.entries.some(row => row.id === "@deepseek-ai/dsh-client-ui-settings-account"), "enterprise resources do not restore official sign-in or feedback UI");
+  assert(!graph.entries.some(row => row.id === "@deepseek-ai/dsh-client-ui-account-notifications"), "official account notifications remain disabled");
+  assert(graph.entries.some(row => row.id === "@deepseek-ai/dsh-client-ui-settings-general"), "native settings remain available");
   assert.equal(graph.entries.some(row => row.id === "@mothership/dsh-appearance"), appearance);
   const entry = graph.entries.find(row => row.id === "@mothership/dsh-resources");
   assert(entry, "resource viewer remains in the native client graph independently of appearance");

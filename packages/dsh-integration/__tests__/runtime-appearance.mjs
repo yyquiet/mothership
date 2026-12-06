@@ -40,6 +40,10 @@ try {
   assert(boot, "native index exposes the boot graph");
   const globals = {};
   runInNewContext(boot, { globalThis: globals });
+  const entries = globals.__DSH_BOOT__.entries;
+  assert(!entries.some(row => row.id === "@deepseek-ai/dsh-client-ui-settings-account"), "managed workspaces omit official sign-in and feedback UI");
+  assert(!entries.some(row => row.id === "@deepseek-ai/dsh-client-ui-account-notifications"), "managed workspaces omit dependent official account notifications");
+  assert(entries.some(row => row.id === "@deepseek-ai/dsh-client-ui-settings-general"), "native settings remain available without the account menu");
   if (appearance) {
     const entry = globals.__DSH_BOOT__.entries.find(row => row.id === "@mothership/dsh-appearance");
     // Native artifacts require the graph's revision; a handwritten combo URL deliberately returns 404.

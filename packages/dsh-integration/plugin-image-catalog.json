@@ -3167,12 +3167,12 @@
     {
       "id": "ui-settings-account",
       "name": "@deepseek-ai/dsh-client-ui-settings-account",
-      "enabled": true
+      "enabled": false
     },
     {
       "id": "ui-account-notifications",
       "name": "@deepseek-ai/dsh-client-ui-account-notifications",
-      "enabled": true
+      "enabled": false
     },
     {
       "id": "settings-controller",
@@ -3594,7 +3594,6 @@
     "@deepseek-ai/dsh-client-modules",
     "@deepseek-ai/dsh-client-resources",
     "@deepseek-ai/dsh-client-shortcuts",
-    "@deepseek-ai/dsh-client-ui-account-notifications",
     "@deepseek-ai/dsh-client-ui-agent-preset",
     "@deepseek-ai/dsh-client-ui-agent-team",
     "@deepseek-ai/dsh-client-ui-approval",
@@ -3626,7 +3625,6 @@
     "@deepseek-ai/dsh-client-ui-secret-mask",
     "@deepseek-ai/dsh-client-ui-session",
     "@deepseek-ai/dsh-client-ui-settings",
-    "@deepseek-ai/dsh-client-ui-settings-account",
     "@deepseek-ai/dsh-client-ui-settings-agent-loop",
     "@deepseek-ai/dsh-client-ui-settings-general",
     "@deepseek-ai/dsh-client-ui-settings-models",

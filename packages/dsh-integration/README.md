@@ -52,7 +52,7 @@ docker build -t mothership-dsh:plugins-compat -f packages/dsh-integration/image/
 
 企业插件检查器必须显式接收 `@mothership/dsh-integration/plugin-compatibility` 导出的镜像数据。受管镜像使用 Node 24.23.0。目录记录 Node 内置模块、原生 web profile 的 Host peer 版本和逐个验证的 ESM、CJS、patch 入口，以及浏览器的启动图模块与静态 seed。升级镜像时从正常启动的原生 web profile 重新导出。`__tests__/plugin-image-catalog.mjs` 通过固定镜像内公开的 `loadProfile` 和 `createRuntimeResolution`、目标 Node 的实际解析结果、原生 HTML 启动图及已构建前端的静态模块表生成数据。通配导出只对已核实的具体运行入口开放。目录中的 profile 行按组合顺序记录 ID、模块名、上级和组标记，普通行的有效启用状态来自同一临时实例的原生 `pluginInventory/list`。Mothership 增加管理行时同步更新保留 ID。
 
-正常部署的 `scripts/stack up` 对构建和复用的镜像都运行 `scripts/verify-dsh-image IMAGE`。探针以实际镜像 ID 启动独立工作台，与当前控制层仓库中的目录比对。差异会中止节点导入。单独构建镜像时也运行此命令。
+正常部署的 `scripts/stack up` 对构建和复用的镜像都运行 `scripts/verify-dsh-image IMAGE`。探针以实际镜像 ID 启动独立工作台，与当前控制层仓库中的目录比对；有效启用状态和客户端启动图包含统一受管启动 patch 的结果。差异会中止节点导入。单独构建镜像时也运行此命令。
 
 在前面创建的独立内部网络上，用以下命令重建目录并与仓库记录比较。生成文件不含工作台凭据。
 
@@ -96,6 +96,8 @@ cmp /tmp/mothership-plugin-image-catalog.json packages/dsh-integration/plugin-im
 控制层为新建工作台传入公开的 `MOTHERSHIP_CONSOLE_URL`，用于「返回控制台」链接；不传内部 API 地址或凭据。旧工作台在重建前可能没有返回链接。构建必须使用仓库根上下文，以免共享主题和镜像外观产生分叉。只重启旧镜像不会获得新插件；需重建、导入新镜像并按工作台维护流程安排实例重建。
 
 侧栏底部、设置上方显示当前工作台账号的姓名，悬停查看完整姓名、邮箱与所属组织；收起侧栏时保留用户图标。该入口沿用返回控制台链接，未配置公开控制台地址时只展示身份。浏览器标题在原生标题末尾追加 `(用户名)`，继续保留 DSH 的会话标题更新。两处共用 `/_mothership/resources/account` 的只读身份投影，独立于资源目录和用量服务；页面加载、重新可见及窗口获得焦点时刷新，读取失败清除旧姓名。身份取工作台交接时绑定的账号，控制台切换账号不改变已打开工作台的归属。资料只保留在浏览器内存中；卸载外观插件移除标题后缀并恢复原生标题。
+
+受管启动 patch 统一停用 `ui-settings-account` 和依赖它的 `ui-account-notifications`，隐藏 DeepSeek 官方个人账号的登录、意见反馈、余额与通知界面。侧栏自动回退到原生「设置」按钮，保留原生设置及企业账号信息。这项工作台默认策略不受外观开关和企业资源配置影响；新建实例使用更新后的镜像自动应用，已有实例需加载新镜像。官方账号服务与个人 API Key 配置不由这项界面策略移除。
 
 需要回退原生外观时，在镜像或沙盒环境设置 `MOTHERSHIP_DSH_APPEARANCE=false` 后重启 DSH；企业资源同步不受影响。这个变量属于沙盒运行环境，不是控制层进程的自动透传变量。升级 DSH 后运行原生启动探针，再检查桌面、手机、设置浮层、明暗切换及卸载恢复：
 

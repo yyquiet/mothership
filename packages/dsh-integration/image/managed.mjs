@@ -94,6 +94,9 @@ export async function prepareManaged(origin, credential, consoleUrl, appearance 
         ...(resources ? [{ id: "mothership-resource-viewer", name: "/opt/mothership/resources/host.mjs" }] : []),
         ...(resources ? [{ id: "mothership-plugin-market", name: "/opt/mothership/plugins/host.mjs" }] : []),
       ] },
+      // Platform identity owns managed workspaces; native Settings supplies its own fallback launcher.
+      { id: "ui-settings-account", disabled: true },
+      { id: "ui-account-notifications", disabled: true },
     ]), { mode: 0o400 });
     return { root, overlay, status };
   } catch (error) {

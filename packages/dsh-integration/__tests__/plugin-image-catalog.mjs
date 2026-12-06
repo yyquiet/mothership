@@ -40,7 +40,7 @@ function staticModules(frontend) {
   );
 }
 
-/** Machine-reproducible metadata for a freshly booted native web profile, independent of the control-plane runtime. */
+/** Machine-reproducible metadata for a freshly booted managed web profile, independent of the control-plane runtime. */
 export async function imageCatalog(home, boot, inventory) {
   const launcher = await import(pathToFileURL(installed.resolve("@deepseek-ai/dsh-app-boot")));
   const profile = launcher.loadProfile("dsh", "web", installAnchor, home);
