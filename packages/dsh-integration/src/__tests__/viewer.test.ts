@@ -160,6 +160,24 @@ function fixture({ currentMcp = mcpCurrent, pinnedMcp = mcp } = {}) {
   return { send, build, revokeOldAgent: () => { roster = [agentCurrent]; }, removeCurrentMcp: () => { mcpRows = []; } };
 }
 
+test("account identity remains available when enterprise resource sources are unavailable", async () => {
+  const { send, build } = fixture();
+  build.models.workspaceCatalog = async () => { throw new Error("model backend unavailable"); };
+  const response = await send("/account");
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Cache-Control")).toContain("no-store");
+  expect(await response.json()).toEqual({ name: "成员", email: "member@example.test", organizationName: "研究组" });
+});
+
+test("account identity rejects a different member, missing account, or inactive organization", async () => {
+  const { send, build } = fixture();
+  expect((await send("/account", undefined, { ...actor, userId: id(999) })).status).toBe(403);
+  build.identity.directory.account = async () => null;
+  expect((await send("/account")).status).toBe(403);
+  build.identity.directory.account = async () => ({ ...account, organizations: [{ ...organization, active: false }] });
+  expect((await send("/account")).status).toBe(403);
+});
+
 test("catalog projects public identity, stable resource IDs and current plus pinned versions", async () => {
   const viewer = fixture();
   viewer.removeCurrentMcp();
@@ -315,6 +333,8 @@ test("a historical dependency disappearing while another source loads cannot sup
 test("unused parameters, mismatched identities, unknown paths and non-GET methods are rejected", async () => {
   const { send } = fixture();
   expect((await send("/usage?accountId=other")).status).toBe(422);
+  expect((await send("/account?accountId=other")).status).toBe(422);
+  expect((await send("/account", { method: "POST" })).status).toBe(405);
   expect((await send("/catalog?organizationId=other")).status).toBe(422);
   expect((await send(`/items/${id(20)}?versionId=${id(21)}&versionId=${id(22)}`)).status).toBe(422);
   expect((await send(`/items/${id(20)}?versionId=invalid`)).status).toBe(422);

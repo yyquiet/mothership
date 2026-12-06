@@ -12,6 +12,9 @@ export type DshResourcePreference = { enabled: boolean; revision: number };
 /** Personal usage can read a full report twice when the billing cycle changes mid-request. */
 export const dshUsageRequestTimeoutMs = 120_000;
 
+/** Public identity bound to this browser's workbench handoff, independent of resource availability. */
+export type DshWorkbenchAccount = { name: string; email: string; organizationName: string };
+
 /** A version the current workbench is authorized to open. */
 export type DshResourceVersion = { versionId: string; number: number; name: string; current: boolean };
 

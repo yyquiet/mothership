@@ -58,9 +58,10 @@ export function createResourceViewerRoutes(viewer: ReturnType<typeof createResou
     const [section, id, file, extra] = path.slice(1).split("/");
     const catalog = path === "/catalog";
     const usage = path === "/usage";
+    const account = path === "/account";
     const preference = section === "items" && !!id && uuid.test(id) && file === "preference" && extra === undefined;
     const item = section === "items" && !!id && uuid.test(id) && extra === undefined && (file === undefined || file === "file");
-    if (!catalog && !usage && !item && !preference) return failure(404);
+    if (!catalog && !usage && !account && !item && !preference) return failure(404);
     const method = preference ? "PATCH" : "GET";
     if (request.method !== method) return Response.json({ error: "资源请求方法无效" }, { status: 405, headers: { ...headers, Allow: method } });
     const names = !item ? [] : file ? ["versionId", "path"] : ["versionId"];
@@ -78,6 +79,7 @@ export function createResourceViewerRoutes(viewer: ReturnType<typeof createResou
       await viewer.authorize(context);
       const response = catalog ? await viewer.catalog(context, startedAt)
         : usage ? await viewer.usage(context.actor)
+        : account ? await viewer.account(context)
         : file ? await viewer.preview(context.scope, id!.toLowerCase(), versionId!.toLowerCase(), filePath!)
         : await viewer.detail(context.scope, id!.toLowerCase(), versionId!.toLowerCase());
       return Response.json(response, { headers });
