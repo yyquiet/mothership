@@ -23,6 +23,9 @@ test.skipIf(!database)("resource preferences persist, isolate members, reject st
   await expect(preferences.set(f.scope, resourceId, true, 0, verify)).rejects.toMatchObject({ status: 409 });
   await expect(preferences.set(f.scope, resourceId, true, 1, async () => false)).rejects.toMatchObject({ status: 403 });
   expect((await preferences.list(f.scope)).get(resourceId)).toEqual({ enabled: false, revision: 1 });
+  let checks = 0;
+  await expect(preferences.set(f.scope, resourceId, true, 1, async () => ++checks === 1)).rejects.toMatchObject({ status: 403 });
+  expect((await preferences.list(f.scope)).get(resourceId)).toEqual({ enabled: false, revision: 1 });
   const concurrent = await Promise.allSettled([
     preferences.set(f.scope, resourceId, true, 1, verify), preferences.set(f.scope, resourceId, false, 1, verify),
   ]);

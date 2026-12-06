@@ -4,7 +4,8 @@ const pollInterval = 15_000;
 const leaseLimit = 30_000;
 const emptyDetail = { stack: [], detail: null, detailStatus: "idle", filePath: null, file: null, fileStatus: "idle" };
 const emptyUsage = { usage: null, usageStatus: "idle" };
-const emptyData = { catalog: null, ...emptyUsage, ...emptyDetail };
+const emptyPreferences = { preferencePending: null, preferenceError: null, preferenceNotice: null };
+const emptyData = { catalog: null, ...emptyUsage, ...emptyDetail, ...emptyPreferences };
 
 function hasVersion(catalog, { id, versionId }) {
   return catalog?.resources.some(resource => resource.id === id && resource.versions.some(version => version.versionId === versionId));
@@ -76,6 +77,7 @@ export function createResourceViewerState({
 
   function purge() {
     cancel("usage");
+    cancel("preference");
     clearTimer(expiryTimer);
     expiresAt = 0;
     clearDetails();
@@ -93,7 +95,7 @@ export function createResourceViewerState({
     clearTimer(pollTimer);
     const retained = hasLease();
     publish({ ...(retained ? clearDetails() : purge()), status: retained ? "stale" : "offline",
-      refreshing: false, notice: null,
+      refreshing: false, notice: null, ...emptyPreferences,
       ...(retained && snapshot.usageStatus === "loading" && { usageStatus: snapshot.usage ? "ready" : "error" }) });
   }
 
@@ -182,7 +184,7 @@ export function createResourceViewerState({
     }
     const previous = snapshot.catalog?.context;
     const changed = previous && (previous.workspaceId !== catalog.context.workspaceId ||
-      previous.organizationId !== catalog.context.organizationId || previous.accountName !== catalog.context.accountName);
+      previous.organizationId !== catalog.context.organizationId || previous.accountName !== catalog.context.accountName || previous.binding !== catalog.context.binding);
     const previousLeaseExpired = hasExpiredLease();
     const newPeriod = previousPeriod(snapshot.usage, catalog);
     const shouldReadUsage = pending.refreshUsage || changed || previousLeaseExpired || newPeriod || snapshot.status !== "ready";
@@ -265,6 +267,26 @@ export function createResourceViewerState({
     });
   }
 
+  function setPreference(id, enabled) {
+    const item = snapshot.catalog?.resources.find(resource => resource.id === id);
+    if (!canOpen() || snapshot.preferencePending || !item?.preference || typeof enabled !== "boolean" || item.preference.enabled === enabled) return;
+    publish({ preferencePending: id, preferenceError: null, preferenceNotice: null });
+    request("preference", { id, enabled, revision: item.preference.revision, binding: snapshot.catalog.context.binding }, result => {
+      if (!canOpen()) return;
+      // A catalog issued before the mutation may still carry the old revision. It cannot publish after this write.
+      const refreshUsage = requests.get("catalog")?.refreshUsage;
+      cancel("catalog");
+      const resources = snapshot.catalog.resources.map(resource => resource.id === id ? { ...resource, preference: result.preference } : resource);
+      publish({ catalog: { ...snapshot.catalog, resources }, preferencePending: null,
+        preferenceNotice: "偏好已保存，工作台将自动同步；定制 Agent 不受影响。" });
+      readCatalog(refreshUsage);
+    }, error => {
+      publish({ preferencePending: null, preferenceError: error.status === 409
+        ? "偏好已在其他页面变化，正在刷新目录，请核对后重试。" : "未能确认保存结果，请刷新目录后重试。" });
+      if (error.status === 409) { cancel("catalog"); readCatalog(); }
+    });
+  }
+
   return {
     getSnapshot,
     subscribe(listener) {
@@ -298,6 +320,7 @@ export function createResourceViewerState({
     },
     refresh: () => readCatalog(true),
     refreshUsage: () => readUsage(),
+    setPreference,
     open(id, versionId) { moveTo([{ id, versionId }]); },
     openVersion(versionId) {
       const target = current();

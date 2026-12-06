@@ -202,6 +202,21 @@ try {
   assert(invocations.some(({ key, agent, method }) => key === "alpha" && !agent && method === "tools/call"));
   assert(invocations.some(({ key, agent, method }) => key === "beta" && !agent && method === "resources/read"));
 
+  const ordinarySession = await session("standard");
+  const grantedManifest = manifest;
+  manifest = { ...manifest, directSkillIds: [], mcp: [] };
+  await until(async () => view(ordinarySession), rows => !rows.some(({ name }) => name === "scoped-guide"),
+    "ordinary preferences remove automatic Skill discovery");
+  const ordinaryOff = await run(ordinarySession, "ordinary_off", []);
+  assertMenu(ordinaryOff[0], [personalTool], [mcpTool("alpha", mcpA), mcpTool("beta", mcpB), mcpTool("library_beta", knowledgeB)]);
+  const agentWithOrdinaryOff = await session(enterprise(agentV2));
+  const fixed = await run(agentWithOrdinaryOff, "fixed_while_off", [nativeSkill, call("beta", mcpB), call("library_beta", knowledgeB)]);
+  assertMenu(fixed[0], [mcpTool("beta", mcpB), mcpTool("library_beta", knowledgeB), personalTool], [mcpTool("alpha", mcpA)]);
+  assert.match(contents(fixed.at(-1)), /GUIDE_BODY_2/);
+  assert.match(contents(fixed.at(-1)), /MCP_TOOL_RESULT_library_beta/);
+  manifest = grantedManifest;
+  await until(async () => view(ordinarySession), rows => rows.some(({ name }) => name === "scoped-guide"), "ordinary resources enabled again");
+
   const legacy = await session("standard");
   await rpc("session/selectModel", { request: { sessionId: legacy, provider: enterprise(secondaryModelId), model: "alternate" } });
   await rpc("agentPresets/select", { agentId: legacy, agentPreset: enterprise(agentV1) });

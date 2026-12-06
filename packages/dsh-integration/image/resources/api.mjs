@@ -1,17 +1,20 @@
-import { dshResourceViewerPath } from "../../contracts.ts";
+import { dshResourceBindingHeader, dshResourceViewerPath } from "../../contracts.ts";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const textFields = (value, keys) => isRecord(value) && keys.every(key => typeof value[key] === "string");
 const numberFields = (value, keys) => isRecord(value) && keys.every(key => Number.isFinite(value[key]));
 const listOf = (value, validate) => Array.isArray(value) && value.every(validate);
-const optionalCounts = value => ["toolCount", "skillCount", "mcpCount"].every(key => value[key] === undefined ||
+const optionalCounts = value => ["toolCount", "skillCount", "mcpCount", "knowledgeCount"].every(key => value[key] === undefined ||
   Number.isSafeInteger(value[key]) && value[key] >= 0);
 
 const isVersion = value => textFields(value, ["versionId", "name"]) && numberFields(value, ["number"]) && typeof value.current === "boolean";
+const isPreference = value => isRecord(value) && typeof value.enabled === "boolean" && Number.isSafeInteger(value.revision) && value.revision >= 0;
 const isResource = value => isVersion(value) && textFields(value, ["id", "key", "description"]) &&
-  ["model", "skill", "mcp", "agent"].includes(value.kind) && ["direct", "agent"].includes(value.access) &&
+  ["model", "skill", "mcp", "knowledge", "agent"].includes(value.kind) && ["direct", "agent"].includes(value.access) &&
   listOf(value.versions, isVersion) && value.versions.some(version => version.versionId === value.versionId) && optionalCounts(value) &&
-  ["supportsTools", "supportsImages"].every(key => value[key] === undefined || typeof value[key] === "boolean");
+  ["supportsTools", "supportsImages"].every(key => value[key] === undefined || typeof value[key] === "boolean") &&
+  (value.preference === undefined || isPreference(value.preference)) && (value.usedByAgents === undefined ||
+    listOf(value.usedByAgents, ref => textFields(ref, ["id", "versionId", "name"]) && numberFields(ref, ["number"])));
 const isCatalog = value => textFields(value, ["updatedAt"]) && numberFields(value, ["leaseMs"]) && value.leaseMs > 0 &&
   textFields(value.context, ["workspaceId", "organizationId", "organizationName", "accountName"]) && listOf(value.resources, isResource);
 const isTotals = value => numberFields(value, ["spend", "inputTokens", "outputTokens", "requests", "pending"]);
@@ -32,8 +35,9 @@ function isDetail(value, { id, versionId }) {
     case "skill": return listOf(value.files, file => textFields(file, ["path"]) && numberFields(file, ["size"]));
     case "mcp": return listOf(value.tools, tool => textFields(tool, ["name"]) && isRecord(tool.inputSchema) &&
       (tool.description === undefined || typeof tool.description === "string"));
+    case "knowledge": return true;
     case "agent": return typeof value.instructions === "string" && listOf(value.dependencies, dep =>
-      textFields(dep, ["id", "versionId", "name"]) && ["skill", "mcp"].includes(dep.kind) && numberFields(dep, ["number"]));
+      textFields(dep, ["id", "versionId", "name"]) && ["skill", "mcp", "knowledge"].includes(dep.kind) && numberFields(dep, ["number"]));
   }
 }
 
@@ -45,15 +49,16 @@ function itemPath({ id, versionId, path }) {
 
 /** Reads the browser gateway with the signed-in workbench cookie and validates the fields the view consumes. */
 export function createResourceViewerApi(fetcher = fetch) {
-  async function read(path, signal, validate) {
+  async function read(path, signal, validate, init = {}) {
     let response;
     try {
       response = await fetcher(dshResourceViewerPath + path, { method: "GET", credentials: "same-origin",
-        cache: "no-store", redirect: "error", headers: { Accept: "application/json" }, signal });
+        cache: "no-store", redirect: "error", signal, ...init, headers: { Accept: "application/json", ...init.headers } });
     } catch {
       throw { transport: true };
     }
     if (!response.ok) throw { status: response.status };
+    if (init.binding && response.headers.get(dshResourceBindingHeader) !== init.binding) throw { status: 401 };
     if (response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") throw { invalid: true };
     let data;
     try {
@@ -68,6 +73,10 @@ export function createResourceViewerApi(fetcher = fetch) {
   return {
     catalog: (_, signal) => read("/catalog", signal, isCatalog),
     usage: (_, signal) => read("/usage", signal, isUsage),
+    preference: (item, signal) => read(`/items/${encodeURIComponent(item.id)}/preference`, signal,
+      data => data.id === item.id && isPreference(data.preference) && data.preference.enabled === item.enabled && data.preference.revision === item.revision + 1,
+      { method: "PATCH", binding: item.binding, headers: { "Content-Type": "application/json", [dshResourceBindingHeader]: item.binding ?? "" },
+        body: JSON.stringify({ enabled: item.enabled, revision: item.revision }) }),
     detail: (item, signal) => read(itemPath(item), signal, data => isDetail(data, item)),
     file: (item, signal) => read(itemPath(item), signal, data => textFields(data, ["path"]) &&
       data.path === item.path && numberFields(data, ["size"]) &&

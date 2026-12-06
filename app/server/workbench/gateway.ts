@@ -235,7 +235,7 @@ export function createWorkbench(options: {
             const scopeTag = pluginBinding(binding);
             const bindingHeader = isPlugin ? pluginBrowserBindingHeader : dshResourceBindingHeader;
             const expected = request.headers.get(bindingHeader);
-            if ((expected !== null || request.method !== "GET") && expected !== scopeTag)
+            if ((expected !== null || isViewer && request.method !== "GET") && expected !== scopeTag)
               return viewerError(401, "工作台身份已变化，请重新打开页面。");
             const response = isPlugin ? await options.plugins!.browser(request, {
               identity: binding,

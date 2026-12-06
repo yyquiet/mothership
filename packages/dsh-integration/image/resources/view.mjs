@@ -1,12 +1,14 @@
 import { createElement as h, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { KnowledgeDetail, ResourcePreference } from "./preferences.mjs";
 
 const categories = [
   { id: "model", label: "模型与用量", title: "可用模型" },
   { id: "skill", label: "Skills", title: "可访问的 Skills" },
   { id: "mcp", label: "MCP", title: "可访问的 MCP" },
+  { id: "knowledge", label: "知识库", title: "可访问的知识库" },
   { id: "agent", label: "Agents", title: "可访问的 Agents" },
 ];
-const kindLabel = { model: "模型", skill: "Skill", mcp: "MCP", agent: "Agent" };
+const kindLabel = { model: "模型", skill: "Skill", mcp: "MCP", knowledge: "知识库", agent: "Agent" };
 const currency = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const unitPrice = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", maximumFractionDigits: 8 });
 const count = new Intl.NumberFormat("zh-CN");
@@ -26,6 +28,7 @@ const icons = {
   model: "M8 8h8v8H8zM9 3v5m6-5v5m-6 8v5m6-5v5M3 9h5m-5 6h5m8-6h5m-5 6h5",
   skill: "M8 3h6l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h2Zm6 0v6h5M8 13h8m-8 4h8",
   mcp: "M9 3v5m6-5v5M7 8h10v4a5 5 0 0 1-5 5v4m0-4a5 5 0 0 1-5-5V8Z",
+  knowledge: "M4 4h5a4 4 0 0 1 3 1 4 4 0 0 1 3-1h5v15h-5a4 4 0 0 0-3 1 4 4 0 0 0-3-1H4ZM12 5v15M7 8h2m6 0h2M7 12h2m6 0h2",
   agent: "M12 5V3m-6 6h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Zm2 5h1m6 0h1M2 14h2m16 0h2",
   search: "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-2 4 6 6",
   next: "m9 5 7 7-7 7",
@@ -85,7 +88,8 @@ function Search({ label, value, onChange, placeholder }) {
 function ResourceTabs({ category, id, catalog, select }) {
   function handleKey(event) {
     const index = categories.findIndex(tab => tab.id === category);
-    const next = { ArrowLeft: (index + 3) % 4, ArrowRight: (index + 1) % 4, Home: 0, End: 3 }[event.key];
+    const length = categories.length;
+    const next = { ArrowLeft: (index + length - 1) % length, ArrowRight: (index + 1) % length, Home: 0, End: length - 1 }[event.key];
     if (next === undefined) return;
     event.preventDefault();
     select(categories[next].id);
@@ -172,40 +176,60 @@ function Usage({ snapshot, expanded, toggle, retry }) {
       h(UsageBuckets, { title: "按组织统计", entries: report.organizations })));
 }
 
-function ResourceList({ category, snapshot, query, setQuery, open, refresh }) {
+function ResourceList({ category, snapshot, query, setQuery, open, refresh, changePreference }) {
   const { catalog, status, refreshing } = snapshot;
+  const [filter, setFilter] = useState("all");
   const items = catalog.resources.filter(item => item.kind === category.id);
+  const ordinary = ["skill", "mcp", "knowledge"].includes(category.id);
+  const controllable = items.filter(item => item.preference);
   const allowance = category.id === "model" && status === "ready" ? allowanceStatus(snapshot.usage?.quota) : null;
   const term = query.trim().toLocaleLowerCase();
-  const results = items.filter(item => [item.name, item.key, item.description].some(value => value.toLocaleLowerCase().includes(term)));
+  const results = items.filter(item => [item.name, item.key, item.description].some(value => value.toLocaleLowerCase().includes(term)) &&
+    (filter === "all" || item.preference && item.preference.enabled === (filter === "on")));
   return h("section", { className: "msr-list-area", "aria-label": category.title },
+    ordinary && h("div", { className: "msr-preference-explanation" }, h(ResourceIcon, { name: "info", size: 16 }),
+      h("div", null, h("strong", null, "开关仅影响普通对话"), h("p", null, "新授权默认开启，关闭选择会保留。定制 Agent 继续使用管理员配置的资源。"))),
     h("div", { className: "msr-list-heading" }, h("div", null, h("h2", null, category.title),
-      h("p", { className: "msr-muted" }, `${catalog.context.organizationName} · Mothership 提供${category.id === "model" ? "；个人额度跨组织共享" : ""}`)),
+      h("p", { className: "msr-muted" }, `${catalog.context.organizationName} · Mothership 提供${category.id === "model" ? "；个人额度跨组织共享"
+        : ordinary ? ` · 已开启 ${controllable.filter(item => item.preference.enabled).length} / ${controllable.length}` : ""}`)),
     h(Search, { label: `搜索${category.label}`, value: query, onChange: setQuery, placeholder: "搜索名称、标识或用途" })),
+    ordinary && h("div", { className: "msr-filters", "aria-label": "普通对话启用状态" },
+      ...[["all", "全部"], ["on", "已开启"], ["off", "已关闭"]].map(([value, text]) =>
+        h(Button, { key: value, "aria-pressed": filter === value, onClick: () => setFilter(value) }, text)),
+      h("span", { className: "msr-muted" }, "普通对话启用")),
     results.length > 0 ? h("div", { className: "msr-list" }, results.map(item => {
       const restrictionId = allowance ? `msr-model-allowance-${item.id}` : undefined;
-      return h("button", { key: item.id, className: "msr-resource", type: "button", disabled: status !== "ready",
+      const closed = item.preference?.enabled === false;
+      return h("article", { key: item.id, className: "msr-resource-row" },
+        h("button", { className: "msr-resource", type: "button", disabled: status !== "ready",
         "aria-label": `查看${item.name}详情`, "aria-describedby": restrictionId, onClick: event => open(item, event.currentTarget) },
         h("span", { className: "msr-resource-icon" }, h(ResourceIcon, { name: item.kind })),
         h("span", { className: "msr-resource-text" }, h("span", { className: "msr-resource-title" }, h("strong", null, item.name),
-          item.kind !== "model" && h(Tag, null, `v${item.number}`), item.access === "agent"
+          item.kind !== "model" && h(Tag, null, `${item.kind === "knowledge" ? "绑定 " : ""}v${item.number}`), item.access === "agent"
             ? h(Tag, null, "Agent 固定依赖") : !item.current && h(Tag, null, "历史版本")),
           h("span", { className: "msr-description" }, item.description || (item.kind === "model" &&
             [["工具调用", item.supportsTools], ["图片输入", item.supportsImages]].filter(([, enabled]) => enabled).map(([name]) => `支持${name}`).join(" · "))),
           h("span", { className: "msr-resource-meta" }, item.kind === "mcp" && Number.isFinite(item.toolCount)
             ? `${quantity(item.toolCount)} 个已发布工具` : item.kind === "agent" && Number.isFinite(item.skillCount) && Number.isFinite(item.mcpCount)
-              ? `${quantity(item.skillCount)} 个 Skill · ${quantity(item.mcpCount)} 个 MCP`
+              ? `${quantity(item.skillCount)} 个 Skill · ${quantity(item.mcpCount)} 个 MCP${item.knowledgeCount ? ` · ${quantity(item.knowledgeCount)} 个知识库` : ""}`
+              : item.kind === "knowledge" ? "只读检索 · 资料随知识库更新"
               : `${item.key}${Number.isFinite(item.contextWindow) ? ` · ${compactQuantity(item.contextWindow)} 上下文` : ""}`)),
-        h("span", { className: "msr-row-state", id: restrictionId }, h(Status, { tone: allowance ? "error" : status === "ready" ? "success" : "warning" },
+        !item.preference && h("span", { className: "msr-row-state", id: restrictionId }, h(Status, { tone: allowance ? "error" : status === "ready" ? "success" : "warning" },
           allowance || (status !== "ready" ? "状态未知" : item.kind === "model" ? "已授权" : item.current ? "当前发布" : "固定历史版本")),
-          allowance && h("span", { className: "msr-muted" }, "仍可查看详情")),
-        h(ResourceIcon, { name: "next", size: 15 }));
+          allowance && h("span", { className: "msr-muted" }, "仍可查看详情"))),
+        h("div", { className: "msr-resource-actions" }, item.preference &&
+          h(ResourcePreference, { item, snapshot, compact: true, change: changePreference }),
+          h(Button, { className: "msr-row-detail", icon: "next", "aria-label": `查看${item.name}详情`, disabled: status !== "ready",
+            onClick: event => open(item, event.currentTarget) })),
+        closed && item.usedByAgents?.length > 0 && h("div", { className: "msr-agent-usage" }, "仍供 Agent 使用：",
+          ...item.usedByAgents.map(agent => h(Button, { key: agent.versionId, disabled: status !== "ready",
+            onClick: event => open(agent, event.currentTarget) }, `${agent.name} · v${agent.number}`))));
     }))
       : h(Placeholder, { title: term ? "没有匹配的资源" : "此分类暂无可访问资源",
-        message: term ? "尝试其他名称、标识或用途。" : "当前组织尚未向你开放此类资源。",
-        action: term ? "清空搜索" : !refreshing && "重试", onAction: term ? () => setQuery("") : refresh }),
+        message: term ? "尝试其他名称、标识或用途。" : filter !== "all" ? "可以切换到全部查看。" : "当前组织尚未向你开放此类资源。",
+        action: term ? "清空搜索" : filter !== "all" ? "查看全部" : !refreshing && "重试", onAction: term ? () => setQuery("") : filter !== "all" ? () => setFilter("all") : refresh }),
     h("div", { className: "msr-list-count" }, h("span", { "aria-live": "polite" }, `${term ? `${results.length} / ` : ""}${items.length} 个可访问资源`),
-      h("span", null, "授权范围：当前工作台组织")));
+      h("span", null, "当前工作台组织 · 设置仅影响本人")));
 }
 
 function DetailFields({ fields }) {
@@ -281,13 +305,15 @@ function McpDetail({ tools }) {
 function AgentDetail({ detail, catalog, openDependency }) {
   return h("div", null,
     h("section", { className: "msr-detail-section" }, h("h3", null, "固定资源依赖"),
-      h("p", { className: "msr-muted" }, "依赖使用发布时的版本。模型沿用原生会话选择。"), detail.dependencies.length === 0
+      h("p", { className: "msr-muted" }, "依赖使用发布时的版本，不受普通对话开关影响。模型沿用原生会话选择。"), detail.dependencies.length === 0
       ? h("p", { className: "msr-muted" }, "此版本没有固定资源依赖。") : detail.dependencies.map(dep => {
-        const available = catalog.resources.some(item => item.id === dep.id && item.versions.some(version => version.versionId === dep.versionId));
+        const resource = catalog.resources.find(item => item.id === dep.id && item.versions.some(version => version.versionId === dep.versionId));
+        const available = !!resource;
         return h(Button, { className: "msr-dependency", key: `${dep.id}:${dep.versionId}`, icon: dep.kind, disabled: !available,
           onClick: () => openDependency(dep.id, dep.versionId) },
           h(Tag, { className: "msr-dependency-kind" }, kindLabel[dep.kind]),
-          h("span", { className: "msr-dependency-name" }, dep.name),
+          h("span", { className: "msr-dependency-name" }, dep.name, resource?.preference?.enabled === false &&
+            h("span", { className: "msr-muted" }, "普通对话已关闭 · 此 Agent 仍可用")),
           h(Tag, { className: "msr-dependency-version" }, `v${dep.number}`));
       })),
     h("section", { className: "msr-detail-section" }, h("h3", null, "Agent 指令"),
@@ -330,6 +356,7 @@ function DetailDialog({ snapshot, viewer, launcher, fallback }) {
     model: () => h(ModelDetail, { model: detail.model, quota: snapshot.usage?.quota }),
     skill: () => h(SkillDetail, { key: version.versionId, files: detail.files, snapshot, select: viewer.openFile }),
     mcp: () => h(McpDetail, { tools: detail.tools }),
+    knowledge: () => h(KnowledgeDetail),
     agent: () => h(AgentDetail, { detail, catalog: snapshot.catalog, openDependency: viewer.openDependency }),
   };
   return h("dialog", { ref: dialog, className: "ms-dsh-resource-dialog", role: open ? "dialog" : undefined,
@@ -341,13 +368,16 @@ function DetailDialog({ snapshot, viewer, launcher, fallback }) {
       if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) viewer.close();
     } }, open && h("div", { className: "msr-dialog-frame" },
     h("div", { className: "msr-dialog-top" }, previousName ? h(Button, { icon: "back", onClick: viewer.back }, `返回 ${previousName}`)
-      : h("span", { className: "msr-muted" }, "资源详情 · 只读"),
+      : h("span", { className: "msr-muted" }, "资源详情"),
     h(Button, { className: "msr-icon-button", icon: "close", "aria-label": "关闭详情", onClick: viewer.close })),
     h("div", { className: "msr-dialog-content", ref: content },
       h("div", { className: "msr-detail-heading" }, h("span", { className: "msr-resource-icon" }, h(ResourceIcon, { name: resource.kind, size: 22 })),
         h("div", null, h("h2", { id: headingId, tabIndex: -1, ref: heading }, version.name), h("p", { className: "msr-muted" },
           `${kindLabel[resource.kind]} · v${version.number} · ${version.current ? "当前发布" : "历史版本"}`))),
       description && h("p", { className: "msr-description" }, description),
+      version.current && resource.preference && h(ResourcePreference, { item: resource, snapshot, change: viewer.setPreference }),
+      snapshot.preferenceError && h(Notice, { tone: "error" }, snapshot.preferenceError),
+      snapshot.preferenceNotice && h("p", { className: "msr-muted", role: "status" }, snapshot.preferenceNotice),
       resource.versions.length > 1 && h("div", { className: "msr-version-controls" }, h("label", { className: "msr-version" },
           h("span", null, "查看版本"), h("select", { value: version.versionId, onChange: event => viewer.openVersion(event.target.value) },
             resource.versions.map(item => h("option", { value: item.versionId, key: item.versionId }, `v${item.number} · ${item.current ? "当前发布" : "历史版本"}`)))),
@@ -355,14 +385,19 @@ function DetailDialog({ snapshot, viewer, launcher, fallback }) {
       resource.kind !== "model" && h("section", { className: "msr-detail-section" }, h("h3", null, "基本信息"),
         h(DetailFields, { fields: [["资源标识", resource.key], ["资源来源", `Mothership · ${snapshot.catalog.context.organizationName}`],
           ["查看版本", `v${version.number} · ${version.current ? "当前发布" : "历史版本"}`],
-          ["使用范围", (resource.kind === "skill" || resource.kind === "mcp") && !version.current ? "Agent 固定依赖" : "组织授权目录"]] })),
+          ["使用范围", ["skill", "mcp", "knowledge"].includes(resource.kind) && !version.current ? "Agent 固定依赖" : "组织授权目录"]] })),
       snapshot.detailStatus === "loading" && h(Placeholder, { title: "正在读取详情…" }),
       snapshot.detailStatus === "error" && h(Placeholder, { title: "详情暂时无法读取", action: "重试详情", onAction: viewer.retryDetail }),
       detail && bodies[detail.resource.kind](),
-      h("p", { className: "msr-detail-footer" }, h(ResourceIcon, { name: "shield", size: 14 }), "由 Mothership 管理 · 本页不会修改资源或会话"))));
+      resource.usedByAgents?.length > 0 && h("section", { className: "msr-detail-section" }, h("h3", null, "使用此资源的 Agent"),
+        h("p", { className: "msr-muted" }, "这些 Agent 按固定配置加载，不受普通对话开关影响。"),
+        ...resource.usedByAgents.map(agent => h(Button, { key: agent.versionId, className: "msr-dependency", icon: "agent",
+          disabled: snapshot.status !== "ready", onClick: () => viewer.openDependency(agent.id, agent.versionId) },
+          h("span", { className: "msr-dependency-name" }, agent.name), h(Tag, { className: "msr-dependency-version" }, `v${agent.number}`)))),
+      h("p", { className: "msr-detail-footer" }, h(ResourceIcon, { name: "shield", size: 14 }), "资源配置由 Mothership 管理；开关仅保存本人的普通对话偏好。"))));
 }
 
-/** Renders the read-only panel within the native DSH main slot. */
+/** Renders authorized resources, personal loading choices and usage within the native DSH main slot. */
 export function ResourcePanel({ viewer, navigation, leave }) {
   const snapshot = useSyncExternalStore(viewer.subscribe, viewer.getSnapshot);
   const [categoryId, changeCategory] = useState(navigation.category);
@@ -405,19 +440,21 @@ export function ResourcePanel({ viewer, navigation, leave }) {
   h("div", { className: "msr-page" },
     h("header", { className: "msr-top" }, h("div", null, h("p", { className: "msr-eyebrow" }, "MOTHERSHIP"),
       h("h1", { ref: fallback, tabIndex: -1 }, "资源与用量"),
-      h("p", { className: "msr-intro" }, "查看为你开放的资源，了解个人模型额度与使用情况。")),
+      h("p", { className: "msr-intro" }, "查看企业资源，选择普通对话中启用的能力。")),
     h("div", { className: "msr-refresh-controls" }, h("span", { className: "msr-muted", role: "status" }, refreshing ? "正在刷新…"
       : catalog ? `目录更新于 ${dateText(time, catalog.updatedAt)}（上海时间）` : ""), status !== "denied" &&
       h(Button, { icon: "refresh", className: "msr-refresh", "aria-label": "刷新资源与用量", onClick: viewer.refresh, disabled: refreshing }))),
     status === "stale" && h(Notice, null, "暂时无法复核目录，以下为上次结果。复核成功后可查看详情。"),
     snapshot.notice === "revoked" && h(Notice, null, "此资源版本已不可访问。"),
+    snapshot.preferenceError && h(Notice, { tone: "error" }, snapshot.preferenceError),
+    snapshot.preferenceNotice && h("p", { className: "msr-preference-notice", role: "status" }, snapshot.preferenceNotice),
     status === "denied" ? h(Placeholder, { title: "工作台访问已失效", message: "请返回 Mothership 控制台，重新进入工作台。" })
       : status === "unavailable" ? h(Placeholder, { title: "请从 Mothership 进入工作台", message: "资源和个人用量通过 Mothership 工作台提供。" })
         : h("div", null, h(ResourceTabs, { category: categoryId, id, catalog, select: selectCategory }),
           h("div", { id: `${id}-content`, role: "tabpanel", "aria-labelledby": `${id}-${categoryId}`, "aria-busy": !catalog && status === "loading" },
             catalog ? h("div", null, categoryId === "model" && h(Usage, { snapshot, expanded: breakdown,
               toggle: () => { navigation.breakdown = !breakdown; changeBreakdown(!breakdown); }, retry: viewer.refreshUsage }),
-            h(ResourceList, { category, snapshot, query, setQuery, open, refresh: viewer.refresh }))
+            h(ResourceList, { key: category.id, category, snapshot, query, setQuery, open, refresh: viewer.refresh, changePreference: viewer.setPreference }))
               : status === "offline" ? h(Placeholder, { title: "暂时无法读取资源与用量", message: "连接恢复后可继续查看。" })
                 : h(Loading))),
   h("p", { className: "msr-page-foot" }, h(ResourceIcon, { name: "shield", size: 14 }),

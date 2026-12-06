@@ -6,6 +6,7 @@ const skill = {
   id: "036ba82f-9630-462a-8fbf-46e82919e721", kind: "skill", key: "probe-skill", name: "探针 Skill",
   description: "测试用", versionId: "399c3e0d-ecbb-47bb-adac-541d77c75062", number: 2, current: true, access: "direct",
   versions: [{ versionId: "399c3e0d-ecbb-47bb-adac-541d77c75062", number: 2, name: "探针 Skill", current: true }],
+  preference: { enabled: true, revision: 0 },
 };
 const catalog = { context: { workspaceId: "workspace-a", organizationId: "org-a", organizationName: "组织 A", accountName: "成员 A" },
   leaseMs: 30_000, updatedAt: "2026-12-01T08:00:00Z", resources: [skill] };
@@ -24,7 +25,7 @@ function fixture({ truncateDelay = false } = {}) {
   const queue = [];
   const read = type => (args, signal) => new Promise((resolve, reject) => queue.push({ type, args, signal, resolve, reject }));
   const viewer = createResourceViewerState({
-    api: { catalog: read("catalog"), usage: read("usage"), detail: read("detail"), file: read("file") },
+    api: { catalog: read("catalog"), usage: read("usage"), detail: read("detail"), file: read("file"), preference: read("preference") },
     now: () => now,
     setTimer(callback, delay) {
       const id = ++nextTimer;
@@ -60,6 +61,81 @@ function fixture({ truncateDelay = false } = {}) {
     },
   };
 }
+
+test("a saved ordinary preference survives an older catalog response without renewing its display lease", async () => {
+  const f = fixture();
+  await f.start();
+  f.viewer.refresh();
+  const oldCatalog = f.readNext("catalog");
+  f.viewer.setPreference(skill.id, false);
+  const write = f.readNext("preference");
+  expect(write.args).toMatchObject({ id: skill.id, enabled: false, revision: 0 });
+  expect(f.viewer.getSnapshot().preferencePending).toBe(skill.id);
+  expect(f.viewer.getSnapshot().catalog.resources[0].preference.enabled).toBe(true);
+  write.resolve({ id: skill.id, preference: { enabled: false, revision: 1 } });
+  await Promise.resolve();
+  oldCatalog.resolve(catalog);
+  await Promise.resolve();
+  expect(f.viewer.getSnapshot().catalog.resources[0].preference).toEqual({ enabled: false, revision: 1 });
+  expect(f.viewer.getSnapshot().preferencePending).toBeNull();
+  f.elapseWithoutTimers(30_001);
+  expect(f.viewer.getSnapshot().catalog).toBeNull();
+});
+
+test("a failed save preserves the preference and a late write cannot cross a disconnected workspace", async () => {
+  const f = fixture();
+  await f.start();
+  f.viewer.setPreference(skill.id, false);
+  f.readNext("preference").reject({ status: 503 });
+  await Promise.resolve();
+  expect(f.viewer.getSnapshot().catalog.resources[0].preference.enabled).toBe(true);
+  expect(f.viewer.getSnapshot().preferenceError).toBeTruthy();
+  f.viewer.setPreference(skill.id, false);
+  const pending = f.readNext("preference");
+  f.viewer.setConnection("generation");
+  pending.resolve({ id: skill.id, preference: { enabled: false, revision: 1 } });
+  await Promise.resolve();
+  expect(f.viewer.getSnapshot().catalog).toBeNull();
+  expect(f.viewer.getSnapshot().preferencePending).toBeNull();
+});
+
+test("a preference conflict refreshes authoritative choices instead of applying the attempted value", async () => {
+  const f = fixture();
+  await f.start();
+  f.viewer.setPreference(skill.id, false);
+  f.readNext("preference").reject({ status: 409 });
+  await Promise.resolve();
+  expect(f.viewer.getSnapshot().catalog.resources[0].preference.enabled).toBe(true);
+  expect(f.readNext("catalog").signal.aborted).toBe(false);
+});
+
+test("knowledge catalogs and exact Agent knowledge dependencies pass the browser contract", async () => {
+  const knowledge = { ...skill, kind: "knowledge", files: undefined };
+  const agent = { ...skill, kind: "agent", preference: undefined };
+  const api = createResourceViewerApi(async path => Response.json(path.endsWith("/catalog")
+    ? { ...catalog, resources: [knowledge, agent] }
+    : { resource: agent, version: skill.versions[0], instructions: "", dependencies: [{ id: skill.id, kind: "knowledge",
+      name: skill.name, versionId: skill.versionId, number: 2 }] }));
+  expect((await api.catalog()).resources[0].kind).toBe("knowledge");
+  expect((await api.detail({ id: skill.id, versionId: skill.versionId })).dependencies[0].kind).toBe("knowledge");
+});
+
+test("preference API sends only the boolean and revision using the browser binding, and rejects a mismatched reply", async () => {
+  let responseBinding = "view-a";
+  const api = createResourceViewerApi(async (path, options) => {
+    expect(path).toBe(`/_mothership/resources/items/${skill.id}/preference`);
+    expect(options.method).toBe("PATCH");
+    expect(options.credentials).toBe("same-origin");
+    expect(options.headers["X-Mothership-Resource-Binding"]).toBe("view-a");
+    expect(JSON.parse(options.body)).toEqual({ enabled: false, revision: 0 });
+    return Response.json({ id: skill.id, preference: { enabled: false, revision: 1 } },
+      { headers: { "X-Mothership-Resource-Binding": responseBinding } });
+  });
+  const item = { id: skill.id, enabled: false, revision: 0, binding: "view-a" };
+  expect((await api.preference(item)).preference.enabled).toBe(false);
+  responseBinding = "view-b";
+  await expect(api.preference(item)).rejects.toEqual({ status: 401 });
+});
 
 test("checks the catalog every 15 seconds and expires a leased result even when refresh hangs", async () => {
   const f = fixture();
