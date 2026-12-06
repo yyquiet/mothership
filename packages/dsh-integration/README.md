@@ -87,6 +87,8 @@ cmp /tmp/mothership-plugin-image-catalog.json packages/dsh-integration/plugin-im
 
 仅在专属一次性探针容器中设置 `MOTHERSHIP_TEST_DISPOSABLE=1` 后，可运行 `node /probe/runtime-plugin-market.mjs --author-projects`，通过真实 Plugin Manager 本地安装和 Author Remote，检查 home／workspace 中文嵌套项目的选择、发布文件预览，以及未声明兼容范围时默认当前精确版本并保留源清单。该模式使用容器的 `/data/home`、`/data/workspace`，不能在成员工作台上运行。
 
+投稿检查保留拦截，并区分不受当前规范支持的加载方式、缺失文件、未声明或未随包交付的依赖、版本不匹配及不可用的宿主／Client 模块。检查器只返回已知规则、安全包内文件位置和模块引用，平台 HTTP 与原生 Host Remote 传递同一诊断；页面显示原因和修复建议，可「复制诊断与修复说明」交给 DSH 修改，构建后对同一项目「重新检查」。复制不可用时提供可选中文本。每次显示首个已发现问题，重检重新读取实际文件，不自动提交或安装。
+
 ## 外观插件
 
 外观插件 `@mothership/dsh-appearance` 从 `@mothership/ui` 的公开主题和品牌数据构建，经 DSH 原生客户端模块加载。主题服务覆盖配色和基础几何，具名插槽替换侧栏及首页标识，`data-slot` 限定侧栏文字与交互色；不修改 DSH 包文件，不另建会话界面，不移动原生折叠按钮。浅色使用暖白主区、白色面板；深色复用控制台的炭灰主区、灰色面板和输入区，侧栏均保持深绿。浏览器沿用 DSH 保存的浅色、深色或系统偏好，原生代码和终端维持对应模式的专用配色。卸载插件撤回颜色覆盖、局部样式、品牌和 favicon。首屏通过官方 `webserver/index-inject` 扩展事件衔接主题及加载屏，控制层网关不改写 HTML。

@@ -1,4 +1,5 @@
 import { createElement as h } from "react";
+import { publicPluginDiagnostic } from "@mothership/plugins/diagnostics";
 import { dshPluginAuthorMethod } from "../../contracts.ts";
 import { createMarketApi } from "./api.mjs";
 import { createInstallActions } from "./install-actions.mjs";
@@ -82,7 +83,7 @@ export function apply(ctx) {
       signal?.throwIfAborted();
       if (!reply.ok) throw new Error("Host unavailable");
       if (reply.value.error)
-        throw { code: reply.value.error, status: reply.value.status, location: reply.value.location };
+        throw { code: reply.value.error, status: reply.value.status, location: reply.value.location, diagnostic: publicPluginDiagnostic(reply.value.diagnostic) };
       return reply.value.ok;
     } catch (error) {
       const status = /: HTTP (401|403)$/.exec(error?.message)?.[1];

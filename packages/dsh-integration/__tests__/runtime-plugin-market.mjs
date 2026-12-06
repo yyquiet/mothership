@@ -177,7 +177,12 @@ try {
       await writeFile(join(project, "package.json"), JSON.stringify(manifest));
       assert.equal((await author("preview", { projectId: id })).ok?.dshRange, "0.2.2-rc.5");
       assert.equal(JSON.parse(await readFile(join(project, "package.json"), "utf8")).engines, undefined);
+      await writeFile(join(project, "host.mjs"), "export const load = name =>\nimport(name);");
+      const rejection = await author("preview", { projectId: id });
+      assert.equal(rejection.error, "open-dependency");
+      assert.deepEqual(rejection.diagnostic, { rule: "dynamic-module-request", file: "host.mjs", line: 2, column: 1 });
       console.log("PASS native local developer bundle in " + area + ": installed -> selected -> exact file preview; default current DSH compatibility preserves source.");
+      console.log("PASS native Author Remote preserves refusal and the exact safe module diagnostic.");
     }
   }
   if (receiptRetry) {

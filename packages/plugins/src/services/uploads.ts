@@ -208,7 +208,7 @@ export function uploadService(
       if (stored.failure() || signal.aborted) throw new SubmissionError(503, "storage-unavailable");
       if (error instanceof PluginInspectionError || error instanceof SubmissionError) {
         await repo.invalidate(id);
-        if (error instanceof PluginInspectionError) throw new SubmissionError(422, error.code, error.location);
+        if (error instanceof PluginInspectionError) throw new SubmissionError(422, error.code, error.location, error.diagnostic);
       }
       throw error;
     } finally {

@@ -7,6 +7,7 @@
     ".": "./src/index.ts",
     "./web": "./web/index.tsx",
     "./contracts": "./contracts.ts",
+    "./diagnostics": "./diagnostics.ts",
     "./db": "./db/schema.ts",
     "./testing": "./src/__tests__/testing.ts",
     "./version": "./src/services/version.ts",

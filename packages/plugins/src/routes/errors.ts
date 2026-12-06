@@ -4,7 +4,7 @@ import { SubmissionError } from "../services/submission-types";
 export function errorResponse(error: unknown) {
   const failure = error instanceof SubmissionError ? error : new SubmissionError(503, "submission-service-unavailable");
   return Response.json(
-    { code: failure.code, location: failure.location },
+    { code: failure.code, location: failure.location, diagnostic: failure.diagnostic },
     { status: failure.status, headers: { "Cache-Control": "no-store" } },
   );
 }

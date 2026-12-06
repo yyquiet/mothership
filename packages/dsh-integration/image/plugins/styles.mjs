@@ -20,6 +20,20 @@ export const marketStyles = `
 .ms-plugin-market input:disabled,.ms-plugin-market textarea:disabled { opacity:.7; }
 .ms-plugin-market small,.ms-plugin-market .mp-package,.ms-plugin-market .mp-help { color:var(--ms-muted,var(--dsw-alias-label-secondary)); font-size:12px; font-weight:400; }
 .ms-plugin-market .mp-mono,.ms-plugin-market .mp-hash { font-family:ui-monospace,monospace; }
+.ms-plugin-market .mp-diagnostic { margin-top:20px; padding:18px; border:1px solid var(--ms-border,var(--dsw-alias-border-l3)); border-radius:10px; background:var(--ms-warning-bg,var(--dsw-alias-bg-layer-2)); }
+.ms-plugin-market .mp-diagnostic-title,.ms-plugin-market .mp-diagnostic-meta,.ms-plugin-market .mp-diagnostic-actions { display:flex; align-items:center; gap:10px; }
+.ms-plugin-market .mp-diagnostic-title { align-items:flex-start; }
+.ms-plugin-market .mp-diagnostic .mp-diagnostic-title h3 { margin:0; font-size:16px; }
+.ms-plugin-market .mp-diagnostic-title>svg { color:var(--ms-warning,var(--dsw-alias-label-secondary)); flex-shrink:0; margin-top:3px; }
+.ms-plugin-market .mp-diagnostic-meta { flex-wrap:wrap; margin-block:12px; font-size:12px; }
+.ms-plugin-market .mp-diagnostic-meta>span { color:var(--ms-muted,var(--dsw-alias-label-secondary)); }
+.ms-plugin-market .mp-diagnostic-meta code { min-width:0; overflow-wrap:anywhere; }
+.ms-plugin-market .mp-diagnostic-label { display:block; margin-top:14px; }
+.ms-plugin-market .mp-diagnostic ol { margin:8px 0 16px; padding-left:20px; }
+.ms-plugin-market .mp-diagnostic li+li { margin-top:6px; }
+.ms-plugin-market .mp-diagnostic-actions { flex-wrap:wrap; }
+.ms-plugin-market .mp-diagnostic-manual { display:grid; gap:8px; margin-top:14px; font-size:12px; }
+.ms-plugin-market .mp-diagnostic-manual textarea { width:100%; font-size:12px; }
 .ms-plugin-market .mp-tools,.ms-plugin-market .mp-foot,.ms-plugin-market .mp-heading,.ms-plugin-market .mp-record,.ms-plugin-market.mp-installed { display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
 .ms-plugin-market .mp-tools>label,.ms-plugin-market .mp-tools>h3,.ms-plugin-market .mp-foot>span { margin-inline-end:auto; }
 .ms-plugin-market .mp-tools { margin-block:12px 20px; }

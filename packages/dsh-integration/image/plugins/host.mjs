@@ -1,4 +1,5 @@
 import { publicPluginLocation } from "@mothership/plugins/sensitive-path";
+import { publicPluginDiagnostic } from "@mothership/plugins/diagnostics";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { createPackager } from "../plugin-packager.mjs";
 
@@ -79,6 +80,7 @@ class AuthorHost extends TypertRemoteService {
         location:
           classifications.has(code) && code !== "sensitive-file" ? publicPluginLocation(error.location) : undefined,
         status: Number.isInteger(error?.status) ? error.status : undefined,
+        diagnostic: classifications.has(code) && code !== "sensitive-file" ? publicPluginDiagnostic(error.diagnostic) : undefined,
       };
     } finally {
       this.jobs.delete(input.requestId);

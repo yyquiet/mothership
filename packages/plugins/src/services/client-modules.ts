@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import { parse, type Expression, type Node, type ObjectExpression, type Property } from "acorn";
 import { simple } from "acorn-walk";
 import { analyze } from "eslint-scope";
-import { reject, type ArchiveIndex, type PluginCompatibility } from "./inspection-types";
+import { diagnosticAt, reject, type ArchiveIndex, type PluginCompatibility } from "./inspection-types";
 import { localFile, object, type PackageInfo } from "./package-index";
 
 const stripClient = (name: string) => (name.endsWith("/client") ? name.slice(0, -7) : name);
@@ -42,10 +42,12 @@ function isRegistration(callee: Node, globalReferences: Set<object>) {
 }
 
 /** Resolve the registration factory's lexical first parameter, including minified parameter names and inner closures. */
-function requests(bytes: Buffer, owner: string, chunk?: string) {
+function requests(bytes: Buffer, owner: string, file: string, chunk?: string) {
   let ast, scopes;
+  let contents: string;
   try {
-    ast = parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes), {
+    contents = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    ast = parse(contents, {
       sourceType: "script",
       ecmaVersion: "latest",
       ranges: true,
@@ -66,13 +68,13 @@ function requests(bytes: Buffer, owner: string, chunk?: string) {
   simple(ast, {
     CallExpression(call) {
       if (freeRequire.has(call.callee.type === "MemberExpression" ? call.callee.object : call.callee))
-        reject("open-dependency");
+        reject("open-dependency", file, diagnosticAt("unsupported-module-loader", file, contents, call.start));
       if (!isRegistration(call.callee, globalReferences)) return;
       if (call.arguments.length !== 1 || call.arguments[0]?.type !== "ObjectExpression") reject("missing-entry");
       registrations.push(call.arguments[0]);
     },
-    ImportExpression() {
-      reject("open-dependency");
+    ImportExpression(node) {
+      reject("open-dependency", file, diagnosticAt("client-native-import", file, contents, node.start));
     },
   });
   if (registrations.length !== 1) reject("missing-entry");
@@ -97,11 +99,12 @@ function requests(bytes: Buffer, owner: string, chunk?: string) {
   if (factory?.type !== "FunctionExpression" && factory?.type !== "ArrowFunctionExpression") reject("missing-entry");
   const parameter = factory.params[0];
   if (!parameter) return [];
-  if (parameter.type !== "Identifier") reject("open-dependency");
+  if (parameter.type !== "Identifier")
+    reject("open-dependency", file, diagnosticAt("unsupported-module-loader", file, contents, parameter.start));
   const variable = scopes.acquire(factory as Parameters<typeof scopes.acquire>[0], true)?.set.get(parameter.name);
-  if (!variable) reject("open-dependency");
+  if (!variable) reject("open-dependency", file, diagnosticAt("unsupported-module-loader", file, contents, parameter.start));
   const refs = new Set<object>(variable.references.map((r) => r.identifier));
-  const found: { request: string; async: boolean }[] = [];
+  const found: { request: string; async: boolean; start: number }[] = [];
   simple(factory.body, {
     CallExpression(call) {
       const callee = call.callee;
@@ -116,14 +119,19 @@ function requests(bytes: Buffer, owner: string, chunk?: string) {
             : undefined
         : undefined;
       if (method === "asset") return;
-      if (member && method !== "async") reject("open-dependency");
+      if (member && method !== "async")
+        reject("open-dependency", file, diagnosticAt("unsupported-module-loader", file, contents, call.start));
       const request = literal(call.arguments[0]);
-      if (!request || call.arguments.length !== 1) reject("open-dependency");
-      found.push({ request, async: method === "async" });
+      if (!request || call.arguments.length !== 1)
+        reject("open-dependency", file, diagnosticAt("dynamic-module-request", file, contents, call.start));
+      found.push({ request, async: method === "async", start: call.start });
     },
   });
   // Passing the loader as arbitrary data leaves the module edges indeterminate.
-  if (refs.size) reject("open-dependency");
+  if (refs.size) {
+    const first = refs.values().next().value as Node;
+    reject("open-dependency", file, diagnosticAt("unsupported-module-loader", file, contents, first.start));
+  }
   return found;
 }
 
@@ -172,7 +180,7 @@ export function inspectClients(
         declarations !== undefined &&
         (!Array.isArray(declarations) || declarations.some((n) => typeof n !== "string" || !offer(n)))
       )
-        reject("open-dependency");
+        reject("open-dependency", "package.json", { rule: "client-module-unavailable", file: posix.join(pkg.root, "package.json"), reference: Array.isArray(declarations) ? declarations.find(n => typeof n === "string" && !offer(n)) : undefined });
       if (Array.isArray(declarations))
         for (const dep of declarations) {
           const id = stripClient(dep);
@@ -189,15 +197,17 @@ export function inspectClients(
       const [path, chunk] = pending.pop()!;
       if (visited.has(path)) continue;
       visited.add(path);
-      for (const edge of requests(files.get(path)!.bytes, pkg.name, chunk)) {
+      const bytes = files.get(path)!.bytes;
+      for (const edge of requests(bytes, pkg.name, path, chunk)) {
         if (edge.async && edge.request.startsWith("./")) {
           const file = edge.request.slice(2);
-          if (!chunkName.test(file) || file.startsWith("client.node.")) reject("open-dependency");
+          if (!chunkName.test(file) || file.startsWith("client.node."))
+            reject("open-dependency", path, diagnosticAt("client-module-unavailable", path, bytes.toString("utf8"), edge.start, edge.request));
           pending.push([localFile(files, posix.dirname(entry), file), file]);
         } else if (
           edge.async ? !provided(edge.request) : !seed.has(edge.request) && !arrived.has(stripClient(edge.request))
         )
-          reject("open-dependency");
+          reject("open-dependency", path, diagnosticAt("client-module-unavailable", path, bytes.toString("utf8"), edge.start, edge.request));
       }
     }
   }

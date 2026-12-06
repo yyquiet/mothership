@@ -1,10 +1,12 @@
 import { publicPluginLocation } from "@mothership/plugins/sensitive-path";
+import { describePluginDiagnostic } from "@mothership/plugins/diagnostics";
 import { createElement as h, useLayoutEffect, useRef, useState } from "react";
 import { comparePluginVersions } from "@mothership/plugins/version";
 import { Button, Dialog, Empty, Notice } from "../view.mjs";
 import { ResourceIcon } from "../../resources/view.mjs";
 import { formatPluginSize } from "../format.mjs";
 import { createSubmissionAttempt, settleHiddenAuthorAttempt } from "../author-attempt.mjs";
+import { AuthorDiagnostic } from "./author-diagnostic.mjs";
 
 const errors = {
   "maintainer-required": "此包已登记，当前账号无权投稿。",
@@ -16,7 +18,7 @@ const errors = {
   "sensitive-file": "项目含有秘密配置，请移除后重新检查。",
   "missing-entry": "找不到构建入口，请先在工作台完成构建。",
   "install-script": "包需要安装脚本，请提供已构建的插件。",
-  "open-dependency": "运行依赖未随包交付，请检查依赖清单。",
+  "open-dependency": "运行依赖或模块加载方式未通过分发检查，请核对依赖声明和加载方式。",
   "dsh-version": "请在 package.json 的 engines.dsh 中声明包含当前 DSH 的兼容版本范围。",
   reserved: "该包名或配置行由工作台保留。",
   manifest: "原生 bundle 声明或依赖清单无效。",
@@ -74,6 +76,8 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
   const [chosen, choose] = useState(saved.chosen ?? null),
     [projects, list] = useState([]),
     [candidate, inspect] = useState(null);
+  const [selectedProject, selectProject] = useState(null);
+  const [diagnostic, setDiagnostic] = useState(null);
   const [name, setName] = useState(saved.name ?? draftRecord?.name ?? ""),
     [notes, setNotes] = useState(saved.notes ?? draftRecord?.notes ?? "");
   const pending = chosen && records.find((row) => row.status === "pending" && row.packageName === chosen.packageName);
@@ -87,12 +91,16 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
   const [dialog, show] = useState(saved.attempt ? "progress" : null),
     [discard, askDiscard] = useState(false),
     [busy, working] = useState(false);
-  const [error, report] = useState(
+  const [error, setError] = useState(
       saved.attempt
         ? "上次投稿结果待确认，请重试。 " + saved.attempt.stage + " · 投稿编号 " + saved.attempt.operationId
         : "",
     ),
     [progress, step] = useState("");
+  function report(text) {
+    setError(text);
+    setDiagnostic(null);
+  }
   const request = useRef(null),
     attempt = useRef(saved.attempt),
     namedPackage = useRef(saved.chosen?.packageName ?? draftRecord?.packageName);
@@ -145,6 +153,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
               (location ? " 位置：" + location : "") +
               (attempt.current ? " " + attempt.current.stage + " · 投稿编号 " + attempt.current.operationId : ""),
           );
+          setDiagnostic(describePluginDiagnostic(e) ?? null);
         }
         if (attempt.current && [410, 422].includes(e?.status)) {
           attempt.current = null;
@@ -161,6 +170,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
   function openPicker() {
     show("picker");
     inspect(chosen);
+    selectProject(chosen?.projectId ?? null);
     void action(async (signal) => {
       const [rows, policy] = await Promise.all([remote("projects", {}, signal), remote("limits", {}, signal)]);
       signal.throwIfAborted();
@@ -179,6 +189,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
     }
   }
   function checkProject(id) {
+    selectProject(id);
     inspect(null);
     void action(async (signal) => {
       const next = await remote("preview", { projectId: id }, signal);
@@ -254,6 +265,13 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
     });
   }
   const shown = pending ?? chosen;
+  const errorView = recheck => diagnostic
+    ? h(AuthorDiagnostic, { key: diagnostic.copyText, value: diagnostic, busy, recheck })
+    : error && h("p", { role: "alert" }, error);
+  const recheckChosen = chosen && !attempt.current ? () => {
+    show("picker");
+    checkProject(chosen.projectId);
+  } : undefined;
   return h(
     "div",
     { className: "mp-author" },
@@ -385,7 +403,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
             ),
             h("p", null, "✓ 原生 bundle 与兼容声明\n✓ 运行依赖已随包\n✓ 无需执行安装脚本"),
           ),
-        error && h("p", { role: "alert" }, error),
+        errorView(selectedProject ? () => checkProject(selectedProject) : undefined),
         discard &&
           h(
             Dialog,
@@ -441,7 +459,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
         h("strong", null, name, " v", chosen.packageVersion),
         h("p", null, notes),
         h("p", null, "提交后包、依赖和更新说明冻结，修改需要撤回后重新投稿。"),
-        error && h("p", { role: "alert" }, error),
+        errorView(recheckChosen),
       ),
     dialog === "progress" &&
       h(
@@ -457,7 +475,7 @@ function EditableAuthorForm({ api, remote, records, onSubmitted, onAbandoned, on
           ],
         },
         h("p", { role: "status" }, progress),
-        error && h("p", { role: "alert" }, error),
+        errorView(recheckChosen),
       ),
   );
 }

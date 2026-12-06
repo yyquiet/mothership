@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { defaultArchiveLimits, inspectPluginArchive, validName, validVersion } from "@mothership/plugins/inspection";
 import { isSensitivePluginPath, publicPluginLocation } from "@mothership/plugins/sensitive-path";
+import { publicPluginDiagnostic } from "@mothership/plugins/diagnostics";
 import { pluginCompatibility } from "../plugin-compatibility.ts";
 
 const run = promisify(execFile);
@@ -338,6 +339,7 @@ export function createPackager({
         status: response.status,
         code: rejection?.code,
         location: publicPluginLocation(rejection?.location),
+        diagnostic: publicPluginDiagnostic(rejection?.diagnostic),
       });
     }
     const result = await response.json();

@@ -1,5 +1,7 @@
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { PluginWorkspaceIdentity } from "../../contracts";
+import { publicPluginDiagnostic, type PluginDiagnostic } from "../../diagnostics";
+import { publicPluginLocation } from "./sensitive-path";
 
 /** Opaque server-side reference to the original login, limited to this upload. */
 export type PluginUploadProof = PluginWorkspaceIdentity & { uploadId: string; proofId: string };
@@ -23,12 +25,17 @@ export async function requireBrowser(ctx: PluginBrowserContext, connection?: Pos
 
 /** Only stable, public errors cross the submission/HTTP boundary. */
 export class SubmissionError extends Error {
+  readonly location?: string;
+  readonly diagnostic?: PluginDiagnostic;
   constructor(
     readonly status: number,
     readonly code: string,
-    readonly location?: string,
+    location?: string,
+    diagnostic?: PluginDiagnostic,
   ) {
     super(code);
+    this.location = publicPluginLocation(location);
+    this.diagnostic = publicPluginDiagnostic(diagnostic);
   }
 }
 

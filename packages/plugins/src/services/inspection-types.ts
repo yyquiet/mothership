@@ -1,4 +1,5 @@
 import { publicPluginLocation } from "./sensitive-path";
+import { publicPluginDiagnostic, type PluginDiagnostic, type PluginDiagnosticRule } from "../../diagnostics";
 
 /** Verified image properties supplied by the application composition root. */
 export interface PluginCompatibility {
@@ -44,6 +45,7 @@ export interface InspectionOptions {
 
 /** Stable rejection classification, without echoing untrusted source into diagnostics. */
 export class PluginInspectionError extends Error {
+  readonly diagnostic?: PluginDiagnostic;
   constructor(
     readonly code:
       | "archive-limit"
@@ -58,14 +60,26 @@ export class PluginInspectionError extends Error {
       | "open-dependency"
       | "reserved",
     readonly location?: string,
+    diagnostic?: PluginDiagnostic,
   ) {
     super("Plugin inspection rejected: " + code);
+    this.diagnostic = publicPluginDiagnostic(diagnostic);
   }
 }
 
 /** Includes a package location only after its public diagnostic projection succeeds. */
-export function reject(code: PluginInspectionError["code"], location?: string): never {
-  throw new PluginInspectionError(code, publicPluginLocation(location));
+export function reject(code: PluginInspectionError["code"], location?: string, diagnostic?: PluginDiagnostic): never {
+  throw new PluginInspectionError(code, publicPluginLocation(location), diagnostic);
+}
+
+/** Derives positions only when rejecting, avoiding location objects on every node in large built bundles. */
+export function diagnosticAt(rule: PluginDiagnosticRule, file: string, source: string, offset: number, reference?: string): PluginDiagnostic {
+  let line = 1, start = 0;
+  for (const match of source.slice(0, offset).matchAll(/\r\n|[\r\n\u2028\u2029]/g)) {
+    line++;
+    start = match.index + match[0].length;
+  }
+  return { rule, file, line, column: offset - start + 1, ...(reference && { reference }) };
 }
 
 /** An immutable, memory-bounded package index. No candidate file reaches the filesystem. */

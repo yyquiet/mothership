@@ -74,7 +74,7 @@ export function localFile(files: ArchiveIndex, root: string, target: unknown) {
   )
     reject("missing-entry");
   const file = posix.join(root, target);
-  if (!files.has(file)) reject("missing-entry", file);
+  if (!files.has(file)) reject("missing-entry", file, { rule: "missing-file", file, reference: target });
   return file;
 }
 
@@ -170,18 +170,20 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
         names.some((name) => typeof name !== "string" || !pkg.dependencies.has(name)) ||
         [...pkg.dependencies.keys()].some((name) => !names.includes(name))
       )
-        reject("open-dependency", "package.json#bundleDependencies");
+        reject("open-dependency", "package.json#bundleDependencies", { rule: "unbundled-dependency", file: "package.json", reference: Array.isArray(names) ? [...pkg.dependencies.keys()].find(name => !names.includes(name)) : undefined });
     }
     for (const [name, range] of pkg.dependencies) {
       const found = findLocal(pkg, name);
       if (!found || !satisfies(found.version, range))
-        reject("open-dependency", posix.join(pkg.root, "node_modules", name, "package.json"));
+        reject("open-dependency", posix.join(pkg.root, "node_modules", name, "package.json"), {
+          rule: found ? "dependency-version" : "missing-dependency", file: posix.join(pkg.root, "package.json"), reference: name,
+        });
     }
     for (const [name, range] of pkg.peers) {
       const host = Object.hasOwn(compatibility.hostPeers, name) ? compatibility.hostPeers[name] : undefined;
       const actual = findLocal(pkg, name)?.version ?? host;
       if (!validVersion(actual) || !satisfies(actual, range))
-        reject("open-dependency", "package.json#peerDependencies");
+        reject("open-dependency", "package.json#peerDependencies", { rule: validVersion(actual) ? "dependency-version" : "host-module-unavailable", file: posix.join(pkg.root, "package.json"), reference: name });
     }
   }
   function entry(pkg: PackageInfo, specifier: string, requireMode = false) {
@@ -214,17 +216,19 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
           .find((option) => files.has(option));
         if (resolved) return resolved;
       }
-      reject("missing-entry", path);
+      reject("missing-entry", path, { rule: "missing-file", file: from, reference: ref });
     }
     if (builtins.has(ref)) return;
     const parts = ref.split("/");
     const name = parts.slice(0, ref.startsWith("@") ? 2 : 1).join("/");
     if (!validName(name) || parts.some((part) => !part || part === "." || part === "..")) reject("open-dependency");
     if (name === pkg.name) return entry(pkg, ref, requireMode);
-    if (!pkg.dependencies.has(name) && !pkg.peers.has(name)) reject("open-dependency");
+    if (!pkg.dependencies.has(name) && !pkg.peers.has(name))
+      reject("open-dependency", from, { rule: "undeclared-dependency", file: from, reference: ref });
     const found = findLocal(pkg, name);
     if (found) return entry(found, ref, requireMode);
-    if (!pkg.peers.has(name) || !(requireMode ? requires : imports).has(ref)) reject("open-dependency");
+    if (!pkg.peers.has(name) || !(requireMode ? requires : imports).has(ref))
+      reject("open-dependency", from, { rule: "host-module-unavailable", file: from, reference: ref });
   }
   const root = packages.get("")!;
   const nativePatch = new Set(compatibility.patchModules);

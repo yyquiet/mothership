@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
-async function fixture(run, readLimits) {
+async function fixture(run, readLimits, uploadResponse) {
   const root = await mkdtemp(join(tmpdir(), "d2-pack-"));
   try {
     const workspace = join(root, "workspace"),
@@ -42,7 +42,7 @@ async function fixture(run, readLimits) {
         expect([...new Headers(options.headers).keys()].sort()).toEqual(["authorization", "content-type"]);
         expect(options.redirect).toBe("error");
         sent.push({ sha256: createHash("sha256").update(options.body).digest("hex"), size: options.body.length });
-        return Response.json({ id: randomUUID() });
+        return uploadResponse ? uploadResponse() : Response.json({ id: randomUUID() });
       },
     });
     await run({ pack, project, manifest, root, sent });
@@ -53,6 +53,13 @@ async function fixture(run, readLimits) {
   }
 }
 const auth = () => ({ id: randomUUID(), token: "A".repeat(43) });
+test("a platform upload rejection carries its sanitized author diagnosis through the packager", () =>
+  fixture(async ({ pack }) => {
+    const preview=await pack.preview("workspace/weekly");
+    const error=await pack.upload("workspace/weekly",preview,auth()).catch(error=>error);
+    expect(error).toMatchObject({status:422,code:"open-dependency",location:"client.js",diagnostic:{rule:"client-native-import",file:"client.js",line:168,column:30}});
+    expect(JSON.stringify(error)).not.toContain("private");
+  },undefined,()=>Response.json({code:"open-dependency",location:"client.js",diagnostic:{rule:"client-native-import",file:"client.js",line:168,column:30,token:"private"}},{status:422})));
 test("the confirmed npm distribution contains only published files and matches the uploaded bytes", () =>
   fixture(async ({ pack, sent }) => {
     const [project] = await pack.projects();

@@ -37,6 +37,13 @@ const remote = async method => {
   if (method === "limits") return { compressedBytes: 104857600, unpackedBytes: 268435456, fileBytes: 52428800, files: 5000 };
   if (method === "projects") return parameters.has("empty") ? [] : [{ id: "weekly", label: "工作周报助手", location: "/data/workspace/weekly-helper" }];
   if (method === "preview") {
+    if (parameters.has("delayPreview")) await new Promise(resolve => setTimeout(() => { globalThis.__previewFinished=true; resolve(); }, 500));
+    const problem=parameters.get("projectError");
+    if (["client-native-import", "missing-dependency"].includes(problem)) {
+      if (parameters.has("fixedOnRetry") && remote.checked) return preview;
+      remote.checked=true;
+      throw {code:"open-dependency",diagnostic:{rule:problem,file:problem==="client-native-import"?"client.js":"package.json",...(problem==="client-native-import"?{line:168,column:30}:{reference:"@team/notes"})}};
+    }
     if (["unknown-project", "dsh-version"].includes(parameters.get("projectError"))) throw { code: parameters.get("projectError") };
     return preview;
   }
