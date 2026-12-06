@@ -13,9 +13,11 @@ import { marketFixture } from "./plugin-market-fixture.mjs";
 
 const fixtureBundle = process.argv.includes("--browser");
 const browser = fixtureBundle || process.argv.includes("--managed-browser");
+const authorProjects = process.argv.includes("--author-projects");
+assert(!authorProjects || process.env.MOTHERSHIP_TEST_DISPOSABLE === "1", "Author probe requires a disposable test container");
 assert.equal(execFileSync("dsh", ["--version"], { encoding: "utf8" }).trim(), "0.2.2-rc.5");
 assert.equal(execFileSync("pnpm", ["--version"], { encoding: "utf8" }).trim(), "11.28.5");
-const home = await mkdtemp(join(tmpdir(), "native-market-"));
+const home = authorProjects ? "/data/home" : await mkdtemp(join(tmpdir(), "native-market-"));
 const key = randomBytes(32).toString("base64url");
 const token = randomUUID(),
   name = "@mothership/dsh-plugins";
@@ -30,6 +32,8 @@ let downloads = 0;
 const origin = createServer(async (req, res) => {
   if (req.headers.authorization !== "Bearer " + token) return res.writeHead(403).end();
   res.setHeader("content-type", "application/json");
+  if (authorProjects && req.url === "/api/runtime/plugins/limits")
+    return res.end(JSON.stringify({ compressedBytes: 104857600, unpackedBytes: 268435456, fileBytes: 52428800, files: 5000 }));
   if (receiptRetry) {
     const path = "/api/runtime/plugins",
       exact = path + "/catalog/" + retryTarget.resourceId + "/versions/" + retryTarget.versionId;
@@ -150,6 +154,32 @@ try {
   assert.equal(res.status, 200);
   assert.match(await res.text(), /window\.__ModuleLoader__\.load/);
   console.log("PASS native Plugin Manager and market Client in the fixed DSH boot graph.");
+  if (authorProjects) {
+    for (const area of ["home", "workspace"]) {
+      const project = join("/data", area, "测试", "author-" + area);
+      const name = "@local/author-" + area;
+      const manifest = { name, version: "1.0.0", type: "module", main: "host.mjs", engines: { dsh: "0.2.2-rc.5" },
+        files: ["host.mjs", "patch.json"], dsh: { bundle: { patch: "./patch.json" } } };
+      await mkdir(project, { recursive: true });
+      await writeFile(join(project, "package.json"), JSON.stringify(manifest));
+      await writeFile(join(project, "host.mjs"), "export function apply() {}");
+      await writeFile(join(project, "patch.json"), JSON.stringify([{ insert: [{ id: "author-" + area, name }] }]));
+      const install = await rpc("pluginManager/installBundle", { spec: project, options: { expected: { name, version: "1.0.0" } } });
+      assert.equal(install.application, "applied");
+      const author = (method, args = {}) => rpc("mothershipPluginAuthor/invoke", { input: { requestId: randomUUID(), method, ...args } });
+      const id = "installed/" + name;
+      assert((await author("projects")).ok.some(p => p.id === id));
+      const preview = await author("preview", { projectId: id });
+      assert(preview.ok, "Native local project rejected: " + preview.error);
+      assert.equal(preview.ok.packageName, name);
+      assert.deepEqual(preview.ok.files.map(f => f.path), ["host.mjs", "package.json", "patch.json"]);
+      delete manifest.engines;
+      await writeFile(join(project, "package.json"), JSON.stringify(manifest));
+      assert.equal((await author("preview", { projectId: id })).ok?.dshRange, "0.2.2-rc.5");
+      assert.equal(JSON.parse(await readFile(join(project, "package.json"), "utf8")).engines, undefined);
+      console.log("PASS native local developer bundle in " + area + ": installed -> selected -> exact file preview; default current DSH compatibility preserves source.");
+    }
+  }
   if (receiptRetry) {
     const method = "mothershipPluginInstall/invoke",
       operationId = randomUUID();

@@ -89,6 +89,12 @@ async function packageManifest(dir, check, root) {
     (root && (!manifest.dsh?.bundle || typeof manifest.dsh.bundle !== "object" || Array.isArray(manifest.dsh.bundle)))
   )
     fail("manifest");
+  const engines = manifest.engines;
+  if (root && (engines === undefined || (engines && typeof engines === "object" && !Array.isArray(engines) && !Object.hasOwn(engines, "dsh")))) {
+    // Authoring targets this pinned DSH. Add its exact range only to the frozen distribution, preserving the source bytes/stat.
+    manifest = { ...manifest, engines: { ...engines, dsh: pluginCompatibility.dshVersion } };
+    file = { ...file, bytes: Buffer.from(JSON.stringify(manifest) + "\n") };
+  }
   return { ...file, manifest };
 }
 
@@ -232,15 +238,21 @@ export function createPackager({
     }
     const name = typeof id === "string" && id.startsWith("installed/") && id.slice(10);
     if (!name || !validName(name) || !(await native()).some((row) => row.name === name)) fail("unknown-project");
-    // pnpm's profile declaration is a symlink into this same node_modules store. Re-open its proven target component by component.
+    // Native local installs link to authored projects too, not just pnpm's node_modules store.
+    // Resolve the declaration once, then reopen its target under a pinned workbench root without following links.
     if (!within(home, profile)) fail("unknown-project");
     return atDirectory(home, (base, check) =>
-      descend(base, check, [...relative(home, profile).split("/"), "node_modules"], async (modules, guard) => {
-        const root = await realpath(modules),
-          target = await realpath(join(modules, name));
-        if (!within(root, target)) fail("unknown-project");
-        const parts = relative(root, target).split("/");
-        return descend(modules, guard, parts, fn);
+      descend(base, check, [...relative(home, profile).split("/"), "node_modules"], async (modules) => {
+        const target = await realpath(join(modules, name));
+        const visit = (dir, verify, root) => {
+          if (!within(root, target)) fail("unknown-project");
+          const path = relative(root, target);
+          if (isSensitivePluginPath(path)) fail("sensitive-file");
+          return descend(dir, verify, path.split("/"), fn);
+        };
+        const root = await realpath(base);
+        if (within(root, target)) return visit(base, check, root);
+        return atDirectory(workspace, async (dir, verify) => visit(dir, verify, await realpath(dir)));
       }),
     );
   }

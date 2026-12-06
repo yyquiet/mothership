@@ -14,6 +14,8 @@ import { WebSocket, WebSocketServer } from "./node_modules/ws/wrapper.mjs";
 const address = Object.values(networkInterfaces()).flat().find((entry) => entry?.family === "IPv4" && !entry.internal)?.address;
 if (!address) throw new Error("No sandbox IPv4 address");
 const upstream = "http://127.0.0.1:3081";
+// Native DSH uses ws's 100 MiB default; the relay must also admit its history snapshots.
+const websocketLimit = 100 * 1024 * 1024;
 let token;
 const relayKey = process.env.MOTHERSHIP_RELAY_KEY;
 if (!relayKey || relayKey.length !== 43) throw new Error("Missing relay credential");
@@ -155,7 +157,7 @@ const server = createServer(async (req, res) => {
     if (res.headersSent) res.destroy(); else res.writeHead(502).end();
   }
 });
-const clients = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+const clients = new WebSocketServer({ noServer: true, maxPayload: websocketLimit });
 server.on("upgrade", (req, socket, head) => {
   const url = new URL(req.url, upstream);
   if (!allowed(req.headers["x-mothership-relay-key"]) || !token || url.origin !== upstream || url.pathname !== "/api/remote.mux" ||
@@ -167,7 +169,7 @@ server.on("upgrade", (req, socket, head) => {
   let backend;
   try {
     backend = new WebSocket(url, protocols, { headers: { Cookie: req.headers["x-mothership-dsh-cookie"] },
-      handshakeTimeout: 5000, maxPayload: 4 * 1024 * 1024 });
+      handshakeTimeout: 5000, maxPayload: websocketLimit });
   } catch { socket.destroy(); return; }
   let frontend;
   backend.on("error", () => frontend ? frontend.close(1011) : socket.destroy());
@@ -175,7 +177,7 @@ server.on("upgrade", (req, socket, head) => {
   backend.once("open", () => clients.handleUpgrade(req, socket, head, (client) => {
     frontend = client;
     const pipe = (to, data, binary) => {
-      if (to.readyState !== WebSocket.OPEN || to.bufferedAmount > 4 * 1024 * 1024) {
+      if (to.readyState !== WebSocket.OPEN || to.bufferedAmount > websocketLimit) {
         client.close(1013); backend.close(1013); return;
       }
       to.send(data, { binary }, (error) => { if (error) to.terminate(); });

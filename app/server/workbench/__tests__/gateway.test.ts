@@ -43,7 +43,8 @@ test.each([
       }
       return new Response("native DSH", { headers: { "Set-Cookie": "dsh-auth-fixture=never-browser" } });
     },
-    websocket: { message(socket, frame) { socket.send(frame); } },
+    websocket: { maxPayloadLength: 100 * 1024 * 1024, backpressureLimit: 100 * 1024 * 1024,
+      message(socket, frame) { socket.send(frame); } },
   });
   const listen = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   const port = listen.port!;
@@ -102,7 +103,8 @@ test.each([
     socket = new Client(`ws://127.0.0.1:${port}/api/remote.mux`, { headers });
     const browser = socket;
     await new Promise<void>((resolve, reject) => {
-      const frames = ["001", "session-snapshot:" + "x".repeat(3 * 1024 * 1024), "after-snapshot"];
+      const frames = ["001", "session-snapshot:" + "x".repeat(8 * 1024 * 1024),
+        "x".repeat(32 * 1024 * 1024), "after-snapshot"];
       let index = 0;
       browser.addEventListener("open", () => browser.send(frames[index]!), { once: true });
       const received = ({ data }: MessageEvent) => {

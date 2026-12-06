@@ -2,6 +2,8 @@
 
 默认镜像 `mothership-dsh:0.1.0` 使用原生 DSH Web 0.2.2-rc.5。DSH 在沙盒内监听 loopback，3080 由认证中继监听。中继持有 DSH 启动令牌和内部 Web 会话；浏览器只获得 Mothership 工作台会话。OpenSandbox 创建时使用显式命令 `["node","/opt/mothership/bootstrap.mjs"]`。
 
+工作台网关、Cluster 和中继的 WebSocket 单条消息及发送排队阈值统一为 100 MiB，与原生 DSH 使用的 ws 默认消息预算一致。阈值按连接按需占用内存，不预分配；Bun 的发送排队量可能达到阈值加一条消息。超过消息或排队边界仍会断开连接，历史分页继续使用原生规则。更新中继需要重建镜像并让已有实例加载新代码。
+
 ```sh
 docker build -t mothership-dsh:0.1.0 -f packages/dsh-integration/image/Dockerfile .
 docker run --rm --entrypoint node \
@@ -12,6 +14,9 @@ docker run --rm --user 1000:1000 --entrypoint node \
   mothership-dsh:0.1.0 /probe.mjs
 docker run --rm --network none --user 1000:1000 --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__/runtime-subprocess.mjs:/probe.mjs:ro" \
+  mothership-dsh:0.1.0 /probe.mjs
+docker run --rm --entrypoint node \
+  -v "$PWD/packages/dsh-integration/__tests__/runtime-websocket-relay.mjs:/probe.mjs:ro" \
   mothership-dsh:0.1.0 /probe.mjs
 ```
 
@@ -74,11 +79,13 @@ cmp /tmp/mothership-plugin-image-catalog.json packages/dsh-integration/plugin-im
 
 `image/plugins/client.mjs` 的 `registerMarket(ctx, { AuthorForm, actions })` 显式装配可选作者组件与受管操作。安装确认复核精确版本，再以资源 ID、版本 ID、摘要和操作 ID 调用 `actions.install`。受管 bundle 详情通过 `plugins.detail.actions` 将原生包引用交给 `actions.resolveManaged`，有本地账本匹配时才显示状态和可选的 `actions.Controls`。账本已确认没有匹配时返回 null；读取失败应 reject，身份拒绝携带 401/403。原生详情保留失败重试，并独立显示平台策略和运行观察。确认框从工作台回报、授权历史与制品清单展示旧版本、目标版本和随包依赖。原始交接失效时清空视图，单个精确版本已不可用时只移除该版本。当前镜像装配原生作者表单、打包与安装 Host 及受管操作。
 
-在「我的投稿」选择 `/data/workspace` 自身、其直接子项目或原生管理器列出的当前 profile 安装包。Host 固定目录后先打开并验证根清单，再以同一份清单在 UUID 临时目录暂存有界快照，以 `npm pack --ignore-scripts --offline` 生成实际发布文件，并用平台同一检查器验证原生入口、离线依赖和镜像兼容性。构建请在投稿前完成。Host 与平台归档检查复用 `@mothership/plugins/sensitive-path`，拒绝已知凭据路径（例如 `.git-credentials` 和 `.docker/config.json`）。源项目含分发文件链接时检查失败，发布文件以抽屉内的路径、大小和摘要为准。
+在「我的投稿」选择 `/data/workspace` 自身、其直接子项目或原生管理器列出的当前 profile 安装包。原生本地安装链接可指向本工作台 `/data/home` 或 `/data/workspace` 下的已构建项目，包括嵌套、中文目录；Host 解析已安装声明后，从固定的工作台根目录逐级重新打开真实目标。其他目录、凭据目录和项目内的分发文件链接仍拒绝读取。Host 固定目录后先打开并验证根清单，再在 UUID 临时目录暂存有界快照。未声明 `engines.dsh` 的本地开发包，仅在暂存清单补入当前固定 DSH 精确版本，源项目不改写；已有声明保持并检查兼容性。随后以 `npm pack --ignore-scripts --offline` 生成实际发布文件，并用平台同一检查器验证原生入口、离线依赖和镜像兼容性。构建请在投稿前完成。Host 与平台归档检查复用 `@mothership/plugins/sensitive-path`，拒绝已知凭据路径（例如 `.git-credentials` 和 `.docker/config.json`）。发布文件、兼容范围和摘要以抽屉内的预览为准，上传重新生成相同快照。
 
 提交时浏览器通过原工作台身份冻结包名、版本、摘要、大小、展示名、更新说明和目标资源。原生 `POST /api/mothershipPluginAuthor/invoke` 携带相同浏览器绑定摘要，网关在转发至确定实例前和返回数据前复核。Host 重新打包，只向固定运行时地址递交相符字节。源文件改变时回到文件预览。首次意图回包丢失时重试相同幂等键，确认旧意图未认领且已放弃后才替换。已认领的上传使用原意图和内存中的单用途凭据核对原对象，过期以平台返回的状态为准。同一工作台连接内切换原生页签会保留重提草稿，返回时按原投稿 ID 从本人列表恢复。待审记录由服务端返回的投稿 ID 定位，撤回时校验修订号。
 
 在前述固定镜像、内部网络和只读 `/probe` 测试目录中运行 `node /probe/runtime-plugin-market.mjs` 可验证生产 overlay、原生客户端启动图与模块加载。`--managed-browser` 打开生产扩展与受控浏览器 API 的核查窗口。`--browser` 使用临时 bundle 检查安装确认接缝和热卸载，先用 `node packages/dsh-integration/__tests__/build-plugin-market-fixture.mjs <临时目录>` 生成夹具，把输出只读挂到容器的 `/fixture`。出现 READY 后执行 `node packages/dsh-integration/__tests__/open-plugin-market-browser.mjs <探针容器名>`，用返回的 agent-browser 会话核验。夹具模式在容器内创建 `/tmp/d1-probe-withdraw` 触发原生卸载。完成后在容器内创建 `/tmp/d1-probe-done`，结束客户端转发并清理专属网络和镜像。
+
+仅在专属一次性探针容器中设置 `MOTHERSHIP_TEST_DISPOSABLE=1` 后，可运行 `node /probe/runtime-plugin-market.mjs --author-projects`，通过真实 Plugin Manager 本地安装和 Author Remote，检查 home／workspace 中文嵌套项目的选择、发布文件预览，以及未声明兼容范围时默认当前精确版本并保留源清单。该模式使用容器的 `/data/home`、`/data/workspace`，不能在成员工作台上运行。
 
 ## 外观插件
 

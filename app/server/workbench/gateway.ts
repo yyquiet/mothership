@@ -17,7 +17,8 @@ type Workspaces = Pick<ReturnType<typeof createSandboxesModule>["service"], "own
   Partial<Pick<ReturnType<typeof createSandboxesModule>["service"], "lockWorkbenchTarget">>;
 type Target = NonNullable<Awaited<ReturnType<Workspaces["ownedTarget"]>>>;
 type Socket = { upstream: WebSocket; verify(): Promise<boolean>; socket?: ServerWebSocket<Socket>; busy?: boolean };
-const limit = 4 * 1024 * 1024;
+// Match native DSH's ws message budget so history snapshots survive every proxy hop.
+const limit = 100 * 1024 * 1024;
 const sessionCookie = "mothership-workbench";
 const id = t.String({ format: "uuid" });
 
