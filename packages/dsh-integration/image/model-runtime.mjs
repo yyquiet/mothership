@@ -14,7 +14,8 @@ export function registerModel(ctx, row, origin, credential) {
     displayName: row.name + " · v" + row.number,
     apiKeyEnv: "MOTHERSHIP_RESOURCE_TOKEN", api: "openai-completions",
     baseURL: new URL("/api/runtime/models/" + row.id, origin).href,
-    models: [{ id: row.key, name: row.name, contextWindow: row.contextWindow }],
+    models: [{ id: row.key, name: row.name, contextWindow: row.contextWindow,
+      input: row.supportsImages === true ? ["text", "image"] : ["text"] }],
   } });
   const adapter = new PiAiAdapter({
     profiles: () => profiles,

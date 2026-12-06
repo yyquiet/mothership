@@ -45,7 +45,8 @@ export async function readManifest(origin, credential, signal) {
   // An older manifest does not tell us which Skills are eligible for standard presets.
   if (manifest.directSkillIds === undefined) manifest.directSkillIds = [];
   if (!matchesRoster(manifest.directSkillIds, skillIds)) throw new Error("Invalid direct Skill roster");
-  for (const { credential } of manifest.models) {
+  for (const { credential, supportsImages } of manifest.models) {
+    if (supportsImages !== undefined && typeof supportsImages !== "boolean") throw new Error("Invalid model image capability");
     if (credential !== undefined && (typeof credential !== "string" || !bearerToken.test(credential))) {
       throw new Error("Invalid model credential");
     }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -14,6 +14,9 @@ let manifest = empty;
 let failRead = false;
 let failMcp = true;
 let manifestReads = 0;
+let imageProbe = false;
+const hasImage = body => body.messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === "image_url"));
+const imagePath = "/data/workspace/mothership-image-capability-probe.png";
 const seen = { model: [], authorization: [], mcp: [] };
 
 const upstream = createServer(async (req, res) => {
@@ -33,10 +36,10 @@ const upstream = createServer(async (req, res) => {
   if (isModelRequest) {
     seen.model.push(body);
     seen.authorization.push(req.headers.authorization);
-    const tool = body.tools?.find((entry) => entry.function.name.endsWith("__probe_status"))?.function;
+    const tool = body.tools?.find((entry) => entry.function.name.endsWith(imageProbe ? "read_image" : "__probe_status"))?.function;
     const call = tool && !body.messages.some((entry) => entry.role === "tool");
     const delta = call ? { tool_calls: [{ index: 0, id: "call_probe", type: "function",
-      function: { name: tool.name, arguments: "{}" } }] } : { content: "Probe complete" };
+      function: { name: tool.name, arguments: JSON.stringify(imageProbe ? { file_path: imagePath } : {}) } }] } : { content: "Probe complete" };
     const response = { id: "chatcmpl-probe", model: body.model, created: 1,
       object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: call ? "tool_calls" : "stop" }] };
     return res.writeHead(200, { "Content-Type": "text/event-stream" }).end("data: " + JSON.stringify(response) + "\n\ndata: [DONE]\n\n");
@@ -158,6 +161,30 @@ try {
     assert.equal(seen.authorization[callIndex], "Bearer " + credential);
   }
 
+  async function imageCapability(enabled) {
+    const reads = manifestReads;
+    manifest = { ...manifest, models: [{ ...manifest.models[0], supportsImages: enabled }] };
+    await until(() => manifestReads, count => count >= reads + 2, "poll completed the image capability update");
+    await until(diagnostic, ({ sync }) => sync === "current", "image capability snapshot applied");
+  }
+  await imageCapability(true);
+  await writeFile(imagePath, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
+  imageProbe = true;
+  const imageSession = await rpc("session/create", create(presetId));
+  await prompt(imageSession.sessionId, "Read the image capability probe with read_image.");
+  const imageRequest = await until(() => seen.model.find(hasImage), Boolean, "read_image reaches the upstream model");
+  const imagePart = imageRequest.messages.flatMap(message => Array.isArray(message.content) ? message.content : []).find(part => part.type === "image_url");
+  assert.match(imagePart.image_url.url, /^data:image\/(png|jpeg|webp);base64,/);
+  await imageCapability(false);
+  const beforeDenied = seen.model.length;
+  const textSession = await rpc("session/create", create(presetId));
+  await prompt(textSession.sessionId, "Read the image after image input was disabled.");
+  const deniedRequest = await until(() => seen.model.slice(beforeDenied).find(call => call.messages.some(message => message.role === "tool")),
+    Boolean, "read_image reports the withdrawn capability");
+  assert.match(JSON.stringify(deniedRequest.messages), /does not declare image input/);
+  assert.equal(seen.model.slice(beforeDenied).some(hasImage), false);
+  imageProbe = false;
+
   const nextAgent = crypto.randomUUID();
   const nextPreset = "enterprise-" + nextAgent;
   const oldAgent = { ...manifest.agents[0], current: false };
@@ -198,7 +225,7 @@ try {
   assert.equal(seen.model.length >= 2, true);
   assert.equal(child.exitCode, null);
   assert.equal((await dshPid()).trim(), pid, "DSH process was never replaced");
-  console.log("PASS: hot-add, withdrawal and restore, dependency recovery, inference, and same DSH cookie throughout");
+  console.log("PASS: hot-add, withdrawal and restore, dependency recovery, image input and capability updates, inference, and same DSH cookie throughout");
 } finally {
   child.kill("SIGTERM");
   upstream.closeAllConnections();

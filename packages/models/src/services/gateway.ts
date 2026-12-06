@@ -15,7 +15,8 @@ import type { ModelGateway } from "../definition";
 
 /** Resolves a platform model through the existing publication interface without duplicating its ownership. */
 function asPublication(row: ModelRow, organizationId: string) {
-  const definition: ModelDefinition = { alias: row.alias, contextWindow: row.activeConfig!.contextWindow };
+  const definition: ModelDefinition = { alias: row.alias, contextWindow: row.activeConfig!.contextWindow,
+    supportsImages: row.activeConfig!.supportsImages };
   return { resource: { id: row.id, organizationId, kind: "model" as const, key: row.alias, name: row.name, audience: null, updatedAt: row.updatedAt },
     version: { id: row.id, resourceId: row.id, number: row.activeRevision ?? 1, definition, publishedAt: row.updatedAt, withdrawnAt: null } };
 }

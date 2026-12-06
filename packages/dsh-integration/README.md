@@ -24,6 +24,28 @@ docker run --rm --entrypoint node \
 
 将镜像发布到 Cluster 节点可读的仓库，并以 digest 配置 `DSH_IMAGE`。DSH_ALLOWED_IMAGES 可用逗号列出具备相同启动约定的可信镜像，默认仅 DSH_IMAGE。历史工作台应先备份并迁移数据，再重建实例。无企业配置时仍加载外观插件，不启动企业资源同步。
 
+## 托管模型参数
+
+模型能力从已启用的活动配置投影到运行清单，未启用的候选不会影响工作台。`supportsImages: true` 映射为原生模型的 `input: ["text", "image"]`，false 或旧清单缺省映射为 `["text"]`；不根据模型名称推断。清单拒绝非布尔值。能力变化沿用资源轮询热替换适配器，不替换模型路由 ID 或当前选择；升级这项镜像适配代码仍需让已有实例加载新镜像。
+
+| 平台参数 | 映射位置 |
+| --- | --- |
+| `contextWindow` | 运行清单及原生模型的上下文容量 |
+| `supportsImages` | 运行清单及原生模型的输入模态，供附件与 `read_image` 检查 |
+| `protocol`、`baseURL`、上游 `model` | LiteLLM 上游路由；DSH 使用稳定网关标识及受控 OpenAI 兼容入口 |
+| 输入、输出及缓存读写价格 | LiteLLM 计价；固定 DSH 版本不消费模型价格配置 |
+| `supportsTools` | LiteLLM 能力声明与平台工具调用测试；固定 DSH 版本没有对应的模型能力字段 |
+
+上游地址、供应商模型 ID 和供应商凭据不进入运行清单。平台未配置输出上限或推理档位，不按模型名称推断这些参数。
+
+```sh
+docker run --rm --network none --entrypoint node \
+  -v "$PWD/packages/dsh-integration/__tests__/runtime-model-capabilities.mjs:/probe.mjs:ro" \
+  mothership-dsh:0.1.0 /probe.mjs
+```
+
+该探针使用真实原生适配器核对图片/纯文本声明、旧清单缺省和上下文。上文 `runtime-hot-sync.mjs` 另通过真实 `read_image` 和附件服务验证图片进入模型请求、能力热开启和热关闭，模型上游为容器内受控服务。
+
 ## 原生插件管理兼容探针
 
 镜像固定 DSH `0.2.2-rc.5` 和 pnpm `11.28.5`，版本与上游标签一致。原生 Plugin Manager 即使安装本地 tarball 也直接从 `PATH` 调用 pnpm。 [DSH 发行标签的 package.json](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/package.json)

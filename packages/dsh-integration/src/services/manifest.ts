@@ -37,7 +37,9 @@ export function createManifestService({ models, skills, mcp, knowledge, agents, 
     ]);
     const ordinary = (row: Published) => !row.resource.id || choices.get(row.resource.id)?.enabled !== false;
     const ordinarySkills = skillList.filter(ordinary);
-    const modelRows = unique(modelList.map(record).map(({ definition: { contextWindow }, ...row }) => ({ ...row, contextWindow })));
+    const modelRows = unique(modelList.map(record).map(({ definition: { contextWindow, supportsImages }, ...row }) => ({
+      ...row, contextWindow, ...(supportsImages === undefined ? {} : { supportsImages }),
+    })));
     const remote = ({ definition: _private, ...row }: ReturnType<typeof record>) => row;
     // Changing the catalog signature makes already-running MCP clients rediscover the official tool set.
     const knowledgeRemote = (row: Published) => ({ ...remote(record(row)), kind: "knowledge" as const, toolsRevision: 2 });
