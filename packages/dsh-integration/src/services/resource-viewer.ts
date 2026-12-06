@@ -4,7 +4,7 @@ import { projectMemberMcp } from "@mothership/mcp";
 import type { BudgetPeriod, PersonalModelUsage, UsageBucket, UsageTotals, WorkspaceModel } from "@mothership/models/contracts";
 import { PublicationError, type ResourceScope } from "@mothership/publications";
 import { skillVersionFiles, type SkillDefinition, type createSkillsModule } from "@mothership/skills";
-import type { DshPersonalUsage, DshResourceCatalog, DshResourceDetail, DshResourceSummary, DshResourceVersion } from "../../contracts";
+import type { DshPersonalUsage, DshResourceCatalog, DshResourceDetail, DshResourceSummary, DshResourceVersion, DshWorkbenchAccount } from "../../contracts";
 
 /** The gateway supplies a session-bound actor and the workspace's verified membership and instance. */
 export type DshViewerContext = { actor: Actor; scope: ResourceScope; workspaceId: string };
@@ -168,6 +168,12 @@ export function createResourceViewerService({ identity, models, skills, mcp, age
     async authorize({ actor, scope }: DshViewerContext) {
       if ((await identity.directory.member(scope))?.userId !== actor.userId)
         throw new PublicationError(403, "当前工作台身份已失效");
+    },
+    async account({ actor, scope }: DshViewerContext): Promise<DshWorkbenchAccount> {
+      const account = await identity.directory.account(actor.userId);
+      const org = organization(account, scope);
+      if (!account || !org) throw new PublicationError(403, "当前工作台身份已失效");
+      return { name: account.name, email: account.email, organizationName: org.name };
     },
     async catalog({ actor, scope, workspaceId }: DshViewerContext, startedAt: number): Promise<DshResourceCatalog> {
       const [account, catalog] = await Promise.all([identity.directory.account(actor.userId), inventory(scope)]);

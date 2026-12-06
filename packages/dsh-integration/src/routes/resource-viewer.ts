@@ -33,8 +33,9 @@ export function createResourceViewerRoutes(viewer: ReturnType<typeof createResou
     const [section, id, file, extra] = path.slice(1).split("/");
     const catalog = path === "/catalog";
     const usage = path === "/usage";
+    const account = path === "/account";
     const item = section === "items" && !!id && uuid.test(id) && extra === undefined && (file === undefined || file === "file");
-    if (!catalog && !usage && !item) return failure(404);
+    if (!catalog && !usage && !account && !item) return failure(404);
     if (request.method !== "GET") return Response.json({ error: "资源查看仅支持 GET 请求" }, { status: 405, headers: { ...headers, Allow: "GET" } });
     const names = !item ? [] : file ? ["versionId", "path"] : ["versionId"];
     if (!validQuery(searchParams, names)) return failure(422);
@@ -45,6 +46,7 @@ export function createResourceViewerRoutes(viewer: ReturnType<typeof createResou
       await viewer.authorize(context);
       const response = catalog ? await viewer.catalog(context, startedAt)
         : usage ? await viewer.usage(context.actor)
+        : account ? await viewer.account(context)
         : file ? await viewer.preview(context.scope, id!.toLowerCase(), versionId!.toLowerCase(), filePath!)
         : await viewer.detail(context.scope, id!.toLowerCase(), versionId!.toLowerCase());
       return Response.json(response, { headers });

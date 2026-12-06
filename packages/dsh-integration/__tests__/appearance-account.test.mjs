@@ -1,0 +1,88 @@
+import { expect, test } from "bun:test";
+import { createWorkbenchAccount, decorateDocumentTitle } from "../image/appearance/account.mjs";
+
+const identity = { name: "成员", email: "member@example.test", organizationName: "研究组" };
+
+test("HTML title whitespace normalization cannot be mistaken for a new native title", () => {
+  const previousObserver = globalThis.MutationObserver;
+  let notify;
+  globalThis.MutationObserver = class {
+    constructor(callback) { notify = callback; }
+    observe() {}
+    disconnect() {}
+  };
+  let raw = "需求分析 — DeepSeek Harness";
+  // HTMLDocument.title folds ASCII whitespace on reads, including the account's own suffix.
+  const document = { head: {}, get title() { return raw.replace(/[\t\n\f\r ]+/g, " ").trim(); }, set title(value) { raw = value; } };
+  try {
+    const title = decorateDocumentTitle(document);
+    title.setName("Li  Yuan\t开发");
+    notify();
+    notify();
+    expect(document.title).toBe("需求分析 — DeepSeek Harness(Li Yuan 开发)");
+    document.title = "项目计划 — DeepSeek Harness";
+    notify();
+    notify();
+    expect(document.title).toBe("项目计划 — DeepSeek Harness(Li Yuan 开发)");
+    title.setName("新姓名");
+    notify();
+    expect(document.title).toBe("项目计划 — DeepSeek Harness(新姓名)");
+    title.setName(null);
+    expect(document.title).toBe("项目计划 — DeepSeek Harness");
+    title.setName("成员");
+    title.dispose();
+    expect(document.title).toBe("项目计划 — DeepSeek Harness");
+  } finally {
+    globalThis.MutationObserver = previousObserver;
+  }
+});
+
+test("account reads use only the workbench cookie and project validated public fields", async () => {
+  const requests = [];
+  const account = createWorkbenchAccount(async (path, options) => {
+    requests.push({ path, options });
+    return Response.json({ ...identity, credential: "must-not-be-retained" });
+  });
+  await account.refresh();
+  expect(account.getSnapshot()).toEqual(identity);
+  expect(requests[0].path).toBe("/_mothership/resources/account");
+  expect(requests[0].options).toMatchObject({ credentials: "same-origin", cache: "no-store", redirect: "error" });
+  expect(requests[0].options.headers).toEqual({ Accept: "application/json" });
+  account.dispose();
+});
+
+test.each([
+  () => new Response(null, { status: 401 }),
+  () => new Response(null, { status: 403 }),
+  () => new Response(null, { status: 503 }),
+  () => new Response("<html>login</html>"),
+  () => Response.json({ ...identity, name: null }),
+  () => { throw new Error("offline"); },
+])("a rejected, invalid or failed account refresh clears the old identity", async failure => {
+  let read = () => Response.json(identity);
+  const account = createWorkbenchAccount(async () => read());
+  await account.refresh();
+  expect(account.getSnapshot()?.name).toBe("成员");
+  read = failure;
+  await account.refresh();
+  expect(account.getSnapshot()).toBeNull();
+  account.dispose();
+});
+
+test("a replaced or disposed request cannot restore a stale account", async () => {
+  const pending = [];
+  const account = createWorkbenchAccount((_, options) => new Promise(resolve => pending.push({ resolve, signal: options.signal })));
+  const first = account.refresh();
+  const second = account.refresh();
+  expect(pending[0].signal.aborted).toBe(true);
+  pending[1].resolve(Response.json({ ...identity, name: "新姓名" }));
+  await second;
+  pending[0].resolve(Response.json(identity));
+  await first;
+  expect(account.getSnapshot()?.name).toBe("新姓名");
+  const last = account.refresh();
+  account.dispose();
+  pending[2].resolve(Response.json(identity));
+  await last;
+  expect(account.getSnapshot()).toBeNull();
+});

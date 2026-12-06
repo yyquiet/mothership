@@ -88,7 +88,7 @@ test("a viewer token parameter reaches viewer validation and returns safe uncach
   expect((await app.request("/?token=fixture-token")).status).toBe(404);
 });
 
-test.each([["revoke", "catalog"], ["replaceInstance", "catalog"], ["revoke", "usage"]] as const)("%s discards a late %s result", async (action, section) => {
+test.each([["revoke", "catalog"], ["replaceInstance", "catalog"], ["revoke", "usage"], ["revoke", "account"], ["replaceInstance", "account"]] as const)("%s discards a late %s result", async (action, section) => {
   let release!: () => void, started!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
   const entered = new Promise<void>(resolve => { started = resolve; });
