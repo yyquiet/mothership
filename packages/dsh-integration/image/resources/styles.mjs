@@ -100,7 +100,7 @@ export const resourceStyles = `
 :where(.ms-dsh-resources,.ms-dsh-resource-dialog) .msr-preference-state[data-enabled=true] { color: var(--ms-success, var(--dsw-alias-state-success-primary)); }
 :where(.ms-dsh-resources,.ms-dsh-resource-dialog) .msr-switch { position: relative; width: 38px; height: 22px; border: 0; border-radius: 20px; padding: 0; background: var(--ms-border, var(--dsw-alias-border-l3)); flex-shrink: 0; cursor: pointer; }
 :where(.ms-dsh-resources,.ms-dsh-resource-dialog) .msr-switch[aria-checked=true] { background: var(--ms-switch-track, var(--dsw-alias-brand-primary)); }
-:where(.ms-dsh-resources,.ms-dsh-resource-dialog) .msr-switch > span { display: block; position: absolute; inset-block-start: 3px; inset-inline-start: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--ms-switch-thumb, var(--dsw-alias-label-primary)); }
+:where(.ms-dsh-resources,.ms-dsh-resource-dialog) .msr-switch > span { display: block; position: absolute; inset-block-start: 3px; inset-inline-start: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--ms-switch-thumb, var(--dsw-alias-switch-thumb)); }
 :where(.ms-dsh-resources,.ms-dsh-resource-dialog) .msr-switch[aria-checked=true] > span { inset-inline-start: 19px; }
 :where(.ms-dsh-resources,.ms-dsh-resource-dialog) .msr-switch:disabled { opacity: .6; cursor: default; }
 .ms-dsh-resources .msr-preference-explanation { display: flex; gap: 10px; align-items: flex-start; padding: 13px 16px; margin-block-end: 24px; border: 1px solid var(--ms-divider, var(--dsw-alias-border-l1)); border-radius: 9px; color: var(--ms-info, var(--dsw-alias-label-secondary)); background: var(--ms-info-bg, var(--dsw-alias-bg-layer-3)); font-size: 12px; }
