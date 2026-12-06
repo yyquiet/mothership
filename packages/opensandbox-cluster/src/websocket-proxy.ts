@@ -8,7 +8,8 @@ import { ServerTargetResolver } from "./services/server-target-resolver";
 import type { ClusterConfig } from "./types";
 
 const endpoint = /^\/api\/v1\/sandboxes\/([\w-]+)\/ws\/(\d{1,5})(\/.*)?$/;
-const maxBufferedBytes = 4 * 1024 * 1024;
+// Keep large proxied messages within the default ws budget while bounding slow connections.
+const maxBufferedBytes = 100 * 1024 * 1024;
 const maxConnections = 512;
 
 interface Connection {

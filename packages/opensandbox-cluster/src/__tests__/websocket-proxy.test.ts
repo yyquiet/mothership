@@ -22,6 +22,8 @@ test.each([
       if (!server.upgrade(request)) return new Response(null, { status: 400 });
     },
     websocket: {
+      maxPayloadLength: 100 * 1024 * 1024,
+      backpressureLimit: 100 * 1024 * 1024,
       message(ws, message) {
         ws.send(message);
       },
@@ -63,8 +65,9 @@ test.each([
       const frames = [
         "001",
         new Uint8Array([1, 0, 255]),
-        "x".repeat(512 * 1024),
-        new Uint8Array(512 * 1024).fill(7),
+        "x".repeat(8 * 1024 * 1024),
+        "x".repeat(32 * 1024 * 1024),
+        new Uint8Array(8 * 1024 * 1024).fill(7),
         "after-snapshot",
       ];
       let index = 0;

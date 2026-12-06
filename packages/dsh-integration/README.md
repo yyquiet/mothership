@@ -2,6 +2,8 @@
 
 默认镜像 `mothership-dsh:0.1.0` 使用原生 DSH Web 0.2.2-rc.5。DSH 在沙盒内监听 loopback，3080 由认证中继监听。中继持有 DSH 启动令牌和内部 Web 会话；浏览器只获得 Mothership 工作台会话。OpenSandbox 创建时使用显式命令 `["node","/opt/mothership/bootstrap.mjs"]`。
 
+工作台网关、Cluster 和中继的 WebSocket 单条消息及发送排队阈值统一为 100 MiB，与原生 DSH 使用的 ws 默认消息预算一致。阈值按连接按需占用内存，不预分配；Bun 的发送排队量可能达到阈值加一条消息。超过消息或排队边界仍会断开连接，历史分页继续使用原生规则。更新中继需要重建镜像并让已有实例加载新代码。
+
 ```sh
 docker build -t mothership-dsh:0.1.0 -f packages/dsh-integration/image/Dockerfile .
 docker run --rm --entrypoint node \
@@ -12,6 +14,9 @@ docker run --rm --user 1000:1000 --entrypoint node \
   mothership-dsh:0.1.0 /probe.mjs
 docker run --rm --network none --user 1000:1000 --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__/runtime-subprocess.mjs:/probe.mjs:ro" \
+  mothership-dsh:0.1.0 /probe.mjs
+docker run --rm --entrypoint node \
+  -v "$PWD/packages/dsh-integration/__tests__/runtime-websocket-relay.mjs:/probe.mjs:ro" \
   mothership-dsh:0.1.0 /probe.mjs
 ```
 
