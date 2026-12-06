@@ -97,3 +97,26 @@ test("rejects unknown selections, unsafe project hints and aggregate archive lim
   await expect(composePluginBundle({ sources: [built], target }, { ...options, limits: { compressedBytes: 20, unpackedBytes: 1024, fileBytes: 1024, files: 20 } })).rejects.toThrow();
   await expect(composePluginBundle({ sources: [built], target }, { ...options, signal: AbortSignal.abort() })).rejects.toThrow();
 });
+
+test("Client providers supplied by a second source are validated only in the final active graph", async () => {
+  const make = async (pkg: string, needs: string[], disabled = false) => ({ projectId: "workspace/" + pkg,
+    bytes: await pluginBundle({ manifest: { name: pkg, version: "1.0.0", exports: defaults.exports,
+      dsh: { bundle: defaults.dsh.bundle, client: { platform: "web", inject: needs } },
+      dependencies: Object.fromEntries(needs.map(name => [name, "1.0.0"])), bundledDependencies: needs },
+      patch: JSON.stringify([{ insert: [{ id: pkg, name: pkg, disabled }] }]),
+      files: { "dist/client.js": `window.__ModuleLoader__.load({id:${JSON.stringify(pkg)},factory:load=>{${needs.map(name => `load(${JSON.stringify(name)});`).join("")}return {apply(){}}}});` },
+    }) });
+  const { composePluginBundle, inspectCompositionSource } = await api();
+  const consumer = await make("consumer", ["provider"]), provider = await make("provider", []);
+  expect((await inspectCompositionSource(consumer, options)).components.items[0]?.id).toBe("consumer");
+  expect((await composePluginBundle({ sources: [consumer, provider], target }, options)).preview.components?.items).toHaveLength(2);
+  await expect(composePluginBundle({ sources: [consumer, await make("provider", [], true)], target }, options)).rejects.toMatchObject({ code: "open-dependency" });
+});
+
+test("a final graph failure points to the original source-relative file for Agent remediation", async () => {
+  const built = await source("@local/reader", "reader", { files: { "dist/host.mjs": "import './missing.mjs';\nexport function apply(){}" } });
+  const { composePluginBundle } = await api();
+  const failure = await composePluginBundle({ sources: [built], target }, options).catch(error => error);
+  expect(failure.issues).toEqual(expect.arrayContaining([expect.objectContaining({ scope: "source", projectId: "workspace/reader",
+    diagnostic: expect.objectContaining({ file: "dist/host.mjs", rule: "missing-file" }) })]));
+});

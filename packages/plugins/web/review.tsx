@@ -1,3 +1,4 @@
+import { PluginComponentsView, PluginComponentDiff } from "./components";
 import { Alert, Button, Descriptions, Empty, Form, Input, Modal, Space, Spin, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -107,9 +108,10 @@ function ReviewTabs({ api, review, author, organization }: {
     </div>
     {submission.status === "rejected" && <Alert type="warning" showIcon title="驳回原因" description={submission.reason}/>}
     <Tabs activeKey={tab} onChange={setTab} destroyOnHidden items={[
-      { key: "overview", label: "概览", children: <ReviewOverview submission={submission}/> },
+      { key: "overview", label: "概览", children: <><ReviewOverview submission={submission}/><PluginComponentsView definition={definition} onFile={file => { setPath(file); setTab("files"); }}/></> },
       { key: "diff", label: "版本差异", children: <Space orientation="vertical" className="ms-full-width">
         <Typography.Text type="secondary">{previous ? `与当前发布 v${previous.definition.packageVersion} 比较包内文件。` : "首次发布，与空版本比较。"}</Typography.Text>
+        <PluginComponentDiff previous={previous ? previous.definition.components : { complete: true, items: [] }} next={definition.components}/>
         <PluginFileDiff api={api} previous={previous ? { target: { resourceId: previous.resourceId, versionId: previous.id },
           files: previous.definition.files } : undefined} next={{ target: { submissionId: submission.id }, files: definition.files }}/>
       </Space> },
@@ -230,7 +232,7 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
       onOk={() => decision === "reject" ? form.submit() : submit()}>
       <Space orientation="vertical" size={16} className="ms-full-width">
         {decision === "approve" && !completed &&
-          <Typography.Text>发布 {review.submission.name} v{review.submission.packageVersion}，审核结论绑定当前冻结制品。</Typography.Text>}
+          <Typography.Text>发布 {review.submission.name} v{review.submission.packageVersion}，审核结论绑定当前冻结制品，包含{review.submission.definition.components?.complete ? ` ${review.submission.definition.components.items.length} 个组件` : "全部包内声明"}。</Typography.Text>}
         {decision === "approve" && (pending || completed || mutation.error) &&
           <PublicationProgress state={completed ? "completed" : pending ? "pending" : "no-receipt"}/>}
         {completed ? <Alert type="success" showIcon

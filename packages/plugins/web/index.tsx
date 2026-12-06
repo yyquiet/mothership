@@ -1,3 +1,4 @@
+import { pluginComponentCount } from "../components";
 import { Alert, Button, Empty, Select, Space, Spin, Table, Tabs, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -85,7 +86,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
       action={<Button loading={submissions.isFetching} onClick={() => void submissions.refetch()}>重试</Button>}/>}
     <Tabs activeKey={tab} onChange={setTab} items={[
       { key: "published", label: "已发布插件", children: <div className="plugin-list-panel">
-        <Typography.Text type="secondary">组织授权作用于全部可用版本。</Typography.Text>
+        <Typography.Text type="secondary">组织授权作用于整个 Bundle 的全部组件及可用版本。</Typography.Text>
         {entries.error && <Alert type="error" showIcon title="已发布插件读取失败" description={entries.error.message}
           action={<Button loading={entries.isFetching} onClick={() => void entries.refetch()}>重试</Button>}/>}
         <Table<PluginEntry> rowKey="id" dataSource={entries.data} loading={entries.isFetching} scroll={{ x: 800 }} pagination={{ hideOnSinglePage: true }}
@@ -100,6 +101,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
               return version ? <><strong>v{version.definition.packageVersion}</strong>
                 <small className="ms-cell-note">投稿作者 · {releaseAuthor(entry)}</small></> : "—";
             } },
+            { title: "包含组件", width: 100, render: (_, entry) => pluginComponentCount(currentPluginVersion(entry)?.definition.components) },
             { title: "上架状态", width: 150, render: (_, entry) => <PluginPublicationStatus entry={entry}/> },
             { title: "组织授权", width: 136, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
             { title: "发布时间", width: 120, render: (_, entry) => <TableDateTime value={currentPluginVersion(entry)?.publishedAt}/> },
@@ -125,6 +127,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
                 <small className="ms-cell-note">{row.resourceId ? "更新已有插件" : "首次上架"}</small></> },
               { title: "作者 / 来源", width: 164, render: (_, row) => <>{authorName(row.authorId)}
                 <small className="ms-cell-note">{organizationName(row.source.organizationId)} · 托管 DSH</small></> },
+              { title: "包含组件", width: 100, render: (_, row) => pluginComponentCount(row.definition.components) },
               { title: "检查结果", width: 122, render: () => <Tag color="success">包检查通过</Tag> },
               { title: "投稿时间", width: 120, render: (_, row) => <TableDateTime value={row.submittedAt}/> },
               { title: "操作", width: 100, fixed: "right", render: (_, row) => <Button type="link" onClick={() => openReview(row.id)}>审阅投稿</Button> },
@@ -148,7 +151,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
           action={<Button loading={detail.isFetching} onClick={() => void detail.refetch()}>重试</Button>}/> : <Spin aria-label="加载插件详情"/>}
       </WorkDrawer>)}
     {overlay?.type === "history" && <PublicationHistoryDrawer api={api} entries={entries.data ?? []} onClose={close}/>}
-    <OrganizationGrantDrawer api={api} path="/api/plugins" entry={grant} open={grant !== undefined} onClose={closeGrant} onSaved={refreshSavedGrant}/>
+    <OrganizationGrantDrawer api={api} path="/api/plugins" entry={grant} open={grant !== undefined} onClose={closeGrant} onSaved={refreshSavedGrant} description={<Alert type="info" showIcon title="整包授权" description={`授权涵盖该 Bundle 的全部组件（当前发布：${pluginComponentCount(grant ? currentPluginVersion(grant)?.definition.components : undefined)}），并作用于全部可用版本。固定企业资源仍需独立授权。`}/>}/>
     {confirmation && <PluginAvailabilityDialog api={api} {...confirmation} refresh={refresh} onClose={() => setConfirmation(undefined)}/>}
   </section>;
 }

@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { createHash } from "node:crypto";
 import { buffer } from "node:stream/consumers";
 import { gzipSync } from "node:zlib";
@@ -201,9 +202,16 @@ export async function composePluginBundle(input: CompositionInput, options: Insp
   } catch (error) {
     options.signal?.throwIfAborted();
     if (!(error instanceof PluginInspectionError)) throw error;
-    const affected = sources.filter(source => [...source.packages.packages.values()].some(pkg => error.diagnostic?.file?.startsWith("node_modules/" + pkg.name + "/")));
+    const failureFile = error.diagnostic?.file ?? error.location;
+    const affected = sources.filter(source => [...source.packages.packages.values()].some(pkg => failureFile?.startsWith("node_modules/" + pkg.name + "/")));
     const source = affected.length === 1 ? affected[0] : undefined;
-    const issue: CompositionIssue = { scope: source ? "source" : "bundle", code: error.code, diagnostic: error.diagnostic, location: error.location,
+    const localPath = (path: string | undefined) => {
+      if (!source || !path) return path;
+      const owner = [...source.packages.packages.values()].find(pkg => path.startsWith("node_modules/" + pkg.name + "/"));
+      return owner ? posix.join(owner.root, path.slice(("node_modules/" + owner.name + "/").length)) : path;
+    };
+    const issue: CompositionIssue = { scope: source ? "source" : "bundle", code: error.code,
+      diagnostic: error.diagnostic ? { ...error.diagnostic, file: localPath(error.diagnostic.file) } : undefined, location: localPath(error.location),
       projectId: source?.preview.projectId, packageName: source?.root.name, packageVersion: source?.root.version,
       relatedProjects: (affected.length ? affected : sources).map(source => source.preview.projectId) };
     throw new PluginCompositionError([issue]);

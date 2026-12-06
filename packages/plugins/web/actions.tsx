@@ -41,6 +41,7 @@ export function PluginAvailabilityDialog({ api, entry, action, refresh, onClose 
     onOk={confirm}>
     <Space orientation="vertical" size={12} className="ms-full-width plugin-break">
       <Typography.Text>{message.impact}</Typography.Text>
+      <Typography.Text type="secondary">此操作作用于整个 Bundle，包含该版本的全部组件。</Typography.Text>
       {error && <Alert type={conflict ? "warning" : "error"} showIcon title={conflict ? "插件状态已变化" : "操作未完成"}
         description={conflict ? "请关闭后重新打开，核对最新状态再提交。" : error.message}/>}
     </Space>
