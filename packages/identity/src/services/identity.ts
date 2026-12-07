@@ -2,6 +2,7 @@ import type { createAuthFactory } from "../adapters/better-auth";
 import { workbenchLoginAnchor, type createIdentityRepository, type createIdentityTransaction } from "../repositories/identity";
 import { IdentityError, type Actor, type Role, type MemberLifecycle } from "../types";
 import { createInvitationService } from "./invitations";
+import type { createSessionReader } from "../adapters/session-reader";
 
 type Repository = ReturnType<typeof createIdentityRepository>;
 
@@ -13,10 +14,10 @@ const sluglessName = (name: string) => {
 };
 
 /** Provides server-side identities and tenant administration. */
-export function createIdentityService(auth: ReturnType<ReturnType<typeof createAuthFactory>>,
-  authFor: ReturnType<typeof createAuthFactory>, repository: Repository, transaction: ReturnType<typeof createIdentityTransaction>, lifecycle?: MemberLifecycle) {
+export function createIdentityService(authFor: ReturnType<typeof createAuthFactory>, repository: Repository, transaction: ReturnType<typeof createIdentityTransaction>,
+  sessions: ReturnType<typeof createSessionReader>, lifecycle?: MemberLifecycle) {
   const authenticated = async (headers: Headers) => {
-    const current = await auth.api.getSession({ headers });
+    const current = await sessions.read(headers);
     if (!current) return null;
     if (!(await repository.account(current.user.id))?.active) return null;
     const expected = headers.get("X-Mothership-Account");

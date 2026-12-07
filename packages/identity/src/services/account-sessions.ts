@@ -2,13 +2,15 @@ import { parseCookies } from "better-auth/cookies";
 import type { createAuthFactory } from "../adapters/better-auth";
 import { IdentityError } from "../types";
 import type { createIdentityTransaction } from "../repositories/identity";
+import type { createSessionReader } from "../adapters/session-reader";
 
 type Auth = ReturnType<ReturnType<typeof createAuthFactory>>;
 
 /** Restricts device-session operations to signed browser-held sessions and returns metadata only. */
-export function createAccountSessionService(auth: Auth, transaction: ReturnType<typeof createIdentityTransaction>, authFor: ReturnType<typeof createAuthFactory>) {
+export function createAccountSessionService(auth: Auth, transaction: ReturnType<typeof createIdentityTransaction>, authFor: ReturnType<typeof createAuthFactory>,
+  reader: ReturnType<typeof createSessionReader>) {
   async function available(headers: Headers, context = auth) {
-    const [retained, current] = await Promise.all([context.api.listDeviceSessions({ headers }), context.api.getSession({ headers })]);
+    const [retained, current] = await Promise.all([context.api.listDeviceSessions({ headers }), reader.read(headers, context)]);
     const sessions = [...retained];
     if (current && !sessions.some(item => item.user.id === current.user.id)) sessions.push(current);
     return { sessions, current };

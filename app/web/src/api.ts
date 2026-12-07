@@ -11,6 +11,7 @@ const changesAccount = (path: string, method: string) => method !== "GET" && (pa
 
 async function rawRequest(path: string, init: RequestInit = {}, accountId?: string): Promise<Response> {
   const headers = new Headers(init.headers);
+  headers.set("X-Mothership-Session-Refresh", "1");
   if (accountId) headers.set("X-Mothership-Account", accountId);
   const method = (init.method ?? "GET").toUpperCase();
   const changing = changesAccount(path, method);
@@ -24,9 +25,9 @@ async function rawRequest(path: string, init: RequestInit = {}, accountId?: stri
     if (changing) publishAccountChange();
     return response;
   }
-  // Wait for the previous tab's Set-Cookie before starting another identity mutation.
-  return changing && typeof navigator !== "undefined" && navigator.locks
-    ? navigator.locks.request("mothership-account-mutation", send) : send();
+  // A late renewal response must settle its Set-Cookie before another tab changes identity.
+  return typeof navigator !== "undefined" && navigator.locks
+    ? navigator.locks.request("mothership-account-mutation", { mode: changing ? "exclusive" : "shared" }, send) : send();
 }
 
 async function jsonRequest<T>(path: string, method = "GET", data?: unknown, signal?: AbortSignal, accountId?: string): Promise<T> {
