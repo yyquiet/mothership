@@ -154,17 +154,22 @@ for (const status of [401, 403, 404])
       expect(state.getSnapshot().detail?.data).toBeUndefined();
     } else expect(state.getSnapshot()).toEqual({ denied: true });
   });
-test("ledger renders only a proven personal bundle as empty, while failed reads offer recovery without controls", () => {
-  expect(ledger({ list: { status: "ready", data: null } })).toBe("");
+test("native details never claim enterprise ownership before it is confirmed", () => {
+  for (const snap of [{}, { denied: true }, { list: { status: "loading" } },
+    { list: { status: "error" } }, { list: { status: "unavailable" } },
+    { list: { status: "ready", data: null } }, { list: { status: "ready", data: undefined } }])
+    expect(ledger(snap)).toBe("");
+  expect(ledger({ list: { status: "ready", data: receipt } })).toContain("企业插件</button>");
+});
+
+test("confirmed enterprise ownership retains read recovery during background failures", () => {
   for (const status of ["error", "unavailable"]) {
-    const html = ledger({ list: { status } });
+    const html = ledger({ list: { status, retryBackground: true } });
     expect(html).toContain("重试");
     expect(html).toContain("企业管理状态");
     expect(html).not.toContain("管理控件");
   }
-  const denied = ledger({ denied: true });
-  expect(denied).toContain("重新进入");
-  expect(denied).not.toContain("管理控件");
+  expect(ledger({ list: { status: "loading", retryBackground: true } })).toContain("企业插件</button>");
 });
 test.each([
   ["running", "运行中"],
@@ -201,10 +206,9 @@ test("a rejected pair leaves an unrelated resolved detail intact", async () => {
   expect(state.getSnapshot().detail?.data).toEqual(other);
 });
 
-test("a malformed ledger result has recovery and no enterprise controls", () => {
+test("a malformed ledger result cannot identify an enterprise plugin", () => {
   const html = ledger({ list: { status: "ready", data: undefined } });
-  expect(html).toContain("重试");
-  expect(html).not.toContain("管理控件");
+  expect(html).toBe("");
 });
 
 test("a recovery checkpoint shows the observed state and resumes only the original bound operation", async () => {

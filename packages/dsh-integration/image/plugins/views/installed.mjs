@@ -59,19 +59,27 @@ function EnterpriseFacts({ row, actions, refresh }) {
 
 /** Only the Host ledger may identify an enterprise bundle, including one removed from the catalog. */
 export function InstalledActions({ subject, actions, connection }) {
-  const resolve = useCallback((signal) => actions.resolveManaged(subject.pkg, signal), [actions, subject.pkg]);
+  const resolve = useCallback(async (signal) => {
+    const result = await actions.resolveManaged(subject.pkg, signal);
+    if (result !== null && (!result || typeof result.observed !== "string" || typeof result.policy !== "string"))
+      throw Error("Invalid enterprise ownership result");
+    return result;
+  }, [actions, subject.pkg]);
   const [state, snapshot] = useMarketView(connection, resolve);
   const row = snapshot.list?.data;
-  const managed = (snapshot.list?.status === "ready" && !!row) || !!snapshot.list?.retryBackground;
+  const managed = (snapshot.list?.status === "ready" && row && typeof row.observed === "string" && typeof row.policy === "string") || !!snapshot.list?.retryBackground;
+  const poll = !snapshot.denied && (managed || ["error", "unavailable"].includes(snapshot.list?.status));
   useEffect(() => {
-    if (!managed) return;
+    if (!poll) return;
     const timer = setInterval(() => {
       if (!document.hidden && navigator.onLine && connection.generation.getSnapshot())
         void state.read("list", resolve, true);
     }, 5000);
     return () => clearInterval(timer);
-  }, [managed, connection, state, resolve]);
-  if (snapshot.list?.status === "ready" && row === null) return null;
+  }, [poll, connection, state, resolve]);
+  // Pending or failed first reads cannot establish enterprise ownership.
+  if (!managed || snapshot.denied) return null;
+  const refresh = () => state.read("list", resolve, true);
   let content;
   if (
     !snapshot.denied &&
@@ -83,14 +91,14 @@ export function InstalledActions({ subject, actions, connection }) {
       "div",
       { role: "status" },
       "企业管理状态暂时无法读取。",
-      h(Button, { onClick: () => state.read("list", resolve) }, "重试"),
+      h(Button, { onClick: refresh }, "重试"),
     );
   else if (snapshot.list?.status !== "ready")
     content = h(
       "div",
       null,
-      h(Feedback, { result: snapshot.list, denied: snapshot.denied, retry: () => state.read("list", resolve) }),
+      h(Feedback, { result: snapshot.list, denied: snapshot.denied, retry: refresh }),
     );
-  else content = h(EnterpriseFacts, { row, actions, refresh: () => state.read("list", resolve) });
+  else content = h(EnterpriseFacts, { row, actions, refresh });
   return h(EnterpriseTag, null, content);
 }

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { AuthorForm } from "../image/plugins/views/author.mjs";
 import { Submissions } from "../image/plugins/views/submissions.mjs";
 import { Catalog } from "../image/plugins/views/catalog.mjs";
+import { InstalledActions } from "../image/plugins/views/installed.mjs";
 import { marketStyles } from "../image/plugins/styles.mjs";
 
 const parameters = new URLSearchParams(location.search);
@@ -104,6 +105,13 @@ const remote = async (method, input) => {
 let localPresent = parameters.has("local") && parameters.get("local") !== "missing";
 globalThis.__removeLocalPackage = () => { localPresent = false; };
 const actions = {
+  resolveManaged: async () => {
+    globalThis.__ownershipRequests = (globalThis.__ownershipRequests ?? 0) + 1;
+    if (!globalThis.__ownershipResolved)
+      await new Promise(resolve => { globalThis.__completeOwnership = () => { globalThis.__ownershipResolved = true; resolve(); }; });
+    if (globalThis.__ownershipError || parameters.get("ownership") === "error") throw Error("Ownership temporarily unavailable");
+    return parameters.get("ownership") === "enterprise" ? { policy: "allowed", observed: "running", nativeEnabled: true } : null;
+  },
   install: async () => {
     if (!parameters.has("installProgress")) throw Error("Visual preview only");
     localPresent = true;
@@ -119,6 +127,8 @@ const actions = {
 function PreviewAuthor(props) { return h(AuthorForm, { ...props, locale, remote }); }
 function App() {
   const [tab, setTab] = useState(parameters.get("tab") ?? "submissions");
+  if (tab === "installed") return h("div", null, h("h3", null, "原生插件详情 · 标签归属检查"),
+    h(InstalledActions, { subject: { pkg: { name: preview.packageName } }, actions, connection }));
   return h("div", null,
     h("nav", { className: "preview-tabs", "aria-label": "扩展内容预览" }, ...[["catalog", "企业插件"], ["submissions", "我的投稿"]].map(([id, label]) =>
       h("button", { key: id, "aria-pressed": id === tab, onClick: () => setTab(id) }, label))),

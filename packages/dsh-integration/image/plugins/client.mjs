@@ -61,7 +61,7 @@ export function registerMarket(ctx, { actions, AuthorForm, api = createMarketApi
   ctx.slots.inject("plugins.detail.actions", () =>
     ctx.slots.register({ name: "plugins.detail.actions", id: packageName }, ({ subject }) => {
       return subject.kind === "bundle" && actions?.resolveManaged
-        ? h(InstalledActions, { actions, subject, connection: ctx.connection })
+        ? h(InstalledActions, { key: subject.pkg.name, actions, subject, connection: ctx.connection })
         : null;
     }),
   );
