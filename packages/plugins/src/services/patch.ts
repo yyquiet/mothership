@@ -1,27 +1,53 @@
-import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, visit, type YAMLMap } from "yaml";
+import { createHash } from "node:crypto";
+import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, stringify, visit, type YAMLMap } from "yaml";
 import { reject, type ArchiveIndex, type PluginCompatibility } from "./inspection-types";
 
 interface Row {
+  id?: string;
   name: string;
   group: boolean;
   enabled: boolean;
   children: Row[];
   config?: unknown;
+  defaultEnabled: boolean | null;
+  patch?: string;
 }
 
 /** The composed tree controls activation. The native id index also retains detached targets. */
 export class PatchRows {
   readonly roots: Row[] = [];
   readonly byId = new Map<string, Row>();
+  private readonly insertedIds = new Set<string>();
+  complete = true;
 
   constructor(compatibility: PluginCompatibility) {
     for (const fact of compatibility.profileRows) {
-      const row = { name: fact.name, enabled: fact.enabled, group: Boolean(fact.group), children: [] };
+      const row: Row = { id: fact.id, name: fact.name, enabled: fact.enabled, defaultEnabled: fact.enabled, group: Boolean(fact.group), children: [] };
       const parent = fact.parent ? this.byId.get(fact.parent) : undefined;
       if (fact.parent && !parent) reject("manifest");
       (parent?.children ?? this.roots).push(row);
       this.byId.set(fact.id, row);
     }
+  }
+
+  /** Reject only duplicate inserts; later guarded overrides of one entry remain valid native patches. */
+  register(id: string | undefined, path: string) {
+    if (!id) { this.complete = false; return; }
+    if (this.insertedIds.has(id)) reject("manifest", path, { rule: "bundle-duplicate-entry", file: path, reference: id });
+    this.insertedIds.add(id);
+  }
+
+  /** Projects the final declared tree, including stopped entries, without including image-owned profile rows. */
+  components() {
+    const result: { id: string | null; moduleName: string; defaultEnabled: boolean | null; patch: string; configSha256: string }[] = [];
+    const visit = (row: Row, parent: boolean | null) => {
+      const effective = parent === false || row.defaultEnabled === false ? false : parent === null || row.defaultEnabled === null ? null : true;
+      if (row.group) for (const child of row.children) visit(child, effective);
+      else if (row.patch) result.push({ id: row.id ?? null, moduleName: row.name, defaultEnabled: effective,
+        patch: row.patch, configSha256: createHash("sha256").update(stringify(row.config ?? null)).digest("hex") });
+    };
+    for (const row of this.roots) visit(row, true);
+    return result;
   }
 
   /** Only reachable, enabled mounts can supply other factories. */
@@ -57,6 +83,14 @@ function enabled(row: YAMLMap, previous: boolean) {
   const node = row.get("disabled", true);
   if (node === undefined) return previous;
   return isScalar(node) && !node.tag && (node.value === false || node.value === null);
+}
+
+/** Preserve uncertainty separately from the conservative activation check above. */
+function defaultEnabled(row: YAMLMap, previous: boolean | null): boolean | null {
+  const value = row.get("disabled", true);
+  if (value === undefined) return previous;
+  if (!isScalar(value) || value.tag || (value.value !== null && typeof value.value !== "boolean")) return null;
+  return value.value !== true;
 }
 
 /** Inspect declarative entries and project the effects of native guarded overrides and group insertion. */
@@ -102,10 +136,12 @@ export function inspectPatch(
       if (!name || row.has("insert")) reject("missing-entry");
       const group = groupFlag(row) ?? false;
       const config = row.get("config", true);
-      const target: Row = { name, group, enabled: enabled(row, true), children: [], config };
+      rows.register(id, path);
+      const target: Row = { id, name, group, enabled: enabled(row, true), defaultEnabled: defaultEnabled(row, true), children: [], config, patch: path };
       if (indexed && id) rows.byId.set(id, target);
       next.siblings.push(target);
       if (!(name === "cordis:group" && group)) inspectEntry(name);
+      if (group && config !== undefined && !isSeq(config)) rows.complete = false;
       if (group && isSeq(config))
         for (const value of [...config.items].reverse()) pending.push({ value, siblings: target.children });
     }
@@ -118,6 +154,7 @@ export function inspectPatch(
     if (insert !== undefined) {
       if (!isSeq(insert) || insert.tag) reject("manifest");
       const destination = id ? (target?.group ? target.children : undefined) : rows.roots;
+      if (!destination) rows.complete = false;
       // A missing group cannot mount a provider. Its declared files still receive package inspection.
       mount(insert.items, destination ?? [], destination !== undefined);
       continue;
@@ -139,9 +176,11 @@ export function inspectPatch(
       continue;
     }
     target.enabled = enabled(row, target.enabled);
+    target.defaultEnabled = defaultEnabled(row, target.defaultEnabled);
     const becameGroup = group === true && !target.group;
     target.group = group ?? target.group;
     if (config !== undefined) target.config = config;
+    if (target.group && target.config !== undefined && !isSeq(target.config)) rows.complete = false;
     if (config !== undefined || (becameGroup && !target.children.length)) {
       target.children = [];
       if (target.group && isSeq(target.config)) mount(target.config.items, target.children, false);

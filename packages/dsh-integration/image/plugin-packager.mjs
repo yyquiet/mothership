@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { defaultArchiveLimits, inspectPluginArchive, validName, validVersion } from "@mothership/plugins/inspection";
 import { isSensitivePluginPath, publicPluginLocation } from "@mothership/plugins/sensitive-path";
 import { publicPluginDiagnostic } from "@mothership/plugins/diagnostics";
+import { composePluginBundle, inspectCompositionSource, PluginCompositionError } from "@mothership/plugins/composition";
 import { pluginCompatibility } from "../plugin-compatibility.ts";
 
 const run = promisify(execFile);
@@ -269,7 +270,7 @@ export function createPackager({
       fail("limits-unavailable");
     return limits;
   }
-  async function build(id, signal = AbortSignal.timeout(120_000)) {
+  async function build(id, signal = AbortSignal.timeout(120_000), sourceOnly = false) {
     signal.throwIfAborted();
     const limits = await effectiveLimits(signal);
     const job = join(scratch, randomUUID()),
@@ -310,17 +311,53 @@ export function createPackager({
       for await (const e of dir) if (e.name.endsWith(".tgz") && e.isFile()) archive = join(job, e.name);
       if (!archive) fail("pack-failed");
       const { bytes } = await fileSnapshot(archive, limits.compressedBytes, async () => {});
-      const { name, definition } = await inspectPluginArchive(bytes, {
+      const options = {
         limits,
         compatibility: pluginCompatibility,
         dshVersion: pluginCompatibility.dshVersion,
         signal,
-      });
+      };
+      if (sourceOnly) {
+        const preview = await inspectCompositionSource({ projectId: id, bytes }, options);
+        if (id.startsWith("installed/") && preview.packageName !== id.slice(10)) fail("unknown-project");
+        return { bytes, preview };
+      }
+      const { name, definition } = await inspectPluginArchive(bytes, options);
       if (id.startsWith("installed/") && definition.packageName !== id.slice(10)) fail("unknown-project");
       return { bytes, preview: { ...definition, name, projectId: id } };
     } finally {
       await rm(job, { recursive: true, force: true });
     }
+  }
+  async function composition(input, signal = AbortSignal.timeout(120_000)) {
+    if (!input || !Array.isArray(input.sources) || !input.sources.length || input.sources.length > 32 ||
+      !validName(input.target?.packageName) || !validVersion(input.target?.packageVersion) ||
+      (input.target.description !== undefined && (typeof input.target.description !== "string" || input.target.description.length > 4000))) fail("manifest");
+    const compositionInput = { target: { ...input.target }, sources: input.sources.map(row => {
+      if (!row || typeof row.projectId !== "string" || row.projectId.length > 300 || (row.entryIds !== undefined &&
+        (!Array.isArray(row.entryIds) || row.entryIds.length > 5000 || row.entryIds.some(id => typeof id !== "string" || id.length > 300)))) fail("manifest");
+      return { projectId: row.projectId, ...(row.entryIds === undefined ? {} : { entryIds: [...row.entryIds] }) };
+    }) };
+    const sources = [], issues = [], limits = await effectiveLimits(signal);
+    let compressed = 0;
+    for (const row of compositionInput.sources) {
+      signal.throwIfAborted();
+      try {
+        const built = await build(row.projectId, signal, true);
+        compressed += built.bytes.length;
+        if (compressed > limits.compressedBytes) fail("archive-limit");
+        sources.push({ ...row, bytes: built.bytes });
+      } catch (error) {
+        signal.throwIfAborted();
+        issues.push({ scope: "source", projectId: row.projectId, code: error?.code === "ENOENT" ? "unknown-project" : ["ELOOP", "ENOTDIR"].includes(error?.code) ? "unsafe-file" : error?.code,
+          location: error?.location, diagnostic: error?.diagnostic });
+      }
+    }
+    if (issues.length) throw new PluginCompositionError(issues);
+    const result = await composePluginBundle({ target: compositionInput.target, sources }, {
+      limits, compatibility: pluginCompatibility, dshVersion: pluginCompatibility.dshVersion, signal,
+    });
+    return { bytes: result.bytes, preview: { ...result.preview, compositionInput } };
   }
   async function send(auth, body, signal) {
     if (!uuid.test(auth?.id) || typeof auth.token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(auth.token))
@@ -349,6 +386,13 @@ export function createPackager({
   }
   return {
     projects,
+    source: async (id, signal) => (await build(id, signal, true)).preview,
+    compose: async (input, signal) => (await composition(input, signal)).preview,
+    async uploadComposition(input, expected, auth, signal) {
+      const { bytes, preview } = await composition(input, signal);
+      if (preview.sha256 !== expected?.sha256 || preview.size !== expected?.size) return { changed: preview };
+      return send(auth, bytes, signal);
+    },
     limits: effectiveLimits,
     preview: async (id, signal) => (await build(id, signal)).preview,
     async upload(id, expected, auth, signal) {

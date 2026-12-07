@@ -33,3 +33,19 @@ export const fixtureBundle = async (description = "Test upload", version = "1.0.
   };
   return { bytes, input };
 };
+
+/** Uses the production composition boundary for end-to-end storage/review/grant tests. */
+export async function fixtureComposedBundle(description = "Test upload", version = "1.0.0") {
+  const { composePluginBundle } = await import("@mothership/plugins/composition");
+  const sources = await Promise.all(["reader", "risk"].map(async id => {
+    const name = "@example/" + id;
+    const archive = new Bun.Archive({
+      "package/package.json": JSON.stringify({ name, version: "1.0.0", type: "module", main: "host.mjs", engines: { dsh: pluginCompatibility.dshVersion }, dsh: { bundle: { patch: "patch.yml" } } }),
+      "package/host.mjs": "export function apply() {}",
+      "package/patch.yml": JSON.stringify([{ insert: [{ id, name }] }]),
+    }, { compress: "gzip" });
+    return { projectId: "workspace/" + id, bytes: new Uint8Array(await (await archive.blob()).arrayBuffer()) };
+  }));
+  const { bytes, preview } = await composePluginBundle({ target: { packageName: "@example/test-upload", packageVersion: version, description }, sources }, { compatibility: pluginCompatibility, dshVersion: pluginCompatibility.dshVersion });
+  return { bytes, input: { packageName: preview.packageName, packageVersion: version, resourceId: null, name: "Frozen name", notes: "Frozen notes", sha256: preview.sha256, size: preview.size, idempotencyKey: crypto.randomUUID() } };
+}

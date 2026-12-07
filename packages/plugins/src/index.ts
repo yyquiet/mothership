@@ -65,7 +65,10 @@ export function createPluginsModule(options: {
       options.objectStore,
     ),
     ...pluginReferences(store, options),
-    browser: browserRoutes(uploads, submissions, catalog, receipts),
+    browser: browserRoutes(uploads, submissions, catalog, receipts, async id => {
+      const version = await store.publicationSnapshot(id);
+      return version ? { name: version.name, definition: version.definition } : null;
+    }),
     plugin: new Elysia({ name: "mothership.plugins" })
       .use(
         createSystemPublicationRoutes({

@@ -14,7 +14,7 @@ COPY packages/plugins/package.json /build/inspection-package.json
 # The Host runs the same bounded archive inspection as the platform, with its exact parser dependencies.
 RUN node --input-type=commonjs -e "const d=require('./inspection-package.json').dependencies;require('child_process').execFileSync('npm',['install','--no-save','esbuild@0.25.12',...['acorn','acorn-walk','eslint-scope','resolve.exports','semver','tar-stream','yaml'].map(k=>k+'@'+d[k])],{stdio:'inherit'})"
 COPY packages/plugins/package.json packages/plugins/contracts.ts /build/node_modules/@mothership/plugins/
-COPY packages/plugins/diagnostics.ts /build/node_modules/@mothership/plugins/diagnostics.ts
+COPY packages/plugins/diagnostics.ts packages/plugins/composition.ts packages/plugins/components.ts /build/node_modules/@mothership/plugins/
 COPY packages/plugins/src/services /build/node_modules/@mothership/plugins/src/services/
 COPY packages/dsh-integration/plugin-compatibility.ts packages/dsh-integration/plugin-image-catalog.json /build/packages/dsh-integration/
 COPY packages/dsh-integration/image/plugin-packager.mjs packages/dsh-integration/image/plugin-installer.mjs packages/dsh-integration/image/plugin-policy.mjs packages/dsh-integration/image/plugin-ledger.mjs /build/packages/dsh-integration/image/

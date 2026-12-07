@@ -1,3 +1,4 @@
+import { nativeCompositionProbe } from "./native-composition-probe.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -28,8 +29,15 @@ assert(address);
 const receiptRetry = process.argv.includes("--receipt-retry");
 const scope = { workspaceId: randomUUID(), instanceId: token };
 const retryTarget = { resourceId: randomUUID(), versionId: randomUUID(), sha256: "a".repeat(64) };
-let downloads = 0;
+let downloads = 0, compositionBytes, compositionClientObserved = false;
+const compositionUpload = { id: randomUUID(), token: randomBytes(32).toString("base64url") };
 const origin = createServer(async (req, res) => {
+  if (authorProjects && req.method === "PUT" && req.url === "/api/runtime/plugins/uploads/" + compositionUpload.id && req.headers.authorization === "PluginUpload " + compositionUpload.token) {
+    const chunks = []; let size = 0;
+    for await (const chunk of req) { size += chunk.length; if (size > 104857600) return res.writeHead(413).end(); chunks.push(chunk); }
+    compositionBytes = Buffer.concat(chunks);
+    return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: compositionUpload.id }));
+  }
   if (req.headers.authorization !== "Bearer " + token) return res.writeHead(403).end();
   res.setHeader("content-type", "application/json");
   if (authorProjects && req.url === "/api/runtime/plugins/limits")
@@ -191,6 +199,7 @@ try {
       console.log("PASS native Author Remote preserves refusal and the exact safe module diagnostic.");
     }
   }
+  if (authorProjects) await nativeCompositionProbe({ author: (method, input) => rpc("mothershipPluginAuthor/invoke", { input: { ...input, method, requestId: randomUUID() } }), rpc, graph, home, upload: compositionUpload, uploaded: () => compositionBytes });
   if (receiptRetry) {
     const method = "mothershipPluginInstall/invoke",
       operationId = randomUUID();
@@ -207,7 +216,12 @@ try {
     console.log("PASS native Typert terminal reply, original failure replay, two distinct download attempts.");
   }
   if (browser) {
-    proxy = createServer((req, res) => {
+    proxy = createServer(async (req, res) => {
+      if (authorProjects && req.url === "/__probe/composition-client" && req.method === "POST") {
+        const chunks = []; for await (const chunk of req) chunks.push(chunk);
+        compositionClientObserved = Buffer.concat(chunks).toString() === "composition-client-ready";
+        return res.writeHead(compositionClientObserved ? 204 : 422).end();
+      }
       if (req.url.startsWith("/_mothership/plugins/")) return marketFixture(req, res);
       const upstream = request(
         { host: "127.0.0.1", port: 3081, path: req.url, method: req.method, headers: req.headers },
@@ -262,6 +276,7 @@ try {
         ),
       240_000,
     );
+    if (authorProjects) assert(compositionClientObserved, "real native browser must execute Client provider and consumer");
   }
 } finally {
   proxy?.closeAllConnections();

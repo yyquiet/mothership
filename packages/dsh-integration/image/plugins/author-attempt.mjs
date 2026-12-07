@@ -1,5 +1,6 @@
 /** One frozen user confirmation. A lost response retains its original key, token and claimed object until resolved. */
 export function createSubmissionAttempt({ api, remote, preview, fields }) {
+  const composition = preview.compositionInput ? structuredClone(preview.compositionInput) : undefined;
   const body = {
     idempotencyKey: crypto.randomUUID(),
     packageName: preview.packageName,
@@ -61,7 +62,7 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
     const result = await remote(
       state.claimed ? "reconcile" : "upload",
       {
-        projectId: preview.projectId,
+        ...(composition ? { composition } : { projectId: preview.projectId }),
         expected: { sha256: preview.sha256, size: preview.size },
         auth: { id, token },
       },

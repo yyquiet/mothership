@@ -1,3 +1,4 @@
+import { authorTargets } from "../services/author-targets";
 import { pluginBrowserPath } from "../../contracts";
 import type { submissionService } from "../services/submissions";
 import { requireBrowser, SubmissionError, type PluginBrowserHandler } from "../services/submission-types";
@@ -15,6 +16,7 @@ export function browserRoutes(
   submissions: ReturnType<typeof submissionService>,
   catalog: ReturnType<typeof catalogService>,
   receipts: ReturnType<typeof receiptRepository>,
+  publication?: Parameters<typeof authorTargets>[2],
 ): PluginBrowserHandler {
   return async (request, ctx) => {
     try {
@@ -35,10 +37,17 @@ export function browserRoutes(
         await requireBrowser(ctx);
         return Response.json(data, { headers: { "Cache-Control": "no-store" } });
       }
-      if (route.length === 1 && group === "submission-target" && request.method === "GET")
-        return Response.json(await uploads.target(ctx, new URL(request.url).searchParams.get("packageName")), {
-          headers: { "Cache-Control": "no-store" },
-        });
+      if (route.length === 1 && group === "author-targets" && request.method === "GET") {
+        const data = await authorTargets(await submissions.list(ctx.identity.userId), name => uploads.target(ctx, name), publication);
+        await requireBrowser(ctx);
+        return Response.json(data, { headers: { "Cache-Control": "no-store" } });
+      }
+      if (route.length === 1 && group === "submission-target" && request.method === "GET") {
+        const target = await uploads.target(ctx, new URL(request.url).searchParams.get("packageName"));
+        const current = target.resourceId && publication ? await publication(target.resourceId) : null;
+        await requireBrowser(ctx);
+        return Response.json({ ...target, current }, { headers: { "Cache-Control": "no-store" } });
+      }
       if (route.length === 1 && group === "upload-intents" && request.method === "POST") {
         const body = await metadata(request);
         await requireBrowser(ctx);

@@ -79,6 +79,22 @@ test("a claimed uncertain write reconciles the same id and token without sending
   expect(x.calls.map((c) => c[0])).toEqual(["intent", "upload", "reconcile"]);
   expect(x.calls[1][1]).toBe(x.calls[2][1]);
 });
+test("a confirmed composition uses the original upload/reconcile protocol and pins its input across edits", async () => {
+  const { createSubmissionAttempt } = await import("../image/plugins/author-attempt.mjs");
+  const composition = { target: { packageName: "@team/suite", packageVersion: "1.0.0" }, sources: [{ projectId: "workspace/a", entryIds: ["a"] }] };
+  const id = randomUUID(), submissionId = randomUUID(), calls = [];
+  let claimed = false, ready = false;
+  const flow = createSubmissionAttempt({ preview: { compositionInput: composition, sha256: "a".repeat(64), size: 12 }, fields: { name: "custom" },
+    api: { intent: async () => ({ id, token: "A".repeat(43) }), uploadStatus: async () => ({ status: ready ? "ready" : "uploading", claimed, submissionId: ready ? submissionId : null }) },
+    remote: async (method, input) => { calls.push([method, input]); if (!claimed) { claimed = true; throw Error("lost receipt"); } ready = true; return { submissionId }; },
+  });
+  composition.sources[0].entryIds.push("unconfirmed");
+  await expect(flow.run()).rejects.toThrow("lost receipt");
+  expect((await flow.run()).submissionId).toBe(submissionId);
+  expect(calls.map(row => row[0])).toEqual(["upload", "reconcile"]);
+  expect(calls[0][1].composition.sources[0].entryIds).toEqual(["a"]);
+  expect(calls[1][1].auth).toEqual(calls[0][1].auth);
+});
 test("changed sources abandon the old confirmation; an expired intent requires a fresh confirmation", async () => {
   const x = await attempt({ changed: true });
   expect((await x.flow.run()).changed.sha256).toBe("e".repeat(64));

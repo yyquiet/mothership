@@ -115,7 +115,7 @@ function mainTarget(pkg: PackageInfo, specifier: string, requireMode: boolean) {
 }
 
 /** Models package-local Node lookup over the archive index and the explicitly verified image peers. */
-export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatibility) {
+export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatibility, deferDependencyClosure = false) {
   const roots = new Map<string, string[]>();
   // Always inspect the root package, even if the tar contains no files at all.
   roots.set("", []);
@@ -168,21 +168,22 @@ export function indexPackages(files: ArchiveIndex, compatibility: PluginCompatib
       const invalid = !Array.isArray(names) || names.some(name => typeof name !== "string" || !pkg.dependencies.has(name));
       const missing = Array.isArray(names) ? [...pkg.dependencies.keys()].find(name => !names.includes(name)) : undefined;
       if (
-        invalid || missing !== undefined
+        invalid || (!deferDependencyClosure && missing !== undefined)
       )
         reject("open-dependency", "package.json#bundleDependencies", {
           rule: invalid ? "invalid-bundled-declaration" : "unbundled-dependency", file: "package.json",
           reference: invalid && Array.isArray(names) ? names.find(name => typeof name === "string" && !pkg.dependencies.has(name)) : missing,
         });
     }
-    for (const [name, range] of pkg.dependencies) {
+    // Composition source discovery cannot decide edges supplied by other selected sources. Publications never defer this.
+    for (const [name, range] of deferDependencyClosure ? [] : pkg.dependencies) {
       const found = findLocal(pkg, name);
       if (!found || !satisfies(found.version, range))
         reject("open-dependency", posix.join(pkg.root, "node_modules", name, "package.json"), {
           rule: found ? "dependency-version" : "missing-dependency", file: posix.join(pkg.root, "package.json"), reference: name,
         });
     }
-    for (const [name, range] of pkg.peers) {
+    for (const [name, range] of deferDependencyClosure ? [] : pkg.peers) {
       const host = Object.hasOwn(compatibility.hostPeers, name) ? compatibility.hostPeers[name] : undefined;
       const actual = findLocal(pkg, name)?.version ?? host;
       if (!validVersion(actual) || !satisfies(actual, range))

@@ -1,6 +1,8 @@
 import { createElement as h, useLayoutEffect, useRef, useState } from "react";
 import { Button, Dialog, Empty, Feedback, pluginDate, useMarketView } from "../view.mjs";
 
+import { BundleContents } from "./bundle-contents.mjs";
+
 const statuses = { pending: "待审核", published: "已发布", rejected: "已驳回", withdrawn: "已撤回" };
 
 /** A terminal withdrawal closes the stale form and re-reads the author's records. */
@@ -14,6 +16,7 @@ export async function withdrawSubmission(state, row, api, settled) {
 export function Submissions({ api, connection, AuthorForm, authorDraft }) {
   const [state, snapshot] = useMarketView(connection, api.submissions);
   const [id, setId] = useState(null);
+  const [formKey, resetForm] = useState(0);
   const [confirm, setConfirm] = useState(false);
   const [success, setSuccess] = useState(null);
   const [withdrawUnavailable, setWithdrawUnavailable] = useState(false);
@@ -61,6 +64,10 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
       submitting.current = false;
     }
   };
+  function resubmitRecord(id) {
+    if (memory.recordId !== id) { authorDraft.clear(); authorDraft.get().recordId = id; }
+    close(); resetForm(key => key + 1);
+  }
   const busy = snapshot.withdraw?.status === "loading";
   return h(
     "section",
@@ -73,23 +80,31 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
       list?.status === "ready" &&
       !snapshot.denied &&
       h(AuthorForm, {
-        key: resubmit?.id,
+        key: (resubmit?.id ?? "new") + ":" + formKey,
         api,
         records: list.data,
         memory,
         draftRecord: resubmit,
+        onViewSubmission: open,
+        onResubmit: resubmitRecord,
         onDenied: () => {
           authorDraft.clear();
           state.reset(true);
         },
         onAbandoned: () => {
           authorDraft.clear();
+          resetForm(key => key + 1);
           refresh();
         },
         onSubmitted: (id) => {
           setSuccess(id);
           authorDraft.clear();
-          refresh();
+          resetForm(key => key + 1);
+          close();
+          void state.read("list", api.submissions).then(() => {
+            const latest = state.getSnapshot();
+            if (!latest.denied && latest.list?.status === "ready" && latest.list.data.some(row => row.id === id)) open(id);
+          });
         },
       }),
     list?.status !== "ready"
@@ -123,6 +138,7 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
               h("p", null, row.packageName, " · v", row.packageVersion),
               h("p", null, "状态 · ", statuses[row.status]),
               h("p", null, "提交时间 · ", pluginDate(row.submittedAt, true)),
+              h(BundleContents, { definition: row.definition }),
               h("h3", null, "更新说明"),
               h("p", null, row.notes || "无更新说明"),
               row.reason && h("p", null, "审核意见 · ", row.reason),
@@ -132,11 +148,7 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
                   Button,
                   {
                     onClick: () => {
-                      if (memory.recordId !== row.id) {
-                        authorDraft.clear();
-                        authorDraft.get().recordId = row.id;
-                      }
-                      close();
+                      resubmitRecord(row.id);
                     },
                   },
                   "重新提交",

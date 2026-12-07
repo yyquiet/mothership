@@ -124,7 +124,7 @@ export async function readPluginArchive(
       });
       stream.once("end", () => {
         if (received !== size) return next(new PluginInspectionError("invalid-archive"));
-        if (!directory) files.set(path, { bytes: Buffer.concat(chunks, size), sha256: fileHash.digest("hex") });
+        if (!directory) files.set(path, { bytes: Buffer.concat(chunks, size), sha256: fileHash.digest("hex"), mode: (header.mode ?? 0) & 0o111 ? 0o755 : 0o644 });
         next();
       });
       stream.resume();

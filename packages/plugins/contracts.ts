@@ -2,6 +2,28 @@
 export type PluginFile = { path: string; size: number; sha256: string };
 /** An enterprise resource reference grants no additional permission. */
 export type PluginDependency = { kind: "skill" | "mcp" | "agent" | "knowledge"; resourceId: string; versionId: string };
+/** A frozen native plugin entry. Groups are excluded; null defaults are conditional declarations, not runtime observations. */
+export type PluginComponent = {
+  id: string | null;
+  name: string;
+  moduleName: string;
+  packageName: string | null;
+  packageVersion: string | null;
+  defaultEnabled: boolean | null;
+  patch: string;
+  entryFile: string | null;
+  configSha256: string;
+};
+/** Older distributions may have no inventory; incomplete projections must not be presented as a complete count. */
+export type PluginComponents = { complete: boolean; items: PluginComponent[] };
+/** Workbench-local authoring hints, never filesystem or authorization authority. Content remains pinned in the archive. */
+export type PluginCompositionSource = {
+  projectId: string;
+  packageName: string;
+  packageVersion: string;
+  entryIds: string[];
+  sha256: string;
+};
 /** Immutable publication contents. */
 export type PluginDefinition = {
   format: 1;
@@ -15,6 +37,8 @@ export type PluginDefinition = {
   files: PluginFile[];
   bundledDependencies: { name: string; version: string; sha256: string; license: string | null }[];
   dependencies: PluginDependency[];
+  components?: PluginComponents;
+  composition?: PluginCompositionSource[];
 };
 /** Frozen author submission; first publication has no resourceId yet. */
 export type PluginSubmission = {

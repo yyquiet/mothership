@@ -1,5 +1,5 @@
 import { publicPluginLocation } from "@mothership/plugins/sensitive-path";
-import { publicPluginDiagnostic } from "@mothership/plugins/diagnostics";
+import { publicCompositionIssues, publicPluginDiagnostic } from "@mothership/plugins/diagnostics";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { createPackager } from "../plugin-packager.mjs";
 
@@ -60,11 +60,17 @@ class AuthorHost extends TypertRemoteService {
         case "projects":
           value = await this.pack.projects();
           break;
+        case "source":
+          value = await this.pack.source(input.projectId, signal);
+          break;
+        case "compose":
+          value = await this.pack.compose(input.composition, signal);
+          break;
         case "preview":
           value = await this.pack.preview(input.projectId, signal);
           break;
         case "upload":
-          value = await this.pack.upload(input.projectId, input.expected, input.auth, signal);
+          value = input.composition ? await this.pack.uploadComposition(input.composition, input.expected, input.auth, signal) : await this.pack.upload(input.projectId, input.expected, input.auth, signal);
           break;
         case "reconcile":
           value = await this.pack.reconcile(input.auth, signal);
@@ -79,6 +85,7 @@ class AuthorHost extends TypertRemoteService {
         error: classifications.has(code) ? code : "operation-failed",
         location:
           classifications.has(code) && code !== "sensitive-file" ? publicPluginLocation(error.location) : undefined,
+        issues: publicCompositionIssues(error?.issues),
         status: Number.isInteger(error?.status) ? error.status : undefined,
         diagnostic: classifications.has(code) && code !== "sensitive-file" ? publicPluginDiagnostic(error.diagnostic) : undefined,
       };

@@ -171,4 +171,18 @@ export const marketStyles = `
   .ms-plugin-market .mp-record { align-items:flex-start; gap:11px; }
   .ms-plugin-market .mp-record-summary { min-width:150px; }
 }
+
+.ms-plugin-market .mp-history-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;margin-block:16px 28px}
+.ms-plugin-market .mp-history-grid article{display:flex;flex-direction:column;gap:8px;min-width:0}
+.ms-plugin-market .mp-history-grid code,.ms-plugin-market .mp-component code{overflow-wrap:anywhere}
+.ms-plugin-market .mp-history-option{display:block;width:100%;text-align:left;margin-block:10px;overflow-wrap:anywhere;white-space:normal}
+.ms-plugin-market .mp-mode{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.ms-plugin-market .mp-source{display:flex;flex-direction:column;gap:8px;margin-block:12px}
+.ms-plugin-market .mp-check-row{display:flex;align-items:flex-start;gap:10px;padding-block:8px}
+.ms-plugin-market .mp-check-row input[type=checkbox]{width:18px;height:18px;flex:none;margin-top:4px;accent-color:var(--ms-brand)}
+.ms-plugin-market .mp-check-row span,.ms-plugin-market .mp-component{display:flex;flex-direction:column;gap:4px;min-width:0;overflow-wrap:anywhere}
+.ms-plugin-market .mp-component{border-bottom:1px solid var(--ms-divider);padding-block:12px}
+.ms-plugin-market .mp-step-label{color:var(--ms-brand);font-weight:600}
+.ms-plugin-market .mp-issues{display:grid;gap:14px}
+.ms-plugin-market details{margin-block:16px}.ms-plugin-market summary{cursor:pointer;font-weight:600}
 `;

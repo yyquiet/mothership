@@ -1,6 +1,36 @@
 import { publicPluginLocation } from "./src/services/sensitive-path";
 
 const guidance = {
+  "composition-root-name-conflict": {
+    title: "整包包名与来源模块名相同",
+    reason: "自动组合需要独立的整包包名，来源模块保留自己的名字与实际内容。",
+    suggestions: ["为整包使用不同于来源模块的原生包名。", "更新已有同名插件时，请先整理为完整 Bundle，使用「已有 Bundle」投稿。"],
+  },
+  "composition-package-conflict": {
+    title: "同名模块包含不同版本或不同内容",
+    reason: "所选来源需要不同的同名模块，自动组合不能确定使用哪一份。",
+    suggestions: ["对齐各来源的模块版本和实际构建内容，或只保留一个来源。", "重新构建后重新检查；需要自定义依赖布局时使用已有 Bundle 投稿。"],
+  },
+  "composition-resource-conflict": {
+    title: "同一个企业资源引用了不同版本",
+    reason: "完整 Bundle 不能同时固定同一企业资源的多个版本。",
+    suggestions: ["对齐所选来源 mothership.dependencies 中的固定版本。", "重新检查完整 Bundle；资源授权仍由平台独立校验。"],
+  },
+  "composition-config-conflict": {
+    title: "多个来源修改了同一个配置目标",
+    reason: "组合后的原生配置存在不同的覆盖声明，自动组合不会选择覆盖顺序。",
+    suggestions: ["统一相关来源的配置，或移除互相矛盾的来源。", "需要明确编排覆盖逻辑时，请准备一个已有 Bundle 后投稿。"],
+  },
+  "composition-unsupported": {
+    title: "此来源暂不能安全自动组合",
+    reason: "来源包含无法稳定选择或重定位的原生声明，需要作者显式组织为完整 Bundle。",
+    suggestions: ["为可选组件提供唯一的原生条目 ID，使用可静态解析的声明。", "复杂动态声明保留原结构，使用「已有 Bundle」方式投稿。"],
+  },
+  "bundle-duplicate-entry": {
+    title: "多个声明使用了同一个组件 ID",
+    reason: "完整 Bundle 中的原生组件 ID 重复，后续配置和管理无法唯一定位组件。",
+    suggestions: ["检查相关来源的原生 patch，保留唯一的组件条目或明确区分条目 ID。", "重新构建来源并重新检查完整 Bundle。"],
+  },
   "client-native-import": {
     title: "暂不支持这种动态模块加载",
     reason: "插件 Client 使用浏览器原生 import() 加载模块，当前分发检查仅支持 DSH 原生模块加载器，无法确认该调用的依赖范围。",
@@ -115,4 +145,37 @@ export function describePluginDiagnostic(failure: unknown): PluginDiagnosticDesc
     ...(location ? ["位置：" + location] : []), "原因：" + reason, "修复建议：",
     ...info.suggestions.map((text, index) => (index + 1) + ". " + text)].join("\n");
   return { ...info, reason, location, reference: diagnostic.reference, copyText };
+}
+
+/** Safe source ownership and finite inspection guidance for one composition failure. */
+export type CompositionIssue = {
+  scope: "source" | "bundle";
+  code: string;
+  projectId?: string;
+  packageName?: string;
+  packageVersion?: string;
+  location?: string;
+  diagnostic?: PluginDiagnostic;
+  relatedProjects?: string[];
+};
+
+const validCompositionProjectId = (value: unknown): value is string => typeof value === "string" && value.length <= 300 && (value === "workspace" || /^workspace\/[^.\\/:\x00-\x1f\x7f][^\\/:\x00-\x1f\x7f]*$/.test(value) || (value.startsWith("installed/") && validName(value.slice(10))));
+const validName = (value: unknown): value is string => typeof value === "string" && value.length <= 214 && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(value);
+const validVersion = (value: unknown): value is string => typeof value === "string" && value.length <= 256 && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/.test(value);
+/** Only approved public metadata crosses the native Remote or becomes copyable author guidance. */
+export function publicCompositionIssues(value: unknown): CompositionIssue[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 32).flatMap(input => {
+    if (!input || typeof input !== "object") return [];
+    const row = input as CompositionIssue;
+    if (!["source", "bundle"].includes(row.scope) || !["unknown-project", "source-changed", "unsafe-file", "pack-failed", "limits-unavailable", "archive-limit", "archive-path", "archive-type", "invalid-archive", "manifest", "missing-entry", "install-script", "sensitive-file", "dsh-version", "open-dependency" , "reserved"].includes(row.code)) return [];
+    return [{ scope: row.scope, code: row.code,
+      ...(validCompositionProjectId(row.projectId) ? { projectId: row.projectId } : {}),
+      ...(validName(row.packageName) ? { packageName: row.packageName } : {}),
+      ...(validVersion(row.packageVersion) ? { packageVersion: row.packageVersion } : {}),
+      ...(row.code !== "sensitive-file" && publicPluginLocation(row.location) ? { location: publicPluginLocation(row.location) } : {}),
+      ...(row.code !== "sensitive-file" && publicPluginDiagnostic(row.diagnostic) ? { diagnostic: publicPluginDiagnostic(row.diagnostic) } : {}),
+      ...(Array.isArray(row.relatedProjects) ? { relatedProjects: row.relatedProjects.filter(validCompositionProjectId).slice(0, 32) } : {}),
+    }];
+  });
 }

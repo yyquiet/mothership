@@ -103,7 +103,7 @@ cmp /tmp/mothership-plugin-image-catalog.json packages/dsh-integration/plugin-im
 
 企业插件卡片按宽高 5:3 展示，窄屏保留 260px 最小高度以容纳操作。描述最多两行，过长省略；底部版本、安装回报和操作对齐。查看详情仍读取并展示完整描述，不截断存储内容。
 
-投稿选择器中，已安装项目使用原生 Plugin Manager 的多语言 `meta.title`，通过同一个 Client locale 服务解析，与原生已安装插件名称一致，包名显示在副标题。已选项目标题和默认投稿名称使用同一名称；自动名称跟随语言变化，手工修改或从已有投稿恢复的名称保留。没有原生显示元数据时继续使用项目名或发布包检查得到的名称。该显示适配不改变包名、制品摘要、平台检查规则或已发布的展示名称。
+投稿选择器中，已安装项目使用原生 Plugin Manager 的多语言 `meta.title`，通过同一个 Client locale 服务解析，与原生已安装插件名称一致，包名显示在副标题。来源标题跟随当前语言；三步投稿先选择历史信息或填写展示名称，因此选源和切换语言不会覆盖作者已填写或恢复的名称。没有原生显示元数据时继续使用项目名或发布包检查得到的名称。该显示适配不改变包名、制品摘要、平台检查规则或已发布的展示名称。
 
 在「我的投稿」选择 `/data/workspace` 自身、其直接子项目或原生管理器列出的当前 profile 安装包。原生本地安装链接可指向本工作台 `/data/home` 或 `/data/workspace` 下的已构建项目，包括嵌套、中文目录；Host 解析已安装声明后，从固定的工作台根目录逐级重新打开真实目标。其他目录、凭据目录和项目内的分发文件链接仍拒绝读取。Host 固定目录后先打开并验证根清单，再在 UUID 临时目录暂存有界快照。未声明 `engines.dsh` 的本地开发包，仅在暂存清单补入当前固定 DSH 精确版本，源项目不改写；已有声明保持并检查兼容性。随后以 `npm pack --ignore-scripts --offline` 生成实际发布文件，并用平台同一检查器验证原生入口、离线依赖和镜像兼容性。构建请在投稿前完成。Host 与平台归档检查复用 `@mothership/plugins/sensitive-path`，拒绝已知凭据路径（例如 `.git-credentials` 和 `.docker/config.json`）。发布文件、兼容范围和摘要以抽屉内的预览为准，上传重新生成相同快照。
 
@@ -111,9 +111,15 @@ cmp /tmp/mothership-plugin-image-catalog.json packages/dsh-integration/plugin-im
 
 在前述固定镜像、内部网络和只读 `/probe` 测试目录中运行 `node /probe/runtime-plugin-market.mjs` 可验证生产 overlay、原生客户端启动图与模块加载。`--managed-browser` 打开生产扩展与受控浏览器 API 的核查窗口。`--browser` 使用临时 bundle 检查安装确认接缝和热卸载，先用 `node packages/dsh-integration/__tests__/build-plugin-market-fixture.mjs <临时目录>` 生成夹具，把输出只读挂到容器的 `/fixture`。出现 READY 后执行 `node packages/dsh-integration/__tests__/open-plugin-market-browser.mjs <探针容器名>`，用返回的 agent-browser 会话核验。夹具模式在容器内创建 `/tmp/d1-probe-withdraw` 触发原生卸载。完成后在容器内创建 `/tmp/d1-probe-done`，结束客户端转发并清理专属网络和镜像。
 
-仅在专属一次性探针容器中设置 `MOTHERSHIP_TEST_DISPOSABLE=1` 后，可运行 `node /probe/runtime-plugin-market.mjs --author-projects`，通过真实 Plugin Manager 本地安装和 Author Remote，检查 home／workspace 中文嵌套项目的选择、发布文件预览，以及未声明兼容范围时默认当前精确版本并保留源清单。该模式使用容器的 `/data/home`、`/data/workspace`，不能在成员工作台上运行。
+仅在专属一次性探针容器中设置 `MOTHERSHIP_TEST_DISPOSABLE=1` 后，可运行 `node /probe/runtime-plugin-market.mjs --author-projects`，通过真实 Plugin Manager 本地安装和 Author Remote，检查 home／workspace 中文嵌套项目的选择、发布文件预览，以及未声明兼容范围时默认当前精确版本并保留源清单。该模式使用容器的 `/data/home`、`/data/workspace`，不能在成员工作台上运行。它还通过真实 Author Remote 组合 provider/consumer，核对实际上传摘要并交给原生 Plugin Manager 安装，调用 Host 消费者确认提供方生效，再检查双方 Client 启动图。加 `--managed-browser` 时，真实浏览器执行消费者并回报提供方标记；在结束探针前必须收到该标记。Docker 不可用时，这条原生探针不能被单测或视觉夹具替代。
 
-投稿检查保留拦截，并区分不受当前规范支持的加载方式、缺失文件、未声明或未随包交付的依赖、版本不匹配及不可用的宿主／Client 模块。检查器只返回已知规则、安全包内文件位置和模块引用，平台 HTTP 与原生 Host Remote 传递同一诊断；页面显示原因和修复建议，可「复制诊断与修复说明」交给 DSH 修改，构建后对同一项目「重新检查」。复制说明包含当前失败项目的标识、已知包名和版本；尚未读到包名时引导核对该项目的 package.json，避免误改其他插件。复制不可用时提供同一份可选中文本。每次显示首个已发现问题，重检重新读取实际文件，不自动提交或安装。
+投稿入口在「插件 → 我的投稿 → 新建投稿」。工作抽屉分为选择插件、准备版本、检查并提交三步。先从 `/_mothership/plugins/author-targets` 读取当前作者仍可维护的历史信息并回填自定义名称，也可新建信息；更新包名固定。普通更新使用新版本与新说明，驳回/撤回重提保留原说明。名称与说明沿用 120/2,000 Unicode 字符限制。页面切换与重检保留本连接的草稿，身份拒绝清理缓存。
+
+Author Remote 保留 `projects/limits/preview/upload/reconcile`，增加 `source` 与 `compose`。`source` 返回来源的可选原生条目及 `entries/whole/unsupported` 选择模式；`compose` 接收整包包名/版本与 `{projectId,entryIds}` 来源选择，不接受客户端任意路径。首次扫描前 32 个来源，其余逐项读取，每次组合最多 32 个来源。Host 每次从受限目录重新快照已构建发布文件，依赖/Client provider 在完整组合中复核；不会执行构建/安装脚本，也不单独发布内部组件。生成的一个 TGZ 继续使用原上传意图与原凭据核对协议。
+
+组合仅自动处理可稳定解析和重定位的原生声明；带配置覆盖的来源须整体加入。动态 YAML、匿名条目和同名根包不能安全自动改写时，使用「已有 Bundle」保留原结构。来源缺失保留为待处理项，作者补齐或明确移除；历史未记录来源时要求重新选源。冻结组合提示只用于回填，不授予路径或包访问权。
+
+投稿检查保留拦截，并区分不受当前规范支持的加载方式、缺失文件、未声明或未随包交付的依赖、版本不匹配及不可用的宿主／Client 模块。检查器只返回已知规则、安全包内文件位置和模块引用，平台 HTTP 与原生 Host Remote 传递同一诊断；页面显示原因和修复建议，可「复制诊断与修复说明」交给 DSH 修改，构建后对同一项目「重新检查」。复制说明包含当前失败项目的标识、已知包名和版本；尚未读到包名时引导核对该项目的 package.json，避免误改其他插件。复制不可用时提供同一份可选中文本。各来源显示基本检查诊断，完整 Bundle 检查再定位跨来源问题。保留逐项复制、重新检查和手动复制回退，同时支持复制全部诊断。合成包可唯一定位的问题转换为原来源内的文件位置；共同冲突列出相关来源。重检重新读取实际文件，不自动提交或安装。
 
 ## 外观插件
 

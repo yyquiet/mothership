@@ -78,6 +78,7 @@ export function createMarketApi(fetcher = fetch) {
       if (!binding) throw { status: 401 };
       return binding;
     },
+    authorTargets: (signal) => read("/author-targets", signal, list(row => strings(row, ["name", "packageName", "recordId"]) && uuid(row.recordId) && (row.resourceId === null || uuid(row.resourceId)) && (row.highest === null || typeof row.highest === "string") && (row.pendingId === null || uuid(row.pendingId)))),
     target: (name, signal) =>
       read(
         "/submission-target?packageName=" + encodeURIComponent(name),

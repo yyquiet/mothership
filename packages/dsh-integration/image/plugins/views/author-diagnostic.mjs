@@ -3,7 +3,7 @@ import { Button } from "../view.mjs";
 import { ResourceIcon } from "../../resources/view.mjs";
 
 /** Actionable inspection guidance; failed clipboard access leaves selectable text instead of claiming success. */
-export function AuthorDiagnostic({ value, busy, recheck }) {
+export function AuthorDiagnostic({ value, busy, recheck, copyLabel = "复制诊断与修复说明" }) {
   const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState(false);
   const [manual, setManual] = useState(false);
@@ -28,7 +28,7 @@ export function AuthorDiagnostic({ value, busy, recheck }) {
     h("strong", { className: "mp-diagnostic-label" }, "修复建议"),
     h("ol", null, ...value.suggestions.map((text, index) => h("li", { key: index }, text))),
     h("div", { className: "mp-diagnostic-actions" },
-      h(Button, { onClick: copy, disabled: copying }, copied ? "已复制" : "复制诊断与修复说明"),
+      h(Button, { onClick: copy, disabled: copying }, copied ? "已复制" : copyLabel),
       recheck && h(Button, { onClick: recheck, disabled: busy }, busy ? "正在检查…" : "重新检查")),
     copied && h("p", { className: "mp-help", role: "status" }, "已复制，可粘贴给 DSH 修改插件，构建后再回来检查。"),
     manual && h("label", { className: "mp-diagnostic-manual" },

@@ -8,14 +8,14 @@ import { createApp } from "../app";
 import { enterpriseFixture } from "./enterprise-fixture";
 import { temporaryDatabase } from "./temporary-database";
 import { withRustfs } from "./rustfs-fixture";
-import { fixtureBundle } from "./plugin-upload-fixture";
+import { fixtureBundle, fixtureComposedBundle } from "./plugin-upload-fixture";
 import { restoredPluginDigest } from "./plugin-restore-fixture";
 
 const base = process.env.MOTHERSHIP_TEST_DATABASE_URL;
 const sha256 = (bytes: string | Uint8Array) => Bun.CryptoHasher.hash("sha256", bytes, "hex");
 
-test.skipIf(!base || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
-  "published upload stays immutable through independent organization grants, activation and revocation",
+for (const composition of [false, true]) test.skipIf(!base || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
+  `published ${composition ? "composed Bundle" : "upload"} stays immutable through independent organization grants, activation and revocation`,
   async () => {
     const admin = openDatabase(base!).client;
     try {
@@ -54,7 +54,8 @@ test.skipIf(!base || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
             accounts.request(app, "/api/plugins" + path, { method, body, cookie: accounts.cookie });
           const runtime = (path: string, token = memberToken, body?: unknown) =>
             accounts.request(app, "/api/runtime/plugins" + path, { bearer: token, body });
-          const { input, bytes } = await fixtureBundle();
+          const fixture = composition ? fixtureComposedBundle : fixtureBundle;
+          const { input, bytes } = await fixture();
           async function submit(
             metadata: Omit<typeof input, "resourceId"> & { resourceId: string | null },
             archive: Uint8Array,
@@ -89,6 +90,7 @@ test.skipIf(!base || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           const { id, put } = await submit(input, bytes);
           expect(put.status).toBe(200);
           const submission = await put.json();
+          if (composition) expect(submission.definition.components.items.map((row: { id: string }) => row.id)).toEqual(["reader", "risk"]);
           const review = "/submissions/" + submission.id;
           expect(await (await consoleRequest(review)).json()).toMatchObject({
             status: "pending",
@@ -104,6 +106,11 @@ test.skipIf(!base || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           };
           const approved = await consoleRequest(review + "/approve", "POST", approve);
           expect(approved.status).toBe(200);
+          const history = await mod.browser(new Request("http://localhost/_mothership/plugins/author-targets"), { identity: author, verify: async () => true, issueProof: () => null });
+          expect(history.status).toBe(200);
+          expect(await history.json()).toEqual(expect.arrayContaining([expect.objectContaining({ packageName: input.packageName, name: input.name, highest: "1.0.0", pendingId: null })]));
+          const hidden = await mod.browser(new Request("http://localhost/_mothership/plugins/author-targets"), { identity: other, verify: async () => true, issueProof: () => null });
+          expect(await hidden.json()).toEqual([]);
           const version = await approved.json(),
             entry = "/" + version.resourceId;
           const download = "/catalog" + entry + "/versions/" + version.id + "/download";
@@ -125,7 +132,7 @@ test.skipIf(!base || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           expect(file.status).toBe(200);
           expect(sha256(new Uint8Array(await file.arrayBuffer()))).toBe(input.sha256);
           expect((await runtime(download, otherToken)).status).toBe(404);
-          const update = await fixtureBundle("New candidate", "1.1.0");
+          const update = await fixture("New candidate", "1.1.0");
           const next = { ...update.input, resourceId: version.resourceId };
           const corrupt = await submit(
             { ...next, sha256: "0".repeat(64), idempotencyKey: crypto.randomUUID() },

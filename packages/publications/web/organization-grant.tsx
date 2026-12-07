@@ -1,7 +1,7 @@
 import { Alert, Button, Checkbox, Form, Radio, Space, Typography } from "antd";
 import { WorkDrawer } from "@mothership/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { referenceLabel, type OrganizationIds, type ResourceDependencyImpact } from "../contracts";
 import type { ResourcePageProps } from "./index";
 import { isScopeReduction, lostOrganizationIds } from "./grant-policy";
@@ -17,6 +17,8 @@ type GrantProps<Entry extends OrganizationGrantEntry> = {
   open: boolean;
   onClose: () => void;
   onSaved?: (entry: Entry) => void | Promise<void>;
+  /** Optional domain guidance; the shared scope editor still owns authorization behavior. */
+  description?: ReactNode;
   checkImpact?: (entry: Entry, organizationIds: OrganizationIds) => Promise<ResourceDependencyImpact[]>;
   /** Allows model grants to retain their scope-only HTTP contract. */
   onSave?: (entry: Entry, organizationIds: OrganizationIds) => Promise<Entry>;
@@ -50,7 +52,7 @@ export function DependencyImpactList({ api, impacts }: { api: ResourcePageProps[
   </ul>}/>;
 }
 
-function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, path, entry: openedEntry, onClose, onSaved, checkImpact, onSave, disabledReason }:
+function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, path, entry: openedEntry, onClose, onSaved, checkImpact, onSave, disabledReason, description }:
   Omit<GrantProps<Entry>, "open" | "entry"> & { entry: Entry }) {
   // An open authorization review must never borrow a newer revision from a query refetch.
   const [entry] = useState(openedEntry);
@@ -89,6 +91,7 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
         onClick={() => save.mutate()}>{impact !== undefined ? "确认调整授权" : "保存授权"}</Button>,
     ]}>
     <Space orientation="vertical" size={16} style={{ width: "100%" }}>
+      {description}
       {unavailable && <Alert type="warning" showIcon title={unavailable}/>}
       {failure && <Alert type="error" showIcon title={failure.message}
         description={save.error ? "当前授权未保存。请关闭后重新打开，核对最新组织范围再提交。" : undefined}/>}

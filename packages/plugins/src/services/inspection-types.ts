@@ -83,4 +83,4 @@ export function diagnosticAt(rule: PluginDiagnosticRule, file: string, source: s
 }
 
 /** An immutable, memory-bounded package index. No candidate file reaches the filesystem. */
-export type ArchiveIndex = Map<string, { bytes: Buffer; sha256: string }>;
+export type ArchiveIndex = Map<string, { bytes: Buffer; sha256: string; mode?: number }>;

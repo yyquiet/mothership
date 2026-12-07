@@ -1,7 +1,8 @@
+import { PluginComponentsView } from "./components";
 import { useQuery } from "@tanstack/react-query";
 import type { PluginReceiptReply } from "../contracts";
 import { Alert, Button, Descriptions, Empty, Space, Tag, Typography } from "antd";
-import { useState, type ReactNode } from "react";
+import { useState, useRef, useLayoutEffect, type ReactNode } from "react";
 import { OrganizationScope, SystemResourceDrawer } from "@mothership/publications/web";
 import { TableDateTime, type BrowserApi } from "@mothership/ui";
 import { PluginFiles } from "./files";
@@ -20,9 +21,10 @@ export function PluginPublicationStatus({ entry }: { entry: PluginEntry }) {
   </Space>;
 }
 
-function VersionFiles({ api, entry, version }: { api: BrowserApi; entry: PluginEntry; version: PluginVersion }) {
-  const [path, setPath] = useState<string>();
-  return <PluginFiles api={api} files={version.definition.files} target={{ resourceId: entry.id, versionId: version.id }} path={path} onSelect={setPath}/>;
+function VersionFiles({ api, entry, version, initialPath }: { api: BrowserApi; entry: PluginEntry; version: PluginVersion; initialPath?: string }) {
+  const [path, setPath] = useState<string | undefined>(initialPath);
+  return <Space orientation="vertical" size={16} className="ms-full-width"><PluginComponentsView definition={version.definition} onFile={setPath}/>
+    <PluginFiles api={api} files={version.definition.files} target={{ resourceId: entry.id, versionId: version.id }} path={path} onSelect={setPath}/></Space>;
 }
 
 /** Read-only release detail. Resource and version actions can be supplied by the parent management page. */
@@ -31,6 +33,9 @@ export function PluginDetailDrawer({ api, entry, author, open, onClose, actions,
   actions?: ReactNode; versionActions?: (version: PluginVersion) => ReactNode; readNotice?: ReactNode;
 }) {
   const [filesVersion, setFilesVersion] = useState<string>();
+  const [componentPath, setComponentPath] = useState<string>();
+  const content = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (componentPath) content.current?.scrollIntoView({ block: "start" }); }, [filesVersion, componentPath]);
   const current = currentPluginVersion(entry);
   const receipts = useQuery({
     queryKey: ["/api/plugins", entry.id, "receipts"],
@@ -48,6 +53,7 @@ export function PluginDetailDrawer({ api, entry, author, open, onClose, actions,
         { key: "author", label: "投稿作者", children: author ?? "未知" },
         { key: "scope", label: "组织授权", children: <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
       ]}/>
+      {current && <PluginComponentsView definition={current.definition} onFile={file => { setFilesVersion(current.id); setComponentPath(file); } }/>}
       <section aria-label="工作台最近回执">
         <Typography.Title level={5}>工作台最近回执</Typography.Title>
         {receipts.isError ? <Alert type="error" title="回执读取失败" action={<Button onClick={() => void receipts.refetch()}>重试</Button>}/> :
@@ -70,13 +76,13 @@ export function PluginDetailDrawer({ api, entry, author, open, onClose, actions,
               {version.withdrawnAt ? <Tag color="error">已下架</Tag> : <Tag color="success">已审核</Tag>}
             </Space>
             <Space wrap size={8}><Button type="link" aria-expanded={filesVersion === version.id}
-              onClick={() => setFilesVersion(previous => previous === version.id ? undefined : version.id)}>
-              {filesVersion === version.id ? "收起文件" : "查看文件"}
+              onClick={() => (setComponentPath(undefined), setFilesVersion(previous => previous === version.id ? undefined : version.id))}>
+              {filesVersion === version.id ? "收起内容" : "查看内容"}
             </Button>{versionActions?.(version)}</Space>
           </div>
           <TableDateTime value={version.publishedAt}/>
           {version.notes && <p className="plugin-multiline">{version.notes}</p>}
-          {filesVersion === version.id && <VersionFiles key={version.id} api={api} entry={entry} version={version}/>}
+          {filesVersion === version.id && <div ref={content}><VersionFiles key={version.id + ":" + (componentPath ?? "")} api={api} entry={entry} version={version} initialPath={componentPath}/></div>}
         </article>)}</div> : <Empty description="暂无发布版本"/>}
       </section>
       <Typography.Text type="secondary">版本更新由工作台用户主动选择。旧版仍获授权且可用时可以继续使用。</Typography.Text>

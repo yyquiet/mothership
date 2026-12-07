@@ -100,6 +100,7 @@ export function marketFixture(req, res) {
     status = scenario.exactStatus;
     if (!status) data = detail;
   }
+  if (path === "author-targets") data = [];
   if (path === "submissions") data = [submission];
   if (path === "submissions/" + submission.id) data = submission;
   if (

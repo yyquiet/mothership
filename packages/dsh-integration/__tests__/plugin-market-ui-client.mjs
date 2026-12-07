@@ -18,13 +18,15 @@ const id = "10000000-0000-4000-8000-000000000001";
 const versionId = "20000000-0000-4000-8000-000000000001";
 const preview = {
   projectId: parameters.has("multipleProjects") ? "installed/@team/weekly-helper" : "weekly", name: "工作周报助手", packageName: "@team/weekly-helper", packageVersion: "1.1.0",
+  components: { complete: true, items: [{id:"weekly", name:"周报生成", moduleName:"@team/weekly-helper",packageName:"@team/weekly-helper",packageVersion:"1.1.0",defaultEnabled:true,patch:"cordis.patch.yml",entryFile:"dist/host.mjs",configSha256:"a".repeat(64)}] },
+  bundledDependencies: [], dependencies: [],
   dshRange: ">=0.2.2-rc.5 <0.3.0", size: 2516582, sha256: "a".repeat(64),
   files: [{ path: "package.json", size: 384 }, { path: "cordis.patch.yml", size: 220 }, { path: "dist/host.mjs", size: 2097152 }, { path: "dist/client.js", size: 262144 }],
 };
 const row = { resourceId: id, versionId, current: true, reason: "allowed", name: preview.name, packageName: preview.packageName,
   packageVersion: preview.packageVersion, publishedAt: "2026-12-05T06:00:00Z", notes: "增加 Markdown 导出操作，优化长标题换行。",
   definition: { sha256: preview.sha256, description: "按项目整理本周进展、问题与下周计划，生成可分享的工作周报。", dshRange: preview.dshRange, bundledDependencies: [] } };
-const records = parameters.has("records") ? ["pending", "published", "rejected", "withdrawn"].map((status, i) => ({
+const records = parameters.has("records") ? (parameters.has("pending") ? ["pending", "published", "rejected", "withdrawn"] : ["published", "rejected", "withdrawn"]).map((status, i) => ({
   ...row, id: "40000000-0000-4000-8000-00000000000" + i, packageVersion: "1.0." + i,
   submittedAt: row.publishedAt, status, revision: 1, reason: status === "rejected" ? "请补充新增功能的使用说明。" : null,
 })) : [];
@@ -32,21 +34,23 @@ const catalogRows = parameters.has("longCatalog") ? [
   { ...row, name: "文件预览（增强版）", packageName: "@local/file-preview-plus", definition: { ...row.definition, description: "在浏览器中预览文档、选择文字并引用到对话。" } },
   { ...row, resourceId: "10000000-0000-4000-8000-000000000002", name: "工作区文件（增强版）", packageName: "@local/workspace-files-plus", definition: { ...row.definition, description: ("A fuller file page for the right Sidebar. Select files, download folders, upload files, rename and move items. 工作区文件支持多选、拖动与文件预览。\n").repeat(12) + "完整描述末尾" } },
 ] : [row];
-let uploadState="uploading";
+let uploadState="uploading", confirmedFields;
 const api = {
+  authorTargets: async () => parameters.has("records") ? [{packageName: preview.packageName,name:"我的自定义周报",recordId:records.find(row=>row.status==="published").id,highest:"1.0.0",resourceId:id,pendingId:parameters.has("pending")?records[0].id:null,definition:preview}] : [],
   currentBinding: () => "visual-fixture",
   submissions: async () => records,
   submission: async id => records.find(row => row.id === id),
-  target: async () => ({ resourceId: null, highest: null }),
-  intent: async () => {
-    if(!parameters.has("uploadDiagnostic")) throw Error("Visual fixture only");
+  target: async () => parameters.has("existingTarget") ? ({resourceId:id,highest:"1.0.0",current:{name:"已有名称",definition:preview}}) : ({ resourceId: null, highest: null }),
+  intent: async fields => {
+    confirmedFields=fields;
+    if(!parameters.has("uploadDiagnostic")&&!parameters.has("uploadSuccess")) throw Error("Visual fixture only");
     uploadState="uploading";
     return {id:"50000000-0000-4000-8000-000000000001",token:"A".repeat(43),status:uploadState};
   },
   uploadStatus: async () => {
     if(globalThis.__uploadReady){
       const submissionId="60000000-0000-4000-8000-000000000001";
-      if(!records.some(record=>record.id===submissionId))records.push({...row,id:submissionId,status:"pending",revision:1,notes:"上传前检查失败后保留说明。",submittedAt:row.publishedAt,reason:null});
+      if(!records.some(record=>record.id===submissionId))records.push({...row,id:submissionId,name:confirmedFields?.name??row.name,status:"pending",revision:1,notes:confirmedFields?.notes??"上传前检查失败后保留说明。",submittedAt:row.publishedAt,reason:null,definition:{...preview,components:preview.components}});
       return {status:"ready",claimed:true,submissionId};
     }
     return {status:uploadState,claimed:parameters.has("claimedUpload")||!!globalThis.__claimUpload};
@@ -71,6 +75,9 @@ const remote = async (method, input) => {
     ? ["@team/weekly-helper", "@local/file-preview-plus"].map(name => ({ id: "installed/" + name, label: name, location: "已安装原生包",
       displayTitle: name === "@team/weekly-helper" ? { zh: "工作周报助手", en: "Weekly helper" } : { zh: "文档预览（增强）", en: "Document preview (enhanced)" } }))
     : [{ id: "weekly", label: "工作周报助手", location: "/data/workspace/weekly-helper" }];
+  if (method === "source" && parameters.has("sourceFailures")) throw {code:"missing-entry",diagnostic:{rule:"missing-file",file:"host.mjs",reference:"./missing.mjs",line:2,column:3}};
+  if (method === "source") return {...preview,projectId:input.projectId,selectionMode:"entries",components:{complete:true,items:preview.components.items.map(row=>({...row,id:input.projectId===preview.projectId?row.id:"extra",moduleName:input.projectId,name:input.projectId===preview.projectId?row.name:"文件预览"}))}};
+  if (method === "compose") return {...preview,packageName:input.composition.target.packageName,packageVersion:input.composition.target.packageVersion,compositionInput:structuredClone(input.composition),components:{complete:true,items:input.composition.sources.flatMap(source=>source.entryIds.map(entry=>({...preview.components.items[0],id:entry,name:entry})))}};
   if (method === "preview") {
     if (parameters.has("delayPreview")) await new Promise(resolve => setTimeout(() => { globalThis.__previewFinished=true; resolve(); }, 500));
     const problem=parameters.get("projectError");
@@ -82,6 +89,7 @@ const remote = async (method, input) => {
     if (["unknown-project", "dsh-version"].includes(parameters.get("projectError"))) throw { code: parameters.get("projectError") };
     return preview;
   }
+  if(method==="upload"&&parameters.has("uploadSuccess")){globalThis.__uploadReady=true;return {submissionId:"60000000-0000-4000-8000-000000000001"};}
   if(method==="upload"&&parameters.has("uploadDiagnostic"))throw {code:"open-dependency",diagnostic:{rule:"client-native-import",file:"client.js",line:168,column:30}};
   if(method==="reconcile"&&(parameters.has("claimedUpload")||globalThis.__claimUpload))throw {status:503};
   throw Error("Visual fixture does not upload or install packages");
