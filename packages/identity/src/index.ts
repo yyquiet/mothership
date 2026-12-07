@@ -11,6 +11,8 @@ import { createIdentityService } from "./services/identity";
 import { createAccountSessionService } from "./services/account-sessions";
 import { createOidcRepository } from "./repositories/oidc";
 import { createOidcService } from "./services/oidc";
+import { createSessionReader } from "./adapters/session-reader";
+import { createSessionCookieRoutes } from "./routes/session-cookies";
 import type { IdentityDependencies } from "./types";
 
 export { IdentityError } from "./types";
@@ -20,16 +22,17 @@ export type { Actor, Role, MemberLifecycle, IdentityOidcConfig, WorkbenchLoginAn
 export function createIdentityModule({ db, memberLifecycle, ...config }: IdentityDependencies) {
   const authFor = createAuthFactory(config);
   const auth = authFor(db);
-  const service = createIdentityService(auth, authFor, createIdentityRepository(db), createIdentityTransaction(db), memberLifecycle);
+  const sessions = createSessionReader(auth);
+  const service = createIdentityService(authFor, createIdentityRepository(db), createIdentityTransaction(db), sessions, memberLifecycle);
   const { bootstrapAdmin, actor, actorSession, membership, activeMember, requireOrg, workspaceMember, withActiveAssignee, directory } = service;
   const oidc = config.oidc ? createOidcService(config.oidc, auth, service, createOidcRepository(db)) : undefined;
   return {
-    plugin: createIdentityRoutes(
+    plugin: createSessionCookieRoutes(sessions).use(createIdentityRoutes(
       service,
       auth,
-      createAccountSessionService(auth, createIdentityTransaction(db), authFor),
+      createAccountSessionService(auth, createIdentityTransaction(db), authFor, sessions),
       oidc,
-    ),
+    )),
     bootstrapAdmin,
     actor,
     actorSession,

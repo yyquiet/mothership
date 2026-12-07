@@ -22,14 +22,31 @@ export function createDeviceSessionHooks() {
         expiresAt: current.session.expiresAt.getTime() } : undefined });
     }),
     after: createAuthMiddleware(async ctx => {
+      const cookie = ctx.context.authCookies.sessionToken;
+      const replacement = ctx.context.newSession;
+      const consoleRead = ctx.path === "/get-session" && ctx.headers?.get("X-Mothership-Session-Refresh") === "1";
+      const current = replacement ?? (consoleRead ? ctx.context.session : null);
+      if (current && current.session.expiresAt.getTime() > Date.now() && (consoleRead || ctx.path === "/multi-session/set-active")) {
+        // Server-only workbench reads may already have renewed the row, so synchronize even without a newSession.
+        const dontRemember = await ctx.getSignedCookie(ctx.context.authCookies.dontRememberToken.name, ctx.context.secret);
+        const attributes = { ...cookie.attributes,
+          maxAge: dontRemember ? undefined : Math.max(0, Math.floor((current.session.expiresAt.getTime() - Date.now()) / 1000)) };
+        if (consoleRead) await ctx.setSignedCookie(cookie.name, current.session.token, ctx.context.secret, attributes);
+        // multiSession skips existing retained Cookies during renewal and activation.
+        await ctx.setSignedCookie(`${cookie.name}_multi-${current.session.token.toLowerCase()}`, current.session.token,
+          ctx.context.secret, attributes);
+      }
       const saved = ctx.request && pending.get(ctx.request);
       if (!saved) return;
       pending.delete(ctx.request!);
-      const cookie = ctx.context.authCookies.sessionToken;
       for (const name of saved.expired) ctx.setCookie(name, "", { ...cookie.attributes, maxAge: 0 });
       const previous = saved.previous;
-      const replacement = ctx.context.newSession;
       if (replacement) {
+        // Better Auth keeps the previous account's global opt-out flag across remembered sign-ins.
+        if (ctx.path === "/sign-in/email" && ctx.body?.rememberMe !== false) {
+          const remember = ctx.context.authCookies.dontRememberToken;
+          ctx.setCookie(remember.name, "", { ...remember.attributes, maxAge: 0 });
+        }
         // Password rotation can invalidate the old row before multiSession counts its cookie at capacity.
         await ctx.setSignedCookie(`${cookie.name}_multi-${replacement.session.token.toLowerCase()}`, replacement.session.token,
           ctx.context.secret, { ...cookie.attributes, maxAge: Math.max(0, Math.floor((replacement.session.expiresAt.getTime() - Date.now()) / 1000)) });
