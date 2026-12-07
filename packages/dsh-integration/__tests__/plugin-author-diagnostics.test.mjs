@@ -8,6 +8,12 @@ const module = { exports: {} };
 new Function("require", "module", "exports", output.outputFiles[0].text)(require, module, module.exports);
 const { authorIssueDescription } = module.exports;
 
+test("aggregate and individual diagnostics have distinct React keys even with one issue", () => {
+  const element = module.exports.AuthorIssues({ issues: [{ scope: "source", code: "missing-entry", projectId: "workspace/reader" }], busy: false, recheck() {}, context: {} });
+  const children = element.props.children.flat().filter(Boolean);
+  expect(new Set(children.map(child => child.key)).size).toBe(children.length);
+});
+
 test("copyable diagnosis carries the selected Bundle and source component metadata", () => {
   const description = authorIssueDescription({ scope: "source", code: "missing-entry", projectId: "workspace/reader" }, {
     name: "合同助手", packageName: "@team/contracts", packageVersion: "2.0.0",

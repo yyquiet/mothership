@@ -59,7 +59,8 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
       if (!controller.signal.aborted) {
         if ([401, 403].includes(e?.status)) { for (const key of Object.keys(memory)) delete memory[key]; onDenied(); }
         else {
-          report((e?.status === 422 ? "平台复检未通过，本次未进入待审核。请按诊断修复并重新检查。" : message(e)) + (attempt.current ? " " + attempt.current.stage + " · 投稿编号 " + attempt.current.operationId : ""));
+          const diagnosed = e?.diagnostic || e?.issues?.some(issue => issue.diagnostic);
+          report((e?.status === 422 ? "平台复检未通过，本次未进入待审核。请按诊断修复并重新检查。" : !attempt.current && diagnosed ? "本次检查未通过，请按下方诊断修复后重新检查。" : message(e)) + (attempt.current ? " " + attempt.current.stage + " · 投稿编号 " + attempt.current.operationId : ""));
           setIssues(e?.issues?.length ? e.issues : e?.code ? [{ scope: "bundle", code: e.code, diagnostic: e.diagnostic, location: e.location }] : []);
         }
         if (attempt.current && [410, 422].includes(e?.status)) { attempt.current = null; show(null); setStep(3); }
@@ -77,7 +78,7 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
     const fields = authorTargetFields(row, draftRecord);
     setTarget(row); setName(fields.name); setNotes(fields.notes);
     setPackageName(fields.packageName); setVersion(fields.version); setSelection(fields.selection);
-    choose(null); setExisting(""); setStep(1); setOpen(true);
+    choose(null); setRegistered(null); report(""); setIssues([]); setExisting(""); setStep(1); setOpen(true);
   }
   async function scan(signal) {
     const [rows, policy] = await Promise.all([remote("projects", {}, signal), remote("limits", {}, signal)]);

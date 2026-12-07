@@ -36,9 +36,9 @@ export function authorIssueDescription(issue, bundle = {}) {
 export function AuthorIssues({ issues, busy, recheck, context }) {
   const safe = publicCompositionIssues(issues), values = safe.map(issue => authorIssueDescription(issue, context));
   return h("div", { className: "mp-issues" },
-    values.length > 0 && h(AuthorDiagnostic, { key: values.map(row => row.copyText).join("\n"), busy, copyLabel: "复制全部整改说明", value: {
+    values.length > 0 && h(AuthorDiagnostic, { key: "aggregate:" + values.map(row => row.copyText).join("\n"), busy, copyLabel: "复制全部整改说明", value: {
       title: "当前已定位 " + values.length + " 项问题", reason: "修复所列来源后，再检查完整 Bundle；修复后可能继续发现其他问题。", suggestions: ["可一次复制全部整改说明，也可逐项复制。"],
       copyText: values.map(row => row.copyText).join("\n\n────────\n\n"),
     }, recheck: () => recheck() }),
-    ...values.map((value, index) => h("div", { key: value.copyText }, h("strong", null, safe[index].projectId ?? "完整 Bundle"), h(AuthorDiagnostic, { value, busy, recheck: () => recheck(safe[index].projectId) }))));
+    ...values.map((value, index) => h("div", { key: "issue:" + index + ":" + value.copyText }, h("strong", null, safe[index].projectId ?? "完整 Bundle"), h(AuthorDiagnostic, { value, busy, recheck: () => recheck(safe[index].projectId) }))));
 }
