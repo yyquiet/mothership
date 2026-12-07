@@ -122,14 +122,25 @@ const observedLabel = {
   running: "运行中",
   "restart-required": "需要重启",
   failed: "失败",
-  unknown: "未知",
+  unknown: "运行状态待确认",
 };
+
+/** A saved native switch and a live component can disagree when another Bundle or override uses that component. */
+export function runtimeStatus(report) {
+  if (report.observed === "unknown") {
+    const enabled = report.nativeEnabled ?? report.enabled;
+    if (enabled === false && report.running && report.runningVia?.length) return "本插件已关闭 · 组件由其他插件使用中";
+    if (enabled === false && report.running) return "已关闭，组件仍在运行";
+    if (enabled === true && !report.running) return "已开启，组件尚未运行";
+  }
+  return observedLabel[report.observed] ?? "运行状态待确认";
+}
 
 /** Reports platform policy and the observed runtime outcome independently. */
 export function installationStatus(report) {
   const policy =
     { denied: "平台已撤权", allowed: "平台已授权", unknown: "平台策略未知" }[report.policy] ?? "平台策略未知";
-  return policy + " · " + (observedLabel[report.observed] ?? "未知");
+  return policy + " · " + runtimeStatus(report);
 }
 
 /** Display the publication or submission timestamp on the workbench calendar. */

@@ -17,6 +17,71 @@ async function fixture(options = {}) {
   return installerFixture(root, options);
 }
 
+test("native inventory recognizes local packages without consulting enterprise records", async () => {
+  const f = await fixture();
+  f.personal("/private/development.tgz");
+  f.ledger.list = () => { throw Error("Enterprise history is unavailable"); };
+  expect(await f.service.inventory()).toMatchObject([{
+    packageName: f.packageName, packageVersion: "1.0.0", enabled: true, running: true, observed: "running",
+  }]);
+  f.selection(false);
+  expect(await f.service.inventory()).toMatchObject([{ enabled: false, running: false, observed: "disabled" }]);
+  await f.manager.removeBundle();
+  expect(await f.service.inventory()).toEqual([]);
+});
+
+test("native reinstall of the same package version invalidates cached managed ownership", async () => {
+  const f = await fixture();
+  await f.service.install(f.publish());
+  const [report] = await f.service.observations();
+  expect((await f.service.inventory())[0].nativeIdentity).toBe(report.nativeIdentity);
+  f.personal();
+  const [local] = await f.service.inventory();
+  expect(local.packageVersion).toBe(report.packageVersion);
+  expect(local.nativeIdentity).not.toBe(report.nativeIdentity);
+  expect(await f.service.resolveManaged(f.packageName)).toBe(null);
+});
+
+test("disabled roots identify enabled Bundles sharing their active components", async () => {
+  const f = await fixture();
+  f.personal();
+  const bundles = f.manager.listBundles;
+  f.manager.listBundles = async () => {
+    const [pkg] = await bundles();
+    return [{ ...pkg, enabled: false }, { ...pkg, name: "composed-root" }];
+  };
+  expect(await f.service.inventory()).toMatchObject([
+    { packageName: f.packageName, enabled: false, running: true, runningVia: ["composed-root"] },
+    { packageName: "composed-root", enabled: true, runningVia: [] },
+  ]);
+});
+
+test("native removal overrides a retained managed installation record", async () => {
+  const f = await fixture(), target = f.publish();
+  await f.service.install(target);
+  await f.manager.removeBundle();
+  expect((await f.ledger.get(f.resourceId)).active.versionId).toBe(target.versionId);
+  expect(await f.service.inventory()).toEqual([]);
+});
+
+test("native inventory failures and workspace changes never become an empty installed list", async () => {
+  const f = await fixture();
+  const broken = f.reopen({ ...f.manager, listBundles: async () => { throw Error("native unavailable"); } });
+  await expect(broken.inventory()).rejects.toThrow();
+  const changed = f.reopen({ ...f.manager, listBundles: async () => { f.instanceId = randomUUID(); return []; } });
+  await expect(changed.inventory()).rejects.toMatchObject({ code: "identity-unavailable" });
+});
+
+test("managed detail explains a disabled bundle whose components remain live", async () => {
+  const f = await fixture();
+  await f.service.install(f.publish());
+  f.selection(false);
+  const bundles = f.manager.listBundles;
+  f.manager.listBundles = async () => (await bundles()).map(pkg => ({ ...pkg, rows: [{ entryId: "entry", moduleName: f.packageName }] }));
+  f.manager.listPlugins = async () => [{ entryId: "entry", moduleName: f.packageName, fiberPhase: "active" }];
+  expect(await f.service.resolveManaged(f.packageName)).toMatchObject({ observed: "unknown", running: true, nativeEnabled: false });
+});
+
 test("generated private archive and atomic ledger reject symlink ancestors, symlink and hardlinked records", async () => {
   const f = await fixture(),
     target = f.publish();

@@ -101,13 +101,28 @@ const remote = async (method, input) => {
   if(method==="reconcile"&&(parameters.has("claimedUpload")||globalThis.__claimUpload))throw {status:503};
   throw Error("Visual fixture does not upload or install packages");
 };
+let localPresent = parameters.has("local") && parameters.get("local") !== "missing";
+globalThis.__removeLocalPackage = () => { localPresent = false; };
+const actions = {
+  install: async () => {
+    if (!parameters.has("installProgress")) throw Error("Visual preview only");
+    localPresent = true;
+    return new Promise(resolve => { globalThis.__finishInstallation = () => resolve({ observed: "running", policy: "allowed" }); });
+  },
+  inventory: async () => {
+    if (parameters.get("local") === "error") throw Error("Native inventory unavailable");
+    if ((!parameters.has("local") && !parameters.has("installProgress")) || !localPresent) return [];
+    return [{ packageName: catalogRows[0].packageName, packageVersion: parameters.has("installProgress") ? row.packageVersion : "1.3.0", enabled: !parameters.has("shared"), running: true,
+      observed: parameters.has("shared") ? "unknown" : "running", runningVia: parameters.has("shared") ? ["@ly/workspace-file-plus"] : [] }];
+  },
+};
 function PreviewAuthor(props) { return h(AuthorForm, { ...props, locale, remote }); }
 function App() {
   const [tab, setTab] = useState(parameters.get("tab") ?? "submissions");
   return h("div", null,
     h("nav", { className: "preview-tabs", "aria-label": "扩展内容预览" }, ...[["catalog", "企业插件"], ["submissions", "我的投稿"]].map(([id, label]) =>
       h("button", { key: id, "aria-pressed": id === tab, onClick: () => setTab(id) }, label))),
-    tab === "catalog" ? h(Catalog, { api, connection, actions: { install: async () => { throw Error("Visual preview only"); } } })
+    tab === "catalog" ? h(Catalog, { api, connection, actions })
       : h(Submissions, { api, connection, AuthorForm: PreviewAuthor, authorDraft: draft }));
 }
 const style = document.createElement("style");

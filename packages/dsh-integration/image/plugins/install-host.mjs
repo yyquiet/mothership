@@ -133,6 +133,9 @@ export class InstallHost extends TypertRemoteService {
         case "observations":
           value = await this.installer.observations();
           break;
+        case "inventory":
+          value = await this.installer.inventory();
+          break;
         case "resolve":
           value = await this.installer.resolveManaged(input.name);
           break;

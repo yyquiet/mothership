@@ -137,6 +137,26 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     reservedGeneration = 0;
   let nativeGeneration = 0,
     startGeneration;
+  const nativeInstances = new Map();
+  /** An opaque per-link token invalidates a cached managed observation after native reinstallation. */
+  async function nativeIdentity(pkg) {
+    if (!pkg?.installed) return null;
+    try {
+      const identity = await fingerprint(pkg.name);
+      const previous = nativeInstances.get(pkg.name);
+      if (previous?.source === pkg.source && previous.identity === identity) return previous.token;
+      const token = randomUUID();
+      nativeInstances.set(pkg.name, { source: pkg.source, identity, token });
+      return token;
+    } catch { return null; }
+  }
+  /** Native entry IDs can be shared by multiple enabled roots; a disabled root does not own their live state. */
+  function runningVia(pkg, bundles, entries) {
+    if (pkg.enabled) return [];
+    const active = (pkg.rows ?? []).filter(row => entries.some(entry => entry.entryId === row.entryId && entry.moduleName === row.moduleName && entry.fiberPhase === "active"));
+    return bundles.filter(other => other.name !== pkg.name && other.installed === true && other.enabled && namePattern.test(other.name) &&
+      other.rows?.some(row => active.some(entry => entry.entryId === row.entryId && entry.moduleName === row.moduleName))).map(other => other.name);
+  }
   /** External invocations announce starts before their lock wait. Retire a removed instance across restarts. */
   async function nativeOperation(event) {
     if (event.phase === "started") {
@@ -160,11 +180,13 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     if (external.size || startGeneration !== nativeGeneration) fail("outcome-unknown");
   };
   async function getPackage(name) {
-    const pkg = (await manager.listBundles()).find((p) => p.name === name);
+    const bundles = await manager.listBundles();
+    const pkg = bundles.find((p) => p.name === name);
     if (!pkg?.rows?.some((row) => row.entryId)) return pkg;
     const entries = await manager.listPlugins();
     return {
       ...pkg,
+      runningVia: runningVia(pkg, bundles, entries),
       rows: pkg.rows.map((row) => ({
         ...row,
         fiberPhase: entries.find((entry) => entry.entryId === row.entryId && entry.moduleName === row.moduleName)
@@ -840,6 +862,27 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     resume: (input) => execute(input, "resume"),
     install: (input) => execute(input, "install"),
     setEnabled: (input) => execute(input, "toggle"),
+    /** Presence comes exclusively from the native profile, including personal and development installs. */
+    async inventory() {
+      const workspaceId = await scope();
+      const [bundles, entries] = await Promise.all([manager.listBundles(), manager.listPlugins()]);
+      const result = await Promise.all(bundles.filter(pkg => pkg.installed === true && namePattern.test(pkg.name)).map(async pkg => {
+        const rows = (pkg.rows ?? []).map(row => entries.find(entry => entry.entryId === row.entryId && entry.moduleName === row.moduleName));
+        const running = rows.some(row => row?.fiberPhase === "active");
+        return {
+          packageName: pkg.name,
+          packageVersion: typeof pkg.version === "string" ? pkg.version : null,
+          enabled: pkg.enabled === true,
+          running,
+          runningVia: runningVia(pkg, bundles, entries),
+          nativeIdentity: await nativeIdentity(pkg),
+          observed: pkg.error || rows.some(row => row?.fiberPhase === "failed") ? "failed"
+            : pkg.enabled ? running ? "running" : "unknown" : running ? "unknown" : "disabled",
+        };
+      }));
+      if ((await scope()) !== workspaceId) fail("stale-operation");
+      return result;
+    },
     async observations() {
       const workspaceId = await scope();
       const result = [];
@@ -847,12 +890,18 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
         if (row.workspaceId !== workspaceId) continue;
         // A displaced previous bundle can leave no native list entry. Its ledger still owns the operation.
         const name = row.active?.packageName ?? row.target?.packageName ?? row.previous?.packageName;
-        if (name) await observe(row, await getPackage(name));
+        const pkg = name && await getPackage(name);
+        const instance = await nativeIdentity(pkg);
+        if (name) await observe(row, pkg);
         const latest = await ledger.get(row.resourceId);
         if (latest?.id !== row.id || latest.generation !== row.generation) fail("busy");
         result.push({
           ...output(row),
           packageName: name,
+          packageVersion: row.active?.packageVersion,
+          nativeEnabled: pkg?.enabled,
+          nativeIdentity: instance,
+          runningVia: pkg?.runningVia ?? [],
           source: "host",
           resumable:
             !!row.operationId &&
@@ -880,7 +929,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           row.observed !== "restart-required"
         )
           row.userEnabled = pkg.enabled;
-        return output(row);
+        return { ...output(row), nativeEnabled: pkg.enabled, runningVia: pkg.runningVia ?? [] };
       }
       return null;
     },

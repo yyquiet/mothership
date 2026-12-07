@@ -57,6 +57,58 @@ const ledger = (snap) => {
   });
 };
 
+function catalogInventory(items, receipts = [], status = "ready") {
+  const listing = { rows: [row, { ...other, packageName: "composed-root" }], receipts };
+  snapshot = { list: { status: "ready", data: listing }, inventory: { status, data: { listing, items } } };
+  return render(Catalog, { api: {}, connection: {}, actions: { install() {} } });
+}
+
+test("catalog uses local presence without any enterprise record and never infers a composed root from its components", () => {
+  const html = catalogInventory([{ packageName: row.packageName, packageVersion: "1.3.0", observed: "running", enabled: true, running: true }]);
+  expect(html).toContain("本地 v1.3.0 · 运行中");
+  expect(html).toContain("已安装");
+  expect(html).toContain("未安装");
+  expect(html).toContain("请在“已安装”中管理此插件");
+  expect(html).not.toContain("有新版本");
+  expect(html.match(/>安装<\/button>/g)?.length).toBe(1);
+});
+
+test("stale enterprise receipts cannot mark a locally removed plugin installed", () => {
+  const html = catalogInventory([], [receipt]);
+  expect(html).toContain("未安装");
+  expect(html).not.toContain("运行中");
+  expect(html).not.toContain("有新版本");
+});
+
+test("same-name same-version native reinstallation cannot inherit an old enterprise update action", () => {
+  const installed = { ...receipt, packageName: row.packageName, packageVersion: "1.0.0", nativeIdentity: "old-link" };
+  const html = catalogInventory([{ packageName: row.packageName, packageVersion: "1.0.0", nativeIdentity: "replacement-link", observed: "running", enabled: true, running: true }], [installed]);
+  expect(html).toContain("已安装");
+  expect(html).not.toContain("有新版本");
+  expect(html).not.toContain(">更新</button>");
+});
+
+test("unavailable native inventory is distinguished from confirmed absence and blocks install", () => {
+  const html = catalogInventory([], [receipt], "error");
+  expect(html).toContain("暂时无法读取本地安装状态");
+  expect(html).not.toContain("未安装");
+  expect(html).not.toContain(">安装</button>");
+});
+
+test("native managed detail explains disabled but still active components", () => {
+  const html = ledger({ list: { status: "ready", data: { ...receipt, policy: "allowed", observed: "unknown", nativeEnabled: false, running: true } } });
+  expect(html).toContain("已关闭，组件仍在运行");
+  expect(html).not.toContain("· 未知");
+});
+
+test("shared live components explain the other Bundle without describing the disabled root as broken", () => {
+  const html = ledger({ list: { status: "ready", data: { ...receipt, policy: "allowed", observed: "unknown", nativeEnabled: false, running: true, runningVia: ["@ly/workspace-file-plus"] } } });
+  expect(html).toContain("本插件已关闭 · 组件由其他插件使用中");
+  expect(html).toContain("组件使用方：");
+  expect(html).toContain("@ly/workspace-file-plus");
+  expect(html).not.toContain("待确认");
+});
+
 for (const status of [401, 403, 404])
   test("confirmation recheck " + status + " fences the Host and clears the affected content", async () => {
     const state = createMarketState();
@@ -100,9 +152,10 @@ test.each([
   ["restart-required", "需要重启"],
   ["disabled", "已停用"],
 ])("catalog and native detail show the observation %s independently of revocation", (observed, label) => {
-  const installation = { ...receipt, observed };
+  const installation = { ...receipt, observed, nativeIdentity: "same-native-link", packageName: row.packageName, packageVersion: "1.0.7" };
   const native = ledger({ list: { status: "ready", data: installation } });
-  snapshot = { list: { status: "ready", data: { rows: [row], receipts: [installation] } } };
+  const listing = { rows: [row], receipts: [installation] };
+  snapshot = { list: { status: "ready", data: listing }, inventory: { status: "ready", data: { listing, items: [{ nativeIdentity: "same-native-link", packageName: row.packageName, packageVersion: "1.0.7", observed, enabled: observed !== "disabled", running: observed !== "disabled" }] } } };
   for (const html of [native, render(Catalog, { api: {}, connection: {} })]) {
     expect(html).toContain("平台已撤权");
     expect(html).toContain(label);

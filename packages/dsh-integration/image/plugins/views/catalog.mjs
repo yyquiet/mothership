@@ -1,22 +1,31 @@
 import { createElement as h, useCallback, useLayoutEffect, useState } from "react";
 import { ResourceIcon } from "../../resources/view.mjs";
-import { Button, Dialog, Empty, Feedback, installationStatus, pluginDate, reasonLabel, useMarketView } from "../view.mjs";
+import { Button, Dialog, Empty, Feedback, installationStatus, pluginDate, reasonLabel, runtimeStatus, useMarketView } from "../view.mjs";
 
 import { InstallConfirm, installedVersion } from "./confirm.mjs";
 
-function receiptLabel(row, report) {
-  if (!report) return "暂无安装回报 · 状态未知";
-  const update = installedVersion(report) && report.versionId !== row.versionId ? " · 有新版本" : "";
-  return (
-    (report.source === "host" ? "工作台实时观察 · " : "最近回报 · ") +
-    installationStatus(report) +
-    update +
-    (report.observedAt ? " · " + pluginDate(report.observedAt, true) : "")
-  );
+/** Enterprise receipts identify managed ownership; only the native inventory decides package presence. */
+function localInstallation(row, inventory, listing, report) {
+  if (inventory?.status !== "ready" || inventory.data?.listing !== listing)
+    return { badge: "状态待确认", label: inventory?.status === "error" ? "暂时无法读取本地安装状态，请刷新重试。" : "正在读取本地安装状态…" };
+  const local = inventory.data.items.find(pkg => pkg.packageName === row.packageName);
+  if (!local) return { badge: "未安装", label: "未安装", canInstall: !report?.resumable };
+  const managed = local.nativeIdentity && report?.nativeIdentity === local.nativeIdentity && installedVersion(report) && report.packageName === local.packageName && report.packageVersion === local.packageVersion ? report : null;
+  const update = managed && managed.versionId !== row.versionId;
+  const status = managed ? installationStatus({ ...managed, ...local, nativeEnabled: local.enabled,
+    observed: managed.observed === "restart-required" ? "restart-required" : local.observed }) : runtimeStatus(local);
+  return {
+    badge: update ? "有新版本" : "已安装",
+    label: "本地 " + (local.packageVersion ? "v" + local.packageVersion : "版本待确认") + " · " + status,
+    managed,
+    canInstall: !!update && !report?.resumable,
+    hint: local.runningVia?.length ? "组件使用方：" + local.runningVia.join("、") : !managed ? "请在“已安装”中管理此插件。" : null,
+  };
 }
 
-function Detail({ api, state, snapshot, item, installed, actions, close, refresh }) {
-  const [confirm, setConfirm] = useState(false);
+function Detail({ api, state, snapshot, item, local, actions, close, refresh }) {
+  const installed = local.managed;
+  const [confirm, setConfirm] = useState(null);
   const [selected, setSelected] = useState(item.versionId);
   const history = snapshot.history;
   const selectedMeta = history?.data?.find((row) => row.versionId === selected);
@@ -26,7 +35,7 @@ function Detail({ api, state, snapshot, item, installed, actions, close, refresh
     exact?.current &&
     exact.versionId === selected &&
     selectedMeta?.reason === "allowed" &&
-    !installed?.resumable &&
+    local.canInstall &&
     installedVersion(installed) !== selected;
   const load = (version) => {
     state.clear("detail");
@@ -52,12 +61,13 @@ function Detail({ api, state, snapshot, item, installed, actions, close, refresh
         canInstall &&
         h(
           Button,
-          { primary: true, onClick: () => setConfirm(true) },
+          { primary: true, onClick: () => setConfirm({ row: exact, installed }) },
           (installedVersion(installed) ? "更新到" : "安装") + " v" + exact.packageVersion,
         ),
     },
     h("p", { className: "mp-package" }, item.packageName),
-    h("p", null, "本地安装 · ", receiptLabel(item, installed)),
+    h("p", null, "本地安装 · ", local.label),
+    local.hint && h("p", null, local.hint),
     h("p", null, "使用范围 · 当前工作台组织"),
     h("h3", null, "版本记录"),
     history?.status !== "ready"
@@ -93,14 +103,13 @@ function Detail({ api, state, snapshot, item, installed, actions, close, refresh
             )
           : h(Feedback, { result: snapshot.detail, retry: () => load(selectedMeta) })),
     confirm &&
-      canInstall &&
       h(InstallConfirm, {
         api,
         actions,
-        row: exact,
+        row: confirm.row,
         state,
         snapshot,
-        installed,
+        installed: confirm.installed,
         versions: history.data,
         close: () => setConfirm(false),
         done: refresh,
@@ -108,17 +117,29 @@ function Detail({ api, state, snapshot, item, installed, actions, close, refresh
   );
 }
 
-/** The enterprise tab reads the browser catalog and workspace receipts; native Plugin Manager retains its installed list. */
+/** The enterprise tab matches catalog roots against native packages; component presence never implies Bundle presence. */
 export function Catalog({ api, connection, actions }) {
   const load = useCallback(
     async (signal) => {
-      const [rows, receipts] = await Promise.all([api.catalog(signal), api.installed(signal)]);
-      return { rows, receipts };
+      return { rows: await api.catalog(signal), receipts: [] };
     },
     [api],
   );
   const [state, snapshot] = useMarketView(connection, load);
   const listing = snapshot.list?.data;
+  useLayoutEffect(() => {
+    if (!listing || !actions?.inventory) return;
+    const read = (background = false) => state.read("inventory", async signal => {
+      const items = await actions.inventory(signal);
+      if (!Array.isArray(items)) throw Error("Invalid native inventory");
+      return { listing, items };
+    }, background);
+    void read();
+    const timer = setInterval(() => {
+      if (!document.hidden && navigator.onLine && connection.generation.getSnapshot()) void read(true);
+    }, 5000);
+    return () => { clearInterval(timer); state.clear("inventory"); };
+  }, [listing, actions, connection, state]);
   // A slow native profile must not consume the platform catalog's independent read deadline.
   useLayoutEffect(() => {
     if (!listing || !actions?.observations) return;
@@ -159,7 +180,7 @@ export function Catalog({ api, connection, actions }) {
     const live = (target) =>
       result?.data?.rows.some((row) => row.resourceId === target?.resourceId && row.versionId === target?.versionId);
     setItem((target) => (live(target) ? target : null));
-    setInstallTarget((target) => (live(target) ? target : null));
+    setInstallTarget((target) => (live(target?.row) ? target : null));
   }, [result]);
   if (result?.status !== "ready")
     return h(
@@ -176,6 +197,7 @@ export function Catalog({ api, connection, actions }) {
   const receipts = observed?.listing === listing ? observed.receipts : listing.receipts;
   const waiting = receipts.filter((r) => r.source === "host" && (r.resumable || r.observed === "restart-required"));
   const receipt = (id) => receipts.find((row) => row.resourceId === id);
+  const local = row => localInstallation(row, snapshot.inventory, listing, receipt(row.resourceId));
   return h(
     "section",
     { className: "ms-plugin-market" },
@@ -200,8 +222,9 @@ export function Catalog({ api, connection, actions }) {
     h(
       "div",
       { className: "mp-cards" },
-      rows.map((row) =>
-        h(
+      rows.map((row) => {
+        const installation = local(row);
+        return h(
           "article",
           { key: row.resourceId, className: "mp-card mp-catalog-card" },
           h(
@@ -209,30 +232,26 @@ export function Catalog({ api, connection, actions }) {
             { className: "mp-heading" },
             h("span", { className: "mp-icon" }, h(ResourceIcon, { name: "layers", size: 25 })),
             h("div", null, h("h3", null, row.name), h("div", { className: "mp-package" }, row.packageName)),
-            h("span", { className: "mp-tag mp-tag-success" }, installedVersion(receipt(row.resourceId)) === row.versionId ? "已安装" : installedVersion(receipt(row.resourceId)) ? "有新版本" : "企业审核"),
+            h("span", { className: "mp-tag" + (installation.badge === "已安装" ? " mp-tag-success" : "") }, installation.badge),
           ),
           h("p", { className: "mp-description" }, row.definition.description),
           h("div", { className: "mp-meta" }, h("span", null, "v", row.packageVersion), h("span", null, "兼容 DSH ", row.definition.dshRange)),
-          h("p", { className: "mp-receipt" }, receiptLabel(row, receipt(row.resourceId))),
+          h("p", { className: "mp-receipt" }, installation.label),
+          installation.hint && h("p", { className: "mp-receipt" }, installation.hint),
           h(
             "div",
             { className: "mp-foot" },
             h(Button, { link: true, onClick: () => setItem(row) }, "查看详情"),
             actions?.install &&
-              !receipt(row.resourceId)?.resumable &&
-              installedVersion(receipt(row.resourceId)) !== row.versionId &&
-              (receipt(row.resourceId)?.source !== "host" ||
-                receipt(row.resourceId)?.observed === "unknown" ||
-                receipt(row.resourceId)?.versionId !== row.versionId ||
-                receipt(row.resourceId)?.observed === "missing") &&
+              installation.canInstall &&
               h(
                 Button,
-                { primary: true, onClick: () => setInstallTarget(row) },
-                installedVersion(receipt(row.resourceId)) ? "更新" : "安装",
+                { primary: true, onClick: () => setInstallTarget({ row, installed: installation.managed }) },
+                installation.managed ? "更新" : "安装",
               ),
           ),
-        ),
-      ),
+        );
+      }),
     ),
     actions?.Continue &&
       waiting.map((report) =>
@@ -259,10 +278,10 @@ export function Catalog({ api, connection, actions }) {
       h(InstallConfirm, {
         api,
         actions,
-        row: installTarget,
+        row: installTarget.row,
         state,
         snapshot,
-        installed: receipt(installTarget.resourceId),
+        installed: installTarget.installed,
         close: () => setInstallTarget(null),
         done: refresh,
       }),
@@ -273,7 +292,7 @@ export function Catalog({ api, connection, actions }) {
         state,
         snapshot,
         item,
-        installed: receipt(item.resourceId),
+        local: local(item),
         actions,
         close,
         refresh,

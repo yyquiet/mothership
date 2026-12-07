@@ -178,6 +178,7 @@ export function createInstallActions(connection, api) {
     Continue,
     resume,
     observations: (signal) => invoke("observations", {}, signal),
+    inventory: (signal) => invoke("inventory", {}, signal),
     async resolveManaged(pkg, signal) {
       // Native installed details may be the first tab opened after the handoff.
       await api.installed(signal);
