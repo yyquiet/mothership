@@ -29,7 +29,7 @@ function VersionFiles({ api, entry, version, initialPath }: { api: BrowserApi; e
     <Typography.Text strong>v{version.definition.packageVersion} · 冻结内容</Typography.Text>
     <Tabs aria-label={`v${version.definition.packageVersion} 版本内容`} activeKey={tab} onChange={setTab} items={[
       { key: "components", label: "包含组件", children: <PluginComponentsView definition={version.definition} onFile={file => { setPath(file); setTab("files"); }}/> },
-      { key: "files", label: "包内文件", children: <PluginFiles api={api} files={version.definition.files} target={{ resourceId: entry.id, versionId: version.id }} path={path} onSelect={setPath}/> },
+      { key: "files", label: "包内文件", children: <PluginFiles api={api} files={version.definition.files} target={{ resourceId: entry.id, versionId: version.id }} packageVersion={version.definition.packageVersion} path={path} onSelect={setPath}/> },
     ]}/>
   </div>;
 }

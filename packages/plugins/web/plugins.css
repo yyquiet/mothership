@@ -22,15 +22,24 @@
 .plugin-review-heading .ant-typography { margin-bottom: 4px; }
 .plugin-review-heading .ms-resource-reference > .ant-space { margin-top: 6px; }
 .plugin-version-header { justify-content: space-between; }
-.plugin-file-change { display: flex; align-items: flex-start; gap: 8px; padding: 8px; overflow-wrap: anywhere; }
-.plugin-file-change + .plugin-file-change { border-top: 1px solid var(--ms-divider); }
-.plugin-file-change .ant-btn { min-width: 0; min-height: 0; height: auto; padding: 0; }
-.plugin-file-change .ant-btn[aria-pressed="true"] { font-weight: 600; text-decoration: underline; }
-.plugin-files { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); gap: 16px; }
-.plugin-file-list { width: 100%; max-height: 320px; overflow: auto; padding: 4px; border: 1px solid var(--ms-border); border-radius: 9px; }
-.plugin-file-list .ant-btn { justify-content: start; text-align: start; height: auto; min-height: 38px; overflow-wrap: anywhere; white-space: normal; }
-.plugin-file-content { min-width: 0; display: grid; gap: 12px; align-content: start; }
-.plugin-source { margin: 0; padding: 12px; max-height: 450px; overflow: auto; background: var(--ms-paper); color: var(--ms-ink); border: 1px solid var(--ms-border); border-radius: 9px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plugin-files { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); align-items: start; gap: 16px; width: 100%; min-width: 0; }
+.plugin-file-list { display: grid; align-content: start; gap: 6px; width: 100%; max-height: 480px; overflow: auto; padding: 1px; }
+.plugin-file-option.ant-btn { display: block; height: auto; min-height: 40px; padding: 10px 12px; border: 1px solid var(--ms-border); border-radius: 9px; color: var(--ms-ink); text-align: start; white-space: normal; }
+.plugin-file-list .plugin-file-option.ant-btn[aria-pressed="true"],
+.plugin-file-list .plugin-file-option.ant-btn[aria-pressed="true"]:hover,
+.plugin-file-list .plugin-file-option.ant-btn[aria-pressed="true"]:active { border-color: var(--ms-brand); background: var(--ms-info-bg); color: var(--ms-ink); font-weight: 600; }
+.plugin-file-option-copy { display: grid; min-width: 0; gap: 4px; width: 100%; }
+.plugin-file-option-top { display: flex; align-items: start; gap: 8px; min-width: 0; }
+.plugin-file-option-top .ant-tag { margin: 0; flex: none; }
+.plugin-file-name { min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
+.plugin-file-directory { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 400; color: var(--ms-muted); }
+.plugin-file-content { min-width: 0; display: grid; gap: 16px; align-content: start; }
+.plugin-file-heading { display: flex; align-items: start; justify-content: space-between; gap: 16px; }
+.plugin-file-heading > .ant-btn { flex: none; }
+.plugin-file-heading-copy { display: grid; min-width: 0; gap: 8px; }
+.plugin-file-title { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; line-height: 1.6; }
+.plugin-file-meta { font-size: 12px; }
+.plugin-source { margin: 0; padding: 16px; max-height: 450px; overflow: auto; background: var(--ms-paper); color: var(--ms-ink); border: 1px solid var(--ms-border); border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .plugin-diff-line { display: block; }
 .plugin-diff-added { background: var(--ms-info-bg); color: var(--ms-success); }
 .plugin-diff-removed { background: var(--ms-error-bg); color: var(--ms-error); }
@@ -41,6 +50,7 @@
   .plugin-diff-metrics { gap: 8px; }
   .plugin-diff-metrics > div { padding: 10px; }
   .plugin-files { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .plugin-file-list { max-height: 160px; }
+  .plugin-file-list { max-height: 200px; }
+  .plugin-file-heading { flex-wrap: wrap; gap: 10px; }
   .plugin-review-heading .ms-resource-columns { gap: 8px; }
 }

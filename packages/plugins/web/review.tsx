@@ -126,7 +126,7 @@ function ReviewTabs({ api, review, author, organization }: {
           files: previous.definition.files } : undefined} next={{ target: { submissionId: submission.id }, files: definition.files }}/>
       </Space> },
       { key: "files", label: "包内文件", children: <PluginFiles api={api} files={definition.files} target={{ submissionId: submission.id }}
-        path={path} onSelect={setPath}/> },
+        packageVersion={submission.packageVersion} path={path} onSelect={setPath}/> },
       { key: "dependencies", label: "依赖与兼容", children: <PluginDependencies definition={definition}/> },
     ]}/>
   </>;
