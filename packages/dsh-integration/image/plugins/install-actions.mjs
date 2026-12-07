@@ -128,7 +128,7 @@ export function createInstallActions(connection, api) {
       ),
     );
   }
-  function Controls({ installation, refresh }) {
+  function Controls({ installation, refresh, recoveryOnly = false }) {
     const [memberToggle] = useState(() => createMemberToggle(invoke));
     const [row, setRow] = useState(installation),
       [error, setError] = useState(""),
@@ -165,11 +165,12 @@ export function createInstallActions(connection, api) {
       row.phase === "waiting-restart" || (row.recovering && row.phase !== "failed")
         ? h(Continue, { installation: row, refresh })
         : row.policy !== "denied" &&
+            (!recoveryOnly || row.manualEnableRequired) &&
             row.observed !== "restart-required" &&
             h(
               Button,
               { onClick: toggle, disabled: busy },
-              busy ? "等待回执…" : row.userEnabled && !row.manualEnableRequired ? "关闭企业插件" : "开启企业插件",
+              busy ? "等待回执…" : recoveryOnly ? "确认恢复使用" : row.userEnabled && !row.manualEnableRequired ? "关闭企业插件" : "开启企业插件",
             ),
     );
   }

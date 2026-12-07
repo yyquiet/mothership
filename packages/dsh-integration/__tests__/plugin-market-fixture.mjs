@@ -69,6 +69,9 @@ export function marketFixture(req, res) {
     observed: scenario.observed ?? "running",
     policy: scenario.policy ?? "allowed",
     userEnabled: true,
+    nativeEnabled: scenario.nativeEnabled ?? (scenario.observed !== "disabled"),
+    running: scenario.observed !== "disabled",
+    runningVia: scenario.runningVia ?? [],
   };
   let data, status;
   if (path === "__probe/ledger") {

@@ -53,7 +53,7 @@ const ledger = (snap) => {
   return render(InstalledActions, {
     subject: { pkg: { name: "weekly" } },
     connection: {},
-    actions: { Controls: () => "管理控件" },
+    actions: { Controls: () => "管理控件", Continue: ({ installation }) => "核对原操作 " + installation.operationId },
   });
 };
 
@@ -101,10 +101,29 @@ test("native managed detail explains disabled but still active components", () =
   expect(html).not.toContain("· 未知");
 });
 
+test("native detail exposes one compact enterprise tag with structured popover information and no duplicate toggle", () => {
+  const html = ledger({ list: { status: "ready", data: { ...receipt, policy: "allowed", observed: "running", nativeEnabled: true } } });
+  expect(html).toContain('popover="auto"');
+  expect(html).toContain('aria-label="企业插件信息"');
+  expect(html).toContain("企业插件</button>");
+  expect(html).toContain("<dt>平台授权</dt>");
+  expect(html).toContain("<dt>插件开关</dt>");
+  expect(html).toContain("<dt>组件状态</dt>");
+  expect(html).not.toContain("管理控件");
+  expect(html).not.toContain("开启企业插件");
+  expect(html).not.toContain("关闭企业插件");
+});
+
+test("the compact enterprise panel retains an interrupted native operation's original recovery identity", () => {
+  const html = ledger({ list: { status: "ready", data: { ...receipt, policy: "allowed", phase: "uncertain", operationId: "original-operation" } } });
+  expect(html).toContain("核对原操作 original-operation");
+  expect(html).not.toContain("管理控件");
+});
+
 test("shared live components explain the other Bundle without describing the disabled root as broken", () => {
   const html = ledger({ list: { status: "ready", data: { ...receipt, policy: "allowed", observed: "unknown", nativeEnabled: false, running: true, runningVia: ["@ly/workspace-file-plus"] } } });
   expect(html).toContain("本插件已关闭 · 组件由其他插件使用中");
-  expect(html).toContain("组件使用方：");
+  expect(html).toContain("<dt>组件使用方</dt>");
   expect(html).toContain("@ly/workspace-file-plus");
   expect(html).not.toContain("待确认");
 });
@@ -161,7 +180,7 @@ test.each([
     expect(html).toContain(label);
     if (observed !== "disabled") expect(html).not.toContain("已停用");
   }
-  expect(native).toContain("管理控件");
+  expect(native).not.toContain("管理控件");
 });
 test("confirmation discloses the fixed package, organization scope, offline dependency and update recovery condition", () => {
   const first = render(InstallFacts, { row, installed: null });
@@ -249,6 +268,10 @@ test("restored eligibility offers explicit enable and revocation waiting for res
     "当前仍在运行，需要显式重启才能完成停用",
   );
   expect(render(Controls, { installation: { ...installation, policy: "denied" } })).not.toContain("开启企业插件");
+  const recovery = render(Controls, { installation, recoveryOnly: true });
+  expect(recovery).toContain("确认恢复使用");
+  expect(recovery).not.toContain("开启企业插件");
+  expect(render(Controls, { installation: { ...installation, manualEnableRequired: false }, recoveryOnly: true })).not.toContain("<button");
 });
 test("restored eligibility during a pending forced stop still explains the live process", () => {
   const { Controls } = component("../install-actions").createInstallActions({}, {});

@@ -55,6 +55,18 @@ export const marketStyles = `
 .ms-plugin-market .mp-tag-success { color:var(--ms-success,var(--dsw-alias-brand-primary)); background:var(--ms-info-bg,var(--dsw-alias-bg-layer-3)); }
 .ms-plugin-market .mp-tag-warning { color:var(--ms-warning,var(--dsw-alias-label-secondary)); background:var(--ms-warning-bg,var(--dsw-alias-bg-layer-3)); }
 .ms-plugin-market .mp-tag-error { color:var(--ms-error,var(--dsw-alias-label-primary)); background:var(--ms-error-bg,var(--dsw-alias-bg-layer-3)); }
+.ms-plugin-market.mp-installed { display:inline-flex; flex:none; }
+.ms-plugin-market .mp-enterprise-tag { min-height:28px; padding:3px 9px; border-radius:6px; border-color:var(--ms-border); background:var(--ms-info-bg); color:var(--ms-success); font-size:12px; white-space:nowrap; }
+.ms-plugin-market .mp-enterprise-info { position:fixed; inset:auto; margin:0; width:340px; max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); overflow:auto; padding:16px; border:1px solid var(--ms-border); border-radius:12px; background:var(--ms-surface); color:var(--ms-ink); box-shadow:0 8px 28px color-mix(in srgb,var(--ms-ink) 15%,transparent); }
+.ms-plugin-market .mp-enterprise-info>strong { font-size:14px; font-weight:600; }
+.ms-plugin-market .mp-enterprise-info dl { display:grid; gap:12px; margin:16px 0; font-size:13px; }
+.ms-plugin-market .mp-enterprise-info dl>div { display:grid; grid-template-columns:72px minmax(0,1fr); gap:12px; }
+.ms-plugin-market .mp-enterprise-info dt { color:var(--ms-muted); }
+.ms-plugin-market .mp-enterprise-info dd { margin:0; overflow-wrap:anywhere; }
+.ms-plugin-market .mp-enterprise-info ul { list-style:none; padding:0; margin:0; }
+.ms-plugin-market .mp-enterprise-info li+li { margin-top:6px; }
+.ms-plugin-market .mp-enterprise-help { margin:12px 0 0; padding-top:12px; border-top:1px solid var(--ms-divider); color:var(--ms-muted); font-size:12px; }
+.ms-plugin-market .mp-enterprise-info .mp-feedback { padding:12px 0; flex-wrap:wrap; }
 .ms-plugin-market .mp-foot { margin-block-start:20px; padding-block-start:18px; border-block-start:1px solid var(--ms-divider,var(--dsw-alias-border-l1)); }
 .ms-plugin-market .mp-foot>.mp-link { margin-inline-end:auto; }
 .ms-plugin-market .mp-foot>small { margin-inline-end:auto; }
