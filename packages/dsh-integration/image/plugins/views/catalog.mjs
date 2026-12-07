@@ -15,7 +15,7 @@ function localInstallation(row, inventory, listing, report) {
   const status = managed ? installationStatus({ ...managed, ...local, nativeEnabled: local.enabled,
     observed: managed.observed === "restart-required" ? "restart-required" : local.observed }) : runtimeStatus(local);
   return {
-    badge: update ? "有新版本" : "已安装",
+    badge: "已安装",
     label: "本地 " + (local.packageVersion ? "v" + local.packageVersion : "版本待确认") + " · " + status,
     managed,
     canInstall: !!update && !report?.resumable,
