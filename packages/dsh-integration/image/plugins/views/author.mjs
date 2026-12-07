@@ -157,7 +157,8 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
   }
   function applyTarget(row) {
     askTarget(null);
-    if (!row.resourceId && row.recordId && !row.pendingId) onResubmit(row.recordId); else selectTarget(row);
+    // The active retry already owns this record; remounting would restore the previously selected target from memory.
+    if (!row.resourceId && row.recordId && !row.pendingId && row.recordId !== draftRecord?.id) onResubmit(row.recordId); else selectTarget(row);
   }
   function removeMissing(projectId, entryId) {
     setSelection(previous => { const next = { ...previous }; if (entryId !== undefined) { next[projectId] = next[projectId].filter(value => value !== entryId); if (!next[projectId].length) delete next[projectId]; } else delete next[projectId]; return next; }); invalidate();

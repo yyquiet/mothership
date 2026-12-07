@@ -26,7 +26,13 @@ const preview = {
 const row = { resourceId: id, versionId, current: true, reason: "allowed", name: preview.name, packageName: preview.packageName,
   packageVersion: preview.packageVersion, publishedAt: "2026-12-05T06:00:00Z", notes: "增加 Markdown 导出操作，优化长标题换行。",
   definition: { sha256: preview.sha256, description: "按项目整理本周进展、问题与下周计划，生成可分享的工作周报。", dshRange: preview.dshRange, bundledDependencies: [] } };
-const records = parameters.has("records") ? (parameters.has("pending") ? ["pending", "published", "rejected", "withdrawn"] : ["published", "rejected", "withdrawn"]).map((status, i) => ({
+const records = parameters.has("historyChoices") ? ["withdrawn", "published", "published"].map((status, i) => ({
+  ...row, id: "40000000-0000-4000-8000-00000000000" + i,
+  resourceId: i ? "10000000-0000-4000-8000-00000000000" + i : null,
+  name: ["已撤回组合", "已发布插件二", "已发布插件三"][i], packageName: ["@team/withdrawn-bundle", "@team/plugin-two", "@team/plugin-three"][i],
+  packageVersion: "1.0.0", notes: i ? "已发布说明" : "撤回后继续修改的说明", status, revision: 1, submittedAt: row.publishedAt,
+  definition: { ...preview, composition: [{ projectId: "weekly", entryIds: ["weekly"] }] },
+})) : parameters.has("records") ? (parameters.has("pending") ? ["pending", "published", "rejected", "withdrawn"] : ["published", "rejected", "withdrawn"]).map((status, i) => ({
   ...row, id: "40000000-0000-4000-8000-00000000000" + i, packageVersion: "1.0." + i,
   submittedAt: row.publishedAt, status, revision: 1, reason: status === "rejected" ? "请补充新增功能的使用说明。" : null,
 })) : [];
@@ -36,7 +42,7 @@ const catalogRows = parameters.has("longCatalog") ? [
 ] : [row];
 let uploadState="uploading", confirmedFields, confirmedPreview;
 const api = {
-  authorTargets: async () => parameters.has("records") ? [{packageName: preview.packageName,name:"我的自定义周报",recordId:records.find(row=>row.status==="published").id,highest:"1.0.0",resourceId:id,pendingId:parameters.has("pending")?records[0].id:null,definition:preview}] : [],
+  authorTargets: async () => parameters.has("historyChoices") ? records.map(record => ({ packageName: record.packageName, name: record.name, recordId: record.id, highest: record.resourceId ? "1.0.0" : null, resourceId: record.resourceId, pendingId: null, definition: record.definition })) : parameters.has("records") ? [{packageName: preview.packageName,name:"我的自定义周报",recordId:records.find(row=>row.status==="published").id,highest:"1.0.0",resourceId:id,pendingId:parameters.has("pending")?records[0].id:null,definition:preview}] : [],
   currentBinding: () => "visual-fixture",
   submissions: async () => records,
   submission: async id => records.find(row => row.id === id),
