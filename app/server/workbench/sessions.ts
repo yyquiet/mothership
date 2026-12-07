@@ -1,6 +1,6 @@
 import type { WorkbenchLoginAnchor } from "@mothership/identity";
 
-type Entry = { workspaceId: string; organizationId: string; identityCookie: string; login?: WorkbenchLoginAnchor };
+type Entry = { workspaceId: string; organizationId: string; userId?: string; identityCookie: string; login?: WorkbenchLoginAnchor };
 type Expiring = { expires: number };
 type Ticket = Entry & Expiring;
 type Proof = { session: string; uploadId: string } & Expiring;

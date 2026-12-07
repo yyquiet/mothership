@@ -1,0 +1,31 @@
+import { expect, test } from "bun:test";
+import { createWorkspaceService } from "../workspaces";
+
+/** Exercises the ownership boundary with no Cluster mutations or database writes available. */
+function fixture() {
+  const row = { id: "workspace", organizationId: "org", memberId: "member", state: "ready", retained: false,
+    operation: null as string | null, instanceId: "instance", providerId: "native", expiresAt: new Date(Date.now() + 60000), nativeExpiresAt: null };
+  const actor = { userId: "user", name: "Member", email: "member@example.test", platformAdmin: false };
+  const deps = { identity: {
+    requireOrg: async () => ({ active: true }),
+    membership: async (_org: string, user: string) => ({ id: user === "user" ? "member" : "other" }),
+  } } as unknown as Parameters<typeof createWorkspaceService>[0];
+  const repo = { read: async (id: string, org: string) => id === row.id && org === row.organizationId ? row : null } as unknown as Parameters<typeof createWorkspaceService>[1];
+  const service = createWorkspaceService(deps, repo, {} as Parameters<typeof createWorkspaceService>[2], {} as Parameters<typeof createWorkspaceService>[3]);
+  return { row, actor, service };
+}
+
+test("an owned workspace keeps its access while its original runtime restarts", async () => {
+  const f = fixture();
+  expect((await f.service.ownedConnection(f.actor, "org", "workspace"))?.target?.instanceId).toBe("instance");
+  f.row.state = "starting";
+  f.row.operation = "restart";
+  expect(await f.service.ownedConnection(f.actor, "org", "workspace")).toEqual({ target: null });
+  expect(await f.service.ownedTarget(f.actor, "org", "workspace")).toBeNull();
+});
+
+test("connection status never exposes another member or another organization's workspace", async () => {
+  const f = fixture();
+  expect(await f.service.ownedConnection({ ...f.actor, userId: "other" }, "org", "workspace")).toBeNull();
+  expect(await f.service.ownedConnection(f.actor, "different-org", "workspace")).toBeNull();
+});

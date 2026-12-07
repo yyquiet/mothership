@@ -193,6 +193,13 @@ export function createWorkspaceService(
       ? { instanceId: row.instanceId, providerId: row.providerId, memberId: row.memberId, expiresAt: until }
       : null;
   };
+  /** Checks membership independently of native readiness so a restart is not mistaken for revoked access. */
+  async function ownedWorkspace(actor: Actor, org: string, id: string) {
+    await identity.requireOrg(actor, org);
+    const access = await identity.membership(org, actor.userId);
+    const row = await repo.read(id, org);
+    return row && access?.id === row.memberId ? row : null;
+  }
   /** Read the current binding before a command discards its expiry evidence between worker ticks. */
   async function observeExpiry(w: Workspace) {
     if (!w.nodeId || !w.instanceId || w.createPending || !["ready", "stopped"].includes(w.state)) return w;
@@ -487,10 +494,13 @@ export function createWorkspaceService(
       return row ? liveTarget(row) : null;
     },
     async ownedTarget(actor: Actor, org: string, id: string) {
-      await identity.requireOrg(actor, org);
-      const access = await identity.membership(org, actor.userId);
-      const row = await repo.read(id, org);
-      return row && access?.id === row.memberId ? liveTarget(row) : null;
+      const row = await ownedWorkspace(actor, org, id);
+      return row ? liveTarget(row) : null;
+    },
+    /** Preserves authorized ownership while the native target is temporarily unavailable; never starts a workspace. */
+    async ownedConnection(actor: Actor, org: string, id: string) {
+      const row = await ownedWorkspace(actor, org, id);
+      return row ? { target: liveTarget(row) } : null;
     },
     async adminTarget(actor: Actor, org: string, id: string) {
       const row = await authorized(actor, org, id, true);

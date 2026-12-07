@@ -99,3 +99,52 @@ export const dshPluginAuthorMethod = "mothershipPluginAuthor/invoke";
 
 /** Exact native unary adapter for managed package changes and their receipts. */
 export const dshPluginInstallMethod = "mothershipPluginInstall/invoke";
+
+/** Browser-only identity probe; no runtime or upstream credentials are returned. */
+export const dshWorkbenchConnectionPath = "/_mothership/connection";
+/** Requests an explicit control-plane handoff from independently mounted DSH panels. */
+export const dshWorkbenchReconnectEvent = "mothership:workbench-reconnect";
+/** Public handoff hints live only in the current workspace tab; they never authorize a request. */
+export const dshWorkbenchContextKey = "mothership:workbench-context";
+
+/** Public target hints are checked again against the authenticated control-plane account. */
+export type WorkbenchReconnect = { workspaceId: string; organizationId: string; userId: string; returnTo: string };
+
+/** Accepts public navigation hints only for the workspace hosting the current browser page. */
+export function readWorkbenchContext(value: unknown, workspaceId: string): Omit<WorkbenchReconnect, "returnTo"> | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+  if (row.workspaceId !== workspaceId || ![row.workspaceId, row.organizationId, row.userId].every(id => typeof id === "string" && uuid.test(id))) return null;
+  return { workspaceId, organizationId: row.organizationId as string, userId: row.userId as string };
+}
+
+/** Restricts a post-handoff destination to native content on the same workspace origin. */
+export function workbenchReturnPath(value: unknown): string {
+  if (typeof value !== "string" || value.length > 4096 || !value.startsWith("/") || value.startsWith("//") || /[\\\u0000-\u0020]/.test(value)) return "/";
+  try {
+    const url = new URL(value, "https://workbench.invalid");
+    if (url.origin !== "https://workbench.invalid" || url.pathname.startsWith("//") ||
+      /^\/(?:_handoff|_mothership|__mothership)(?:\/|$)/.test(decodeURIComponent(url.pathname)) || url.searchParams.has("token")) return "/";
+    return url.pathname + url.search + url.hash;
+  } catch { return "/"; }
+}
+
+/** Reads navigation hints without treating them as authorization or changing the active account. */
+export function readWorkbenchReconnect(search: string): WorkbenchReconnect | null {
+  const params = new URLSearchParams(search);
+  const workspaceId = params.get("reconnect"), organizationId = params.get("organization"), userId = params.get("account");
+  const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+  if (!workspaceId || !organizationId || !userId || ![workspaceId, organizationId, userId].every(value => uuid.test(value))) return null;
+  return { workspaceId, organizationId, userId, returnTo: workbenchReturnPath(params.get("returnTo")) };
+}
+
+/** Navigates through the console so its host-only login cookie can authorize a fresh workbench ticket. */
+export function workbenchReconnectUrl(consoleUrl: string, context: Omit<WorkbenchReconnect, "returnTo"> | null, returnTo: string): string {
+  const url = new URL("/workbench", consoleUrl);
+  if (context) {
+    url.search = new URLSearchParams({ reconnect: context.workspaceId, organization: context.organizationId,
+      account: context.userId, returnTo: workbenchReturnPath(returnTo) }).toString();
+  }
+  return url.href;
+}

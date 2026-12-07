@@ -1,5 +1,6 @@
 import { createElement as h, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { KnowledgeDetail, ResourcePreference } from "./preferences.mjs";
+import { dshWorkbenchReconnectEvent } from "../../contracts.ts";
 
 const categories = [
   { id: "model", label: "模型与用量", title: "可用模型" },
@@ -449,7 +450,9 @@ export function ResourcePanel({ viewer, navigation, leave }) {
     snapshot.notice === "revoked" && h(Notice, null, "此资源版本已不可访问。"),
     snapshot.preferenceError && h(Notice, { tone: "error" }, snapshot.preferenceError),
     snapshot.preferenceNotice && h("p", { className: "msr-preference-notice", role: "status" }, snapshot.preferenceNotice),
-    status === "denied" ? h(Placeholder, { title: "工作台访问已失效", message: "请返回 Mothership 控制台，重新进入工作台。" })
+    status === "denied" ? h(Placeholder, { title: "工作台访问已失效", message: "请重新连接工作台。",
+      action: typeof window !== "undefined" && window.__MOTHERSHIP_APPEARANCE__?.consoleUrl ? "重新连接" : undefined,
+      onAction: () => window.dispatchEvent(new Event(dshWorkbenchReconnectEvent)) })
       : status === "unavailable" ? h(Placeholder, { title: "请从 Mothership 进入工作台", message: "资源和个人用量通过 Mothership 工作台提供。" })
         : h("div", null, h(ResourceTabs, { category: categoryId, id, catalog, select: selectCategory }),
           h("div", { id: `${id}-content`, role: "tabpanel", "aria-labelledby": `${id}-${categoryId}`, "aria-busy": !catalog && status === "loading" },

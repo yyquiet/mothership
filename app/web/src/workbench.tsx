@@ -5,9 +5,12 @@ import { Link } from "@tanstack/react-router";
 import { WorkbenchModelQuota } from "@mothership/models/web";
 import { expired, workspaceStatus, type Workspace } from "@mothership/sandboxes/web";
 import { ApiError, request as defaultRequest, type RequestApi } from "./api";
+import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
 
 /** Keeps workspace launch explicit, optionally completing a member's handoff after startup. */
-export function Workbench({ organizationId, enterAfterStart = false, api = defaultRequest }: { organizationId: string; enterAfterStart?: boolean; api?: RequestApi }) {
+export function Workbench({ organizationId, enterAfterStart = false, api = defaultRequest, reconnect = null }: {
+  organizationId: string; enterAfterStart?: boolean; api?: RequestApi; reconnect?: WorkbenchReconnect | null;
+}) {
   const base = `/api/organizations/${organizationId}/sandboxes`;
   const client = useQueryClient();
   const [target, setTarget] = useState<string>();
@@ -18,6 +21,7 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
   const [issue, setIssue] = useState<string>();
   const [retries, setRetries] = useState(0);
   const [waiting, setWaiting] = useState(false);
+  const reconnectAttempted = useRef(false);
   /** A denied response invalidates all handoffs started under the previous membership. */
   function rejectAccess(error: unknown, fromMine = false) {
     if (!(error instanceof ApiError) || ![401, 403, 404].includes(error.status)) return false;
@@ -63,7 +67,8 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     onError: (error, { signal }) => { if (!signal.aborted && !rejectAccess(error)) { setTarget(undefined); setIssue(error.message); } },
   });
   const connect = useMutation({
-    mutationFn: ({ id, signal }: { id: string; signal: AbortSignal }) => api<{ url: string }>(base + "/" + id + "/connect", "POST", undefined, signal),
+    mutationFn: ({ id, signal }: { id: string; signal: AbortSignal }) => api<{ url: string }>(base + "/" + id + "/connect", "POST",
+      reconnect?.workspaceId === id ? { returnTo: reconnect.returnTo } : undefined, signal),
     onError: (error, { id, signal }) => {
       if (signal.aborted || rejectAccess(error)) return;
       if (target === id && error instanceof ApiError && error.status === 425 && retries < 15) setWaiting(true);
@@ -79,6 +84,13 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     } });
   }
   const item = denied ? null : workspace.data;
+  useEffect(() => {
+    if (!reconnect || reconnectAttempted.current || !workspace.isSuccess || denied) return;
+    reconnectAttempted.current = true;
+    if (item?.id !== reconnect.workspaceId) { setIssue("原工作台已不可访问，请返回工作区重新确认。"); return; }
+    if (item.state === "ready" && !item.operation && !item.retained && !expired(item)) setTarget(item.id);
+    else setIssue("工作台尚未就绪，请确认状态后重新进入。");
+  }, [reconnect, workspace.isSuccess, item, denied]);
   /** Records the member's explicit request before starting or waiting for their workspace. */
   const enter = () => {
     if (!item || access.current.signal.aborted) return;

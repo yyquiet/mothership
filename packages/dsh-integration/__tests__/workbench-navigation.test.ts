@@ -1,0 +1,38 @@
+import { expect, test } from "bun:test";
+import { readWorkbenchReconnect, workbenchReconnectUrl, workbenchReturnPath } from "../contracts";
+
+const context = { workspaceId: crypto.randomUUID(), organizationId: crypto.randomUUID(), userId: crypto.randomUUID() };
+
+test("reconnection carries the original public identity and preserves the native session path", () => {
+  const path = "/?workspace=test#session/123";
+  const url = new URL(workbenchReconnectUrl("https://console.example.test", context, path));
+  expect(url.origin + url.pathname).toBe("https://console.example.test/workbench");
+  expect(readWorkbenchReconnect(url.search)).toEqual({ ...context, returnTo: path });
+  expect(workbenchReconnectUrl("https://console.example.test", null, path)).toBe("https://console.example.test/workbench");
+});
+
+test.each(["https://evil.test/", "//evil.test/", "/\\evil.test/", "/_handoff#secret", "/_mothership/connection", "/__mothership/session", "/?token=secret", "/\n/evil.test"])("unsafe return destination %s remains at the workspace root", input => {
+  expect(workbenchReturnPath(input)).toBe("/");
+});
+
+test("invalid or incomplete public reconnect targets cannot trigger an automatic handoff", () => {
+  expect(readWorkbenchReconnect("?reconnect=oops&organization=oops&account=oops")).toBeNull();
+  const url = new URL(workbenchReconnectUrl("https://console.example.test", context, "/"));
+  url.searchParams.delete("account");
+  expect(readWorkbenchReconnect(url.search)).toBeNull();
+});
+
+test.each(["/%", "/%zz", "/%5fhandoff", "/%5fmothership/connection"])("malformed or encoded reserved return destination %s is rejected", input => {
+  expect(workbenchReturnPath(input)).toBe("/");
+});
+
+test.each(["/a/..//evil.test/", "/a/%2e%2e//evil.test/"])("normalization cannot turn %s into a cross-origin navigation", input => {
+  expect(workbenchReturnPath(input)).toBe("/");
+});
+
+test("handoff context is limited to public UUIDs bound to the current workspace", async () => {
+  const { readWorkbenchContext } = await import("../contracts");
+  expect(readWorkbenchContext({ ...context, cookie: "private" }, context.workspaceId)).toEqual(context);
+  expect(readWorkbenchContext(context, crypto.randomUUID())).toBeNull();
+  expect(readWorkbenchContext({ ...context, userId: "invalid" }, context.workspaceId)).toBeNull();
+});

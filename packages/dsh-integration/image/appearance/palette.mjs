@@ -96,6 +96,9 @@ html[data-mothership-appearance] [data-slot="sidebar.brand.name"] { color: var(-
 .ms-dsh-account-return { flex: none; margin-left: auto; }
 .ms-dsh-console-link:hover { color: var(--ms-on-forest); background: var(--ms-forest-raised); }
 .ms-dsh-console-link:focus-visible { outline: 2px solid var(--ms-accent); outline-offset: 2px; }
+.ms-dsh-recovery { min-width: 0; }
+.ms-dsh-recovery button { border: 0; background: transparent; width: 100%; text-align: left; cursor: pointer; font-family: inherit; }
+.ms-dsh-recovery-status { display: block; padding: 4px 8px; color: var(--ms-muted-on-forest); font-size: 12px; overflow-wrap: anywhere; }
 `;
 
 /** Native index injection supplies matching canvas colors before browser modules arrive. */
