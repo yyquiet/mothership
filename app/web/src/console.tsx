@@ -8,7 +8,8 @@ import type { KnowledgeServiceStatus } from "@mothership/knowledge/contracts";
 import { Alert, App, Button, Drawer, Layout, Space, Spin } from "antd";
 import { Brand, ApartmentOutlined, AppearanceSwitcher, MenuOutlined, UserOutlined,
   MenuUnfoldOutlined, usePageLeaveGuard } from "@mothership/ui";
-import { useBlocker, useNavigate } from "@tanstack/react-router";
+import { useBlocker, useNavigate, useRouterState } from "@tanstack/react-router";
+import { readWorkbenchReconnect, type WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
 import { QueryClientProvider, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChangeNameDrawer, ChangePasswordDrawer, LoginPage, MembersPage, OrganizationsPage, UserManagementPage,
@@ -51,14 +52,16 @@ function initialPreferences(userId: string) {
 /** Authenticates before loading account-scoped layout preferences. */
 export function Console({ page }: { page: Page }) {
   const identity = useAccountIdentity();
+  const search = useRouterState({ select: state => state.location.searchStr });
+  const reconnect = page === "/workbench" ? readWorkbenchReconnect(search) : null;
   if (identity.actor === undefined) return identity.error ? <Alert type="error" title="无法读取登录信息，请刷新重试。"/> : <Spin fullscreen/>;
   if (!identity.actor) return <Login onChanged={identity.signIn}/>;
-  return <AccountConsole key={identity.actor.userId} actor={identity.actor} page={page} onChanged={identity.refresh}
+  return <AccountConsole key={identity.actor.userId} actor={identity.actor} page={page} onChanged={reconnect ? identity.signIn : identity.refresh} reconnect={reconnect}
     notice={identity.blocked ? { name: identity.nextName, accept: identity.acceptObserved } : undefined}/>;
 }
 
 /** Disposes all business data when the authenticated identity changes, while retaining its own route state. */
-function AccountConsole({ actor, page, onChanged, notice }: { actor: Actor; page: Page; onChanged: () => Promise<void>; notice?: AccountNotice }) {
+function AccountConsole({ actor, page, onChanged, notice, reconnect }: { actor: Actor; page: Page; onChanged: () => Promise<void>; notice?: AccountNotice; reconnect: WorkbenchReconnect | null }) {
   const authentication = useQueryClient();
   const [client] = useState(() => createAccountQueryClient(authentication));
   useEffect(() => {
@@ -66,12 +69,12 @@ function AccountConsole({ actor, page, onChanged, notice }: { actor: Actor; page
     return () => { document.title = "Mothership"; };
   }, [actor.name, actor.email]);
   useEffect(() => () => { void client.cancelQueries(); client.clear(); }, [client]);
-  return <QueryClientProvider client={client}><ConsoleLayout actor={actor} page={page} authentication={authentication} onChanged={onChanged} notice={notice}/></QueryClientProvider>;
+  return <QueryClientProvider client={client}><ConsoleLayout actor={actor} page={page} authentication={authentication} onChanged={onChanged} notice={notice} reconnect={reconnect}/></QueryClientProvider>;
 }
 
 /** Shares context and navigation while business pages stay assembled by their feature packages. */
-function ConsoleLayout({ actor, page, authentication, onChanged, notice }: {
-  actor: Actor; page: Page; authentication: QueryClient; onChanged: () => Promise<void>; notice?: AccountNotice;
+function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconnect }: {
+  actor: Actor; page: Page; authentication: QueryClient; onChanged: () => Promise<void>; notice?: AccountNotice; reconnect: WorkbenchReconnect | null;
 }) {
   const client = useQueryClient();
   const api = useMemo(() => forAccount(actor.userId), [actor.userId]);
@@ -91,8 +94,8 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice }: {
   const mounted = useRef(true), switchLock = useRef(false);
   const context = useRef({ page, generation: 0 });
   if (context.current.page !== page) context.current = { page, generation: context.current.generation + 1 };
-  const org = organizations.data?.find(item => item.id === preferences.organizationId)
-    ?? (organizations.data?.length === 1 ? organizations.data[0] : undefined);
+  const org = organizations.data?.find(item => item.id === (reconnect?.organizationId ?? preferences.organizationId))
+    ?? (!reconnect && organizations.data?.length === 1 ? organizations.data[0] : undefined);
   const access = { platformAdmin: actor.platformAdmin, organizationRole: org?.role, knowledgeEnabled: knowledge.data?.configured === true };
   const admin = canManage(access);
   const resolved = resolveConsolePage(page, access);
@@ -214,7 +217,9 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice }: {
       <Layout.Content className="content" key={`${scope === "organization" ? org?.id ?? "no-organization" : scope}:${contentEpoch}`}>
         {scope === "organization" && current !== "/organizations" && organizations.error && <Alert type="error" title={organizations.error.message}
           action={<Button onClick={() => void organizations.refetch()} loading={organizations.isFetching}>重试</Button>}/>}
-        {current === "/model-usage" ? <MyModelUsagePage api={accountApi}/> :
+        {reconnect && actor.userId !== reconnect.userId ? <Alert type="warning" title="请切换回原工作台账号"
+          description="当前登录账号与这个工作台不一致，请在右上角切换账号后重新连接。" action={<Button href="/workbench">返回工作区</Button>}/> :
+          current === "/model-usage" ? <MyModelUsagePage api={accountApi}/> :
           current === "/plugins" ? <PluginsPage api={accountApi}/> :
           systemResourcePage ? current === "/skills" ? <SkillsPage api={accountApi}/> : current === "/mcp" ? <McpPage api={accountApi}/> : <AgentsPage api={accountApi}/> :
           current === "/models" ? <ModelsPage api={accountApi}/> :
@@ -224,12 +229,14 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice }: {
           current === "/organizations" ? organizations.isPending ? <Spin/> : organizations.error ? <Alert type="error" title={organizations.error.message}
             action={<Button onClick={() => void organizations.refetch()} loading={organizations.isFetching}>重试</Button>}/>
             : <OrganizationsPage api={accountApi} organizations={actor.platformAdmin ? organizations.data ?? [] : org ? [org] : []} platformAdmin={actor.platformAdmin}/> :
+          reconnect && !org && !organizations.isPending && !organizations.error ? <Alert type="warning" title="原工作台组织已不可访问"
+            action={<Button href="/workbench">返回工作区</Button>}/> :
           !org ? organizations.error ? null : <Alert type="info" title={organizations.data?.length ? "请选择组织" : "暂未加入组织"}
             description={organizations.data?.length ? "请选择一个组织，进入对应工作空间。" : "联系组织管理员获取加入邀请后，即可使用工作台；姓名和密码可在右上角账号设置中修改。"}/> :
           !org.active && current !== "/members" ? <Alert type="warning" title="当前组织已停用"/> :
           current === "/members" ? <MembersPage key={org.id} api={accountApi} organizationId={org.id} workspaces={memberWorkspaces.isSuccess ? memberWorkspaces.data.map(w => ({ memberId: w.memberId, status: workspaceStatus(w), persistent: w.persistent })) : undefined}/> :
           current === "/" ? <SandboxesPage key={org.id} api={accountApi} organizationId={org.id}/> :
-          <Workbench key={org.id} organizationId={org.id} enterAfterStart={!admin} api={accountApi}/>}
+          <Workbench key={org.id} organizationId={org.id} enterAfterStart={!admin} api={accountApi} reconnect={reconnect}/>}
       </Layout.Content>
     </Layout>
   </Layout>;

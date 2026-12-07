@@ -2,8 +2,25 @@ import { createElement as h, useSyncExternalStore } from "react";
 import { brandMarkPaths, brandIconUrl } from "@mothership/ui/brand";
 import { appearanceCss, bootMarker, packageId, tokens } from "./palette.mjs";
 import { createWorkbenchAccount, decorateDocumentTitle } from "./account.mjs";
+import { installWorkbenchConnection } from "./connection.mjs";
+import { dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchReconnectEvent, readWorkbenchContext, workbenchReconnectUrl } from "../../contracts.ts";
 
-export const inject = ["slots", "theme"];
+export const inject = ["slots", "theme", "connection"];
+
+/** Uses the native sidebar geometry for both collapsed and expanded recovery actions. */
+function RecoveryAction({ recovery, wide, reconnect, hasTarget }) {
+  const snapshot = useSyncExternalStore(recovery.subscribe, recovery.getSnapshot);
+  const targetKnown = hasTarget();
+  const action = targetKnown ? "重新连接工作台" : "返回 Mothership 控制台";
+  const message = { undefined: "正在连接工作台…", denied: "工作台访问已失效", exhausted: "自动重连失败", paused: "等待联网或返回页面", error: "工作台连接不可用" }[snapshot.status]
+    ?? (snapshot.status === "connecting" ? `正在重新连接${snapshot.attempt ? `（第 ${snapshot.attempt} 次）` : ""}…` : "");
+  return h("div", { className: "ms-dsh-recovery" },
+    wide && message && h("span", { className: "ms-dsh-recovery-status", role: "status" }, message),
+    h("button", { type: "button", className: "ms-dsh-console-link", onClick: reconnect,
+      title: message ? `${message}，点击${action}` : action, "aria-label": action },
+      h("svg", { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
+        h("path", { d: "M20 10a8 8 0 1 0 0 5m0-10v5h-5" })), wide && (targetKnown ? "重新连接" : "返回控制台")));
+}
 
 /** Uses the shared vector while retaining DSH's requested mark geometry. */
 function BrandMark({ size, className }) {
@@ -29,6 +46,49 @@ function AccountLink({ account, wide, consoleUrl }) {
 /** Decorates the original Web client; all native navigation and session behavior stay owned by DSH. */
 export function apply(ctx) {
   const account = createWorkbenchAccount();
+  let consoleUrl;
+  const configuredUrl = window.__MOTHERSHIP_APPEARANCE__?.consoleUrl;
+  if (configuredUrl) {
+    const url = new URL(configuredUrl);
+    if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) consoleUrl = url.origin;
+  }
+  if (consoleUrl) {
+    let context = null;
+    const workspaceId = location.hostname.split(".")[0];
+    try { context = readWorkbenchContext(JSON.parse(sessionStorage.getItem(dshWorkbenchContextKey)), workspaceId); } catch { /* Storage is optional; the authenticated probe can supply the hints. */ }
+    const reconnect = () => location.assign(workbenchReconnectUrl(consoleUrl, context, location.pathname + location.search + location.hash));
+    const adapter = installWorkbenchConnection(ctx.connection, {
+      reconnect, available: () => navigator.onLine && !document.hidden,
+      check: async signal => {
+        const response = await fetch(dshWorkbenchConnectionPath, { credentials: "same-origin", cache: "no-store", redirect: "error", signal });
+        if (response.status === 200) {
+          const value = readWorkbenchContext(await response.json(), workspaceId);
+          signal.throwIfAborted();
+          if (!value) throw Error("Invalid workbench identity");
+          context = value;
+        }
+        return response;
+      },
+    });
+    ctx.effect(() => {
+      const resume = () => { adapter.recovery.resume(); void adapter.refresh(); };
+      window.addEventListener("online", resume);
+      window.addEventListener("offline", resume);
+      window.addEventListener("focus", resume);
+      document.addEventListener("visibilitychange", resume);
+      window.addEventListener(dshWorkbenchReconnectEvent, reconnect);
+      return () => {
+        window.removeEventListener("online", resume);
+        window.removeEventListener("offline", resume);
+        window.removeEventListener("focus", resume);
+        document.removeEventListener("visibilitychange", resume);
+        window.removeEventListener(dshWorkbenchReconnectEvent, reconnect);
+        adapter.dispose();
+      };
+    });
+    ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register({ name: "sidebar.footer.action", id: packageId + ":recovery" },
+      ({ wide }) => h(RecoveryAction, { recovery: adapter.recovery, wide, reconnect, hasTarget: () => !!context })));
+  }
   ctx.effect(() => {
     const title = decorateDocumentTitle();
     const unsubscribe = account.subscribe(() => {
@@ -82,14 +142,6 @@ export function apply(ctx) {
   ctx.slots.inject("conversation.hero.frame", () => ctx.slots.register({ name: "conversation.hero.frame", id: "pixel-whale", priority: -100 },
     ({ children }) => children));
 
-  let consoleUrl;
-  const configuredUrl = window.__MOTHERSHIP_APPEARANCE__?.consoleUrl;
-  if (configuredUrl) {
-    const url = new URL(configuredUrl);
-    if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) {
-      consoleUrl = url.origin;
-    }
-  }
   ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register({ name: "sidebar.footer.action", id: packageId },
     ({ wide }) => h(AccountLink, { account, wide, consoleUrl })));
 }

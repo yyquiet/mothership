@@ -4,6 +4,19 @@
 
 工作台网关、Cluster 和中继的 WebSocket 单条消息及发送排队阈值统一为 100 MiB，与原生 DSH 使用的 ws 默认消息预算一致。阈值按连接按需占用内存，不预分配；Bun 的发送排队量可能达到阈值加一条消息。超过消息或排队边界仍会断开连接，历史分页继续使用原生规则。更新中继需要重建镜像并让已有实例加载新代码。
 
+启用外观插件且配置控制台地址时，插件通过原生 Connection 的公开生命周期接口管理连接恢复，不修改 DSH 源码。失败后依次等待 2、4、8、15 秒，此后每 15 秒重试；从首次断线起最多 180 秒，检查与握手各最多 5 秒。离线或页面隐藏时暂停主动尝试，但不延长截止时间；工作台鉴权 401 或到期后停止自动恢复，联网、聚焦不重置上限。自动恢复仅重新建立原生连接和读取状态，不重放写操作。
+
+侧栏及企业插件、资源页的访问失效提示提供「重新连接」。显式操作经过控制台，用当前登录校验原账号、组织和工作台，再签发新凭证并返回原生页面原路径。交接时仅将公开目标提示保存在当前工作台标签的 sessionStorage；该提示不授予权限，读取不到目标时侧栏提供「返回控制台」让成员重新确认。登录过期先登录，账号不符或权限撤销时拒绝交接。工作台凭证仍为进程内存中的固定 12 小时会话，控制层重启后需重签；恢复流程不会自动启动或重建沙盒。此客户端适配需要让已有实例加载重建后的镜像；未配置控制台地址或关闭外观插件时保留原生连接行为。
+
+已有本地 `mothership-dsh:0.1.0` 镜像时，恢复探针通过只读挂载新插件和独立工作台验证原生连接，默认包含真实的 180 秒等待；控制台探针验证账号切换、原目标拒绝和登录后返回。产物与截图路径均可自行指定。
+
+```sh
+bun packages/dsh-integration/image/appearance/build.mjs /tmp/mothership-dsh-recovery/appearance
+bun run --cwd app build:web
+bun packages/dsh-integration/__tests__/runtime-workbench-recovery.mjs /tmp/mothership-dsh-recovery /tmp/mothership-dsh-recovery/screenshots
+bun app/web/src/__tests__/workbench-reconnect.browser.mjs
+```
+
 ```sh
 docker build -t mothership-dsh:0.1.0 -f packages/dsh-integration/image/Dockerfile .
 docker run --rm --entrypoint node \

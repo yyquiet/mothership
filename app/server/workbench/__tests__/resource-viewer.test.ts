@@ -9,7 +9,7 @@ type Context = { actor: Actor; scope: ResourceScope; workspaceId: string };
 /** Uses real HTTP handoff cookies while keeping the external Cluster behind a local fixture. */
 async function fixture(viewer?: (request: Request, context: Context) => Promise<Response>) {
   const workspaceId = crypto.randomUUID(), organizationId = crypto.randomUUID(), memberId = crypto.randomUUID();
-  let revoked = false, identityDown = false, instanceId = crypto.randomUUID();
+  let revoked = false, identityDown = false, restarting = false, instanceId = crypto.randomUUID();
   const cluster = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname.endsWith("/__mothership/ready")) return new Response(null, { status: 204 });
     // Resource viewing must not wait for an upstream DSH login exchange.
@@ -27,6 +27,8 @@ async function fixture(viewer?: (request: Request, context: Context) => Promise<
     workspaces: {
       ownedTarget: async (actor, org, workspace) => actor.userId === "original" && org === organizationId && workspace === workspaceId ?
         { instanceId, providerId: "native", memberId, expiresAt: new Date(Date.now() + 60_000) } : null,
+      ownedConnection: async (actor, org, workspace) => actor.userId === "original" && org === organizationId && workspace === workspaceId ?
+        { target: restarting ? null : { instanceId, providerId: "native", memberId, expiresAt: new Date(Date.now() + 60_000) } } : null,
       adminTarget: async () => { throw new Error("Not used"); },
     },
     cluster: { url: cluster.url, key: "cluster-private" }, port, domain: "localhost", secure: false,
@@ -48,6 +50,8 @@ async function fixture(viewer?: (request: Request, context: Context) => Promise<
     revoke: () => { revoked = true; },
     identityUnavailable: () => { identityDown = true; },
     replaceInstance: () => { instanceId = crypto.randomUUID(); },
+    restart: () => { restarting = true; },
+    handoffContext: JSON.parse(exchange.headers.get("X-Mothership-Workbench-Context")!),
     async [Symbol.asyncDispose]() { await server.stop(); await cluster.stop(true); },
   };
 }
@@ -143,4 +147,29 @@ test("the viewer preserves relay transport failure semantics when identity looku
   app.identityUnavailable();
   expect((await app.request("/")).status).toBe(502);
   expect((await app.request()).status).toBe(503);
+});
+
+test("connection recovery probes use the original workbench identity without exposing credentials", async () => {
+  await using app = await fixture();
+  const response = await app.request("/_mothership/connection");
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ userId: "original", organizationId: app.organizationId, workspaceId: app.workspaceId });
+  expect(app.handoffContext).toEqual({ userId: "original", organizationId: app.organizationId, workspaceId: app.workspaceId });
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  app.revoke();
+  expect((await app.request("/_mothership/connection")).status).toBe(401);
+});
+
+test("an authorized workspace restarting is retryable instead of revoking the browser handoff", async () => {
+  await using app = await fixture();
+  app.restart();
+  expect((await app.request("/_mothership/connection")).status).toBe(503);
+  app.revoke();
+  expect((await app.request("/_mothership/connection")).status).toBe(401);
+});
+
+test("connection recovery treats an unavailable identity backend as retryable", async () => {
+  await using app = await fixture();
+  app.identityUnavailable();
+  expect((await app.request("/_mothership/connection")).status).toBe(503);
 });

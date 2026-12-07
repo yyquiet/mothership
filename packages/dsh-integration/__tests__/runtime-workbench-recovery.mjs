@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { createWorkbench } from "../../../app/server/workbench/gateway.ts";
+
+const [artifacts, output] = process.argv.slice(2);
+assert(artifacts && output, "Supply built DSH artifacts and screenshot directories");
+await mkdir(output, { recursive: true });
+const run = promisify(execFile);
+const container = "mothership-recovery-" + crypto.randomUUID();
+const session = container;
+const browser = (...args) => run("agent-browser", ["--session", session, ...args], { timeout: 45000 });
+const evaluate = async code => JSON.parse((await browser("--json", "eval", code)).stdout).data.result;
+const workspaceId = crypto.randomUUID(), organizationId = crypto.randomUUID(), userId = crypto.randomUUID(), memberId = crypto.randomUUID();
+const actor = { userId, email: "recovery@example.test", name: "恢复测试成员", platformAdmin: false };
+const target = { instanceId: crypto.randomUUID(), providerId: "native", memberId, expiresAt: new Date(Date.now() + 3600000) };
+const workspace = { id: workspaceId, organizationId, memberId, state: "ready", operation: null, retained: false, expiresAt: target.expiresAt.toISOString() };
+let workbench, gateway, workspaceOrigin, down = false;
+const consoleServer = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+  const url = new URL(request.url), path = url.pathname;
+  if (path === "/api/me") return Response.json(actor);
+  if (path === "/api/account-sessions") return Response.json([]);
+  if (path === "/api/organizations") return Response.json([{ id: organizationId, name: "恢复测试组织", active: true, role: "member" }]);
+  if (path.endsWith("/sandboxes/mine")) return Response.json(workspace);
+  if (path.endsWith("/connect")) return workbench.plugin.handle(request);
+  if (path.startsWith("/api/")) return Response.json(null);
+  const file = Bun.file(resolve("app/web/dist", path === "/workbench" || path === "/" ? "index.html" : path.slice(1)));
+  return await file.exists() ? new Response(file) : new Response(null, { status: 404 });
+} });
+const portProbe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+const port = portProbe.port;
+await portProbe.stop(true);
+async function until(check, description, limit = 45000) {
+  const deadline = Date.now() + limit;
+  do { if (await check()) return; await sleep(150); } while (Date.now() < deadline);
+  throw Error("Missing " + description);
+}
+async function nativeReady() {
+  const text = await evaluate("document.body.innerText");
+  if (text.includes("预览版说明")) { await browser("find", "role", "button", "click", "--name", "继续", "--exact"); return false; }
+  if (text.includes("添加一个 API Key")) { await browser("find", "role", "button", "click", "--name", "稍后配置", "--exact"); return false; }
+  return evaluate('!!document.querySelector(".ms-dsh-recovery") && !document.querySelector(".ms-dsh-recovery-status")');
+}
+try {
+  await run("docker", ["run", "-d", "--rm", "--name", container, "-p", "127.0.0.1::3091",
+    "-e", "PROBE_CONSOLE_URL=" + consoleServer.url.origin,
+    "-v", resolve(artifacts, "appearance") + ":/opt/mothership/appearance:ro",
+    "-v", resolve("packages/dsh-integration/__tests__/native-recovery-host.mjs") + ":/probe.mjs:ro",
+    "--entrypoint", "node", "mothership-dsh:0.1.0", "/probe.mjs"]);
+  const mapping = (await run("docker", ["port", container, "3091/tcp"])).stdout.trim();
+  const clusterUrl = new URL("http://" + mapping);
+  await until(async () => (await fetch(new URL("/__probe/control", clusterUrl)).catch(() => null))?.ok, "native DSH readiness");
+  const initialize = () => {
+    workbench = createWorkbench({ identity: { actor: async headers => headers.get("cookie")?.includes("identity=fixture") ? actor : null },
+      workspaces: { ownedTarget: async (current, org, id) => current.userId === userId && org === organizationId && id === workspaceId ? target : null,
+        adminTarget: async () => { throw Error("Not used"); } },
+      cluster: { url: clusterUrl, key: "fixture" }, relaySecret: "fixture-relay", domain: "localhost", port, secure: false,
+      viewer: async () => Response.json({ name: actor.name, email: actor.email, organizationName: "恢复测试组织" }) });
+    gateway = workbench.start({ hostname: "127.0.0.1", port });
+    workspaceOrigin = `http://${workspaceId}.localhost:${port}`;
+  };
+  initialize();
+  const control = async value => {
+    down = value;
+    return (await (await fetch(new URL("/__probe/control?down=" + Number(value), clusterUrl))).json());
+  };
+  await browser("open", consoleServer.url.origin + "/workbench");
+  await browser("cookies", "set", "identity", "fixture", "--url", consoleServer.url.origin, "--httpOnly");
+  await browser("cookies", "set", "identity", "fixture", "--url", "http://localhost", "--httpOnly");
+  await browser("wait", "--text", "进入 DSH 工作台");
+  await browser("find", "role", "button", "click", "--name", "进入 DSH 工作台", "--exact");
+  await until(async () => (await browser("get", "url")).stdout.includes(workspaceOrigin), "initial browser handoff");
+  await until(nativeReady, "native recovery contribution and initial readiness");
+  await until(() => evaluate('document.querySelector(".ms-dsh-account-name")?.textContent === "恢复测试成员"'), "bound account");
+  await evaluate('window.__recoveryProbe="same-page";history.replaceState(null,"",location.pathname+"#recovery-return")');
+  await control(true);
+  await until(() => evaluate('document.querySelector(".ms-dsh-recovery-status")?.textContent.includes("正在重新连接")'), "native disconnect recognition");
+  await sleep(7000);
+  await control(false);
+  await until(() => evaluate('!document.querySelector(".ms-dsh-recovery-status")'), "automatic native recovery");
+  assert.equal(await evaluate("window.__recoveryProbe"), "same-page");
+  console.log("PASS native generation loss, bounded retries and recovery without reloading");
+  // A gateway restart drops only its process-local ticket, while the original platform login remains valid.
+  await gateway.stop();
+  initialize();
+  await until(() => evaluate('document.querySelector(".ms-dsh-recovery-status")?.textContent === "工作台访问已失效"'), "401 terminates native retries");
+  for (const [width, height] of [[1440, 900], [390, 844], [320, 720]]) {
+    await browser("set", "viewport", String(width), String(height));
+    await browser("screenshot", join(output, `denied-${width}.png`));
+    assert(await evaluate("document.documentElement.scrollWidth <= innerWidth"), "recovery does not overflow the viewport");
+  }
+  await browser("set", "viewport", "1440", "900");
+  await browser("find", "role", "button", "click", "--name", "重新连接工作台", "--exact");
+  await until(async () => (await browser("get", "url")).stdout.trim() === workspaceOrigin + "/#recovery-return", "reauthorized browser handoff preserving the original path");
+  await until(nativeReady, "native ready after handoff");
+  console.log("PASS gateway restart → 401 → explicit reconnect → console identity check → fresh handoff");
+  if (!process.argv.includes("--skip-deadline")) {
+    await control(true);
+    await until(() => evaluate('!!document.querySelector(".ms-dsh-recovery-status")'), "second native disconnect");
+    console.log("Checking the real 180-second recovery deadline");
+    await until(() => evaluate('document.querySelector(".ms-dsh-recovery-status")?.textContent === "自动重连失败"'), "wall-clock deadline", 185000);
+    await evaluate('window.dispatchEvent(new Event("online"));window.dispatchEvent(new Event("focus"))');
+    assert.equal(await evaluate('document.querySelector(".ms-dsh-recovery-status")?.textContent'), "自动重连失败");
+    await browser("screenshot", join(output, "exhausted-desktop.png"));
+    console.log("PASS expired recovery remains terminal after online/focus events");
+  }
+} catch (error) {
+  console.error("Browser state:", await evaluate('({hidden:document.hidden,status:document.querySelector(".ms-dsh-recovery-status")?.textContent,requests:performance.getEntriesByType("resource").filter(row=>row.name.includes("/api/")).slice(-8).map(row=>({path:new URL(row.name).pathname,status:row.responseStatus}))})').catch(() => null));
+  console.error("Native fixture:", (await run("docker", ["logs", container, "--tail", "15"]).catch(() => ({ stdout: "", stderr: "" }))));
+  await browser("find", "role", "button", "click", "--name", "Show Error", "--exact").catch(() => {});
+  console.error((await browser("snapshot").catch(() => ({ stdout: "Snapshot unavailable" }))).stdout);
+  await browser("screenshot", join(output, "failure.png")).catch(() => {});
+  throw error;
+} finally {
+  await browser("close").catch(() => {});
+  await gateway?.stop();
+  await consoleServer.stop(true);
+  await run("docker", ["rm", "-f", container]).catch(() => {});
+}

@@ -1,6 +1,7 @@
 import { createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ResourceIcon } from "../resources/view.mjs";
 import { createMarketState } from "./state.mjs";
+import { dshWorkbenchReconnectEvent } from "../../contracts.ts";
 
 /** Starts fresh reads when the native connection or visible workbench changes. Unmount invalidates pending replies. */
 export function useMarketView(connection, load) {
@@ -40,6 +41,9 @@ export function Feedback({ result, denied, retry }) {
     "div",
     { className: "mp-feedback", role: "status" },
     message,
+    denied && typeof window !== "undefined" && window.__MOTHERSHIP_APPEARANCE__?.consoleUrl && h(Button, {
+      onClick: () => window.dispatchEvent(new Event(dshWorkbenchReconnectEvent)),
+    }, "重新连接"),
     !denied && ["error", "unavailable"].includes(result?.status) && h(Button, { onClick: retry }, "重试"),
   );
 }
