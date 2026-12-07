@@ -34,7 +34,7 @@ const catalogRows = parameters.has("longCatalog") ? [
   { ...row, name: "文件预览（增强版）", packageName: "@local/file-preview-plus", definition: { ...row.definition, description: "在浏览器中预览文档、选择文字并引用到对话。" } },
   { ...row, resourceId: "10000000-0000-4000-8000-000000000002", name: "工作区文件（增强版）", packageName: "@local/workspace-files-plus", definition: { ...row.definition, description: ("A fuller file page for the right Sidebar. Select files, download folders, upload files, rename and move items. 工作区文件支持多选、拖动与文件预览。\n").repeat(12) + "完整描述末尾" } },
 ] : [row];
-let uploadState="uploading", confirmedFields;
+let uploadState="uploading", confirmedFields, confirmedPreview;
 const api = {
   authorTargets: async () => parameters.has("records") ? [{packageName: preview.packageName,name:"我的自定义周报",recordId:records.find(row=>row.status==="published").id,highest:"1.0.0",resourceId:id,pendingId:parameters.has("pending")?records[0].id:null,definition:preview}] : [],
   currentBinding: () => "visual-fixture",
@@ -50,7 +50,7 @@ const api = {
   uploadStatus: async () => {
     if(globalThis.__uploadReady){
       const submissionId="60000000-0000-4000-8000-000000000001";
-      if(!records.some(record=>record.id===submissionId))records.push({...row,id:submissionId,name:confirmedFields?.name??row.name,status:"pending",revision:1,notes:confirmedFields?.notes??"上传前检查失败后保留说明。",submittedAt:row.publishedAt,reason:null,definition:{...preview,components:preview.components}});
+      if(!records.some(record=>record.id===submissionId))records.push({...row,id:submissionId,name:confirmedFields?.name??row.name,packageName:confirmedFields?.packageName??preview.packageName,packageVersion:confirmedFields?.packageVersion??preview.packageVersion,status:"pending",revision:1,notes:confirmedFields?.notes??"上传前检查失败后保留说明。",submittedAt:row.publishedAt,reason:null,definition:confirmedPreview??preview});
       return {status:"ready",claimed:true,submissionId};
     }
     return {status:uploadState,claimed:parameters.has("claimedUpload")||!!globalThis.__claimUpload};
@@ -61,6 +61,7 @@ const api = {
     uploadState="invalid";
     return {status:uploadState};
   },
+  withdraw: async record => { const current = records.find(row => row.id === record.id); if (current) { current.status = "withdrawn"; current.revision++; } return current; },
   catalog: async () => parameters.has("empty") ? [] : catalogRows,
   installed: async () => [],
   version: async resourceId => catalogRows.find(item => item.resourceId === resourceId) ?? row,
@@ -77,7 +78,7 @@ const remote = async (method, input) => {
     : [{ id: "weekly", label: "工作周报助手", location: "/data/workspace/weekly-helper" }];
   if (method === "source" && parameters.has("sourceFailures")) throw {code:"missing-entry",diagnostic:{rule:"missing-file",file:"host.mjs",reference:"./missing.mjs",line:2,column:3}};
   if (method === "source") return {...preview,projectId:input.projectId,selectionMode:"entries",components:{complete:true,items:preview.components.items.map(row=>({...row,id:input.projectId===preview.projectId?row.id:"extra",moduleName:input.projectId,name:input.projectId===preview.projectId?row.name:"文件预览"}))}};
-  if (method === "compose") return {...preview,packageName:input.composition.target.packageName,packageVersion:input.composition.target.packageVersion,compositionInput:structuredClone(input.composition),components:{complete:true,items:input.composition.sources.flatMap(source=>source.entryIds.map(entry=>({...preview.components.items[0],id:entry,name:entry})))}};
+  if (method === "compose") return confirmedPreview = {...preview,packageName:input.composition.target.packageName,packageVersion:input.composition.target.packageVersion,compositionInput:structuredClone(input.composition),components:{complete:true,items:input.composition.sources.flatMap(source=>source.entryIds.map(entry=>({...preview.components.items[0],id:entry,name:entry})))}};
   if (method === "preview") {
     if (parameters.has("delayPreview")) await new Promise(resolve => setTimeout(() => { globalThis.__previewFinished=true; resolve(); }, 500));
     const problem=parameters.get("projectError");

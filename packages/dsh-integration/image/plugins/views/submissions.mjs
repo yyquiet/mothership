@@ -1,7 +1,8 @@
 import { createElement as h, useLayoutEffect, useRef, useState } from "react";
 import { Button, Dialog, Empty, Feedback, pluginDate, useMarketView } from "../view.mjs";
 
-import { BundleContents } from "./bundle-contents.mjs";
+import { BundleContents, FrozenBundleDetails } from "./bundle-contents.mjs";
+import { componentCount } from "./author-steps.mjs";
 
 const statuses = { pending: "待审核", published: "已发布", rejected: "已驳回", withdrawn: "已撤回" };
 
@@ -111,49 +112,47 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
       ? h(Feedback, { result: list, denied: snapshot.denied, retry: refresh })
       : h(
           "div",
-          null,
+          { className: "mp-submission-records" },
           h("div", { className: "mp-section-heading" }, h("h2", { className: "mp-section-title" }, "我的投稿记录"), h(Button, { onClick: refresh }, "刷新")),
           !list.data.length && h(Empty, { title: "还没有新的投稿", glyph: "↥" }, "选择已构建的项目，提交首个待审版本。"),
-          !!list.data.length && h("div", { className: "mp-card mp-record-list" }, ...list.data.map((row) =>
+          !!list.data.length && h("div", { className: "mp-record-table" }, h("table", null,
+            h("thead", null, h("tr", null, ...["插件 / 原生包名", "投稿版本", "状态", "提交时间", "操作"].map(label => h("th", { key: label, scope: "col" }, label)))),
+            h("tbody", null, ...list.data.map((row) =>
             h(
-              "article",
-              { key: row.id, className: "mp-record" },
-              h("div", { className: "mp-record-summary" }, h("strong", null, row.name), h("p", null, row.packageName, " · v", row.packageVersion), h("p", null, pluginDate(row.submittedAt, true))),
-              h("span", { className: "mp-tag mp-tag-" + ({ pending: "warning", published: "success", rejected: "error" }[row.status] ?? "default") }, statuses[row.status]),
-              h(Button, { link: true, onClick: () => open(row.id) }, "查看投稿"),
+              "tr",
+              { key: row.id },
+              h("td", { className: "mp-record-summary" }, h("strong", null, row.name), h("p", { className: "mp-mono" }, row.packageName)),
+              h("td", null, "v" + row.packageVersion, h("small", { className: "mp-cell-note" }, componentCount(row.definition?.components))),
+              h("td", null, h("span", { className: "mp-tag mp-tag-" + ({ pending: "warning", published: "success", rejected: "error" }[row.status] ?? "default") }, statuses[row.status])),
+              h("td", { className: "mp-record-date" }, pluginDate(row.submittedAt), h("small", { className: "mp-cell-note" }, new Date(row.submittedAt).toLocaleTimeString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }))),
+              h("td", null, h(Button, { link: true, onClick: () => open(row.id) }, "查看投稿")),
             ),
-          )),
+          )))),
         ),
     id &&
       list?.status === "ready" &&
       h(
         Dialog,
-        { title: "投稿详情", close, busy },
+        { title: "投稿详情", subtitle: "插件 / 我的投稿 / 投稿记录", className: "mp-submission-drawer", close, busy,
+          footer: row && [h(Button, { key: "back", disabled: busy, onClick: close }, "返回我的投稿"),
+            row.status === "pending" ? h(Button, { key: "withdraw", disabled: busy, onClick: () => setConfirm(true) }, "撤回投稿") :
+              AuthorForm && ["rejected", "withdrawn"].includes(row.status) && h(Button, { key: "resubmit", primary: true, "aria-label": "重新提交", onClick: () => resubmitRecord(row.id) }, "修改后重新提交")] },
         !row
           ? h(Feedback, { result: detail, retry: () => open(id) })
           : h(
               "div",
               null,
-              h("h3", null, row.name),
-              h("p", null, row.packageName, " · v", row.packageVersion),
-              h("p", null, "状态 · ", statuses[row.status]),
-              h("p", null, "提交时间 · ", pluginDate(row.submittedAt, true)),
+              row.id === success && h("div", { className: "mp-submission-success", role: "status" }, h("span", { "aria-hidden": true }, "✓"), h("div", null, h("strong", null, "已提交审核"), h("p", { className: "mp-help" }, "所有组件已包含在同一份待审版本中。"))),
+              h("div", { className: "mp-submission-status" }, h("h3", null, row.name), h("span", { className: "mp-tag mp-tag-" + ({ pending: "warning", published: "success", rejected: "error" }[row.status] ?? "default") }, statuses[row.status])),
+              h("p", { className: "mp-mono mp-help" }, row.packageName, " · v", row.packageVersion),
+              h("div", { className: "mp-submission-frozen-note" }, h("strong", null, row.status === "pending" ? "本次内容已冻结" : row.status === "rejected" ? "审核未通过" : "历史投稿只读"), h("p", { className: "mp-help" }, row.status === "pending" ? "需要修改时请先撤回，再重新准备。" : "名称、组件、包内文件与说明均为该次提交的冻结内容。")),
+              h("dl", { className: "mp-author-facts" }, h("div", null, h("dt", null, "组件数量"), h("dd", null, componentCount(row.definition?.components) + " · 1 个 Bundle")), h("div", null, h("dt", null, "提交时间"), h("dd", null, pluginDate(row.submittedAt, true)))),
               h(BundleContents, { definition: row.definition }),
               h("h3", null, "更新说明"),
               h("p", null, row.notes || "无更新说明"),
               row.reason && h("p", null, "审核意见 · ", row.reason),
-              AuthorForm &&
-                ["rejected", "withdrawn"].includes(row.status) &&
-                h(
-                  Button,
-                  {
-                    onClick: () => {
-                      resubmitRecord(row.id);
-                    },
-                  },
-                  "重新提交",
-                ),
-              row.status === "pending" && h(Button, { onClick: () => setConfirm(true) }, "撤回投稿"),
+              h(FrozenBundleDetails, { definition: row.definition }),
+              h("p", { className: "mp-help mp-submission-note" }, "提交审核不会自动安装，也不会改变现有发布版本或组织授权。"),
             ),
         confirm &&
           row &&

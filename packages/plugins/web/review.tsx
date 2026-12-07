@@ -38,21 +38,25 @@ function PublicationProgress({ state }: { state: "pending" | "completed" | "no-r
 function ReviewOverview({ submission }: { submission: PluginSubmission }) {
   const { description, dshRange, size, sha256 } = submission.definition;
   return <Space orientation="vertical" size={16} className="ms-full-width">
+    {submission.status === "pending" ? <Alert type="success" showIcon title="完整 Bundle 已通过平台分发检查"
+      description={`包含组件：${pluginComponentCount(submission.definition.components)}。包、依赖和说明已冻结，等待人工审阅；检查通过不代表业务功能正常或人工审核通过。`}/>
+      : <Alert type={submission.status === "published" ? "success" : "info"} showIcon
+        title={`投稿${submissionStatus[submission.status].text}`}
+        description={submission.status === "published" ? "审核结论已保存，可在已发布插件中查看版本。"
+          : "本次投稿已结束，冻结内容仍可查看。"}/>}
     <Descriptions column={1} items={[
       { key: "package", label: "原生包名", children: <Typography.Text code>{submission.packageName}</Typography.Text> },
+      { key: "components", label: "组件摘要", children: submission.definition.components
+        ? submission.definition.components.items.map(row => row.name).join("、") || (submission.definition.components.complete ? "仅含配置声明" : "组件信息不完整")
+        : "此历史版本未记录组件信息" },
       { key: "description", label: "插件说明", children: <span className="plugin-multiline">{description || "—"}</span> },
       { key: "notes", label: "更新说明", children: <span className="plugin-multiline">{submission.notes}</span> },
       { key: "dsh", label: "兼容范围", children: `DSH ${dshRange}` },
       { key: "size", label: "包大小", children: formatPluginBytes(size) },
       { key: "digest", label: "制品摘要", children: <Typography.Text code>sha256: {sha256}</Typography.Text> },
       { key: "submitted", label: "投稿时间", children: <TableDateTime value={submission.submittedAt}/> },
+      { key: "submission", label: "投稿编号", children: <Typography.Text code>{submission.id}</Typography.Text> },
     ]}/>
-    {submission.status === "pending" ? <Alert type="info" showIcon title="包检查通过，等待人工审阅"
-      description="此版本的包、依赖和更新说明已冻结。请核对实际文件、依赖和使用影响，审核通过后发布此制品。"/>
-      : <Alert type={submission.status === "published" ? "success" : "info"} showIcon
-        title={`投稿${submissionStatus[submission.status].text}`}
-        description={submission.status === "published" ? "审核结论已保存，可在已发布插件中查看版本。"
-          : "本次投稿已结束，冻结内容仍可查看。"}/>}
   </Space>;
 }
 
@@ -96,11 +100,11 @@ function ReviewTabs({ api, review, author, organization }: {
   const status = submissionStatus[submission.status];
   return <>
     <div className="plugin-review-heading">
-      <Typography.Title level={4}>{submission.name}</Typography.Title>
-      <Typography.Text type="secondary" className="plugin-break">投稿 · {submission.id}</Typography.Text>
+      <div className="plugin-review-title"><Typography.Title level={4}>{submission.name}</Typography.Title><Tag color={status.color}>{status.text}</Tag></div>
+      <Typography.Text type="secondary" className="plugin-break plugin-mono">{submission.packageName}</Typography.Text>
       <div className="ms-resource-columns">
         <div className="ms-resource-reference"><small className="ms-cell-note">投稿版本</small>
-          <Space wrap><strong>v{submission.packageVersion}</strong><Tag color={status.color}>{status.text}</Tag></Space>
+          <Space wrap><strong>v{submission.packageVersion}</strong><span>· {pluginComponentCount(definition.components)}组件</span></Space>
         </div>
         <div className="ms-resource-reference"><small className="ms-cell-note">作者与来源</small>
           <strong>{author}</strong><div>{organization} · 托管 DSH</div>
@@ -109,11 +113,15 @@ function ReviewTabs({ api, review, author, organization }: {
     </div>
     {submission.status === "rejected" && <Alert type="warning" showIcon title="驳回原因" description={submission.reason}/>}
     <Tabs activeKey={tab} onChange={setTab} destroyOnHidden items={[
-      { key: "overview", label: "概览", children: <><ReviewOverview submission={submission}/><p>整个 Bundle · 包含组件 {pluginComponentCount(definition.components)}</p></> },
-      { key: "components", label: `包含组件 ${pluginComponentCount(definition.components)}`, children: <PluginComponentsView definition={definition} onFile={file => { setPath(file); setTab("files"); }}/> },
+      { key: "overview", label: "概览", children: <ReviewOverview submission={submission}/> },
+      { key: "components", label: `包含组件 ${pluginComponentCount(definition.components)}`, children: <Space orientation="vertical" size={16} className="ms-full-width">
+        <PluginComponentsView definition={definition} onFile={file => { setPath(file); setTab("files"); }}/>
+        <Alert type="info" showIcon title="分发检查通过，仍需人工审阅" description="组件行展示冻结声明。本版本按整个 Bundle 一次审核，不逐组件部分发布。"/>
+      </Space> },
       { key: "diff", label: "版本差异", children: <Space orientation="vertical" className="ms-full-width">
-        <Typography.Text type="secondary">{previous ? `与当前发布 v${previous.definition.packageVersion} 比较包内文件。` : "首次发布，与空版本比较。"}</Typography.Text>
+        <Typography.Text type="secondary">{previous ? `与当前发布 v${previous.definition.packageVersion} 比较组件与包内文件。` : "首次发布，以下内容随首版一同交付。"}</Typography.Text>
         <PluginComponentDiff previous={previous ? previous.definition.components : { complete: true, items: [] }} next={definition.components}/>
+        <Typography.Title level={5}>包内文件差异</Typography.Title>
         <PluginFileDiff api={api} previous={previous ? { target: { resourceId: previous.resourceId, versionId: previous.id },
           files: previous.definition.files } : undefined} next={{ target: { submissionId: submission.id }, files: definition.files }}/>
       </Space> },
@@ -208,7 +216,7 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
   }
 
   return <>
-    <WorkDrawer open title="审阅投稿" size={800} className="plugin-break" onClose={onClose} submitting={pending}
+    <WorkDrawer open title="审阅投稿" size={900} className="plugin-break" onClose={onClose} submitting={pending}
       dirty={Boolean(reason) && !completed} keyboard={!decision} mask={{ closable: !decision }}
       footer={close => review?.submission.status === "pending" ? <>
         <Button danger disabled={!permitted || !!decision} onClick={() => setDecision("reject")}>驳回</Button>

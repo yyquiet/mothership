@@ -7,15 +7,18 @@ export function AuthorDiagnostic({ value, busy, recheck, copyLabel = "复制诊�
   const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState(false);
   const [manual, setManual] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   async function copy() {
     if (copying) return;
     setCopying(true);
     setCopied(false);
+    setCopyFailed(false);
     try {
       await navigator.clipboard.writeText(value.copyText);
       setCopied(true);
       setManual(false);
     } catch {
+      setCopyFailed(true);
       setManual(true);
     } finally {
       setCopying(false);
@@ -29,10 +32,11 @@ export function AuthorDiagnostic({ value, busy, recheck, copyLabel = "复制诊�
     h("ol", null, ...value.suggestions.map((text, index) => h("li", { key: index }, text))),
     h("div", { className: "mp-diagnostic-actions" },
       h(Button, { onClick: copy, disabled: copying }, copied ? "已复制" : copyLabel),
+      h(Button, { onClick: () => setManual(value => !value) }, manual ? "收起整改文本" : "查看整改文本"),
       recheck && h(Button, { onClick: recheck, disabled: busy }, busy ? "正在检查…" : "重新检查")),
     copied && h("p", { className: "mp-help", role: "status" }, "已复制，可粘贴给 DSH 修改插件，构建后再回来检查。"),
     manual && h("label", { className: "mp-diagnostic-manual" },
-      h("span", null, "自动复制未完成，请选中下方说明手动复制。"),
+      h("span", null, copyFailed ? "自动复制未完成，请选中下方说明手动复制。" : "完整诊断与修复说明，可选中后手动复制。"),
       h("textarea", { readOnly: true, rows: 9, value: value.copyText, "aria-label": "可手动复制的诊断与修复说明", onFocus: event => event.target.select() })),
   );
 }

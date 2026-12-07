@@ -1,6 +1,22 @@
 .plugin-break { overflow-wrap: anywhere; }
 .plugin-multiline { white-space: pre-wrap; overflow-wrap: anywhere; }
 .plugin-name-link.ant-btn { padding-inline: 0; max-width: 100%; text-align: start; height: auto; white-space: normal; }
+.plugin-name-link.ant-btn > span { white-space: normal; overflow-wrap: anywhere; }
+.plugin-table-identity { min-width: 200px; word-break: normal; overflow-wrap: anywhere; }
+.plugin-mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.plugin-directory-table, .plugin-component-table { min-width: 0; max-width: 100%; }
+.plugin-directory-table .ant-table-content, .plugin-component-table .ant-table-content { overscroll-behavior-inline: contain; }
+.plugin-component-table .ant-table-cell .ant-btn-link { height: auto; padding: 0; text-align: start; white-space: normal; }
+.plugin-scroll-hint { display: none; margin: 0; }
+.plugin-section-heading, .plugin-review-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.plugin-section-heading .ant-typography { margin: 0; }
+.plugin-components { display: grid; gap: 12px; min-width: 0; }
+.plugin-components .plugin-inventory-note { margin-bottom: 0; }
+.plugin-version-card { background: var(--ms-paper); }
+.plugin-version-content { padding-top: 16px; scroll-margin-top: 16px; }
+.plugin-diff-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.plugin-diff-metrics > div { padding: 14px; border: 1px solid var(--ms-border); border-radius: 10px; background: var(--ms-paper); }
+.plugin-diff-metrics strong { display: block; color: var(--ms-brand); font-size: 22px; }
 .plugin-list-panel { display: grid; gap: 16px; min-width: 0; }
 .plugin-review-heading { margin-bottom: 12px; }
 .plugin-review-heading .ant-typography { margin-bottom: 4px; }
@@ -21,6 +37,9 @@
 .plugin-publish-steps { display: grid; gap: 8px; margin: 8px 0 0; padding-inline-start: 24px; }
 .plugin-review-modal .ant-modal-body { max-height: min(64dvh, 550px); overflow-y: auto; }
 @media (max-width: 760px) {
+  .plugin-scroll-hint { display: block; }
+  .plugin-diff-metrics { gap: 8px; }
+  .plugin-diff-metrics > div { padding: 10px; }
   .plugin-files { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .plugin-file-list { max-height: 160px; }
   .plugin-review-heading .ms-resource-columns { gap: 8px; }

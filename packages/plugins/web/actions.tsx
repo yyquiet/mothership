@@ -1,5 +1,5 @@
 import { pluginComponentCount } from "../components";
-import { Alert, Modal, Space, Typography } from "antd";
+import { Alert, Descriptions, Modal, Space, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { useRef } from "react";
 import { usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
@@ -41,8 +41,11 @@ export function PluginAvailabilityDialog({ api, entry, action, refresh, onClose 
     cancelButtonProps={{ disabled: pending }} okButtonProps={{ danger: action.type === "disable" || action.type === "withdraw", disabled: !!conflict }}
     onOk={confirm}>
     <Space orientation="vertical" size={12} className="ms-full-width plugin-break">
-      <Typography.Text>{message.impact}</Typography.Text>
-      <Typography.Text type="secondary">此操作作用于整个 Bundle，包含其全部组件。所示版本组件：{pluginComponentCount(("version" in action ? action.version : currentPluginVersion(entry))?.definition.components)}。</Typography.Text>
+      <Descriptions size="small" column={1} items={[
+        { key: "target", label: "作用对象", children: "整个 Bundle 及其包含组件" },
+        { key: "components", label: "组件数量", children: pluginComponentCount(("version" in action ? action.version : currentPluginVersion(entry))?.definition.components) },
+      ]}/>
+      <Typography.Text type="secondary">{message.impact}</Typography.Text>
       {error && <Alert type={conflict ? "warning" : "error"} showIcon title={conflict ? "插件状态已变化" : "操作未完成"}
         description={conflict ? "请关闭后重新打开，核对最新状态再提交。" : error.message}/>}
     </Space>

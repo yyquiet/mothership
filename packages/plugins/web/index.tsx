@@ -79,33 +79,34 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
   }
 
   return <section className="ms-page">
-    <PageHeader title="插件中心" extra={<Button disabled={entries.isPending || entries.isError} onClick={() => setOverlay({ type: "history" })}>操作记录</Button>}/>
+    <PageHeader title="插件中心" description="平台范围 · 全部组织" extra={<Button disabled={entries.isPending || entries.isError} onClick={() => setOverlay({ type: "history" })}>操作记录</Button>}/>
     {(users.error || organizations.error) && <Alert type="warning" showIcon title="作者或组织名称读取失败"
       action={<Button onClick={() => { if (users.error) void users.refetch(); if (organizations.error) void organizations.refetch(); }}>重试</Button>}/>}
     {submissions.error && <Alert type="error" showIcon title="投稿列表读取失败" description={submissions.error.message}
       action={<Button loading={submissions.isFetching} onClick={() => void submissions.refetch()}>重试</Button>}/>}
     <Tabs activeKey={tab} onChange={setTab} items={[
       { key: "published", label: "已发布插件", children: <div className="plugin-list-panel">
-        <Typography.Text type="secondary">组织授权作用于整个 Bundle 的全部组件及可用版本。</Typography.Text>
+        <Typography.Text type="secondary">每行管理一个整包。组织授权作用于整个 Bundle 的全部组件及可用版本。</Typography.Text>
+        <p className="plugin-scroll-hint ms-cell-note">表格可左右滑动，操作固定在右侧。</p>
         {entries.error && <Alert type="error" showIcon title="已发布插件读取失败" description={entries.error.message}
           action={<Button loading={entries.isFetching} onClick={() => void entries.refetch()}>重试</Button>}/>}
-        <Table<PluginEntry> rowKey="id" dataSource={entries.data} loading={entries.isFetching} scroll={{ x: 800 }} pagination={{ hideOnSinglePage: true }}
+        <Table<PluginEntry> className="plugin-directory-table" rowKey="id" dataSource={entries.data} loading={entries.isFetching} tableLayout="fixed" scroll={{ x: 1200 }} pagination={{ hideOnSinglePage: true }}
           locale={{ emptyText: entries.isError ? "列表读取失败" : <Empty description="还没有已发布插件"><Button onClick={() => setTab("pending")}>查看待审核</Button></Empty> }}
           columns={[
-            { title: "插件", render: (_, entry) => <>
+            { title: "插件", width: 280, render: (_, entry) => <div className="plugin-table-identity">
               <Button type="link" className="plugin-name-link" onClick={() => openDetail(entry.id)}>{entry.name}</Button>
               <small className="ms-cell-note plugin-break">{currentPluginVersion(entry)?.definition.packageName}</small>
-            </> },
+            </div> },
             { title: "当前发布", width: 148, render: (_, entry) => {
               const version = currentPluginVersion(entry);
               return version ? <><strong>v{version.definition.packageVersion}</strong>
                 <small className="ms-cell-note">投稿作者 · {releaseAuthor(entry)}</small></> : "—";
             } },
-            { title: "包含组件", width: 100, render: (_, entry) => pluginComponentCount(currentPluginVersion(entry)?.definition.components) },
+            { title: "包含组件", width: 100, render: (_, entry) => <Button type="link" onClick={() => openDetail(entry.id)}>{pluginComponentCount(currentPluginVersion(entry)?.definition.components)}</Button> },
             { title: "上架状态", width: 150, render: (_, entry) => <PluginPublicationStatus entry={entry}/> },
             { title: "组织授权", width: 136, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
             { title: "发布时间", width: 120, render: (_, entry) => <TableDateTime value={currentPluginVersion(entry)?.publishedAt}/> },
-            { title: "操作", width: 175, fixed: "right", render: (_, entry) => <Space size={8} wrap>
+            { title: "操作", width: 144, fixed: "right", render: (_, entry) => <Space size={8} wrap>
               <Button type="link" onClick={() => openDetail(entry.id)}>查看</Button>
               <Button type="link" disabled={!canChangeList} onClick={() => setGrant(entry)}>授权</Button>
               <Button type="link" danger={entry.enabled} disabled={!canChangeList}
@@ -119,16 +120,17 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
       { key: "pending", label: <Space size={6}>待审核{pending.length > 0 && <Tag color="warning">{pending.length}</Tag>}</Space>,
         children: <div className="plugin-list-panel">
           <Typography.Text type="secondary">每个版本都需要审核。待审期间，原发布版本继续沿用当前策略。</Typography.Text>
-          <Table<PluginSubmission> rowKey="id" dataSource={pending} loading={submissions.isFetching} scroll={{ x: 830 }}
+          <p className="plugin-scroll-hint ms-cell-note">表格可左右滑动，操作固定在右侧。</p>
+          <Table<PluginSubmission> className="plugin-directory-table" rowKey="id" dataSource={pending} loading={submissions.isFetching} tableLayout="fixed" scroll={{ x: 1100 }}
             pagination={{ hideOnSinglePage: true }} locale={{ emptyText: submissions.error ? "列表读取失败" : <Empty description="当前没有待审投稿"/> }}
             columns={[
-              { title: "投稿插件", render: (_, row) => <><strong>{row.name}</strong><small className="ms-cell-note plugin-break">{row.packageName}</small></> },
+              { title: "投稿插件", width: 280, render: (_, row) => <div className="plugin-table-identity"><strong>{row.name}</strong><small className="ms-cell-note plugin-break">{row.packageName}</small></div> },
               { title: "版本", width: 112, render: (_, row) => <><strong>v{row.packageVersion}</strong>
                 <small className="ms-cell-note">{row.resourceId ? "更新已有插件" : "首次上架"}</small></> },
+              { title: "包含组件", width: 100, render: (_, row) => pluginComponentCount(row.definition.components) },
               { title: "作者 / 来源", width: 164, render: (_, row) => <>{authorName(row.authorId)}
                 <small className="ms-cell-note">{organizationName(row.source.organizationId)} · 托管 DSH</small></> },
-              { title: "包含组件", width: 100, render: (_, row) => pluginComponentCount(row.definition.components) },
-              { title: "检查结果", width: 122, render: () => <Tag color="success">包检查通过</Tag> },
+              { title: "检查结果", width: 122, render: () => <Tag color="success">整包检查通过</Tag> },
               { title: "投稿时间", width: 120, render: (_, row) => <TableDateTime value={row.submittedAt}/> },
               { title: "操作", width: 100, fixed: "right", render: (_, row) => <Button type="link" onClick={() => openReview(row.id)}>审阅投稿</Button> },
             ]}/>

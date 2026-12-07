@@ -62,7 +62,7 @@ export function Empty({ title, children, glyph = "◇" }) {
 }
 
 /** Accessible native modal with built-in focus restoration, focus trap and Escape handling. */
-export function Dialog({ title, subtitle, close, busy, confirm, children, footer }) {
+export function Dialog({ title, subtitle, close, busy, confirm, children, footer, headerContent, className = "" }) {
   const ref = useRef(null);
   useLayoutEffect(() => {
     const node = ref.current;
@@ -72,7 +72,7 @@ export function Dialog({ title, subtitle, close, busy, confirm, children, footer
   return h(
     "dialog",
     {
-      className: "ms-plugin-market mp-dialog " + (confirm ? "mp-confirm" : "mp-drawer"),
+      className: "ms-plugin-market mp-dialog " + (confirm ? "mp-confirm" : "mp-drawer") + " " + className,
       ref,
       "aria-label": title,
       onCancel: (event) => {
@@ -100,6 +100,7 @@ export function Dialog({ title, subtitle, close, busy, confirm, children, footer
         h("div", { className: "mp-dialog-heading" }, h("h2", null, title), subtitle && h("p", null, subtitle)),
         h(Button, { disabled: busy, onClick: close, "aria-label": "关闭" }, h(ResourceIcon, { name: "close" })),
       ),
+      headerContent,
       h("section", { className: "mp-body" }, children),
       footer && h("footer", null, footer),
     ),

@@ -4,7 +4,7 @@ const require = createRequire(new URL("../../../app/package.json", import.meta.u
 const { themeVariables } = require("@mothership/ui/theme");
 
 /** Serves real extension components with isolated data for visual comparison; no platform credentials are used. */
-const server = Bun.serve({ hostname: "127.0.0.1", port: 4195, async fetch(request) {
+const server = Bun.serve({ hostname: "127.0.0.1", port: Number(process.env.PORT ?? 4195), async fetch(request) {
   const url = new URL(request.url);
   if (url.pathname === "/app.js") {
     const result = await build({ entryPoints: [import.meta.dir + "/plugin-market-ui-client.mjs"], nodePaths: [import.meta.dir + "/../../../app/node_modules"], bundle: true, format: "esm", write: false });
