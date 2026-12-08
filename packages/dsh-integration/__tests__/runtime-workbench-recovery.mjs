@@ -73,20 +73,25 @@ try {
   await browser("wait", "--text", "进入 DSH 工作台");
   await browser("find", "role", "button", "click", "--name", "进入 DSH 工作台", "--exact");
   await until(async () => (await browser("get", "url")).stdout.includes(workspaceOrigin), "initial browser handoff");
+  await browser("wait", "--text", "预览版说明");
   await until(nativeReady, "native recovery contribution and initial readiness");
   await until(() => evaluate('document.querySelector(".ms-dsh-account-name")?.textContent === "恢复测试成员"'), "bound account");
+  assert(await evaluate('!document.querySelector(".ms-dsh-recovery button")'), "healthy connections have no manual reconnect action");
   await evaluate('window.__recoveryProbe="same-page";history.replaceState(null,"",location.pathname+"#recovery-return")');
   await control(true);
   await until(() => evaluate('document.querySelector(".ms-dsh-recovery-status")?.textContent.includes("正在重新连接")'), "native disconnect recognition");
+  assert(await evaluate('!document.querySelector(".ms-dsh-recovery button")'), "automatic recovery has no manual reconnect action");
   await sleep(7000);
   await control(false);
   await until(() => evaluate('!document.querySelector(".ms-dsh-recovery-status")'), "automatic native recovery");
   assert.equal(await evaluate("window.__recoveryProbe"), "same-page");
+  assert(await evaluate('!document.querySelector(".ms-dsh-recovery button")'), "successful recovery keeps the manual action hidden");
   console.log("PASS native generation loss, bounded retries and recovery without reloading");
   // A gateway restart drops only its process-local ticket, while the original platform login remains valid.
   await gateway.stop();
   initialize();
   await until(() => evaluate('document.querySelector(".ms-dsh-recovery-status")?.textContent === "工作台访问已失效"'), "401 terminates native retries");
+  assert(await evaluate('!!document.querySelector(".ms-dsh-recovery button")'), "authorization failure exposes manual recovery");
   for (const [width, height] of [[1440, 900], [390, 844], [320, 720]]) {
     await browser("set", "viewport", String(width), String(height));
     await browser("screenshot", join(output, `denied-${width}.png`));
@@ -102,6 +107,7 @@ try {
     await until(() => evaluate('!!document.querySelector(".ms-dsh-recovery-status")'), "second native disconnect");
     console.log("Checking the real 180-second recovery deadline");
     await until(() => evaluate('document.querySelector(".ms-dsh-recovery-status")?.textContent === "自动重连失败"'), "wall-clock deadline", 185000);
+    assert(await evaluate('!!document.querySelector(".ms-dsh-recovery button")'), "the retry deadline exposes manual recovery");
     await evaluate('window.dispatchEvent(new Event("online"));window.dispatchEvent(new Event("focus"))');
     assert.equal(await evaluate('document.querySelector(".ms-dsh-recovery-status")?.textContent'), "自动重连失败");
     await browser("screenshot", join(output, "exhausted-desktop.png"));

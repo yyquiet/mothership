@@ -12,11 +12,12 @@ function RecoveryAction({ recovery, wide, reconnect, hasTarget }) {
   const snapshot = useSyncExternalStore(recovery.subscribe, recovery.getSnapshot);
   const targetKnown = hasTarget();
   const action = targetKnown ? "重新连接工作台" : "返回 Mothership 控制台";
+  const showReconnect = ["denied", "exhausted", "error"].includes(snapshot.status);
   const message = { undefined: "正在连接工作台…", denied: "工作台访问已失效", exhausted: "自动重连失败", paused: "等待联网或返回页面", error: "工作台连接不可用" }[snapshot.status]
     ?? (snapshot.status === "connecting" ? `正在重新连接${snapshot.attempt ? `（第 ${snapshot.attempt} 次）` : ""}…` : "");
-  return h("div", { className: "ms-dsh-recovery" },
+  return h("div", { className: "ms-dsh-recovery", hidden: !message },
     wide && message && h("span", { className: "ms-dsh-recovery-status", role: "status" }, message),
-    h("button", { type: "button", className: "ms-dsh-console-link", onClick: reconnect,
+    showReconnect && h("button", { type: "button", className: "ms-dsh-console-link", onClick: reconnect,
       title: message ? `${message}，点击${action}` : action, "aria-label": action },
       h("svg", { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
         h("path", { d: "M20 10a8 8 0 1 0 0 5m0-10v5h-5" })), wide && (targetKnown ? "重新连接" : "返回控制台")));
