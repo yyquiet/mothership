@@ -1,9 +1,9 @@
-import { createElement as h, useSyncExternalStore } from "react";
+import { createElement as h, useEffect, useState, useSyncExternalStore } from "react";
 import { brandMarkPaths, brandIconUrl } from "@mothership/ui/brand";
 import { appearanceCss, bootMarker, packageId, tokens } from "./palette.mjs";
 import { createWorkbenchAccount, decorateDocumentTitle } from "./account.mjs";
 import { installWorkbenchConnection } from "./connection.mjs";
-import { RestartAction } from "./restart.mjs";
+import { AccountMenu, glyph } from "./account-menu.mjs";
 import { dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchReconnectEvent, readWorkbenchContext, workbenchReconnectUrl } from "../../contracts.ts";
 
 export const inject = ["slots", "theme", "connection"];
@@ -11,38 +11,32 @@ export const inject = ["slots", "theme", "connection"];
 /** Uses the native sidebar geometry for both collapsed and expanded recovery actions. */
 function RecoveryAction({ recovery, wide, reconnect, hasTarget }) {
   const snapshot = useSyncExternalStore(recovery.subscribe, recovery.getSnapshot);
+  const [opening, setOpening] = useState(false);
+  useEffect(() => {
+    // Returning to a cached DSH tab must allow another explicit handoff.
+    const restored = () => setOpening(false);
+    window.addEventListener("pageshow", restored);
+    return () => window.removeEventListener("pageshow", restored);
+  }, []);
   const targetKnown = hasTarget();
   const action = targetKnown ? "重新连接工作台" : "返回 Mothership 控制台";
   const showReconnect = ["denied", "exhausted", "error"].includes(snapshot.status);
   const message = { undefined: "正在连接工作台…", denied: "工作台访问已失效", exhausted: "自动重连失败", paused: "等待联网或返回页面", error: "工作台连接不可用" }[snapshot.status]
     ?? (snapshot.status === "connecting" ? `正在重新连接${snapshot.attempt ? `（第 ${snapshot.attempt} 次）` : ""}…` : "");
+  if (opening) return h("div", { className: "ms-dsh-recovery" },
+    h("span", { className: "ms-dsh-recovery-status", role: "status", "aria-label": "正在重新连接工作台" },
+      wide ? "正在重新连接…" : "…"));
   return h("div", { className: "ms-dsh-recovery", hidden: !message },
-    wide && message && h("span", { className: "ms-dsh-recovery-status", role: "status" }, message),
-    showReconnect && h("button", { type: "button", className: "ms-dsh-console-link", onClick: reconnect,
+    !showReconnect && wide && message && h("span", { className: "ms-dsh-recovery-status", role: "status" }, message),
+    showReconnect && h("button", { type: "button", className: "ms-dsh-console-link", onClick: () => { setOpening(true); reconnect(); },
       title: message ? `${message}，点击${action}` : action, "aria-label": action },
-      h("svg", { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
-        h("path", { d: "M20 10a8 8 0 1 0 0 5m0-10v5h-5" })), wide && (targetKnown ? "重新连接" : "返回控制台")));
+      glyph("offline", "ms-dsh-offline-icon"), wide && (targetKnown ? "重新连接" : "返回控制台"), wide && glyph("arrow", "ms-dsh-end-icon")));
 }
 
 /** Uses the shared vector while retaining DSH's requested mark geometry. */
 function BrandMark({ size, className }) {
   return h("svg", { viewBox: "0 0 32 32", width: size, height: size, className, fill: "none", "aria-hidden": true },
     ...brandMarkPaths.map(d => h("path", { key: d, d, stroke: "currentColor", strokeWidth: 3, strokeLinejoin: "round" })));
-}
-
-/** The native footer owns its width; long account names must not push the sidebar or its controls. */
-function AccountLink({ account, wide, consoleUrl }) {
-  const identity = useSyncExternalStore(account.subscribe, account.getSnapshot);
-  const name = identity && (identity.name || identity.email);
-  if (!identity && !consoleUrl) return null;
-  const action = consoleUrl ? "返回 Mothership 控制台" : "";
-  const title = identity ? [`当前工作台账号：${name}`, identity.email, identity.organizationName, action].filter(Boolean).join("\n") : action;
-  return h(consoleUrl ? "a" : "span", { className: "ms-dsh-console-link", href: consoleUrl, title, "aria-label": title },
-    name ? h("svg", { viewBox: "0 0 24 24", width: 18, height: 18, fill: "none", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
-      h("circle", { cx: 12, cy: 12, r: 9 }), h("circle", { cx: 12, cy: 9, r: 3 }), h("path", { d: "M5.5 18c1-3 3-4.5 6.5-4.5s5.5 1.5 6.5 4.5" }))
-      : h("span", { "aria-hidden": true }, "↗"),
-    wide ? h("span", { className: "ms-dsh-account-name" }, name || "返回控制台") : null,
-    wide && name && consoleUrl ? h("span", { className: "ms-dsh-account-return", "aria-hidden": true }, "↗") : null);
 }
 
 /** Decorates the original Web client; all native navigation and session behavior stay owned by DSH. */
@@ -54,6 +48,7 @@ export function apply(ctx) {
     const url = new URL(configuredUrl);
     if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) consoleUrl = url.origin;
   }
+  let recoveryProps;
   if (consoleUrl) {
     let context = null;
     const workspaceId = location.hostname.split(".")[0];
@@ -88,8 +83,7 @@ export function apply(ctx) {
         adapter.dispose();
       };
     });
-    ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register({ name: "sidebar.footer.action", id: packageId + ":recovery" },
-      ({ wide }) => h(RecoveryAction, { recovery: adapter.recovery, wide, reconnect, hasTarget: () => !!context })));
+    recoveryProps = { recovery: adapter.recovery, reconnect, hasTarget: () => !!context };
   }
   ctx.effect(() => {
     const title = decorateDocumentTitle();
@@ -145,7 +139,6 @@ export function apply(ctx) {
     ({ children }) => children));
 
   ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register({ name: "sidebar.footer.action", id: packageId },
-    ({ wide }) => h(AccountLink, { account, wide, consoleUrl })));
-  ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register({ name: "sidebar.footer.action", id: packageId + ":restart" },
-    ({ wide }) => h(RestartAction, { wide, account })));
+    ({ wide }) => h("div", { className: "ms-dsh-footer" },
+      recoveryProps && h(RecoveryAction, { ...recoveryProps, wide }), h(AccountMenu, { account, wide, consoleUrl, connection: ctx.connection.state }))));
 }

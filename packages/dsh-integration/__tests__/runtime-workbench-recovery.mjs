@@ -42,7 +42,7 @@ async function nativeReady() {
   const text = await evaluate("document.body.innerText");
   if (text.includes("预览版说明")) { await browser("find", "role", "button", "click", "--name", "继续", "--exact"); return false; }
   if (text.includes("添加一个 API Key")) { await browser("find", "role", "button", "click", "--name", "稍后配置", "--exact"); return false; }
-  return evaluate('!!document.querySelector(".ms-dsh-recovery") && !document.querySelector(".ms-dsh-recovery-status")');
+  return evaluate('!!document.querySelector(".ms-dsh-recovery[hidden]")');
 }
 try {
   await run("docker", ["run", "-d", "--rm", "--name", container, "-p", "127.0.0.1::3091",
@@ -70,12 +70,31 @@ try {
   await browser("open", consoleServer.url.origin + "/workbench");
   await browser("cookies", "set", "identity", "fixture", "--url", consoleServer.url.origin, "--httpOnly");
   await browser("cookies", "set", "identity", "fixture", "--url", "http://localhost", "--httpOnly");
-  await browser("wait", "--text", "进入 DSH 工作台");
-  await browser("find", "role", "button", "click", "--name", "进入 DSH 工作台", "--exact");
+  await browser("wait", "--text", "打开 DSH 工作台");
+  await browser("find", "role", "button", "click", "--name", "打开 DSH 工作台", "--exact");
+  await browser("tab", "t2");
   await until(async () => (await browser("get", "url")).stdout.includes(workspaceOrigin), "initial browser handoff");
   await browser("wait", "--text", "预览版说明");
   await until(nativeReady, "native recovery contribution and initial readiness");
   await until(() => evaluate('document.querySelector(".ms-dsh-account-name")?.textContent === "恢复测试成员"'), "bound account");
+  assert.equal(await evaluate("window.opener === null"), true);
+  await browser("tab", "t1");
+  assert.equal((await browser("get", "url")).stdout.trim(), consoleServer.url.origin + "/workbench");
+  await browser("tab", "t2");
+  const openAccount = () => browser("find", "role", "button", "click", "--name", "恢复测试成员，账号菜单", "--exact");
+  await openAccount();
+  await browser("click", ".ms-dsh-account-menu:popover-open a");
+  await browser("tab", "t3");
+  assert.equal(new URL((await browser("get", "url")).stdout.trim()).origin, consoleServer.url.origin);
+  assert.equal(await evaluate("window.opener === null"), true);
+  await browser("tab", "close", "t3");
+  await browser("tab", "t2");
+  await browser("click", "[data-sidebar-toggle]");
+  await until(() => evaluate('!document.querySelector(".ms-dsh-account-name")'), "collapsed account avatar");
+  await openAccount();
+  assert(await evaluate('document.querySelector(".ms-dsh-account-menu:popover-open").getBoundingClientRect().width >= 200'), "menu escapes the collapsed rail");
+  await browser("press", "Escape");
+  await browser("click", "[data-sidebar-toggle]");
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     await browser("set", "viewport", String(width), String(height));
     if (width < 500) {
@@ -83,12 +102,15 @@ try {
       await evaluate('Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished)).then(() => true)');
     }
     await until(nativeReady, "native layout and onboarding settled");
+    await openAccount();
+    await browser("screenshot", join(output, `account-${width}.png`));
     await browser("find", "role", "button", "click", "--name", "重启 DSH", "--exact");
     await until(() => evaluate('(() => { const r = document.querySelector(".ms-dsh-restart-dialog[open]")?.getBoundingClientRect(); return !!r && r.width > 0 && r.left >= 0 && r.right <= innerWidth; })()'), "restart confirmation fits viewport " + width, 5000);
     await browser("screenshot", join(output, `restart-${width}.png`));
     await browser("find", "role", "button", "click", "--name", "取消", "--exact");
   }
   await browser("set", "viewport", "1440", "900");
+  await openAccount();
   await evaluate('window.__beforeRestart = true; history.replaceState(null, "", "#restart-return")');
   await browser("find", "role", "button", "click", "--name", "重启 DSH", "--exact");
   await browser("find", "role", "button", "click", "--name", "确认重启", "--exact");
@@ -109,8 +131,9 @@ try {
   // A gateway restart drops only its process-local ticket, while the original platform login remains valid.
   await gateway.stop();
   initialize();
-  await until(() => evaluate('document.querySelector(".ms-dsh-recovery-status")?.textContent === "工作台访问已失效"'), "401 terminates native retries");
+  await until(() => evaluate('document.querySelector(".ms-dsh-recovery button")?.title.includes("工作台访问已失效")'), "401 terminates native retries");
   assert(await evaluate('!!document.querySelector(".ms-dsh-recovery button")'), "authorization failure exposes manual recovery");
+  assert(await evaluate('document.querySelector(".ms-dsh-recovery").innerText.trim() === "重新连接" && document.querySelector(".ms-dsh-recovery").getBoundingClientRect().bottom <= document.querySelector(".ms-dsh-account-trigger").getBoundingClientRect().top'), "one recovery row above the account");
   for (const [width, height] of [[1440, 900], [390, 844], [320, 720]]) {
     await browser("set", "viewport", String(width), String(height));
     await browser("screenshot", join(output, `denied-${width}.png`));
@@ -125,10 +148,10 @@ try {
     await control(true);
     await until(() => evaluate('!!document.querySelector(".ms-dsh-recovery-status")'), "second native disconnect");
     console.log("Checking the real 180-second recovery deadline");
-    await until(() => evaluate('document.querySelector(".ms-dsh-recovery-status")?.textContent === "自动重连失败"'), "wall-clock deadline", 185000);
+    await until(() => evaluate('document.querySelector(".ms-dsh-recovery button")?.title.includes("自动重连失败")'), "wall-clock deadline", 185000);
     assert(await evaluate('!!document.querySelector(".ms-dsh-recovery button")'), "the retry deadline exposes manual recovery");
     await evaluate('window.dispatchEvent(new Event("online"));window.dispatchEvent(new Event("focus"))');
-    assert.equal(await evaluate('document.querySelector(".ms-dsh-recovery-status")?.textContent'), "自动重连失败");
+    assert(await evaluate('document.querySelector(".ms-dsh-recovery button")?.title.includes("自动重连失败")'));
     await browser("screenshot", join(output, "exhausted-desktop.png"));
     console.log("PASS expired recovery remains terminal after online/focus events");
   }

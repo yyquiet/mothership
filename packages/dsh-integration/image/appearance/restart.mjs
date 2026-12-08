@@ -1,19 +1,13 @@
-import { createElement as h, useId, useRef, useState, useSyncExternalStore } from "react";
+import { createElement as h, useId, useLayoutEffect, useRef, useState } from "react";
 import { dshResourceBindingHeader, dshWorkbenchRestartPath } from "../../contracts.ts";
 
 /** Pins confirmation to the workspace shown when the member opened the dialog. */
-export function RestartAction({ wide, account }) {
-  const identity = useSyncExternalStore(account.subscribe, account.getSnapshot);
+export function RestartDialog({ target, onClose }) {
   const dialog = useRef(null);
   const heading = useId();
-  const [target, setTarget] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const open = () => {
-    setTarget(identity);
-    setError("");
-    dialog.current.showModal();
-  };
+  useLayoutEffect(() => { dialog.current.showModal(); }, []);
   const submit = async () => {
     if (busy || !target?.binding) return;
     setBusy(true);
@@ -33,12 +27,7 @@ export function RestartAction({ wide, account }) {
     }
     setBusy(false);
   };
-  return h("div", null,
-    h("button", { className: "ms-dsh-console-link ms-dsh-restart", type: "button", onClick: open,
-      disabled: !identity?.binding || busy, title: "重启 DSH", "aria-label": "重启 DSH" },
-      h("svg", { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
-        h("path", { d: "M12 2v9m-5-6a8 8 0 1 0 10 0" })), wide && "重启 DSH"),
-    h("dialog", { ref: dialog, className: "ms-dsh-restart-dialog", "aria-labelledby": heading,
+  return h("dialog", { ref: dialog, onClose, className: "ms-dsh-restart-dialog", "aria-labelledby": heading,
       onCancel: event => { if (busy) event.preventDefault(); } },
       h("strong", { id: heading }, "重启 DSH"),
       h("p", null, target && `${target.organizationName} · ${target.name || target.email}`),
@@ -47,5 +36,5 @@ export function RestartAction({ wide, account }) {
       error && h("p", { role: "alert" }, error),
       h("div", { className: "ms-dsh-restart-actions" },
         h("button", { type: "button", disabled: busy, onClick: () => dialog.current.close() }, error ? "关闭" : "取消"),
-        !error && h("button", { type: "button", disabled: busy, onClick: submit }, "确认重启"))));
+        !error && h("button", { type: "button", disabled: busy, onClick: submit }, "确认重启")));
 }

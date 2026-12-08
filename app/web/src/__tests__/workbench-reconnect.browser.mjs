@@ -18,6 +18,7 @@ const context = { workspaceId: crypto.randomUUID(), organizationId: crypto.rando
 const other = crypto.randomUUID();
 const account = id => ({ userId: id, name: id === context.userId ? "原账号" : "其他账号", email: id + "@example.test", platformAdmin: false });
 let active = other, signedIn = true;
+let launchAttempts = 0, starts = 0, stopped = false;
 const calls = [];
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
@@ -26,10 +27,14 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   if (path === "/api/auth/sign-in/email") { signedIn = true; active = context.userId; return Response.json({ ok: true }); }
   if (path.endsWith("/activate")) { active = path.split("/").at(-2); return Response.json({ ok: true }); }
   if (path === "/api/organizations") return Response.json([{ id: context.organizationId, name: "原组织", active: true, role: "member" }]);
-  if (path.endsWith("/sandboxes/mine")) return Response.json({ id: context.workspaceId, state: "ready", operation: null, retained: false, expiresAt: new Date(Date.now() + 60000).toISOString() });
+  const workspace = () => ({ id: context.workspaceId, state: stopped ? "stopped" : "ready", operation: null,
+    retained: false, expiresAt: new Date(Date.now() + 60000).toISOString() });
+  if (path.endsWith("/sandboxes/mine")) return Response.json(workspace());
+  if (path.endsWith("/start")) { starts++; stopped = false; return Response.json(workspace()); }
   if (path.endsWith("/connect")) {
     assert.equal(request.headers.get("X-Mothership-Account"), context.userId);
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!body && ++launchAttempts === 1) return Response.json({ error: "DSH is starting" }, { status: 425 });
     calls.push(body);
     return Response.json({ url: new URL("/handoff", server.url).href });
   }
@@ -60,7 +65,7 @@ try {
   const back = unavailable.match(/(?:link|button) "返回工作区"[^\n]*\[ref=(e\d+)\]/);
   assert(back, unavailable);
   await browser("click", "@" + back[1]);
-  await browser("wait", "--text", "进入 DSH 工作台");
+  await browser("wait", "--text", "打开 DSH 工作台");
   assert.equal(new URL((await browser("get", "url")).stdout.trim()).search, "");
   await browser("open", workbenchReconnectUrl(server.url.href, { ...context, workspaceId: crypto.randomUUID() }, returnTo));
   await browser("wait", "--text", "原工作台已不可访问");
@@ -75,6 +80,22 @@ try {
   await browser("wait", "--text", "连接已恢复");
   assert.deepEqual(calls, [{ returnTo }, { returnTo }]);
   console.log("PASS expired login returns to the original workbench handoff after signing in");
+  stopped = true;
+  await browser("open", server.url.origin + "/workbench");
+  await browser("wait", "--text", "打开 DSH 工作台");
+  await browser("eval", "window.savedOpen = window.open; window.open = () => null");
+  await browser("click", await reference("button", "打开 DSH 工作台"));
+  await browser("wait", "--text", "浏览器已拦截新标签页");
+  assert.equal(starts, 0);
+  await browser("eval", "window.open = window.savedOpen");
+  await browser("click", await reference("button", "打开 DSH 工作台"));
+  await browser("tab", "t2");
+  await browser("wait", "--text", "连接已恢复");
+  assert.equal(starts, 1);
+  assert.equal(launchAttempts, 2);
+  await browser("tab", "t1");
+  assert.equal((await browser("get", "url")).stdout.trim(), server.url.origin + "/workbench");
+  console.log("PASS blocked popup, explicit startup and a 425 retry preserve the original console tab");
 } catch (error) {
   console.error((await browser("snapshot").catch(() => ({ stdout: "" }))).stdout);
   throw error;

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Space, Spin } from "antd";
+import { ExportOutlined } from "@mothership/ui";
 import { useQueryClient, useQuery, useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { WorkbenchModelQuota } from "@mothership/models/web";
@@ -16,7 +17,12 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
   const [target, setTarget] = useState<string>();
   const [denied, setDenied] = useState<ApiError>();
   const access = useRef(new AbortController());
-  useEffect(() => () => access.current.abort(), []);
+  const launchTab = useRef<Window | null>(null);
+  function closeLaunchTab() {
+    launchTab.current?.close();
+    launchTab.current = null;
+  }
+  useEffect(() => () => { access.current.abort(); closeLaunchTab(); }, []);
   const [attempted, setAttempted] = useState<Set<string>>(new Set());
   const [issue, setIssue] = useState<string>();
   const [retries, setRetries] = useState(0);
@@ -27,6 +33,7 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     if (!(error instanceof ApiError) || ![401, 403, 404].includes(error.status)) return false;
     if (!access.current.signal.aborted) {
       access.current.abort();
+      closeLaunchTab();
       setDenied(error);
       setTarget(undefined);
       setWaiting(false);
@@ -56,6 +63,7 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
       }
     },
     refetchInterval: (query) => query.state.data?.operation || query.state.data?.state === "starting" ? 2500 : 10000,
+    refetchIntervalInBackground: !!target,
   });
   const command = useMutation({
     mutationFn: ({ id, signal }: { id: string; signal: AbortSignal }) => api<Workspace>(base + "/" + id + "/start", "POST", undefined, signal),
@@ -64,7 +72,7 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
       client.setQueryData(["mine", organizationId], result);
       return workspace.refetch();
     },
-    onError: (error, { signal }) => { if (!signal.aborted && !rejectAccess(error)) { setTarget(undefined); setIssue(error.message); } },
+    onError: (error, { signal }) => { if (!signal.aborted && !rejectAccess(error)) { closeLaunchTab(); setTarget(undefined); setIssue(error.message); } },
   });
   const connect = useMutation({
     mutationFn: ({ id, signal }: { id: string; signal: AbortSignal }) => api<{ url: string }>(base + "/" + id + "/connect", "POST",
@@ -72,15 +80,22 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     onError: (error, { id, signal }) => {
       if (signal.aborted || rejectAccess(error)) return;
       if (target === id && error instanceof ApiError && error.status === 425 && retries < 15) setWaiting(true);
-      else { setTarget(undefined); setIssue(error.message); }
+      else { closeLaunchTab(); setTarget(undefined); setIssue(error.message); }
     },
   });
   function handoff(id: string) {
     const signal = access.current.signal;
     if (!signal.aborted) connect.mutate({ id, signal }, { onSuccess: ({ url }) => {
       const current = client.getQueryData<Workspace | null>(["mine", organizationId]);
-      if (!signal.aborted && current?.id === id && current.state === "ready" && !current.operation && !current.retained && !expired(current))
-        location.assign(url);
+      if (signal.aborted || current?.id !== id || current.state !== "ready" || current.operation || current.retained || expired(current)) {
+        closeLaunchTab();
+      } else if (launchTab.current) {
+        if (!launchTab.current.closed) launchTab.current.location.replace(url);
+        launchTab.current = null;
+      } else if (reconnect) {
+        location.replace(url);
+      }
+      setTarget(undefined);
     } });
   }
   const item = denied ? null : workspace.data;
@@ -94,10 +109,18 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
   /** Records the member's explicit request before starting or waiting for their workspace. */
   const enter = () => {
     if (!item || access.current.signal.aborted) return;
+    if (launchTab.current && !launchTab.current.closed) { launchTab.current.focus(); return; }
+    // Reserve the tab during the click. Waiting for startup or a handoff ticket consumes browser user activation.
+    const tab = window.open("about:blank", "_blank");
+    if (!tab) { setIssue("浏览器已拦截新标签页，请允许弹出窗口后重试。"); return; }
+    tab.opener = null;
+    tab.document.title = "正在打开 DSH 工作台";
+    tab.document.body.textContent = "正在连接 DSH 工作台…";
+    launchTab.current = tab;
     setIssue(undefined);
     setRetries(0);
     setAttempted(new Set());
-    if (item && !item.operation && !["ready", "starting"].includes(item.state)) {
+    if (!item.operation && !["ready", "starting"].includes(item.state)) {
       // Begin the handoff only after the start result replaces the old stopped/retained row.
       setTarget(undefined);
       const signal = access.current.signal;
@@ -115,10 +138,11 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
   }, [waiting, item]);
   useEffect(() => {
     if (!target || command.isPending) return;
-    if (!item || item.id !== target || access.current.signal.aborted) { setTarget(undefined); return; }
-    if (item.error || expired(item) || (item.operation && item.operation !== "start")) { setTarget(undefined); return; }
+    if (!item || item.id !== target || access.current.signal.aborted || item.error || expired(item) ||
+        (item.operation && item.operation !== "start") || ["failed", "stopped", "expired"].includes(item.state) && !item.operation) {
+      closeLaunchTab(); setTarget(undefined); return;
+    }
     if (item.operation || item.retained) return;
-    if (["failed", "stopped", "expired"].includes(item.state)) { setTarget(undefined); return; }
     if (item.state !== "ready") return;
     const operation = item.id + ":" + item.state;
     if (attempted.has(operation)) return;
@@ -137,12 +161,12 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     const start = enterAfterStart ? enter : () => command.mutate({ id: item.id, signal: access.current.signal });
     if (item.retained && !item.operation) return <Button type="primary" onClick={start}>恢复工作台</Button>;
     if (item.state === "ready" && !item.operation)
-      return <Button type="primary" onClick={enterAfterStart ? enter : () => { setIssue(undefined); handoff(item.id); }}>进入 DSH 工作台</Button>;
+      return <Button type="primary" icon={<ExportOutlined aria-hidden="true"/>} iconPlacement="end" onClick={enter}>打开 DSH 工作台</Button>;
     if (item.operation === "start" || item.state === "starting") return <><Alert type="info" title="正在准备工作台"/>
-      {enterAfterStart && !target && <Button type="primary" onClick={enter}>进入 DSH 工作台</Button>}</>;
+      {enterAfterStart && !target && <Button type="primary" icon={<ExportOutlined aria-hidden="true"/>} iconPlacement="end" onClick={enter}>打开 DSH 工作台</Button>}</>;
     if (item.state === "stopping") return <Alert type="info" title="工作台正在停止"/>;
     return <Button type={enterAfterStart ? "primary" : "default"} onClick={start}>
-      {item.state === "failed" ? "重试启动" : enterAfterStart ? "进入 DSH 工作台" : "启动工作台"}</Button>;
+      {item.state === "failed" ? "重试启动" : enterAfterStart ? "打开 DSH 工作台" : "启动工作台"}</Button>;
   }
   const warning = item?.error && !item.operation && (item.state === "failed" && item.persistent && item.poolId);
   return <div className="workbench-stack">
