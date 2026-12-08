@@ -3,7 +3,7 @@ import { satisfies } from "semver";
 import { exports as resolveExports } from "resolve.exports";
 import type { PluginDependency } from "../../contracts";
 import type { ArchiveIndex, InspectionOptions } from "./inspection-types";
-import { reject } from "./inspection-types";
+import { PluginInspectionError, reject } from "./inspection-types";
 import { indexPackages, localFile, object, readJson, validVersion, type PackageInfo } from "./package-index";
 import { createModuleCheck } from "./module-closure";
 import { inspectPatch, PatchRows } from "./patch";
@@ -122,8 +122,14 @@ export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility
   if (!patches.length) reject("manifest");
   for (const target of patches) {
     const path = localFile(files, "", target);
-    inspectPatch(files, path, compatibility, rows, (name) => {
-      const local = packages.patchEntry(name);
+    inspectPatch(files, path, compatibility, rows, (name, diagnostic) => {
+      let local;
+      try { local = packages.patchEntry(name); }
+      catch (error) {
+        if (error instanceof PluginInspectionError && error.code === "open-dependency" && !error.diagnostic)
+          reject(error.code, path, diagnostic());
+        throw error;
+      }
       if (!local) return;
       entries.set(name, local);
       check(local.path);

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, stringify, visit, type YAMLMap } from "yaml";
-import { reject, type ArchiveIndex, type PluginCompatibility } from "./inspection-types";
+import { diagnosticAt, reject, type ArchiveIndex, type PluginCompatibility } from "./inspection-types";
+import type { PluginDiagnostic } from "../../diagnostics";
 
 interface Row {
   id?: string;
@@ -99,9 +100,10 @@ export function inspectPatch(
   path: string,
   compatibility: PluginCompatibility,
   rows: PatchRows,
-  inspectEntry: (specifier: string) => void,
+  inspectEntry: (specifier: string, diagnostic: () => PluginDiagnostic, id?: string) => void,
 ) {
-  const doc = parseDocument(files.get(path)!.bytes.toString("utf8"), {
+  const contents = files.get(path)!.bytes.toString("utf8");
+  const doc = parseDocument(contents, {
     version: "1.2",
     schema: "core",
     merge: false,
@@ -140,7 +142,10 @@ export function inspectPatch(
       const target: Row = { id, name, group, enabled: enabled(row, true), defaultEnabled: defaultEnabled(row, true), children: [], config, patch: path };
       if (indexed && id) rows.byId.set(id, target);
       next.siblings.push(target);
-      if (!(name === "cordis:group" && group)) inspectEntry(name);
+      if (!(name === "cordis:group" && group)) inspectEntry(name, () => {
+        const nameNode = row.get("name", true);
+        return diagnosticAt("invalid-patch-module", path, contents, isScalar(nameNode) ? nameNode.range?.[0] ?? 0 : 0, name);
+      }, id);
       if (group && config !== undefined && !isSeq(config)) rows.complete = false;
       if (group && isSeq(config))
         for (const value of [...config.items].reverse()) pending.push({ value, siblings: target.children });

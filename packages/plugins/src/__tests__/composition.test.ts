@@ -121,6 +121,33 @@ test("a final graph failure points to the original source-relative file for Agen
     diagnostic: expect.objectContaining({ file: "dist/host.mjs", rule: "missing-file" }) })]));
 });
 
+test("a composed patch entry refusal retains its exact rule and position through the public issue projection", async () => {
+  const built = await source("@local/reader", "reader", {
+    manifest: { dsh: { bundle: { patch: "./patch.json" } } },
+    files: { "patch.json": '[{ "insert": [\n  { "id": "driver", "name": "./dist/host.mjs" }\n] }]' },
+  });
+  const { composePluginBundle } = await api();
+  const failure = await composePluginBundle({ sources: [built], target }, options).catch(error => error);
+  expect(failure.issues).toEqual(expect.arrayContaining([expect.objectContaining({
+    scope: "source", projectId: "workspace/reader",
+    diagnostic: expect.objectContaining({ rule: "invalid-patch-module", file: "patch.json", reference: "./dist/host.mjs", line: 2, column: 29 }),
+  })]));
+});
+
+test("an unselected invalid entry does not prevent composing another valid component from the same source", async () => {
+  const built = await source("@local/reader", "mixed", { patch: JSON.stringify([{ insert: [
+    { id: "good", name: "@local/reader" }, { id: "bad", name: "./dist/host.mjs" },
+  ] }]) });
+  const { composePluginBundle, inspectCompositionSource } = await api();
+  expect((await inspectCompositionSource(built, options)).components.items.map(row => row.id)).toEqual(["good", "bad"]);
+  const valid = await composePluginBundle({ sources: [{ ...built, entryIds: ["good"] }], target }, options);
+  expect(valid.preview.components?.items.map(row => row.id)).toEqual(["good"]);
+  await expect(composePluginBundle({ sources: [{ ...built, entryIds: ["bad"] }], target }, options)).rejects.toMatchObject({
+    issues: [expect.objectContaining({ scope: "source", projectId: "workspace/mixed", packageName: "@local/reader",
+      diagnostic: expect.objectContaining({ rule: "invalid-patch-module", file: "cordis.patch.yml" }) })],
+  });
+});
+
 test("a consumer need not predeclare bundling when its dependency is supplied by another chosen source", async () => {
   const { inspectCompositionSource, composePluginBundle } = await api();
   const consumer = await source("@local/consumer", "consumer", { manifest: { dependencies: { "@local/provider": "1.0.0" } }, files: { "dist/host.mjs": "export * from '@local/provider';" } });
