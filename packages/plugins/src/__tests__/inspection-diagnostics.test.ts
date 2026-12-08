@@ -68,3 +68,14 @@ test("an unavailable browser ModuleLoader external is distinguished from a missi
     rule: "client-module-unavailable", file: "dist/client.js", reference: "notes",
   } });
 });
+
+test("a relative native patch entry identifies its exact patch location and remediation rule", async () => {
+  const error = await failure({
+    manifest: { exports: { ".": "./dist/host.mjs", "./host-driver": "./src/host-driver.js" }, dsh: { bundle: { patch: "./patch.json" } } },
+    files: { "src/host-driver.js": "export function apply(){}", "patch.json": '[{ "insert": [\n  { "id": "driver", "name": "./src/host-driver.js" }\n] }]' },
+    omit: ["dist/client.js"],
+  });
+  expect(error).toMatchObject({ code: "open-dependency", location: "patch.json", diagnostic: {
+    rule: "invalid-patch-module", file: "patch.json", line: 2, column: 29, reference: "./src/host-driver.js",
+  } });
+});

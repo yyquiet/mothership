@@ -1,6 +1,12 @@
 import { publicPluginLocation } from "./src/services/sensitive-path";
 
 const guidance = {
+  "invalid-patch-module": {
+    title: "原生 patch 的组件入口不符合分发要求",
+    reason: "组件的 name 不是当前分发检查支持的插件模块引用；相对文件路径、绝对路径和 URL 不能作为此处的组件入口。",
+    suggestions: ["在标出位置找到组件的 name，改为插件包名或 package.json 的 exports 已声明的公开子路径，例如 @scope/plugin/host-driver。",
+      "如尚未导出该入口，先在 package.json 的 exports 中将对应子路径指向已构建文件，再修改 patch 的 name。", "重新构建后重新检查完整 Bundle。"],
+  },
   "composition-root-name-conflict": {
     title: "整包包名与来源模块名相同",
     reason: "自动组合需要独立的整包包名，来源模块保留自己的名字与实际内容。",
@@ -102,6 +108,7 @@ export interface PluginDiagnostic {
 
 /** A user-facing explanation and a copyable task for the plugin author. */
 export interface PluginDiagnosticDescription {
+  rule: PluginDiagnosticRule;
   title: string;
   reason: string;
   location?: string;
@@ -144,7 +151,7 @@ export function describePluginDiagnostic(failure: unknown): PluginDiagnosticDesc
   const copyText = ["Mothership 插件投稿整改说明", "问题：" + info.title, "规则：" + diagnostic.rule,
     ...(location ? ["位置：" + location] : []), "原因：" + reason, "修复建议：",
     ...info.suggestions.map((text, index) => (index + 1) + ". " + text)].join("\n");
-  return { ...info, reason, location, reference: diagnostic.reference, copyText };
+  return { ...info, rule: diagnostic.rule, reason, location, reference: diagnostic.reference, copyText };
 }
 
 /** Safe source ownership and finite inspection guidance for one composition failure. */

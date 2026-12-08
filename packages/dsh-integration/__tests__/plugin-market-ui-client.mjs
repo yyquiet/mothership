@@ -4,6 +4,7 @@ import { AuthorForm } from "../image/plugins/views/author.mjs";
 import { Submissions } from "../image/plugins/views/submissions.mjs";
 import { Catalog } from "../image/plugins/views/catalog.mjs";
 import { InstalledActions } from "../image/plugins/views/installed.mjs";
+import { AuthorIssues } from "../image/plugins/views/author-issues.mjs";
 import { marketStyles } from "../image/plugins/styles.mjs";
 
 const parameters = new URLSearchParams(location.search);
@@ -127,6 +128,15 @@ const actions = {
 function PreviewAuthor(props) { return h(AuthorForm, { ...props, locale, remote }); }
 function App() {
   const [tab, setTab] = useState(parameters.get("tab") ?? "submissions");
+  if (tab === "diagnostics") {
+    const patchIssue = { scope: "source", code: "open-dependency", projectId: "installed/@mothership/dsh-peri", packageName: "@mothership/dsh-peri", packageVersion: "0.4.0",
+      diagnostic: { rule: "invalid-patch-module", file: "patch.json", line: 2, column: 29, reference: "./src/host-driver.js" } };
+    const loaderIssue = { scope: "source", code: "open-dependency", projectId: "installed/@local/file-preview-plus", packageName: "@local/file-preview-plus",
+      diagnostic: { rule: "unsupported-module-loader", file: "client.viewer.js", line: 5, column: 352 } };
+    const cases = { patch: [patchIssue], loader: [loaderIssue], multiple: [patchIssue, loaderIssue] };
+    return h("div", { className: "ms-plugin-market" }, h(AuthorIssues, { issues: cases[parameters.get("diagnostic")] ?? cases.patch,
+      context: { name: "Peri", packageName: "@mothership/dsh-peri", packageVersion: "0.4.0" }, recheck() {} }));
+  }
   if (tab === "installed") return h("div", null, h("h3", null, "原生插件详情 · 标签归属检查"),
     h(InstalledActions, { subject: { pkg: { name: preview.packageName } }, actions, connection }));
   return h("div", null,

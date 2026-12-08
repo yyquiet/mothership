@@ -26,6 +26,7 @@ export function AuthorDiagnostic({ value, busy, recheck, copyLabel = "复制诊�
   }
   return h("section", { className: "mp-diagnostic", role: "alert", "aria-label": "投稿检查未通过" },
     h("div", { className: "mp-diagnostic-title" }, h(ResourceIcon, { name: "info", size: 18 }), h("h3", null, value.title)),
+    value.rule && h("div", { className: "mp-diagnostic-meta" }, h("span", null, "规则"), h("code", null, value.rule)),
     value.location && h("div", { className: "mp-diagnostic-meta" }, h("span", null, "位置"), h("code", null, value.location)),
     h("p", null, value.reason),
     h("strong", { className: "mp-diagnostic-label" }, "修复建议"),

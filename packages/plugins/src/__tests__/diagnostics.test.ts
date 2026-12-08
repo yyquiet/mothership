@@ -40,3 +40,12 @@ test("an invalid extra bundled entry gives deletion guidance instead of claiming
   expect(result?.suggestions.join(" ")).toContain("删除");
   expect(result?.title).not.toContain("缺少");
 });
+
+test("patch entry guidance names the unsupported reference and the exports-based correction without exposing unsafe paths", () => {
+  const description = describePluginDiagnostic({ diagnostic: { rule: "invalid-patch-module", file: "patch.json", line: 4, column: 15, reference: "./src/host-driver.js" } });
+  for (const text of ["规则：invalid-patch-module", "位置：patch.json:4:15", "./src/host-driver.js", "exports", "name"])
+    expect(description?.copyText).toContain(text);
+  const unsafe = describePluginDiagnostic({ diagnostic: { rule: "invalid-patch-module", file: "/data/home/private.patch", reference: "https://private.invalid/?token=secret" } });
+  expect(unsafe?.copyText).not.toContain("private");
+  expect(unsafe?.copyText).not.toContain("secret");
+});

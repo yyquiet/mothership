@@ -70,10 +70,18 @@ async function blueprint(input: CompositionSourceInput, options: InspectionOptio
   const paths = Array.isArray(bundle.patch) ? bundle.patch : [bundle.patch];
   if (!paths.length) reject("manifest");
   const rows = new PatchRows(options.compatibility), operations: Operation[] = [];
+  // Retain original positions privately; unselected invalid entries must not block valid components.
+  const invalidEntries = new Map<string, () => PluginDiagnostic>();
   let dynamic = false, whole = false;
   for (const target of paths) {
     const path = localFile(archive.files, "", target);
-    inspectPatch(archive.files, path, options.compatibility, rows, () => {});
+    inspectPatch(archive.files, path, options.compatibility, rows, (name, diagnostic, id) => {
+      try { packages.patchEntry(name); }
+      catch (error) {
+        if (!(error instanceof PluginInspectionError)) throw error;
+        if (id && error.code === "open-dependency" && !error.diagnostic) invalidEntries.set(id, diagnostic);
+      }
+    });
     const doc = parseDocument(archive.files.get(path)!.bytes.toString("utf8"), { version: "1.2", schema: "core", merge: false,
       customTags: [{ tag: "tag:yaml.org,2002:js", resolve: (value: string) => value }] });
     if (doc.errors.length || doc.warnings.length) reject("manifest");
@@ -95,7 +103,7 @@ async function blueprint(input: CompositionSourceInput, options: InspectionOptio
   const selectionMode = dynamic || !rows.complete ? "unsupported" : whole || !items.length ? "whole" : "entries";
   const preview: CompositionSourcePreview = { projectId: input.projectId, name: root.name, packageName: root.name, packageVersion: root.version,
     sha256: archive.sha256, components: { complete: rows.complete, items }, selectionMode };
-  return { ...archive, packages, root, operations, preview };
+  return { ...archive, packages, root, operations, preview, invalidEntries };
 }
 
 /** Returns selectable native entries and safe source facts; success here is not approval of the full distribution. */
@@ -108,15 +116,26 @@ function selectedOperations(source: Awaited<ReturnType<typeof blueprint>>, selec
   const all = source.preview.components.items.map(row => row.id!), wanted = selection === undefined ? all : selection;
   if (!Array.isArray(wanted) || new Set(wanted).size !== wanted.length || wanted.some(id => !all.includes(id)) || (all.length > 0 && !wanted.length)) reject("manifest");
   if (source.preview.selectionMode === "whole" && wanted.length !== all.length) fail("composition-unsupported", [source.preview.projectId]);
-  if (source.preview.selectionMode === "whole") return { operations: source.operations, ids: wanted };
+  const validate = (id: unknown) => {
+    const diagnostic = typeof id === "string" ? source.invalidEntries.get(id)?.() : undefined;
+    if (diagnostic) reject("open-dependency", diagnostic.file, diagnostic);
+  };
+  if (source.preview.selectionMode === "whole") {
+    for (const id of source.invalidEntries.keys()) validate(id);
+    return { operations: source.operations, ids: wanted };
+  }
   const selected = new Set(wanted);
   const prune = (row: unknown): Operation | undefined => {
     const data = object(row);
     if (data.group === true && Array.isArray(data.config)) {
       const children = data.config.map(prune).filter((child): child is Operation => !!child);
-      return children.length ? { ...data, config: children } : undefined;
+      if (!children.length) return;
+      validate(data.id);
+      return { ...data, config: children };
     }
-    return typeof data.id === "string" && selected.has(data.id) ? data : undefined;
+    if (typeof data.id !== "string" || !selected.has(data.id)) return;
+    validate(data.id);
+    return data;
   };
   return { operations: source.operations.flatMap(operation => {
     const children = (operation.insert as unknown[]).map(prune).filter((child): child is Operation => !!child);
@@ -133,26 +152,28 @@ export async function composePluginBundle(input: CompositionInput, options: Insp
     (input.target.description !== undefined && (typeof input.target.description !== "string" || input.target.description.length > 4000))) reject("manifest");
   if (new Set(input.sources.map(source => source.projectId)).size !== input.sources.length) reject("manifest");
   if (input.sources.reduce((sum, source) => sum + (source.bytes?.byteLength ?? limits.compressedBytes + 1), 0) > limits.compressedBytes) reject("archive-limit");
-  const sources: Awaited<ReturnType<typeof blueprint>>[] = [], issues: CompositionIssue[] = [];
+  const sources: (Awaited<ReturnType<typeof blueprint>> & { selected: ReturnType<typeof selectedOperations> })[] = [], issues: CompositionIssue[] = [];
   let total = 0, count = 0;
   for (const source of input.sources) {
     check(options);
+    let parsed: Awaited<ReturnType<typeof blueprint>> | undefined;
     try {
-      const parsed = await blueprint(source, options);
+      parsed = await blueprint(source, options);
       total += parsed.unpackedBytes; count += parsed.files.size;
       if (total > limits.unpackedBytes || count > limits.files) reject("archive-limit");
-      sources.push(parsed);
+      sources.push({ ...parsed, selected: selectedOperations(parsed, source.entryIds) });
     } catch (error) {
       options.signal?.throwIfAborted();
       if (!(error instanceof PluginInspectionError)) throw error;
-      issues.push({ scope: "source", projectId: source.projectId, code: error.code, location: error.location, diagnostic: error.diagnostic });
+      issues.push({ scope: "source", projectId: source.projectId, packageName: parsed?.root.name, packageVersion: parsed?.root.version,
+        code: error.code, location: error.location, diagnostic: error.diagnostic });
     }
   }
   if (issues.length) throw new PluginCompositionError(issues);
   const files: ArchiveIndex = new Map(), signatures = new Map<string, { signature: string; project: string }>();
   const names = new Map<string, string>(), pins = new Map<string, PluginDependency>(), operations: Operation[] = [], recipe: PluginCompositionSource[] = [];
   const overrides = new Map<string, { value: string; project: string }>();
-  for (const [index, source] of sources.entries()) {
+  for (const source of sources) {
     const project = source.preview.projectId;
     for (const pkg of source.packages.packages.values()) {
       if (pkg.name === input.target.packageName) fail("composition-root-name-conflict", [project], "open-dependency", "package.json");
@@ -170,7 +191,7 @@ export async function composePluginBundle(input: CompositionInput, options: Insp
         pins.set(pin.resourceId, pin);
       }
     }
-    const selected = selectedOperations(source, input.sources[index]!.entryIds);
+    const selected = source.selected;
     for (const operation of selected.operations) {
       if (!Array.isArray(operation.insert) && typeof operation.id === "string") {
         const value = JSON.stringify(operation), previous = overrides.get(operation.id);
