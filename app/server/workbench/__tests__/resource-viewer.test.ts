@@ -3,15 +3,17 @@ import type { Actor } from "@mothership/identity";
 import { createDshResourceViewer } from "@mothership/dsh-integration";
 import type { ResourceScope } from "@mothership/publications";
 import { createWorkbench } from "../gateway";
+import { dshResourceBindingHeader, dshWorkbenchRestartPath } from "@mothership/dsh-integration/contracts";
 
 type Context = { actor: Actor; scope: ResourceScope; workspaceId: string };
 
 /** Uses real HTTP handoff cookies while keeping the external Cluster behind a local fixture. */
-async function fixture(viewer?: (request: Request, context: Context) => Promise<Response>) {
+async function fixture(viewer?: (request: Request, context: Context) => Promise<Response>, restartDsh?: () => Promise<Response>) {
   const workspaceId = crypto.randomUUID(), organizationId = crypto.randomUUID(), memberId = crypto.randomUUID();
   let revoked = false, identityDown = false, restarting = false, instanceId = crypto.randomUUID();
   const cluster = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname.endsWith("/__mothership/ready")) return new Response(null, { status: 204 });
+    if (new URL(request.url).pathname.endsWith("/__mothership/restart") && request.method === "POST" && restartDsh) return restartDsh();
     // Resource viewing must not wait for an upstream DSH login exchange.
     return new Response("DSH session unavailable", { status: 503 });
   } });
@@ -72,6 +74,41 @@ test("a reserved viewer path is never forwarded when the viewer is not configure
   await using app = await fixture();
   expect((await app.request()).status).toBe(404);
   expect((await app.request("/_mothership/unknown")).status).toBe(404);
+});
+
+test("member restart requires the current same-origin owner and instance, coalesces concurrent clicks and releases failures", async () => {
+  let calls = 0;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await using app = await fixture(async () => Response.json({}), async () => {
+    calls++;
+    entered.resolve();
+    await release.promise;
+    return new Response(null, { status: calls === 1 ? 502 : 202 });
+  });
+  const path = dshWorkbenchRestartPath;
+  const tag = (await app.request("/_mothership/resources/account")).headers.get(dshResourceBindingHeader)!;
+  const submit = (headers: Record<string, string> = {}) => app.request(path, {
+    method: "POST", headers: { [dshResourceBindingHeader]: tag, ...headers },
+  });
+  expect((await app.request(path)).status).toBe(405);
+  expect((await app.request(path, { method: "POST" })).status).toBe(401);
+  expect((await submit({ Origin: "https://elsewhere.test" })).status).toBe(403);
+  expect((await submit({ Cookie: "mothership-workbench=foreign" })).status).toBe(401);
+  expect(calls).toBe(0);
+  const first = submit();
+  await entered.promise;
+  try {
+    expect((await submit()).status).toBe(409);
+    expect(calls).toBe(1);
+  } finally { release.resolve(); }
+  expect((await first).status).toBe(503);
+  expect((await submit()).status).toBe(204);
+  app.replaceInstance();
+  expect((await submit()).status).toBe(401);
+  app.revoke();
+  expect((await submit()).status).toBe(401);
+  expect(calls).toBe(2);
 });
 
 test("resource preference mutations require a same-origin request bound to the original workspace view", async () => {

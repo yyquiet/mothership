@@ -2,7 +2,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { PluginWorkspaceIdentity } from "@mothership/plugins/contracts";
 import type { ServerWebSocket } from "bun";
 import { Elysia, t } from "elysia";
-import { dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceBindingHeader, dshResourceViewerPath, dshUsageRequestTimeoutMs, dshWorkbenchConnectionPath, dshWorkbenchContextKey, workbenchReturnPath } from "@mothership/dsh-integration/contracts";
+import { dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceBindingHeader, dshResourceViewerPath, dshUsageRequestTimeoutMs, dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchRestartPath, workbenchReturnPath } from "@mothership/dsh-integration/contracts";
 import type { DshViewerContext } from "@mothership/dsh-integration";
 import { IdentityError, type Actor, type createIdentityModule } from "@mothership/identity";
 import type { ResourceScope } from "@mothership/publications";
@@ -52,6 +52,7 @@ export function createWorkbench(options: {
   const { identity, workspaces, cluster, domain, port, secure } = options;
   const sessions = createWorkbenchSessions();
   const opened = new Set<Socket>();
+  const restarting = new Set<string>();
   const dshCookies = new Map<string, { instance: string; cookie: string; expires: number }>();
   const external = (workspaceId: string) => new URL(`${secure ? "https" : "http"}://${workspaceId}.${domain}${port ? ":" + port : ""}`);
   const workspacePath = "/api/organizations/:organizationId/sandboxes/:id";
@@ -64,6 +65,30 @@ export function createWorkbench(options: {
   const sendRelay = (target: Target, path: string, method: string, timeout: number) => fetch(upstreamUrl(target, path), {
     headers: clusterHeaders(target), method, redirect: "error", signal: AbortSignal.timeout(timeout),
   });
+  /** Serialize member requests through native readiness so another tab cannot interrupt the new Host during startup. */
+  async function restartDsh(target: Target) {
+    const busy = () => viewerError(409, "DSH 正在重启，请稍候。");
+    if (restarting.has(target.instanceId)) return busy();
+    restarting.add(target.instanceId);
+    try {
+      const response = await sendRelay(target, "/__mothership/restart", "POST", 15_000);
+      if (response.status === 409) return busy();
+      if (response.status !== 202) return viewerError(503, "无法重启 DSH，请检查工作台连接。");
+      // The sandbox id survives a process restart, but the old native Web login may no longer work.
+      for (const [ticket, entry] of dshCookies) if (entry.instance === target.instanceId) dshCookies.delete(ticket);
+      const deadline = Date.now() + 30_000;
+      do {
+        const ready = await sendRelay(target, "/__mothership/ready", "GET", 3000).catch(() => null);
+        if (ready?.status === 204) return new Response(null, { status: 204 });
+        await Bun.sleep(500);
+      } while (Date.now() < deadline);
+      return viewerError(504, "已发起重启，DSH 尚未就绪。请稍后重新连接工作台。");
+    } catch {
+      return viewerError(503, "未能确认 DSH 重启结果，请重新连接工作台查看。");
+    } finally {
+      restarting.delete(target.instanceId);
+    }
+  }
   const plugin = new Elysia({ name: "mothership.workbench" })
     .onError(({ error, status }) => {
       if (error instanceof WorkspaceError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
@@ -213,7 +238,7 @@ export function createWorkbench(options: {
           const session = key ? sessions.read(key, workspaceId) : null;
           if (!session) return null;
           const actor = await identity.actor(new Headers({ cookie: session.identityCookie }));
-          if (!actor) return null;
+          if (!actor || actor.userId !== session.userId) return null;
           const lookupTarget = workspaces.ownedTarget(actor, session.organizationId, workspaceId);
           const target = await (tolerateTargetErrors ? lookupTarget.catch(() => null) : lookupTarget);
           return target ? { actor, target, scope: { organizationId: session.organizationId, memberId: target.memberId }, workspaceId } : null;
@@ -239,7 +264,9 @@ export function createWorkbench(options: {
         if (url.pathname.startsWith("/_mothership/")) {
           const isPlugin = url.pathname.startsWith(pluginBrowserPath + "/") && !!options.plugins;
           const isViewer = url.pathname.startsWith(dshResourceViewerPath + "/") && !!options.viewer;
-          if (!isPlugin && !isViewer) return viewerError(404, "找不到工作台接口。");
+          const isRestart = url.pathname === dshWorkbenchRestartPath;
+          if (!isPlugin && !isViewer && !isRestart) return viewerError(404, "找不到工作台接口。");
+          if (isRestart && request.method !== "POST") return viewerError(405, "重启 DSH 需要 POST 请求。");
           if (isViewer && request.method !== "GET" && !(request.method === "PATCH" &&
               /^\/_mothership\/resources\/items\/[\da-f-]+\/preference$/i.test(url.pathname)))
             return viewerError(405, "资源请求方法无效。");
@@ -256,8 +283,15 @@ export function createWorkbench(options: {
             const scopeTag = pluginBinding(binding);
             const bindingHeader = isPlugin ? pluginBrowserBindingHeader : dshResourceBindingHeader;
             const expected = request.headers.get(bindingHeader);
-            if ((expected !== null || isViewer && request.method !== "GET") && expected !== scopeTag)
+            if ((expected !== null || isRestart || isViewer && request.method !== "GET") && expected !== scopeTag)
               return viewerError(401, "工作台身份已变化，请重新打开页面。");
+            if (isRestart) {
+              server.timeout(request, 60);
+              const result = await restartDsh(context.target);
+              if (!await verifyBinding(binding, () => sessions.read(key, workspaceId)))
+                return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
+              return viewerResponse(result);
+            }
             const response = isPlugin ? await options.plugins!.browser(request, {
               identity: binding,
               verify: connection => verifyBinding(binding, () => sessions.read(key, workspaceId), connection),
@@ -277,7 +311,7 @@ export function createWorkbench(options: {
           } catch (error) {
             if ((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status))
               return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
-            return viewerError(503, "资源查询暂时不可用，请稍后重试。");
+            return viewerError(503, isRestart ? "暂时无法核实工作台状态，请稍后重新进入工作台。" : "资源查询暂时不可用，请稍后重试。");
           }
         }
         if (url.searchParams.has("token")) return new Response("Not found", { status: 404 });

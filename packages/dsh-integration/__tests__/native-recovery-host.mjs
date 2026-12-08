@@ -37,7 +37,10 @@ const server = createServer(async (request, response) => {
     response.writeHead(upstream.status, Object.fromEntries([...upstream.headers].filter(([name]) => !["content-encoding", "content-length", "transfer-encoding", "connection"].includes(name))));
     if (upstream.body) for await (const chunk of upstream.body) response.write(chunk);
     response.end();
-  } catch { response.writeHead(502).end(); }
+  } catch {
+    // A DSH restart ends active event streams after their HTTP headers have already been forwarded.
+    if (response.headersSent) response.destroy(); else response.writeHead(502).end();
+  }
 });
 const clients = new WebSocketServer({ noServer: true, maxPayload: 100 * 1024 * 1024 });
 server.on("upgrade", (request, socket, head) => {

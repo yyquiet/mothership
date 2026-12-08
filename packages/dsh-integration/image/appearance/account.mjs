@@ -1,4 +1,4 @@
-import { dshResourceViewerPath } from "../../contracts.ts";
+import { dshResourceBindingHeader, dshResourceViewerPath } from "../../contracts.ts";
 
 /** Keeps the gateway-bound account in memory; a newer read or disposal invalidates older responses. */
 export function createWorkbenchAccount(fetcher = fetch) {
@@ -31,7 +31,9 @@ export function createWorkbenchAccount(fetcher = fetch) {
         const data = await response.json();
         if (!data || !["name", "email", "organizationName"].every(key => typeof data[key] === "string"))
           throw new Error("Invalid workbench account");
-        if (!current.signal.aborted) publish({ name: data.name, email: data.email, organizationName: data.organizationName });
+        const binding = response.headers.get(dshResourceBindingHeader);
+        if (!current.signal.aborted) publish({ name: data.name, email: data.email, organizationName: data.organizationName,
+          ...(binding && { binding }) });
       } catch {
         if (!current.signal.aborted) publish(null);
       }

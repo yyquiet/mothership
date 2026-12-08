@@ -3,6 +3,7 @@ import { brandMarkPaths, brandIconUrl } from "@mothership/ui/brand";
 import { appearanceCss, bootMarker, packageId, tokens } from "./palette.mjs";
 import { createWorkbenchAccount, decorateDocumentTitle } from "./account.mjs";
 import { installWorkbenchConnection } from "./connection.mjs";
+import { RestartAction } from "./restart.mjs";
 import { dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchReconnectEvent, readWorkbenchContext, workbenchReconnectUrl } from "../../contracts.ts";
 
 export const inject = ["slots", "theme", "connection"];
@@ -145,4 +146,6 @@ export function apply(ctx) {
 
   ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register({ name: "sidebar.footer.action", id: packageId },
     ({ wide }) => h(AccountLink, { account, wide, consoleUrl })));
+  ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register({ name: "sidebar.footer.action", id: packageId + ":restart" },
+    ({ wide }) => h(RestartAction, { wide, account })));
 }

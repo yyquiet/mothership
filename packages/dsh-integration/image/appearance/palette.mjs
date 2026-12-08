@@ -97,7 +97,13 @@ html[data-mothership-appearance] [data-slot="sidebar.brand.name"] { color: var(-
 .ms-dsh-console-link:hover { color: var(--ms-on-forest); background: var(--ms-forest-raised); }
 .ms-dsh-console-link:focus-visible { outline: 2px solid var(--ms-accent); outline-offset: 2px; }
 .ms-dsh-recovery { min-width: 0; }
-.ms-dsh-recovery button { border: 0; background: transparent; width: 100%; text-align: left; cursor: pointer; font-family: inherit; }
+.ms-dsh-recovery button, .ms-dsh-restart { border: 0; background: transparent; width: 100%; text-align: left; cursor: pointer; font-family: inherit; }
+.ms-dsh-restart:disabled, .ms-dsh-restart-actions button:disabled { opacity: .55; cursor: default; }
+.ms-dsh-restart-dialog { box-sizing: border-box; width: min(360px, calc(100vw - 32px)); margin: auto; padding: 20px; border: 1px solid var(--ms-border); border-radius: 12px; background: var(--ms-surface); color: var(--ms-ink); font: 14px/1.5 var(--ms-font); }
+.ms-dsh-restart-dialog p { margin: 10px 0; overflow-wrap: anywhere; }
+.ms-dsh-restart-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.ms-dsh-restart-actions button { padding: 6px 12px; border: 1px solid var(--ms-border); border-radius: 8px; background: var(--ms-surface); color: var(--ms-ink); cursor: pointer; }
+.ms-dsh-restart-actions button:nth-child(2) { background: var(--ms-brand); color: var(--ms-on-brand); }
 .ms-dsh-recovery-status { display: block; padding: 4px 8px; color: var(--ms-muted-on-forest); font-size: 12px; overflow-wrap: anywhere; }
 `;
 

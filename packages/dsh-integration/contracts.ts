@@ -102,6 +102,8 @@ export const dshPluginInstallMethod = "mothershipPluginInstall/invoke";
 
 /** Browser-only identity probe; no runtime or upstream credentials are returned. */
 export const dshWorkbenchConnectionPath = "/_mothership/connection";
+/** Restarts only the native DSH process in the member's current sandbox. */
+export const dshWorkbenchRestartPath = "/_mothership/restart";
 /** Requests an explicit control-plane handoff from independently mounted DSH panels. */
 export const dshWorkbenchReconnectEvent = "mothership:workbench-reconnect";
 /** Public handoff hints live only in the current workspace tab; they never authorize a request. */

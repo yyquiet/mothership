@@ -76,6 +76,25 @@ try {
   await browser("wait", "--text", "预览版说明");
   await until(nativeReady, "native recovery contribution and initial readiness");
   await until(() => evaluate('document.querySelector(".ms-dsh-account-name")?.textContent === "恢复测试成员"'), "bound account");
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await browser("set", "viewport", String(width), String(height));
+    if (width < 500) {
+      await browser("click", "[data-sidebar-opener]");
+      await evaluate('Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished)).then(() => true)');
+    }
+    await until(nativeReady, "native layout and onboarding settled");
+    await browser("find", "role", "button", "click", "--name", "重启 DSH", "--exact");
+    await until(() => evaluate('(() => { const r = document.querySelector(".ms-dsh-restart-dialog[open]")?.getBoundingClientRect(); return !!r && r.width > 0 && r.left >= 0 && r.right <= innerWidth; })()'), "restart confirmation fits viewport " + width, 5000);
+    await browser("screenshot", join(output, `restart-${width}.png`));
+    await browser("find", "role", "button", "click", "--name", "取消", "--exact");
+  }
+  await browser("set", "viewport", "1440", "900");
+  await evaluate('window.__beforeRestart = true; history.replaceState(null, "", "#restart-return")');
+  await browser("find", "role", "button", "click", "--name", "重启 DSH", "--exact");
+  await browser("find", "role", "button", "click", "--name", "确认重启", "--exact");
+  await until(() => evaluate('!window.__beforeRestart && location.hash === "#restart-return" && !!document.querySelector(".ms-dsh-restart:not(:disabled)")'), "fresh native page after member DSH restart", 60_000);
+  await until(nativeReady, "new native Host connected");
+  console.log("PASS member restart, ready Host and reloaded native client on the original URL");
   assert(await evaluate('!document.querySelector(".ms-dsh-recovery button")'), "healthy connections have no manual reconnect action");
   await evaluate('window.__recoveryProbe="same-page";history.replaceState(null,"",location.pathname+"#recovery-return")');
   await control(true);
