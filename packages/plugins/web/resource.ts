@@ -1,7 +1,7 @@
 import type { SystemResourceEntry, SystemVersion } from "@mothership/publications/contracts";
 import type { BrowserApi } from "@mothership/ui";
 import type {
-  PluginApprovalInput, PluginApprovalReply, PluginDefinition, PluginFilePreview, PluginRejectionInput, PluginRejectionReply, PluginSubmission,
+  PluginApprovalInput, PluginApprovalReply, PluginDefinition, PluginFilePreview, PluginRejectionInput, PluginRejectionReply, PluginSubmission, PluginSourceCode,
 } from "../contracts";
 
 /** Platform management resource and immutable release DTOs. */
@@ -67,5 +67,7 @@ export function pluginAdminApi(api: BrowserApi) {
     },
     file: (target: PluginFileTarget, path: string, signal?: AbortSignal) => api<PluginFilePreview>(filePath(target, path), "GET", undefined, signal),
     download: (target: PluginFileTarget, path: string) => api.raw(`${filePath(target, path)}&download=1`),
+    sourceCode: (resourceId: string, versionId: string, signal?: AbortSignal) =>
+      api<PluginSourceCode[]>(`${pluginPath}/${resourceId}/versions/${versionId}/source-code`, "GET", undefined, signal),
   };
 }

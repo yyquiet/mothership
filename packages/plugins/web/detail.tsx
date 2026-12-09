@@ -6,7 +6,8 @@ import { useState, useRef, useLayoutEffect, type ReactNode } from "react";
 import { OrganizationScope, SystemResourceDrawer } from "@mothership/publications/web";
 import { TableDateTime, type BrowserApi } from "@mothership/ui";
 import { PluginFiles } from "./files";
-import { currentPluginVersion, type PluginEntry, type PluginVersion } from "./resource";
+import { currentPluginVersion, pluginAdminApi, type PluginEntry, type PluginVersion } from "./resource";
+import { PluginSourceCodeView } from "./source-code";
 
 const receiptStatus = {
   running: "运行中", disabled: "已停用", missing: "未安装", failed: "失败",
@@ -25,11 +26,19 @@ export function PluginPublicationStatus({ entry }: { entry: PluginEntry }) {
 function VersionFiles({ api, entry, version, initialPath }: { api: BrowserApi; entry: PluginEntry; version: PluginVersion; initialPath?: string }) {
   const [tab, setTab] = useState(initialPath ? "files" : "components");
   const [path, setPath] = useState<string | undefined>(initialPath);
+  const sources = useQuery({
+    queryKey: ["/api/plugins", entry.id, version.id, "source-code"],
+    enabled: tab === "source-code",
+    queryFn: ({ signal }) => pluginAdminApi(api).sourceCode(entry.id, version.id, signal),
+  });
   return <div className="plugin-version-content">
     <Typography.Text strong>v{version.definition.packageVersion} · 冻结内容</Typography.Text>
     <Tabs aria-label={`v${version.definition.packageVersion} 版本内容`} activeKey={tab} onChange={setTab} items={[
       { key: "components", label: "包含组件", children: <PluginComponentsView definition={version.definition} onFile={file => { setPath(file); setTab("files"); }}/> },
       { key: "files", label: "包内文件", children: <PluginFiles api={api} files={version.definition.files} target={{ resourceId: entry.id, versionId: version.id }} packageVersion={version.definition.packageVersion} path={path} onSelect={setPath}/> },
+      { key: "source-code", label: "源码来源", children: sources.isError
+        ? <Alert type="error" title="源码来源读取失败" action={<Button onClick={() => void sources.refetch()}>重试</Button>}/>
+        : sources.isPending ? <Typography.Text>正在读取源码来源…</Typography.Text> : <PluginSourceCodeView sources={sources.data}/> },
     ]}/>
   </div>;
 }

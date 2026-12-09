@@ -7,7 +7,7 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
     packageVersion: preview.packageVersion,
     sha256: preview.sha256,
     size: preview.size,
-    ...fields,
+    ...structuredClone(fields),
   };
   let stage = "创建上传意图";
   let id,

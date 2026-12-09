@@ -58,3 +58,10 @@ test("author submission projection retains private source metadata outside its p
   expect(result.sourceCode).toEqual([source()]);
   expect(result.definition).not.toHaveProperty("sourceCode");
 });
+
+test("source notices retain dirty-worktree warnings alongside an already pushed commit", () => {
+  expect(typeof api.pluginSourceNotices).toBe("function");
+  const notices = api.pluginSourceNotices(source({ worktree: "dirty", push: "pushed" }));
+  expect(notices.map((row: any) => row.state)).toEqual(["dirty", "pushed"]);
+  expect(api.pluginSourceNotices(source({ git: "not-installed" })).map((row: any) => row.state)).toEqual(["not-installed"]);
+});

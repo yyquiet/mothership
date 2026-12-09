@@ -216,3 +216,14 @@ test("an uncertain hidden operation keeps the original attempt and only a verifi
   expect((await settleHiddenAuthorAttempt(draft, x.flow)).submissionId).toBe(x.submissionId);
   expect(draft).toEqual({});
 });
+
+test("a confirmed intent freezes source metadata independently of later Git refreshes", async () => {
+  const { createSubmissionAttempt } = await import("../image/plugins/author-attempt.mjs");
+  const sources = [{ projectId: "workspace/one", commit: "a".repeat(40), push: "not-pushed" }];
+  let sent;
+  const flow = createSubmissionAttempt({ preview: { packageName: "one", packageVersion: "1.0.0" }, fields: { name: "One", sourceCode: sources },
+    api: { intent: async body => { sent = body; return { id: "intent", token: "token" }; }, uploadStatus: async () => ({ status: "ready", submissionId: "frozen" }) }, remote() { throw Error("unexpected upload"); } });
+  sources[0].commit = "b".repeat(40); sources[0].push = "pushed";
+  await flow.run();
+  expect(sent.sourceCode).toEqual([{ projectId: "workspace/one", commit: "a".repeat(40), push: "not-pushed" }]);
+});

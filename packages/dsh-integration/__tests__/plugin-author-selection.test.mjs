@@ -18,6 +18,7 @@ function markup(selectionMode, count, selected = false, busy = false) {
     sources: { source: { packageName: "@team/source", packageVersion: "1.0.0", selectionMode, components: { complete: true, items } } },
     selection: selected ? { source: items.map(item => item.id) } : {}, sourceSearch: "", displayName: row => row.name,
     missing: [], issues: [], chosen: null, busy, toggleSource() {},
+    discovery: { view: "installed" }, sourceCode: [],
   }));
 }
 

@@ -8,6 +8,7 @@ import { TableDateTime, WorkDrawer, usePageLeaveGuard, type BrowserApi } from "@
 import type { PluginDefinition, PluginSubmission } from "../contracts";
 import { formatPluginBytes, PluginFileDiff, PluginFiles } from "./files";
 import { currentPluginVersion, pluginAdminApi, submissionsPath, type PluginReview } from "./resource";
+import { PluginSourceCodeView } from "./source-code";
 
 const submissionStatus = {
   pending: { text: "待审核", color: "warning" },
@@ -128,6 +129,7 @@ function ReviewTabs({ api, review, author, organization }: {
       { key: "files", label: "包内文件", children: <PluginFiles api={api} files={definition.files} target={{ submissionId: submission.id }}
         packageVersion={submission.packageVersion} path={path} onSelect={setPath}/> },
       { key: "dependencies", label: "依赖与兼容", children: <PluginDependencies definition={definition}/> },
+      { key: "source-code", label: "源码来源", children: <PluginSourceCodeView sources={submission.sourceCode}/> },
     ]}/>
   </>;
 }

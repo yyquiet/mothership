@@ -19,6 +19,32 @@ export function sourceDirectoryLabel(value: string | null): string {
   return value === "." ? "仓库根目录" : value || "未识别";
 }
 
+/** Produces independent informational states, never a distribution or authorization decision. */
+export function pluginSourceNotices(source: PluginSourceCode): { state: string; label: string; kind: "default" | "warning" | "success"; detail: string }[] {
+  const base = {
+    "not-installed": ["未安装 Git", "Git 由开发者按需安装，不影响本次投稿。"],
+    "not-repository": ["未关联 Git", "没有识别到本地 Git 仓库，可继续投稿。"],
+    unreadable: ["Git 信息未能读取", "未能完成本次读取，可重试或继续投稿。"],
+    declared: ["仅有仓库声明", "地址来自包内声明，未定位到完整源码项目或验证提交。"],
+  } as const;
+  if (source.git !== "available") {
+    const [label, detail] = base[source.git];
+    return [{ state: source.git, label, detail, kind: source.git === "unreadable" ? "warning" : "default" }];
+  }
+  const result: ReturnType<typeof pluginSourceNotices> = [];
+  if (source.worktree === "dirty") result.push({ state: "dirty", label: "仓库有未提交改动", kind: "warning", detail: "当前 commit 可能无法完整还原工作区源码，建议提交并推送；仍可继续投稿。" });
+  else if (source.worktree === "unknown") result.push({ state: "unknown", label: "工作区状态未验证", kind: "warning", detail: "未确认是否还有未提交改动，可继续投稿。" });
+  const push = {
+    pushed: ["当前提交已推送", "已在选定远端分支历史中确认当前提交。", "success"],
+    "not-pushed": ["当前提交未推送", "建议先推送到远端，也可以继续投稿。", "warning"],
+    unverified: ["远端状态未验证", "网络、权限或提交历史不足，不能据此判为未推送；可重试或继续。", "warning"],
+    "not-configured": ["未配置远端", "可自行配置远端仓库，也可以继续投稿。", "default"],
+  } as const;
+  const [label, detail, kind] = push[source.push];
+  result.push({ state: source.push, label, detail, kind });
+  return result;
+}
+
 const cleanText = (v: unknown, length: number): v is string => typeof v === "string" && v.length <= length && !/[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(v);
 const choices = <T extends string>(value: unknown, allowed: readonly T[]): value is T => allowed.includes(value as T);
 const invalid = (): never => { throw new TypeError("invalid-source-code"); };
