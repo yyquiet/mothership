@@ -41,4 +41,3 @@ export function AuthorDirectoryPicker({ remote, selectedId, close, choose }) {
           !listing.entries.length && h(Empty, { title: "没有下级目录" }, "可以直接选择当前目录。")),
     listing?.partial && h("p", { className: "mp-help" }, "已显示部分目录，达到本次读取上限。请选择更小范围继续。"));
 }
-

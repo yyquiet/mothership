@@ -33,4 +33,3 @@ export function SourceCodePanel({ sources = [], refreshing, refresh, frozen = fa
     }),
     h("p", { className: "mp-help" }, "源码来处用于后续维护，不替代发布包检查，也不证明源码与构建产物完全一致。"));
 }
-

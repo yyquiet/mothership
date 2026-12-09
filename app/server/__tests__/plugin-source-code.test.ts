@@ -84,4 +84,3 @@ test.skipIf(!base)("private Git sources freeze with the upload, survive publicat
     expect(await (await browser("submissions/" + submission.id)).json()).toMatchObject({ sourceCode: normalizePluginSourceCode(sources) });
   } finally { await admin.end(); }
 });
-

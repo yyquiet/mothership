@@ -63,4 +63,3 @@ test("Git reads reject directories outside the allowed workbench roots", () => f
   expect(typeof api.readPluginGit).toBe("function");
   expect((await api.readPluginGit(project, { roots: [home], home })).git).toBe("unreadable");
 }));
-

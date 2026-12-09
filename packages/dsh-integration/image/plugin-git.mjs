@@ -75,4 +75,3 @@ export async function readPluginGit(directory, {
     return result;
   } catch { return result; }
 }
-
