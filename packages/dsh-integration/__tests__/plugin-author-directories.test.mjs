@@ -61,3 +61,19 @@ test("a linked local installation and a selected directory share the same projec
     expect(found.projects[0].id).toBe(installed[0].id);
   }));
 
+
+test("source provenance is read separately from distribution and missing Git never requires packaging", () =>
+  fixture(async ({ pack }) => {
+    expect(typeof pack.provenance).toBe("function");
+    const rows = await pack.provenance([{ projectId: "installed/@team/a", packageName: "@team/a" }]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ projectId: "installed/@team/a", packageName: "@team/a", git: "not-repository", commit: null });
+    expect(JSON.stringify(rows)).not.toContain("ms-source-directories-");
+  }));
+
+test("unreadable provenance returns only finite metadata and never reflects extra caller fields", () =>
+  fixture(async ({ pack }) => {
+    const rows = await pack.provenance([{ projectId: "directory/00000000-0000-0000-0000-000000000000", packageName: "@team/a", token: "private-token" }]);
+    expect(rows[0].git).toBe("unreadable");
+    expect(JSON.stringify(rows)).not.toContain("private-token");
+  }));

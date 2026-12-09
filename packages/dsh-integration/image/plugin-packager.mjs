@@ -10,6 +10,8 @@ import { isSensitivePluginPath, publicPluginLocation } from "@mothership/plugins
 import { publicPluginDiagnostic } from "@mothership/plugins/diagnostics";
 import { composePluginBundle, inspectCompositionSource, PluginCompositionError } from "@mothership/plugins/composition";
 import { pluginCompatibility } from "../plugin-compatibility.ts";
+import { readPluginGit } from "./plugin-git.mjs";
+import { sourceRepository } from "@mothership/plugins/source-code";
 
 const run = promisify(execFile);
 const directory = F.O_RDONLY | F.O_DIRECTORY | F.O_NOFOLLOW;
@@ -319,6 +321,40 @@ export function createPackager({
       fail("limits-unavailable");
     return limits;
   }
+  async function provenance(input, signal) {
+    if (!Array.isArray(input) || input.length > 32 || input.some(row => !row || typeof row.projectId !== "string" || row.projectId.length > 300 || !validName(row.packageName))) fail("unknown-project");
+    const observed = new Array(input.length), cache = new Map();
+    const deadline = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(8000)]);
+    const bundles = await native();
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(4, input.length) }, async () => {
+      for (;;) {
+        const index = next++;
+        if (index >= input.length) break;
+        const item = input[index];
+        const fallback = { projectId: item.projectId, packageName: item.packageName, repository: null, directory: null, commit: null, branch: null, remote: null,
+          git: "unreadable", worktree: "unknown", push: "unverified", checkedAt: new Date().toISOString() };
+        try {
+          observed[index] = await withProject(item.projectId, async (dir, check) => {
+            const file = await fileSnapshot(join(dir, "package.json"), 1024 * 1024, check);
+            const manifest = JSON.parse(file.bytes.toString("utf8"));
+            if (!validName(manifest.name)) return fallback;
+            const path = await realpath(dir), bundle = bundles.find(row => row.name === manifest.name);
+            const original = !path.split(/[\\/]/).includes("node_modules") || bundle?.source?.startsWith("link:");
+            let value;
+            if (original) value = await readPluginGit(path, { roots: [home, workspace], home, signal: deadline, remoteCache: cache });
+            else {
+              const repository = sourceRepository(typeof manifest.repository === "string" ? manifest.repository : manifest.repository?.url);
+              value = { ...fallback, repository, git: repository ? "declared" : "not-repository" };
+            }
+            await check();
+            return { ...value, projectId: item.projectId, packageName: manifest.name };
+          });
+        } catch { observed[index] = fallback; }
+      }
+    }));
+    return observed;
+  }
   async function build(id, signal = AbortSignal.timeout(120_000), sourceOnly = false) {
     signal.throwIfAborted();
     const limits = await effectiveLimits(signal);
@@ -437,6 +473,7 @@ export function createPackager({
     projects,
     directories,
     findProjects,
+    provenance,
     source: async (id, signal) => (await build(id, signal, true)).preview,
     compose: async (input, signal) => (await composition(input, signal)).preview,
     async uploadComposition(input, expected, auth, signal) {
