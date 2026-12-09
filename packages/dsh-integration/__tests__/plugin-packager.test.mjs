@@ -91,7 +91,7 @@ test("a platform upload rejection carries its sanitized author diagnosis through
   },undefined,()=>Response.json({code:"open-dependency",location:"client.js",diagnostic:{rule:"client-native-import",file:"client.js",line:168,column:30,token:"private"}},{status:422})));
 test("the confirmed npm distribution contains only published files and matches the uploaded bytes", () =>
   fixture(async ({ pack, sent }) => {
-    const [project] = await pack.projects();
+    const [project] = (await pack.findProjects("workspace")).projects;
     const preview = await pack.preview(project.id);
     expect(preview.files.map((f) => f.path)).toEqual(["host.mjs", "package.json", "patch.json"]);
     expect(preview.packageName).toBe("weekly-probe");
@@ -101,7 +101,7 @@ test("the confirmed npm distribution contains only published files and matches t
   }));
 test("a changed source returns its new preview, digest mismatch never uploads unconfirmed bytes", () =>
   fixture(async ({ pack, project }) => {
-    const [p] = await pack.projects(),
+    const [p] = (await pack.findProjects("workspace")).projects,
       preview = await pack.preview(p.id);
     await writeFile(join(project, "host.mjs"), "export const apply = () => {};");
     const result = await pack.upload(p.id, preview, auth());
@@ -126,7 +126,7 @@ test.each(["0.1.0", "", null])("an explicit unsupported DSH declaration is never
   }));
 test("rejects non-projects, links, sensitive config and missing built entries; cancellation cleans up", () =>
   fixture(async ({ pack, project, root }) => {
-    const [p] = await pack.projects();
+    const [p] = (await pack.findProjects("workspace")).projects;
     await expect(pack.preview("../")).rejects.toThrow();
     await symlink(root, join(project, "linked"));
     await expect(pack.preview(p.id)).rejects.toThrow();
@@ -187,7 +187,7 @@ test.each(["home", "workspace"])("previews a scoped native development link insi
       workspace: join(root, "workspace"), scratch: join(root, "scratch"), home, profile,
       installed: async () => [{ name: "@local/weekly-probe", installed: true, availability: "profile", meta: { title: { zh: "周报助手", en: "Weekly helper" } } }],
     });
-    expect(await pack.projects()).toContainEqual({ id: "installed/@local/weekly-probe", label: "@local/weekly-probe", location: "已安装原生包", displayTitle: { zh: "周报助手", en: "Weekly helper" } });
+    expect(await pack.projects()).toContainEqual({ id: "installed/@local/weekly-probe", label: "@local/weekly-probe", packageName: "@local/weekly-probe", location: "本地已安装", displayTitle: { zh: "周报助手", en: "Weekly helper" } });
     const preview = await pack.preview("installed/@local/weekly-probe");
     expect(preview.packageName).toBe("@local/weekly-probe");
     expect(preview.projectId).toBe("installed/@local/weekly-probe");
@@ -218,7 +218,7 @@ test("a native development link cannot read outside the workbench roots or throu
   }));
 test("in-flight cancellation removes the UUID staging directory, blocked install hooks never run", () =>
   fixture(async ({ pack, project, root, manifest }) => {
-    const [p] = await pack.projects(),
+    const [p] = (await pack.findProjects("workspace")).projects,
       controller = new AbortController();
     const result = pack.preview(p.id, controller.signal).catch((e) => e);
     for (let i = 0; i < 100 && !(await readdir(join(root, "scratch"))).length; i++) await Bun.sleep(1);
@@ -272,7 +272,7 @@ test.each([
   const { defaultArchiveLimits } = await import("@mothership/plugins/inspection");
   await fixture(
     async ({ pack }) => {
-      const [project] = await pack.projects();
+      const [project] = (await pack.findProjects("workspace")).projects;
       expect((await pack.limits())[key]).toBe(value);
       await expect(pack.preview(project.id)).rejects.toThrow();
     },

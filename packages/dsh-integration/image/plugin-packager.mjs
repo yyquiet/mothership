@@ -196,43 +196,92 @@ export function createPackager({
       (p) => p.installed && p.availability === "profile" && !p.official && !p.error && validName(p.name),
     );
   }
+  const directoryRefs = new Map([
+    ['home', { root: home, parts: [], name: '用户目录', parentId: null }],
+    ['workspace', { root: workspace, parts: [], name: '工作区', parentId: null }],
+  ]);
+  const directoryIds = new Map(), projectRefs = new Map(), projectIds = new Map();
+  const aliases = new Map();
+  const allowedFolder = name => validPart(name) && name !== '.git' && name !== 'node_modules' && !isSensitivePluginPath(name);
+  function issueDirectory(ref, name, parentId) {
+    const parts = [...ref.parts, name], key = ref.root + '/' + parts.join('/');
+    let id = directoryIds.get(key);
+    if (!id) {
+      if (directoryRefs.size >= 10000) fail('archive-limit');
+      id = 'folder/' + randomUUID(); directoryIds.set(key, id);
+      directoryRefs.set(id, { root: ref.root, parts, name, parentId });
+    }
+    return id;
+  }
+  function selectedDirectory(id) {
+    const ref = directoryRefs.get(id);
+    if (!ref) fail('unknown-project');
+    return ref;
+  }
+  function openSelected(ref, fn) {
+    return atDirectory(ref.root, (dir, check) => descend(dir, check, ref.parts, fn));
+  }
   async function projects() {
     const out = [];
-    await atDirectory(workspace, async (dir, check) => {
-      const folders = await opendir(dir);
-      let visited = 0;
-      for await (const entry of folders) {
-        if (++visited > 5000) fail("archive-limit");
-        if (
-          !entry.isDirectory() ||
-          entry.name.startsWith(".") ||
-          !validPart(entry.name) ||
-          entry.name === "node_modules"
-        )
-          continue;
-        await atDirectory(
-          join(dir, entry.name),
-          async (child) => {
-            const manifest = await lstat(join(child, "package.json")).catch((e) => {
-              if (e.code !== "ENOENT") throw e;
-            });
-            if (manifest?.isFile())
-              out.push({ id: "workspace/" + entry.name, label: entry.name, location: "工作台项目" });
-          },
-          check,
-        );
-      }
-      const rootManifest = await lstat(join(dir, "package.json")).catch((e) => {
-        if (e.code !== "ENOENT") throw e;
-      });
-      if (rootManifest?.isFile()) out.push({ id: "workspace", label: basename(workspace), location: "工作台项目" });
-    });
-    for (const row of await native())
-      out.push({ id: "installed/" + row.name, label: row.name, location: "已安装原生包",
+    for (const row of await native()) {
+      let id = 'installed/' + row.name;
+      try {
+        const path = await withProject(id, dir => realpath(dir));
+        const known = projectIds.get(path);
+        if (known) id = known;
+        aliases.set(path, id);
+      } catch { /* Keep the installation selectable so the existing source inspection explains read failures. */ }
+      out.push({ id, label: row.name, packageName: row.name, location: '本地已安装',
         ...(row.meta?.title !== undefined ? { displayTitle: row.meta.title } : {}) });
+    }
     return out.sort((a, b) => a.id.localeCompare(b.id));
   }
+  async function directories(id) {
+    if (id == null) return { id: null, parentId: null, path: '', entries: [...directoryRefs].filter(([key]) => key === 'home' || key === 'workspace').map(([id, ref]) => ({ id, name: ref.name, path: ref.root })), partial: false };
+    const ref = selectedDirectory(id);
+    return openSelected(ref, async (dir, check) => {
+      const entries = []; let count = 0, partial = false;
+      for await (const entry of await opendir(dir)) {
+        if (++count > 5000) { partial = true; break; }
+        if (!entry.isDirectory() || !allowedFolder(entry.name)) continue;
+        await check();
+        entries.push({ id: issueDirectory(ref, entry.name, id), name: entry.name });
+      }
+      await check();
+      return { id, parentId: ref.parentId, path: join(ref.root, ...ref.parts), entries: entries.sort((a, b) => a.name.localeCompare(b.name)), partial };
+    });
+  }
+  async function findProjects(directoryId) {
+    const ref = selectedDirectory(directoryId);
+    await projects();
+    return openSelected(ref, async (dir, check) => {
+      const out = []; let count = 0, partial = false;
+      async function candidate(base, verify, parts) {
+        const stat = await lstat(join(base, 'package.json')).catch(error => { if (error.code !== 'ENOENT') throw error; });
+        if (!stat?.isFile()) return;
+        let manifest;
+        try { manifest = JSON.parse((await fileSnapshot(join(base, 'package.json'), 1024 * 1024, verify)).bytes.toString('utf8')); } catch { /* A malformed project remains selectable for detailed distribution diagnostics. */ }
+        const path = await realpath(base);
+        let id = aliases.get(path) ?? projectIds.get(path);
+        if (!id) {
+          if (projectRefs.size >= 10000) fail('archive-limit');
+          id = 'directory/' + randomUUID(); projectIds.set(path, id); projectRefs.set(id, { root: ref.root, parts });
+        }
+        out.push({ id, label: validName(manifest?.name) ? manifest.name : basename(path),
+          ...(validName(manifest?.name) ? { packageName: manifest.name } : {}), location: '指定目录', path: join(ref.root, ...parts) });
+      }
+      await candidate(dir, check, ref.parts);
+      for await (const entry of await opendir(dir)) {
+        if (++count > 5000) { partial = true; break; }
+        if (!entry.isDirectory() || !allowedFolder(entry.name)) continue;
+        await atDirectory(join(dir, entry.name), (child, verify) => candidate(child, verify, [...ref.parts, entry.name]), check);
+      }
+      await check();
+      return { projects: out, partial };
+    });
+  }
   async function withProject(id, fn) {
+    if (projectRefs.has(id)) return openSelected(projectRefs.get(id), fn);
     if (id === "workspace") return atDirectory(workspace, fn);
     if (typeof id === "string" && id.startsWith("workspace/")) {
       const name = id.slice(10);
@@ -386,6 +435,8 @@ export function createPackager({
   }
   return {
     projects,
+    directories,
+    findProjects,
     source: async (id, signal) => (await build(id, signal, true)).preview,
     compose: async (input, signal) => (await composition(input, signal)).preview,
     async uploadComposition(input, expected, auth, signal) {

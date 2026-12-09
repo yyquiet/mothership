@@ -9,6 +9,7 @@ import { object, validName, validVersion, type PackageInfo } from "./package-ind
 export function validCompositionProjectId(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 300) return false;
   if (value === "workspace") return true;
+  if (/^directory\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)) return true;
   if (value.startsWith("installed/")) return validName(value.slice(10));
   const part = value.startsWith("workspace/") ? value.slice(10) : "";
   return !!part && part.length <= 255 && !part.startsWith(".") && part !== "node_modules" && !/[\\/:\x00-\x1f\x7f]/.test(part);
