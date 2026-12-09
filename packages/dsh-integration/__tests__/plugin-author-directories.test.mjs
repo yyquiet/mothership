@@ -3,6 +3,14 @@ import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPackager } from "../image/plugin-packager.mjs";
+import { createHash } from "node:crypto";
+
+/** Produces a real publishable package so link changes are checked against archive bytes, not labels. */
+async function readyProject(path, name, marker) {
+  await writeFile(join(path, "package.json"), JSON.stringify({ name, version: "1.0.0", main: "host.mjs", dsh: { bundle: { patch: "patch.json" } } }));
+  await writeFile(join(path, "host.mjs"), `export function apply() {}\nexport const marker = ${JSON.stringify(marker)};`);
+  await writeFile(join(path, "patch.json"), JSON.stringify([{ insert: [{ id: "entry", name }] }]));
+}
 
 async function fixture(run) {
   const root = await mkdtemp(join(tmpdir(), "ms-source-directories-"));
@@ -17,9 +25,10 @@ async function fixture(run) {
   await project(local, "@team/a");
   await project(join(workspace, "repo/plugins/deeper"), "@team/deeper");
   await symlink(local, join(profile, "node_modules/@team/a"));
-  const pack = createPackager({ home, workspace, profile,
-    installed: async () => [{ name: "@team/a", installed: true, availability: "profile", enabled: false }] });
-  try { await run({ root, home, workspace, local, pack, project }); }
+  let installations = [{ name: "@team/a", installed: true, availability: "profile", enabled: false }];
+  const pack = createPackager({ home, workspace, profile, installed: async () => installations });
+  const uninstall = async () => { installations = []; await rm(join(profile, "node_modules/@team/a")); };
+  try { await run({ root, home, workspace, profile, local, pack, project, uninstall }); }
   finally { await rm(root, { recursive: true, force: true }); }
 }
 
@@ -59,6 +68,38 @@ test("a linked local installation and a selected directory share the same projec
     const installed = await pack.projects();
     const found = await pack.findProjects("workspace");
     expect(found.projects[0].id).toBe(installed[0].id);
+  }));
+
+test("a selected source directory remains readable after its native installation is removed", () =>
+  fixture(async ({ pack, uninstall }) => {
+    const [{ id }] = await pack.projects();
+    expect((await pack.findProjects("workspace")).projects[0].id).toBe(id);
+    await uninstall();
+    expect(await pack.projects()).toEqual([]);
+    const found = (await pack.findProjects("workspace")).projects[0];
+    expect(found.id).toBe(id);
+    expect((await pack.provenance([{ projectId: found.id, packageName: "@team/a" }]))[0].git).toBe("not-repository");
+  }));
+
+test("moving a native link cannot redirect a previously selected directory to another project", () =>
+  fixture(async ({ pack, workspace, local, profile, project }) => {
+    await readyProject(local, "@team/a", "original A");
+    const [{ id }] = await pack.projects();
+    const other = join(workspace, "other"); await project(other, "@team/a");
+    await readyProject(other, "@team/a", "replacement B");
+    await rm(join(profile, "node_modules/@team/a")); await symlink(other, join(profile, "node_modules/@team/a"));
+    const [current] = await pack.projects();
+    expect(current.id).not.toBe(id);
+    const found = (await pack.findProjects("workspace")).projects;
+    expect(found.find(row => row.path === local)?.id).toBe(id);
+    expect(found.find(row => row.path === other)?.id).toBe(current.id);
+    const original = await pack.preview(id), replacement = await pack.preview(current.id);
+    expect(original.files.find(row => row.path === "host.mjs").sha256).toBe(createHash("sha256").update('export function apply() {}\nexport const marker = "original A";').digest("hex"));
+    expect(original.sha256).not.toBe(replacement.sha256);
+    // Renaming the old source must remain readable through its directory-bound identity.
+    await readyProject(local, "@team/renamed", "renamed A");
+    expect((await pack.preview(id)).packageName).toBe("@team/renamed");
+    expect((await pack.provenance([{ projectId: id, packageName: "@team/renamed" }]))[0]).toMatchObject({ packageName: "@team/renamed", git: "not-repository" });
   }));
 
 

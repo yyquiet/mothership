@@ -68,6 +68,8 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
           const diagnosed = e?.diagnostic || e?.issues?.some(issue => issue.diagnostic);
           report((e?.status === 422 ? "平台复检未通过，本次未进入待审核。请按诊断修复并重新检查。" : !attempt.current && diagnosed ? "本次检查未通过，请按下方诊断修复后重新检查。" : message(e)) + (attempt.current ? " " + attempt.current.stage + " · 投稿编号 " + attempt.current.operationId : ""));
           setIssues(e?.issues?.length ? e.issues : e?.code ? [{ scope: "bundle", code: e.code, diagnostic: e.diagnostic, location: e.location }] : []);
+          const missingIds = e?.issues?.filter(issue => issue.scope === "source" && issue.code === "unknown-project").map(issue => issue.projectId) ?? [];
+          if (missingIds.length) setSources(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => !missingIds.includes(id))));
         }
         if (attempt.current && [410, 422].includes(e?.status)) { attempt.current = null; show(null); setStep(3); }
       }
@@ -86,12 +88,11 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
     setPackageName(fields.packageName); setVersion(fields.version); setSelection(fields.selection);
     invalidate(); setExisting(""); setStep(1); setOpen(true);
   }
-  async function readCandidates(rows, oldIds, signal) {
+  async function readCandidates(rows, signal) {
     setProjects(previous => [...new Map([...previous, ...rows].map(row => [row.id, row])).values()]);
-    setSources(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => !oldIds.includes(id))));
     if (mode === "existing") return;
-    const result = await readAuthorSources(rows, (id, current) => remote("source", { projectId: id }, current), signal);
-    signal.throwIfAborted(); setSources(previous => ({ ...previous, ...result.sources })); setIssues(result.issues);
+    const result = await readAuthorSources(rows, (id, current) => remote("source", { projectId: id }, current), signal, sources);
+    signal.throwIfAborted(); setSources(result.sources); setIssues(result.issues);
   }
   async function scan(signal) {
     const [result, policy] = await Promise.all([
@@ -101,11 +102,11 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
     signal.throwIfAborted(); setLimits(policy);
     const key = discovery.view === "directory" ? "directoryIds" : "installedIds";
     setDiscovery(previous => ({ ...previous, [key]: result.projects.map(row => row.id), partial: !!result.partial }));
-    await readCandidates(result.projects, discovery[key], signal);
+    await readCandidates(result.projects, signal);
   }
   function selectedDirectory(result, directory) {
     invalidate(); setDiscovery(previous => ({ ...previous, view: "directory", directory, directoryIds: result.projects.map(row => row.id), partial: !!result.partial }));
-    void action(signal => readCandidates(result.projects, discovery.directoryIds, signal));
+    void action(signal => readCandidates(result.projects, signal));
   }
   async function refreshGit(preview, oneSource) {
     gitRequest.current?.abort();

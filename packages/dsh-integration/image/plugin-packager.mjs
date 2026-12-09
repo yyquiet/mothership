@@ -203,7 +203,6 @@ export function createPackager({
     ['workspace', { root: workspace, parts: [], name: '工作区', parentId: null }],
   ]);
   const directoryIds = new Map(), projectRefs = new Map(), projectIds = new Map();
-  const aliases = new Map();
   const allowedFolder = name => validPart(name) && name !== '.git' && name !== 'node_modules' && !isSensitivePluginPath(name);
   function issueDirectory(ref, name, parentId) {
     const parts = [...ref.parts, name], key = ref.root + '/' + parts.join('/');
@@ -223,15 +222,30 @@ export function createPackager({
   function openSelected(ref, fn) {
     return atDirectory(ref.root, (dir, check) => descend(dir, check, ref.parts, fn));
   }
+  function issueProject(path, ref, preferred) {
+    let id = projectIds.get(path);
+    if (!id) {
+      if (projectRefs.size >= 10000) fail('archive-limit');
+      id = preferred && !projectRefs.has(preferred) ? preferred : 'directory/' + randomUUID();
+      projectIds.set(path, id); projectRefs.set(id, ref);
+    }
+    return id;
+  }
+  async function projectReference(path) {
+    for (const root of [home, workspace]) {
+      const base = await realpath(root);
+      if (path === base || within(base, path)) return { root, parts: relative(base, path).split('/').filter(Boolean) };
+    }
+    fail('unknown-project');
+  }
   async function projects() {
     const out = [];
     for (const row of await native()) {
       let id = 'installed/' + row.name;
       try {
-        const path = await withProject(id, dir => realpath(dir));
-        const known = projectIds.get(path);
-        if (known) id = known;
-        aliases.set(path, id);
+        // An installation can be relinked. Existing issued identities keep their original source directory.
+        const path = await withProject(id, dir => realpath(dir), true);
+        id = issueProject(path, await projectReference(path), id);
       } catch { /* Keep the installation selectable so the existing source inspection explains read failures. */ }
       out.push({ id, label: row.name, packageName: row.name, location: '本地已安装',
         ...(row.meta?.title !== undefined ? { displayTitle: row.meta.title } : {}) });
@@ -264,11 +278,7 @@ export function createPackager({
         let manifest;
         try { manifest = JSON.parse((await fileSnapshot(join(base, 'package.json'), 1024 * 1024, verify)).bytes.toString('utf8')); } catch { /* A malformed project remains selectable for detailed distribution diagnostics. */ }
         const path = await realpath(base);
-        let id = aliases.get(path) ?? projectIds.get(path);
-        if (!id) {
-          if (projectRefs.size >= 10000) fail('archive-limit');
-          id = 'directory/' + randomUUID(); projectIds.set(path, id); projectRefs.set(id, { root: ref.root, parts });
-        }
+        const id = issueProject(path, { root: ref.root, parts });
         out.push({ id, label: validName(manifest?.name) ? manifest.name : basename(path),
           ...(validName(manifest?.name) ? { packageName: manifest.name } : {}), location: '指定目录', path: join(ref.root, ...parts) });
       }
@@ -282,8 +292,8 @@ export function createPackager({
       return { projects: out, partial };
     });
   }
-  async function withProject(id, fn) {
-    if (projectRefs.has(id)) return openSelected(projectRefs.get(id), fn);
+  async function withProject(id, fn, nativeOnly = false) {
+    if (!nativeOnly && projectRefs.has(id)) return openSelected(projectRefs.get(id), fn);
     if (id === "workspace") return atDirectory(workspace, fn);
     if (typeof id === "string" && id.startsWith("workspace/")) {
       const name = id.slice(10);
@@ -404,11 +414,11 @@ export function createPackager({
       };
       if (sourceOnly) {
         const preview = await inspectCompositionSource({ projectId: id, bytes }, options);
-        if (id.startsWith("installed/") && preview.packageName !== id.slice(10)) fail("unknown-project");
+        if (id.startsWith("installed/") && !projectRefs.has(id) && preview.packageName !== id.slice(10)) fail("unknown-project");
         return { bytes, preview };
       }
       const { name, definition } = await inspectPluginArchive(bytes, options);
-      if (id.startsWith("installed/") && definition.packageName !== id.slice(10)) fail("unknown-project");
+      if (id.startsWith("installed/") && !projectRefs.has(id) && definition.packageName !== id.slice(10)) fail("unknown-project");
       return { bytes, preview: { ...definition, name, projectId: id } };
     } finally {
       await rm(job, { recursive: true, force: true });
