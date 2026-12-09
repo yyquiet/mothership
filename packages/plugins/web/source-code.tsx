@@ -23,7 +23,7 @@ export function PluginSourceCodeView({ sources = [] }: { sources?: PluginSourceC
             {new Date(source.checkedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}
           </time> },
         ]}/>
-        {notices.filter(notice => notice.kind !== "success").map(notice => <Typography.Paragraph key={notice.state} type="secondary">{notice.detail}</Typography.Paragraph>)}
+        {notices.filter(notice => notice.kind !== "success").map(notice => <Typography.Paragraph key={notice.state} type="secondary" className="plugin-source-code-note">{notice.detail}</Typography.Paragraph>)}
       </article>;
     })}
     <Typography.Text type="secondary">源码来处不替代发布包检查，也不证明源码与构建产物完全一致。</Typography.Text>
