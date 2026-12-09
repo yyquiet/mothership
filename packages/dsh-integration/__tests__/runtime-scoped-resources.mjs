@@ -180,12 +180,21 @@ const personalTool = "mcp__personal__personal_tool";
 
 try {
   await ready();
+  const creator = await session("cordis");
+  const creatorSkills = await view(creator);
+  assert(creatorSkills.some(({ name }) => name === "mothership-plugin-development"), "creator lacks plugin development guidance");
+  assert(creatorSkills.some(({ name }) => name === "dsh-doc"), "native dsh-doc must remain available");
+  const creatorTurns = await run(creator, "creator", [{ name: "skill", args: { name: "mothership-plugin-development" } }]);
+  assert.match(system(creatorTurns[0]), /mothership-plugin-development/);
+  assert.match(contents(creatorTurns.at(-1)), /仓库根目录/);
+  assert.match(contents(creatorTurns.at(-1)), /按需安装/);
   for (const kind of ["standard", "personal-probe", enterprise(agentV1), enterprise(agentV2)]) {
     const sessionId = await session(kind);
     const revision = kind === enterprise(agentV1) ? 1 : 2;
     const menu = await view(sessionId);
     assert.deepEqual(menu.filter(({ name }) => name === "scoped-guide").map(({ description }) => description), ["Guide revision " + revision]);
     assert(menu.some(({ name }) => name === "personal-probe"), "personal skill unavailable in " + kind);
+    assert(!menu.some(({ name }) => name === "mothership-plugin-development"), "creator skill escaped into " + kind);
   }
 
   for (const [kind, label] of [["standard", "standard"], ["personal-probe", "personal"]]) {
@@ -194,6 +203,7 @@ try {
     assertMenu(turns[0], [mcpTool("alpha", mcpA), mcpTool("beta", mcpB), mcpTool("library_beta", knowledgeB), personalTool], []);
     assert.match(system(turns[0]), /MCP_INSTRUCTIONS_alpha/);
     assert.match(system(turns[0]), /MCP_INSTRUCTIONS_beta/);
+    assert.doesNotMatch(system(turns[0]), /mothership-plugin-development/);
     assert.match(contents(turns.at(-1)), /GUIDE_BODY_2/);
     assert.match(contents(turns.at(-1)), /MCP_TOOL_RESULT_alpha/);
     assert.match(contents(turns.at(-1)), /MCP_RESOURCE_RESULT_beta/);
@@ -207,6 +217,7 @@ try {
   manifest = { ...manifest, directSkillIds: [], mcp: [] };
   await until(async () => view(ordinarySession), rows => !rows.some(({ name }) => name === "scoped-guide"),
     "ordinary preferences remove automatic Skill discovery");
+  assert((await view(creator)).some(({ name }) => name === "mothership-plugin-development"), "ordinary resource preferences must not remove the creator guide");
   const ordinaryOff = await run(ordinarySession, "ordinary_off", []);
   assertMenu(ordinaryOff[0], [personalTool], [mcpTool("alpha", mcpA), mcpTool("beta", mcpB), mcpTool("library_beta", knowledgeB)]);
   const agentWithOrdinaryOff = await session(enterprise(agentV2));

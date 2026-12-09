@@ -18,6 +18,7 @@ COPY packages/plugins/diagnostics.ts packages/plugins/composition.ts packages/pl
 COPY packages/plugins/src/services /build/node_modules/@mothership/plugins/src/services/
 COPY packages/dsh-integration/plugin-compatibility.ts packages/dsh-integration/plugin-image-catalog.json /build/packages/dsh-integration/
 COPY packages/dsh-integration/image/plugin-packager.mjs packages/dsh-integration/image/plugin-installer.mjs packages/dsh-integration/image/plugin-policy.mjs packages/dsh-integration/image/plugin-ledger.mjs /build/packages/dsh-integration/image/
+COPY packages/dsh-integration/image/plugin-git.mjs /build/packages/dsh-integration/image/
 
 COPY packages/dsh-integration/image/plugins /build/packages/dsh-integration/image/plugins/
 RUN node packages/dsh-integration/image/plugins/build.mjs /opt/mothership/plugins
@@ -36,6 +37,7 @@ RUN modules="$(npm root -g)/@deepseek-ai/dsh/node_modules" \
       "$modules/@deepseek-ai/dsh-llm-pi-ai/src/config.ts" --bundle --packages=external \
       --platform=node --format=esm --outfile=/opt/mothership/pi-ai-config.mjs
 COPY packages/dsh-integration/image/*.mjs /opt/mothership/
+COPY packages/dsh-integration/image/skills /opt/mothership/skills
 COPY --from=appearance /opt/mothership/appearance /opt/mothership/appearance
 COPY --from=appearance /opt/mothership/resources /opt/mothership/resources
 COPY --from=appearance /opt/mothership/plugins /opt/mothership/plugins
