@@ -43,10 +43,18 @@ const catalogRows = parameters.has("longCatalog") ? [
   { ...row, resourceId: "10000000-0000-4000-8000-000000000002", name: "工作区文件（增强版）", packageName: "@local/workspace-files-plus", definition: { ...row.definition, description: ("A fuller file page for the right Sidebar. Select files, download folders, upload files, rename and move items. 工作区文件支持多选、拖动与文件预览。\n").repeat(12) + "完整描述末尾" } },
 ] : [row];
 let uploadState="uploading", confirmedFields, confirmedPreview;
+let submissionReads = 0;
 const api = {
   authorTargets: async () => parameters.has("historyChoices") ? records.map(record => ({ packageName: record.packageName, name: record.name, recordId: record.id, highest: record.resourceId ? "1.0.0" : null, resourceId: record.resourceId, pendingId: null, definition: record.definition })) : parameters.has("records") ? [{packageName: preview.packageName,name:"我的自定义周报",recordId:records.find(row=>row.status==="published").id,highest:"1.0.0",resourceId:id,pendingId:parameters.has("pending")?records[0].id:null,definition:preview}] : [],
   currentBinding: () => "visual-fixture",
-  submissions: async () => records,
+  submissions: async () => {
+    if (++submissionReads > 1) {
+      if (parameters.has("pauseOnReturn")) await new Promise(resolve => { globalThis.finishCatalogRead = resolve; });
+      if (parameters.has("denyOnReturn")) throw { status: 403 };
+      if (parameters.has("withdrawOnReturn")) records[0] = { ...records[0], status: "withdrawn" };
+    }
+    return records;
+  },
   submission: async id => records.find(row => row.id === id),
   target: async () => parameters.has("existingTarget") ? ({resourceId:id,highest:"1.0.0",current:{name:"已有名称",definition:preview}}) : ({ resourceId: null, highest: null }),
   intent: async fields => {

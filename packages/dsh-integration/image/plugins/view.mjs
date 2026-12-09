@@ -7,25 +7,52 @@ import { dshWorkbenchReconnectEvent } from "../../contracts.ts";
 export function useMarketView(connection, load) {
   const [state] = useState(createMarketState);
   const snapshot = useSyncExternalStore(state.subscribe, state.getSnapshot);
+  const section = useRef(null);
+  const position = useRef(null);
   useLayoutEffect(() => {
+    const forget = () => {
+      position.current = null;
+      if (section.current) section.current.style.minHeight = "";
+    };
     const refresh = () => {
+      forget();
       state.reset();
       if (!document.hidden && navigator.onLine && connection.generation.getSnapshot()) void state.read("list", load);
     };
+    const visibility = () => {
+      if (document.hidden) {
+        const node = section.current;
+        if (node && state.getSnapshot().list?.status === "ready") {
+          const body = node.querySelector("dialog[open] .mp-body");
+          position.current ??= { drawerTop: body?.scrollTop ?? 0 };
+          // The native host owns the scrolling ancestor. Reserve the list's space while its rows are private.
+          node.style.minHeight = node.getBoundingClientRect().height + "px";
+        }
+        state.reset();
+      } else if (navigator.onLine && connection.generation.getSnapshot()) {
+        void state.read("list", load);
+      }
+    };
     refresh();
     const unsubscribe = connection.generation.subscribe(refresh);
-    document.addEventListener("visibilitychange", refresh);
+    document.addEventListener("visibilitychange", visibility);
     window.addEventListener("offline", refresh);
     window.addEventListener("online", refresh);
     return () => {
       unsubscribe();
-      document.removeEventListener("visibilitychange", refresh);
+      document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("offline", refresh);
       window.removeEventListener("online", refresh);
       state.reset();
+      forget();
     };
   }, [state, connection, load]);
-  return [state, snapshot];
+  useLayoutEffect(() => {
+    const status = snapshot.list?.status;
+    if (snapshot.denied || status === "error" || status === "unavailable") position.current = null;
+    if (section.current && (status === "ready" || !position.current)) section.current.style.minHeight = "";
+  }, [snapshot.list, snapshot.denied]);
+  return { state, snapshot, section, position };
 }
 
 /** Keeps request failures distinct from a confirmed empty list; reads may be retried in place. */
@@ -66,13 +93,19 @@ export function Empty({ title, children, glyph = "◇" }) {
 }
 
 /** Accessible native modal with built-in focus restoration, focus trap and Escape handling. */
-export function Dialog({ title, subtitle, close, busy, confirm, children, footer, headerContent, className = "" }) {
+export function Dialog({ title, subtitle, close, busy, confirm, children, footer, headerContent, className = "", restorePosition }) {
   const ref = useRef(null);
   useLayoutEffect(() => {
     const node = ref.current;
     node.showModal();
     return () => node.close();
   }, []);
+  useLayoutEffect(() => {
+    if (restorePosition?.current) {
+      ref.current.querySelector(".mp-body").scrollTop = restorePosition.current.drawerTop;
+      restorePosition.current = null;
+    }
+  }, [restorePosition]);
   return h(
     "dialog",
     {

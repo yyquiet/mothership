@@ -65,7 +65,7 @@ export function InstalledActions({ subject, actions, connection }) {
       throw Error("Invalid enterprise ownership result");
     return result;
   }, [actions, subject.pkg]);
-  const [state, snapshot] = useMarketView(connection, resolve);
+  const { state, snapshot } = useMarketView(connection, resolve);
   const row = snapshot.list?.data;
   const managed = (snapshot.list?.status === "ready" && row && typeof row.observed === "string" && typeof row.policy === "string") || !!snapshot.list?.retryBackground;
   const poll = !snapshot.denied && (managed || ["error", "unavailable"].includes(snapshot.list?.status));

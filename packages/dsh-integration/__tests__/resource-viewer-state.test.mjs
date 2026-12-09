@@ -552,3 +552,51 @@ test("an interrupted JSON response is a transport failure", async () => {
   }), { headers: { "content-type": "application/json" } }));
   await expect(broken.usage()).rejects.toEqual({ transport: true });
 });
+
+test("a returning tab reopens its verified version and file using fresh content", async () => {
+  const f = fixture();
+  await f.start();
+  f.viewer.open(skill.id, skill.versionId);
+  const files = [...detail.files, { path: "notes.md", size: 4 }];
+  await f.publish("detail", { ...detail, files });
+  await f.publish("file", file);
+  f.viewer.openFile("notes.md");
+  await f.publish("file", { path: "notes.md", text: "old" });
+  f.viewer.setVisible(false);
+  f.elapseWithoutTimers(45_000);
+  f.viewer.setVisible(true);
+  expect(f.viewer.getSnapshot().file).toBeNull();
+  expect(f.viewer.getSnapshot().detail).toBeNull();
+  expect(f.viewer.getSnapshot().restoringDetail).toBe(true);
+  await f.publish("catalog", catalog);
+  expect(f.viewer.getSnapshot().stack).toEqual([{ id: skill.id, versionId: skill.versionId }]);
+  await f.publish("usage", { quota, report, period, errors: {} });
+  const interrupted = f.readNext("detail");
+  f.viewer.setVisible(false);
+  f.viewer.setVisible(true);
+  interrupted.resolve({ ...detail, files });
+  await f.publish("catalog", catalog);
+  await f.publish("usage", { quota, report, period, errors: {} });
+  await f.publish("detail", { ...detail, files });
+  expect(f.viewer.getSnapshot().filePath).toBe("notes.md");
+  await f.publish("file", { path: "notes.md", text: "new" });
+  expect(f.viewer.getSnapshot().file.text).toBe("new");
+});
+
+test.each(["revoked", "new binding", "new connection", "explicit close"])("tab restoration drops the selection after %s", async change => {
+  const f = fixture();
+  await f.start();
+  f.viewer.open(skill.id, skill.versionId);
+  const old = f.readNext("detail");
+  f.viewer.setVisible(false);
+  if (change === "new connection") f.viewer.setConnection(2);
+  f.viewer.setVisible(true);
+  if (change === "explicit close") f.viewer.close();
+  await f.publish("catalog", change === "revoked" ? { ...catalog, resources: [] }
+    : change === "new binding" ? { ...catalog, context: { ...catalog.context, binding: "new" } } : catalog);
+  old.resolve(detail);
+  await Promise.resolve();
+  expect(f.viewer.getSnapshot().stack).toEqual([]);
+  expect(f.viewer.getSnapshot().detail).toBeNull();
+  if (change === "revoked") expect(f.viewer.getSnapshot().notice).toBe("revoked");
+});

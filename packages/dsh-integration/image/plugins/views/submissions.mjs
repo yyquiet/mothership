@@ -15,12 +15,13 @@ export async function withdrawSubmission(state, row, api, settled) {
 
 /** Author-only browser records. A packaging extension may contribute its project form above the list. */
 export function Submissions({ api, connection, AuthorForm, authorDraft }) {
-  const [state, snapshot] = useMarketView(connection, api.submissions);
+  const { state, snapshot, section, position } = useMarketView(connection, api.submissions);
   const [id, setId] = useState(null);
   const [formKey, resetForm] = useState(0);
   const [confirm, setConfirm] = useState(false);
   const [success, setSuccess] = useState(null);
-  const [withdrawUnavailable, setWithdrawUnavailable] = useState(false);
+  const [notice, setNotice] = useState(null);
+  const selectedStatus = useRef(null);
   const submitting = useRef(false);
   const list = snapshot.list,
     detail = snapshot.detail,
@@ -33,6 +34,7 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
     if (snapshot.denied) authorDraft.clear();
   }, [snapshot.denied, authorDraft]);
   const close = () => {
+    position.current = null;
     setId(null);
     setConfirm(false);
     state.clear("detail");
@@ -43,22 +45,33 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
     void state.read("list", api.submissions);
   };
   const open = (key) => {
-    setWithdrawUnavailable(false);
+    position.current = null;
+    setNotice(null);
+    selectedStatus.current = state.getSnapshot().list?.data?.find(record => record.id === key)?.status;
     setId(key);
     void state.read("detail", (s) => api.submission(key, s));
   };
   useLayoutEffect(() => {
     if (list?.status !== "ready") {
-      setId(null);
+      if (!position.current || snapshot.denied) setId(null);
       setConfirm(false);
+    } else if (id) {
+      const record = list.data.find(record => record.id === id);
+      const withdrawn = selectedStatus.current === "pending" && (record?.status === "withdrawn" || row?.status === "withdrawn");
+      if (!record || withdrawn || detail?.status === "unavailable") {
+        setNotice(withdrawn ? "该投稿已撤回，可在投稿记录中查看。" : "该投稿已不可用，已重新读取投稿记录。");
+        close();
+      } else if (!detail) {
+        void state.read("detail", signal => api.submission(id, signal));
+      }
     }
-  }, [list]);
+  }, [id, list, detail, snapshot.denied]);
   const withdraw = async () => {
     if (submitting.current) return;
     submitting.current = true;
     try {
       await withdrawSubmission(state, row, api, (status) => {
-        setWithdrawUnavailable(status === "unavailable");
+        setNotice(status === "unavailable" ? "该投稿已不可用，已重新读取投稿记录。" : null);
         refresh();
       });
     } finally {
@@ -72,8 +85,8 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
   const busy = snapshot.withdraw?.status === "loading";
   return h(
     "section",
-    { className: "ms-plugin-market" },
-    withdrawUnavailable && !snapshot.denied && h("p", { role: "status" }, "该投稿已不可用，已重新读取投稿记录。"),
+    { className: "ms-plugin-market", ref: section },
+    notice && !snapshot.denied && h("p", { role: "status" }, notice),
     success &&
       list?.data?.some((row) => row.id === success && row.status === "pending") &&
       h("p", { role: "status" }, "投稿已进入待审核。"),
@@ -130,15 +143,16 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
           )))),
         ),
     id &&
-      list?.status === "ready" &&
+      (list?.status === "ready" || (position.current && !snapshot.denied)) &&
       h(
         Dialog,
         { title: "投稿详情", subtitle: "插件 / 我的投稿 / 投稿记录", className: "mp-submission-drawer", close, busy,
+          restorePosition: row ? position : undefined,
           footer: row && [h(Button, { key: "back", disabled: busy, onClick: close }, "返回我的投稿"),
             row.status === "pending" ? h(Button, { key: "withdraw", disabled: busy, onClick: () => setConfirm(true) }, "撤回投稿") :
               AuthorForm && ["rejected", "withdrawn"].includes(row.status) && h(Button, { key: "resubmit", primary: true, "aria-label": "重新提交", onClick: () => resubmitRecord(row.id) }, "修改后重新提交")] },
         !row
-          ? h(Feedback, { result: detail, retry: () => open(id) })
+          ? h(Feedback, { result: detail ?? { status: "loading" }, retry: () => open(id) })
           : h(
               "div",
               null,
