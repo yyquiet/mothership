@@ -19,6 +19,7 @@ export function presentSubmission(row: Candidate): PluginSubmission {
     packageVersion,
     notes,
     definition,
+    sourceCode,
     authorId,
     organizationId,
     workspaceId,
@@ -37,6 +38,7 @@ export function presentSubmission(row: Candidate): PluginSubmission {
     packageVersion,
     notes,
     definition,
+    sourceCode: sourceCode ?? [],
     authorId,
     source: { kind: "managed-dsh", organizationId, workspaceId },
     submittedAt: createdAt.toISOString(),
@@ -91,6 +93,11 @@ export function submissionRepository(db: PostgresJsDatabase) {
     maintainer,
     forArtifact,
     existing,
+    async sourceCode(resourceId: string, versionId: string) {
+      const [row] = await db.select({ sourceCode: pluginSubmission.sourceCode }).from(pluginSubmission)
+        .where(and(eq(pluginSubmission.resourceId, resourceId), eq(pluginSubmission.publishedVersionId, versionId), eq(pluginSubmission.status, "published")));
+      return row?.sourceCode ?? [];
+    },
     async insertIntent(
       row: typeof pluginArtifact.$inferInsert,
       verify: VerifyCommit,
@@ -191,6 +198,7 @@ export function submissionRepository(db: PostgresJsDatabase) {
             packageName: definition.packageName,
             packageVersion: definition.packageVersion,
             definition,
+            sourceCode: row.sourceCode,
             authorId: row.uploaderId,
             organizationId: row.organizationId,
             workspaceId: row.workspaceId,

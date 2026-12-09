@@ -5,6 +5,7 @@ import { requireBrowser, SubmissionError, type PluginBrowserContext } from "./su
 export function submissionService(repo: SubmissionRepository) {
   return {
     list: repo.list,
+    sourceCode: repo.sourceCode,
     async detail(id: string, authorId?: string) {
       const row = await repo.byId(id, authorId);
       if (!row) throw new SubmissionError(404, "submission-not-found");

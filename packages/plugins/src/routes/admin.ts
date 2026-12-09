@@ -118,6 +118,18 @@ export function adminSubmissionRoutes(
       },
       { params: t.Object({ id: uuid, versionId: uuid }), query: fileQuery },
     )
+    .get(
+      "/api/plugins/:id/versions/:versionId/source-code",
+      async ({ request, params }) => {
+        const entry = await store.get(await admin(request), params.id);
+        if (!entry?.versions.some(version => version.id === params.versionId.toLowerCase()))
+          throw new SubmissionError(404, "version-unavailable");
+        const result = await service.sourceCode(params.id.toLowerCase(), params.versionId.toLowerCase());
+        await admin(request);
+        return result;
+      },
+      { params: t.Object({ id: uuid, versionId: uuid }) },
+    )
     .post(
       path + "/:id/approve",
       async ({ request, params, body }) => {

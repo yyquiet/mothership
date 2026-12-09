@@ -3,6 +3,7 @@ import { Button, Dialog, Empty, Feedback, pluginDate, useMarketView } from "../v
 
 import { BundleContents, FrozenBundleDetails } from "./bundle-contents.mjs";
 import { componentCount } from "./author-steps.mjs";
+import { SourceCodePanel } from "./source-code.mjs";
 
 const statuses = { pending: "待审核", published: "已发布", rejected: "已驳回", withdrawn: "已撤回" };
 
@@ -148,6 +149,7 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
               h("div", { className: "mp-submission-frozen-note" }, h("strong", null, row.status === "pending" ? "本次内容已冻结" : row.status === "rejected" ? "审核未通过" : "历史投稿只读"), h("p", { className: "mp-help" }, row.status === "pending" ? "需要修改时请先撤回，再重新准备。" : "名称、组件、包内文件与说明均为该次提交的冻结内容。")),
               h("dl", { className: "mp-author-facts" }, h("div", null, h("dt", null, "组件数量"), h("dd", null, componentCount(row.definition?.components) + " · 1 个 Bundle")), h("div", null, h("dt", null, "提交时间"), h("dd", null, pluginDate(row.submittedAt, true)))),
               h(BundleContents, { definition: row.definition }),
+              h(SourceCodePanel, { sources: row.sourceCode, frozen: true }),
               h("h3", null, "更新说明"),
               h("p", null, row.notes || "无更新说明"),
               row.reason && h("p", null, "审核意见 · ", row.reason),

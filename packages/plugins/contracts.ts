@@ -24,6 +24,20 @@ export type PluginCompositionSource = {
   entryIds: string[];
   sha256: string;
 };
+/** Private, informational source observations; never included in installation definitions or authorization decisions. */
+export type PluginSourceCode = {
+  projectId: string;
+  packageName: string;
+  repository: string | null;
+  directory: string | null;
+  commit: string | null;
+  branch: string | null;
+  remote: string | null;
+  git: "available" | "not-installed" | "not-repository" | "unreadable" | "declared";
+  worktree: "clean" | "dirty" | "unknown";
+  push: "pushed" | "not-pushed" | "unverified" | "not-configured";
+  checkedAt: string;
+};
 /** Immutable publication contents. */
 export type PluginDefinition = {
   format: 1;
@@ -50,6 +64,7 @@ export type PluginSubmission = {
   packageVersion: string;
   notes: string;
   definition: PluginDefinition;
+  sourceCode?: PluginSourceCode[];
   authorId: string;
   source: { kind: "managed-dsh"; organizationId: string; workspaceId: string };
   /** ISO timestamp of the original frozen submission. */
@@ -125,6 +140,7 @@ export const pluginBrowserBindingHeader = "x-mothership-plugin-binding";
 
 /** Fields the author confirms before any Host upload. */
 export interface PluginUploadIntent {
+  sourceCode?: PluginSourceCode[];
   resourceId: string | null;
   packageName: string;
   packageVersion: string;

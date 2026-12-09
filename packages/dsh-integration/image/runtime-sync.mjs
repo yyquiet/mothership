@@ -5,7 +5,7 @@ import { readManifest } from "./managed.mjs";
 import { createResourceRuntime } from "./resource-runtime.mjs";
 
 export const name = "mothership-managed-resources";
-export const inject = ["llm", "skills", "tools", "agentPresets", "settings", "agentDefaultModel"];
+export const inject = ["llm", "skills", "tools", "agentPresets", "settings", "agentDefaultModel", "systemPrompt"];
 
 /** Watches the authorized inventory without reloading DSH's profile or personal settings. */
 export function apply(ctx, { root }) {

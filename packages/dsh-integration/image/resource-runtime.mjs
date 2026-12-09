@@ -3,6 +3,7 @@ import { shouldCheckGatewayDefault, synchronizeGatewayDefault } from "./gateway-
 import { installSkill } from "./managed.mjs";
 import { enterpriseId, registerModel } from "./model-runtime.mjs";
 import { mountScopedMcp, mountScopedSkills, setAgentResources } from "./scoped-resources.mjs";
+import { fileURLToPath } from "node:url";
 
 const managedPreset = /^enterprise-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
@@ -85,21 +86,27 @@ export function createResourceRuntime(ctx, { root, origin, credential }) {
     }));
   }
 
-  function ordinaryGeneration(lease) {
+  function ordinaryGeneration(lease, presetId) {
     const scope = createScope(ctx, lease.key);
     const remotes = new Map();
-    let parents = [], disposeSkills;
+    const creator = presetId === "cordis";
+    const guideParents = creator ? [fileURLToPath(new URL("./skills", import.meta.url))] : [];
+    if (creator) scope.ctx.effect(() => scope.ctx.systemPrompt.section({
+      name: "mothership:plugin-development", order: 25, interpolate: false,
+      text: "仅在用户开发、修改或准备投稿 DSH 插件时，先读取 mothership-plugin-development Skill，并结合原生 dsh-doc 核对接口。先检查现有项目和 Git，再推荐可跳过的仓库与目录约定；Git 由开发者按需安装，普通插件使用无需 Git。提交和推送由用户或获授权的 Agent 操作，不是投稿前置条件。",
+    }));
+    let parents, disposeSkills;
     async function updateSkills(next) {
-      if (next.length === parents.length && next.every((parent, index) => parent === parents[index])) return;
+      if (parents && next.length === parents.length && next.every((parent, index) => parent === parents[index])) return;
       await disposeSkills?.();
       disposeSkills = undefined;
-      disposeSkills = mountScopedSkills(scope.ctx, next);
+      disposeSkills = mountScopedSkills(scope.ctx, [...next, ...guideParents]);
       parents = next;
     }
     return {
       key: lease.key,
       async prune(authorizedParents, mcp) {
-        await updateSkills(parents.filter((parent) => authorizedParents.has(parent)));
+        await updateSkills((parents ?? []).filter((parent) => authorizedParents.has(parent)));
         return (await withdrawals(remotes, mcp, "MCP")).every(Boolean);
       },
       async sync(next, mcp) {
@@ -126,7 +133,7 @@ export function createResourceRuntime(ctx, { root, origin, credential }) {
         // The user can replace a definition without changing its public preset ID.
         if (active?.key !== lease.key) {
           await remove(ordinary, id);
-          active = ordinaryGeneration(lease);
+          active = ordinaryGeneration(lease, id);
           ordinary.set(id, active);
           lease = undefined;
         }

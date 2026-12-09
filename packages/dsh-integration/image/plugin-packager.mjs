@@ -10,6 +10,8 @@ import { isSensitivePluginPath, publicPluginLocation } from "@mothership/plugins
 import { publicPluginDiagnostic } from "@mothership/plugins/diagnostics";
 import { composePluginBundle, inspectCompositionSource, PluginCompositionError } from "@mothership/plugins/composition";
 import { pluginCompatibility } from "../plugin-compatibility.ts";
+import { readPluginGit } from "./plugin-git.mjs";
+import { sourceRepository } from "@mothership/plugins/source-code";
 
 const run = promisify(execFile);
 const directory = F.O_RDONLY | F.O_DIRECTORY | F.O_NOFOLLOW;
@@ -196,43 +198,109 @@ export function createPackager({
       (p) => p.installed && p.availability === "profile" && !p.official && !p.error && validName(p.name),
     );
   }
+  const directoryRefs = new Map([
+    ['home', { root: home, parts: [], name: '用户目录', parentId: null }],
+    ['workspace', { root: workspace, parts: [], name: '工作区', parentId: null }],
+  ]);
+  const directoryIds = new Map(), projectRefs = new Map(), projectIds = new Map(), unavailableProjects = new Map();
+  const allowedFolder = name => validPart(name) && name !== '.git' && name !== 'node_modules' && !isSensitivePluginPath(name);
+  function issueDirectory(ref, name, parentId) {
+    const parts = [...ref.parts, name], key = ref.root + '/' + parts.join('/');
+    let id = directoryIds.get(key);
+    if (!id) {
+      if (directoryRefs.size >= 10000) fail('archive-limit');
+      id = 'folder/' + randomUUID(); directoryIds.set(key, id);
+      directoryRefs.set(id, { root: ref.root, parts, name, parentId });
+    }
+    return id;
+  }
+  function selectedDirectory(id) {
+    const ref = directoryRefs.get(id);
+    if (!ref) fail('unknown-project');
+    return ref;
+  }
+  function openSelected(ref, fn) {
+    return atDirectory(ref.root, (dir, check) => descend(dir, check, ref.parts, fn));
+  }
+  function issueProject(path, ref, preferred) {
+    let id = projectIds.get(path);
+    if (!id) {
+      if (projectRefs.size >= 10000) fail('archive-limit');
+      id = preferred && !projectRefs.has(preferred) ? preferred : 'directory/' + randomUUID();
+      projectIds.set(path, id); projectRefs.set(id, ref);
+    }
+    return id;
+  }
+  async function projectReference(path) {
+    for (const root of [home, workspace]) {
+      const base = await realpath(root);
+      if (path === base || within(base, path)) return { root, parts: relative(base, path).split('/').filter(Boolean) };
+    }
+    fail('unknown-project');
+  }
   async function projects() {
     const out = [];
-    await atDirectory(workspace, async (dir, check) => {
-      const folders = await opendir(dir);
-      let visited = 0;
-      for await (const entry of folders) {
-        if (++visited > 5000) fail("archive-limit");
-        if (
-          !entry.isDirectory() ||
-          entry.name.startsWith(".") ||
-          !validPart(entry.name) ||
-          entry.name === "node_modules"
-        )
-          continue;
-        await atDirectory(
-          join(dir, entry.name),
-          async (child) => {
-            const manifest = await lstat(join(child, "package.json")).catch((e) => {
-              if (e.code !== "ENOENT") throw e;
-            });
-            if (manifest?.isFile())
-              out.push({ id: "workspace/" + entry.name, label: entry.name, location: "工作台项目" });
-          },
-          check,
-        );
+    for (const row of await native()) {
+      let id = 'installed/' + row.name;
+      try {
+        // An installation can be relinked. Existing issued identities keep their original source directory.
+        const path = await withProject(id, dir => realpath(dir), true);
+        id = issueProject(path, await projectReference(path), id);
+      } catch {
+        // A failed current install must not reuse an identity already bound to an older source directory.
+        id = unavailableProjects.get(row.name);
+        if (!id) {
+          if (unavailableProjects.size >= 10000) fail('archive-limit');
+          id = 'directory/' + randomUUID(); unavailableProjects.set(row.name, id);
+        }
       }
-      const rootManifest = await lstat(join(dir, "package.json")).catch((e) => {
-        if (e.code !== "ENOENT") throw e;
-      });
-      if (rootManifest?.isFile()) out.push({ id: "workspace", label: basename(workspace), location: "工作台项目" });
-    });
-    for (const row of await native())
-      out.push({ id: "installed/" + row.name, label: row.name, location: "已安装原生包",
+      out.push({ id, label: row.name, packageName: row.name, location: '本地已安装',
         ...(row.meta?.title !== undefined ? { displayTitle: row.meta.title } : {}) });
+    }
     return out.sort((a, b) => a.id.localeCompare(b.id));
   }
-  async function withProject(id, fn) {
+  async function directories(id) {
+    if (id == null) return { id: null, parentId: null, path: '', entries: [...directoryRefs].filter(([key]) => key === 'home' || key === 'workspace').map(([id, ref]) => ({ id, name: ref.name, path: ref.root })), partial: false };
+    const ref = selectedDirectory(id);
+    return openSelected(ref, async (dir, check) => {
+      const entries = []; let count = 0, partial = false;
+      for await (const entry of await opendir(dir)) {
+        if (++count > 5000) { partial = true; break; }
+        if (!entry.isDirectory() || !allowedFolder(entry.name)) continue;
+        await check();
+        entries.push({ id: issueDirectory(ref, entry.name, id), name: entry.name });
+      }
+      await check();
+      return { id, parentId: ref.parentId, path: join(ref.root, ...ref.parts), entries: entries.sort((a, b) => a.name.localeCompare(b.name)), partial };
+    });
+  }
+  async function findProjects(directoryId) {
+    const ref = selectedDirectory(directoryId);
+    await projects();
+    return openSelected(ref, async (dir, check) => {
+      const out = []; let count = 0, partial = false;
+      async function candidate(base, verify, parts) {
+        const stat = await lstat(join(base, 'package.json')).catch(error => { if (error.code !== 'ENOENT') throw error; });
+        if (!stat?.isFile()) return;
+        let manifest;
+        try { manifest = JSON.parse((await fileSnapshot(join(base, 'package.json'), 1024 * 1024, verify)).bytes.toString('utf8')); } catch { /* A malformed project remains selectable for detailed distribution diagnostics. */ }
+        const path = await realpath(base);
+        const id = issueProject(path, { root: ref.root, parts });
+        out.push({ id, label: validName(manifest?.name) ? manifest.name : basename(path),
+          ...(validName(manifest?.name) ? { packageName: manifest.name } : {}), location: '指定目录', path: join(ref.root, ...parts) });
+      }
+      await candidate(dir, check, ref.parts);
+      for await (const entry of await opendir(dir)) {
+        if (++count > 5000) { partial = true; break; }
+        if (!entry.isDirectory() || !allowedFolder(entry.name)) continue;
+        await atDirectory(join(dir, entry.name), (child, verify) => candidate(child, verify, [...ref.parts, entry.name]), check);
+      }
+      await check();
+      return { projects: out, partial };
+    });
+  }
+  async function withProject(id, fn, nativeOnly = false) {
+    if (!nativeOnly && projectRefs.has(id)) return openSelected(projectRefs.get(id), fn);
     if (id === "workspace") return atDirectory(workspace, fn);
     if (typeof id === "string" && id.startsWith("workspace/")) {
       const name = id.slice(10);
@@ -269,6 +337,40 @@ export function createPackager({
     )
       fail("limits-unavailable");
     return limits;
+  }
+  async function provenance(input, signal) {
+    if (!Array.isArray(input) || input.length > 32 || input.some(row => !row || typeof row.projectId !== "string" || row.projectId.length > 300 || !validName(row.packageName))) fail("unknown-project");
+    const observed = new Array(input.length), cache = new Map();
+    const deadline = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(8000)]);
+    const bundles = await native();
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(4, input.length) }, async () => {
+      for (;;) {
+        const index = next++;
+        if (index >= input.length) break;
+        const item = input[index];
+        const fallback = { projectId: item.projectId, packageName: item.packageName, repository: null, directory: null, commit: null, branch: null, remote: null,
+          git: "unreadable", worktree: "unknown", push: "unverified", checkedAt: new Date().toISOString() };
+        try {
+          observed[index] = await withProject(item.projectId, async (dir, check) => {
+            const file = await fileSnapshot(join(dir, "package.json"), 1024 * 1024, check);
+            const manifest = JSON.parse(file.bytes.toString("utf8"));
+            if (!validName(manifest.name)) return fallback;
+            const path = await realpath(dir), bundle = bundles.find(row => row.name === manifest.name);
+            const original = !path.split(/[\\/]/).includes("node_modules") || bundle?.source?.startsWith("link:");
+            let value;
+            if (original) value = await readPluginGit(path, { roots: [home, workspace], home, signal: deadline, remoteCache: cache });
+            else {
+              const repository = sourceRepository(typeof manifest.repository === "string" ? manifest.repository : manifest.repository?.url);
+              value = { ...fallback, repository, git: repository ? "declared" : "not-repository" };
+            }
+            await check();
+            return { ...value, projectId: item.projectId, packageName: manifest.name };
+          });
+        } catch { observed[index] = fallback; }
+      }
+    }));
+    return observed;
   }
   async function build(id, signal = AbortSignal.timeout(120_000), sourceOnly = false) {
     signal.throwIfAborted();
@@ -319,11 +421,11 @@ export function createPackager({
       };
       if (sourceOnly) {
         const preview = await inspectCompositionSource({ projectId: id, bytes }, options);
-        if (id.startsWith("installed/") && preview.packageName !== id.slice(10)) fail("unknown-project");
+        if (id.startsWith("installed/") && !projectRefs.has(id) && preview.packageName !== id.slice(10)) fail("unknown-project");
         return { bytes, preview };
       }
       const { name, definition } = await inspectPluginArchive(bytes, options);
-      if (id.startsWith("installed/") && definition.packageName !== id.slice(10)) fail("unknown-project");
+      if (id.startsWith("installed/") && !projectRefs.has(id) && definition.packageName !== id.slice(10)) fail("unknown-project");
       return { bytes, preview: { ...definition, name, projectId: id } };
     } finally {
       await rm(job, { recursive: true, force: true });
@@ -386,6 +488,9 @@ export function createPackager({
   }
   return {
     projects,
+    directories,
+    findProjects,
+    provenance,
     source: async (id, signal) => (await build(id, signal, true)).preview,
     compose: async (input, signal) => (await composition(input, signal)).preview,
     async uploadComposition(input, expected, auth, signal) {

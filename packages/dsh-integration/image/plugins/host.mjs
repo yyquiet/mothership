@@ -60,6 +60,15 @@ class AuthorHost extends TypertRemoteService {
         case "projects":
           value = await this.pack.projects();
           break;
+        case "directories":
+          value = await this.pack.directories(input.directoryId);
+          break;
+        case "find-projects":
+          value = await this.pack.findProjects(input.directoryId);
+          break;
+        case "provenance":
+          value = await this.pack.provenance(input.sources, signal);
+          break;
         case "source":
           value = await this.pack.source(input.projectId, signal);
           break;

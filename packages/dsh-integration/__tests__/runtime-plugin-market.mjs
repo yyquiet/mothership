@@ -181,6 +181,18 @@ try {
       const author = (method, args = {}) => rpc("mothershipPluginAuthor/invoke", { input: { requestId: randomUUID(), method, ...args } });
       const id = "installed/" + name;
       assert.deepEqual((await author("projects")).ok.find(p => p.id === id)?.displayTitle, { en: "Author probe", zh: "投稿探针" });
+      await rpc("pluginManager/setBundleEnabled", { name, enabled: false });
+      assert((await author("projects")).ok.some(p => p.id === id), "disabled plugins remain available for submission");
+      const root = (await author("directories", { directoryId: area })).ok;
+      assert(!(await author("find-projects", { directoryId: area })).ok.projects.some(p => p.id === id), "discovery must not recurse into nested projects");
+      const testFolder = root.entries.find(row => row.name === "测试");
+      assert(testFolder, "workbench picker can enter the test directory");
+      const found = (await author("find-projects", { directoryId: testFolder.id })).ok;
+      assert(found.projects.some(row => row.id === id), "directory and installed aliases must identify the same project");
+      const metadata = (await author("provenance", { sources: [{ projectId: id, packageName: name }] })).ok;
+      assert.equal(metadata[0].git, "not-installed", "default image does not install Git");
+      assert.equal(metadata[0].packageName, name);
+      assert(!JSON.stringify(metadata).includes("/data/"), "private source snapshot must not retain absolute workbench paths");
       const preview = await author("preview", { projectId: id });
       assert(preview.ok, "Native local project rejected: " + preview.error);
       assert.equal(preview.ok.packageName, name);
