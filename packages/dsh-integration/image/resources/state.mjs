@@ -2,13 +2,18 @@ import { dshUsageRequestTimeoutMs } from "../../contracts.ts";
 
 const pollInterval = 15_000;
 const leaseLimit = 30_000;
-const emptyDetail = { stack: [], detail: null, detailStatus: "idle", filePath: null, file: null, fileStatus: "idle" };
+const emptyDetail = { stack: [], restoringDetail: false, detail: null, detailStatus: "idle", filePath: null, file: null, fileStatus: "idle" };
 const emptyUsage = { usage: null, usageStatus: "idle" };
 const emptyPreferences = { preferencePending: null, preferenceError: null, preferenceNotice: null };
 const emptyData = { catalog: null, ...emptyUsage, ...emptyDetail, ...emptyPreferences };
 
 function hasVersion(catalog, { id, versionId }) {
   return catalog?.resources.some(resource => resource.id === id && resource.versions.some(version => version.versionId === versionId));
+}
+
+function sameContext(a, b) {
+  return a.workspaceId === b.workspaceId && a.organizationId === b.organizationId &&
+    a.accountName === b.accountName && a.binding === b.binding;
 }
 
 function previousPeriod(usage, catalog) {
@@ -21,6 +26,7 @@ export function createResourceViewerState({
 }) {
   let snapshot = { status: "loading", refreshing: false, notice: null, ...emptyData };
   let expiredSnapshot;
+  let resumeDetail;
   let active = false;
   let visible = true;
   let online = true;
@@ -85,6 +91,7 @@ export function createResourceViewerState({
   }
 
   function deny() {
+    resumeDetail = undefined;
     cancelAll();
     clearTimer(pollTimer);
     publish({ ...purge(), status: "denied", refreshing: false, notice: null });
@@ -165,6 +172,7 @@ export function createResourceViewerState({
   }
 
   function catalogFailed(error) {
+    resumeDetail = undefined;
     cancel("usage");
     if (error.status === 404 || error.invalid) {
       publish({ ...purge(), status: "unavailable", refreshing: false, notice: null });
@@ -183,8 +191,7 @@ export function createResourceViewerState({
       return;
     }
     const previous = snapshot.catalog?.context;
-    const changed = previous && (previous.workspaceId !== catalog.context.workspaceId ||
-      previous.organizationId !== catalog.context.organizationId || previous.accountName !== catalog.context.accountName || previous.binding !== catalog.context.binding);
+    const changed = previous && !sameContext(previous, catalog.context);
     const previousLeaseExpired = hasExpiredLease();
     const newPeriod = previousPeriod(snapshot.usage, catalog);
     const shouldReadUsage = pending.refreshUsage || changed || previousLeaseExpired || newPeriod || snapshot.status !== "ready";
@@ -201,8 +208,14 @@ export function createResourceViewerState({
     clearTimer(expiryTimer);
     expiresAt = deadline;
     expiryTimer = setTimer(expire, deadline - now());
-    publish({ ...updates, status: "ready", catalog, refreshing: false });
+    const resume = resumeDetail;
+    resumeDetail = undefined;
+    const sameScope = resume && sameContext(resume.context, catalog.context);
+    const canResume = sameScope && resume.stack.every(item => hasVersion(catalog, item));
+    if (sameScope && !canResume) updates.notice = "revoked";
+    publish({ ...updates, restoringDetail: !!canResume, status: "ready", catalog, refreshing: false });
     if (shouldReadUsage) readUsage();
+    if (canResume) moveTo(resume.stack, resume.filePath);
   }
 
   function readCatalog(refreshUsage = false) {
@@ -218,20 +231,20 @@ export function createResourceViewerState({
   function restart() {
     if (snapshot.status === "denied") return;
     cancelAll();
-    publish({ ...purge(), status: isConnected() ? "loading" : "offline", refreshing: false, notice: null });
+    publish({ ...purge(), restoringDetail: !!resumeDetail, status: isConnected() ? "loading" : "offline", refreshing: false, notice: null });
     poll();
     readCatalog(true);
   }
 
-  function moveTo(stack) {
+  function moveTo(stack, preferredPath) {
     const target = stack.at(-1);
     if (!canOpen() || !stack.every(item => hasVersion(snapshot.catalog, item))) return;
-    publish({ ...clearDetails(), stack, detailStatus: "loading", notice: null });
+    publish({ ...clearDetails(), stack, filePath: preferredPath ?? null, detailStatus: "loading", notice: null });
     request("detail", target, detail => {
       if (!canOpen() || !hasVersion(snapshot.catalog, target)) return;
-      publish({ detail, detailStatus: "ready" });
+      publish({ detail, detailStatus: "ready", filePath: null });
       const files = detail.files ?? [];
-      const initialFile = files.find(file => file.path === "SKILL.md") ?? files[0];
+      const initialFile = files.find(file => file.path === preferredPath) ?? files.find(file => file.path === "SKILL.md") ?? files[0];
       if (initialFile) openFile(initialFile.path);
     }, error => {
       if (error.status === 404) revokeDetail();
@@ -302,16 +315,22 @@ export function createResourceViewerState({
     },
     setActive(value) {
       if (disposed || active === value) return;
+      resumeDetail = undefined;
       active = value;
       restart();
     },
     setVisible(value) {
       if (disposed || visible === value) return;
+      // Keep navigation only. The next catalog, detail and file must all pass fresh reads.
+      if (!value && current() && snapshot.catalog) {
+        resumeDetail = { context: snapshot.catalog.context, stack: snapshot.stack, filePath: snapshot.filePath };
+      }
       visible = value;
       restart();
     },
     setOnline(value) {
       if (disposed || online === value) return;
+      resumeDetail = undefined;
       online = value;
       if (snapshot.status === "denied") return;
       if (isConnected()) restart();
@@ -319,6 +338,7 @@ export function createResourceViewerState({
     },
     setConnection(generation) {
       if (disposed || connection === generation) return;
+      resumeDetail = undefined;
       connection = generation;
       connectionSeen ||= generation !== undefined;
       if (snapshot.status === "denied") return;
@@ -340,11 +360,12 @@ export function createResourceViewerState({
       if (snapshot.stack.length > 1) moveTo(snapshot.stack.slice(0, -1));
     },
     retryDetail() { if (current()) moveTo(snapshot.stack); },
-    close() { publish(clearDetails()); },
+    close() { resumeDetail = undefined; publish(clearDetails()); },
     openFile,
     dispose() {
       if (disposed) return;
       disposed = true;
+      resumeDetail = undefined;
       cancelAll();
       clearTimer(pollTimer);
       publish({ ...purge(), status: "loading", refreshing: false, notice: null });

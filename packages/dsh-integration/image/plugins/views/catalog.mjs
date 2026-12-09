@@ -23,10 +23,9 @@ function localInstallation(row, inventory, listing, report) {
   };
 }
 
-function Detail({ api, state, snapshot, item, local, actions, close, refresh }) {
+function Detail({ api, state, snapshot, item, selected, setSelected, position, local, actions, close, refresh }) {
   const installed = local.managed;
   const [confirm, setConfirm] = useState(null);
-  const [selected, setSelected] = useState(item.versionId);
   const history = snapshot.history;
   const selectedMeta = history?.data?.find((row) => row.versionId === selected);
   const exact = snapshot.detail?.data;
@@ -56,6 +55,7 @@ function Detail({ api, state, snapshot, item, local, actions, close, refresh }) 
     Dialog,
     {
       title: item.name,
+      restorePosition: history?.status === "ready" && (selectedMeta?.reason !== "allowed" || exact) ? position : undefined,
       close,
       footer:
         canInstall &&
@@ -125,7 +125,7 @@ export function Catalog({ api, connection, actions }) {
     },
     [api],
   );
-  const [state, snapshot] = useMarketView(connection, load);
+  const { state, snapshot, section, position } = useMarketView(connection, load);
   const listing = snapshot.list?.data;
   useLayoutEffect(() => {
     if (!listing || !actions?.inventory) return;
@@ -162,12 +162,14 @@ export function Catalog({ api, connection, actions }) {
     return () => clearInterval(timer);
   }, [connection, state, load]);
   const [search, setSearch] = useState("");
-  const [item, setItem] = useState(null);
+  const [selection, setSelection] = useState(null);
+  const item = listing?.rows.find(row => row.resourceId === selection?.resourceId && row.versionId === selection?.versionId);
   const [installTarget, setInstallTarget] = useState(null);
   const result = snapshot.list;
   const close = () => {
     setInstallTarget(null);
-    setItem(null);
+    position.current = null;
+    setSelection(null);
     state.clear("history");
     state.clear("detail");
   };
@@ -175,17 +177,17 @@ export function Catalog({ api, connection, actions }) {
     close();
     void state.read("list", load);
   };
-  // Any discarded list (disconnect, visibility change, new handoff) also discards the selection.
+  // Only a visibility refresh may carry a read-only selection across a discarded list.
   useLayoutEffect(() => {
     const live = (target) =>
       result?.data?.rows.some((row) => row.resourceId === target?.resourceId && row.versionId === target?.versionId);
-    setItem((target) => (live(target) ? target : null));
+    if (result?.status === "ready" || !position.current) setSelection(target => live(target) ? target : null);
     setInstallTarget((target) => (live(target?.row) ? target : null));
   }, [result]);
   if (result?.status !== "ready")
     return h(
       "section",
-      { className: "ms-plugin-market" },
+      { className: "ms-plugin-market", ref: section },
       h(Feedback, { denied: snapshot.denied, result, retry: refresh }),
     );
   const rows = result.data.rows.filter((row) =>
@@ -200,7 +202,7 @@ export function Catalog({ api, connection, actions }) {
   const local = row => localInstallation(row, snapshot.inventory, listing, receipt(row.resourceId));
   return h(
     "section",
-    { className: "ms-plugin-market" },
+    { className: "ms-plugin-market", ref: section },
     h(
       "div",
       { className: "mp-tools mp-toolbar" },
@@ -241,7 +243,10 @@ export function Catalog({ api, connection, actions }) {
           h(
             "div",
             { className: "mp-foot" },
-            h(Button, { link: true, onClick: () => setItem(row) }, "查看详情"),
+            h(Button, { link: true, onClick: () => {
+              position.current = null;
+              setSelection({ resourceId: row.resourceId, versionId: row.versionId, selected: row.versionId });
+            } }, "查看详情"),
             actions?.install &&
               installation.canInstall &&
               h(
@@ -292,6 +297,9 @@ export function Catalog({ api, connection, actions }) {
         state,
         snapshot,
         item,
+        selected: selection.selected,
+        setSelected: selected => setSelection(current => current && { ...current, selected }),
+        position,
         local: local(item),
         actions,
         close,

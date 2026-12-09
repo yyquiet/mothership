@@ -326,13 +326,14 @@ function DetailDialog({ snapshot, viewer, launcher, fallback }) {
   const dialog = useRef(null);
   const heading = useRef(null);
   const content = useRef(null);
+  const scrollPosition = useRef(null);
   const headingId = useId();
   const target = snapshot.stack.at(-1);
   const resource = target && snapshot.catalog?.resources.find(item => item.id === target.id);
   const version = resource?.versions.find(item => item.versionId === target.versionId);
   const previous = snapshot.stack.at(-2);
   const previousName = previous && snapshot.catalog.resources.find(item => item.id === previous.id)?.versions.find(item => item.versionId === previous.versionId)?.name;
-  const open = !!version;
+  const open = !!version || snapshot.restoringDetail;
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -346,12 +347,20 @@ function DetailDialog({ snapshot, viewer, launcher, fallback }) {
   }, [open, launcher, fallback]);
 
   useLayoutEffect(() => {
+    if (snapshot.restoringDetail && scrollPosition.current) scrollPosition.current.restore = true;
     if (!open) return;
     heading.current?.focus({ preventScroll: true });
     if (content.current) content.current.scrollTop = 0;
-  }, [open, target?.id, previous?.id]);
+  }, [open, target?.id, previous?.id, snapshot.restoringDetail]);
 
   const detail = snapshot.detail;
+  const bodyReady = !!detail && snapshot.fileStatus !== "loading";
+  useLayoutEffect(() => {
+    if (bodyReady && scrollPosition.current?.restore && scrollPosition.current.stack === snapshot.stack && content.current) {
+      content.current.scrollTop = scrollPosition.current.top;
+      scrollPosition.current.restore = false;
+    }
+  }, [snapshot.stack, bodyReady]);
   const selected = detail?.resource ?? (target?.versionId === resource?.versionId ? resource : null);
   const description = selected?.description;
   const bodies = {
@@ -370,9 +379,12 @@ function DetailDialog({ snapshot, viewer, launcher, fallback }) {
       if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) viewer.close();
     } }, open && h("div", { className: "msr-dialog-frame" },
     h("div", { className: "msr-dialog-top" }, previousName ? h(Button, { icon: "back", onClick: viewer.back }, `返回 ${previousName}`)
-      : h("span", { className: "msr-muted" }, "资源详情"),
+      : h("span", { className: "msr-muted", id: version ? undefined : headingId }, "资源详情"),
     h(Button, { className: "msr-icon-button", icon: "close", "aria-label": "关闭详情", onClick: viewer.close })),
-    h("div", { className: "msr-dialog-content", ref: content },
+    !version ? h(Placeholder, { title: "正在重新读取资源…" }) :
+    h("div", { className: "msr-dialog-content", ref: content, onScroll: event => {
+      if (bodyReady) scrollPosition.current = { stack: snapshot.stack, top: event.currentTarget.scrollTop };
+    } },
       h("div", { className: "msr-detail-heading" }, h("span", { className: "msr-resource-icon" }, h(ResourceIcon, { name: resource.kind, size: 22 })),
         h("div", null, h("h2", { id: headingId, tabIndex: -1, ref: heading }, version.name), h("p", { className: "msr-muted" },
           `${kindLabel[resource.kind]} · v${version.number} · ${version.current ? "当前发布" : "历史版本"}`))),
