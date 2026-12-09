@@ -22,7 +22,7 @@ export function sourceDirectoryLabel(value: string | null): string {
 /** Produces independent informational states, never a distribution or authorization decision. */
 export function pluginSourceNotices(source: PluginSourceCode): { state: string; label: string; kind: "default" | "warning" | "success"; detail: string }[] {
   const base = {
-    "not-installed": ["未安装 Git", "Git 由开发者按需安装，不影响本次投稿。"],
+    "not-installed": ["未识别到 Git 信息", "未识别到 Git 信息，不影响本次投稿。"],
     "not-repository": ["未关联 Git", "没有识别到本地 Git 仓库，可继续投稿。"],
     unreadable: ["Git 信息未能读取", "未能完成本次读取，可重试或继续投稿。"],
     declared: ["仅有仓库声明", "地址来自包内声明，未定位到完整源码项目或验证提交。"],
