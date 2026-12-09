@@ -3,6 +3,8 @@
 .plugin-source-code-card { padding: 18px; border: 1px solid var(--ms-border); border-radius: 12px; background: var(--ms-paper); min-width: 0; }
 .plugin-source-code-heading { margin-bottom: 16px; }
 .plugin-source-code-card .ant-typography { overflow-wrap: anywhere; }
+.plugin-source-code-label { flex: 0 0 104px; }
+.plugin-source-code-value { min-width: 0; overflow-wrap: anywhere; }
 .plugin-multiline { white-space: pre-wrap; overflow-wrap: anywhere; }
 .plugin-name-link.ant-btn { padding-inline: 0; max-width: 100%; text-align: start; height: auto; white-space: normal; }
 .plugin-name-link.ant-btn > span { white-space: normal; overflow-wrap: anywhere; }
@@ -50,6 +52,7 @@
 .plugin-publish-steps { display: grid; gap: 8px; margin: 8px 0 0; padding-inline-start: 24px; }
 .plugin-review-modal .ant-modal-body { max-height: min(64dvh, 550px); overflow-y: auto; }
 @media (max-width: 760px) {
+  .plugin-source-code-label { flex-basis: 84px; }
   .plugin-scroll-hint { display: block; }
   .plugin-diff-metrics { gap: 8px; }
   .plugin-diff-metrics > div { padding: 10px; }
