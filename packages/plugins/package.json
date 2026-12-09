@@ -14,7 +14,8 @@
     "./version": "./src/services/version.ts",
     "./sensitive-path": "./src/services/sensitive-path.ts",
     "./inspection": "./src/services/archive.ts",
-    "./components": "./components.ts"
+    "./components": "./components.ts",
+    "./source-code": "./source-code.ts"
   },
   "dependencies": {
     "@mothership/oss": "workspace:*",

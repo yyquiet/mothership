@@ -13,7 +13,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { PluginArchiveInspection, PluginDefinition, PluginInstallation, PluginSubmission } from "../contracts";
+import type { PluginArchiveInspection, PluginDefinition, PluginInstallation, PluginSubmission, PluginSourceCode } from "../contracts";
 
 const id = () => uuid().primaryKey().defaultRandom();
 const time = (name: string) => timestamp(name, { withTimezone: true });
@@ -38,6 +38,7 @@ export const pluginArtifact = pgTable(
     expectedPackageVersion: text("expected_package_version").notNull(),
     submissionName: text("submission_name").notNull(),
     submissionNotes: text("submission_notes").notNull(),
+    sourceCode: jsonb("source_code").$type<PluginSourceCode[]>(),
     intentDigest: text("intent_digest").notNull(),
     sourceProofId: text("source_proof_id"),
     expectedSha256: text("expected_sha256").notNull(),
@@ -83,6 +84,7 @@ export const pluginSubmission = pgTable(
     packageVersion: text("package_version").notNull(),
     notes: text().notNull(),
     definition: jsonb().$type<PluginDefinition>().notNull(),
+    sourceCode: jsonb("source_code").$type<PluginSourceCode[]>(),
     authorId: text("author_id").notNull(),
     sourceKind: text("source_kind", { enum: ["managed-dsh"] })
       .notNull()

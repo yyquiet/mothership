@@ -1,4 +1,5 @@
 import { comparePluginVersions } from "./version";
+import { normalizePluginSourceCode } from "../../source-code";
 import { checkMaintainer, type ActivePluginAdmin } from "./maintainer";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -29,6 +30,9 @@ export const uuidPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 function normalized(value: unknown, limits: import("./inspection-types").ArchiveLimits): PluginUploadIntent {
   if (!value || typeof value !== "object") throw new SubmissionError(422, "invalid-intent");
   const p = value as Record<string, unknown>;
+  let sourceCode;
+  try { sourceCode = normalizePluginSourceCode(p.sourceCode); }
+  catch { throw new SubmissionError(422, "invalid-source-code"); }
   if (
     !(p.resourceId == null || (typeof p.resourceId === "string" && uuidPattern.test(p.resourceId))) ||
     !validName(p.packageName) ||
@@ -57,6 +61,7 @@ function normalized(value: unknown, limits: import("./inspection-types").Archive
     sha256: p.sha256.toLowerCase(),
     size: p.size,
     idempotencyKey: p.idempotencyKey.toLowerCase(),
+    sourceCode,
   };
 }
 
@@ -276,6 +281,7 @@ export function uploadService(
           targetResourceId: p.resourceId,
           submissionName: p.name,
           submissionNotes: p.notes,
+          sourceCode: p.sourceCode,
         },
         async (tx) => {
           await requireBrowser(ctx, tx);

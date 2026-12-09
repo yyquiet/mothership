@@ -169,6 +169,13 @@
       "when": 1796526767629,
       "tag": "0023_dsh_resource_preferences",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796803874618,
+      "tag": "0024_plugin_source_code",
+      "breakpoints": true
     }
   ]
 }
