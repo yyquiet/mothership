@@ -112,6 +112,19 @@ test("source provenance is read separately from distribution and missing Git nev
     expect(JSON.stringify(rows)).not.toContain("ms-source-directories-");
   }));
 
+test("an unreadable current installation never falls back to the previously bound source", () =>
+  fixture(async ({ pack, root, local, profile, project }) => {
+    await readyProject(local, "@team/a", "old source");
+    const [{ id }] = await pack.projects();
+    const outside = join(root, "outside"); await project(outside, "@team/a"); await readyProject(outside, "@team/a", "outside");
+    await rm(join(profile, "node_modules/@team/a")); await symlink(outside, join(profile, "node_modules/@team/a"));
+    const [unreadable] = await pack.projects();
+    expect(unreadable.id).not.toBe(id);
+    expect((await pack.projects())[0].id).toBe(unreadable.id);
+    await expect(pack.preview(unreadable.id)).rejects.toMatchObject({ code: "unknown-project" });
+    expect((await pack.preview(id)).packageName).toBe("@team/a");
+  }));
+
 test("unreadable provenance returns only finite metadata and never reflects extra caller fields", () =>
   fixture(async ({ pack }) => {
     const rows = await pack.provenance([{ projectId: "directory/00000000-0000-0000-0000-000000000000", packageName: "@team/a", token: "private-token" }]);

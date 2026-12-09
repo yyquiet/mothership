@@ -202,7 +202,7 @@ export function createPackager({
     ['home', { root: home, parts: [], name: '用户目录', parentId: null }],
     ['workspace', { root: workspace, parts: [], name: '工作区', parentId: null }],
   ]);
-  const directoryIds = new Map(), projectRefs = new Map(), projectIds = new Map();
+  const directoryIds = new Map(), projectRefs = new Map(), projectIds = new Map(), unavailableProjects = new Map();
   const allowedFolder = name => validPart(name) && name !== '.git' && name !== 'node_modules' && !isSensitivePluginPath(name);
   function issueDirectory(ref, name, parentId) {
     const parts = [...ref.parts, name], key = ref.root + '/' + parts.join('/');
@@ -246,7 +246,14 @@ export function createPackager({
         // An installation can be relinked. Existing issued identities keep their original source directory.
         const path = await withProject(id, dir => realpath(dir), true);
         id = issueProject(path, await projectReference(path), id);
-      } catch { /* Keep the installation selectable so the existing source inspection explains read failures. */ }
+      } catch {
+        // A failed current install must not reuse an identity already bound to an older source directory.
+        id = unavailableProjects.get(row.name);
+        if (!id) {
+          if (unavailableProjects.size >= 10000) fail('archive-limit');
+          id = 'directory/' + randomUUID(); unavailableProjects.set(row.name, id);
+        }
+      }
       out.push({ id, label: row.name, packageName: row.name, location: '本地已安装',
         ...(row.meta?.title !== undefined ? { displayTitle: row.meta.title } : {}) });
     }
