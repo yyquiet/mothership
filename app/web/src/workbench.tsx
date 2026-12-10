@@ -186,14 +186,16 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
   return <div className="workbench-stack">
     {localEnabled && <PageHeader title="我的工作台" extra={<Button type="primary"
       onClick={() => setSetup({ kind: "create" })}>连接本地 DSH</Button>}/>}
-    <Card title={localEnabled ? "云端工作台" : "我的工作台"} className="workbench"><Space orientation="vertical">
-      {warning && <Alert type="warning" title={item?.error}/>}
-      {!membershipRequired && !(noCloudAssignment && denied?.status === 404 && !issue) && (denied || issue || workspace.error) &&
-        <Alert type="error" title={denied?.message || issue || workspace.error?.message}/>}
-      {content()}
-    </Space></Card>
-    {!membershipRequired && (localEnabled || catalog.error || localReconnect) && <LocalWorkbenchList base={localBase} api={api} catalog={catalog}
-      intent={setup} setIntent={setSetup} reconnect={localReconnect}/>}
+    <div className="workbench-grid">
+      <Card title={localEnabled ? "云端工作台" : "我的工作台"} className="workbench"><Space orientation="vertical">
+        {warning && <Alert type="warning" title={item?.error}/>}
+        {!membershipRequired && !(noCloudAssignment && denied?.status === 404 && !issue) && (denied || issue || workspace.error) &&
+          <Alert type="error" title={denied?.message || issue || workspace.error?.message}/>}
+        {content()}
+      </Space></Card>
+      {!membershipRequired && (localEnabled || catalog.error || localReconnect) && <LocalWorkbenchList base={localBase} api={api} catalog={catalog}
+        intent={setup} setIntent={setSetup} reconnect={localReconnect}/>}
+    </div>
     <WorkbenchModelQuota api={api} extra={<Link to="/model-usage">查看我的用量</Link>}/>
   </div>;
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Card, Modal, Space, Tag, Typography } from "antd";
+import { Alert, Button, Card, Descriptions, Modal, Space, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ExportOutlined, WorkDrawer } from "@mothership/ui";
 import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
 import type { LocalWorkbench, WorkbenchOperation } from "@mothership/workbenches/contracts";
 import { ApiError, type RequestApi } from "./api";
@@ -25,6 +26,7 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
 }) {
   const client = useQueryClient();
   const path = base + "/" + item.id;
+  const [managing, setManaging] = useState(false);
   const [confirm, setConfirm] = useState<"remove" | "restart">();
   const [issue, setIssue] = useState<string>();
   const [pending, setPending] = useState(false);
@@ -111,7 +113,11 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
         retryRestart.current = undefined;
         if (!signal.aborted) setOperation(next);
       }
-      if (!signal.aborted) { setConfirm(undefined); void refresh(); }
+      if (!signal.aborted) {
+        if (confirm === "remove") setManaging(false);
+        setConfirm(undefined);
+        void refresh();
+      }
     } catch (error) {
       if (!retryable(error)) retryRestart.current = undefined;
       if (!signal.aborted) { setConfirm(undefined); setIssue((error as Error).message); void refresh(); }
@@ -130,24 +136,50 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
       <Typography.Text type="secondary">本地 · {osNames[item.targetOS]}
         {item.lastSeenAt && item.connectionState === "offline" && (" · 最后在线 " + new Date(item.lastSeenAt).toLocaleString("zh-CN"))}
       </Typography.Text>
-      {issue && <Alert type="error" title={issue}/>}
+      {issue && !managing && <Alert type="error" title={issue}/>}
       {restarting && <Alert type="info" title="正在重启 DSH"/>}
       {result?.status === "expired" && <Alert type="warning" title="尚未确认重启结果，请查看设备当前状态。"/>}
       {result?.status === "failed" && <Alert type="error" title="DSH 重启失败，请在原机检查启动日志。"/>}
       {status.error && <Alert type="warning" title="暂时无法读取重启结果" action={
         <Button size="small" onClick={() => void status.refetch()}>重试</Button>}/>}
       <Space size={8} wrap>
-        {allowed.has("open") && <Button loading={pending && !confirm} onClick={() => void openDevice()}>打开本地 DSH</Button>}
+        {allowed.has("open") && <Button loading={pending && !confirm} icon={<ExportOutlined aria-hidden="true"/>}
+          iconPlacement="end" onClick={() => void openDevice()}>打开 DSH 工作台</Button>}
         {allowed.has("pair") && <Button disabled={pending} onClick={() => onSetup({ kind: "pair", item })}>
-          {item.pairing?.status === "expired" ? "刷新连接命令" : "连接命令"}</Button>}
+          {item.pairing?.status === "expired" ? "刷新连接命令" : "查看连接命令"}</Button>}
         {allowed.has("resume") && <Button disabled={pending} onClick={() => onSetup({ kind: "resume", item })}>原机恢复</Button>}
-        {allowed.has("rebind") && <Button type="link" disabled={pending} aria-label={`重新绑定「${item.name}」`}
-          onClick={() => onSetup({ kind: "rebind", item })}>重新绑定</Button>}
-        {allowed.has("restart") && <Button type="link" disabled={pending || restarting} onClick={() => setConfirm("restart")}>重启 DSH</Button>}
-        {allowed.has("remove") && <Button type="link" danger disabled={pending} aria-label={`移除登记「${item.name}」`}
-          onClick={() => setConfirm("remove")}>移除登记</Button>}
+        {allowed.has("restart") && <Button disabled={pending || restarting} onClick={() => setConfirm("restart")}>重启 DSH</Button>}
+        <Button type="link" disabled={pending} aria-label={`管理「${item.name}」`} onClick={() => {
+          setIssue(undefined);
+          setManaging(true);
+        }}>管理</Button>
       </Space>
     </Space>
+    {managing && <WorkDrawer open title="管理本地工作台" submitting={pending} navigationConfirming={confirm === "remove"}
+      onClose={() => setManaging(false)} footer={close => <Button disabled={pending} onClick={close}>返回工作台</Button>}>
+      <Space orientation="vertical" size="large" style={{ width: "100%" }}>
+        <div>
+          <Typography.Title level={4}>{item.name}</Typography.Title>
+          <Typography.Text type="secondary">{osNames[item.targetOS]} · {label}</Typography.Text>
+        </div>
+        <Descriptions size="small" column={1} items={[{ key: "id", label: "工作台 ID",
+          children: <Typography.Text style={{ overflowWrap: "anywhere" }}>{item.id}</Typography.Text> }]}/>
+        {issue && <Alert type="error" title={issue}/>}
+        {allowed.has("rebind") && <div>
+          <Typography.Title level={5}>更换电脑</Typography.Title>
+          <Typography.Paragraph type="secondary">从新电脑接管这张卡片，已有数据需自行迁移。</Typography.Paragraph>
+          <Button disabled={pending} onClick={() => {
+            setManaging(false);
+            onSetup({ kind: "rebind", item });
+          }}>换机重新绑定</Button>
+        </div>}
+        {allowed.has("remove") && <div>
+          <Typography.Title level={5}>移除登记</Typography.Title>
+          <Typography.Paragraph type="secondary">解除平台访问，本机文件及会话保留。</Typography.Paragraph>
+          <Button danger disabled={pending} onClick={() => setConfirm("remove")}>移除工作台登记</Button>
+        </div>}
+      </Space>
+    </WorkDrawer>}
     {confirm && <Modal open title={confirm === "remove" ? `移除「${item.name}」的登记？` : `重启「${item.name}」的 DSH？`}
       okText={confirm === "remove" ? "移除登记" : "重启 DSH"} cancelText="取消" confirmLoading={pending}
       okButtonProps={{ danger: true }} closable={!pending} keyboard={!pending} mask={{ closable: !pending }}

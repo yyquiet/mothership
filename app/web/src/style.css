@@ -72,6 +72,9 @@
 .workbench .ant-card-head { min-height: 60px; border-bottom-color: var(--ms-divider); }
 .workbench .ant-space { width: 100%; }
 .workbench-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.workbench-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(255px, 100%), 1fr)); gap: 16px; }
+.workbench-grid > .ant-card { min-width: 0; }
+.workbench-grid > .ant-alert { grid-column: 1 / -1; }
 
 @media (max-width: 1200px) {
   .header-account > span:last-child { display: none; }

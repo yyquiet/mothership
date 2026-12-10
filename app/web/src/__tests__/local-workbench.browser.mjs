@@ -101,10 +101,15 @@ try {
   } });
 
   await browser("open", server.url.origin + "/workbench");
+  await browser("set", "viewport", "1440", "900");
   await browser("set", "media", "light", "reduced-motion");
   await wait("办公室 Mac");
   await wait("外出 Linux");
   await wait("待修复 Windows");
+  const visible = (await browser("snapshot")).stdout;
+  for (const name of ["办公室 Mac", "外出 Linux", "待修复 Windows"]) assert(visible.includes(`button "管理「${name}」"`));
+  assert(!/button "(?:换机)?重新绑定|button "移除登记/.test(visible));
+  assert.equal((await browser("eval", "getComputedStyle(document.querySelector('.workbench-grid')).gridTemplateColumns.split(' ').length > 1")).stdout.trim(), "true");
   if (http) await browser("eval", "Object.defineProperty(crypto, 'randomUUID', { value: undefined })");
   await click("原机恢复");
   const readCommand = async () => (await browser("get", "value", 'textarea[aria-label="终端命令"]')).stdout.trim();
@@ -126,16 +131,25 @@ try {
   await click("返回工作台");
   await drawerClosed();
   await wait("新本地工作台");
-  assert(!(await browser("snapshot")).stdout.includes(issuedCode));
+  const afterIssuance = (await browser("snapshot")).stdout;
+  assert(!afterIssuance.includes(issuedCode));
+  assert(afterIssuance.includes('button "管理「新本地工作台」"'));
   console.log("PASS separate workbench rows, secret-free recovery, and Windows enrollment");
 
-  const remove = 'button[aria-label="移除登记「新本地工作台」"]';
-  await browser("scrollintoview", remove);
-  await browser("click", remove);
+  await click("管理「新本地工作台」");
+  await wait("管理本地工作台");
+  const unbound = (await browser("snapshot")).stdout;
+  assert(unbound.includes("工作台 ID") && unbound.includes(enrollment.id));
+  assert(!unbound.includes("换机重新绑定"));
+  await click("移除工作台登记");
   await wait("本机项目文件和会话会保留");
   await modalAccept();
   await browser("wait", "--fn", "document.querySelector('[role=region][aria-label=\"新本地工作台\"]') === null");
-  await click("重新绑定「外出 Linux」");
+  await drawerClosed();
+  await click("管理「外出 Linux」");
+  await wait("管理本地工作台");
+  await click("换机重新绑定");
+  await browser("wait", "--fn", "document.querySelectorAll('.ms-work-drawer').length === 1");
   await browser("click", ".ms-work-drawer-footer button:last-child");
   await modalAccept();
   await wait("复制命令");
@@ -146,6 +160,15 @@ try {
   console.log("PASS removing a registration and rebinding target only the selected card");
 
   await browser("set", "viewport", "390", "844");
+  await browser("set", "media", "dark", "reduced-motion");
+  assert.equal((await browser("eval", "getComputedStyle(document.querySelector('.workbench-grid')).gridTemplateColumns.split(' ').length")).stdout.trim(), "1");
+  await click("管理「办公室 Mac」");
+  await wait("管理本地工作台");
+  assert.equal((await browser("eval", "document.documentElement.scrollWidth <= document.documentElement.clientWidth")).stdout.trim(), "true");
+  await click("返回工作台");
+  await drawerClosed();
+  const mobile = (await browser("snapshot")).stdout;
+  assert(!mobile.includes("换机重新绑定"));
   await click("重启 DSH");
   await wait("重启会中断这台设备");
   await modalAccept();
