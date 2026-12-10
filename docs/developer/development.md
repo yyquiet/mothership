@@ -4,14 +4,7 @@
 
 ## 本地开发
 
-准备 Docker 和 Bun 1.4.3 或更高版本，按[部署文档](../operations/deployment.md)初始化私有配置与依赖，然后运行：
-
-```sh
-bun install --frozen-lockfile
-bun run dev:stack
-```
-
-`dev:stack` 加载 `deploy/app.env`，执行数据库迁移和管理员初始化，再启动 API watcher 与 Vite。端口、环境变量、依赖启停和镜像准备统一见部署文档。
+首次搭建环境、启动 API 与前端、管理本机依赖，请按[本地源码开发部署](local-deployment.md)操作。
 
 ## 测试与检查
 

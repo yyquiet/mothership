@@ -14,7 +14,7 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#features">Features</a> ·
-  <a href="docs/operations/deployment.md">Deployment</a> ·
+  <a href="docs/operations/deployment.md">Production deployment</a> ·
   <a href="docs/arch/architecture.md">Architecture</a> ·
   <a href="LICENSE">Apache 2.0</a>
 </p>
@@ -123,7 +123,8 @@ The linked guides below are currently in Chinese.
 
 | Guide | Contents |
 | --- | --- |
-| [Deployment and operations](docs/operations/deployment.md) | Configuration, deployment, upgrades, migrations, and backups |
+| [Local development setup](docs/developer/local-deployment.md) | Run dependencies in Docker and develop with Bun and Vite |
+| [Production deployment](docs/operations/deployment.md) | Single-host HTTPS deployment, verification, upgrades, and backups |
 | [System resources](docs/arch/system-resources.md) | Plugin submissions, reviews, resource publication, versions, and authorization |
 | [Model gateway](docs/arch/model-gateway.md) | Model connections, account budgets, costs, and usage boundaries |
 | [Knowledge base deployment](docs/operations/knowledge.md) | Connecting and operating the optional WeKnora service |
