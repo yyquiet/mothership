@@ -37,10 +37,11 @@ const dir = await mkdtemp(join(tmpdir(), "local-workbench-browser-"));
 let server;
 try {
   const key = join(dir, "test-key.pem"), cert = join(dir, "test-cert.pem");
-  await run("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", key, "-out", cert, "-days", "1",
+  const http = process.env.MOTHERSHIP_BROWSER_TEST_HTTP === "true";
+  if (!http) await run("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", key, "-out", cert, "-days", "1",
     "-nodes", "-subj", "/CN=127.0.0.1"]);
   const base = "/api/organizations/" + organizationId + "/workbenches";
-  server = Bun.serve({ hostname: "127.0.0.1", port: 0, tls: { key: Bun.file(key), cert: Bun.file(cert) }, async fetch(request) {
+  server = Bun.serve({ hostname: "127.0.0.1", port: 0, ...(http ? {} : { tls: { key: Bun.file(key), cert: Bun.file(cert) } }), async fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === "/api/me") return Response.json(account);
     if (path === "/api/account-sessions") return Response.json([{ ...account, id: accountId }]);
@@ -99,9 +100,11 @@ try {
   await wait("办公室 Mac");
   await wait("外出 Linux");
   await wait("待修复 Windows");
+  if (http) await browser("eval", "Object.defineProperty(crypto, 'randomUUID', { value: undefined })");
   await click("原机恢复");
   const readCommand = async () => (await browser("get", "value", 'textarea[aria-label="终端命令"]')).stdout.trim();
   assert.match(await readCommand(), /sh -s -- resume/);
+  assert((await readCommand()).includes(server.url.origin + "/downloads/local-workbench/"));
   assert(!(await readCommand()).includes("--code"));
   await click("返回工作台");
   await drawerClosed();
@@ -113,6 +116,7 @@ try {
   await wait("复制命令");
   const command = await readCommand();
   assert.match(command, /bootstrap\.ps1/);
+  assert(command.includes(server.url.origin + "/downloads/local-workbench/"));
   assert(command.includes(issuedCode));
   await click("返回工作台");
   await drawerClosed();

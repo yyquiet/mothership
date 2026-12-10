@@ -4,7 +4,7 @@ import { WorkDrawer } from "@mothership/ui";
 import type { LocalWorkbench, PairingIssuance, TargetOS } from "@mothership/workbenches/contracts";
 import { ApiError, type RequestApi } from "./api";
 import { localWorkbenchCommand } from "./local-workbench-command";
-import { postWorkbench } from "./local-workbench-api";
+import { newWorkbenchRequestId, postWorkbench } from "./local-workbench-api";
 
 export type SetupIntent = { kind: "create" } | { kind: "pair" | "rebind" | "resume"; item: LocalWorkbench };
 
@@ -59,7 +59,6 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
   const expired = issuance && (issuance.pairing.status === "expired" || Date.parse(issuance.pairing.expiresAt) <= now);
   const superseded = !!issuance && !!latest && latest.pairing?.id !== issuance.pairing.id && !paired;
   const title = resume ? "原机恢复" : intent.kind === "rebind" ? "重新绑定本地工作台" : "连接本地 DSH";
-  const secure = location.protocol === "https:";
   const fresh = !issuance && intent.kind === "create";
   const trimmedName = name.trim();
   const nameLength = [...trimmedName].length;
@@ -70,16 +69,16 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
   let command: string | undefined;
   let commandError: string | undefined;
   try {
-    if (secure && resume && workbench) {
+    if (resume && workbench) {
       command = localWorkbenchCommand({ platform: location.origin, workbench: workbench.id, os: workbench.targetOS, action: "resume" });
-    } else if (secure && code && issuance) {
+    } else if (code && issuance) {
       command = localWorkbenchCommand({ platform: location.origin, workbench: issuance.workbench.id,
         os: issuance.pairing.targetOS, action: "pair", pairing: issuance.pairing.id, code });
     }
   } catch (error) { commandError = (error as Error).message; }
 
   async function issueCode() {
-    if (!secure || submitting.current || generationChanged || (fresh && !nameValid)) return;
+    if (submitting.current || generationChanged || (fresh && !nameValid)) return;
     const signal = access.current.signal;
     submitting.current = true;
     setPending(true);
@@ -90,7 +89,7 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
       ? { purpose: "initial", expectedGeneration, targetOS }
       : { purpose: "rebind", expectedGeneration, targetOS, confirmRebind: true };
     const input = JSON.stringify([path, body]);
-    const key = attempt.current?.input === input ? attempt.current.key : crypto.randomUUID();
+    const key = attempt.current?.input === input ? attempt.current.key : newWorkbenchRequestId();
     attempt.current = { input, key };
     try {
       const result = await postWorkbench<PairingIssuance>(api, path, body, key, signal);
@@ -109,7 +108,7 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
   }
 
   function submit() {
-    if (!secure || generationChanged || (fresh && !nameValid)) return;
+    if (generationChanged || (fresh && !nameValid)) return;
     if (expectedGeneration > 0 && !issuance) setConfirm(true);
     else void issueCode();
   }
@@ -121,10 +120,9 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
       dirty={!commandView && (name !== "" || os !== (original?.targetOS ?? detectedOS()))} onClose={onClose}
       footer={finish ? close => <Button onClick={close}>返回工作台</Button> : undefined}
       submitText={commandView ? "刷新连接命令" : expectedGeneration > 0 ? "继续" : "生成连接命令"}
-      submitButtonProps={{ disabled: !secure || generationChanged || (fresh && !nameValid) }}
+      submitButtonProps={{ disabled: generationChanged || (fresh && !nameValid) }}
       onSubmit={submit}>
       <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
-        {!secure && <Alert type="error" title="连接本地工作台需要通过平台的 HTTPS 地址访问。"/>}
         {issue && <Alert type="error" title={issue}/>}
         {commandError && <Alert type="error" title={commandError}/>}
         {commandView ? <>

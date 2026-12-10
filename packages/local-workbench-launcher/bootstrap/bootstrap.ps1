@@ -1,6 +1,6 @@
 param(
   [Parameter(Mandatory=$true)][ValidateSet("pair","resume","stop","status")][string]$Action,
-  [Parameter(Mandatory=$true)][ValidatePattern('^https://[a-z0-9.-]+(:[0-9]{1,5})?$')][string]$Platform,
+  [Parameter(Mandatory=$true)][ValidatePattern('^https?://[a-z0-9.-]+(:[0-9]{1,5})?$')][string]$Platform,
   [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')][string]$Workbench,
   [string]$Pairing,
   [string]$Code

@@ -7,10 +7,10 @@ type Command = {
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const pairingCode = /^[\w-]{43}$/;
 
-/** Builds a literal command from an HTTPS origin and validated identifiers. */
+/** Builds a literal command from a canonical console origin and validated identifiers. */
 export function localWorkbenchCommand(input: Command): string {
   const { platform, workbench, os, action } = input;
-  if (!/^https:\/\/[a-z\d.:[\]-]+$/.test(platform) || new URL(platform).origin !== platform ||
+  if (!/^https?:\/\/[a-z\d.:[\]-]+$/.test(platform) || new URL(platform).origin !== platform ||
       !uuid.test(workbench) || (action === "pair" && (!uuid.test(input.pairing) || !pairingCode.test(input.code))))
     throw new Error("平台地址或配对凭据无效，无法生成连接命令。");
 

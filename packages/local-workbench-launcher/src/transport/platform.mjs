@@ -15,12 +15,19 @@ export function encoded(value, length) {
 /** Applies the server wire protocol's bounded generation range. */
 export const generation = (value) => Number.isSafeInteger(value) && value > 0 && value <= 2147483647;
 
-/** Accepts only an explicit canonical HTTPS origin as the platform's identity. */
+/** Accepts only an explicit canonical HTTP or HTTPS origin as the platform's identity. */
 export function platformOrigin(value) {
   const url = new URL(value);
-  if (url.protocol !== "https:" || url.href !== url.origin + "/" || value !== url.origin)
-    throw new Error("The platform must be a canonical HTTPS origin.");
+  if (!["http:", "https:"].includes(url.protocol) || url.href !== url.origin + "/" || value !== url.origin)
+    throw new Error("The platform must be a canonical HTTP or HTTPS origin.");
   return url.origin;
+}
+
+/** Preserves the configured transport when opening device channels. */
+export function platformSocketUrl(platform, path) {
+  const url = new URL(path, platform);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url;
 }
 
 /** Preserves the device API's status and machine-readable error for recovery and revocation. */

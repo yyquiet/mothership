@@ -27,6 +27,11 @@ test("a running Host reads a rotated local token but keeps the same plugin ledge
     const second = await client.read();
     expect(second.token).toBe(token("b"));
     expect(second.revision).not.toBe(first.revision);
+    const origin = "http://console.example.test";
+    const http = { ...env, MOTHERSHIP_RESOURCE_ORIGIN: origin };
+    await expect(createRuntimeCredential(http, () => now).read()).rejects.toThrow("Runtime credential unavailable");
+    const configured = createRuntimeCredential({ ...http, MOTHERSHIP_CONSOLE_URL: origin }, () => now);
+    expect((await configured.read()).token).toBe(token("b"));
     expect(client.instanceId).toBe(instanceId);
     expect(client.binding).toBe(binding);
     now += 300_000;

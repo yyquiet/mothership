@@ -16,10 +16,19 @@ test("Windows restoration uses PowerShell and the original workstation without a
     .toBe("& ([ScriptBlock]::Create((Invoke-RestMethod 'https://console.example:8443/downloads/local-workbench/v1/bootstrap.ps1'))) -Action resume -Platform 'https://console.example:8443' -Workbench '1d45cc50-4252-4f84-8b89-bdf9c7411ddb'");
 });
 
-test("refuses insecure origins and values that would escape the copied command", () => {
+test("refuses unrelated protocols and values that would escape the copied command", () => {
   const pair = { platform, workbench, os: "macos", action: "pair", pairing, code } as const;
-  expect(() => localWorkbenchCommand({ ...pair, platform: "http://console.example" })).toThrow();
+  expect(() => localWorkbenchCommand({ ...pair, platform: "ftp://console.example" })).toThrow();
   expect(() => localWorkbenchCommand({ ...pair, platform: "https://console.example/?q='&no" })).toThrow();
   expect(() => localWorkbenchCommand({ ...pair, code: "'; throw 'x" })).toThrow();
   expect(() => localWorkbenchCommand({ ...pair, workbench: " `whoami` " })).toThrow();
+});
+
+test("an explicitly served HTTP console generates HTTP commands for shell and PowerShell", () => {
+  const origin = "http://192.168.1.20:5173";
+  for (const os of ["macos", "linux", "windows"] as const) {
+    const command = localWorkbenchCommand({ platform: origin, workbench, os, action: "resume" });
+    expect(command).toContain(origin + "/downloads/local-workbench/v1/bootstrap");
+    expect(command).toContain("'" + origin + "'");
+  }
 });

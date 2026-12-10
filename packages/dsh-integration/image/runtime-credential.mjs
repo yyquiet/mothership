@@ -27,7 +27,8 @@ export function createRuntimeCredential(env = process.env, now = Date.now) {
       try {
         if (!file || !instanceId) throw unavailable();
         const url = new URL(origin);
-        if (url.protocol !== "https:" || url.origin !== origin) throw unavailable();
+        const internalHttp = url.protocol === "http:" && origin === env.MOTHERSHIP_CONSOLE_URL;
+        if ((!internalHttp && url.protocol !== "https:") || url.origin !== origin) throw unavailable();
         const handle = await open(file, "r");
         const bytes = Buffer.alloc(4097);
         let length;

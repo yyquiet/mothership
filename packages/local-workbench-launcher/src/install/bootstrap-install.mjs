@@ -56,7 +56,8 @@ async function pairingCode() {
 
 async function main() {
   const input = await pairingCode();
-  if (new URL(platform).protocol !== "https:" || new URL(platform).origin !== platform) throw new Error("Invalid platform origin.");
+  const origin = new URL(platform);
+  if (!["http:", "https:"].includes(origin.protocol) || origin.origin !== platform) throw new Error("Invalid platform origin.");
   const response = await fetch(platform + prefix + "v1/release.json", { redirect: "error", signal: AbortSignal.timeout(15_000) });
   if (!response.ok) throw new Error("Local workbench release unavailable.");
   const release = await response.json();

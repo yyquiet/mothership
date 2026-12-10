@@ -1,6 +1,10 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
+const apiTarget = process.env.VITE_API_TARGET ?? "http://localhost:3000";
+const workbenchTarget = new URL(apiTarget);
+workbenchTarget.port = process.env.WORKBENCH_PORT ?? "3001";
+
 export default defineConfig({
   plugins: [react()],
   server: {
@@ -8,8 +12,10 @@ export default defineConfig({
     port: Number(process.env.WEB_PORT ?? 5173),
     strictPort: true,
     proxy: {
-      "/api": process.env.VITE_API_TARGET ?? "http://localhost:3000",
-      "/health": process.env.VITE_API_TARGET ?? "http://localhost:3000",
+      "^/api/local-workbenches/v1/(control$|data/)": { target: workbenchTarget.origin, ws: true },
+      "/downloads/local-workbench/": apiTarget,
+      "/api": apiTarget,
+      "/health": apiTarget,
     },
   },
 });

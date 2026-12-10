@@ -18,7 +18,7 @@ while [ "$#" -gt 0 ]; do
   esac
   shift 2
 done
-printf '%s\n' "$platform" | grep -Eq '^https://[a-z0-9.-]+(:[0-9]{1,5})?$' || fail 'Invalid platform origin.'
+printf '%s\n' "$platform" | grep -Eq '^https?://[a-z0-9.-]+(:[0-9]{1,5})?$' || fail 'Invalid platform origin.'
 uuid "$workbench" || fail 'Invalid workbench id.'
 if [ "$action" = pair ]; then
   uuid "$pairing" || fail 'Invalid pairing id.'

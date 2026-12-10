@@ -34,9 +34,12 @@ const platformOrigin = new URL(MOTHERSHIP_URL);
 const domain = process.env.WORKBENCH_DOMAIN;
 const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
 if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("Invalid WORKBENCH_DOMAIN");
+const workbenchHttp = process.env.WORKBENCH_HTTP === "true";
 const releaseDir = process.env.MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR;
-if (releaseDir && (!domain || platformOrigin.protocol !== "https:" || platformOrigin.href !== platformOrigin.origin + "/" ||
-    process.env.WORKBENCH_HTTP === "true")) throw new Error("Local workbenches require WORKBENCH_DOMAIN and HTTPS origins");
+if (releaseDir && (!domain || platformOrigin.protocol !== (workbenchHttp ? "http:" : "https:") ||
+    platformOrigin.href !== platformOrigin.origin + "/")) {
+  throw new Error("Local workbenches require WORKBENCH_DOMAIN and a bare MOTHERSHIP_URL origin matching WORKBENCH_HTTP");
+}
 const releases = releaseDir ? await releaseRoutes(releaseDir, platformOrigin.origin) : null;
 let local: ReturnType<typeof createWorkbenchesModule> | null = null;
 let workbench: ReturnType<typeof createWorkbench> | null = null;
@@ -150,7 +153,7 @@ const plugins = createPluginsModule({
 workbench = domain && (local || sandboxes && settings) ? createWorkbench({
   identity, workspaces: sandboxes?.service, cluster: settings ?? undefined, domain,
   local: local ?? undefined, localPlatformOrigin: local ? platformOrigin : undefined,
-  port: Number(process.env.WORKBENCH_PUBLIC_PORT ?? 0), secure: process.env.WORKBENCH_HTTP !== "true",
+  port: Number(process.env.WORKBENCH_PUBLIC_PORT ?? 0), secure: !workbenchHttp,
   relaySecret: BETTER_AUTH_SECRET,
   viewer: resourceViewer,
   plugins: {

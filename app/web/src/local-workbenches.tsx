@@ -6,7 +6,7 @@ import type { LocalWorkbench, WorkbenchOperation } from "@mothership/workbenches
 import { ApiError, type RequestApi } from "./api";
 import { LocalWorkbenchSetup, osNames, type SetupIntent } from "./local-workbench-setup";
 
-import { catalogKey, postWorkbench, retryable, type Catalog, type useWorkbenchCatalog } from "./local-workbench-api";
+import { catalogKey, newWorkbenchRequestId, postWorkbench, retryable, type Catalog, type useWorkbenchCatalog } from "./local-workbench-api";
 
 function readableStatus(item: LocalWorkbench) {
   if (item.connectionState === "pending") return ["default", item.pairing?.status === "expired" ? "配对码已过期" : "待配对"];
@@ -105,7 +105,7 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
       else {
         const generation = item.bindingGeneration;
         const previous = retryRestart.current;
-        const key = previous?.generation === generation ? previous.key : crypto.randomUUID();
+        const key = previous?.generation === generation ? previous.key : newWorkbenchRequestId();
         retryRestart.current = { key, generation };
         const next = await postWorkbench<WorkbenchOperation>(api, path + "/restart", { expectedGeneration: generation }, key, signal);
         retryRestart.current = undefined;

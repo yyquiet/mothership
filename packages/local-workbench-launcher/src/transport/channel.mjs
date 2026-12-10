@@ -1,4 +1,5 @@
 import { request as sendRequest } from "node:http";
+import { platformSocketUrl } from "./platform.mjs";
 
 const metadataLimit = 16 * 1024;
 const blockLimit = 64 * 1024;
@@ -215,8 +216,7 @@ function nativeChannel(peer, target, WebSocket, close, budget) {
 
 /** Opens one platform-authorized exchange and binds it to the current native loopback listener. */
 export function openChannel({ WebSocket, platform, devicePath, channel, target, budget }) {
-  const url = new URL(devicePath + "/data/" + channel.channelId, platform);
-  url.protocol = "wss:";
+  const url = platformSocketUrl(platform, devicePath + "/data/" + channel.channelId);
   const peer = new WebSocket(url, {
     headers: { Authorization: "Bearer " + channel.ticket }, handshakeTimeout: 5000, maxPayload: blockLimit,
   });

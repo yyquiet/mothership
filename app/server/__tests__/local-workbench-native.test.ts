@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
-import { createServer } from "node:https";
+import { createServer as createHttpsServer } from "node:https";
+import { createServer as createHttpServer } from "node:http";
 import { connect } from "node:net";
 import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,7 +19,7 @@ const database = url && node ? openDatabase(url) : undefined;
 const launcher = fileURLToPath(new URL("../../../packages/local-workbench-launcher/src/cli.mjs", import.meta.url));
 afterAll(() => database?.client.end());
 
-test.skipIf(!database)("a real native launcher pairs, opens DSH and reconnects to its original card", async () => {
+for (const scheme of ["https", "http"] as const) test.skipIf(!database)(`a real native launcher pairs, opens DSH and reconnects over ${scheme}`, async () => {
   await using isolated = await temporaryDatabase(url!, database!.client);
   const { identity, signInMember, scope } = await enterpriseFixture(isolated.db);
   const memberCookie = await signInMember();
@@ -28,18 +29,22 @@ test.skipIf(!database)("a real native launcher pairs, opens DSH and reconnects t
   await mkdir(project);
   const certificate = join(directory, "cert.pem");
   const key = join(directory, "key.pem");
-  const generated = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key,
-    "-out", certificate, "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { stderr: "ignore" });
-  expect(generated.exitCode).toBe(0);
-  const ca = await readFile(certificate, "utf8");
-  const tls = createServer({ cert: ca, key: await readFile(key) });
+  const listenerForDevices = async () => {
+    if (scheme === "http") return createHttpServer();
+    const generated = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key,
+      "-out", certificate, "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { stderr: "ignore" });
+    expect(generated.exitCode).toBe(0);
+    const ca = await readFile(certificate, "utf8");
+    return createHttpsServer({ cert: ca, key: await readFile(key) });
+  };
+  const server = await listenerForDevices();
   await new Promise<void>((resolve, reject) => {
-    tls.once("error", reject);
-    tls.listen(0, "127.0.0.1", () => resolve());
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
   });
-  const address = tls.address();
-  if (!address || typeof address === "string") throw new Error("No TLS listener");
-  const platform = `https://127.0.0.1:${address.port}`;
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No device-facing listener");
+  const platform = `${scheme}://127.0.0.1:${address.port}`;
   const local = createWorkbenchesModule({ db: isolated.db, identity, platformOrigin: platform,
     connectLocal: (request, binding, returnTo) => gateway.connectLocal(request, binding, returnTo),
   });
@@ -48,7 +53,7 @@ test.skipIf(!database)("a real native launcher pairs, opens DSH and reconnects t
   const listener = gateway.start({ hostname: "127.0.0.1", port: 0 });
   const transport = `http://127.0.0.1:${listener.port}`;
   const app = createApp(local.plugin);
-  tls.on("upgrade", (request, socket, head) => {
+  server.on("upgrade", (request, socket, head) => {
     const upstream = connect(listener.port!, "127.0.0.1");
     const close = () => { upstream.destroy(); socket.destroy(); };
     upstream.once("error", close);
@@ -61,7 +66,7 @@ test.skipIf(!database)("a real native launcher pairs, opens DSH and reconnects t
       upstream.pipe(socket).pipe(upstream);
     });
   });
-  tls.on("request", async (request, response) => {
+  server.on("request", async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk);
     const bytes = Buffer.concat(chunks);
@@ -82,7 +87,7 @@ test.skipIf(!database)("a real native launcher pairs, opens DSH and reconnects t
     const child = Bun.spawn([node!, launcher, command, "--platform", platform, "--workbench", id!, ...args], {
       cwd: project,
       env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: directory,
-        MOTHERSHIP_LOCAL_WORKBENCH_ROOT: data, NODE_EXTRA_CA_CERTS: certificate },
+        MOTHERSHIP_LOCAL_WORKBENCH_ROOT: data, ...(scheme === "https" ? { NODE_EXTRA_CA_CERTS: certificate } : {}) },
       stdin: input === undefined ? "ignore" : new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe",
       signal: AbortSignal.timeout(57_000),
     });
@@ -120,8 +125,8 @@ test.skipIf(!database)("a real native launcher pairs, opens DSH and reconnects t
   } finally {
     if (id) await run("stop").catch(() => undefined);
     local.close();
-    tls.closeAllConnections();
-    await new Promise<void>(resolve => tls.close(() => resolve()));
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
     await listener.stop();
     await rm(directory, { recursive: true, force: true });
   }

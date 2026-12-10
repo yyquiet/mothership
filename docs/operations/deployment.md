@@ -107,27 +107,20 @@ node packages/local-workbench-launcher/src/install/build-release.mjs "$release_s
 
 每次发布使用新的 `RELEASE_ID`，并把上一版 `releases/RELEASE_ID/` 连同该目录内的清单保留在发布根目录。服务读取该清单，让发布切换前已读取旧清单的安装器继续下载原版本。macOS 和 Linux 入口使用系统 shell；Windows 入口使用 Windows PowerShell 5.1。无法复用合规 Node/npm 时，引导从国内镜像下载包含 npm 的 Node，并按锁定版本安装到当前用户目录。机器重启后在「我的工作台」的原卡片复制恢复命令。若本机实例身份已清理，在原卡片重新绑定；迁移会话历史需要保留该实例原有数据。
 
-在构建机从仓库根目录执行下列命令。`stage` 指向临时目录，`releaseId` 换成此次发行的唯一标识。
+本地设备从 `MOTHERSHIP_URL` 指定的控制台地址下载发布物、完成配对并主动建立 WebSocket 连接。浏览器通过 `l-<来源 UUID>.<WORKBENCH_DOMAIN>` 打开原生 DSH。控制台地址、工作台网关和启动器使用同一种传输模式。
 
-```sh
-bun install --frozen-lockfile
-npm ci --prefix packages/local-workbench-launcher
-stage=$(mktemp -d)
-node packages/dsh-integration/image/build/local.mjs "$stage/managed" packages/local-workbench-launcher/node_modules
-node packages/local-workbench-launcher/src/install/build-release.mjs "$stage/release" releaseId "$stage/managed"
-```
+- 默认使用 HTTPS + WSS。将 `MOTHERSHIP_URL` 配成 HTTPS，`WORKBENCH_HTTP` 留空或设为 `false`，并为工作台通配符域配置证书。
+- 可信内网可以使用 HTTP + WS。将 `WORKBENCH_HTTP` 设为 `true`，`MOTHERSHIP_URL` 配成设备可达的 HTTP 地址。浏览器用该地址登录。在本机测试可用 `http://localhost:5173` 加 `WORKBENCH_DOMAIN=localhost`；其他设备需要可达的控制台地址和可解析的工作台通配符域。HTTP 模式的配对码、会话凭据和工作台流量以明文传输。
 
-发布 `$stage/release` 的内容，包括上述原生外观和企业资源插件。构建机安装的 Node/npm 不影响用户端引导安装私有运行时。
+控制和数据通道必须到达同一个 Mothership 实例。长期连接代理须允许 WebSocket 升级并保留原始 `Host` 和 `Authorization`；工作台反向代理关闭响应缓冲。
 
-本地设备必须能访问 `MOTHERSHIP_URL` 指定的 HTTPS 控制台 origin。设备从该地址下载发布物、完成配对并主动建立 WSS 连接。浏览器通过 `l-<来源 UUID>.<WORKBENCH_DOMAIN>` 打开原生 DSH，此域使用同一工作台通配符证书。控制和数据通道必须到达同一个 Mothership 实例。长期连接代理须允许 WebSocket 升级并保留原始 `Host` 和 `Authorization`；工作台反向代理关闭响应缓冲。
-
-| 公网入口 | 转发目标 |
+| 访问入口 | 转发目标 |
 | --- | --- |
 | 控制台域 `/api/local-workbenches/v1/control`、`/api/local-workbenches/v1/data/<通道 UUID>` | 工作台监听端口，默认 3001 |
 | 控制台域其他 `/api/`、`/downloads/local-workbench/` | 控制层 API，默认 3000 |
 | `*.<WORKBENCH_DOMAIN>` | 工作台监听端口，默认 3001 |
 
-完整模式的内置 Nginx 已处理前两行的分流；外层 HTTPS 入口仍需把设备的 Upgrade 请求传给控制台代理，并独立处理工作台通配符域。若控制台直接由外层 Nginx 分流，可在控制台的 server 中增加以下位置。其他 API 和静态文件沿用该 server 的配置。
+开发模式的 Vite 和完整模式的内置 Nginx 已处理前两行的分流。外层反向代理需要把设备的 Upgrade 请求传给控制台代理，并独立处理工作台通配符域。若控制台直接由外层 Nginx 分流，可在控制台的 server 中增加以下位置。其他 API 和静态文件沿用该 server 的配置。
 
 ```nginx
 location ~ ^/api/local-workbenches/v1/(control|data/[a-f0-9-]+)$ {

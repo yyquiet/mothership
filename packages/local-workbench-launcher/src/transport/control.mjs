@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { openChannel } from "./channel.mjs";
-import { devicePath, encoded, PlatformError, proof, uuid } from "./platform.mjs";
+import { devicePath, encoded, PlatformError, platformSocketUrl, proof, uuid } from "./platform.mjs";
 
 const controlLimit = 16 * 1024;
 
@@ -34,8 +34,7 @@ export async function runControl({ WebSocket, identity, call, dsh, launcherVersi
 
 function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, dshVersion, signal, changed, subscribe, restart }) {
   return new Promise((resolve) => {
-    const url = new URL(devicePath + "/control", platform);
-    url.protocol = "wss:";
+    const url = platformSocketUrl(platform, devicePath + "/control");
     const ws = new WebSocket(url, { headers: { Authorization: "Bearer " + ticket }, handshakeTimeout: 5000, maxPayload: controlLimit });
     const channels = new Map();
     const budget = { used: 0, max: 200 * 1024 * 1024 };
