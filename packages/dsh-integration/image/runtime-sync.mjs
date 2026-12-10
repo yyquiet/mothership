@@ -1,7 +1,8 @@
-import { rename, writeFile } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { readManifest } from "./managed.mjs";
+import { emptyManifest, readManifest } from "./managed.mjs";
+import { createRuntimeCredential } from "./runtime-credential.mjs";
 import { createResourceRuntime } from "./resource-runtime.mjs";
 
 export const name = "mothership-managed-resources";
@@ -9,13 +10,13 @@ export const inject = ["llm", "skills", "tools", "agentPresets", "settings", "ag
 
 /** Watches the authorized inventory without reloading DSH's profile or personal settings. */
 export function apply(ctx, { root }) {
-  const origin = process.env.MOTHERSHIP_RESOURCE_ORIGIN;
-  const credential = process.env.MOTHERSHIP_RESOURCE_TOKEN;
+  const credentials = createRuntimeCredential();
+  const { origin } = credentials;
   const rawInterval = Number(process.env.MOTHERSHIP_SYNC_INTERVAL_MS ?? 5000);
   if (!Number.isSafeInteger(rawInterval) || rawInterval < 1000 || rawInterval > 60_000) throw new Error("Invalid resource sync interval");
   const controller = new AbortController();
   const { signal } = controller;
-  const runtime = createResourceRuntime(ctx, { root, origin, credential });
+  const runtime = createResourceRuntime(ctx, { root, origin, credentials });
   const status = join(root, "status.json");
 
   async function publish(sync) {
@@ -31,16 +32,22 @@ export function apply(ctx, { root }) {
   }
 
   async function poll() {
+    await mkdir(join(root, "skills"), { recursive: true, mode: 0o700 });
     let applied;
+    let appliedRevision;
     while (!signal.aborted) {
       let sync = "unknown";
       try {
-        const next = await readManifest(origin, credential, signal);
+        const credential = await credentials.read().catch(error => { if (!credentials.local) throw error; return null; });
+        const next = credential ? await readManifest(origin, credential.token, signal, credentials.local) :
+          { manifest: emptyManifest, digest: "credential-unavailable" };
         if (signal.aborted) break;
-        if (next.digest !== applied) await updateStatus("pending");
+        const revision = credential?.revision;
+        if (next.digest !== applied || revision !== appliedRevision) await updateStatus("pending");
         // Native personal preset generations can change without a manifest revision.
-        applied = await runtime.apply(next.manifest) ? next.digest : undefined;
-        sync = applied === next.digest ? "current" : "pending";
+        applied = await runtime.apply(next.manifest, revision) ? next.digest : undefined;
+        appliedRevision = revision;
+        sync = credential ? applied === next.digest ? "current" : "pending" : "unknown";
       } catch {
         if (signal.aborted) break;
         if (lastState !== "unknown") ctx.logger.warn("Mothership resource sync unavailable; will retry");

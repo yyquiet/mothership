@@ -1,0 +1,60 @@
+import { afterAll, expect, test } from "bun:test";
+import { openDatabase } from "../db/database";
+import { enterpriseFixture } from "./enterprise-fixture";
+import { temporaryDatabase } from "./temporary-database";
+import { createApp } from "../app";
+import * as workbenches from "@mothership/workbenches";
+import { generateKeyPairSync, createHash, sign } from "node:crypto";
+
+const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;
+const db = url ? openDatabase(url) : undefined;
+afterAll(() => db?.client.end());
+
+test.skipIf(!url)("member can enroll two native workbenches and a repeated request issues no second code", async () => {
+  await using catalog = await temporaryDatabase(url!, db!.client);
+  const { identity, request, signInMember, scope } = await enterpriseFixture(catalog.db, workbenches.planLocalMemberWorkbenches);
+  const module = workbenches.createWorkbenchesModule({ db: catalog.db, identity, platformOrigin: "http://localhost" });
+  const app = createApp(identity.plugin, module.plugin);
+  const cookie = await signInMember();
+  const base = `/api/organizations/${scope.organizationId}/workbenches`;
+  const enroll = (key: string, name: string) => request(app, base + "/local", {
+    cookie, headers: { "Idempotency-Key": key }, body: { name, targetOS: "windows" },
+  });
+  const key = crypto.randomUUID();
+  const [a, b] = await Promise.all([enroll(key, "办公室电脑"), enroll(key, "办公室电脑")]);
+  const created = a.status === 201 ? a : b;
+  const repeated = a.status === 201 ? b : a;
+  expect(created.status).toBe(201);
+  expect(repeated.status).toBe(200);
+  const first = await created.json() as { workbench: { id: string }; pairing: { id: string }; code: string };
+  expect(await repeated.json()).toMatchObject({ workbench: { id: first.workbench.id }, code: null });
+  expect((await enroll(key, "不同设备")).status).toBe(409);
+  expect((await enroll(crypto.randomUUID(), "第二台电脑")).status).toBe(201);
+
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const der = publicKey.export({ type: "spki", format: "der" });
+  const fp = createHash("sha256").update(der).digest("base64url");
+  const redemptionId = crypto.randomUUID();
+  const device = "/api/local-workbenches/v1";
+  async function proof(purpose: "pair" | "recover") {
+    const r = await request(app, device + "/challenges", { body: {
+      purpose, redemptionId, workbenchId: first.workbench.id, pairingId: first.pairing.id, publicKey: der.toString("base64url"),
+    } });
+    expect(r.status).toBe(201);
+    const { challengeId, nonce } = await r.json() as { challengeId: string; nonce: string };
+    const bytes = ["mothership-local-workbench-v1", "http://localhost", purpose, first.workbench.id, first.pairing.id,
+      redemptionId, "-", fp, challengeId, nonce].join("\n");
+    return { challengeId, signature: sign(null, Buffer.from(bytes), privateKey).toString("base64url") };
+  }
+  const redeemed = await request(app, device + "/pairings/redeem", {
+    headers: { "Idempotency-Key": redemptionId }, body: { ...await proof("pair"), code: first.code },
+  });
+  const binding = await redeemed.json();
+  expect(redeemed.status).toBe(200);
+  expect(binding).toMatchObject({ workbenchId: first.workbench.id, bindingGeneration: 1 });
+  const recovered = await request(app, device + "/pairings/recover", { body: await proof("recover") });
+  expect(recovered.status).toBe(200);
+  expect(await recovered.json()).toEqual(binding);
+  const listed = await request(app, base, { cookie });
+  expect(await listed.json()).toMatchObject({ items: [{ source: "local", connectionState: "offline" }, { source: "local", connectionState: "pending" }] });
+});

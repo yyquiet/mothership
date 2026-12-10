@@ -1,0 +1,191 @@
+import { useEffect, useRef, useState } from "react";
+import { Alert, Button, Card, Modal, Space, Tag, Typography } from "antd";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
+import type { LocalWorkbench, WorkbenchOperation } from "@mothership/workbenches/contracts";
+import { ApiError, type RequestApi } from "./api";
+import { LocalWorkbenchSetup, osNames, type SetupIntent } from "./local-workbench-setup";
+
+import { catalogKey, postWorkbench, retryable, type Catalog, type useWorkbenchCatalog } from "./local-workbench-api";
+
+function readableStatus(item: LocalWorkbench) {
+  if (item.connectionState === "pending") return ["default", item.pairing?.status === "expired" ? "配对码已过期" : "待配对"];
+  if (item.connectionState === "offline") return ["default", "离线"];
+  if (item.dshState === "ready") return ["success", "已就绪"];
+  if (item.dshState === "failed") return ["error", "DSH 异常"];
+  return ["processing", "正在准备 DSH"];
+}
+
+const running = (operation: WorkbenchOperation | undefined) => operation?.status === "queued" || operation?.status === "dispatched";
+
+/** Device actions and their in-flight requests are owned by the selected local row. */
+function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
+  item: LocalWorkbench; base: string; api: RequestApi; onSetup: (intent: SetupIntent) => void;
+  reconnect?: WorkbenchReconnect; refresh: () => Promise<unknown>;
+}) {
+  const client = useQueryClient();
+  const path = base + "/" + item.id;
+  const [confirm, setConfirm] = useState<"remove" | "restart">();
+  const [issue, setIssue] = useState<string>();
+  const [pending, setPending] = useState(false);
+  const [operation, setOperation] = useState<WorkbenchOperation>();
+  const access = useRef(new AbortController());
+  const launch = useRef<Window | null>(null);
+  const actionBusy = useRef(false);
+  const reconnectOnce = useRef(false);
+  const retryRestart = useRef<{ key: string; generation: number } | undefined>(undefined);
+  useEffect(() => () => { access.current.abort(); launch.current?.close(); }, []);
+
+  const status = useQuery({
+    queryKey: ["workbench-operation", path, operation?.id],
+    queryFn: ({ signal }) => api<WorkbenchOperation>(path + "/operations/" + operation!.id, "GET", undefined, signal),
+    enabled: running(operation),
+    refetchInterval: query => running(query.state.data ?? operation) ? 2000 : false,
+  });
+  const result = status.data ?? operation;
+  const restarting = running(result);
+
+  async function openDevice(automatic = false) {
+    const signal = access.current.signal;
+    if (automatic && !reconnect?.originId) return;
+    if (!item.allowedActions.includes("open")) {
+      if (automatic) setIssue("原工作台尚未就绪。请确认设备状态后打开。");
+      return;
+    }
+    if (!automatic) {
+      if (launch.current && !launch.current.closed) { launch.current.focus(); return; }
+      const tab = window.open("about:blank", "_blank");
+      if (!tab) { setIssue("浏览器已拦截新标签页，请允许弹出窗口后重试。"); return; }
+      tab.opener = null;
+      tab.document.title = "正在打开 DSH 工作台";
+      tab.document.body.textContent = "正在连接 DSH 工作台…";
+      launch.current = tab;
+    }
+    const tab = launch.current;
+    setPending(true);
+    setIssue(undefined);
+    try {
+      const { url } = await api<{ url: string }>(path + "/connect", "POST",
+        automatic ? { returnTo: reconnect!.returnTo, expectedOriginId: reconnect!.originId } : undefined, signal);
+      if (signal.aborted) return;
+      const latest = client.getQueryData<Catalog>(catalogKey(base))?.items.find(row => row.id === item.id && row.source === "local");
+      if (!latest || latest.source !== "local" || latest.bindingGeneration !== item.bindingGeneration || !latest.allowedActions.includes("open")) {
+        setIssue("工作台状态已变化。请确认当前设备后重新打开。");
+        return;
+      }
+      if (automatic) location.replace(url);
+      else if (tab && !tab.closed) { tab.location.replace(url); launch.current = null; }
+    } catch (error) {
+      if (!signal.aborted) {
+        setIssue(error instanceof ApiError && error.code === "GENERATION_CHANGED"
+          ? "原设备已重新绑定。请确认当前设备后从卡片打开。" : (error as Error).message);
+        void refresh();
+      }
+    } finally {
+      if (launch.current === tab) { tab?.close(); launch.current = null; }
+      if (!signal.aborted) setPending(false);
+    }
+  }
+
+  useEffect(() => {
+    if (reconnect?.originId && !reconnectOnce.current) {
+      reconnectOnce.current = true;
+      void openDevice(true);
+    }
+  }, [reconnect]);
+
+  async function submitAction() {
+    if (!confirm || actionBusy.current) return;
+    actionBusy.current = true;
+    const signal = access.current.signal;
+    setPending(true);
+    setIssue(undefined);
+    try {
+      if (confirm === "remove") await api(path, "DELETE", undefined, signal);
+      else {
+        const generation = item.bindingGeneration;
+        const previous = retryRestart.current;
+        const key = previous?.generation === generation ? previous.key : crypto.randomUUID();
+        retryRestart.current = { key, generation };
+        const next = await postWorkbench<WorkbenchOperation>(api, path + "/restart", { expectedGeneration: generation }, key, signal);
+        retryRestart.current = undefined;
+        if (!signal.aborted) setOperation(next);
+      }
+      if (!signal.aborted) { setConfirm(undefined); void refresh(); }
+    } catch (error) {
+      if (!retryable(error)) retryRestart.current = undefined;
+      if (!signal.aborted) { setConfirm(undefined); setIssue((error as Error).message); void refresh(); }
+    } finally {
+      actionBusy.current = false;
+      if (!signal.aborted) setPending(false);
+    }
+  }
+
+  const [color, label] = readableStatus(item);
+  const allowed = new Set(item.allowedActions);
+  return <Card size="small" role="region" aria-label={item.name}
+    title={<Typography.Text style={{ overflowWrap: "anywhere" }}>{item.name}</Typography.Text>}
+    extra={<Tag color={color}>{label}</Tag>}>
+    <Space orientation="vertical" style={{ width: "100%" }}>
+      <Typography.Text type="secondary">本地 · {osNames[item.targetOS]}
+        {item.lastSeenAt && item.connectionState === "offline" && (" · 最后在线 " + new Date(item.lastSeenAt).toLocaleString("zh-CN"))}
+      </Typography.Text>
+      {issue && <Alert type="error" title={issue}/>}
+      {restarting && <Alert type="info" title="正在重启 DSH"/>}
+      {result?.status === "expired" && <Alert type="warning" title="尚未确认重启结果，请查看设备当前状态。"/>}
+      {result?.status === "failed" && <Alert type="error" title="DSH 重启失败，请在原机检查启动日志。"/>}
+      {status.error && <Alert type="warning" title="暂时无法读取重启结果" action={
+        <Button size="small" onClick={() => void status.refetch()}>重试</Button>}/>}
+      <Space size={8} wrap>
+        {allowed.has("open") && <Button loading={pending && !confirm} onClick={() => void openDevice()}>打开本地 DSH</Button>}
+        {allowed.has("pair") && <Button disabled={pending} onClick={() => onSetup({ kind: "pair", item })}>
+          {item.pairing?.status === "expired" ? "刷新连接命令" : "连接命令"}</Button>}
+        {allowed.has("resume") && <Button disabled={pending} onClick={() => onSetup({ kind: "resume", item })}>原机恢复</Button>}
+        {allowed.has("rebind") && <Button type="link" disabled={pending} aria-label={`重新绑定「${item.name}」`}
+          onClick={() => onSetup({ kind: "rebind", item })}>重新绑定</Button>}
+        {allowed.has("restart") && <Button type="link" disabled={pending || restarting} onClick={() => setConfirm("restart")}>重启 DSH</Button>}
+        {allowed.has("remove") && <Button type="link" danger disabled={pending} aria-label={`移除登记「${item.name}」`}
+          onClick={() => setConfirm("remove")}>移除登记</Button>}
+      </Space>
+    </Space>
+    {confirm && <Modal open title={confirm === "remove" ? `移除「${item.name}」的登记？` : `重启「${item.name}」的 DSH？`}
+      okText={confirm === "remove" ? "移除登记" : "重启 DSH"} cancelText="取消" confirmLoading={pending}
+      okButtonProps={{ danger: true }} closable={!pending} keyboard={!pending} mask={{ closable: !pending }}
+      onOk={() => void submitAction()} onCancel={() => { if (!pending) setConfirm(undefined); }}>
+      {confirm === "remove" ? "移除后，该设备和已打开的页面将失去平台访问权。本机项目文件和会话会保留。" : "重启会中断这台设备的 DSH 会话和正在运行的任务。"}
+    </Modal>}
+  </Card>;
+}
+
+/** Keeps setup secrets in the mounted drawer and displays independent status for each local device. */
+export function LocalWorkbenchList({ api, base, catalog, intent, setIntent, reconnect }: {
+  api: RequestApi; base: string; catalog: ReturnType<typeof useWorkbenchCatalog>;
+  intent: SetupIntent | undefined; setIntent: (intent: SetupIntent | undefined) => void;
+  reconnect?: WorkbenchReconnect;
+}) {
+  const client = useQueryClient();
+  const unauthorized = catalog.error instanceof ApiError && [401, 403].includes(catalog.error.status);
+  const items = unauthorized ? [] : (catalog.data?.items ?? []).filter(row => row.source === "local");
+  useEffect(() => { if (unauthorized) setIntent(undefined); }, [unauthorized]);
+  const refresh = () => catalog.refetch();
+  async function saveItem(workbench: LocalWorkbench) {
+    await client.cancelQueries({ queryKey: catalogKey(base), exact: true });
+    client.setQueryData<Catalog>(catalogKey(base), old => {
+      const rows = old?.items ?? [];
+      const items = rows.some(row => row.id === workbench.id)
+        ? rows.map(row => row.id === workbench.id ? workbench : row) : [...rows, workbench];
+      return { items };
+    });
+    void refresh();
+  }
+  return <>
+    {catalog.error && <Alert type="error" title={catalog.error.message} action={
+      <Button size="small" onClick={() => void refresh()}>重试</Button>}/>}
+    {reconnect && !catalog.isPending && !items.some(item => item.id === reconnect.workspaceId) &&
+      <Alert type="error" title="原工作台已不可访问，请返回工作区重新确认。"/>}
+    {items.map(item => <LocalCard key={item.id} item={item} api={api} base={base} onSetup={setIntent}
+      reconnect={item.id === reconnect?.workspaceId ? reconnect : undefined} refresh={refresh}/>)}
+    {intent && !unauthorized && <LocalWorkbenchSetup key={intent.kind + (intent.kind === "create" ? "" : intent.item.id)}
+      intent={intent} items={items} api={api} base={base} onSave={saveItem} onClose={() => setIntent(undefined)}/>}
+  </>;
+}

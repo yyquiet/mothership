@@ -16,14 +16,14 @@ import { createSessionCookieRoutes } from "./routes/session-cookies";
 import type { IdentityDependencies } from "./types";
 
 export { IdentityError } from "./types";
-export type { Actor, Role, MemberLifecycle, IdentityOidcConfig, WorkbenchLoginAnchor } from "./types";
+export type { Actor, Role, MemberLifecycle, OrganizationLifecycle, IdentityOidcConfig, WorkbenchLoginAnchor } from "./types";
 
 /** Assembles account sessions and tenant administration. */
-export function createIdentityModule({ db, memberLifecycle, ...config }: IdentityDependencies) {
+export function createIdentityModule({ db, memberLifecycle, organizationLifecycle, ...config }: IdentityDependencies) {
   const authFor = createAuthFactory(config);
   const auth = authFor(db);
   const sessions = createSessionReader(auth);
-  const service = createIdentityService(authFor, createIdentityRepository(db), createIdentityTransaction(db), sessions, memberLifecycle);
+  const service = createIdentityService(authFor, createIdentityRepository(db), createIdentityTransaction(db), sessions, memberLifecycle, organizationLifecycle);
   const { bootstrapAdmin, actor, actorSession, membership, activeMember, requireOrg, workspaceMember, withActiveAssignee, directory } = service;
   const oidc = config.oidc ? createOidcService(config.oidc, auth, service, createOidcRepository(db)) : undefined;
   return {

@@ -1,0 +1,18 @@
+{
+  "name": "@mothership/workbenches",
+  "private": true,
+  "type": "module",
+  "description": "Local workbench ownership, device pairing and connections",
+  "dependencies": {
+    "@mothership/identity": "workspace:*",
+    "@mothership/sandboxes": "workspace:*",
+    "drizzle-orm": "0.45.2",
+    "elysia": "1.4.28",
+    "zod": "4.6.7"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./contracts": "./contracts.ts",
+    "./db": "./db/schema.ts"
+  }
+}

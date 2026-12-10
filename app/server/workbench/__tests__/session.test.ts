@@ -22,3 +22,17 @@ test("only the issuing session may release an unused upload proof", () => {
   sessions.releaseProof(owner, proof);
   expect(sessions.proofSession(proof, workspaceId, upload)).toBeNull();
 });
+
+test("a local handoff cannot move to the cloud or to a new origin for the same workbench", () => {
+  const sessions = createWorkbenchSessions();
+  const workspaceId = crypto.randomUUID(), originId = crypto.randomUUID();
+  const first = sessions.issue({ workspaceId, organizationId: "org", identityCookie: "private",
+    localBinding: { workspaceId, organizationId: "org", memberId: "member", userId: "user", membershipGeneration: crypto.randomUUID(),
+      bindingGeneration: 1, originId, credentialEpoch: crypto.randomUUID() } })!;
+  expect(sessions.redeem(first, workspaceId)).toBeNull();
+  expect(sessions.redeem(first, "l-" + crypto.randomUUID())).toBeNull();
+  const session = sessions.redeem(first, "l-" + originId)!;
+  expect(session).toBeTruthy();
+  expect(sessions.read(session, workspaceId)).toBeNull();
+  expect(sessions.read(session, "l-" + originId)?.workspaceId).toBe(workspaceId);
+});

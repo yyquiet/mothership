@@ -1,18 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Space, Spin } from "antd";
-import { ExportOutlined } from "@mothership/ui";
+import { ExportOutlined, PageHeader } from "@mothership/ui";
 import { useQueryClient, useQuery, useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { WorkbenchModelQuota } from "@mothership/models/web";
 import { expired, workspaceStatus, type Workspace } from "@mothership/sandboxes/web";
 import { ApiError, request as defaultRequest, type RequestApi } from "./api";
 import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
+import { useWorkbenchCatalog } from "./local-workbench-api";
+import { LocalWorkbenchList } from "./local-workbenches";
+import type { SetupIntent } from "./local-workbench-setup";
 
 /** Keeps workspace launch explicit, optionally completing a member's handoff after startup. */
 export function Workbench({ organizationId, enterAfterStart = false, api = defaultRequest, reconnect = null }: {
   organizationId: string; enterAfterStart?: boolean; api?: RequestApi; reconnect?: WorkbenchReconnect | null;
 }) {
   const base = `/api/organizations/${organizationId}/sandboxes`;
+  const localBase = `/api/organizations/${organizationId}/workbenches`;
+  const catalog = useWorkbenchCatalog(localBase, api);
+  const [setup, setSetup] = useState<SetupIntent>();
+  const localReconnect = reconnect?.originId ? reconnect : undefined;
+  const localEnabled = !!catalog.data && !(catalog.error instanceof ApiError && [401, 403].includes(catalog.error.status));
+  const noCloudAssignment = localEnabled && !catalog.data?.items.some(entry => entry.source === "cloud");
   const client = useQueryClient();
   const [target, setTarget] = useState<string>();
   const [denied, setDenied] = useState<ApiError>();
@@ -100,12 +109,12 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
   }
   const item = denied ? null : workspace.data;
   useEffect(() => {
-    if (!reconnect || reconnectAttempted.current || !workspace.isSuccess || denied) return;
+    if (!reconnect || localReconnect || reconnectAttempted.current || !workspace.isSuccess || denied) return;
     reconnectAttempted.current = true;
     if (item?.id !== reconnect.workspaceId) { setIssue("原工作台已不可访问，请返回工作区重新确认。"); return; }
     if (item.state === "ready" && !item.operation && !item.retained && !expired(item)) setTarget(item.id);
     else setIssue("工作台尚未就绪，请确认状态后重新进入。");
-  }, [reconnect, workspace.isSuccess, item, denied]);
+  }, [reconnect, localReconnect, workspace.isSuccess, item, denied]);
   /** Records the member's explicit request before starting or waiting for their workspace. */
   const enter = () => {
     if (!item || access.current.signal.aborted) return;
@@ -150,6 +159,7 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     setAttempted((previous) => new Set([...previous, operation]));
   }, [item, target, attempted, command, connect]);
   function content() {
+    if (noCloudAssignment && denied?.status === 404) return <Alert type="info" title="管理员尚未为你分配云端工作台"/>;
     if (denied) return null;
     if (workspace.isPending || command.isPending || connect.isPending || waiting) return <Spin/>;
     if (!item) return workspace.error ? null : <Alert type="info" title="管理员尚未为你分配工作台"/>;
@@ -170,11 +180,16 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
   }
   const warning = item?.error && !item.operation && (item.state === "failed" && item.persistent && item.poolId);
   return <div className="workbench-stack">
-    <Card title="我的工作台" className="workbench"><Space orientation="vertical">
+    {localEnabled && <PageHeader title="我的工作台" extra={<Button type="primary"
+      onClick={() => setSetup({ kind: "create" })}>连接本地 DSH</Button>}/>}
+    <Card title={localEnabled ? "云端工作台" : "我的工作台"} className="workbench"><Space orientation="vertical">
       {warning && <Alert type="warning" title={item?.error}/>}
-      {(denied || issue || workspace.error) && <Alert type="error" title={denied?.message || issue || workspace.error?.message}/>}
+      {!(noCloudAssignment && denied?.status === 404 && !issue) && (denied || issue || workspace.error) &&
+        <Alert type="error" title={denied?.message || issue || workspace.error?.message}/>}
       {content()}
     </Space></Card>
+    {(localEnabled || catalog.error || localReconnect) && <LocalWorkbenchList base={localBase} api={api} catalog={catalog}
+      intent={setup} setIntent={setSetup} reconnect={localReconnect}/>}
     <WorkbenchModelQuota api={api} extra={<Link to="/model-usage">查看我的用量</Link>}/>
   </div>;
 }

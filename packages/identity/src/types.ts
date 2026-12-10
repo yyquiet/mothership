@@ -3,10 +3,12 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 export type Role = "member" | "admin";
 /** Records workspace intent on the identity transaction, after authorization and the organization lock. */
 export type MemberLifecycle = (connection: PostgresJsDatabase, orgId: string, memberId: string,
-  action: "stop" | "retain" | "delete") => Promise<void>;
+  action: "stop" | "retain" | "delete") => Promise<void | (() => void)>;
+/** Records organization suspension in the identity transaction and can notify after commit. */
+export type OrganizationLifecycle = (connection: PostgresJsDatabase, orgId: string) => Promise<void | (() => void)>;
 /** Registers the single server-side WeKnora OIDC client; omit to disable the provider. */
 export interface IdentityOidcConfig { clientId: string; clientSecret: string; redirectURI: string }
-export interface IdentityDependencies { db: PostgresJsDatabase; baseURL: string; secret: string; memberLifecycle?: MemberLifecycle; oidc?: IdentityOidcConfig }
+export interface IdentityDependencies { db: PostgresJsDatabase; baseURL: string; secret: string; memberLifecycle?: MemberLifecycle; organizationLifecycle?: OrganizationLifecycle; oidc?: IdentityOidcConfig }
 /** Server-only anchor for the exact signed-in login used by a workbench handoff. */
 export interface WorkbenchLoginAnchor { id: string; tokenDigest: string }
 export interface Actor { userId: string; email: string; platformAdmin: boolean }

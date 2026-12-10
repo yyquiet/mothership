@@ -1,0 +1,104 @@
+import { expect, test } from "bun:test";
+import { createLocalTransport, type DeviceSocketState } from "../local-transport";
+import type { ActiveDevice } from "@mothership/workbenches";
+
+test("local HTTP relays only selected request headers and terminates a rotated channel", async () => {
+  const origin = new URL("https://console.localhost");
+  const controller = new AbortController();
+  const Client = WebSocket as typeof WebSocket & (new (url: URL, options: { headers: Record<string, string> }) => WebSocket);
+  let deviceSocket: WebSocket | undefined;
+  let active: ActiveDevice;
+  const local = createLocalTransport({
+    connections: { current: id => id === active.workspaceId ? active : null },
+    authorizeControl: async () => null,
+    verifyControl: async () => true,
+  }, origin);
+  const gateway = Bun.serve<DeviceSocketState>({
+    hostname: "127.0.0.1", port: 0,
+    fetch: (request, server) => local.upgrade(request, server),
+    websocket: { maxPayloadLength: 65536, open: local.open, message: local.message, close: local.close, drain: local.drain },
+  });
+  active = {
+    workspaceId: crypto.randomUUID(), organizationId: crypto.randomUUID(), memberId: crypto.randomUUID(), userId: crypto.randomUUID(),
+    membershipGeneration: crypto.randomUUID(), bindingGeneration: 1, credentialEpoch: crypto.randomUUID(), originId: crypto.randomUUID(),
+    connectionId: crypto.randomUUID(), signal: controller.signal, dshState: "ready",
+    send: frame => {
+      const open = JSON.parse(frame);
+      if (open.type !== "open") return;
+      const url = new URL("/api/local-workbenches/v1/data/" + open.channelId, gateway.url);
+      url.protocol = "ws:";
+      deviceSocket = new Client(url, { headers: { Host: origin.host, Authorization: "Bearer " + open.ticket } });
+      deviceSocket.addEventListener("message", ({ data }) => {
+        const message = JSON.parse(String(data));
+        if (message.type !== "requestHead") return;
+        expect(message.method).toBe("GET");
+        expect(message.pathAndQuery).toBe("/plugins/events");
+        expect(message.headers).toEqual([["accept", "text/event-stream"]]);
+        deviceSocket!.send(JSON.stringify({ type: "responseHead", status: 200, headers: [["Content-Type", "text/event-stream"], ["Set-Cookie", "native-secret=1"]] }));
+        deviceSocket!.send(new TextEncoder().encode("data: connected\n\n"));
+      });
+    },
+  };
+  try {
+    const response = await local.request(active, new Request("https://workbench.test/plugins/events", { headers: {
+      Accept: "text/event-stream", Cookie: "platform-secret=1", Authorization: "Bearer secret", Host: "platform.test",
+    } }), new Headers({ Accept: "text/event-stream" }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("set-cookie")).toBeNull();
+    const reader = response.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe("data: connected\n\n");
+    controller.abort();
+    await expect(reader.read()).rejects.toThrow();
+  } finally {
+    deviceSocket?.close();
+    local.stop();
+    await gateway.stop(true);
+  }
+});
+
+test.each(["binding", "epoch"])("a stale control cannot attach after rotation of the %s or socket close", async rotation => {
+  const original = {
+    workspaceId: crypto.randomUUID(), organizationId: crypto.randomUUID(), memberId: crypto.randomUUID(), userId: crypto.randomUUID(),
+    membershipGeneration: crypto.randomUUID(), bindingGeneration: 1, credentialEpoch: crypto.randomUUID(), originId: crypto.randomUUID(),
+  };
+  const replacement = { ...original, ...(rotation === "binding" ? { bindingGeneration: 2, originId: crypto.randomUUID() } : {}),
+    credentialEpoch: crypto.randomUUID() };
+  const oldVerification = Promise.withResolvers<boolean>();
+  const closeVerification = Promise.withResolvers<boolean>();
+  let active: ActiveDevice | null = null;
+  const attachOrder: string[] = [];
+  const relay = createLocalTransport({
+    authorizeControl: async () => null,
+    verifyControl: binding => binding === original ? oldVerification.promise : binding === replacement ? Promise.resolve(true) : closeVerification.promise,
+    connections: {
+      current: () => active,
+      attach(binding, peer) {
+        attachOrder.push(binding.credentialEpoch);
+        active = { ...binding, dshState: "unknown", send: peer.send, signal: new AbortController().signal, connectionId: crypto.randomUUID() };
+        return active;
+      },
+    },
+  }, new URL("https://console.example.test"));
+  function socket(binding: typeof original) {
+    const closed: { code?: number } = {};
+    const data: DeviceSocketState = { kind: "device-control", binding };
+    return { data, closed, readyState: WebSocket.OPEN as 1, sendText: (text: string) => text.length, sendBinary: () => 1,
+      close(code?: number) { closed.code = code; } };
+  }
+  const stale = socket(original), fresh = socket(replacement);
+  relay.open(stale);
+  relay.open(fresh);
+  await Bun.sleep(0);
+  expect(attachOrder).toEqual([replacement.credentialEpoch]);
+  oldVerification.resolve(true);
+  await Bun.sleep(0);
+  expect(attachOrder).toEqual([replacement.credentialEpoch]);
+  expect(stale.closed.code).toBe(1008);
+  const closed = socket({ ...replacement });
+  relay.open(closed);
+  relay.close(closed);
+  closeVerification.resolve(true);
+  await Bun.sleep(0);
+  expect(attachOrder).toEqual([replacement.credentialEpoch]);
+  relay.stop();
+});

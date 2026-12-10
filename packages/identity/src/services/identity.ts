@@ -1,6 +1,6 @@
 import type { createAuthFactory } from "../adapters/better-auth";
 import { workbenchLoginAnchor, type createIdentityRepository, type createIdentityTransaction } from "../repositories/identity";
-import { IdentityError, type Actor, type Role, type MemberLifecycle } from "../types";
+import { IdentityError, type Actor, type Role, type MemberLifecycle, type OrganizationLifecycle } from "../types";
 import { createInvitationService } from "./invitations";
 import type { createSessionReader } from "../adapters/session-reader";
 
@@ -15,7 +15,7 @@ const sluglessName = (name: string) => {
 
 /** Provides server-side identities and tenant administration. */
 export function createIdentityService(authFor: ReturnType<typeof createAuthFactory>, repository: Repository, transaction: ReturnType<typeof createIdentityTransaction>,
-  sessions: ReturnType<typeof createSessionReader>, lifecycle?: MemberLifecycle) {
+  sessions: ReturnType<typeof createSessionReader>, lifecycle?: MemberLifecycle, organizationLifecycle?: OrganizationLifecycle) {
   const authenticated = async (headers: Headers) => {
     const current = await sessions.read(headers);
     if (!current) return null;
@@ -119,7 +119,8 @@ export function createIdentityService(authFor: ReturnType<typeof createAuthFacto
     /** Suspends an account independently of its organization and model-budget settings. */
     async updateUser(current: Actor, id: string, active: boolean) {
       if (!current.platformAdmin) throw new IdentityError(403, "Platform administrator required");
-      return transaction(async (tx, connection) => {
+      const afterCommit: Array<() => void> = [];
+      const result = await transaction(async (tx, connection) => {
         await tx.accountStatusLock();
         if (!(await tx.account(current.userId))?.active) throw new IdentityError(401, "Sign in required");
         if (!await tx.isPlatformAdmin(current.userId)) throw new IdentityError(403, "Platform administrator required");
@@ -137,12 +138,15 @@ export function createIdentityService(authFor: ReturnType<typeof createAuthFacto
           // Membership generation and workspace assignment also hold the organization lock.
           for (const membership of await tx.accountMemberships(id)) {
             await tx.organization(membership.organizationId, true);
-            await lifecycle?.(connection, membership.organizationId, membership.id, "stop");
+            const notify = await lifecycle?.(connection, membership.organizationId, membership.id, "stop");
+            if (notify) afterCommit.push(notify);
           }
         }
         await tx.revokeAccountSessions(id);
         return tx.updateAccountStatus(id, active);
       });
+      for (const notify of afterCommit) notify();
+      return result;
     },
     /** Changes only the authenticated account's display name. */
     async updateProfile(current: Actor, input: { name: string }) {
@@ -174,17 +178,22 @@ export function createIdentityService(authFor: ReturnType<typeof createAuthFacto
     },
     async updateOrg(current: Actor, id: string, patch: { active?: boolean; name?: string }) {
       if (!current.platformAdmin) throw new IdentityError(403, "Platform administrator required");
-      const org = await requireOrg(current, id);
-      return repository.updateOrganization(id, {
-        name: patch.name === undefined ? org.name : sluglessName(patch.name), active: patch.active ?? org.active,
+      const { result, notify } = await transaction(async (tx, connection) => {
+        const org = await lockOrg(tx, id, current);
+        const active = patch.active ?? org.active;
+        const notify = org.active && !active ? await organizationLifecycle?.(connection, id) : undefined;
+        const result = await tx.updateOrganization(id, { name: patch.name === undefined ? org.name : sluglessName(patch.name), active });
+        return { result, notify };
       });
+      notify?.();
+      return result;
     },
     async listMembers(current: Actor, id: string) {
       await requireOrg(current, id, true);
       return repository.members(id);
     },
     async updateMember(current: Actor, id: string, memberId: string, patch: { role?: Role; active?: boolean }) {
-      return transaction(async (tx, connection) => {
+      const { result, notify } = await transaction(async (tx, connection) => {
         await lockOrg(tx, id, current);
         const existing = await tx.member(id, memberId);
         if (!existing) throw new IdentityError(404, "Member not found");
@@ -192,21 +201,25 @@ export function createIdentityService(authFor: ReturnType<typeof createAuthFacto
         if (existing.role === "admin" && existing.active && (next.role !== "admin" || !next.active)) {
           if (!(await tx.hasOtherActiveAdministrator(id, memberId))) throw new IdentityError(409, "Organization must retain an active administrator");
         }
-        if (existing.active && !next.active) await lifecycle?.(connection, id, memberId, "stop");
-        return tx.updateMember(memberId, next);
+        const notify = existing.active && !next.active ? await lifecycle?.(connection, id, memberId, "stop") : undefined;
+        return { result: await tx.updateMember(memberId, next), notify };
       });
+      notify?.();
+      return result;
     },
     async removeMember(current: Actor, id: string, memberId: string, generation: string, action: "retain" | "delete") {
-      return transaction(async (tx, connection) => {
+      const { result, notify } = await transaction(async (tx, connection) => {
         await lockOrg(tx, id, current);
         const existing = await tx.member(id, memberId);
         if (!existing) throw new IdentityError(404, "Member not found");
         if (existing.generation !== generation) throw new IdentityError(409, "该成员已重新加入，请刷新列表后重新确认。");
         if (existing.active && existing.role === "admin" && !await tx.hasOtherActiveAdministrator(id, memberId))
           throw new IdentityError(409, "Organization must retain an active administrator");
-        await lifecycle?.(connection, id, memberId, action);
-        return tx.updateMember(memberId, { active: false, removedAt: new Date() });
+        const notify = await lifecycle?.(connection, id, memberId, action);
+        return { result: await tx.updateMember(memberId, { active: false, removedAt: new Date() }), notify };
       });
+      notify?.();
+      return result;
     },
   };
 }

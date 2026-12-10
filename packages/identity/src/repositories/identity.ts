@@ -203,13 +203,14 @@ export function workbenchLoginAnchor(source: { id: string; token: string }): Wor
 /** Locks the verified Host account, organization and membership until its caller commits. */
 export async function lockActiveWorkbenchMember(
   tx: PostgresJsDatabase,
-  scope: { userId: string; memberId: string; organizationId: string },
+  scope: { userId: string; memberId: string; organizationId: string; membershipGeneration?: string },
 ): Promise<boolean> {
   const [current] = await tx.select({ id: member.id }).from(member)
     .innerJoin(user, eq(user.id, member.userId))
     .innerJoin(organization, eq(organization.id, member.organizationId))
     .where(and(eq(member.id, scope.memberId), eq(user.id, scope.userId), eq(organization.id, scope.organizationId),
-      eq(member.active, true), isNull(member.removedAt), eq(user.active, true), eq(organization.active, true)))
+      eq(member.active, true), isNull(member.removedAt), eq(user.active, true), eq(organization.active, true),
+      scope.membershipGeneration ? eq(member.generation, scope.membershipGeneration) : undefined))
     .for("share", { noWait: true });
   return !!current;
 }
@@ -217,7 +218,7 @@ export async function lockActiveWorkbenchMember(
 export async function lockWorkbenchMemberSession(
   connection: PostgresJsDatabase,
   anchor: WorkbenchLoginAnchor,
-  binding: { userId: string; organizationId: string; memberId: string },
+  binding: { userId: string; organizationId: string; memberId: string; membershipGeneration?: string },
 ): Promise<Date | null> {
   const [current] = await connection
     .select({ id: session.id, token: session.token, expiresAt: session.expiresAt })
@@ -233,6 +234,7 @@ export async function lockWorkbenchMemberSession(
         eq(organization.id, binding.organizationId),
         eq(organization.active, true),
         eq(member.id, binding.memberId),
+        binding.membershipGeneration ? eq(member.generation, binding.membershipGeneration) : undefined,
         eq(member.active, true),
         isNull(member.removedAt),
         gt(session.expiresAt, sql`clock_timestamp()`),

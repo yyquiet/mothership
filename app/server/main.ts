@@ -7,6 +7,8 @@ import { createKnowledgeModule, createKnowledgeNativeGateway } from "@mothership
 import { createS3ObjectStore } from "@mothership/oss";
 import { createPluginsModule, readDeploymentLimits, type PluginUploadProof } from "@mothership/plugins";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
+import { createWorkbenchesModule, planLocalMemberWorkbenches, planLocalStop, releaseRoutes } from "@mothership/workbenches";
+import { localPluginRuntime } from "./workbench/local-runtime";
 import { pluginRuntimeAccess } from "./workbench/plugin-runtime";
 import { createWorkbench } from "./workbench/gateway";
 import { credentialInstance, planMemberWorkspaces, createCluster, createSandboxesModule, createToolSandboxRuntime } from "@mothership/sandboxes";
@@ -28,20 +30,63 @@ const storage = storageConfig();
 const { db, client } = openDatabase(DATABASE_URL);
 const knowledgeSettings = knowledgeConfig();
 const knowledgeOidc = knowledgeOidcConfig(process.env, knowledgeSettings);
-const identity = createIdentityModule({ db, memberLifecycle: planMemberWorkspaces, secret: BETTER_AUTH_SECRET, baseURL: MOTHERSHIP_URL,
-  oidc: knowledgeOidc });
+const platformOrigin = new URL(MOTHERSHIP_URL);
+const domain = process.env.WORKBENCH_DOMAIN;
+const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
+if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("Invalid WORKBENCH_DOMAIN");
+const releaseDir = process.env.MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR;
+if (releaseDir && (!domain || platformOrigin.protocol !== "https:" || platformOrigin.href !== platformOrigin.origin + "/" ||
+    process.env.WORKBENCH_HTTP === "true")) throw new Error("Local workbenches require WORKBENCH_DOMAIN and HTTPS origins");
+const releases = releaseDir ? await releaseRoutes(releaseDir, platformOrigin.origin) : null;
+let local: ReturnType<typeof createWorkbenchesModule> | null = null;
+let workbench: ReturnType<typeof createWorkbench> | null = null;
+const identity = createIdentityModule({ db, secret: BETTER_AUTH_SECRET, baseURL: MOTHERSHIP_URL, oidc: knowledgeOidc,
+  async memberLifecycle(tx, org, member, action) {
+    await planMemberWorkspaces(tx, org, member, action);
+    return local ? local.planStop(tx, org, member, action !== "stop") : planLocalMemberWorkbenches(tx, org, member, action);
+  },
+  async organizationLifecycle(tx, org) {
+    if (local) return local.planStop(tx, org);
+    await planLocalStop(tx, org, undefined, false);
+  },
+});
 const settings = sandboxConfig();
 const resources = systemResourceConfig();
 const resourceOrigin = runtimeOrigin();
 const sandboxes = settings ? createSandboxesModule({ db, identity, ...settings, cluster: createCluster({ ...settings, relaySecret: BETTER_AUTH_SECRET, resourceOrigin, consoleOrigin: new URL(MOTHERSHIP_URL) }) }) : null;
+if (releases) local = createWorkbenchesModule({
+  db, identity, platformOrigin: platformOrigin.origin,
+  cloud: sandboxes ? {
+    async get(actor, org) {
+      const workspace = await sandboxes.service.mine(actor, org);
+      if (!workspace) return null;
+      const view = await sandboxes.service.view(workspace);
+      if (!view.member) return null;
+      return { ...view, updatedAt: view.updatedAt.toISOString(), expiresAt: view.expiresAt?.toISOString() ?? null,
+        member: { ...view.member, removedAt: view.member.removedAt?.toISOString() ?? null } };
+    },
+    connect: (request, org, id, returnTo) => {
+      if (!workbench) return Promise.resolve(Response.json({ error: "工作台入口未配置", code: "UNAVAILABLE" }, { status: 503 }));
+      const headers = new Headers(request.headers);
+      headers.delete("Content-Length");
+      headers.set("Content-Type", "application/json");
+      return workbench.plugin.handle(new Request(new URL(`/api/organizations/${org}/sandboxes/${id}/connect`, platformOrigin), {
+        method: "POST", headers, body: JSON.stringify({ returnTo }),
+      }));
+    },
+  } : undefined,
+  connectLocal: (request, binding, returnTo) => workbench!.connectLocal(request, binding, returnTo),
+});
+const runtimeReference = (request: Request) => local?.runtime.reference(request)
+  ?? credentialInstance(BETTER_AUTH_SECRET, request.headers.get("Authorization"));
+const runtimeScope = async (reference: string) => reference.startsWith("local:")
+  ? local?.runtime.scope(reference) ?? null : sandboxes?.service.runtimeScope(reference) ?? null;
 const access = async (request: Request) => {
-  const id = credentialInstance(BETTER_AUTH_SECRET, request.headers.get("Authorization"));
-  return resourceOrigin && id && sandboxes ? sandboxes.service.runtimeScope(id) : null;
+  const reference = runtimeReference(request);
+  return reference && (reference.startsWith("local:") || resourceOrigin) ? runtimeScope(reference) : null;
 };
 const models = createModelsModule({ db, identity, access, gateway: modelGatewayConfig(), management: {
-  secret: BETTER_AUTH_SECRET, directory: identity.directory,
-  runtimeReference: request => credentialInstance(BETTER_AUTH_SECRET, request.headers.get("Authorization")),
-  runtimeScope: async reference => sandboxes ? sandboxes.service.runtimeScope(reference) : null,
+  secret: BETTER_AUTH_SECRET, directory: identity.directory, runtimeReference, runtimeScope,
 } });
 type PublicationContext = SystemPublicationContext<unknown>;
 /** Delegates reference reads to both owners on the caller's connection. */
@@ -91,31 +136,31 @@ const knowledgeNative = knowledgeSettings ? createKnowledgeNativeGateway({ ident
 const resourcePreferences = createDshResourcePreferences({ db });
 const integration = createDshIntegration({ access, models, skills, mcp, knowledge, agents, preferences: resourcePreferences });
 const resourceViewer = createDshResourceViewer({ identity, models, skills, mcp, knowledge, agents, preferences: resourcePreferences });
-const domain = process.env.WORKBENCH_DOMAIN;
-const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
-if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("Invalid WORKBENCH_DOMAIN");
 const objectStore = storage ? createS3ObjectStore(storage) : null;
 const plugins = createPluginsModule({
   db, objectStore, limits: readDeploymentLimits(process.env), compatibility: pluginCompatibility, identity,
   sources: { skill: skills, mcp, agent: { publishedVersion: agents.publishedVersion, publishedForGrant: agents.publishedForGrant, visible: agents.policyVisible },
     knowledge: { publishedVersion: knowledge.publishedVersion, visible: knowledge.policyVisible, grantScope: knowledge.grantScope } },
   verifyUploadProof: async (binding: PluginUploadProof, connection): Promise<boolean> => workbench?.verifyPluginProof(binding, connection) ?? false,
-  currentReportInstance: async (instanceId, workspaceId) => (await sandboxes?.service.runtimeIdentity(instanceId))?.workspaceId === workspaceId,
-  ...pluginRuntimeAccess(BETTER_AUTH_SECRET, resourceOrigin && sandboxes ? sandboxes.service : null, identity),
+  currentReportInstance: async (instanceId, workspaceId) =>
+    (await local?.catalog.resolveOrigin(instanceId))?.workspaceId === workspaceId ||
+    (await sandboxes?.service.runtimeIdentity(instanceId))?.workspaceId === workspaceId,
+  ...localPluginRuntime(local, pluginRuntimeAccess(BETTER_AUTH_SECRET, resourceOrigin && sandboxes ? sandboxes.service : null, identity)),
 });
-const workbench = domain && sandboxes && settings ? createWorkbench({
-  identity, workspaces: sandboxes.service, cluster: settings, domain,
+workbench = domain && (local || sandboxes && settings) ? createWorkbench({
+  identity, workspaces: sandboxes?.service, cluster: settings ?? undefined, domain,
+  local: local ?? undefined, localPlatformOrigin: local ? platformOrigin : undefined,
   port: Number(process.env.WORKBENCH_PUBLIC_PORT ?? 0), secure: process.env.WORKBENCH_HTTP !== "true",
   relaySecret: BETTER_AUTH_SECRET,
   viewer: resourceViewer,
   plugins: {
     browser: plugins.browser, actorSession: identity.actorSession,
-    lockMemberSession: identity.lockWorkbenchMemberSession, lockTarget: sandboxes.service.lockWorkbenchTarget,
+    lockMemberSession: identity.lockWorkbenchMemberSession, lockTarget: sandboxes?.service.lockWorkbenchTarget ?? (async () => null),
   },
 }) : null;
 const app = createApp(identity.plugin, plugins.plugin, models.plugin, skills.plugin, mcp.plugin, knowledge.plugin, agents.plugin, integration, ...(sandboxes ? [sandboxes.plugin] : []),
   ...(knowledgeNative ? [knowledgeNative] : []),
-  ...(workbench ? [workbench.plugin] : [])).listen({ hostname: process.env.HOST ?? "127.0.0.1", port,
+  ...(workbench ? [workbench.plugin] : []), ...(local && releases ? [local.plugin, releases] : [])).listen({ hostname: process.env.HOST ?? "127.0.0.1", port,
     maxRequestBodySize: resources.maxRequestBodySize });
 console.info("Mothership listening on %s", app.server?.url);
 const workbenchServer = workbench?.start({ hostname: process.env.HOST ?? "127.0.0.1", port: webPort });
@@ -129,6 +174,13 @@ const worker = sandboxes ? setInterval(() => {
   }, () => console.warn("Workspace suspension reconciliation unavailable")).finally(() => { reconciliation = undefined; });
 }, 10_000) : undefined;
 worker?.unref();
+let localReconciliation: Promise<void> | undefined;
+const localWorker = local ? setInterval(() => {
+  if (localReconciliation) return;
+  localReconciliation = local!.sweep().catch(() => console.warn("Local workbench reconciliation will retry"))
+    .finally(() => { localReconciliation = undefined; });
+}, 5000) : undefined;
+localWorker?.unref();
 let modelReconciliation: Promise<void> | undefined;
 const modelWorker = setInterval(() => {
   if (modelReconciliation) return;
@@ -167,6 +219,8 @@ const pluginWorker = objectStore ? setInterval(() => {
 pluginWorker?.unref();
 const stop = async () => {
   if (worker) clearInterval(worker);
+  if (localWorker) clearInterval(localWorker);
+  local?.close();
   clearInterval(modelWorker);
   clearInterval(mcpWorker);
   clearInterval(skillWorker);
@@ -179,6 +233,7 @@ const stop = async () => {
     () => app.stop(),
     () => workbenchServer?.stop(),
     () => reconciliation,
+    () => localReconciliation,
     () => modelReconciliation,
     () => mcpReconciliation,
     () => skillReconciliation,

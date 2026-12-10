@@ -1,0 +1,134 @@
+import { afterAll, expect, test } from "bun:test";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createIdentityModule } from "@mothership/identity";
+import { createWorkbenchesModule } from "@mothership/workbenches";
+import { openDatabase } from "../db/database";
+import { createApp } from "../app";
+import { enterpriseFixture } from "./enterprise-fixture";
+import { temporaryDatabase } from "./temporary-database";
+
+const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;
+const db = url ? openDatabase(url) : undefined;
+afterAll(() => db?.client.end());
+
+test.skipIf(!url)("rebind rotates the origin and suspension immediately closes the device and rejects the old runtime epoch", async () => {
+  await using isolated = await temporaryDatabase(url!, db!.client);
+  let local: ReturnType<typeof createWorkbenchesModule> | undefined;
+  const { request, cookie: admin, signInMember, scope } = await enterpriseFixture(isolated.db);
+  const identity = createIdentityModule({ db: isolated.db, secret: "integration-fixture-local-secret", baseURL: "http://localhost",
+    memberLifecycle: (tx, org, member, action) => local!.planStop(tx, org, member, action !== "stop"),
+    organizationLifecycle: (tx, org) => local!.planStop(tx, org),
+  });
+  const module = local = createWorkbenchesModule({ db: isolated.db, identity, platformOrigin: "http://localhost" });
+  const app = createApp(identity.plugin, module.plugin);
+  const cookie = await signInMember();
+  const organization = `/api/organizations/${scope.organizationId}`;
+  const base = organization + "/workbenches";
+  const path = "/api/local-workbenches/v1";
+  const creation = await request(app, base + "/local", {
+    cookie, headers: { "Idempotency-Key": crypto.randomUUID() }, body: { name: "设备一", targetOS: "linux" },
+  });
+  expect(creation.status).toBe(201);
+  const first = await creation.json() as { workbench: { id: string }; pairing: { id: string }; code: string };
+  const id = first.workbench.id;
+  const memberPath = base + "/" + id;
+  const forbidden = await request(app, memberPath, { cookie: admin });
+  expect([403, 404]).toContain(forbidden.status);
+  expect((await request(app, base + "/local", {
+    cookie, headers: { Origin: "https://other.example", "Idempotency-Key": crypto.randomUUID() },
+    body: { name: "cross-site", targetOS: "macos" },
+  })).status).toBe(403);
+  const keys = generateKeyPairSync("ed25519");
+  const der = keys.publicKey.export({ type: "spki", format: "der" });
+  const fingerprint = createHash("sha256").update(der).digest("base64url");
+  async function proof(purpose: "pair" | "recover" | "control" | "runtime", binding: { pairingId: string; redemptionId: string } | { bindingGeneration: number }) {
+    const pairing = "pairingId" in binding;
+    const chall = await request(app, path + "/challenges", { body: {
+      purpose, workbenchId: id, ...(pairing ? { ...binding, publicKey: der.toString("base64url") } : binding),
+    } });
+    expect(chall.status).toBe(201);
+    const { challengeId, nonce } = await chall.json() as { challengeId: string; nonce: string };
+    const message = ["mothership-local-workbench-v1", "http://localhost", purpose, id,
+      pairing ? binding.pairingId : "-", pairing ? binding.redemptionId : "-", pairing ? "-" : binding.bindingGeneration,
+      fingerprint, challengeId, nonce].join("\n");
+    return { challengeId, signature: sign(null, Buffer.from(message), keys.privateKey).toString("base64url") };
+  }
+  async function redeem({ pairing, code }: { pairing: { id: string }; code: string }) {
+    const redemptionId = crypto.randomUUID();
+    const response = await request(app, path + "/pairings/redeem", { headers: { "Idempotency-Key": redemptionId },
+      body: { ...await proof("pair", { pairingId: pairing.id, redemptionId }), code },
+    });
+    expect(response.status).toBe(200);
+    return response.json() as Promise<{ instanceId: string; bindingGeneration: number }>;
+  }
+  async function connect(generation: number, send = (_frame: string) => {}) {
+    const response = await request(app, path + "/control-tickets", { body: await proof("control", { bindingGeneration: generation }) });
+    expect(response.status).toBe(200);
+    const { ticket } = await response.json() as { ticket: string };
+    const upgrade = new Request("http://localhost" + path + "/control", { headers: { Authorization: "Bearer " + ticket } });
+    const binding = await module.authorizeControl(upgrade);
+    expect(binding).not.toBeNull();
+    expect(await module.authorizeControl(upgrade)).toBeNull();
+    return module.connections.attach(binding!, { send, close() {} });
+  }
+  const current = await redeem(first);
+  const device = await connect(current.bindingGeneration);
+  expect(await module.connections.heartbeat(device, "ready")).toBe(true);
+  const replacement = await request(app, memberPath + "/pairings", {
+    cookie, headers: { "Idempotency-Key": crypto.randomUUID() },
+    body: { purpose: "rebind", targetOS: "macos", expectedGeneration: current.bindingGeneration, confirmRebind: true },
+  });
+  expect(replacement.status).toBe(201);
+  expect(device.signal.aborted).toBe(false);
+  const next = await redeem(await replacement.json() as typeof first);
+  expect(next.instanceId).not.toBe(current.instanceId);
+  expect(device.signal.aborted).toBe(true);
+  expect(await module.catalog.resolveOrigin(current.instanceId)).toBeNull();
+  const frames: Array<{ operationId: string }> = [];
+  const dispatch = Promise.withResolvers<Response>();
+  const replacementDevice = await connect(next.bindingGeneration, frame => {
+    const message = JSON.parse(frame) as { operationId: string };
+    frames.push(message);
+    void request(app, memberPath + "/operations/" + message.operationId, { cookie }).then(dispatch.resolve, dispatch.reject);
+  });
+  module.connections.detach(device);
+  expect(module.connections.current(id)).toBe(replacementDevice);
+
+  expect(await module.connections.heartbeat(replacementDevice, "failed")).toBe(true);
+  const restart = (key: string) => request(app, memberPath + "/restart", { cookie, headers: { "Idempotency-Key": key },
+    body: { expectedGeneration: next.bindingGeneration },
+  });
+  const key = crypto.randomUUID();
+  const queued = await restart(key);
+  expect(queued.status).toBe(202);
+  const operation = await queued.json() as { id: string };
+  expect(await (await dispatch.promise).json()).toMatchObject({ id: operation.id, status: "dispatched" });
+  expect((await restart(crypto.randomUUID())).status).toBe(409);
+  await module.acknowledgeRestart(device, { operationId: operation.id, result: "ready" });
+  expect(await (await restart(key)).json()).toMatchObject({ id: operation.id, status: "dispatched" });
+  await module.acknowledgeRestart(replacementDevice, { operationId: operation.id, result: "ready" });
+  const terminal = await restart(key);
+  expect(terminal.status).toBe(200);
+  expect(await terminal.json()).toMatchObject({ id: operation.id, status: "succeeded" });
+  expect(frames).toHaveLength(1);
+
+  const issued = await request(app, path + "/runtime-tokens", { body: await proof("runtime", { bindingGeneration: next.bindingGeneration }) });
+  expect(issued.status).toBe(200);
+  const { accessToken } = await issued.json() as { accessToken: string };
+  const runtimeRequest = new Request("http://localhost/api/runtime", { headers: { Authorization: "Bearer " + accessToken } });
+  const reference = module.runtime.reference(runtimeRequest);
+  expect(reference).toBeString();
+  expect(await module.runtime.scope(reference!)).toEqual(scope);
+  const update = (active: boolean) => request(app, organization, { method: "PATCH", cookie: admin, body: { active } });
+  expect((await update(false)).status).toBe(200);
+  expect(replacementDevice.signal.aborted).toBe(true);
+  expect(await module.runtime.scope(reference!)).toBeNull();
+  expect((await update(true)).status).toBe(200);
+  expect(await module.runtime.scope(reference!)).toBeNull();
+  expect((await connect(next.bindingGeneration)).signal.aborted).toBe(false);
+  const deletion = () => request(app, memberPath, { method: "DELETE", cookie });
+  expect((await deletion()).status).toBe(204);
+  expect((await deletion()).status).toBe(204);
+  expect(await module.catalog.resolveOrigin(next.instanceId)).toBeNull();
+  module.close();
+});

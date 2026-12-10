@@ -1,6 +1,7 @@
 import * as McpClient from "@deepseek-ai/dsh-mcp-client";
 import { FileSystemSkillProvider } from "@deepseek-ai/dsh-skill-filesystem";
 import { createScope, scopeOf } from "@deepseek-ai/dsh-scope";
+import { createRuntimeCredential } from "./runtime-credential.mjs";
 
 export const name = "mothership-agent-resources";
 export const inject = ["skills", "tools"];
@@ -25,14 +26,14 @@ export function mountScopedSkills(ctx, parents) {
 
 /** Attaches the native client to one preset's tool, resource and instruction registries. */
 export async function mountScopedMcp(ctx, versionId, agentVersionId, kind = "mcp") {
-  const origin = process.env.MOTHERSHIP_RESOURCE_ORIGIN;
-  const credential = process.env.MOTHERSHIP_RESOURCE_TOKEN;
-  if (!origin || !credential) throw new Error("Mothership MCP runtime is unavailable");
+  const credentials = createRuntimeCredential();
+  const { token } = await credentials.read();
+  const { origin } = credentials;
   const handle = ctx.plugin(nativeMcp, {
     serverName: "ent_" + versionId.replaceAll("-", "").slice(0, 27),
     transport: "streamable-http",
     url: new URL("/api/runtime/" + (kind === "knowledge" ? "knowledge" : "mcp") + "/" + versionId, origin).href,
-    headers: { Authorization: "Bearer " + credential, ...(agentVersionId ? { "X-Mothership-Agent-Version": agentVersionId } : {}) },
+    headers: { Authorization: "Bearer " + token, ...(agentVersionId ? { "X-Mothership-Agent-Version": agentVersionId } : {}) },
     // The platform can spend 65 seconds starting and negotiating a tool sandbox.
     startupTimeoutMs: 75_000,
     failOnStartupError: true,
