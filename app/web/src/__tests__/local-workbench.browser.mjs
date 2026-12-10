@@ -28,7 +28,9 @@ const item = (name, targetOS, state) => ({
 const offline = item("外出 Linux", "linux", "unknown");
 const ready = item("办公室 Mac", "macos", "ready");
 const failing = item("待修复 Windows", "windows", "failed");
-const items = [offline, ready, failing];
+const items = [ready, offline, failing];
+const cloud = { id: crypto.randomUUID(), memberId: accountId, state: "ready", operation: null, error: null,
+  retained: false, persistent: true, poolId: "fixture", expiresAt: new Date(Date.now() + 600_000).toISOString() };
 const issuedCode = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const calls = [];
 let enrollment;
@@ -47,13 +49,13 @@ try {
     if (path === "/api/me") return Response.json(account);
     if (path === "/api/account-sessions") return Response.json([{ ...account, id: accountId }]);
     if (path === "/api/organizations") return Response.json([{ id: organizationId, name: "测试组织", active: true, role: "member" }]);
-    if (path.endsWith("/sandboxes/mine")) return Response.json(null, { status: account.platformAdmin ? 200 : 404 });
+    if (path.endsWith("/sandboxes/mine")) return Response.json(account.platformAdmin ? null : cloud);
     if (path.startsWith(base)) {
       assert.equal(request.headers.get("X-Mothership-Account"), accountId);
       if (path === base) {
         if (catalogStatus === 403) return Response.json({ error: "无权访问此组织的工作台", code: "ACCESS_REVOKED" }, { status: 403 });
         if (catalogStatus === 503) return Response.json({ error: "工作台服务暂不可用" }, { status: 503 });
-        return Response.json({ items });
+        return Response.json({ items: [{ id: cloud.id, name: "云端工作台", source: "cloud", cloud, allowedActions: ["open"] }, ...items] });
       }
       const written = request.headers.get("Idempotency-Key");
       if (enrollment && path === base + "/" + enrollment.id && request.method === "DELETE") {
@@ -106,6 +108,36 @@ try {
   await wait("办公室 Mac");
   await wait("外出 Linux");
   await wait("待修复 Windows");
+  const pairedCards = await browser("eval", `(() => {
+    const cloud = document.querySelector('.workbench-card[aria-label="云端工作台"]');
+    const local = document.querySelector('.workbench-card[aria-label="办公室 Mac"]');
+    if (!cloud || !local) return false;
+    const first = cloud.querySelector('.workbench-card-actions button');
+    const second = local.querySelector('.workbench-card-actions button');
+    return cloud.querySelector('h2').textContent === '云端工作台' && local.querySelector('h2').textContent === '办公室 Mac' &&
+      cloud.querySelector('.workbench-card-source').textContent.trim() === '云端' &&
+      local.querySelector('.workbench-card-source').textContent.trim() === '本地电脑' &&
+      [cloud, local].every(card => card.querySelector('.workbench-card-status').textContent === '可打开') &&
+      first.classList.contains('ant-btn-primary') && second.classList.contains('ant-btn-primary') &&
+      getComputedStyle(first).backgroundColor === getComputedStyle(second).backgroundColor &&
+      Math.abs(first.getBoundingClientRect().bottom - second.getBoundingClientRect().bottom) < 1;
+  })()`);
+  assert.equal(pairedCards.stdout.trim(), "true");
+  if (process.env.MOTHERSHIP_WORKBENCH_GRID_SCREENSHOT) {
+    await browser("set", "media", "dark", "reduced-motion");
+    await browser("eval", `(() => {
+      const grid = document.querySelector('.workbench-grid');
+      grid.style.maxWidth = '534px';
+      for (const card of [...grid.children].slice(2)) card.style.display = 'none';
+    })()`);
+    await browser("screenshot", ".workbench-grid", process.env.MOTHERSHIP_WORKBENCH_GRID_SCREENSHOT);
+    await browser("eval", `(() => {
+      const grid = document.querySelector('.workbench-grid');
+      grid.style.removeProperty('max-width');
+      for (const card of [...grid.children].slice(2)) card.style.removeProperty('display');
+    })()`);
+    await browser("set", "media", "light", "reduced-motion");
+  }
   const visible = (await browser("snapshot")).stdout;
   for (const name of ["办公室 Mac", "外出 Linux", "待修复 Windows"]) assert(visible.includes(`button "管理「${name}」"`));
   assert(!/button "(?:换机)?重新绑定|button "移除登记/.test(visible));
@@ -136,6 +168,7 @@ try {
   assert(afterIssuance.includes('button "管理「新本地工作台」"'));
   console.log("PASS separate workbench rows, secret-free recovery, and Windows enrollment");
 
+  await browser("scrollintoview", 'button[aria-label="管理「新本地工作台」"]');
   await click("管理「新本地工作台」");
   await wait("管理本地工作台");
   const unbound = (await browser("snapshot")).stdout;
@@ -169,6 +202,7 @@ try {
   await drawerClosed();
   const mobile = (await browser("snapshot")).stdout;
   assert(!mobile.includes("换机重新绑定"));
+  await browser("scrollintoview", '[aria-label="待修复 Windows"]');
   await click("重启 DSH");
   await wait("重启会中断这台设备");
   await modalAccept();

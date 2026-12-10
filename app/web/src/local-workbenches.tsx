@@ -1,20 +1,23 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Card, Descriptions, Modal, Space, Tag, Typography } from "antd";
+import { Alert, Button, Descriptions, Modal, Space, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ExportOutlined, WorkDrawer } from "@mothership/ui";
+import { WorkDrawer } from "@mothership/ui";
 import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
 import type { LocalWorkbench, WorkbenchOperation } from "@mothership/workbenches/contracts";
 import { ApiError, type RequestApi } from "./api";
 import { LocalWorkbenchSetup, osNames, type SetupIntent } from "./local-workbench-setup";
+import { WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
 
 import { catalogKey, newWorkbenchRequestId, postWorkbench, retryable, type Catalog, type useWorkbenchCatalog } from "./local-workbench-api";
 
-function readableStatus(item: LocalWorkbench) {
-  if (item.connectionState === "pending") return ["default", item.pairing?.status === "expired" ? "配对码已过期" : "待配对"];
-  if (item.connectionState === "offline") return ["default", "离线"];
-  if (item.dshState === "ready") return ["success", "已就绪"];
-  if (item.dshState === "failed") return ["error", "DSH 异常"];
-  return ["processing", "正在准备 DSH"];
+function readableStatus(item: LocalWorkbench): WorkbenchCardStatus {
+  if (item.connectionState === "pending") return item.pairing?.status === "expired"
+    ? { tone: "warning", label: "配对码过期", detail: "请从本卡片刷新命令" }
+    : { tone: "warning", label: "待配对", detail: "等待本机启动器连接" };
+  if (item.connectionState === "offline") return { label: "设备离线", detail: "需在原电脑恢复连接" };
+  if (item.dshState === "ready") return { tone: "success", label: "可打开", detail: "设备连接正常" };
+  if (item.dshState === "failed") return { tone: "error", label: "DSH 异常", detail: "设备在线，DSH 进程异常" };
+  return { tone: "info", label: "正在准备", detail: "正在检查 DSH 就绪状态" };
 }
 
 const running = (operation: WorkbenchOperation | undefined) => operation?.status === "queued" || operation?.status === "dispatched";
@@ -127,40 +130,36 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
     }
   }
 
-  const [color, label] = readableStatus(item);
+  const cardStatus = readableStatus(item);
   const allowed = new Set(item.allowedActions);
-  return <Card size="small" role="region" aria-label={item.name}
-    title={<Typography.Text style={{ overflowWrap: "anywhere" }}>{item.name}</Typography.Text>}
-    extra={<Tag color={color}>{label}</Tag>}>
-    <Space orientation="vertical" style={{ width: "100%" }}>
-      <Typography.Text type="secondary">本地 · {osNames[item.targetOS]}
-        {item.lastSeenAt && item.connectionState === "offline" && (" · 最后在线 " + new Date(item.lastSeenAt).toLocaleString("zh-CN"))}
-      </Typography.Text>
+  const lastSeen = item.lastSeenAt && item.connectionState === "offline"
+    ? " · 上次在线 " + new Date(item.lastSeenAt).toLocaleString("zh-CN") : "";
+  return <>
+    <WorkbenchCard source="local" name={item.name} status={{ ...cardStatus,
+      detail: `${osNames[item.targetOS]} · ${cardStatus.detail}${lastSeen}` }} actions={<>
+      {allowed.has("open") && <Button type="primary" loading={pending && !confirm} onClick={() => void openDevice()}>打开 DSH 工作台</Button>}
+      {allowed.has("pair") && <Button disabled={pending} onClick={() => onSetup({ kind: "pair", item })}>
+        {item.pairing?.status === "expired" ? "刷新连接命令" : "查看连接命令"}</Button>}
+      {allowed.has("resume") && <Button disabled={pending} onClick={() => onSetup({ kind: "resume", item })}>原机恢复</Button>}
+      {allowed.has("restart") && <Button disabled={pending || restarting} onClick={() => setConfirm("restart")}>重启 DSH</Button>}
+      <Button type="link" disabled={pending} aria-label={`管理「${item.name}」`} onClick={() => {
+        setIssue(undefined);
+        setManaging(true);
+      }}>管理</Button>
+    </>}>
       {issue && !managing && <Alert type="error" title={issue}/>}
       {restarting && <Alert type="info" title="正在重启 DSH"/>}
       {result?.status === "expired" && <Alert type="warning" title="尚未确认重启结果，请查看设备当前状态。"/>}
       {result?.status === "failed" && <Alert type="error" title="DSH 重启失败，请在原机检查启动日志。"/>}
       {status.error && <Alert type="warning" title="暂时无法读取重启结果" action={
         <Button size="small" onClick={() => void status.refetch()}>重试</Button>}/>}
-      <Space size={8} wrap>
-        {allowed.has("open") && <Button loading={pending && !confirm} icon={<ExportOutlined aria-hidden="true"/>}
-          iconPlacement="end" onClick={() => void openDevice()}>打开 DSH 工作台</Button>}
-        {allowed.has("pair") && <Button disabled={pending} onClick={() => onSetup({ kind: "pair", item })}>
-          {item.pairing?.status === "expired" ? "刷新连接命令" : "查看连接命令"}</Button>}
-        {allowed.has("resume") && <Button disabled={pending} onClick={() => onSetup({ kind: "resume", item })}>原机恢复</Button>}
-        {allowed.has("restart") && <Button disabled={pending || restarting} onClick={() => setConfirm("restart")}>重启 DSH</Button>}
-        <Button type="link" disabled={pending} aria-label={`管理「${item.name}」`} onClick={() => {
-          setIssue(undefined);
-          setManaging(true);
-        }}>管理</Button>
-      </Space>
-    </Space>
+    </WorkbenchCard>
     {managing && <WorkDrawer open title="管理本地工作台" submitting={pending} navigationConfirming={confirm === "remove"}
       onClose={() => setManaging(false)} footer={close => <Button disabled={pending} onClick={close}>返回工作台</Button>}>
       <Space orientation="vertical" size="large" style={{ width: "100%" }}>
         <div>
           <Typography.Title level={4}>{item.name}</Typography.Title>
-          <Typography.Text type="secondary">{osNames[item.targetOS]} · {label}</Typography.Text>
+          <Typography.Text type="secondary">{osNames[item.targetOS]} · {cardStatus.label}</Typography.Text>
         </div>
         <Descriptions size="small" column={1} items={[{ key: "id", label: "工作台 ID",
           children: <Typography.Text style={{ overflowWrap: "anywhere" }}>{item.id}</Typography.Text> }]}/>
@@ -186,7 +185,7 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
       onOk={() => void submitAction()} onCancel={() => { if (!pending) setConfirm(undefined); }}>
       {confirm === "remove" ? "移除后，该设备和已打开的页面将失去平台访问权。本机项目文件和会话会保留。" : "重启会中断这台设备的 DSH 会话和正在运行的任务。"}
     </Modal>}
-  </Card>;
+  </>;
 }
 
 /** Keeps setup secrets in the mounted drawer and displays independent status for each local device. */
