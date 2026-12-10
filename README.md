@@ -14,7 +14,7 @@
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
   <a href="#能力说明">产品能力</a> ·
-  <a href="docs/operations/deployment.md">部署文档</a> ·
+  <a href="docs/operations/deployment.md">生产部署</a> ·
   <a href="docs/arch/architecture.md">架构说明</a> ·
   <a href="LICENSE">Apache 2.0</a>
 </p>
@@ -121,7 +121,8 @@ cd mothership
 
 | 文档 | 内容 |
 | --- | --- |
-| [部署与运维](docs/operations/deployment.md) | 环境配置、部署、升级、迁移与备份 |
+| [本地源码开发部署](docs/developer/local-deployment.md) | 用 Docker 启动依赖，用 Bun 和 Vite 运行源码 |
+| [生产部署](docs/operations/deployment.md) | 单机 HTTPS 部署、上线验收、升级与备份 |
 | [系统资源](docs/arch/system-resources.md) | 插件投稿、审核、资源发布、版本与授权 |
 | [模型网关](docs/arch/model-gateway.md) | 模型接入、账号预算、费用与用量边界 |
 | [知识库部署](docs/operations/knowledge.md) | 可选 WeKnora 服务的接入与运维 |
