@@ -92,7 +92,12 @@ html[data-mothership-appearance] [data-slot="sidebar.brand.name"] { color: var(-
 .ms-dsh-brand-name { font-family: ${fontFamily}; font-size: 16px; font-weight: 600; letter-spacing: -.3px; }
 .ms-dsh-console-link { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; padding: 8px; border-radius: 8px; text-decoration: none; color: var(--ms-muted-on-forest); font-size: 12px; }
 .ms-dsh-console-link > svg { flex: none; }
-.ms-dsh-account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-dsh-account-lines { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; gap: 3px; text-align: left; }
+.ms-dsh-account-name, .ms-dsh-workbench-name { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-dsh-workbench-label { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
+  white-space: nowrap; color: var(--ms-muted-on-forest); line-height: 1.4; }
+.ms-dsh-workbench-label svg { flex: none; width: 13px; height: 13px; }
+.ms-dsh-workbench-kind { flex: none; }
 .ms-dsh-footer { flex: 1; min-width: 0; display: flex; flex-direction: column; border-top: 1px solid var(--ms-forest-selected); padding-top: 5px; }
 .ms-dsh-end-icon { flex: none; margin-left: auto; width: 14px; }
 .ms-dsh-account-trigger { width: 100%; border: 0; background: transparent; font-family: inherit; cursor: pointer; color: var(--ms-on-forest); }

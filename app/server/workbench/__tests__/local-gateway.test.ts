@@ -11,7 +11,7 @@ const toSocketURL = (origin: URL, path: string) => {
 const binding: LocalBinding = {
   workspaceId: crypto.randomUUID(), organizationId: crypto.randomUUID(), memberId: crypto.randomUUID(),
   userId: crypto.randomUUID(), originId: crypto.randomUUID(), bindingGeneration: 1,
-  membershipGeneration: crypto.randomUUID(), credentialEpoch: crypto.randomUUID(),
+  workbenchName: "ly-mac", membershipGeneration: crypto.randomUUID(), credentialEpoch: crypto.randomUUID(),
 };
 
 test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without disclosing login credentials", async () => {
@@ -28,6 +28,7 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
   const workbench = createWorkbench({
     identity: { actor: async headers => headers.get("cookie") === "member=fixture" ? actor : null,
       actorSession: async headers => headers.get("cookie") === "member=fixture" ? login : null },
+    viewer: async (_request, context) => Response.json({ workbench: context.workbench }),
     localPlatformOrigin: platform, secure: false, domain: "localhost", port, relaySecret: "fixture",
     local: {
       authorizeControl: async request => {
@@ -107,6 +108,11 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
       workspaceId: binding.workspaceId, originId: binding.originId, organizationId: binding.organizationId, userId: binding.userId,
     });
     const headers = { Host: url.host, Origin: url.origin, Cookie: session.headers.get("Set-Cookie")!.split(";")[0]! };
+    const account = await fetch(new URL("/_mothership/resources/account", address), { headers });
+    expect(account.status).toBe(200);
+    expect(await account.json()).toEqual({ workbench: { source: "local", name: "ly-mac" } });
+    const anonymous = await fetch(new URL("/_mothership/resources/account", address), { headers: { Host: url.host } });
+    expect(anonymous.status).toBe(401);
     const page = await fetch(new URL("/plugins/test", address), { headers });
     expect(page.headers.get("Set-Cookie")).toBeNull();
     expect(await page.text()).toBe("native page");

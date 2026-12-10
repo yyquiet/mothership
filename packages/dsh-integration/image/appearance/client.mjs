@@ -89,7 +89,7 @@ export function apply(ctx) {
     const title = decorateDocumentTitle();
     const unsubscribe = account.subscribe(() => {
       const identity = account.getSnapshot();
-      title.setName(identity && (identity.name || identity.email));
+      title.setName(identity && (identity.name || identity.email), identity?.workbench?.name);
     });
     const refresh = () => { if (document.visibilityState !== "hidden") void account.refresh(); };
     window.addEventListener("focus", refresh);

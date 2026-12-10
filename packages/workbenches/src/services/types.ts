@@ -3,6 +3,7 @@ import type { DshState } from "../../contracts";
 /** Verified device binding kept on the server. Compare both generation and epoch after awaits. */
 export interface LocalBinding {
   workspaceId: string;
+  workbenchName: string;
   organizationId: string;
   memberId: string;
   userId: string;

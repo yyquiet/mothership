@@ -387,6 +387,8 @@ export function createWorkbench(options: {
               issueProof: uploadId => sessions.issueProof(key, hostLabel, uploadId),
               releaseProof: proofId => sessions.releaseProof(key, proofId),
             }) : await options.viewer!(request, { ...context, binding: scopeTag,
+              workbench: "localBinding" in context.target ? { source: "local", name: context.target.localBinding.workbenchName }
+                : { source: "cloud", name: "云端工作台" },
               verify: connection => verifyBinding(binding, () => sessions.read(key, hostLabel), connection) });
             const current = await lookupContext();
             if (!current || current.actor.userId !== context.actor.userId || current.scope.memberId !== context.scope.memberId ||

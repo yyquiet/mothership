@@ -78,7 +78,7 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
     if (row.revokedAt || !row.devicePublicKey) return null;
     const [identityRow, origin] = await Promise.all([identity.directory.member(row), repository(tx).activeOrigin(row.id, row.bindingGeneration)]);
     if (!origin || identityRow?.generation !== row.membershipGeneration) return null;
-    return { workspaceId: row.id, organizationId: row.organizationId, memberId: row.memberId, userId: identityRow.userId,
+    return { workspaceId: row.id, workbenchName: row.name, organizationId: row.organizationId, memberId: row.memberId, userId: identityRow.userId,
       membershipGeneration: row.membershipGeneration, bindingGeneration: row.bindingGeneration, originId: origin.id, credentialEpoch: row.credentialEpoch };
   }
   async function redeem(scope: PairScope, pub: Buffer, code?: string, issuedEpoch?: string): Promise<BindingReceipt> {

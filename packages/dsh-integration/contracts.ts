@@ -13,7 +13,8 @@ export type DshResourcePreference = { enabled: boolean; revision: number };
 export const dshUsageRequestTimeoutMs = 120_000;
 
 /** Public identity bound to this browser's workbench handoff, independent of resource availability. */
-export type DshWorkbenchAccount = { name: string; email: string; organizationName: string };
+export type DshWorkbenchLabel = { source: "cloud" | "local"; name: string };
+export type DshWorkbenchAccount = { name: string; email: string; organizationName: string; workbench?: DshWorkbenchLabel };
 
 /** A version the current workbench is authorized to open. */
 export type DshResourceVersion = { versionId: string; number: number; name: string; current: boolean };

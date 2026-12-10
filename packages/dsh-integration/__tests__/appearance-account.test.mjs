@@ -16,17 +16,17 @@ test("HTML title whitespace normalization cannot be mistaken for a new native ti
   const document = { head: {}, get title() { return raw.replace(/[\t\n\f\r ]+/g, " ").trim(); }, set title(value) { raw = value; } };
   try {
     const title = decorateDocumentTitle(document);
-    title.setName("Li  Yuan\t开发");
+    title.setName("Li  Yuan\t开发", "办公室  Mac");
     notify();
     notify();
-    expect(document.title).toBe("需求分析 — DeepSeek Harness(Li Yuan 开发)");
+    expect(document.title).toBe("需求分析 — DeepSeek Harness(Li Yuan 开发@办公室 Mac)");
     document.title = "项目计划 — DeepSeek Harness";
     notify();
     notify();
-    expect(document.title).toBe("项目计划 — DeepSeek Harness(Li Yuan 开发)");
-    title.setName("新姓名");
+    expect(document.title).toBe("项目计划 — DeepSeek Harness(Li Yuan 开发@办公室 Mac)");
+    title.setName("新姓名", "云端工作台");
     notify();
-    expect(document.title).toBe("项目计划 — DeepSeek Harness(新姓名)");
+    expect(document.title).toBe("项目计划 — DeepSeek Harness(新姓名@云端工作台)");
     title.setName(null);
     expect(document.title).toBe("项目计划 — DeepSeek Harness");
     title.setName("成员");
@@ -41,10 +41,10 @@ test("account reads use only the workbench cookie and project validated public f
   const requests = [];
   const account = createWorkbenchAccount(async (path, options) => {
     requests.push({ path, options });
-    return Response.json({ ...identity, credential: "must-not-be-retained" });
+    return Response.json({ ...identity, credential: "must-not-be-retained", workbench: { source: "local", name: "ly-mac", privateKey: "hidden" } });
   });
   await account.refresh();
-  expect(account.getSnapshot()).toEqual(identity);
+  expect(account.getSnapshot()).toEqual({ ...identity, workbench: { source: "local", name: "ly-mac" } });
   expect(requests[0].path).toBe("/_mothership/resources/account");
   expect(requests[0].options).toMatchObject({ credentials: "same-origin", cache: "no-store", redirect: "error" });
   expect(requests[0].options.headers).toEqual({ Accept: "application/json" });

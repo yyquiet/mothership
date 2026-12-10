@@ -27,7 +27,7 @@ test("a local handoff cannot move to the cloud or to a new origin for the same w
   const sessions = createWorkbenchSessions();
   const workspaceId = crypto.randomUUID(), originId = crypto.randomUUID();
   const first = sessions.issue({ workspaceId, organizationId: "org", identityCookie: "private",
-    localBinding: { workspaceId, organizationId: "org", memberId: "member", userId: "user", membershipGeneration: crypto.randomUUID(),
+    localBinding: { workspaceId, organizationId: "org", memberId: "member", userId: "user", workbenchName: "ly-mac", membershipGeneration: crypto.randomUUID(),
       bindingGeneration: 1, originId, credentialEpoch: crypto.randomUUID() } })!;
   expect(sessions.redeem(first, workspaceId)).toBeNull();
   expect(sessions.redeem(first, "l-" + crypto.randomUUID())).toBeNull();

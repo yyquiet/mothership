@@ -20,7 +20,7 @@ test("local HTTP relays only selected request headers and terminates a rotated c
   });
   active = {
     workspaceId: crypto.randomUUID(), organizationId: crypto.randomUUID(), memberId: crypto.randomUUID(), userId: crypto.randomUUID(),
-    membershipGeneration: crypto.randomUUID(), bindingGeneration: 1, credentialEpoch: crypto.randomUUID(), originId: crypto.randomUUID(),
+    workbenchName: "ly-mac", membershipGeneration: crypto.randomUUID(), bindingGeneration: 1, credentialEpoch: crypto.randomUUID(), originId: crypto.randomUUID(),
     connectionId: crypto.randomUUID(), signal: controller.signal, dshState: "ready",
     send: frame => {
       const open = JSON.parse(frame);
@@ -59,7 +59,7 @@ test("local HTTP relays only selected request headers and terminates a rotated c
 test.each(["binding", "epoch"])("a stale control cannot attach after rotation of the %s or socket close", async rotation => {
   const original = {
     workspaceId: crypto.randomUUID(), organizationId: crypto.randomUUID(), memberId: crypto.randomUUID(), userId: crypto.randomUUID(),
-    membershipGeneration: crypto.randomUUID(), bindingGeneration: 1, credentialEpoch: crypto.randomUUID(), originId: crypto.randomUUID(),
+    workbenchName: "ly-mac", membershipGeneration: crypto.randomUUID(), bindingGeneration: 1, credentialEpoch: crypto.randomUUID(), originId: crypto.randomUUID(),
   };
   const replacement = { ...original, ...(rotation === "binding" ? { bindingGeneration: 2, originId: crypto.randomUUID() } : {}),
     credentialEpoch: crypto.randomUUID() };
