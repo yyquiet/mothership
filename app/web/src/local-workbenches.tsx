@@ -5,7 +5,8 @@ import { WorkDrawer } from "@mothership/ui";
 import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
 import type { LocalWorkbench, WorkbenchOperation } from "@mothership/workbenches/contracts";
 import { ApiError, type RequestApi } from "./api";
-import { LocalWorkbenchSetup, osNames, type SetupIntent } from "./local-workbench-setup";
+import { localWorkbenchCommand } from "./local-workbench-command";
+import { LocalWorkbenchSetup, osNames, WorkbenchCommandText, type SetupIntent } from "./local-workbench-setup";
 import { WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
 
 import { catalogKey, newWorkbenchRequestId, postWorkbench, retryable, type Catalog, type useWorkbenchCatalog } from "./local-workbench-api";
@@ -21,6 +22,36 @@ function readableStatus(item: LocalWorkbench): WorkbenchCardStatus {
 }
 
 const running = (operation: WorkbenchOperation | undefined) => operation?.status === "queued" || operation?.status === "dispatched";
+
+/** Describes in-app restart and the terminal commands for the bound device. */
+function LocalWorkbenchRunGuide({ item }: { item: LocalWorkbench }) {
+  const shell = item.targetOS === "windows" ? "PowerShell" : "终端";
+  const device = { platform: location.origin, workbench: item.id, os: item.targetOS };
+  let stop: string;
+  let resume: string;
+  try {
+    stop = localWorkbenchCommand({ ...device, action: "stop" });
+    resume = localWorkbenchCommand({ ...device, action: "resume" });
+  } catch (error) {
+    return <Alert type="error" title={(error as Error).message}/>;
+  }
+  return <div>
+    <Typography.Title level={5}>停止与重启</Typography.Title>
+    <Typography.Paragraph type="secondary">普通重启可在 DSH 左下角点击用户名，选择「重启 DSH」。停止或重启会中断正在运行的任务，本机文件、会话记录和设备绑定会保留。</Typography.Paragraph>
+    <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      <div>
+        <Typography.Text strong>停止工作台</Typography.Text>
+        <Typography.Paragraph type="secondary">在原电脑打开 {shell}，粘贴并执行停止命令。</Typography.Paragraph>
+        <WorkbenchCommandText command={stop} label="停止命令" copyLabel="复制停止命令"/>
+      </div>
+      <div>
+        <Typography.Text strong>重新启动并加载新版</Typography.Text>
+        <Typography.Paragraph type="secondary">工作台停止后，在同一个 {shell} 执行启动命令。看到「已连接」后，回到「我的工作台」打开 DSH。</Typography.Paragraph>
+        <WorkbenchCommandText command={resume} label="启动命令" copyLabel="复制启动命令"/>
+      </div>
+    </Space>
+  </div>;
+}
 
 /** Device actions and their in-flight requests are owned by the selected local row. */
 function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
@@ -164,6 +195,7 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
         <Descriptions size="small" column={1} items={[{ key: "id", label: "工作台 ID",
           children: <Typography.Text style={{ overflowWrap: "anywhere" }}>{item.id}</Typography.Text> }]}/>
         {issue && <Alert type="error" title={issue}/>}
+        {item.bindingGeneration > 0 && <LocalWorkbenchRunGuide key={item.bindingGeneration} item={item}/>}
         {allowed.has("rebind") && <div>
           <Typography.Title level={5}>更换电脑</Typography.Title>
           <Typography.Paragraph type="secondary">从新电脑接管这张卡片，已有数据需自行迁移。</Typography.Paragraph>

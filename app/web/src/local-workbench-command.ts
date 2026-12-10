@@ -2,7 +2,7 @@ type Command = {
   platform: string;
   workbench: string;
   os: "windows" | "macos" | "linux";
-} & ({ action: "resume" } | { action: "pair"; pairing: string; code: string });
+} & ({ action: "resume" | "stop" } | { action: "pair"; pairing: string; code: string });
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const pairingCode = /^[\w-]{43}$/;

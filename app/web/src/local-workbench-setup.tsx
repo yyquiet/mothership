@@ -11,10 +11,13 @@ export type SetupIntent = { kind: "create" } | { kind: "pair" | "rebind" | "resu
 export const osNames = { macos: "macOS", windows: "Windows", linux: "Linux" } satisfies Record<TargetOS, string>;
 const detectedOS = (): TargetOS => /windows/i.test(navigator.userAgent) ? "windows" : /mac/i.test(navigator.userAgent) ? "macos" : "linux";
 
-function CommandText({ command }: { command: string }) {
+/** Displays a selectable terminal command with clipboard feedback. */
+export function WorkbenchCommandText({ command, label = "终端命令", copyLabel = "复制命令" }: {
+  command: string; label?: string; copyLabel?: string;
+}) {
   const [copied, setCopied] = useState<string>();
   return <Space orientation="vertical" style={{ width: "100%" }}>
-    <Input.TextArea readOnly aria-label="终端命令" value={command} autoSize={{ minRows: 3, maxRows: 7 }}
+    <Input.TextArea readOnly aria-label={label} value={command} autoSize={{ minRows: 3, maxRows: 7 }}
       style={{ fontFamily: "monospace", overflowWrap: "anywhere" }} onFocus={event => event.currentTarget.select()}/>
     <Space wrap>
       <Button onClick={async () => {
@@ -22,7 +25,7 @@ function CommandText({ command }: { command: string }) {
           await navigator.clipboard.writeText(command);
           setCopied("已复制");
         } catch { setCopied("无法访问剪贴板，请选中命令手动复制。"); }
-      }}>复制命令</Button>
+      }}>{copyLabel}</Button>
       <Typography.Text type="secondary" role="status">{copied}</Typography.Text>
     </Space>
   </Space>;
@@ -135,7 +138,7 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
             <Typography.Paragraph>
               在{resume ? "原" : "目标"}电脑打开 {((resume ? workbench?.targetOS : issuance?.pairing.targetOS) === "windows") ? "PowerShell" : "终端"}，粘贴并执行命令。
             </Typography.Paragraph>
-            <CommandText key={issuance?.pairing.id ?? "resume"} command={command}/>
+            <WorkbenchCommandText key={issuance?.pairing.id ?? "resume"} command={command}/>
             {resume ? <Typography.Text type="secondary">如果本机身份文件已清除，请从这张卡片重新绑定。</Typography.Text> :
               <Typography.Text type="secondary">配对有效期至 {new Date(issuance!.pairing.expiresAt).toLocaleString("zh-CN")}，命令仅供本次绑定，请勿转发。</Typography.Text>}
           </>}

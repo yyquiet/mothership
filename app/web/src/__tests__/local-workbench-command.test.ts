@@ -24,11 +24,15 @@ test("refuses unrelated protocols and values that would escape the copied comman
   expect(() => localWorkbenchCommand({ ...pair, workbench: " `whoami` " })).toThrow();
 });
 
-test("an explicitly served HTTP console generates HTTP commands for shell and PowerShell", () => {
+test("an explicitly served HTTP console generates lifecycle commands for shell and PowerShell", () => {
   const origin = "http://192.168.1.20:5173";
   for (const os of ["macos", "linux", "windows"] as const) {
-    const command = localWorkbenchCommand({ platform: origin, workbench, os, action: "resume" });
-    expect(command).toContain(origin + "/downloads/local-workbench/v1/bootstrap");
-    expect(command).toContain("'" + origin + "'");
+    for (const action of ["stop", "resume"] as const) {
+      const command = localWorkbenchCommand({ platform: origin, workbench, os, action });
+      const args = os === "windows"
+        ? `.ps1'))) -Action ${action} -Platform '${origin}' -Workbench '${workbench}'`
+        : `.sh' | sh -s -- ${action} --platform '${origin}' --workbench '${workbench}'`;
+      expect(command).toContain(origin + "/downloads/local-workbench/v1/bootstrap" + args);
+    }
   }
 });
