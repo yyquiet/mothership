@@ -7,7 +7,7 @@ import { resolveProfiles } from "./pi-ai-config.mjs";
 export const enterpriseId = (id) => "enterprise-" + id;
 
 /** Registers the managed route with its virtual key or a legacy workspace token. */
-export function registerModel(ctx, row, origin, credential) {
+export function registerModel(ctx, row, origin, readToken) {
   if (!Number.isSafeInteger(row.contextWindow) || row.contextWindow <= 0) throw new Error("Invalid model context window");
   const provider = enterpriseId(row.id);
   const profiles = resolveProfiles({ [provider]: {
@@ -19,7 +19,7 @@ export function registerModel(ctx, row, origin, credential) {
   } });
   const adapter = new PiAiAdapter({
     profiles: () => profiles,
-    resolveApiKey: async () => row.credential ?? credential,
+    resolveApiKey: async () => row.credential ?? readToken(),
     auth: {},
     resolveAttachments: () => ctx.get("attachments"),
     resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(

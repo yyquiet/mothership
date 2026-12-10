@@ -11,12 +11,12 @@ const bearerToken = /^[a-zA-Z0-9._~+/-]+=*$/;
 export const emptyManifest = { format: 1, defaultModel: null, models: [], directSkillIds: [], skills: [], mcp: [], agents: [] };
 
 /** Reads and fingerprints the member-specific manifest. */
-export async function readManifest(origin, credential, signal) {
+export async function readManifest(origin, credential, signal, local = false) {
   const response = await fetch(new URL("/api/runtime/manifest", origin), {
     headers: { Authorization: "Bearer " + credential }, redirect: "error",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
   });
-  if (response.status === 403) {
+  if (response.status === 403 || local && response.status === 401) {
     await response.body?.cancel();
     return { manifest: emptyManifest, digest: "denied" };
   }
@@ -147,9 +147,11 @@ function checkArtifact(definition) {
 }
 
 async function downloadSkillFile(origin, credential, id, file) {
+  const token = typeof credential === "function" ? await credential() : credential;
+  if (typeof token !== "string" || !bearerToken.test(token)) throw new Error("Skill workspace credentials unavailable");
   const url = new URL("/api/runtime/skills/" + id + "/file", origin);
   url.searchParams.set("path", file.path);
-  const response = await fetch(url, { headers: { Authorization: "Bearer " + credential },
+  const response = await fetch(url, { headers: { Authorization: "Bearer " + token },
     redirect: "error", signal: AbortSignal.timeout(30_000) });
   if (!response.ok || !response.body) {
     await response.body?.cancel();
@@ -198,7 +200,7 @@ export async function installSkill(root, row, origin, credential) {
   if (!artifact && (!skillKey.test(row.key) || !Number.isSafeInteger(row.number))) throw new Error("Invalid Skill identity");
   const name = artifact ? row.definition.name : "enterprise-" + row.key + "-v" + row.number;
   const files = artifact ? checkArtifact(row.definition) : [];
-  if (artifact && (!origin || typeof credential !== "string" || !bearerToken.test(credential)))
+  if (artifact && (!origin || (typeof credential !== "function" && (typeof credential !== "string" || !bearerToken.test(credential)))))
     throw new Error("Skill workspace credentials unavailable");
   const stage = await mkdtemp(join(root, "skill-"));
   const parentDir = join(root, "skills", row.id);

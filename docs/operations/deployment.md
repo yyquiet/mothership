@@ -91,6 +91,57 @@ DSH 镜像的构建、验证和版本适配见[镜像说明](../../packages/dsh-
 
 手动部署静态前端时，运行 `bun run --cwd app build:web` 生成 `app/web/dist`。反向代理在控制台域名服务静态文件，前端路由回退到 `index.html`，同源 `/api/` 转发给控制层 API。控制台与成员工作台使用独立域名，工作台代理保留原始 `Host`，开启 WebSocket Upgrade，关闭响应缓冲。
 
+### 本地原生工作台接入
+
+在独立测试部署中完成端到端验证后，将 `MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR` 配置为应用可读的绝对目录。目录内的 `v1/` 保存引导脚本和发布清单，`releases/` 保存清单列出的发行物。完整模式通过 Compose 覆盖文件把此目录只读挂载到 `mothership` 服务，并在同一服务注入环境变量。启用前运行控制层的增量数据库迁移。摘除该变量并重新加载服务可关闭本地入口，已登记工作台和设备上的历史保留。
+
+发布机使用 Node 24.24.0。在独立 checkout 安装启动器锁定的依赖，准备受管原生插件和启动器发行包。下面的暂存目录由本次构建独占；发布后将其中 `downloads/` 挂到 Mothership 配置的绝对目录。
+
+```sh
+bun install --frozen-lockfile
+npm ci --prefix packages/local-workbench-launcher
+release_stage=$(mktemp -d)
+node packages/dsh-integration/image/build/local.mjs "$release_stage/managed" packages/local-workbench-launcher/node_modules
+node packages/local-workbench-launcher/src/install/build-release.mjs "$release_stage/downloads" RELEASE_ID "$release_stage/managed"
+```
+
+每次发布使用新的 `RELEASE_ID`，并把上一版 `releases/RELEASE_ID/` 连同该目录内的清单保留在发布根目录。服务读取该清单，让发布切换前已读取旧清单的安装器继续下载原版本。macOS 和 Linux 入口使用系统 shell；Windows 入口使用 Windows PowerShell 5.1。无法复用合规 Node/npm 时，引导从国内镜像下载包含 npm 的 Node，并按锁定版本安装到当前用户目录。机器重启后在「我的工作台」的原卡片复制恢复命令。若本机实例身份已清理，在原卡片重新绑定；迁移会话历史需要保留该实例原有数据。
+
+「我的工作台 → 管理」中提供停止、重新启动和卸载指引。卸载单个本地工作台时，先停止并备份该工作台的本机实例目录，再从原电脑移除目录。共用的启动器和私有 Node 位于安装根目录。需要撤销设备访问时，使用「移除工作台登记」。
+
+本地设备从 `MOTHERSHIP_URL` 指定的控制台地址下载发布物、完成配对并主动建立 WebSocket 连接。浏览器通过 `l-<来源 UUID>.<WORKBENCH_DOMAIN>` 打开原生 DSH。控制台地址、工作台网关和启动器使用同一种传输模式。
+
+- 默认使用 HTTPS + WSS。将 `MOTHERSHIP_URL` 配成 HTTPS，`WORKBENCH_HTTP` 留空或设为 `false`，并为工作台通配符域配置证书。
+- 可信内网可以使用 HTTP + WS。将 `WORKBENCH_HTTP` 设为 `true`，`MOTHERSHIP_URL` 配成设备可达的 HTTP 地址。浏览器用该地址登录。在本机测试可用 `http://localhost:5173` 加 `WORKBENCH_DOMAIN=localhost`；其他设备需要可达的控制台地址和可解析的工作台通配符域。HTTP 模式的配对码、会话凭据和工作台流量以明文传输。
+
+控制和数据通道必须到达同一个 Mothership 实例。长期连接代理须允许 WebSocket 升级并保留原始 `Host` 和 `Authorization`；工作台反向代理关闭响应缓冲。
+
+| 访问入口 | 转发目标 |
+| --- | --- |
+| 控制台域 `/api/local-workbenches/v1/control`、`/api/local-workbenches/v1/data/<通道 UUID>` | 工作台监听端口，默认 3001 |
+| 控制台域其他 `/api/`、`/downloads/local-workbench/` | 控制层 API，默认 3000 |
+| `*.<WORKBENCH_DOMAIN>` | 工作台监听端口，默认 3001 |
+
+开发模式的 Vite 和完整模式的内置 Nginx 已处理前两行的分流。外层反向代理需要把设备的 Upgrade 请求传给控制台代理，并独立处理工作台通配符域。若控制台直接由外层 Nginx 分流，可在控制台的 server 中增加以下位置。其他 API 和静态文件沿用该 server 的配置。
+
+```nginx
+location ~ ^/api/local-workbenches/v1/(control|data/[a-f0-9-]+)$ {
+    proxy_pass http://127.0.0.1:3001;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_read_timeout 600s;
+}
+location /downloads/local-workbench/ {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $http_host;
+}
+```
+
+### 云端工作台
+
 沙盒默认每 5 秒检查企业模型、Skill、MCP 和 Agent 的更新。成员刷新 DSH 页面可读取最新预设。管理员在「成员工作台 → 诊断」查看计算实例、DSH 就绪情况与操作错误。运行中保存新配置会重启工作台并中断当前任务。停止的工作台下次启动时应用配置。
 
 系统管理员在「工作台资源」和「沙盒资源」分别管理两类池、节点与实例。各有独立的「内置池」；工作台的默认节点名为「内置节点」，工具沙盒的默认节点名为 `tools-sandbox-node`，默认按数量调度、节点容量 10 个；工作台初始租期为 30 天、最长 3 年，工具沙盒为 30 分钟、最长 120 分钟。内置资源可编辑和暂停/恢复新分配，只禁止删除；已有名称、租期、容量等修改在重复初始化后保留。内置池下新增的普通节点仍可在无引用、清单已核实时移除。自建数量池可超卖计算资源；资源模式按节点核算 CPU、内存和存储预留，停止或保留工作台仍占存储。Docker 节点的存储预留用于分配与扩容，硬写入上限需要底层文件系统配额。节点清单不可用时显示已知数量下界，恢复连接后重新检查。

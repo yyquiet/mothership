@@ -64,6 +64,7 @@ test("resource queries use the handoff identity and do not require DSH relay aut
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ actor: { userId: "original" }, workspaceId: app.workspaceId,
     scope: { organizationId: app.organizationId, memberId: app.memberId } });
+  expect((await (await app.request("/_mothership/resources/account")).json()).workbench).toEqual({ source: "cloud", name: "云端工作台" });
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(response.headers.get("set-cookie")).toBeNull();
   const forged = await app.request(undefined, { headers: { Cookie: "identity=another-account", Authorization: "Bearer sandbox-runtime" } });

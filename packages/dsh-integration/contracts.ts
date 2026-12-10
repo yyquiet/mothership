@@ -13,7 +13,8 @@ export type DshResourcePreference = { enabled: boolean; revision: number };
 export const dshUsageRequestTimeoutMs = 120_000;
 
 /** Public identity bound to this browser's workbench handoff, independent of resource availability. */
-export type DshWorkbenchAccount = { name: string; email: string; organizationName: string };
+export type DshWorkbenchLabel = { source: "cloud" | "local"; name: string };
+export type DshWorkbenchAccount = { name: string; email: string; organizationName: string; workbench?: DshWorkbenchLabel };
 
 /** A version the current workbench is authorized to open. */
 export type DshResourceVersion = { versionId: string; number: number; name: string; current: boolean };
@@ -110,15 +111,20 @@ export const dshWorkbenchReconnectEvent = "mothership:workbench-reconnect";
 export const dshWorkbenchContextKey = "mothership:workbench-context";
 
 /** Public target hints are checked again against the authenticated control-plane account. */
-export type WorkbenchReconnect = { workspaceId: string; organizationId: string; userId: string; returnTo: string };
+export type WorkbenchReconnect = { workspaceId: string; organizationId: string; userId: string; originId?: string; returnTo: string };
 
 /** Accepts public navigation hints only for the workspace hosting the current browser page. */
-export function readWorkbenchContext(value: unknown, workspaceId: string): Omit<WorkbenchReconnect, "returnTo"> | null {
+export function readWorkbenchContext(value: unknown, hostLabel: string): Omit<WorkbenchReconnect, "returnTo"> | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Record<string, unknown>;
   const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
-  if (row.workspaceId !== workspaceId || ![row.workspaceId, row.organizationId, row.userId].every(id => typeof id === "string" && uuid.test(id))) return null;
-  return { workspaceId, organizationId: row.organizationId as string, userId: row.userId as string };
+  const { workspaceId, organizationId, userId, originId } = row;
+  if (typeof workspaceId !== "string" || !uuid.test(workspaceId) ||
+      typeof organizationId !== "string" || !uuid.test(organizationId) ||
+      typeof userId !== "string" || !uuid.test(userId)) return null;
+  if (originId === undefined) return hostLabel === workspaceId ? { workspaceId, organizationId, userId } : null;
+  return typeof originId === "string" && uuid.test(originId) && hostLabel === "l-" + originId
+    ? { workspaceId, organizationId, userId, originId } : null;
 }
 
 /** Restricts a post-handoff destination to native content on the same workspace origin. */
@@ -138,7 +144,10 @@ export function readWorkbenchReconnect(search: string): WorkbenchReconnect | nul
   const workspaceId = params.get("reconnect"), organizationId = params.get("organization"), userId = params.get("account");
   const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
   if (!workspaceId || !organizationId || !userId || ![workspaceId, organizationId, userId].every(value => uuid.test(value))) return null;
-  return { workspaceId, organizationId, userId, returnTo: workbenchReturnPath(params.get("returnTo")) };
+  const originId = params.get("origin");
+  if (originId !== null && !uuid.test(originId)) return null;
+  return { workspaceId, organizationId, userId, ...(originId ? { originId } : {}),
+    returnTo: workbenchReturnPath(params.get("returnTo")) };
 }
 
 /** Navigates through the console so its host-only login cookie can authorize a fresh workbench ticket. */
@@ -146,7 +155,7 @@ export function workbenchReconnectUrl(consoleUrl: string, context: Omit<Workbenc
   const url = new URL("/workbench", consoleUrl);
   if (context) {
     url.search = new URLSearchParams({ reconnect: context.workspaceId, organization: context.organizationId,
-      account: context.userId, returnTo: workbenchReturnPath(returnTo) }).toString();
+      account: context.userId, ...(context.originId ? { origin: context.originId } : {}), returnTo: workbenchReturnPath(returnTo) }).toString();
   }
   return url.href;
 }

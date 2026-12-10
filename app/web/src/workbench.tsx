@@ -1,18 +1,47 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Space, Spin } from "antd";
-import { ExportOutlined } from "@mothership/ui";
+import { ExportOutlined, PageHeader } from "@mothership/ui";
 import { useQueryClient, useQuery, useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { WorkbenchModelQuota } from "@mothership/models/web";
 import { expired, workspaceStatus, type Workspace } from "@mothership/sandboxes/web";
 import { ApiError, request as defaultRequest, type RequestApi } from "./api";
 import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
+import { useWorkbenchCatalog } from "./local-workbench-api";
+import { LocalWorkbenchList } from "./local-workbenches";
+import { WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
+import type { SetupIntent } from "./local-workbench-setup";
+
+function cloudCardStatus(item: Workspace | null | undefined, loading: boolean, unavailable: boolean): WorkbenchCardStatus {
+  if (loading) return { tone: "info", label: "正在加载", detail: "正在获取云端工作台状态。" };
+  if (unavailable) return { tone: "warning", label: "状态不可用", detail: "暂时无法获取云端工作台状态。" };
+  if (!item) return { label: "未分配", detail: "管理员尚未为你分配云端工作台。" };
+  if (expired(item)) return { tone: "warning", label: "已到期", detail: "请联系管理员延长期限。" };
+  if (item.operation && (item.operation !== "start" || item.error))
+    return { tone: item.error ? "error" : "info", label: workspaceStatus(item), detail: item.error ?? "正在更新工作台状态。" };
+  if (item.operation === "start" || item.state === "starting")
+    return { tone: "info", label: "正在准备", detail: "正在准备工作台。" };
+  if (item.state === "stopping") return { tone: "info", label: "正在停止", detail: "工作台正在停止。" };
+  if (item.retained) return { label: "已保留", detail: "计算资源已释放，数据仍保留。" };
+  if (item.state === "failed") return { tone: "error", label: "启动失败", detail: item.error ?? "上次启动失败，可再次尝试。" };
+  if (item.error) return { tone: "error", label: "工作台异常", detail: item.error };
+  if (item.state === "ready") return { tone: "success", label: "可打开", detail: "由组织分配，已准备就绪。" };
+  return { label: workspaceStatus(item), detail: "启动后可进入工作台。" };
+}
 
 /** Keeps workspace launch explicit, optionally completing a member's handoff after startup. */
 export function Workbench({ organizationId, enterAfterStart = false, api = defaultRequest, reconnect = null }: {
   organizationId: string; enterAfterStart?: boolean; api?: RequestApi; reconnect?: WorkbenchReconnect | null;
 }) {
   const base = `/api/organizations/${organizationId}/sandboxes`;
+  const localBase = `/api/organizations/${organizationId}/workbenches`;
+  const catalog = useWorkbenchCatalog(localBase, api);
+  const [setup, setSetup] = useState<SetupIntent>();
+  const localReconnect = reconnect?.originId ? reconnect : undefined;
+  const membershipRequired = catalog.error instanceof ApiError && catalog.error.status === 403 && catalog.error.code === "ACCESS_REVOKED";
+  useEffect(() => { if (membershipRequired) setSetup(undefined); }, [membershipRequired]);
+  const localEnabled = !!catalog.data && !(catalog.error instanceof ApiError && [401, 403].includes(catalog.error.status));
+  const noCloudAssignment = localEnabled && !catalog.data?.items.some(entry => entry.source === "cloud");
   const client = useQueryClient();
   const [target, setTarget] = useState<string>();
   const [denied, setDenied] = useState<ApiError>();
@@ -98,14 +127,14 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
       setTarget(undefined);
     } });
   }
-  const item = denied ? null : workspace.data;
+  const item = denied || membershipRequired ? null : workspace.data;
   useEffect(() => {
-    if (!reconnect || reconnectAttempted.current || !workspace.isSuccess || denied) return;
+    if (!reconnect || localReconnect || membershipRequired || reconnectAttempted.current || !workspace.isSuccess || denied) return;
     reconnectAttempted.current = true;
     if (item?.id !== reconnect.workspaceId) { setIssue("原工作台已不可访问，请返回工作区重新确认。"); return; }
     if (item.state === "ready" && !item.operation && !item.retained && !expired(item)) setTarget(item.id);
     else setIssue("工作台尚未就绪，请确认状态后重新进入。");
-  }, [reconnect, workspace.isSuccess, item, denied]);
+  }, [reconnect, localReconnect, membershipRequired, workspace.isSuccess, item, denied]);
   /** Records the member's explicit request before starting or waiting for their workspace. */
   const enter = () => {
     if (!item || access.current.signal.aborted) return;
@@ -150,31 +179,44 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     setAttempted((previous) => new Set([...previous, operation]));
   }, [item, target, attempted, command, connect]);
   function content() {
+    if (membershipRequired) return <Alert type="warning" title="需要组织成员身份"
+      description="请切换到已加入的组织，或联系组织管理员开通或恢复成员资格。"/>;
     if (denied) return null;
     if (workspace.isPending || command.isPending || connect.isPending || waiting) return <Spin/>;
-    if (!item) return workspace.error ? null : <Alert type="info" title="管理员尚未为你分配工作台"/>;
+    if (!item) return localEnabled || workspace.error ? null : <Alert type="info" title="管理员尚未为你分配工作台"/>;
     if (item.operation && (item.operation !== "start" || item.error))
-      return <Alert type={item.error ? "error" : "info"} title={workspaceStatus(item)} description={item.error}/>;
-    if (expired(item)) return <Alert type="warning" title="工作台已到期，请联系管理员延长期限" description={item.error}/>;
+      return localEnabled ? null : <Alert type={item.error ? "error" : "info"} title={workspaceStatus(item)} description={item.error}/>;
+    if (expired(item)) return localEnabled && !item.error ? null : <Alert type="warning" title="工作台已到期，请联系管理员延长期限" description={item.error}/>;
     if (item.error && (item.state !== "failed" || !item.persistent || !item.poolId))
-      return <Alert type="error" title={item.error}/>;
+      return localEnabled ? null : <Alert type="error" title={item.error}/>;
     const start = enterAfterStart ? enter : () => command.mutate({ id: item.id, signal: access.current.signal });
     if (item.retained && !item.operation) return <Button type="primary" onClick={start}>恢复工作台</Button>;
     if (item.state === "ready" && !item.operation)
-      return <Button type="primary" icon={<ExportOutlined aria-hidden="true"/>} iconPlacement="end" onClick={enter}>打开 DSH 工作台</Button>;
-    if (item.operation === "start" || item.state === "starting") return <><Alert type="info" title="正在准备工作台"/>
-      {enterAfterStart && !target && <Button type="primary" icon={<ExportOutlined aria-hidden="true"/>} iconPlacement="end" onClick={enter}>打开 DSH 工作台</Button>}</>;
-    if (item.state === "stopping") return <Alert type="info" title="工作台正在停止"/>;
+      return <Button type="primary" icon={localEnabled ? undefined : <ExportOutlined aria-hidden="true"/>} iconPlacement="end" onClick={enter}>打开 DSH 工作台</Button>;
+    if (item.operation === "start" || item.state === "starting") return <>{!localEnabled && <Alert type="info" title="正在准备工作台"/>}
+      {enterAfterStart && !target && <Button type="primary" icon={localEnabled ? undefined : <ExportOutlined aria-hidden="true"/>} iconPlacement="end" onClick={enter}>打开 DSH 工作台</Button>}</>;
+    if (item.state === "stopping") return localEnabled ? null : <Alert type="info" title="工作台正在停止"/>;
     return <Button type={enterAfterStart ? "primary" : "default"} onClick={start}>
       {item.state === "failed" ? "重试启动" : enterAfterStart ? "打开 DSH 工作台" : "启动工作台"}</Button>;
   }
   const warning = item?.error && !item.operation && (item.state === "failed" && item.persistent && item.poolId);
+  const assignmentAbsent = noCloudAssignment && denied?.status === 404;
+  const feedback = <>
+    {warning && !localEnabled && <Alert type="warning" title={item?.error}/>}
+    {!membershipRequired && !(assignmentAbsent && !issue) && (denied || issue || workspace.error) &&
+      <Alert type="error" title={denied?.message || issue || workspace.error?.message}/>}
+  </>;
   return <div className="workbench-stack">
-    <Card title="我的工作台" className="workbench"><Space orientation="vertical">
-      {warning && <Alert type="warning" title={item?.error}/>}
-      {(denied || issue || workspace.error) && <Alert type="error" title={denied?.message || issue || workspace.error?.message}/>}
-      {content()}
-    </Space></Card>
+    {localEnabled && <PageHeader title="我的工作台" extra={<Button type="primary"
+      onClick={() => setSetup({ kind: "create" })}>连接本地 DSH</Button>}/>}
+    <div className="workbench-grid">
+      {localEnabled ? <WorkbenchCard source="cloud" name="云端工作台"
+        status={cloudCardStatus(item, workspace.isPending, !assignmentAbsent && !!(denied || workspace.error))}
+        actions={content()}>{feedback}</WorkbenchCard>
+        : <Card title="我的工作台" className="workbench"><Space orientation="vertical">{feedback}{content()}</Space></Card>}
+      {!membershipRequired && (localEnabled || catalog.error || localReconnect) && <LocalWorkbenchList base={localBase} api={api} catalog={catalog}
+        intent={setup} setIntent={setSetup} reconnect={localReconnect}/>}
+    </div>
     <WorkbenchModelQuota api={api} extra={<Link to="/model-usage">查看我的用量</Link>}/>
   </div>;
 }

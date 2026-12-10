@@ -11,12 +11,23 @@ import type { PluginBrowserHandler, PluginUploadProof } from "@mothership/plugin
 import { pluginBinding, readPluginEnvelope } from "./plugin-author";
 import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createWorkbenchSessions } from "./sessions";
+import type { LocalBinding } from "@mothership/workbenches";
+import { createLocalTransport, RelayError, sameLocalBinding, type DeviceSocketState, type LocalDeviceTransportOptions } from "./local-transport";
 
 type Identity = Pick<ReturnType<typeof createIdentityModule>, "actor"> & Partial<Pick<ReturnType<typeof createIdentityModule>, "actorSession" | "lockWorkbenchMemberSession">>;
 type Workspaces = Pick<ReturnType<typeof createSandboxesModule>["service"], "ownedTarget" | "adminTarget"> &
   Partial<Pick<ReturnType<typeof createSandboxesModule>["service"], "lockWorkbenchTarget" | "ownedConnection">>;
 type Target = NonNullable<Awaited<ReturnType<Workspaces["ownedTarget"]>>>;
-type Socket = { upstream: WebSocket; verify(): Promise<boolean>; socket?: ServerWebSocket<Socket>; busy?: boolean };
+type LocalTarget = { instanceId: string; memberId: string; localBinding: LocalBinding };
+type BrowserSocket = {
+  kind: "browser";
+  upstream: { readyState: number; bufferedAmount: number; send(value: string | Buffer<ArrayBuffer>): void; close(code?: number, reason?: string): void };
+  attach?: (receive: (frame: string | Uint8Array) => void, close: (code: number, reason: string) => void) => void;
+  verify(): Promise<boolean>;
+  socket?: ServerWebSocket<Socket>;
+  busy?: boolean;
+};
+type Socket = BrowserSocket | DeviceSocketState;
 // Match native DSH's ws message budget so history snapshots survive every proxy hop.
 const limit = 100 * 1024 * 1024;
 const sessionCookie = "mothership-workbench";
@@ -39,7 +50,12 @@ const viewerError = (status: number, error: string) => viewerResponse(Response.j
 
 /** Creates the authenticated browser handoff and a separately hosted DSH gateway. */
 export function createWorkbench(options: {
-  identity: Identity; workspaces: Workspaces; cluster: { url: URL; key: string };
+  identity: Identity; workspaces?: Workspaces; cluster?: { url: URL; key: string };
+  local?: Omit<LocalDeviceTransportOptions, "verifyControl"> & { catalog: {
+    bindingCurrent(binding: LocalBinding): Promise<boolean>;
+    lockLocalTarget(connection: PostgresJsDatabase, binding: LocalBinding): Promise<boolean>;
+  } };
+  localPlatformOrigin?: URL;
   domain: string; port: number; secure: boolean; relaySecret: string;
   viewer?: WorkbenchResourceViewer;
   plugins?: {
@@ -49,12 +65,48 @@ export function createWorkbench(options: {
     lockTarget: ReturnType<typeof createSandboxesModule>["service"]["lockWorkbenchTarget"];
   };
 }) {
-  const { identity, workspaces, cluster, domain, port, secure } = options;
+  const { identity, workspaces, cluster, domain, port, secure, local, localPlatformOrigin } = options;
+  if (!!workspaces !== !!cluster) throw new Error("Cloud workbench transport requires both workspaces and cluster");
+  if (!!local !== !!localPlatformOrigin) throw new Error("Local workbench transport requires a platform origin");
+  const transport = local && localPlatformOrigin ? createLocalTransport({
+    ...local, verifyControl: binding => local.catalog.bindingCurrent(binding),
+  }, localPlatformOrigin) : undefined;
   const sessions = createWorkbenchSessions();
-  const opened = new Set<Socket>();
+  const opened = new Set<BrowserSocket>();
   const restarting = new Set<string>();
   const dshCookies = new Map<string, { instance: string; cookie: string; expires: number }>();
   const external = (workspaceId: string) => new URL(`${secure ? "https" : "http"}://${workspaceId}.${domain}${port ? ":" + port : ""}`);
+  const activeDevice = (binding: LocalBinding) => {
+    const current = local?.connections.current(binding.workspaceId);
+    return current && sameLocalBinding(current, binding) && !current.signal.aborted ? current : null;
+  };
+  const getLogin = (request: Request) => (identity.actorSession ?? options.plugins?.actorSession)?.(request.headers);
+
+  /** Starts a one-time handoff to the exact origin of a still-active local binding. */
+  async function connectLocal(request: Request, binding: LocalBinding, returnTo?: string) {
+    const fail = (status: number, code: string, error: string) => Response.json({ error, code }, {
+      status, headers: { "Cache-Control": "no-store" },
+    });
+    try {
+      const login = await getLogin(request);
+      const cookie = request.headers.get("cookie");
+      if (!login || !cookie || login.actor.userId !== binding.userId) return fail(401, "SIGN_IN_REQUIRED", "Sign in required");
+      if (!local || !await local.catalog.bindingCurrent(binding)) return fail(409, "GENERATION_CHANGED", "Workbench binding changed");
+      const device = activeDevice(binding);
+      if (!device) return fail(503, "DEVICE_OFFLINE", "Local device is offline");
+      if (device.dshState === "failed") return fail(503, "DSH_FAILED", "DSH could not start");
+      if (device.dshState !== "ready") return fail(425, "DSH_STARTING", "DSH is starting");
+      const handoff = sessions.issue({ workspaceId: binding.workspaceId, organizationId: binding.organizationId,
+        userId: login.actor.userId, identityCookie: cookie, login: login.anchor, localBinding: binding });
+      if (!handoff) return fail(503, "BUSY", "Too many pending connections");
+      const url = external("l-" + binding.originId);
+      url.pathname = "/_handoff";
+      url.hash = handoff;
+      if (returnTo) url.searchParams.set("returnTo", workbenchReturnPath(returnTo));
+      return Response.json({ url: url.href }, { headers: { "Cache-Control": "no-store" } });
+    } catch { return fail(503, "UNAVAILABLE", "Workbench lookup is temporarily unavailable"); }
+  }
+
   const workspacePath = "/api/organizations/:organizationId/sandboxes/:id";
   const params = t.Object({ organizationId: id, id });
   const requireActor = async (request: Request) => {
@@ -89,7 +141,7 @@ export function createWorkbench(options: {
       restarting.delete(target.instanceId);
     }
   }
-  const plugin = new Elysia({ name: "mothership.workbench" })
+  const plugin = workspaces ? new Elysia({ name: "mothership.workbench" })
     .onError(({ error, status }) => {
       if (error instanceof WorkspaceError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
     })
@@ -135,13 +187,13 @@ export function createWorkbench(options: {
       if (body?.returnTo) url.searchParams.set("returnTo", workbenchReturnPath(body.returnTo));
       return { url: url.href };
     }, { params, body: t.Optional(t.Object({ returnTo: t.Optional(t.String({ maxLength: 4096 })) })) },
-  );
+  ) : new Elysia({ name: "mothership.workbench" });
 
-  const clusterHeaders = (target: Target) => new Headers({ Authorization: `Bearer ${cluster.key}`,
+  const clusterHeaders = (target: Target) => new Headers({ Authorization: `Bearer ${cluster!.key}`,
     "X-Mothership-Relay-Key": relayKey(options.relaySecret, target.instanceId),
   });
   const upstreamUrl = (target: Target, path: string) => new URL(
-    `/api/v1/sandboxes/${target.instanceId}/proxy/v1/sandboxes/${encodeURIComponent(target.providerId)}/proxy/3080${path}`, cluster.url,
+    `/api/v1/sandboxes/${target.instanceId}/proxy/v1/sandboxes/${encodeURIComponent(target.providerId)}/proxy/3080${path}`, cluster!.url,
   );
   const dshCookie = async (ticket: string, target: Target) => {
     const cached = dshCookies.get(ticket);
@@ -170,11 +222,16 @@ export function createWorkbench(options: {
     try {
       if (connection) {
         const lockMemberSession = identity.lockWorkbenchMemberSession ?? options.plugins?.lockMemberSession;
-        const lockTarget = workspaces.lockWorkbenchTarget ?? options.plugins?.lockTarget;
-        if (!session.login || !lockMemberSession || !lockTarget) return false;
+        if (!session.login || !lockMemberSession) return false;
         const loginExpiry = await lockMemberSession(connection, session.login, binding);
         if (!loginExpiry) return false;
-        const target = await lockTarget(connection, binding);
+        if (session.localBinding) {
+          const active = session.localBinding;
+          return binding.userId === session.userId && binding.instanceId === active.originId && binding.memberId === active.memberId &&
+            !!local && await local.catalog.lockLocalTarget(connection, active) && loginExpiry > new Date() && !!read();
+        }
+        const lockTarget = workspaces?.lockWorkbenchTarget ?? options.plugins?.lockTarget;
+        const target = await lockTarget?.(connection, binding);
         const now = new Date();
         return (
           !!target &&
@@ -187,7 +244,11 @@ export function createWorkbench(options: {
       }
       const actor = await identity.actor(new Headers({ cookie: session.identityCookie }));
       if (!actor || actor.userId !== binding.userId) return false;
-      const target = await workspaces.ownedTarget(actor, session.organizationId, session.workspaceId);
+      if (session.localBinding) {
+        return session.localBinding.originId === binding.instanceId && session.localBinding.memberId === binding.memberId &&
+          !!local && await local.catalog.bindingCurrent(session.localBinding) && !!read();
+      }
+      const target = await workspaces?.ownedTarget(actor, session.organizationId, session.workspaceId);
       return !!target && target.instanceId === binding.instanceId && target.memberId === binding.memberId && !!read();
     } catch (error) {
       if ((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status))
@@ -199,7 +260,8 @@ export function createWorkbench(options: {
   function verifyPluginProof(binding: PluginUploadProof, connection?: PostgresJsDatabase) {
     return verifyBinding(
       binding,
-      () => sessions.proofSession(binding.proofId, binding.workspaceId, binding.uploadId),
+      () => sessions.proofSession(binding.proofId, binding.workspaceId, binding.uploadId, binding.instanceId) ??
+        sessions.proofSession(binding.proofId, binding.workspaceId, binding.uploadId),
       connection,
     );
   }
@@ -208,49 +270,75 @@ export function createWorkbench(options: {
     const host = Bun.serve<Socket>({
       ...address, reusePort: false,
       async fetch(request, server) {
-        const authority = request.headers.get("host") ?? "";
-        const workspaceId = authority.split(".")[0] ?? "";
-        if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(workspaceId) || authority !== external(workspaceId).host)
-          return new Response("Unknown workspace host", { status: 404 });
         const url = new URL(request.url);
+        if (transport?.matches(url.pathname)) return transport.upgrade(request, server);
+        const authority = request.headers.get("host") ?? "";
+        const hostLabel = authority.split(".")[0] ?? "";
+        const isLocal = hostLabel.startsWith("l-");
+        const originId = isLocal ? hostLabel.slice(2) : undefined;
+        if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(originId ?? hostLabel) || authority !== external(hostLabel).host ||
+            (isLocal ? !local : !workspaces))
+          return new Response("Unknown workspace host", { status: 404 });
         const origin = request.headers.get("origin");
-        if ((origin && origin !== external(workspaceId).origin) || request.headers.get("sec-fetch-site") === "cross-site" && url.pathname !== "/_handoff")
+        if ((origin && origin !== external(hostLabel).origin) || request.headers.get("sec-fetch-site") === "cross-site" && url.pathname !== "/_handoff")
           return new Response("Invalid origin", { status: 403 });
         if (url.pathname === "/_handoff") {
           if (request.method === "GET") return handoffPage(url.searchParams.get("returnTo"));
-          if (request.method !== "POST" || origin !== external(workspaceId).origin)
+          if (request.method !== "POST" || origin !== external(hostLabel).origin)
             return new Response("Invalid request", { status: 403 });
           const contentLength = Number(request.headers.get("content-length"));
           if (contentLength !== 32) return new Response("Invalid ticket", { status: 400 });
-          const session = sessions.redeem(await request.text(), workspaceId);
+          const ticket = await request.text();
+          if (!/^[A-Za-z0-9_-]{32}$/.test(ticket)) return new Response("Invalid ticket", { status: 400 });
+          if (isLocal) {
+            const pending = sessions.pending(ticket, hostLabel);
+            if (!pending?.localBinding) return new Response("Handoff expired", { status: 401 });
+            try {
+              const actor = await identity.actor(new Headers({ cookie: pending.identityCookie }));
+              if (!actor || actor.userId !== pending.userId || !await local!.catalog.bindingCurrent(pending.localBinding))
+                return new Response("Handoff expired", { status: 401 });
+              if (activeDevice(pending.localBinding)?.dshState !== "ready")
+                return new Response("Local device is not ready", { status: 503 });
+            } catch { return new Response("Workbench lookup is temporarily unavailable", { status: 503 }); }
+          }
+          const session = sessions.redeem(ticket, hostLabel);
           if (!session) return new Response("Handoff expired", { status: 401 });
-          const entry = sessions.read(session, workspaceId)!;
+          const entry = sessions.read(session, hostLabel)!;
           return new Response(null, { status: 204, headers: {
             "Set-Cookie": `${sessionCookie}=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${secure ? "; Secure" : ""}`,
             "Cache-Control": "no-store",
-            "X-Mothership-Workbench-Context": JSON.stringify({ workspaceId, organizationId: entry.organizationId, userId: entry.userId }),
+            "X-Mothership-Workbench-Context": JSON.stringify({ workspaceId: entry.workspaceId, organizationId: entry.organizationId, userId: entry.userId, ...(originId ? { originId } : {}) }),
           } });
         }
         if (url.pathname.startsWith("/__mothership/"))
           return new Response("Not found", { status: 404 });
         const key = request.headers.get("cookie")?.match(/(?:^|;\s*)mothership-workbench=([\w-]+)/)?.[1];
         const lookupContext = async (tolerateTargetErrors = false) => {
-          const session = key ? sessions.read(key, workspaceId) : null;
+          const session = key ? sessions.read(key, hostLabel) : null;
           if (!session) return null;
           const actor = await identity.actor(new Headers({ cookie: session.identityCookie }));
           if (!actor || actor.userId !== session.userId) return null;
-          const lookupTarget = workspaces.ownedTarget(actor, session.organizationId, workspaceId);
+          const { workspaceId, localBinding } = session;
+          const lookupTarget = localBinding ? local!.catalog.bindingCurrent(localBinding).then(allowed => allowed ? {
+            localBinding, instanceId: localBinding.originId, memberId: localBinding.memberId,
+          } satisfies LocalTarget : null) : workspaces!.ownedTarget(actor, session.organizationId, workspaceId);
           const target = await (tolerateTargetErrors ? lookupTarget.catch(() => null) : lookupTarget);
           return target ? { actor, target, scope: { organizationId: session.organizationId, memberId: target.memberId }, workspaceId } : null;
         };
         if (url.pathname === dshWorkbenchConnectionPath) {
           if (request.method !== "GET") return viewerError(405, "连接检查方法无效。");
           try {
-            const session = key ? sessions.read(key, workspaceId) : null;
+            const session = key ? sessions.read(key, hostLabel) : null;
             const actor = session ? await identity.actor(new Headers({ cookie: session.identityCookie })) : null;
-            if (!session || !actor) return viewerError(401, "工作台访问已失效。");
-            const access = workspaces.ownedConnection ? await workspaces.ownedConnection(actor, session.organizationId, workspaceId)
-              : await workspaces.ownedTarget(actor, session.organizationId, workspaceId).then(target => target ? { target } : null);
+            if (!session || !actor || actor.userId !== session.userId) return viewerError(401, "工作台访问已失效。");
+            const { workspaceId, localBinding } = session;
+            if (localBinding) {
+              if (!await local!.catalog.bindingCurrent(localBinding)) return viewerError(401, "工作台访问已失效。");
+              if (activeDevice(localBinding)?.dshState !== "ready") return viewerError(503, "工作台正在准备连接。");
+              return viewerResponse(Response.json({ userId: actor.userId, organizationId: session.organizationId, workspaceId, originId }));
+            }
+            const access = workspaces!.ownedConnection ? await workspaces!.ownedConnection(actor, session.organizationId, workspaceId)
+              : await workspaces!.ownedTarget(actor, session.organizationId, workspaceId).then(target => target ? { target } : null);
             if (!access) return viewerError(401, "工作台访问已失效。");
             if (!access.target) return viewerError(503, "工作台正在准备连接。");
             return viewerResponse(Response.json({ userId: actor.userId, organizationId: session.organizationId, workspaceId }));
@@ -270,7 +358,7 @@ export function createWorkbench(options: {
           if (isViewer && request.method !== "GET" && !(request.method === "PATCH" &&
               /^\/_mothership\/resources\/items\/[\da-f-]+\/preference$/i.test(url.pathname)))
             return viewerError(405, "资源请求方法无效。");
-          if (request.method !== "GET" && origin !== external(workspaceId).origin)
+          if (request.method !== "GET" && origin !== external(hostLabel).origin)
             return viewerError(403, "无效的工作台来源。");
           try {
             const context = await lookupContext();
@@ -278,7 +366,7 @@ export function createWorkbench(options: {
             // Let the browser's usage deadline govern a slow report, with time for the final authorization check.
             if (url.pathname === dshResourceViewerPath + "/usage")
               server.timeout(request, Math.ceil(dshUsageRequestTimeoutMs / 1000) + 10);
-            const binding = { userId: context.actor.userId, workspaceId, ...context.scope, instanceId: context.target.instanceId };
+            const binding = { userId: context.actor.userId, workspaceId: context.workspaceId, ...context.scope, instanceId: context.target.instanceId };
             // A second handoff can replace the cookie under an already open tab. Reject its old view before dispatch.
             const scopeTag = pluginBinding(binding);
             const bindingHeader = isPlugin ? pluginBrowserBindingHeader : dshResourceBindingHeader;
@@ -286,19 +374,22 @@ export function createWorkbench(options: {
             if ((expected !== null || isRestart || isViewer && request.method !== "GET") && expected !== scopeTag)
               return viewerError(401, "工作台身份已变化，请重新打开页面。");
             if (isRestart) {
+              if ("localBinding" in context.target) return viewerError(409, "请返回我的工作台，重启该本地实例的 DSH。");
               server.timeout(request, 60);
               const result = await restartDsh(context.target);
-              if (!await verifyBinding(binding, () => sessions.read(key, workspaceId)))
+              if (!await verifyBinding(binding, () => sessions.read(key, hostLabel)))
                 return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
               return viewerResponse(result);
             }
             const response = isPlugin ? await options.plugins!.browser(request, {
               identity: binding,
-              verify: connection => verifyBinding(binding, () => sessions.read(key, workspaceId), connection),
-              issueProof: uploadId => sessions.issueProof(key, workspaceId, uploadId),
+              verify: connection => verifyBinding(binding, () => sessions.read(key, hostLabel), connection),
+              issueProof: uploadId => sessions.issueProof(key, hostLabel, uploadId),
               releaseProof: proofId => sessions.releaseProof(key, proofId),
             }) : await options.viewer!(request, { ...context, binding: scopeTag,
-              verify: connection => verifyBinding(binding, () => sessions.read(key, workspaceId), connection) });
+              workbench: "localBinding" in context.target ? { source: "local", name: context.target.localBinding.workbenchName }
+                : { source: "cloud", name: "云端工作台" },
+              verify: connection => verifyBinding(binding, () => sessions.read(key, hostLabel), connection) });
             const current = await lookupContext();
             if (!current || current.actor.userId !== context.actor.userId || current.scope.memberId !== context.scope.memberId ||
               current.target.instanceId !== context.target.instanceId) {
@@ -314,7 +405,8 @@ export function createWorkbench(options: {
             return viewerError(503, isRestart ? "暂时无法核实工作台状态，请稍后重新进入工作台。" : "资源查询暂时不可用，请稍后重试。");
           }
         }
-        if (url.searchParams.has("token")) return new Response("Not found", { status: 404 });
+        if (url.searchParams.has("token") || isLocal && !localPathAllowed(url.pathname))
+          return new Response("Not found", { status: 404 });
         const lookup = async () => (await lookupContext(true))?.target ?? null;
         try {
           const context = await lookupContext(true);
@@ -324,36 +416,63 @@ export function createWorkbench(options: {
           let pluginRpcBinding: PluginWorkspaceIdentity | undefined;
           const pluginRpc = url.pathname === "/api/" + dshPluginAuthorMethod || url.pathname === "/api/" + dshPluginInstallMethod;
           if (request.method === "POST" && pluginRpc) {
-            if (!options.plugins || origin !== external(workspaceId).origin)
+            if (!options.plugins || origin !== external(hostLabel).origin)
               return viewerError(403, "无效的工作台来源。");
             const envelope = await readPluginEnvelope(request);
             if (envelope instanceof Response) return envelope;
-            pluginRpcBinding = { userId: context.actor.userId, workspaceId, ...context.scope, instanceId: target.instanceId };
+            pluginRpcBinding = { userId: context.actor.userId, workspaceId: context.workspaceId, ...context.scope, instanceId: target.instanceId };
             if (envelope.binding !== pluginBinding(pluginRpcBinding))
               return viewerError(401, "工作台身份已变化，请重新打开插件页。");
             pluginRpcBody = envelope.body;
+          }
+          const upgrading = request.headers.get("upgrade")?.toLowerCase() === "websocket";
+          if (upgrading && (url.pathname !== "/api/remote.mux" || origin !== external(hostLabel).origin || opened.size >= 512))
+            return new Response("WebSocket unavailable", { status: 403 });
+          const protocols = upgrading ? request.headers.get("sec-websocket-protocol")?.split(",").map(value => value.trim()) : undefined;
+          const stillBound = () => !pluginRpcBinding || verifyBinding(pluginRpcBinding, () => sessions.read(key, hostLabel));
+          if ("localBinding" in target) {
+            const device = activeDevice(target.localBinding);
+            if (device?.dshState !== "ready" || !transport)
+              return new Response("Local device is offline or DSH is starting.", { status: 503 });
+            if (upgrading) {
+              const stream = await transport.stream(device, url, protocols ?? [], request.signal);
+              const verify = async () => await lookup().catch(() => null) !== null && !!sessions.read(key, hostLabel) && !!activeDevice(target.localBinding);
+              if (!await verify()) { stream.close(); return new Response("Workbench access expired", { status: 401 }); }
+              const headers = new Headers();
+              if (stream.protocol) headers.set("Sec-WebSocket-Protocol", stream.protocol);
+              const state: BrowserSocket = { kind: "browser", verify, attach: stream.attach,
+                upstream: { readyState: WebSocket.OPEN, bufferedAmount: 0, send: stream.send, close: stream.close } };
+              if (server.upgrade(request, { data: state, headers })) return;
+              stream.close();
+              return new Response("Invalid WebSocket upgrade", { status: 400 });
+            }
+            if (!await stillBound()) return viewerError(401, "工作台访问已失效。");
+            server.timeout(request, 0);
+            const headers = new Headers();
+            copyRequestHeaders(request.headers, headers);
+            const response = await transport.request(device, request, headers, pluginRpcBody ?? request.body);
+            const verify = async () => await lookup().catch(() => null) !== null && !!sessions.read(key, hostLabel);
+            if (!await verify()) { await response.body?.cancel(); return viewerError(401, "工作台访问已失效。"); }
+            return relayResponse(guardLocalResponse(response, verify, request.signal), true);
           }
           let cookie = await dshCookie(key, target);
           if (!cookie) return new Response("DSH is starting. Return to Mothership and retry shortly.", { status: 503 });
           const headers = clusterHeaders(target);
           headers.set("X-Mothership-DSH-Cookie", cookie);
-          if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
-            if (url.pathname !== "/api/remote.mux" || origin !== external(workspaceId).origin || opened.size >= 512)
-              return new Response("WebSocket unavailable", { status: 403 });
-            const wsUrl = new URL(`/api/v1/sandboxes/${target.instanceId}/ws/3080${url.pathname}${url.search}`, cluster.url);
+          if (upgrading) {
+            const wsUrl = new URL(`/api/v1/sandboxes/${target.instanceId}/ws/3080${url.pathname}${url.search}`, cluster!.url);
             wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
-            const protocols = request.headers.get("sec-websocket-protocol")?.split(",").map((value) => value.trim());
             const Client = WebSocket as typeof WebSocket & (new (url: URL, options: { headers: Record<string, string>; protocols?: string[] }) => WebSocket);
             const upstream = new Client(wsUrl, { headers: Object.fromEntries(headers), protocols });
             upstream.binaryType = "arraybuffer";
-            const state: Socket = { upstream, verify: async () => (await lookup())?.instanceId === target.instanceId };
+            const state: BrowserSocket = { kind: "browser", upstream, verify: async () => (await lookup())?.instanceId === target.instanceId };
             upstream.addEventListener("message", ({ data }) => {
               const socket = state.socket;
               if (!socket) return;
               const sent = typeof data === "string" ? socket.sendText(data) :
                 data instanceof ArrayBuffer ? socket.sendBinary(data) : 0;
               // Bun returns -1 after queuing a frame under backpressure; its configured buffer limit still applies.
-              if (sent === 0) socket.close(1013);
+              if (sent === 0 && (typeof data === "string" ? data.length !== 0 : !(data instanceof ArrayBuffer) || data.byteLength !== 0)) socket.close(1013);
             });
             upstream.addEventListener("close", () => state.socket?.close(1001));
             const success = await waitForOpen(upstream);
@@ -367,15 +486,11 @@ export function createWorkbench(options: {
             upstream.close();
             return new Response("Invalid WebSocket upgrade", { status: 400 });
           }
-          for (const name of ["accept", "content-type", "range", "if-none-match", "if-modified-since"]) {
-            const value = request.headers.get(name);
-            if (value) headers.set(name, value);
-          }
+          copyRequestHeaders(request.headers, headers);
           const init = { method: request.method, headers,
             body: ["GET", "HEAD"].includes(request.method) ? undefined : pluginRpcBody ?? request.body,
             duplex: "half" as const, redirect: "manual" as const, signal: request.signal };
           const upstream = upstreamUrl(target, url.pathname + url.search);
-          const stillBound = () => !pluginRpcBinding || verifyBinding(pluginRpcBinding, () => sessions.read(key, workspaceId));
           if (!await stillBound()) return viewerError(401, "工作台访问已失效。");
           let response = await fetch(upstream, init);
           if (!await stillBound()) {
@@ -391,30 +506,40 @@ export function createWorkbench(options: {
               response = await fetch(upstream, init);
             }
           }
-          const outgoing = new Headers(response.headers);
-          for (const name of ["set-cookie", "server", "content-encoding", "content-length", "connection", "transfer-encoding"]) outgoing.delete(name);
-          outgoing.set("Cache-Control", "no-store");
-          outgoing.set("Referrer-Policy", "no-referrer");
           // Plugin events can stay quiet indefinitely; Bun's default idle timeout otherwise breaks the stream.
-          if (outgoing.get("Content-Type")?.toLowerCase().startsWith("text/event-stream")) server.timeout(request, 0);
-          return new Response(response.body, { status: response.status, headers: outgoing });
-        } catch {
-          return new Response("Workspace connection unavailable", { status: 502 });
+          if (response.headers.get("Content-Type")?.toLowerCase().startsWith("text/event-stream")) server.timeout(request, 0);
+          return relayResponse(response);
+        } catch (error) {
+          return new Response("Workspace connection unavailable", { status: error instanceof RelayError ? error.status : 502 });
         }
       },
       websocket: {
         maxPayloadLength: limit, backpressureLimit: limit, closeOnBackpressureLimit: true, idleTimeout: 120,
         open(socket) {
+          if (socket.data.kind !== "browser") { transport?.open(socket as ServerWebSocket<DeviceSocketState>); return; }
           socket.data.socket = socket;
           opened.add(socket.data);
           if (socket.data.upstream.readyState !== WebSocket.OPEN) socket.close(1011);
+          else socket.data.attach?.(frame => {
+            const sent = typeof frame === "string" ? socket.sendText(frame) : socket.sendBinary(frame);
+            if (sent === 0 && frame.length !== 0) socket.close(1013);
+          }, (code, reason) => socket.close(code, reason));
         },
         message(socket, value) {
+          if (socket.data.kind !== "browser") { transport?.message(socket as ServerWebSocket<DeviceSocketState>, value); return; }
           const upstream = socket.data.upstream;
           if (upstream.readyState !== WebSocket.OPEN || upstream.bufferedAmount > limit) { socket.close(1013); return; }
           upstream.send(value);
         },
-        close(socket) { opened.delete(socket.data); socket.data.upstream.close(); },
+        drain(socket) {
+          if (socket.data.kind !== "browser") transport?.drain({ data: socket.data });
+        },
+        close(socket, code, reason) {
+          if (socket.data.kind !== "browser") { transport?.close(socket as ServerWebSocket<DeviceSocketState>); return; }
+          opened.delete(socket.data);
+          if (socket.data.attach) socket.data.upstream.close(code, reason);
+          else socket.data.upstream.close();
+        },
       },
     });
     const timer = setInterval(() => {
@@ -426,9 +551,77 @@ export function createWorkbench(options: {
       }
     }, 2000);
     timer.unref();
-    return { port: host.port, async stop() { clearInterval(timer); await host.stop(true); } };
+    return { port: host.port, async stop() { clearInterval(timer); transport?.stop(); await host.stop(true); } };
   }
-  return { plugin, start, verifyPluginProof };
+  return { plugin, start, connectLocal, verifyPluginProof };
+}
+
+function copyRequestHeaders(from: Headers, to: Headers) {
+  for (const name of ["accept", "content-type", "range", "if-none-match", "if-modified-since"]) {
+    const value = from.get(name);
+    if (value) to.set(name, value);
+  }
+}
+
+function relayResponse(response: Response, rawEncoding = false) {
+  const outgoing = new Headers(response.headers);
+  for (const name of ["set-cookie", "server", "content-length", "connection", "transfer-encoding"]) outgoing.delete(name);
+  if (!rawEncoding) outgoing.delete("content-encoding");
+  outgoing.set("Cache-Control", "no-store");
+  outgoing.set("Referrer-Policy", "no-referrer");
+  return new Response(response.body, { status: response.status, headers: outgoing });
+}
+
+/** Rechecks the browser login during quiet streams, which can outlive an account sign-out. */
+function guardLocalResponse(response: Response, verify: () => Promise<boolean>, signal: AbortSignal) {
+  if (!response.body) return response;
+  const reader = response.body.getReader();
+  let timer: ReturnType<typeof setInterval>;
+  let busy = false;
+  let ended = false;
+  let abort: () => void;
+  function stop() {
+    ended = true;
+    clearInterval(timer);
+    signal.removeEventListener("abort", abort);
+  }
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      abort = () => {
+        if (ended) return;
+        stop();
+        controller.error(new Error("Local workbench access expired"));
+        void reader.cancel().catch(() => {});
+      };
+      timer = setInterval(() => {
+        if (busy || ended) return;
+        busy = true;
+        void verify().then(ok => { if (!ok) abort(); }, abort).finally(() => { busy = false; });
+      }, 2000);
+      timer.unref();
+      signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) abort();
+    },
+    async pull(controller) {
+      try {
+        const next = await reader.read();
+        if (ended) return;
+        if (next.done) { stop(); controller.close(); }
+        else controller.enqueue(next.value);
+      } catch (error) { if (!ended) { stop(); controller.error(error); } }
+    },
+    cancel(reason) { stop(); return reader.cancel(reason); },
+  });
+  return new Response(body, { status: response.status, headers: response.headers });
+}
+
+function localPathAllowed(path: string) {
+  try {
+    const decoded = decodeURIComponent(path);
+    return decoded.startsWith("/") && !decoded.startsWith("//") && !decoded.includes("\\") && !/\p{Cc}/u.test(decoded) &&
+      !/^\/(?:_handoff|_mothership|__mothership)(?:\/|$)/i.test(decoded) &&
+      !decoded.split("/").some(segment => segment === "." || segment === "..");
+  } catch { return false; }
 }
 
 function waitForOpen(socket: WebSocket) {

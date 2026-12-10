@@ -1,0 +1,84 @@
+import type { Actor } from "@mothership/identity";
+import type { Workspace } from "@mothership/sandboxes/web";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { CloudWorkbench, WorkbenchItem } from "../../contracts";
+import { repository, type Owner } from "../repositories/workbenches";
+import type { createBindingService, Identity } from "./binding";
+import type { createConnections } from "./connections";
+import { WorkbenchError, type LocalBinding } from "./types";
+
+/** Application-owned providers keep the package independent of the gateway and Cluster transport. */
+export interface WorkbenchesDependencies {
+  db: PostgresJsDatabase;
+  identity: Identity;
+  platformOrigin: string;
+  cloud?: {
+    get(actor: Actor, organizationId: string): Promise<Workspace | null>;
+    connect(request: Request, organizationId: string, id: string, returnTo?: string): Promise<Response>;
+  };
+  connectLocal?: (request: Request, target: LocalBinding, returnTo?: string) => Promise<Response>;
+}
+
+function cloudView(workspace: Workspace): CloudWorkbench {
+  const expired = workspace.state === "expired" || (!!workspace.expiresAt && Date.parse(workspace.expiresAt) <= Date.now());
+  return { source: "cloud", id: workspace.id, name: "云端工作台", cloud: workspace,
+    allowedActions: expired || workspace.operation ? [] : workspace.state === "ready" && !workspace.retained ? ["open"] : ["start"] };
+}
+
+/** Aggregates cloud and local workbench views and resolves only active local origin hosts. */
+export function createCatalog(deps: WorkbenchesDependencies, binding: ReturnType<typeof createBindingService>, connections: ReturnType<typeof createConnections>) {
+  const repo = repository(deps.db);
+  async function listOwned(owner: Owner, actor: Actor): Promise<{ items: WorkbenchItem[] }> {
+    const [rows, cloud] = await Promise.all([repo.list(owner), deps.cloud?.get(actor, owner.organizationId)]);
+    const local = await Promise.all(rows.map(row => binding.view(row)));
+    return { items: cloud ? [cloudView(cloud), ...local] : local };
+  }
+  return {
+    listOwned,
+    async list(actor: Actor, organizationId: string) { return listOwned(await binding.member(actor, organizationId), actor); },
+    async assertLocal(owner: Owner, actor: Actor, id: string) {
+      if (await repo.find(id, owner)) return;
+      if ((await deps.cloud?.get(actor, owner.organizationId))?.id === id) throw new WorkbenchError(409, "SOURCE_MISMATCH");
+    },
+    async get(owner: Owner, actor: Actor, id: string) {
+      const row = await repo.find(id, owner);
+      if (row && !row.revokedAt) return binding.view(row);
+      const cloud = await deps.cloud?.get(actor, owner.organizationId);
+      if (cloud?.id === id) return cloudView(cloud);
+      throw new WorkbenchError(404, "NOT_FOUND");
+    },
+    async resolveLocal(actor: Actor, organizationId: string, id: string) {
+      const row = await repo.find(id, await binding.member(actor, organizationId));
+      return row ? binding.activeBinding(row) : null;
+    },
+    async resolveOrigin(originId: string) {
+      const origin = await repo.origin(originId);
+      if (!origin?.workbenchId) return null;
+      const row = await repo.find(origin.workbenchId);
+      if (!row || row.bindingGeneration !== origin.bindingGeneration) return null;
+      return binding.activeBinding(row);
+    },
+    bindingCurrent: binding.bindingCurrent,
+    lockLocalTarget: binding.lockLocalTarget,
+    async connect(request: Request, actor: Actor, owner: Owner, id: string, input: { expectedOriginId?: string; returnTo?: string }) {
+      const row = await repo.find(id, owner);
+      if (!row) {
+        const cloud = await deps.cloud?.get(actor, owner.organizationId);
+        if (cloud?.id !== id || !deps.cloud) throw new WorkbenchError(404, "NOT_FOUND");
+        if (input.expectedOriginId) throw new WorkbenchError(409, "GENERATION_CHANGED");
+        const response = await deps.cloud.connect(request, owner.organizationId, id, input.returnTo);
+        response.headers.set("Cache-Control", "no-store");
+        return response;
+      }
+      if (row.revokedAt) throw new WorkbenchError(404, "NOT_FOUND");
+      const target = await binding.activeBinding(row);
+      if (!target && !row.bindingGeneration) throw new WorkbenchError(409, "PAIRING_REQUIRED", "请先配对设备");
+      if (!target || (input.expectedOriginId && target.originId !== input.expectedOriginId)) throw new WorkbenchError(409, "GENERATION_CHANGED");
+      const device = connections.current(id);
+      if (!device || device.credentialEpoch !== target.credentialEpoch || !deps.connectLocal) throw new WorkbenchError(503, "DEVICE_OFFLINE", "设备未连接");
+      if (device.dshState === "failed") throw new WorkbenchError(503, "DSH_FAILED", "设备上的 DSH 启动失败");
+      if (device.dshState !== "ready") throw new WorkbenchError(425, "DSH_STARTING", "设备正在准备 DSH");
+      return deps.connectLocal(request, target, input.returnTo);
+    },
+  };
+}

@@ -1,0 +1,257 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { promisify } from "node:util";
+import { workbenchReconnectUrl } from "../../../../packages/dsh-integration/contracts.ts";
+
+const run = promisify(execFile);
+const session = "local-workbenches-" + crypto.randomUUID();
+const browser = (...args) => run("agent-browser", ["--ignore-https-errors", "--session", session, ...args], { timeout: 30000 });
+const click = name => browser("find", "role", "button", "click", "--name", name, "--exact");
+const wait = phrase => browser("wait", "--text", phrase);
+const drawerClosed = () => browser("wait", "--fn", "!document.querySelector('.ms-work-drawer')");
+const modalAccept = async () => {
+  const selector = ".ant-modal-footer button:last-child";
+  await browser("wait", selector);
+  await browser("scrollintoview", selector);
+  await browser("click", selector);
+};
+const accountId = crypto.randomUUID(), organizationId = crypto.randomUUID(), originId = crypto.randomUUID();
+const account = { userId: accountId, email: "local-browser@example.test", name: "测试成员", platformAdmin: false };
+const item = (name, targetOS, state) => ({
+  id: crypto.randomUUID(), source: "local", name, targetOS, lastSeenAt: new Date().toISOString(),
+  bindingGeneration: 1, pairing: null, connectionState: state === "unknown" ? "offline" : "online", dshState: state,
+  allowedActions: ["rebind", "remove", state === "ready" ? "open" : state === "failed" ? "restart" : "resume"],
+});
+const offline = item("外出 Linux", "linux", "unknown");
+const ready = item("办公室 Mac", "macos", "ready");
+const failing = item("待修复 Windows", "windows", "failed");
+const items = [ready, offline, failing];
+const cloud = { id: crypto.randomUUID(), memberId: accountId, state: "ready", operation: null, error: null,
+  retained: false, persistent: true, poolId: "fixture", expiresAt: new Date(Date.now() + 600_000).toISOString() };
+const issuedCode = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const calls = [];
+let enrollment;
+let operation;
+let catalogStatus = 200;
+const dir = await mkdtemp(join(tmpdir(), "local-workbench-browser-"));
+let server;
+try {
+  const key = join(dir, "test-key.pem"), cert = join(dir, "test-cert.pem");
+  const http = process.env.MOTHERSHIP_BROWSER_TEST_HTTP === "true";
+  if (!http) await run("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", key, "-out", cert, "-days", "1",
+    "-nodes", "-subj", "/CN=127.0.0.1"]);
+  const base = "/api/organizations/" + organizationId + "/workbenches";
+  server = Bun.serve({ hostname: "127.0.0.1", port: 0, ...(http ? {} : { tls: { key: Bun.file(key), cert: Bun.file(cert) } }), async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/me") return Response.json(account);
+    if (path === "/api/account-sessions") return Response.json([{ ...account, id: accountId }]);
+    if (path === "/api/organizations") return Response.json([{ id: organizationId, name: "测试组织", active: true, role: "member" }]);
+    if (path.endsWith("/sandboxes/mine")) return Response.json(account.platformAdmin ? null : cloud);
+    if (path.startsWith(base)) {
+      assert.equal(request.headers.get("X-Mothership-Account"), accountId);
+      if (path === base) {
+        if (catalogStatus === 403) return Response.json({ error: "无权访问此组织的工作台", code: "ACCESS_REVOKED" }, { status: 403 });
+        if (catalogStatus === 503) return Response.json({ error: "工作台服务暂不可用" }, { status: 503 });
+        return Response.json({ items: [{ id: cloud.id, name: "云端工作台", source: "cloud", cloud, allowedActions: ["open"] }, ...items] });
+      }
+      const written = request.headers.get("Idempotency-Key");
+      if (enrollment && path === base + "/" + enrollment.id && request.method === "DELETE") {
+        items.splice(items.findIndex(entry => entry.id === enrollment.id), 1);
+        return new Response(null, { status: 204 });
+      }
+      if (path === base + "/local" || path === base + "/" + offline.id + "/pairings") {
+        assert.match(written, /^[\da-f-]{36}$/i);
+        const body = await request.json();
+        const rebind = path.endsWith("/pairings");
+        if (rebind) {
+          assert.deepEqual(body, { purpose: "rebind", expectedGeneration: 1, targetOS: "linux", confirmRebind: true });
+          enrollment = offline;
+        } else {
+          assert.deepEqual(body, { name: "新本地工作台", targetOS: "windows" });
+          enrollment = { ...item(body.name, body.targetOS, "unknown"), connectionState: "pending", lastSeenAt: null,
+            bindingGeneration: 0, allowedActions: ["pair", "remove"] };
+          items.push(enrollment);
+        }
+        const pairing = { id: crypto.randomUUID(), purpose: rebind ? "rebind" : "initial", targetOS: body.targetOS,
+          expectedGeneration: enrollment.bindingGeneration, expiresAt: new Date(Date.now() + 30_000).toISOString(), status: "issued" };
+        enrollment.pairing = pairing;
+        return Response.json({ workbench: enrollment, pairing, code: issuedCode }, { status: 201 });
+      }
+      if (path === base + "/" + ready.id + "/connect") {
+        const body = await request.json().catch(() => null);
+        if (body && body.expectedOriginId !== originId) return Response.json({ error: "generation changed", code: "GENERATION_CHANGED" }, { status: 409 });
+        calls.push(body);
+        return Response.json({ url: new URL("/native", server.url).href });
+      }
+      if (path === base + "/" + failing.id + "/restart") {
+        assert.match(written, /^[\da-f-]{36}$/i);
+        assert.deepEqual(await request.json(), { expectedGeneration: failing.bindingGeneration });
+        operation = { id: crypto.randomUUID(), workbenchId: failing.id, kind: "restart", status: "queued", bindingGeneration: failing.bindingGeneration,
+          createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(), dispatchedAt: null, finishedAt: null, errorCode: null };
+        return Response.json(operation, { status: 202 });
+      }
+      if (path === base + "/" + failing.id + "/operations/" + operation?.id)
+        return Response.json({ ...operation, status: "failed", finishedAt: new Date().toISOString(), errorCode: "START_FAILURE" });
+    }
+    if (path === "/native") return new Response("<meta charset=utf-8><h1>原生工作台夹具</h1>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    if (path.startsWith("/api/")) return Response.json(null);
+    const file = Bun.file(resolve("app/web/dist", path === "/workbench" ? "index.html" : path.slice(1)));
+    return await file.exists() ? new Response(file) : new Response(null, { status: 404 });
+  } });
+
+  await browser("open", server.url.origin + "/workbench");
+  await browser("set", "viewport", "1440", "900");
+  await browser("set", "media", "light", "reduced-motion");
+  await wait("办公室 Mac");
+  await wait("外出 Linux");
+  await wait("待修复 Windows");
+  const pairedCards = await browser("eval", `(() => {
+    const cloud = document.querySelector('.workbench-card[aria-label="云端工作台"]');
+    const local = document.querySelector('.workbench-card[aria-label="办公室 Mac"]');
+    if (!cloud || !local) return false;
+    const first = cloud.querySelector('.workbench-card-actions button');
+    const second = local.querySelector('.workbench-card-actions button');
+    return cloud.querySelector('h2').textContent === '云端工作台' && local.querySelector('h2').textContent === '办公室 Mac' &&
+      cloud.querySelector('.workbench-card-source').textContent.trim() === '云端' &&
+      local.querySelector('.workbench-card-source').textContent.trim() === '本地电脑' &&
+      [cloud, local].every(card => card.querySelector('.workbench-card-status').textContent === '可打开') &&
+      first.classList.contains('ant-btn-primary') && second.classList.contains('ant-btn-primary') &&
+      getComputedStyle(first).backgroundColor === getComputedStyle(second).backgroundColor &&
+      Math.abs(first.getBoundingClientRect().bottom - second.getBoundingClientRect().bottom) < 1;
+  })()`);
+  assert.equal(pairedCards.stdout.trim(), "true");
+  if (process.env.MOTHERSHIP_WORKBENCH_GRID_SCREENSHOT) {
+    await browser("set", "media", "dark", "reduced-motion");
+    await browser("eval", `(() => {
+      const grid = document.querySelector('.workbench-grid');
+      grid.style.maxWidth = '534px';
+      for (const card of [...grid.children].slice(2)) card.style.display = 'none';
+    })()`);
+    await browser("screenshot", ".workbench-grid", process.env.MOTHERSHIP_WORKBENCH_GRID_SCREENSHOT);
+    await browser("eval", `(() => {
+      const grid = document.querySelector('.workbench-grid');
+      grid.style.removeProperty('max-width');
+      for (const card of [...grid.children].slice(2)) card.style.removeProperty('display');
+    })()`);
+    await browser("set", "media", "light", "reduced-motion");
+  }
+  const visible = (await browser("snapshot")).stdout;
+  for (const name of ["办公室 Mac", "外出 Linux", "待修复 Windows"]) assert(visible.includes(`button "管理「${name}」"`));
+  assert(!/button "(?:换机)?重新绑定|button "移除登记/.test(visible));
+  assert.equal((await browser("eval", "getComputedStyle(document.querySelector('.workbench-grid')).gridTemplateColumns.split(' ').length > 1")).stdout.trim(), "true");
+  if (http) await browser("eval", "Object.defineProperty(crypto, 'randomUUID', { value: undefined })");
+  await click("原机恢复");
+  const readCommand = async () => (await browser("get", "value", 'textarea[aria-label="终端命令"]')).stdout.trim();
+  assert.match(await readCommand(), /sh -s -- resume/);
+  assert((await readCommand()).includes(server.url.origin + "/downloads/local-workbench/"));
+  assert(!(await readCommand()).includes("--code"));
+  await click("返回工作台");
+  await drawerClosed();
+
+  await click("连接本地 DSH");
+  await browser("fill", "#local-workbench-name", "新本地工作台");
+  await browser("click", '#local-workbench-os label:has(input[value="windows"])');
+  await click("生成连接命令");
+  await wait("复制命令");
+  const command = await readCommand();
+  assert.match(command, /bootstrap\.ps1/);
+  assert(command.includes(server.url.origin + "/downloads/local-workbench/"));
+  assert(command.includes(issuedCode));
+  await click("返回工作台");
+  await drawerClosed();
+  await wait("新本地工作台");
+  const afterIssuance = (await browser("snapshot")).stdout;
+  assert(!afterIssuance.includes(issuedCode));
+  assert(afterIssuance.includes('button "管理「新本地工作台」"'));
+  console.log("PASS separate workbench rows, secret-free recovery, and Windows enrollment");
+
+  await browser("scrollintoview", 'button[aria-label="管理「新本地工作台」"]');
+  await click("管理「新本地工作台」");
+  await wait("管理本地工作台");
+  const unbound = (await browser("snapshot")).stdout;
+  assert(unbound.includes("工作台 ID") && unbound.includes(enrollment.id));
+  assert(!unbound.includes("换机重新绑定"));
+  await click("移除工作台登记");
+  await wait("本机项目文件和会话会保留");
+  await modalAccept();
+  await browser("wait", "--fn", "document.querySelector('[role=region][aria-label=\"新本地工作台\"]') === null");
+  await drawerClosed();
+  await click("管理「外出 Linux」");
+  await wait("管理本地工作台");
+  await click("换机重新绑定");
+  await browser("wait", "--fn", "document.querySelectorAll('.ms-work-drawer').length === 1");
+  await browser("click", ".ms-work-drawer-footer button:last-child");
+  await modalAccept();
+  await wait("复制命令");
+  assert((await readCommand()).includes(offline.id));
+  assert.equal(offline.pairing.expectedGeneration, 1);
+  await click("返回工作台");
+  await drawerClosed();
+  console.log("PASS removing a registration and rebinding target only the selected card");
+
+  await browser("set", "viewport", "390", "844");
+  await browser("set", "media", "dark", "reduced-motion");
+  assert.equal((await browser("eval", "getComputedStyle(document.querySelector('.workbench-grid')).gridTemplateColumns.split(' ').length")).stdout.trim(), "1");
+  await click("管理「办公室 Mac」");
+  await wait("管理本地工作台");
+  assert.equal((await browser("eval", "document.documentElement.scrollWidth <= document.documentElement.clientWidth")).stdout.trim(), "true");
+  await click("卸载本地 DSH");
+  await wait("~/Library/Application Support/Mothership/LocalWorkbenches");
+  assert.equal((await browser("eval", "document.querySelector('.ms-work-drawer .ant-drawer-body').scrollWidth <= document.querySelector('.ms-work-drawer .ant-drawer-body').clientWidth")).stdout.trim(), "true");
+  await click("卸载本地 DSH");
+  await click("停止和启动命令");
+  const stop = (await browser("get", "value", 'textarea[aria-label="停止命令"]')).stdout.trim();
+  const resume = (await browser("get", "value", 'textarea[aria-label="启动命令"]')).stdout.trim();
+  assert(stop.includes("sh -s -- stop") && stop.includes(ready.id));
+  assert(resume.includes("sh -s -- resume") && resume.includes(ready.id));
+  await click("返回工作台");
+  await drawerClosed();
+  const mobile = (await browser("snapshot")).stdout;
+  assert(!mobile.includes("换机重新绑定"));
+  await browser("scrollintoview", '[aria-label="待修复 Windows"]');
+  await click("重启 DSH");
+  await wait("重启会中断这台设备");
+  await modalAccept();
+  await wait("DSH 重启失败");
+  const viewport = (await browser("eval", "document.documentElement.scrollWidth <= document.documentElement.clientWidth")).stdout.trim();
+  assert.equal(viewport, "true");
+  console.log("PASS restart is limited to its row and the mobile viewport has no horizontal overflow");
+
+  const context = { workspaceId: ready.id, organizationId, userId: accountId };
+  const returnTo = "/?workspace=old#old-session";
+  await browser("open", workbenchReconnectUrl(server.url.href, { ...context, originId: crypto.randomUUID() }, returnTo));
+  await wait("原设备已重新绑定");
+  assert.equal(calls.length, 0);
+  await browser("open", workbenchReconnectUrl(server.url.href, { ...context, originId }, returnTo));
+  await wait("原生工作台夹具");
+  assert.deepEqual(calls, [{ returnTo, expectedOriginId: originId }]);
+  console.log("PASS local tab recovery cannot silently cross a binding generation");
+
+  account.platformAdmin = true;
+  catalogStatus = 403;
+  await browser("open", server.url.origin + "/workbench");
+  await wait("需要组织成员身份");
+  const membership = (await browser("snapshot")).stdout;
+  assert(membership.includes("请切换到已加入的组织"));
+  assert(!membership.includes("尚未为你分配"));
+  assert(!/button "重\s*试/.test(membership));
+  assert(!membership.includes('button "连接本地 DSH"'));
+
+  catalogStatus = 503;
+  await browser("reload");
+  await wait("工作台服务暂不可用");
+  catalogStatus = 200;
+  await click("重试加载本地工作台");
+  await wait("办公室 Mac");
+  console.log("PASS missing membership shows next steps, and temporary failures remain retryable");
+} catch (error) {
+  console.error((await browser("snapshot").catch(() => ({ stdout: "" }))).stdout);
+  throw error;
+} finally {
+  await browser("close").catch(() => {});
+  await server?.stop(true);
+  await rm(dir, { recursive: true, force: true });
+}

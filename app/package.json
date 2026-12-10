@@ -26,7 +26,8 @@
     "@mothership/agents": "workspace:*",
     "@mothership/knowledge": "workspace:*",
     "@mothership/dsh-integration": "workspace:*",
-    "@mothership/ui": "workspace:*"
+    "@mothership/ui": "workspace:*",
+    "@mothership/workbenches": "workspace:*"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

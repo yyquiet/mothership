@@ -63,7 +63,7 @@ export type ResolvePluginRuntime = (
 ) => Promise<PluginWorkspaceIdentity | null | "denied" | { denied: RuntimeBinding }>;
 
 /** Uses only the supplied transaction to lock the exact signed scope through the write. */
-export type LockReceiptWorkspace = (tx: import("drizzle-orm/postgres-js").PostgresJsDatabase, scope: PluginWorkspaceIdentity) => Promise<boolean>;
+export type LockReceiptWorkspace = (tx: import("drizzle-orm/postgres-js").PostgresJsDatabase, scope: PluginWorkspaceIdentity, request: Request) => Promise<boolean>;
 
 /** Runtime routes accept only the server-resolved workspace and never take a workspace ID from the caller. */
 export function runtimeCatalogRoutes(
@@ -163,7 +163,7 @@ export function runtimeCatalogRoutes(
         if (report.versionId && (await versionOwner(report.versionId)) !== report.resourceId)
           throw new SubmissionError(422, "version-binding-mismatch");
         if (!lockReceiptWorkspace) throw new SubmissionError(503, "submission-service-unavailable");
-        const receipt = await receipts.record(scope, report, (tx) => lockReceiptWorkspace(tx, scope));
+        const receipt = await receipts.record(scope, report, (tx) => lockReceiptWorkspace(tx, scope, request));
         if (receipt) return receipt;
         // The transaction has released its connection. Classify a lost membership or a changing instance normally.
         await workspace(request, scope);

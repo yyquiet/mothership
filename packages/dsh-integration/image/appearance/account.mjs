@@ -32,8 +32,11 @@ export function createWorkbenchAccount(fetcher = fetch) {
         if (!data || !["name", "email", "organizationName"].every(key => typeof data[key] === "string"))
           throw new Error("Invalid workbench account");
         const binding = response.headers.get(dshResourceBindingHeader);
+        const label = data.workbench;
+        const workbench = ["local", "cloud"].includes(label?.source) && typeof label?.name === "string" && label.name.trim()
+          ? { source: label.source, name: label.name } : undefined;
         if (!current.signal.aborted) publish({ name: data.name, email: data.email, organizationName: data.organizationName,
-          ...(binding && { binding }) });
+          ...(binding && { binding }), ...(workbench && { workbench }) });
       } catch {
         if (!current.signal.aborted) publish(null);
       }
@@ -47,7 +50,7 @@ export function createWorkbenchAccount(fetcher = fetch) {
   };
 }
 
-/** Appends an account suffix while letting native DSH continue to own the changing base title. */
+/** Appends the account and device while letting native DSH continue to own the changing base title. */
 export function decorateDocumentTitle(document = globalThis.document) {
   let base = document.title;
   let written = base;
@@ -61,9 +64,11 @@ export function decorateDocumentTitle(document = globalThis.document) {
   const observer = new MutationObserver(sync);
   observer.observe(document.head, { subtree: true, childList: true, characterData: true });
   return {
-    setName(name) {
+    setName(name, workbenchName) {
       // HTMLDocument.title collapses ASCII whitespace; match its readback to avoid observing our own writes as new titles.
-      suffix = name ? `(${name.replace(/[\t\n\f\r ]+/g, " ")})` : "";
+      const clean = value => value?.replace(/[\t\n\f\r ]+/g, " ").trim();
+      const accountName = clean(name), deviceName = clean(workbenchName);
+      suffix = accountName ? `(${accountName}${deviceName ? "@" + deviceName : ""})` : "";
       sync();
     },
     dispose() {

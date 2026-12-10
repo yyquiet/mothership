@@ -1,0 +1,24 @@
+type Command = {
+  platform: string;
+  workbench: string;
+  os: "windows" | "macos" | "linux";
+} & ({ action: "resume" | "stop" } | { action: "pair"; pairing: string; code: string });
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const pairingCode = /^[\w-]{43}$/;
+
+/** Builds a literal command from a canonical console origin and validated identifiers. */
+export function localWorkbenchCommand(input: Command): string {
+  const { platform, workbench, os, action } = input;
+  if (!/^https?:\/\/[a-z\d.:[\]-]+$/.test(platform) || new URL(platform).origin !== platform ||
+      !uuid.test(workbench) || (action === "pair" && (!uuid.test(input.pairing) || !pairingCode.test(input.code))))
+    throw new Error("平台地址或配对凭据无效，无法生成连接命令。");
+
+  const download = platform + "/downloads/local-workbench/v1/bootstrap";
+  if (os === "windows") {
+    const pair = action === "pair" ? ` -Pairing '${input.pairing}' -Code '${input.code}'` : "";
+    return `& ([ScriptBlock]::Create((Invoke-RestMethod '${download}.ps1'))) -Action ${action} -Platform '${platform}' -Workbench '${workbench}'${pair}`;
+  }
+  const pair = action === "pair" ? ` --pairing '${input.pairing}' --code '${input.code}'` : "";
+  return `curl -fsSL '${download}.sh' | sh -s -- ${action} --platform '${platform}' --workbench '${workbench}'${pair}`;
+}

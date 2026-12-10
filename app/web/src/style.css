@@ -72,6 +72,33 @@
 .workbench .ant-card-head { min-height: 60px; border-bottom-color: var(--ms-divider); }
 .workbench .ant-space { width: 100%; }
 .workbench-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.workbench-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(255px, 100%), 1fr)); gap: 14px; }
+.workbench-grid > .ant-card { min-width: 0; }
+.workbench-grid > .ant-alert { grid-column: 1 / -1; }
+.workbench-card { display: flex; flex-direction: column; min-width: 0; min-height: 274px; padding: 20px;
+  background: var(--ms-surface); border: 1px solid var(--ms-border); border-radius: 16px; }
+.workbench-card-heading, .workbench-card-source, .workbench-card-actions { display: flex; align-items: center; gap: 10px; }
+.workbench-card-heading { justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.workbench-card-source { color: var(--ms-muted); font-size: 12px; font-weight: 600; }
+.workbench-card-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px;
+  background: var(--ms-subtle); color: var(--ms-brand); font-size: 17px; }
+.workbench-card-status { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 20px;
+  background: var(--ms-subtle); color: var(--ms-muted); font-size: 12px; line-height: 1.55; white-space: nowrap; }
+.workbench-card-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.workbench-card-status[data-tone="success"] { color: var(--ms-success); }
+.workbench-card-status[data-tone="warning"] { color: var(--ms-warning); background: var(--ms-warning-bg); }
+.workbench-card-status[data-tone="error"] { color: var(--ms-error); background: var(--ms-error-bg); }
+.workbench-card-status[data-tone="info"] { color: var(--ms-info); }
+.workbench-card-title { margin: 14px 0 3px; color: var(--ms-ink); font-size: 18px; font-weight: 600; line-height: 1.55; overflow-wrap: anywhere; }
+.workbench-card-detail { margin: 0; color: var(--ms-muted); line-height: 1.55; overflow-wrap: anywhere; }
+.workbench-card-feedback { display: grid; gap: 8px; margin-top: 12px; }
+.workbench-card-feedback:empty { display: none; }
+.workbench-card-actions { margin-top: auto; padding-top: 20px; flex-wrap: wrap; }
+.workbench-card-actions .ant-btn-link { padding-inline: 3px; }
+
+@media (max-width: 760px) {
+  .workbench-card { min-height: 185px; }
+}
 
 @media (max-width: 1200px) {
   .header-account > span:last-child { display: none; }

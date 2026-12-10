@@ -1,11 +1,13 @@
+import type { LocalBinding } from "@mothership/workbenches";
 import type { WorkbenchLoginAnchor } from "@mothership/identity";
 
-type Entry = { workspaceId: string; organizationId: string; userId?: string; identityCookie: string; login?: WorkbenchLoginAnchor };
+type Entry = { workspaceId: string; organizationId: string; userId?: string; identityCookie: string; login?: WorkbenchLoginAnchor; localBinding?: LocalBinding };
 type Expiring = { expires: number };
 type Ticket = Entry & Expiring;
 type Proof = { session: string; uploadId: string } & Expiring;
 const random = () => Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64url");
 const capacity = 2048;
+const hostLabel = (entry: Entry) => entry.localBinding ? "l-" + entry.localBinding.originId : entry.workspaceId;
 
 /** Keeps the platform login cookie server-side across the one-time browser handoff. */
 export function createWorkbenchSessions(now = Date.now) {
@@ -21,11 +23,12 @@ export function createWorkbenchSessions(now = Date.now) {
   }
   const read = (map: Map<string, Ticket>, key: string, workspaceId: string) => {
     const ticket = map.get(key);
-    if (!ticket || ticket.expires <= now() || ticket.workspaceId !== workspaceId) return null;
+    if (!ticket || ticket.expires <= now() || hostLabel(ticket) !== workspaceId) return null;
     return ticket;
   };
   return {
     issue: (entry: Entry) => add(handoffs, { ...entry, expires: now() + 60_000 }),
+    pending: (token: string, host: string) => read(handoffs, token, host),
     redeem(token: string, workspaceId: string) {
       const ticket = read(handoffs, token, workspaceId);
       if (!ticket) return null;
@@ -42,10 +45,10 @@ export function createWorkbenchSessions(now = Date.now) {
     releaseProof(session: string, proofId: string) {
       if (proofs.get(proofId)?.session === session) proofs.delete(proofId);
     },
-    proofSession(proofId: string, workspaceId: string, uploadId: string) {
+    proofSession(proofId: string, workspaceId: string, uploadId: string, originId?: string) {
       const proof = proofs.get(proofId);
       if (!proof || proof.expires <= now() || proof.uploadId !== uploadId) return null;
-      return read(sessions, proof.session, workspaceId);
+      return read(sessions, proof.session, originId ? "l-" + originId : workspaceId);
     },
   };
 }

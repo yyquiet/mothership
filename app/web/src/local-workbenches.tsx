@@ -1,0 +1,272 @@
+import { useEffect, useRef, useState } from "react";
+import { Alert, Button, Collapse, Descriptions, Modal, Space, Typography } from "antd";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { WorkDrawer } from "@mothership/ui";
+import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
+import type { LocalWorkbench, WorkbenchOperation } from "@mothership/workbenches/contracts";
+import { ApiError, type RequestApi } from "./api";
+import { localWorkbenchCommand } from "./local-workbench-command";
+import { LocalWorkbenchSetup, osNames, WorkbenchCommandText, type SetupIntent } from "./local-workbench-setup";
+import { WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
+
+import { catalogKey, newWorkbenchRequestId, postWorkbench, retryable, type Catalog, type useWorkbenchCatalog } from "./local-workbench-api";
+
+function readableStatus(item: LocalWorkbench): WorkbenchCardStatus {
+  if (item.connectionState === "pending") return item.pairing?.status === "expired"
+    ? { tone: "warning", label: "配对码过期", detail: "请从本卡片刷新命令" }
+    : { tone: "warning", label: "待配对", detail: "等待本机启动器连接" };
+  if (item.connectionState === "offline") return { label: "设备离线", detail: "需在原电脑恢复连接" };
+  if (item.dshState === "ready") return { tone: "success", label: "可打开", detail: "设备连接正常" };
+  if (item.dshState === "failed") return { tone: "error", label: "DSH 异常", detail: "设备在线，DSH 进程异常" };
+  return { tone: "info", label: "正在准备", detail: "正在检查 DSH 就绪状态" };
+}
+
+const running = (operation: WorkbenchOperation | undefined) => operation?.status === "queued" || operation?.status === "dispatched";
+
+const launcherRoots = {
+  macos: "~/Library/Application Support/Mothership/LocalWorkbenches",
+  linux: "~/.local/share/mothership/local-workbenches",
+  windows: "%LOCALAPPDATA%\\Mothership\\LocalWorkbenches",
+};
+
+/** Describes the maintenance steps that run on the bound device. */
+function LocalWorkbenchRunGuide({ item }: { item: LocalWorkbench }) {
+  const shell = item.targetOS === "windows" ? "PowerShell" : "终端";
+  const device = { platform: location.origin, workbench: item.id, os: item.targetOS };
+  let stop: string;
+  let resume: string;
+  try {
+    stop = localWorkbenchCommand({ ...device, action: "stop" });
+    resume = localWorkbenchCommand({ ...device, action: "resume" });
+  } catch (error) {
+    return <Alert type="error" title={(error as Error).message}/>;
+  }
+  return <div>
+    <Typography.Title level={5}>停止与重启</Typography.Title>
+    <Typography.Paragraph type="secondary">普通重启可在 DSH 左下角点击用户名，选择「重启 DSH」。停止或重启会中断正在运行的任务，本机文件、会话记录和设备绑定会保留。</Typography.Paragraph>
+    <Collapse size="small" items={[
+      { key: "commands", label: "停止和启动命令", children: <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+        <div>
+          <Typography.Text strong>停止工作台</Typography.Text>
+          <Typography.Paragraph type="secondary">在原电脑打开 {shell}，粘贴并执行停止命令。</Typography.Paragraph>
+          <WorkbenchCommandText command={stop} label="停止命令" copyLabel="复制停止命令"/>
+        </div>
+        <div>
+          <Typography.Text strong>重新启动并加载新版</Typography.Text>
+          <Typography.Paragraph type="secondary">工作台停止后，在同一个 {shell} 执行启动命令。看到「已连接」后，回到「我的工作台」打开 DSH。</Typography.Paragraph>
+          <WorkbenchCommandText command={resume} label="启动命令" copyLabel="复制启动命令"/>
+        </div>
+      </Space> },
+      { key: "uninstall", label: "卸载本地 DSH", children: <>
+        <Typography.Paragraph type="secondary">先在原电脑执行停止命令，然后用文件管理器打开本地安装目录。</Typography.Paragraph>
+        <Typography.Paragraph code style={{ overflowWrap: "anywhere" }}>{launcherRoots[item.targetOS]}</Typography.Paragraph>
+        {item.targetOS === "linux" && <Typography.Paragraph type="secondary">
+          如果配置了 <Typography.Text code>XDG_DATA_HOME</Typography.Text>，目录位于该路径下的 <Typography.Text code>mothership/local-workbenches</Typography.Text>。
+        </Typography.Paragraph>}
+        <Typography.Paragraph type="secondary">如果设置过 <Typography.Text code>MOTHERSHIP_LOCAL_WORKBENCH_ROOT</Typography.Text>，请打开该变量指定的目录。</Typography.Paragraph>
+        <Typography.Paragraph type="secondary">在 <Typography.Text code>instances</Typography.Text> 的平台子目录里找到与上方工作台 ID 一致的文件夹。先备份要保留的会话、配置和文件，再将该文件夹移到回收站。</Typography.Paragraph>
+        <Typography.Paragraph type="secondary">如果要移除共用的启动器和随附的 Node，请先停止所有本地工作台并备份数据，再移除整个安装目录。要从平台上取消这台设备的访问，使用下方的「移除工作台登记」。</Typography.Paragraph>
+      </> },
+    ]}/>
+  </div>;
+}
+
+/** Device actions and their in-flight requests are owned by the selected local row. */
+function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
+  item: LocalWorkbench; base: string; api: RequestApi; onSetup: (intent: SetupIntent) => void;
+  reconnect?: WorkbenchReconnect; refresh: () => Promise<unknown>;
+}) {
+  const client = useQueryClient();
+  const path = base + "/" + item.id;
+  const [managing, setManaging] = useState(false);
+  const [confirm, setConfirm] = useState<"remove" | "restart">();
+  const [issue, setIssue] = useState<string>();
+  const [pending, setPending] = useState(false);
+  const [operation, setOperation] = useState<WorkbenchOperation>();
+  const access = useRef(new AbortController());
+  const launch = useRef<Window | null>(null);
+  const actionBusy = useRef(false);
+  const reconnectOnce = useRef(false);
+  const retryRestart = useRef<{ key: string; generation: number } | undefined>(undefined);
+  useEffect(() => () => { access.current.abort(); launch.current?.close(); }, []);
+
+  const status = useQuery({
+    queryKey: ["workbench-operation", path, operation?.id],
+    queryFn: ({ signal }) => api<WorkbenchOperation>(path + "/operations/" + operation!.id, "GET", undefined, signal),
+    enabled: running(operation),
+    refetchInterval: query => running(query.state.data ?? operation) ? 2000 : false,
+  });
+  const result = status.data ?? operation;
+  const restarting = running(result);
+
+  async function openDevice(automatic = false) {
+    const signal = access.current.signal;
+    if (automatic && !reconnect?.originId) return;
+    if (!item.allowedActions.includes("open")) {
+      if (automatic) setIssue("原工作台尚未就绪。请确认设备状态后打开。");
+      return;
+    }
+    if (!automatic) {
+      if (launch.current && !launch.current.closed) { launch.current.focus(); return; }
+      const tab = window.open("about:blank", "_blank");
+      if (!tab) { setIssue("浏览器已拦截新标签页，请允许弹出窗口后重试。"); return; }
+      tab.opener = null;
+      tab.document.title = "正在打开 DSH 工作台";
+      tab.document.body.textContent = "正在连接 DSH 工作台…";
+      launch.current = tab;
+    }
+    const tab = launch.current;
+    setPending(true);
+    setIssue(undefined);
+    try {
+      const { url } = await api<{ url: string }>(path + "/connect", "POST",
+        automatic ? { returnTo: reconnect!.returnTo, expectedOriginId: reconnect!.originId } : undefined, signal);
+      if (signal.aborted) return;
+      const latest = client.getQueryData<Catalog>(catalogKey(base))?.items.find(row => row.id === item.id && row.source === "local");
+      if (!latest || latest.source !== "local" || latest.bindingGeneration !== item.bindingGeneration || !latest.allowedActions.includes("open")) {
+        setIssue("工作台状态已变化。请确认当前设备后重新打开。");
+        return;
+      }
+      if (automatic) location.replace(url);
+      else if (tab && !tab.closed) { tab.location.replace(url); launch.current = null; }
+    } catch (error) {
+      if (!signal.aborted) {
+        setIssue(error instanceof ApiError && error.code === "GENERATION_CHANGED"
+          ? "原设备已重新绑定。请确认当前设备后从卡片打开。" : (error as Error).message);
+        void refresh();
+      }
+    } finally {
+      if (launch.current === tab) { tab?.close(); launch.current = null; }
+      if (!signal.aborted) setPending(false);
+    }
+  }
+
+  useEffect(() => {
+    if (reconnect?.originId && !reconnectOnce.current) {
+      reconnectOnce.current = true;
+      void openDevice(true);
+    }
+  }, [reconnect]);
+
+  async function submitAction() {
+    if (!confirm || actionBusy.current) return;
+    actionBusy.current = true;
+    const signal = access.current.signal;
+    setPending(true);
+    setIssue(undefined);
+    try {
+      if (confirm === "remove") await api(path, "DELETE", undefined, signal);
+      else {
+        const generation = item.bindingGeneration;
+        const previous = retryRestart.current;
+        const key = previous?.generation === generation ? previous.key : newWorkbenchRequestId();
+        retryRestart.current = { key, generation };
+        const next = await postWorkbench<WorkbenchOperation>(api, path + "/restart", { expectedGeneration: generation }, key, signal);
+        retryRestart.current = undefined;
+        if (!signal.aborted) setOperation(next);
+      }
+      if (!signal.aborted) {
+        if (confirm === "remove") setManaging(false);
+        setConfirm(undefined);
+        void refresh();
+      }
+    } catch (error) {
+      if (!retryable(error)) retryRestart.current = undefined;
+      if (!signal.aborted) { setConfirm(undefined); setIssue((error as Error).message); void refresh(); }
+    } finally {
+      actionBusy.current = false;
+      if (!signal.aborted) setPending(false);
+    }
+  }
+
+  const cardStatus = readableStatus(item);
+  const allowed = new Set(item.allowedActions);
+  const lastSeen = item.lastSeenAt && item.connectionState === "offline"
+    ? " · 上次在线 " + new Date(item.lastSeenAt).toLocaleString("zh-CN") : "";
+  return <>
+    <WorkbenchCard source="local" name={item.name} status={{ ...cardStatus,
+      detail: `${osNames[item.targetOS]} · ${cardStatus.detail}${lastSeen}` }} actions={<>
+      {allowed.has("open") && <Button type="primary" loading={pending && !confirm} onClick={() => void openDevice()}>打开 DSH 工作台</Button>}
+      {allowed.has("pair") && <Button disabled={pending} onClick={() => onSetup({ kind: "pair", item })}>
+        {item.pairing?.status === "expired" ? "刷新连接命令" : "查看连接命令"}</Button>}
+      {allowed.has("resume") && <Button disabled={pending} onClick={() => onSetup({ kind: "resume", item })}>原机恢复</Button>}
+      {allowed.has("restart") && <Button disabled={pending || restarting} onClick={() => setConfirm("restart")}>重启 DSH</Button>}
+      <Button type="link" disabled={pending} aria-label={`管理「${item.name}」`} onClick={() => {
+        setIssue(undefined);
+        setManaging(true);
+      }}>管理</Button>
+    </>}>
+      {issue && !managing && <Alert type="error" title={issue}/>}
+      {restarting && <Alert type="info" title="正在重启 DSH"/>}
+      {result?.status === "expired" && <Alert type="warning" title="尚未确认重启结果，请查看设备当前状态。"/>}
+      {result?.status === "failed" && <Alert type="error" title="DSH 重启失败，请在原机检查启动日志。"/>}
+      {status.error && <Alert type="warning" title="暂时无法读取重启结果" action={
+        <Button size="small" onClick={() => void status.refetch()}>重试</Button>}/>}
+    </WorkbenchCard>
+    {managing && <WorkDrawer open title="管理本地工作台" submitting={pending} navigationConfirming={confirm === "remove"}
+      onClose={() => setManaging(false)} footer={close => <Button disabled={pending} onClick={close}>返回工作台</Button>}>
+      <Space orientation="vertical" size="large" style={{ width: "100%" }}>
+        <div>
+          <Typography.Title level={4}>{item.name}</Typography.Title>
+          <Typography.Text type="secondary">{osNames[item.targetOS]} · {cardStatus.label}</Typography.Text>
+        </div>
+        <Descriptions size="small" column={1} items={[{ key: "id", label: "工作台 ID",
+          children: <Typography.Text style={{ overflowWrap: "anywhere" }}>{item.id}</Typography.Text> }]}/>
+        {issue && <Alert type="error" title={issue}/>}
+        {item.bindingGeneration > 0 && <LocalWorkbenchRunGuide key={item.bindingGeneration} item={item}/>}
+        {allowed.has("rebind") && <div>
+          <Typography.Title level={5}>更换电脑</Typography.Title>
+          <Typography.Paragraph type="secondary">从新电脑接管这张卡片，已有数据需自行迁移。</Typography.Paragraph>
+          <Button disabled={pending} onClick={() => {
+            setManaging(false);
+            onSetup({ kind: "rebind", item });
+          }}>换机重新绑定</Button>
+        </div>}
+        {allowed.has("remove") && <div>
+          <Typography.Title level={5}>移除登记</Typography.Title>
+          <Typography.Paragraph type="secondary">解除平台访问，本机文件及会话保留。</Typography.Paragraph>
+          <Button danger disabled={pending} onClick={() => setConfirm("remove")}>移除工作台登记</Button>
+        </div>}
+      </Space>
+    </WorkDrawer>}
+    {confirm && <Modal open title={confirm === "remove" ? `移除「${item.name}」的登记？` : `重启「${item.name}」的 DSH？`}
+      okText={confirm === "remove" ? "移除登记" : "重启 DSH"} cancelText="取消" confirmLoading={pending}
+      okButtonProps={{ danger: true }} closable={!pending} keyboard={!pending} mask={{ closable: !pending }}
+      onOk={() => void submitAction()} onCancel={() => { if (!pending) setConfirm(undefined); }}>
+      {confirm === "remove" ? "移除后，该设备和已打开的页面将失去平台访问权。本机项目文件和会话会保留。" : "重启会中断这台设备的 DSH 会话和正在运行的任务。"}
+    </Modal>}
+  </>;
+}
+
+/** Keeps setup secrets in the mounted drawer and displays independent status for each local device. */
+export function LocalWorkbenchList({ api, base, catalog, intent, setIntent, reconnect }: {
+  api: RequestApi; base: string; catalog: ReturnType<typeof useWorkbenchCatalog>;
+  intent: SetupIntent | undefined; setIntent: (intent: SetupIntent | undefined) => void;
+  reconnect?: WorkbenchReconnect;
+}) {
+  const client = useQueryClient();
+  const unauthorized = catalog.error instanceof ApiError && [401, 403].includes(catalog.error.status);
+  const items = unauthorized ? [] : (catalog.data?.items ?? []).filter(row => row.source === "local");
+  useEffect(() => { if (unauthorized) setIntent(undefined); }, [unauthorized]);
+  const refresh = () => catalog.refetch();
+  async function saveItem(workbench: LocalWorkbench) {
+    await client.cancelQueries({ queryKey: catalogKey(base), exact: true });
+    client.setQueryData<Catalog>(catalogKey(base), old => {
+      const rows = old?.items ?? [];
+      const items = rows.some(row => row.id === workbench.id)
+        ? rows.map(row => row.id === workbench.id ? workbench : row) : [...rows, workbench];
+      return { items };
+    });
+    void refresh();
+  }
+  return <>
+    {catalog.error && <Alert type="error" title={catalog.error.message} action={retryable(catalog.error) ?
+      <Button size="small" aria-label="重试加载本地工作台" onClick={() => void refresh()}>重试</Button> : undefined}/>}
+    {reconnect && !unauthorized && !catalog.isPending && !items.some(item => item.id === reconnect.workspaceId) &&
+      <Alert type="error" title="原工作台已不可访问，请返回工作区重新确认。"/>}
+    {items.map(item => <LocalCard key={item.id} item={item} api={api} base={base} onSetup={setIntent}
+      reconnect={item.id === reconnect?.workspaceId ? reconnect : undefined} refresh={refresh}/>)}
+    {intent && !unauthorized && <LocalWorkbenchSetup key={intent.kind + (intent.kind === "create" ? "" : intent.item.id)}
+      intent={intent} items={items} api={api} base={base} onSave={saveItem} onClose={() => setIntent(undefined)}/>}
+  </>;
+}

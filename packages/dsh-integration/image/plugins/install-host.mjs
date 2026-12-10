@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createRuntimeCredential } from "../runtime-credential.mjs";
 import { workspaceDenial, startPolicySync } from "../plugin-policy.mjs";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -29,10 +29,10 @@ const errors = new Set([
 
 /** Accesses fixed runtime routes using the bound Host credential and caller lifetime. */
 export function runtimeClient(signal) {
+  const credentials = createRuntimeCredential();
   async function request(path, body, requestSignal = signal) {
-    const origin = process.env.MOTHERSHIP_RESOURCE_ORIGIN,
-      token = process.env.MOTHERSHIP_RESOURCE_TOKEN;
-    if (!origin || !token) throw Error("runtime-unavailable");
+    const { origin } = credentials;
+    const { token } = await credentials.read().catch(() => { throw Error("runtime-unavailable"); });
     const response = await fetch(new URL("/api/runtime/plugins" + path, origin), {
       method: body ? "POST" : "GET",
       headers: { Authorization: "Bearer " + token, ...(body && { "content-type": "application/json" }) },
@@ -67,13 +67,9 @@ export function runtimeClient(signal) {
     return "/catalog/" + id + "/versions/" + version;
   };
   return {
-    // A local fingerprint associates prior verified scope with this credential across an offline restart.
-    binding:
-      process.env.MOTHERSHIP_RESOURCE_TOKEN &&
-      createHash("sha256")
-        .update(JSON.stringify([process.env.MOTHERSHIP_RESOURCE_ORIGIN, process.env.MOTHERSHIP_RESOURCE_TOKEN]))
-        .digest("hex"),
-    instanceId: process.env.MOTHERSHIP_RESOURCE_TOKEN?.split(".")[0],
+    // Enrollment rotation changes the source; routine short-token renewal keeps this ledger identity.
+    binding: credentials.binding,
+    instanceId: credentials.instanceId,
     policy: async (body) => (await request("/policy", body)).json(),
     limits: async () => (await request("/limits")).json(),
     context: async () => (await request("/context")).json(),

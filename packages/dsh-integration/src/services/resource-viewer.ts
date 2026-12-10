@@ -4,12 +4,12 @@ import { projectMemberMcp } from "@mothership/mcp";
 import type { BudgetPeriod, PersonalModelUsage, UsageBucket, UsageTotals, WorkspaceModel } from "@mothership/models/contracts";
 import { PublicationError, type ResourceScope } from "@mothership/publications";
 import { skillVersionFiles, type SkillDefinition, type createSkillsModule } from "@mothership/skills";
-import type { DshPersonalUsage, DshResourceCatalog, DshResourceDetail, DshResourcePreference, DshResourceSummary, DshResourceVersion, DshWorkbenchAccount } from "../../contracts";
+import type { DshPersonalUsage, DshResourceCatalog, DshResourceDetail, DshResourcePreference, DshResourceSummary, DshResourceVersion, DshWorkbenchAccount, DshWorkbenchLabel } from "../../contracts";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DshResourcePreferences } from "./resource-preferences";
 
 /** The gateway supplies a session-bound actor and the workspace's verified membership and instance. */
-export type DshViewerContext = { actor: Actor; scope: ResourceScope; workspaceId: string; binding?: string;
+export type DshViewerContext = { actor: Actor; scope: ResourceScope; workspaceId: string; binding?: string; workbench?: DshWorkbenchLabel;
   verify?(connection: PostgresJsDatabase): Promise<boolean> };
 
 type Publication<Definition = unknown> = {
@@ -208,11 +208,11 @@ export function createResourceViewerService({ identity, models, skills, mcp, kno
       if ((await identity.directory.member(scope))?.userId !== actor.userId)
         throw new PublicationError(403, "当前工作台身份已失效");
     },
-    async account({ actor, scope }: DshViewerContext): Promise<DshWorkbenchAccount> {
+    async account({ actor, scope, workbench }: DshViewerContext): Promise<DshWorkbenchAccount> {
       const account = await identity.directory.account(actor.userId);
       const org = organization(account, scope);
       if (!account || !org) throw new PublicationError(403, "当前工作台身份已失效");
-      return { name: account.name, email: account.email, organizationName: org.name };
+      return { name: account.name, email: account.email, organizationName: org.name, ...(workbench && { workbench }) };
     },
     async catalog({ actor, scope, workspaceId, binding }: DshViewerContext, startedAt: number): Promise<DshResourceCatalog> {
       const [account, { catalog, unavailableKinds }, choices] = await Promise.all([identity.directory.account(actor.userId), inventory(scope), preferences?.list(scope) ?? new Map()]);

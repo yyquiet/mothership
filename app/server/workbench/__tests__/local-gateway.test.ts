@@ -1,0 +1,152 @@
+import { expect, test } from "bun:test";
+import type { ActiveDevice, LocalBinding } from "@mothership/workbenches";
+import { createWorkbench } from "../gateway";
+
+const Client = WebSocket as typeof WebSocket & (new (url: URL, options: { headers: Record<string, string>; protocols?: string[] }) => WebSocket);
+const toSocketURL = (origin: URL, path: string) => {
+  const url = new URL(path, origin);
+  url.protocol = "ws:";
+  return url;
+};
+const binding: LocalBinding = {
+  workspaceId: crypto.randomUUID(), organizationId: crypto.randomUUID(), memberId: crypto.randomUUID(),
+  userId: crypto.randomUUID(), originId: crypto.randomUUID(), bindingGeneration: 1,
+  workbenchName: "ly-mac", membershipGeneration: crypto.randomUUID(), credentialEpoch: crypto.randomUUID(),
+};
+
+test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without disclosing login credentials", async () => {
+  const platform = new URL("https://console.example.test");
+  const actor = { userId: binding.userId, email: "local@example.test", name: "Local", platformAdmin: false };
+  const login = { actor, anchor: { id: crypto.randomUUID(), tokenDigest: "fixture" } };
+  let active: ActiveDevice | null = null;
+  const controller = new AbortController();
+  let allowed = true, controlTicket = true;
+  const controlReady = Promise.withResolvers<void>();
+  const handoffListener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const port = handoffListener.port!;
+  await handoffListener.stop(true);
+  const workbench = createWorkbench({
+    identity: { actor: async headers => headers.get("cookie") === "member=fixture" ? actor : null,
+      actorSession: async headers => headers.get("cookie") === "member=fixture" ? login : null },
+    viewer: async (_request, context) => Response.json({ workbench: context.workbench }),
+    localPlatformOrigin: platform, secure: false, domain: "localhost", port, relaySecret: "fixture",
+    local: {
+      authorizeControl: async request => {
+        if (!controlTicket || request.headers.get("authorization") !== "Bearer fixture") return null;
+        controlTicket = false;
+        return binding;
+      },
+      connections: {
+        current: id => id === binding.workspaceId ? active : null,
+        attach(binding, peer) {
+          active = { ...binding, connectionId: crypto.randomUUID(), signal: controller.signal, dshState: "unknown", send: peer.send };
+          return active;
+        },
+        detach: () => { active = null; controller.abort(); },
+        heartbeat: async (device, state) => { device.dshState = state; controlReady.resolve(); return true; },
+      },
+      catalog: { bindingCurrent: async () => allowed, lockLocalTarget: async () => allowed },
+    },
+  });
+  const gateway = workbench.start({ hostname: "127.0.0.1", port });
+  const address = new URL("http://127.0.0.1:" + gateway.port);
+  const openChannels: WebSocket[] = [];
+  const device = new Client(toSocketURL(address, "/api/local-workbenches/v1/control"), {
+    headers: { Host: platform.host, Authorization: "Bearer fixture" },
+  });
+  const browserLogin = new Request(platform, { headers: { Cookie: "member=fixture" } });
+  let socket: WebSocket | undefined;
+  try {
+    device.addEventListener("message", ({ data }) => {
+      const input = JSON.parse(String(data));
+      if (input.type === "welcome") device.send(JSON.stringify({ v: 1, type: "heartbeat", connectionId: input.connectionId,
+        dshState: "ready", launcherVersion: "fixture", dshVersion: "fixture" }));
+      if (input.type !== "open") return;
+      const channel = new Client(toSocketURL(address, "/api/local-workbenches/v1/data/" + input.channelId), {
+        headers: { Host: platform.host, Authorization: "Bearer " + input.ticket },
+      });
+      channel.binaryType = "arraybuffer";
+      openChannels.push(channel);
+      let attachment = false;
+      channel.addEventListener("message", ({ data }) => {
+        if (typeof data !== "string") { channel.send(data); return; }
+        const frame = JSON.parse(data);
+        if (frame.type === "requestHead") {
+          attachment = frame.pathAndQuery === "/attachment";
+          expect(["/plugins/test", "/attachment"]).toContain(frame.pathAndQuery);
+          expect(frame.headers).toEqual([["accept", "*/*"]]);
+        }
+        if (frame.type === "requestEnd") {
+          channel.send(JSON.stringify({ type: "responseHead", status: 200, headers: [["Set-Cookie", "dsh=secret"]] }));
+          if (attachment) {
+            const block = new Uint8Array(64 * 1024).fill(23);
+            for (let offset = 0; offset < 12 * 1024 * 1024; offset += block.length) channel.send(block);
+          } else channel.send(new TextEncoder().encode("native page"));
+          channel.send(JSON.stringify({ type: "responseEnd" }));
+        }
+        if (frame.type === "wsOpen") {
+          expect(frame.pathAndQuery).toBe("/api/remote.mux");
+          channel.send(JSON.stringify({ type: "wsReady", selectedProtocol: frame.subprotocols[0] }));
+        }
+        if (frame.type === "wsMessage" || frame.type === "wsMessageEnd") channel.send(data);
+      });
+    });
+    await controlReady.promise;
+    const issued = await workbench.connectLocal(browserLogin, binding, "/?session=fixture");
+    expect(issued.status).toBe(200);
+    const url = new URL((await issued.json() as { url: string }).url);
+    expect(url.hostname).toBe("l-" + binding.originId + ".localhost");
+    const exchange = (input: URL) => fetch(new URL("/_handoff", address), { method: "POST",
+      headers: { Host: input.host, Origin: input.origin }, body: url.hash.slice(1) });
+    const wrong = new URL(url);
+    wrong.hostname = "l-" + crypto.randomUUID() + ".localhost";
+    expect((await exchange(wrong)).status).toBe(401);
+    const session = await exchange(url);
+    expect(session.status).toBe(204);
+    expect((await exchange(url)).status).toBe(401);
+    expect(JSON.parse(session.headers.get("X-Mothership-Workbench-Context")!)).toEqual({
+      workspaceId: binding.workspaceId, originId: binding.originId, organizationId: binding.organizationId, userId: binding.userId,
+    });
+    const headers = { Host: url.host, Origin: url.origin, Cookie: session.headers.get("Set-Cookie")!.split(";")[0]! };
+    const account = await fetch(new URL("/_mothership/resources/account", address), { headers });
+    expect(account.status).toBe(200);
+    expect(await account.json()).toEqual({ workbench: { source: "local", name: "ly-mac" } });
+    const anonymous = await fetch(new URL("/_mothership/resources/account", address), { headers: { Host: url.host } });
+    expect(anonymous.status).toBe(401);
+    const page = await fetch(new URL("/plugins/test", address), { headers });
+    expect(page.headers.get("Set-Cookie")).toBeNull();
+    expect(await page.text()).toBe("native page");
+    const attachment = await fetch(new URL("/attachment", address), { headers });
+    const file = new Uint8Array(await attachment.arrayBuffer());
+    expect(file.byteLength).toBe(12 * 1024 * 1024);
+    expect(file.at(-1)).toBe(23);
+    expect((await fetch(new URL("/%5f%5fmothership/session", address), { headers })).status).toBe(404);
+    socket = new Client(toSocketURL(address, "/api/remote.mux"), { protocols: ["fixture"], headers });
+    socket.binaryType = "arraybuffer";
+    const frames = ["", new Uint8Array(), "文字", new Uint8Array([1, 2, 3]), "x".repeat(150_000)] as const;
+    const client = socket;
+    const echoed = Promise.withResolvers<void>();
+    let index = 0;
+    client.addEventListener("open", () => { expect(client.protocol).toBe("fixture"); client.send(frames[0]); });
+    client.addEventListener("message", ({ data }) => {
+      const expected = frames[index++];
+      expect(typeof data === "string" ? data : new Uint8Array(data)).toEqual(expected!);
+      const next = frames[index];
+      if (next !== undefined) client.send(next);
+      else echoed.resolve();
+    });
+    client.addEventListener("error", () => echoed.reject(new Error("Native socket failed")), { once: true });
+    await echoed.promise;
+    const closed = Promise.withResolvers<void>();
+    socket.addEventListener("close", () => closed.resolve(), { once: true });
+    allowed = false;
+    controller.abort();
+    await closed.promise;
+    expect((await fetch(new URL("/plugins/test", address), { headers })).status).toBe(401);
+  } finally {
+    socket?.close();
+    for (const channel of openChannels) channel.close();
+    device.close();
+    await gateway.stop();
+  }
+});

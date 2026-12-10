@@ -36,3 +36,17 @@ test("handoff context is limited to public UUIDs bound to the current workspace"
   expect(readWorkbenchContext(context, crypto.randomUUID())).toBeNull();
   expect(readWorkbenchContext({ ...context, userId: "invalid" }, context.workspaceId)).toBeNull();
 });
+
+test("local reconnect hints retain the original origin and reject a different hosting source", async () => {
+  const { readWorkbenchContext } = await import("../contracts");
+  const originId = crypto.randomUUID();
+  const local = { ...context, originId };
+  expect(readWorkbenchContext(local, "l-" + originId)).toEqual(local);
+  expect(readWorkbenchContext(context, "l-" + originId)).toBeNull();
+  expect(readWorkbenchContext(local, "l-" + crypto.randomUUID())).toBeNull();
+  expect(readWorkbenchContext(local, context.workspaceId)).toBeNull();
+  const url = new URL(workbenchReconnectUrl("https://console.example.test", local, "/"));
+  expect(readWorkbenchReconnect(url.search)).toEqual({ ...local, returnTo: "/" });
+  url.searchParams.set("origin", "invalid");
+  expect(readWorkbenchReconnect(url.search)).toBeNull();
+});

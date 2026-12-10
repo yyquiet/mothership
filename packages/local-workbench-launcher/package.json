@@ -1,0 +1,13 @@
+{
+  "name": "@mothership/local-workbench-launcher",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Native DSH device launcher for Mothership local workbenches",
+  "engines": { "node": ">=24.24.0" },
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.2-rc.5",
+    "pnpm": "11.28.5",
+    "ws": "8.21.0"
+  }
+}

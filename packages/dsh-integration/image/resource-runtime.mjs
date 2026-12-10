@@ -15,8 +15,9 @@ async function remove(active, id) {
 }
 
 /** Owns the DSH registrations for the authorized inventory in one Web process. */
-export function createResourceRuntime(ctx, { root, origin, credential }) {
+export function createResourceRuntime(ctx, { root, origin, credentials }) {
   const models = new Map(), skills = new Map(), agents = new Map(), ordinary = new Map();
+  const readToken = async () => (await credentials.read()).token;
   let lastFailures = new Set();
   let failures = new Set();
 
@@ -55,12 +56,12 @@ export function createResourceRuntime(ctx, { root, origin, credential }) {
       id, name: row.name + " · v" + row.number + (row.current ? "" : "（历史版本）"),
       description: row.definition.description, order: row.current ? 20 : 40,
       plugins: [
-        { name: "/opt/mothership/persona.mjs", config: { text: row.definition.instructions } },
+        { name: fileURLToPath(new URL("./persona.mjs", import.meta.url)), config: { text: row.definition.instructions } },
         { name: "@deepseek-ai/dsh-skill-filesystem" },
         { name: "@deepseek-ai/dsh-tool-skill" },
         { name: "@deepseek-ai/dsh-tool-fs" },
         { name: "@deepseek-ai/dsh-tool-bash" },
-        { name: "/opt/mothership/scoped-resources.mjs", config: { agentVersionId: row.id } },
+        { name: fileURLToPath(new URL("./scoped-resources.mjs", import.meta.url)), config: { agentVersionId: row.id } },
       ],
     };
     const dispose = await ctx.agentPresets.register(config);
@@ -148,14 +149,15 @@ export function createResourceRuntime(ctx, { root, origin, credential }) {
 
   return {
     /** Withdraws stale entries, then installs dependencies before dependent Agent versions. */
-    async apply(snapshot) {
+    async apply(snapshot, credentialRevision) {
+      const remotes = credentialRevision ? snapshot.mcp.map(row => ({ ...row, credentialRevision })) : snapshot.mcp;
       failures = new Set();
       const result = await withdrawAgents(snapshot.agents);
       const parents = (ids) => ids.map((id) => skills.get(id)?.parentDir);
       const authorizedParents = new Set(parents(snapshot.directSkillIds).filter(Boolean));
       // Remove old directory entries before waiting on downloads or a different MCP's startup.
       result.push(...await Promise.all([...ordinary].map(async ([id, generation]) => {
-        try { return await generation.prune(authorizedParents, snapshot.mcp); }
+        try { return await generation.prune(authorizedParents, remotes); }
         catch { report("preset", id); return false; }
       })));
       result.push(...(await Promise.all([
@@ -164,9 +166,9 @@ export function createResourceRuntime(ctx, { root, origin, credential }) {
       ])).flat());
       const ready = await Promise.all([
         additions(models, snapshot.models, "model", (row) => ({
-          selection: { provider: enterpriseId(row.id), model: row.key }, dispose: registerModel(ctx, row, origin, credential),
+          selection: { provider: enterpriseId(row.id), model: row.key }, dispose: registerModel(ctx, row, origin, readToken),
         })),
-        additions(skills, snapshot.skills, "skill", (row) => installSkill(root, row, origin, credential)),
+        additions(skills, snapshot.skills, "skill", (row) => installSkill(root, row, origin, readToken)),
       ]);
       result.push(...ready.flat());
       try {
@@ -190,14 +192,14 @@ export function createResourceRuntime(ctx, { root, origin, credential }) {
           continue;
         }
         try {
-          await setAgentResources(ctx, row.id, { parents: skillParents, mcp: row.definition.mcp, knowledge: row.definition.knowledge ?? [] });
+          await setAgentResources(ctx, row.id, { parents: skillParents, mcp: row.definition.mcp, knowledge: row.definition.knowledge ?? [], credentialRevision });
           desired.push(row);
         } catch { report("agent resources", row.id); result.push(false); }
       }
       result.push(...await withdrawAgents(desired));
       const [agentReady, directoriesReady] = await Promise.all([
         additions(agents, desired, "agent", mountAgent),
-        syncOrdinary(direct.filter(Boolean), snapshot.mcp),
+        syncOrdinary(direct.filter(Boolean), remotes),
       ]);
       result.push(...agentReady, directoriesReady);
       for (const row of desired) {

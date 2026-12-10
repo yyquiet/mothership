@@ -51,15 +51,15 @@ export function apply(ctx) {
   let recoveryProps;
   if (consoleUrl) {
     let context = null;
-    const workspaceId = location.hostname.split(".")[0];
-    try { context = readWorkbenchContext(JSON.parse(sessionStorage.getItem(dshWorkbenchContextKey)), workspaceId); } catch { /* Storage is optional; the authenticated probe can supply the hints. */ }
+    const hostLabel = location.hostname.split(".")[0];
+    try { context = readWorkbenchContext(JSON.parse(sessionStorage.getItem(dshWorkbenchContextKey)), hostLabel); } catch { /* Storage is optional; the authenticated probe can supply the hints. */ }
     const reconnect = () => location.assign(workbenchReconnectUrl(consoleUrl, context, location.pathname + location.search + location.hash));
     const adapter = installWorkbenchConnection(ctx.connection, {
       reconnect, available: () => navigator.onLine && !document.hidden,
       check: async signal => {
         const response = await fetch(dshWorkbenchConnectionPath, { credentials: "same-origin", cache: "no-store", redirect: "error", signal });
         if (response.status === 200) {
-          const value = readWorkbenchContext(await response.json(), workspaceId);
+          const value = readWorkbenchContext(await response.json(), hostLabel);
           signal.throwIfAborted();
           if (!value) throw Error("Invalid workbench identity");
           context = value;
@@ -89,7 +89,7 @@ export function apply(ctx) {
     const title = decorateDocumentTitle();
     const unsubscribe = account.subscribe(() => {
       const identity = account.getSnapshot();
-      title.setName(identity && (identity.name || identity.email));
+      title.setName(identity && (identity.name || identity.email), identity?.workbench?.name);
     });
     const refresh = () => { if (document.visibilityState !== "hidden") void account.refresh(); };
     window.addEventListener("focus", refresh);
