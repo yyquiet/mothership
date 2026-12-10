@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Descriptions, Modal, Space, Typography } from "antd";
+import { Alert, Button, Collapse, Descriptions, Modal, Space, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { WorkDrawer } from "@mothership/ui";
 import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
@@ -23,7 +23,13 @@ function readableStatus(item: LocalWorkbench): WorkbenchCardStatus {
 
 const running = (operation: WorkbenchOperation | undefined) => operation?.status === "queued" || operation?.status === "dispatched";
 
-/** Describes in-app restart and the terminal commands for the bound device. */
+const launcherRoots = {
+  macos: "~/Library/Application Support/Mothership/LocalWorkbenches",
+  linux: "~/.local/share/mothership/local-workbenches",
+  windows: "%LOCALAPPDATA%\\Mothership\\LocalWorkbenches",
+};
+
+/** Describes the maintenance steps that run on the bound device. */
 function LocalWorkbenchRunGuide({ item }: { item: LocalWorkbench }) {
   const shell = item.targetOS === "windows" ? "PowerShell" : "终端";
   const device = { platform: location.origin, workbench: item.id, os: item.targetOS };
@@ -38,18 +44,30 @@ function LocalWorkbenchRunGuide({ item }: { item: LocalWorkbench }) {
   return <div>
     <Typography.Title level={5}>停止与重启</Typography.Title>
     <Typography.Paragraph type="secondary">普通重启可在 DSH 左下角点击用户名，选择「重启 DSH」。停止或重启会中断正在运行的任务，本机文件、会话记录和设备绑定会保留。</Typography.Paragraph>
-    <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
-      <div>
-        <Typography.Text strong>停止工作台</Typography.Text>
-        <Typography.Paragraph type="secondary">在原电脑打开 {shell}，粘贴并执行停止命令。</Typography.Paragraph>
-        <WorkbenchCommandText command={stop} label="停止命令" copyLabel="复制停止命令"/>
-      </div>
-      <div>
-        <Typography.Text strong>重新启动并加载新版</Typography.Text>
-        <Typography.Paragraph type="secondary">工作台停止后，在同一个 {shell} 执行启动命令。看到「已连接」后，回到「我的工作台」打开 DSH。</Typography.Paragraph>
-        <WorkbenchCommandText command={resume} label="启动命令" copyLabel="复制启动命令"/>
-      </div>
-    </Space>
+    <Collapse size="small" items={[
+      { key: "commands", label: "停止和启动命令", children: <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+        <div>
+          <Typography.Text strong>停止工作台</Typography.Text>
+          <Typography.Paragraph type="secondary">在原电脑打开 {shell}，粘贴并执行停止命令。</Typography.Paragraph>
+          <WorkbenchCommandText command={stop} label="停止命令" copyLabel="复制停止命令"/>
+        </div>
+        <div>
+          <Typography.Text strong>重新启动并加载新版</Typography.Text>
+          <Typography.Paragraph type="secondary">工作台停止后，在同一个 {shell} 执行启动命令。看到「已连接」后，回到「我的工作台」打开 DSH。</Typography.Paragraph>
+          <WorkbenchCommandText command={resume} label="启动命令" copyLabel="复制启动命令"/>
+        </div>
+      </Space> },
+      { key: "uninstall", label: "卸载本地 DSH", children: <>
+        <Typography.Paragraph type="secondary">先在原电脑执行停止命令，然后用文件管理器打开本地安装目录。</Typography.Paragraph>
+        <Typography.Paragraph code style={{ overflowWrap: "anywhere" }}>{launcherRoots[item.targetOS]}</Typography.Paragraph>
+        {item.targetOS === "linux" && <Typography.Paragraph type="secondary">
+          如果配置了 <Typography.Text code>XDG_DATA_HOME</Typography.Text>，目录位于该路径下的 <Typography.Text code>mothership/local-workbenches</Typography.Text>。
+        </Typography.Paragraph>}
+        <Typography.Paragraph type="secondary">如果设置过 <Typography.Text code>MOTHERSHIP_LOCAL_WORKBENCH_ROOT</Typography.Text>，请打开该变量指定的目录。</Typography.Paragraph>
+        <Typography.Paragraph type="secondary">在 <Typography.Text code>instances</Typography.Text> 的平台子目录里找到与上方工作台 ID 一致的文件夹。先备份要保留的会话、配置和文件，再将该文件夹移到回收站。</Typography.Paragraph>
+        <Typography.Paragraph type="secondary">如果要移除共用的启动器和随附的 Node，请先停止所有本地工作台并备份数据，再移除整个安装目录。要从平台上取消这台设备的访问，使用下方的「移除工作台登记」。</Typography.Paragraph>
+      </> },
+    ]}/>
   </div>;
 }
 

@@ -198,6 +198,15 @@ try {
   await click("管理「办公室 Mac」");
   await wait("管理本地工作台");
   assert.equal((await browser("eval", "document.documentElement.scrollWidth <= document.documentElement.clientWidth")).stdout.trim(), "true");
+  await click("卸载本地 DSH");
+  await wait("~/Library/Application Support/Mothership/LocalWorkbenches");
+  assert.equal((await browser("eval", "document.querySelector('.ms-work-drawer .ant-drawer-body').scrollWidth <= document.querySelector('.ms-work-drawer .ant-drawer-body').clientWidth")).stdout.trim(), "true");
+  await click("卸载本地 DSH");
+  await click("停止和启动命令");
+  const stop = (await browser("get", "value", 'textarea[aria-label="停止命令"]')).stdout.trim();
+  const resume = (await browser("get", "value", 'textarea[aria-label="启动命令"]')).stdout.trim();
+  assert(stop.includes("sh -s -- stop") && stop.includes(ready.id));
+  assert(resume.includes("sh -s -- resume") && resume.includes(ready.id));
   await click("返回工作台");
   await drawerClosed();
   const mobile = (await browser("snapshot")).stdout;

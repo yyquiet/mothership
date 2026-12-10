@@ -107,6 +107,8 @@ node packages/local-workbench-launcher/src/install/build-release.mjs "$release_s
 
 每次发布使用新的 `RELEASE_ID`，并把上一版 `releases/RELEASE_ID/` 连同该目录内的清单保留在发布根目录。服务读取该清单，让发布切换前已读取旧清单的安装器继续下载原版本。macOS 和 Linux 入口使用系统 shell；Windows 入口使用 Windows PowerShell 5.1。无法复用合规 Node/npm 时，引导从国内镜像下载包含 npm 的 Node，并按锁定版本安装到当前用户目录。机器重启后在「我的工作台」的原卡片复制恢复命令。若本机实例身份已清理，在原卡片重新绑定；迁移会话历史需要保留该实例原有数据。
 
+「我的工作台 → 管理」中提供停止、重新启动和卸载指引。卸载单个本地工作台时，先停止并备份该工作台的本机实例目录，再从原电脑移除目录。共用的启动器和私有 Node 位于安装根目录。需要撤销设备访问时，使用「移除工作台登记」。
+
 本地设备从 `MOTHERSHIP_URL` 指定的控制台地址下载发布物、完成配对并主动建立 WebSocket 连接。浏览器通过 `l-<来源 UUID>.<WORKBENCH_DOMAIN>` 打开原生 DSH。控制台地址、工作台网关和启动器使用同一种传输模式。
 
 - 默认使用 HTTPS + WSS。将 `MOTHERSHIP_URL` 配成 HTTPS，`WORKBENCH_HTTP` 留空或设为 `false`，并为工作台通配符域配置证书。
