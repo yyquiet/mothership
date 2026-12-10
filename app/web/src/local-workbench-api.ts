@@ -18,8 +18,11 @@ export function useWorkbenchCatalog(base: string, api: RequestApi) {
         throw error;
       }
     },
-    refetchInterval: ({ state }) => state.data === null ? false : state.data?.items.some(item =>
-      item.source === "local" && (item.connectionState === "pending" || item.dshState === "starting")) ? 2500 : 10000,
+    refetchInterval: ({ state }) => {
+      if (state.data === null || (state.error && !retryable(state.error))) return false;
+      return state.data?.items.some(item => item.source === "local" &&
+        (item.connectionState === "pending" || item.dshState === "starting")) ? 2500 : 10000;
+    },
     retry: (count, error) => count < 2 && retryable(error),
   });
 }

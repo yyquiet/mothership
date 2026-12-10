@@ -179,9 +179,9 @@ export function LocalWorkbenchList({ api, base, catalog, intent, setIntent, reco
     void refresh();
   }
   return <>
-    {catalog.error && <Alert type="error" title={catalog.error.message} action={
-      <Button size="small" onClick={() => void refresh()}>重试</Button>}/>}
-    {reconnect && !catalog.isPending && !items.some(item => item.id === reconnect.workspaceId) &&
+    {catalog.error && <Alert type="error" title={catalog.error.message} action={retryable(catalog.error) ?
+      <Button size="small" aria-label="重试加载本地工作台" onClick={() => void refresh()}>重试</Button> : undefined}/>}
+    {reconnect && !unauthorized && !catalog.isPending && !items.some(item => item.id === reconnect.workspaceId) &&
       <Alert type="error" title="原工作台已不可访问，请返回工作区重新确认。"/>}
     {items.map(item => <LocalCard key={item.id} item={item} api={api} base={base} onSetup={setIntent}
       reconnect={item.id === reconnect?.workspaceId ? reconnect : undefined} refresh={refresh}/>)}

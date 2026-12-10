@@ -33,6 +33,7 @@ const issuedCode = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const calls = [];
 let enrollment;
 let operation;
+let catalogStatus = 200;
 const dir = await mkdtemp(join(tmpdir(), "local-workbench-browser-"));
 let server;
 try {
@@ -46,10 +47,14 @@ try {
     if (path === "/api/me") return Response.json(account);
     if (path === "/api/account-sessions") return Response.json([{ ...account, id: accountId }]);
     if (path === "/api/organizations") return Response.json([{ id: organizationId, name: "测试组织", active: true, role: "member" }]);
-    if (path.endsWith("/sandboxes/mine")) return Response.json(null, { status: 404 });
+    if (path.endsWith("/sandboxes/mine")) return Response.json(null, { status: account.platformAdmin ? 200 : 404 });
     if (path.startsWith(base)) {
       assert.equal(request.headers.get("X-Mothership-Account"), accountId);
-      if (path === base) return Response.json({ items });
+      if (path === base) {
+        if (catalogStatus === 403) return Response.json({ error: "无权访问此组织的工作台", code: "ACCESS_REVOKED" }, { status: 403 });
+        if (catalogStatus === 503) return Response.json({ error: "工作台服务暂不可用" }, { status: 503 });
+        return Response.json({ items });
+      }
       const written = request.headers.get("Idempotency-Key");
       if (enrollment && path === base + "/" + enrollment.id && request.method === "DELETE") {
         items.splice(items.findIndex(entry => entry.id === enrollment.id), 1);
@@ -158,6 +163,24 @@ try {
   await wait("原生工作台夹具");
   assert.deepEqual(calls, [{ returnTo, expectedOriginId: originId }]);
   console.log("PASS local tab recovery cannot silently cross a binding generation");
+
+  account.platformAdmin = true;
+  catalogStatus = 403;
+  await browser("open", server.url.origin + "/workbench");
+  await wait("需要组织成员身份");
+  const membership = (await browser("snapshot")).stdout;
+  assert(membership.includes("请切换到已加入的组织"));
+  assert(!membership.includes("尚未为你分配"));
+  assert(!/button "重\s*试/.test(membership));
+  assert(!membership.includes('button "连接本地 DSH"'));
+
+  catalogStatus = 503;
+  await browser("reload");
+  await wait("工作台服务暂不可用");
+  catalogStatus = 200;
+  await click("重试加载本地工作台");
+  await wait("办公室 Mac");
+  console.log("PASS missing membership shows next steps, and temporary failures remain retryable");
 } catch (error) {
   console.error((await browser("snapshot").catch(() => ({ stdout: "" }))).stdout);
   throw error;
