@@ -86,7 +86,13 @@ curl -fsS https://console.example.com/health
 | RustFS 对象卷和 Skill 制品卷 | 与控制层数据库取同一恢复点。Skill 备份整个制品卷，RustFS 按下文恢复。 |
 | Cluster SQLite、两个节点的 Docker、OpenSandbox SQLite 和数据根目录 | SQLite 用在线一致性备份，或停写后连同 WAL 复制。先停止节点，再复制整个 Docker 卷及数据卷。工作台备份整个 `workspaces/<id>/`，恢复时保持原节点和挂载位置。 |
 
-备份后切换到目标版本，保留原卷名和密钥。依次运行第 3、4 步的命令，重建并导入匹配版本的镜像、复验持久化并执行迁移，最后用测试成员验收。已有工作台在安排好的重启窗口加载新镜像。同机部署第二套环境时，项目名、全部具名卷和端口都要独立。[工作台目录与持久化边界](../arch/workspace-storage.md)
+备份后切换到目标版本，保留原卷名和密钥。按第 3、4 步准备匹配的镜像、复验持久化并执行迁移，最后用测试成员验收。同机部署第二套环境时，项目名、全部具名卷和端口都要独立。[工作台目录与持久化边界](../arch/workspace-storage.md)
+
+### 发布云端 DSH 扩展
+
+控制层镜像内置由同一次源码构建生成的当前扩展包。只更新外观、企业资源同步或受管面板时，用 `./scripts/stack up all` 更新控制层即可。默认复用宿主机上已准备好的 DSH 底座。支持扩展更新的工作台会在「我的工作台」提示短哈希；成员也可从 DSH 用户名菜单进入相同的确认流程。确认后只重启 DSH 子进程，容器可写层、用户工具和工作台挂载保留。下载使用工作台能访问的 `MOTHERSHIP_RESOURCE_ORIGIN`，也可以单独设置 `MOTHERSHIP_DSH_RELEASE_ORIGIN`。如果入口使用反向代理，保持 `/downloads/cloud-dsh/` 路径可达并原样传输归档字节。
+
+新部署默认底座为 `mothership-dsh:cloud-base-1`。已有部署的 `DSH_IMAGE` 配置会保留。先验证新版底座，再为新分配的工作台选择新底座。旧工作台可继续运行，只支持原来的进程重启。升级原生 DSH、Node、系统或中继时，显式构建并发布新的底座标签，安排实例更换窗口。更换实例前应检查成员的容器可写层内容。
 
 ### 私有对象存储
 
@@ -97,7 +103,7 @@ curl -fsS https://console.example.com/health
 ## 按需启用
 
 - **知识库**使用独立部署的 WeKnora，主平台可先上线。[知识库部署](knowledge.md)
-- **预构建镜像**须先在宿主机 pull 或 load。只准备好匹配版本的 DSH 或 runner 时，对 `./scripts/stack up` 设置 `DSH_BUILD=false` 或 `MCP_RUNNER_BUILD=false`。全部镜像就绪后可用 `STACK_BUILD=false ./scripts/stack up all`，脚本仍会验证 DSH 并将镜像导入节点。[DSH 镜像说明](../../packages/dsh-integration/README.md)
+- **预构建镜像**须先在宿主机 pull 或 load。默认仅在宿主机没有选定 DSH 镜像时构建。可通过 `DSH_BUILD=true` 显式构建，已有自定义镜像名称如需构建新版底座，可同时指定 `DSH_BUILD_TARGET=cloud-base`。对 `./scripts/stack up` 设置 `DSH_BUILD=false` 或 `MCP_RUNNER_BUILD=false` 可要求对应镜像预先就绪。全部镜像就绪后可用 `STACK_BUILD=false ./scripts/stack up all`，脚本仍会验证 DSH 并将镜像导入节点。[DSH 镜像说明](../../packages/dsh-integration/README.md)
 
 <details>
 <summary>使用远程节点、外部卷或自定义插件上限</summary>

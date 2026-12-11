@@ -16,7 +16,7 @@ export async function configure(input: Record<string, string> = {}) {
     CLUSTER_KEY: secret(), CLUSTER_ENCRYPTION_KEY: secret().slice(0, 32), NODE_KEY: secret(), TOOL_NODE_KEY: secret(), FRP_TOKEN: secret(),
     CLUSTER_POOL: "default", NODE_ID: "local-node", DSH_ALLOWED_IMAGES: "", SANDBOX_CPU: "1", SANDBOX_MEMORY_MB: "1024", SANDBOX_DISK_GB: "5",
     TOOL_CLUSTER_POOL: "tool-default", TOOL_NODE_ID: "tool-local-node",
-    DSH_IMAGE: "mothership-dsh:0.1.0", ADMIN_EMAIL: "admin@example.com", ADMIN_PASSWORD: secret().slice(0, 24),
+    DSH_IMAGE: "mothership-dsh:cloud-base-1", ADMIN_EMAIL: "admin@example.com", ADMIN_PASSWORD: secret().slice(0, 24),
     LITELLM_API_KEY: `sk-${secret()}`, LITELLM_DB_PASSWORD: secret(), LITELLM_SALT_KEY: secret(),
     RUSTFS_ROOT_ACCESS_KEY: secret().slice(0, 20), RUSTFS_ROOT_SECRET_KEY: secret().slice(0, 40),
     S3_ACCESS_KEY: secret().slice(0, 20), S3_SECRET_KEY: secret().slice(0, 40),
@@ -103,6 +103,8 @@ export async function configure(input: Record<string, string> = {}) {
     MOTHERSHIP_SKILL_ARTIFACT_DIR: values.MOTHERSHIP_SKILL_ARTIFACT_DIR!, MOTHERSHIP_MCP_RUNNER_IMAGE: values.MOTHERSHIP_MCP_RUNNER_IMAGE!,
   };
   storageConfig(app);
+  if (values.MOTHERSHIP_DSH_RELEASE_ORIGIN !== undefined)
+    app.MOTHERSHIP_DSH_RELEASE_ORIGIN = values.MOTHERSHIP_DSH_RELEASE_ORIGIN;
   for (const suffix of ["COMPRESSED_BYTES", "UNPACKED_BYTES", "FILE_BYTES", "FILES"]) {
     const key = "MOTHERSHIP_PLUGIN_" + suffix;
     if (values[key] !== undefined) app[key] = values[key]!;

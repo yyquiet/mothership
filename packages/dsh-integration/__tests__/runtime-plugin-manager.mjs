@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { runInNewContext } from "node:vm";
 import { bundleName, bundleVersion, packBundle, probeRemote } from "./plugin-bundle-fixture.mjs";
 
@@ -23,6 +24,7 @@ const home = await mkdtemp(join(tmpdir(), "mothership-plugin-manager-probe-"));
 const relayKey = randomBytes(32).toString("base64url");
 let relay;
 let cookie;
+const baseCatalog = process.argv.includes("--base-catalog");
 
 function local(path, init = {}) {
   return fetch(`http://${address}:3080${path}`, {
@@ -34,7 +36,10 @@ function local(path, init = {}) {
 
 async function startRelay() {
   relay = spawn("node", ["/opt/mothership/relay.mjs"], {
-    env: { PATH: process.env.PATH, HOME: home, DSH_HOME: home, DSH_AGENTS_HOME: join(home, "agents"), MOTHERSHIP_RELAY_KEY: relayKey },
+    env: {
+      PATH: process.env.PATH, HOME: home, DSH_HOME: home, DSH_AGENTS_HOME: join(home, "agents"),
+      MOTHERSHIP_RELAY_KEY: relayKey, ...(baseCatalog ? { MOTHERSHIP_DSH_APPEARANCE: "false" } : {}),
+    },
     stdio: ["ignore", "ignore", "inherit"],
   });
   const deadline = Date.now() + 45_000;
@@ -193,10 +198,17 @@ async function verifyPackages() {
 }
 
 try {
-  if (process.argv.includes("--catalog")) {
+  if (baseCatalog || process.argv.includes("--catalog")) {
     await startRelay();
     const { imageCatalog } = await import("./plugin-image-catalog.mjs");
-    console.log(JSON.stringify(await imageCatalog(home, await bootGraph(), await rpc("pluginInventory/list")), null, 2));
+    const actual = await imageCatalog(home, await bootGraph(), await rpc("pluginInventory/list"));
+    if (baseCatalog) {
+      const expected = JSON.parse(await readFile("/catalog.json", "utf8"));
+      expected.clientGraph = expected.clientGraph.filter(id => id !== "@mothership/dsh-appearance");
+      const mismatches = Object.keys(expected).filter(key => !isDeepStrictEqual(actual[key], expected[key]));
+      assert.equal(mismatches.length, 0, "Native cloud base differs from the reviewed catalog: " + mismatches.join(", "));
+    }
+    console.log(JSON.stringify(actual, null, 2));
   } else {
     await verifyPackages();
   }

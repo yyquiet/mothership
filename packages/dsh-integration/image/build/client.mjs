@@ -10,6 +10,7 @@ export async function buildClient(source, target, clientEntry) {
   const manifest = JSON.parse(await readFile(resolve(directory, "package.json"), "utf8"));
   await mkdir(output, { recursive: true });
   await build({
+    absWorkingDir: directory,
     entryPoints: [resolve(directory, "host.mjs")],
     bundle: true,
     platform: "node",
@@ -19,6 +20,7 @@ export async function buildClient(source, target, clientEntry) {
     outfile: resolve(output, "host.mjs"),
   });
   const client = await build({
+    absWorkingDir: directory,
     entryPoints: [clientEntry ?? resolve(directory, "client.mjs")],
     bundle: true,
     platform: "browser",

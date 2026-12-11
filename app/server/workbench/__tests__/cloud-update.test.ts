@@ -1,0 +1,63 @@
+import { expect, test } from "bun:test";
+import { createWorkbench } from "../gateway";
+
+test("cloud updates are pinned to the current release and can recover without a native DSH session", async () => {
+  const workspaceId = crypto.randomUUID();
+  const organizationId = crypto.randomUUID();
+  const instanceId = crypto.randomUUID();
+  const digest = "f".repeat(64);
+  let legacy = true, owner = true, dispatched = 0;
+  const cluster = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    expect(request.headers.get("x-mothership-relay-key")).toHaveLength(43);
+    const path = new URL(request.url).pathname;
+    if (path.endsWith("/__mothership/diagnostic")) return Response.json({ dsh: "failed",
+      extensionUpdate: legacy ? undefined : { api: 1, bootstrapApi: 1, dshVersion: "1.0.0", runningSha256: null,
+        selectedSha256: digest, operation: null },
+    });
+    if (path.endsWith("/__mothership/dsh-update")) {
+      dispatched++;
+      const body = await request.json();
+      expect(body.release.sha256).toBe(digest);
+      expect(body.expectedInstanceId).toBe(instanceId);
+      return Response.json({ requestId: body.requestId, targetSha256: digest }, { status: 202 });
+    }
+    return new Response(null, { status: 503 });
+  } });
+  try {
+    const workbench = createWorkbench({
+      identity: { actor: async headers => headers.get("cookie") === "session=owner" ?
+        { userId: "owner", name: "Owner", email: "owner@example.test", platformAdmin: true } : null },
+      workspaces: {
+        ownedTarget: async () => owner ? { instanceId, providerId: "native", memberId: "member",
+          expiresAt: new Date(Date.now() + 60_000) } : null,
+        adminTarget: async () => { throw Error("Should not authorize via adminTarget"); },
+      },
+      cluster: { url: cluster.url, key: "cluster" }, relaySecret: "relay",
+      domain: "localhost", port: 0, secure: true,
+      cloudRelease: { descriptor: { format: 1, bootstrapApi: 1, dshVersion: "1.0.0", sha256: digest, bytes: 10 },
+        consoleOrigin: "https://console.example.test" },
+    });
+    const url = `https://console.example.test/api/organizations/${organizationId}/sandboxes/${workspaceId}/dsh-update`;
+    const input = { requestId: crypto.randomUUID(), expectedInstanceId: instanceId,
+      expectedRunningSha256: null, expectedRecommendedSha256: digest };
+    const call = (body?: unknown, headers: Record<string, string> = {}) => workbench.plugin.handle(new Request(url, {
+      method: body ? "POST" : "GET", headers: { "Cookie": "session=owner", "Origin": "https://console.example.test",
+        "Content-Type": "application/json", ...headers },
+      body: body ? JSON.stringify(body) : undefined,
+    }));
+    expect((await (await call()).json()).capability).toBe("legacy");
+    expect((await call(input)).status).toBe(409);
+    legacy = false;
+    expect(await (await call()).json()).toMatchObject({ dsh: "failed", recoveryAllowed: true, recommendedSha256: digest });
+    expect((await call(input, { Origin: "https://other.example.test" })).status).toBe(403);
+    expect((await call({ ...input, expectedRecommendedSha256: "f123f1" })).status).toBe(400);
+    expect((await call({ ...input, expectedRecommendedSha256: "b".repeat(64) })).status).toBe(409);
+    expect((await call({ ...input, expectedInstanceId: crypto.randomUUID() })).status).toBe(409);
+    expect(dispatched).toBe(0);
+    expect((await call(input)).status).toBe(202);
+    expect(dispatched).toBe(1);
+    owner = false;
+    expect((await call(input)).status).toBe(404);
+    expect(dispatched).toBe(1);
+  } finally { await cluster.stop(true); }
+});
