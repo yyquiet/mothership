@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -70,42 +69,6 @@ export async function readManifest(origin, credential, signal, local = false) {
   }
   return { manifest, digest: createHash("sha256").update(content).digest("hex") };
 }
-
-/** Creates the appearance overlay and, when configured, enterprise resource synchronization. */
-export async function prepareManaged(origin, credential, consoleUrl, appearance = true) {
-  const resources = Boolean(origin || credential);
-  if (resources && (!origin || !credential)) throw new Error("Incomplete Mothership runtime configuration");
-  let consoleOrigin;
-  if (appearance && consoleUrl) {
-    try {
-      const url = new URL(consoleUrl);
-      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error();
-      consoleOrigin = url.origin;
-    } catch { throw new Error("Invalid Mothership console URL"); }
-  }
-  const root = await mkdtemp(join(tmpdir(), "mothership-dsh-"));
-  const overlay = join(root, "managed.patch.yml");
-  const status = resources ? join(root, "status.json") : undefined;
-  try {
-    await mkdir(join(root, "skills"));
-    await writeFile(overlay, JSON.stringify([
-      { insert: [
-        ...(appearance ? [{ id: "mothership-appearance", name: "/opt/mothership/appearance/host.mjs", config: consoleOrigin ? { consoleUrl: consoleOrigin } : {} }] : []),
-        ...(resources ? [{ id: "mothership-managed-resources", name: "/opt/mothership/runtime-sync.mjs", config: { root } }] : []),
-        ...(resources ? [{ id: "mothership-resource-viewer", name: "/opt/mothership/resources/host.mjs" }] : []),
-        ...(resources ? [{ id: "mothership-plugin-market", name: "/opt/mothership/plugins/host.mjs" }] : []),
-      ] },
-      // Platform identity owns managed workspaces; native Settings supplies its own fallback launcher.
-      { id: "ui-settings-account", disabled: true },
-      { id: "ui-account-notifications", disabled: true },
-    ]), { mode: 0o400 });
-    return { root, overlay, status };
-  } catch (error) {
-    await discardManaged(root);
-    throw error;
-  }
-}
-
 function artifactPath(path) {
   if (typeof path !== "string" || !path || Buffer.byteLength(path) > 1024 || /[\x00-\x1f\x7f\\:*?"<>|]/.test(path) ||
       Buffer.from(path, "utf8").toString("utf8") !== path ||
@@ -221,9 +184,4 @@ export async function installSkill(root, row, origin, credential) {
     catch (error) { if (error?.code === "ENOENT") return; throw error; }
     await rm(retired, { recursive: true, force: true });
   } };
-}
-
-/** Removes the ended DSH process's working directory. */
-export async function discardManaged(root) {
-  await rm(root, { recursive: true, force: true });
 }

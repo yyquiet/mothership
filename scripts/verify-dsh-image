@@ -15,12 +15,19 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 network=$(docker network create --label "mothership.qa.owner=$owner" --internal "$owner")
+bootstrap_api=$(docker image inspect --format '{{index .Config.Labels "io.mothership.dsh.bootstrap-api"}}' "$image")
+case "$bootstrap_api" in
+  1) probe=--base-catalog ;;
+  ''|'<no value>') probe=--catalog ;;
+  *) echo "Unsupported DSH bootstrap API: $bootstrap_api" >&2; exit 1 ;;
+esac
 container=$(docker create --label "mothership.qa.owner=$owner" --user 1000:1000 --cap-drop ALL \
   --network "$network" --dns 127.0.0.1 --entrypoint node \
-  -v "$PWD/packages/dsh-integration/__tests__:/probe:ro" "$image" \
-  --experimental-import-meta-resolve /probe/runtime-plugin-manager.mjs --catalog)
+  -v "$PWD/packages/dsh-integration/__tests__:/probe:ro" \
+  -v "$PWD/packages/dsh-integration/plugin-image-catalog.json:/catalog.json:ro" "$image" \
+  --experimental-import-meta-resolve /probe/runtime-plugin-manager.mjs "$probe")
 docker start -a "$container" > "$scratch/catalog.json"
-if ! cmp -s "$scratch/catalog.json" packages/dsh-integration/plugin-image-catalog.json; then
+if [ "$probe" = --catalog ] && ! cmp -s "$scratch/catalog.json" packages/dsh-integration/plugin-image-catalog.json; then
   echo "DSH image capabilities differ from the reviewed plugin-image-catalog.json; review the image or catalog before deployment." >&2
   exit 1
 fi

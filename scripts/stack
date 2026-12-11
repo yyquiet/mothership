@@ -16,6 +16,13 @@ configure() {
 case "$action" in
   init) shift; configure "$@" ;;
   configure) configure --update ;;
+  build-dsh-release)
+    release_dir=${2:-data/cloud-dsh-release}
+    case "$release_dir" in /*) ;; *) release_dir="$PWD/$release_dir" ;; esac
+    test ! -e "$release_dir" || { echo 'Choose a new release output directory' >&2; exit 1; }
+    docker build --target cloud-release --output "type=local,dest=$release_dir" .
+    printf 'Cloud DSH release: %s\n' "$release_dir"
+    ;;
   up)
     if [ "$mode" != deps ] && [ "$mode" != all ]; then echo 'Use up deps or up all' >&2; exit 1; fi
     compose config --quiet
@@ -23,10 +30,23 @@ case "$action" in
     # Read a single non-secret value without evaluating operator-owned env as shell code.
     dsh_image=$(sed -n "s/^DSH_IMAGE='\([^']*\)'$/\1/p" "$STACK_ENV")
     test -n "$dsh_image"
-    if [ "${DSH_BUILD:-${STACK_BUILD:-true}}" = true ]; then
-      docker build -t "$dsh_image" -f packages/dsh-integration/image/Dockerfile .
-    else
-      docker image inspect "$dsh_image" >/dev/null
+    case "$dsh_image" in
+      mothership-dsh:cloud-base-*) dsh_target=cloud-base ;;
+      *) dsh_target=legacy ;;
+    esac
+    case "${DSH_BUILD_TARGET:-$dsh_target}" in
+      cloud-base|legacy) dsh_target=${DSH_BUILD_TARGET:-$dsh_target} ;;
+      *) echo 'DSH_BUILD_TARGET must be cloud-base or legacy' >&2; exit 1 ;;
+    esac
+    dsh_build=${DSH_BUILD:-auto}
+    if [ "$dsh_build" = auto ] && [ "${STACK_BUILD:-true}" = false ]; then dsh_build=false; fi
+    case "$dsh_build" in
+      auto) docker image inspect "$dsh_image" >/dev/null 2>&1 || dsh_build=true ;;
+      true|false) ;;
+      *) echo 'DSH_BUILD must be auto, true or false' >&2; exit 1 ;;
+    esac
+    if [ "$dsh_build" = true ]; then
+      docker build --target "$dsh_target" -t "$dsh_image" -f packages/dsh-integration/image/Dockerfile .
     fi
     verified_dsh=$(docker image inspect --format "{{.Id}}" "$dsh_image")
     scripts/verify-dsh-image "$verified_dsh"
@@ -57,5 +77,5 @@ case "$action" in
   status) compose ps -a ;;
   stop) compose stop ;;
   logs) compose logs --tail=100 -f ;;
-  *) echo 'Usage: scripts/stack init | configure | up [all|deps] | verify-persistence | status [all|deps] | stop [all|deps] | logs [all|deps]' ;;
+  *) echo 'Usage: scripts/stack init | configure | up [all|deps] | build-dsh-release [output-directory] | verify-persistence | status [all|deps] | stop [all|deps] | logs [all|deps]' ;;
 esac

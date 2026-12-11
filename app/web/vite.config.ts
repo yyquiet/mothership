@@ -14,6 +14,7 @@ export default defineConfig({
     proxy: {
       "^/api/local-workbenches/v1/(control$|data/)": { target: workbenchTarget.origin, ws: true },
       "/downloads/local-workbench/": apiTarget,
+      "/downloads/cloud-dsh/": apiTarget,
       "/api": apiTarget,
       "/health": apiTarget,
     },

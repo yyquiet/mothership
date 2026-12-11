@@ -118,6 +118,7 @@ html[data-mothership-appearance] [data-slot="sidebar.brand.name"] { color: var(-
 .ms-dsh-restart:disabled, .ms-dsh-restart-actions button:disabled { opacity: .55; cursor: default; }
 .ms-dsh-restart-dialog { box-sizing: border-box; width: min(360px, calc(100vw - 32px)); margin: auto; padding: 20px; border: 1px solid var(--ms-border); border-radius: 12px; background: var(--ms-surface); color: var(--ms-ink); font: 14px/1.5 var(--ms-font); }
 .ms-dsh-restart-dialog p { margin: 10px 0; overflow-wrap: anywhere; }
+.ms-dsh-restart-progress { height: 4px; margin-top: 16px; border-radius: 4px; background: repeating-linear-gradient(100deg, var(--ms-brand) 0 10px, var(--ms-subtle) 10px 20px); }
 .ms-dsh-restart-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .ms-dsh-restart-actions button { padding: 6px 12px; border: 1px solid var(--ms-border); border-radius: 8px; background: var(--ms-surface); color: var(--ms-ink); cursor: pointer; }
 .ms-dsh-restart-actions button:nth-child(2) { background: var(--ms-brand); color: var(--ms-on-brand); }

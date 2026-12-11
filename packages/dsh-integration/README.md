@@ -1,6 +1,15 @@
 # DSH 工作台镜像
 
-默认镜像 `mothership-dsh:0.1.0` 使用原生 DSH Web 0.2.2-rc.5。DSH 在沙盒内监听 loopback，3080 由认证中继监听。中继持有 DSH 启动令牌和内部 Web 会话；浏览器只获得 Mothership 工作台会话。OpenSandbox 创建时使用显式命令 `["node","/opt/mothership/bootstrap.mjs"]`。
+新部署的默认底座 `mothership-dsh:cloud-base-1` 使用原生 DSH Web 0.2.2-rc.5。DSH 在沙盒内监听 loopback，3080 由认证中继监听。中继持有 DSH 启动令牌和内部 Web 会话；浏览器只获得 Mothership 工作台会话。OpenSandbox 创建时使用显式命令 `["node","/opt/mothership/bootstrap.mjs"]`。
+
+控制层镜像随源码构建当前云端扩展包。云端启动器从固定制品路由按完整 SHA-256 下载并校验，再生成临时启动配置。用户可以在「我的工作台」或 DSH 的重启确认框发起更新。只有 DSH 子进程重启，原容器与其文件均保留。使用旧底座的工作台继续加载镜像内置扩展。要升级原生 DSH、系统和启动器，需要发布新的底座。
+
+源码开发时如需使用新底座，构建输出到一个新的目录，然后以绝对路径配置控制层的本地制品目录。生产控制层镜像自动包含同一构建阶段的制品。
+
+```sh
+./scripts/stack build-dsh-release data/cloud-dsh-release
+MOTHERSHIP_DSH_RELEASE_DIR="$PWD/data/cloud-dsh-release" ./scripts/dev
+```
 
 工作台网关、Cluster 和中继的 WebSocket 单条消息及发送排队阈值统一为 100 MiB，与原生 DSH 使用的 ws 默认消息预算一致。阈值按连接按需占用内存，不预分配；Bun 的发送排队量可能达到阈值加一条消息。超过消息或排队边界仍会断开连接，历史分页继续使用原生规则。更新中继需要重建镜像并让已有实例加载新代码。
 
@@ -20,7 +29,7 @@ bun app/web/src/__tests__/workbench-reconnect.browser.mjs
 ```
 
 ```sh
-docker build -t mothership-dsh:0.1.0 -f packages/dsh-integration/image/Dockerfile .
+docker build --target legacy -t mothership-dsh:0.1.0 -f packages/dsh-integration/image/Dockerfile .
 docker run --rm --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__/runtime-hot-sync.mjs:/probe.mjs:ro" \
   mothership-dsh:0.1.0 /probe.mjs
@@ -68,7 +77,7 @@ docker run --rm --network none --entrypoint node \
 在独立 Docker 内部网络运行探针。`--network none` 只有 loopback，relay 会因缺少非 loopback IPv4 无法启动。内部网络保留容器 IPv4，探针检查无 IPv4 和 IPv6 默认路由，并确认系统拒绝到网络外的 IPv4 连接。所有插件操作使用临时 `DSH_HOME` 下的原生 `web` profile，无需模型或网关凭据。
 
 ```sh
-docker build -t mothership-dsh:plugins-compat -f packages/dsh-integration/image/Dockerfile . && (
+docker build --target legacy -t mothership-dsh:plugins-compat -f packages/dsh-integration/image/Dockerfile . && (
   network="mothership-dsh-plugins-compat-$$"
   docker network create --internal "$network" >/dev/null || exit
   trap 'docker network rm "$network" >/dev/null' EXIT
@@ -212,7 +221,7 @@ docker run --rm --entrypoint node \
 本地交互验证：
 
 ```sh
-docker build -t mothership-dsh:resources-dev -f packages/dsh-integration/image/Dockerfile .
+docker build --target legacy -t mothership-dsh:resources-dev -f packages/dsh-integration/image/Dockerfile .
 bun app/server/workbench/__tests__/resource-viewer.preview.ts
 ```
 

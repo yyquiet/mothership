@@ -11,6 +11,7 @@ import { useWorkbenchCatalog } from "./local-workbench-api";
 import { LocalWorkbenchList } from "./local-workbenches";
 import { WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
 import type { SetupIntent } from "./local-workbench-setup";
+import { useCloudDshUpdate } from "./cloud-dsh-update";
 
 function cloudCardStatus(item: Workspace | null | undefined, loading: boolean, unavailable: boolean): WorkbenchCardStatus {
   if (loading) return { tone: "info", label: "正在加载", detail: "正在获取云端工作台状态。" };
@@ -128,6 +129,8 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     } });
   }
   const item = denied || membershipRequired ? null : workspace.data;
+  const update = useCloudDshUpdate(api, item?.state === "ready" && !item.operation && !item.retained && !item.error && !expired(item)
+    ? base + "/" + item.id + "/dsh-update" : undefined, item?.updatedAt);
   useEffect(() => {
     if (!reconnect || localReconnect || membershipRequired || reconnectAttempted.current || !workspace.isSuccess || denied) return;
     reconnectAttempted.current = true;
@@ -191,8 +194,16 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
       return localEnabled ? null : <Alert type="error" title={item.error}/>;
     const start = enterAfterStart ? enter : () => command.mutate({ id: item.id, signal: access.current.signal });
     if (item.retained && !item.operation) return <Button type="primary" onClick={start}>恢复工作台</Button>;
-    if (item.state === "ready" && !item.operation)
-      return <Button type="primary" icon={localEnabled ? undefined : <ExportOutlined aria-hidden="true"/>} iconPlacement="end" onClick={enter}>打开 DSH 工作台</Button>;
+    if (item.state === "ready" && !item.operation) {
+      if (update.failed) return update.canRecover
+        ? <Button type="primary" onClick={update.recover} loading={update.pending}>重新检查并启动</Button>
+        : null;
+      const open = <Button type="primary" disabled={update.starting || update.restarting} icon={localEnabled ? undefined : <ExportOutlined aria-hidden="true"/>}
+        iconPlacement="end" onClick={enter}>打开 DSH 工作台</Button>;
+      if (!update.hasUpdate) return open;
+      const apply = <Button disabled={update.pending} onClick={update.confirm}>更新并重启</Button>;
+      return localEnabled ? <>{open}{apply}</> : <Space wrap size={10}>{open}{apply}</Space>;
+    }
     if (item.operation === "start" || item.state === "starting") return <>{!localEnabled && <Alert type="info" title="正在准备工作台"/>}
       {enterAfterStart && !target && <Button type="primary" icon={localEnabled ? undefined : <ExportOutlined aria-hidden="true"/>} iconPlacement="end" onClick={enter}>打开 DSH 工作台</Button>}</>;
     if (item.state === "stopping") return localEnabled ? null : <Alert type="info" title="工作台正在停止"/>;
@@ -205,18 +216,24 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     {warning && !localEnabled && <Alert type="warning" title={item?.error}/>}
     {!membershipRequired && !(assignmentAbsent && !issue) && (denied || issue || workspace.error) &&
       <Alert type="error" title={denied?.message || issue || workspace.error?.message}/>}
+    {update.feedback}
   </>;
+  const cloudStatus: WorkbenchCardStatus = update.failed
+    ? { tone: "error", label: "启动失败", detail: "" }
+    : update.starting || update.restarting ? { tone: "info", label: update.restarting ? "正在重启" : "正在准备", detail: "" }
+      : cloudCardStatus(item, workspace.isPending, !assignmentAbsent && !!(denied || workspace.error));
   return <div className="workbench-stack">
     {localEnabled && <PageHeader title="我的工作台" extra={<Button type="primary"
       onClick={() => setSetup({ kind: "create" })}>连接本地 DSH</Button>}/>}
     <div className="workbench-grid">
       {localEnabled ? <WorkbenchCard source="cloud" name="云端工作台"
-        status={cloudCardStatus(item, workspace.isPending, !assignmentAbsent && !!(denied || workspace.error))}
+        status={cloudStatus}
         actions={content()}>{feedback}</WorkbenchCard>
         : <Card title="我的工作台" className="workbench"><Space orientation="vertical">{feedback}{content()}</Space></Card>}
       {!membershipRequired && (localEnabled || catalog.error || localReconnect) && <LocalWorkbenchList base={localBase} api={api} catalog={catalog}
         intent={setup} setIntent={setSetup} reconnect={localReconnect}/>}
     </div>
     <WorkbenchModelQuota api={api} extra={<Link to="/model-usage">查看我的用量</Link>}/>
+    {update.dialog}
   </div>;
 }

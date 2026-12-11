@@ -50,6 +50,8 @@ export function createCluster(options: {
   relaySecret: string;
   leaseSeconds?: number;
   resourceOrigin?: URL;
+  /** Immutable initial release hint and a separately configured sandbox-reachable download origin. */
+  cloudRelease?: { origin: URL; descriptor: { format: 1; sha256: string; bytes: number; bootstrapApi: number; dshVersion: string } };
   /** Public console origin; never the internal enterprise API endpoint. */
   consoleOrigin?: URL;
 }): Cluster {
@@ -104,6 +106,11 @@ export function createCluster(options: {
             environment: {
               MOTHERSHIP_RELAY_KEY: relayKey(options.relaySecret, instanceId),
               ...(options.consoleOrigin ? { MOTHERSHIP_CONSOLE_URL: options.consoleOrigin.origin } : {}),
+              ...(options.cloudRelease ? {
+                MOTHERSHIP_DSH_RELEASE_ORIGIN: options.cloudRelease.origin.origin,
+                MOTHERSHIP_DSH_INITIAL_RELEASE: JSON.stringify(options.cloudRelease.descriptor),
+                MOTHERSHIP_DSH_INSTANCE_ID: instanceId,
+              } : {}),
               ...(options.resourceOrigin
                 ? {
                     MOTHERSHIP_RESOURCE_ORIGIN: options.resourceOrigin.origin,

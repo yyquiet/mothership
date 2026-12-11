@@ -73,12 +73,12 @@ export function sandboxConfig() {
 }
 
 /** Validates an explicitly configured runtime origin reachable from sandboxes. */
-export function runtimeOrigin() {
-  const raw = process.env.MOTHERSHIP_RESOURCE_ORIGIN;
+export function runtimeOrigin(key: "MOTHERSHIP_RESOURCE_ORIGIN" | "MOTHERSHIP_DSH_RELEASE_ORIGIN" = "MOTHERSHIP_RESOURCE_ORIGIN") {
+  const raw = process.env[key];
   if (!raw) return undefined;
   const url = new URL(raw);
   if ((url.protocol !== "https:" && !(url.protocol === "http:" && process.env.MOTHERSHIP_INTERNAL_HTTP === "true")) ||
-    url.username || url.password || url.pathname !== "/" || url.search || url.hash) throw new Error("Invalid MOTHERSHIP_RESOURCE_ORIGIN");
+    url.username || url.password || url.pathname !== "/" || url.search || url.hash) throw new Error("Invalid " + key);
   return url;
 }
 

@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./contracts": "./contracts.ts",
+    "./cloud-release-build": "./image/build/cloud-release.mjs",
     "./plugin-compatibility": "./plugin-compatibility.ts"
   },
   "devDependencies": {
@@ -21,6 +22,7 @@
     "@mothership/skills": "workspace:*",
     "@mothership/publications": "workspace:*",
     "drizzle-orm": "0.45.2",
-    "elysia": "1.4.28"
+    "elysia": "1.4.28",
+    "tar-stream": "3.3.0"
   }
 }

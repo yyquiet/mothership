@@ -3,17 +3,21 @@ import type { Actor } from "@mothership/identity";
 import { createDshResourceViewer } from "@mothership/dsh-integration";
 import type { ResourceScope } from "@mothership/publications";
 import { createWorkbench } from "../gateway";
-import { dshResourceBindingHeader, dshWorkbenchRestartPath } from "@mothership/dsh-integration/contracts";
+import { dshResourceBindingHeader, dshWorkbenchRestartPath, dshWorkbenchUpdatePath } from "@mothership/dsh-integration/contracts";
 
 type Context = { actor: Actor; scope: ResourceScope; workspaceId: string };
 
 /** Uses real HTTP handoff cookies while keeping the external Cluster behind a local fixture. */
-async function fixture(viewer?: (request: Request, context: Context) => Promise<Response>, restartDsh?: () => Promise<Response>) {
+async function fixture(viewer?: (request: Request, context: Context) => Promise<Response>, restartDsh?: () => Promise<Response>,
+  cloudRelease?: NonNullable<Parameters<typeof createWorkbench>[0]["cloudRelease"]>) {
   const workspaceId = crypto.randomUUID(), organizationId = crypto.randomUUID(), memberId = crypto.randomUUID();
   let revoked = false, identityDown = false, restarting = false, instanceId = crypto.randomUUID();
   const cluster = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname.endsWith("/__mothership/ready")) return new Response(null, { status: 204 });
     if (new URL(request.url).pathname.endsWith("/__mothership/restart") && request.method === "POST" && restartDsh) return restartDsh();
+    if (new URL(request.url).pathname.endsWith("/__mothership/diagnostic") && cloudRelease)
+      return Response.json({ dsh: "ready", extensionUpdate: { api: 1, bootstrapApi: 1, dshVersion: "1.0.0",
+        runningSha256: "a".repeat(64), selectedSha256: "a".repeat(64), operation: null } });
     // Resource viewing must not wait for an upstream DSH login exchange.
     return new Response("DSH session unavailable", { status: 503 });
   } });
@@ -34,7 +38,7 @@ async function fixture(viewer?: (request: Request, context: Context) => Promise<
       adminTarget: async () => { throw new Error("Not used"); },
     },
     cluster: { url: cluster.url, key: "cluster-private" }, port, domain: "localhost", secure: false,
-    relaySecret: "resource-viewer-browser-test", viewer,
+    relaySecret: "resource-viewer-browser-test", viewer, cloudRelease,
   });
   const server = workbench.start({ hostname: "127.0.0.1", port });
   const connect = await workbench.plugin.handle(new Request(`http://localhost/api/organizations/${organizationId}/sandboxes/${workspaceId}/connect`, {
@@ -69,6 +73,21 @@ test("resource queries use the handoff identity and do not require DSH relay aut
   expect(response.headers.get("set-cookie")).toBeNull();
   const forged = await app.request(undefined, { headers: { Cookie: "identity=another-account", Authorization: "Bearer sandbox-runtime" } });
   expect(forged.status).toBe(401);
+});
+
+test("native update checks require the exact live workbench binding even if DSH login is unavailable", async () => {
+  const digest = "f".repeat(64);
+  await using app = await fixture(async () => Response.json({}), undefined, {
+    consoleOrigin: "http://localhost", descriptor: { format: 1, bootstrapApi: 1, dshVersion: "1.0.0", sha256: digest, bytes: 42 },
+  });
+  const tag = (await app.request("/_mothership/resources/account")).headers.get(dshResourceBindingHeader)!;
+  expect((await app.request(dshWorkbenchUpdatePath)).status).toBe(401);
+  const update = () => app.request(dshWorkbenchUpdatePath, { headers: { [dshResourceBindingHeader]: tag } });
+  const response = await update();
+  expect(response.headers.get(dshResourceBindingHeader)).toBe(tag);
+  expect(await response.json()).toMatchObject({ capability: "supported", compatible: true, recommendedSha256: digest });
+  app.replaceInstance();
+  expect((await update()).status).toBe(401);
 });
 
 test("a reserved viewer path is never forwarded when the viewer is not configured", async () => {

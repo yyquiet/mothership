@@ -159,3 +159,45 @@ export function workbenchReconnectUrl(consoleUrl: string, context: Omit<Workbenc
   }
   return url.href;
 }
+
+/** Member update command on the authenticated DSH browser origin. */
+export const dshWorkbenchUpdatePath = "/_mothership/dsh-update";
+
+/** Byte identity and compatibility checks for the deployment's complete extension bundle. */
+export type DshReleaseDescriptor = {
+  format: 1;
+  sha256: string;
+  bytes: number;
+  bootstrapApi: number;
+  dshVersion: string;
+};
+
+/** A confirmation bound to the exact instance and the two digests shown in the UI. */
+export type DshUpdateRequest = {
+  requestId: string;
+  expectedInstanceId: string;
+  expectedRunningSha256: string | null;
+  expectedRecommendedSha256: string;
+};
+
+/** Most recent operation reported by the container relay. */
+export type DshUpdateOperation = {
+  requestId: string;
+  targetSha256: string;
+  phase: "preparing" | "restarting" | "ready" | "failed";
+  errorCode: string | null;
+};
+
+/** Member-visible DSH state, independent of the sandbox lifecycle. */
+export type DshUpdateStatus = {
+  workspaceId: string;
+  instanceId: string;
+  capability: "supported" | "legacy";
+  dsh: "ready" | "starting" | "failed";
+  runningSha256: string | null;
+  selectedSha256: string | null;
+  recommendedSha256: string;
+  compatible: boolean;
+  operation: DshUpdateOperation | null;
+  recoveryAllowed: boolean;
+};

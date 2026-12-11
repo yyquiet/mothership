@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim AS appearance
+FROM node:24.23.0-bookworm-slim AS appearance
 WORKDIR /build
 RUN npm install --no-save esbuild@0.25.12
 COPY packages/ui/package.json /build/node_modules/@mothership/ui/package.json
@@ -23,16 +23,27 @@ COPY packages/dsh-integration/image/plugin-git.mjs packages/dsh-integration/imag
 COPY packages/dsh-integration/image/plugins /build/packages/dsh-integration/image/plugins/
 RUN node packages/dsh-integration/image/plugins/build.mjs /opt/mothership/plugins
 
-FROM node:24-bookworm-slim
+FROM node:24.23.0-bookworm-slim AS native
+COPY packages/dsh-integration/plugin-image-catalog.json /tmp/plugin-image-catalog.json
 # Plugin Manager invokes pnpm directly, including for local tarballs.
-RUN npm install --global @deepseek-ai/dsh@0.2.2-rc.5 pnpm@11.28.5 \
- && npm install --prefix /opt/mothership --omit=dev ws@8.21.0 \
- && mkdir -p /data/home /data/workspace && chown -R node:node /data
+# Resolve native transitive ranges against the reviewed build snapshot.
+RUN version="$(node -p "require('/tmp/plugin-image-catalog.json').dshVersion")" \
+ && npm install --global --before=2026-12-04T08:58:06Z "@deepseek-ai/dsh@$version" pnpm@11.28.5 \
+ && npm install --prefix /opt/mothership --omit=dev ws@8.21.0 tar-stream@3.3.0 \
+ && mkdir -p /data/home /data/workspace && chown -R node:node /data \
+ && modules="$(npm root -g)/@deepseek-ai/dsh/node_modules" \
+ && ln -s "$modules/@deepseek-ai" /opt/mothership/node_modules/@deepseek-ai \
+ && ln -s "$modules/@earendil-works" /opt/mothership/node_modules/@earendil-works
+ENV DSH_HOME=/data/home DSH_AGENTS_HOME=/data/agents
+WORKDIR /opt/mothership
+USER root
+EXPOSE 3080
+ENTRYPOINT ["node", "/opt/mothership/bootstrap.mjs"]
+
+FROM native AS legacy
 # The released adapter exposes PiAiAdapter; compile its shipped profile resolver
 # against the same installed DSH packages rather than duplicating its model defaults.
 RUN modules="$(npm root -g)/@deepseek-ai/dsh/node_modules" \
- && ln -s "$modules/@deepseek-ai" /opt/mothership/node_modules/@deepseek-ai \
- && ln -s "$modules/@earendil-works" /opt/mothership/node_modules/@earendil-works \
  && npm exec --yes --package esbuild@0.25.12 -- esbuild \
       "$modules/@deepseek-ai/dsh-llm-pi-ai/src/config.ts" --bundle --packages=external \
       --platform=node --format=esm --outfile=/opt/mothership/pi-ai-config.mjs
@@ -41,8 +52,10 @@ COPY packages/dsh-integration/image/skills /opt/mothership/skills
 COPY --from=appearance /opt/mothership/appearance /opt/mothership/appearance
 COPY --from=appearance /opt/mothership/resources /opt/mothership/resources
 COPY --from=appearance /opt/mothership/plugins /opt/mothership/plugins
-ENV DSH_HOME=/data/home DSH_AGENTS_HOME=/data/agents
-WORKDIR /opt/mothership
-USER root
-EXPOSE 3080
-ENTRYPOINT ["node", "/opt/mothership/bootstrap.mjs"]
+
+FROM native AS cloud-base
+LABEL io.mothership.dsh.bootstrap-api="1"
+COPY packages/dsh-integration/image/bootstrap.mjs packages/dsh-integration/image/relay.mjs \
+  packages/dsh-integration/image/managed-overlay.mjs packages/dsh-integration/image/plugin-query.mjs \
+  packages/dsh-integration/image/web-session.mjs /opt/mothership/
+COPY packages/dsh-integration/image/cloud-*.mjs /opt/mothership/

@@ -45,6 +45,13 @@ bun run dev:stack
 
 `dev:stack` 会加载生成的 `deploy/app.env`，先运行数据库迁移和管理员初始化，再启动 API watcher 和 Vite。打开 `http://localhost:5173`（改过端口就用自己的 `WEB_PORT`），用私有配置中的 `ADMIN_EMAIL` 和 `ADMIN_PASSWORD` 登录。
 
+使用默认的 `mothership-dsh:cloud-base-1` 底座调试工作台时，先生成扩展包，再将其绝对路径传给开发进程。修改扩展代码后输出到新目录，并用新的路径重新启动控制层。
+
+```sh
+./scripts/stack build-dsh-release data/cloud-dsh-release
+MOTHERSHIP_DSH_RELEASE_DIR="$PWD/data/cloud-dsh-release" bun run dev:stack
+```
+
 要测试 DSH 模型对话，先创建组织，在「模型网关」添加模型、测试、启用并授权组织，再给测试账号设置非零预算、分配工作台。只调试控制台页面时，可直接开始开发。
 
 ## 日常开发

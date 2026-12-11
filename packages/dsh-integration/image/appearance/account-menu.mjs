@@ -53,5 +53,5 @@ export function AccountMenu({ account, wide, consoleUrl, connection }) {
         glyph("console"), "打开控制台", glyph("external", "ms-dsh-end-icon")),
       h("button", { type: "button", className: "ms-dsh-restart", disabled: !identity?.binding || connectionState !== "connected",
         onClick: () => { popup.current.hidePopover(); setTarget(identity); } }, glyph("restart"), "重启 DSH")),
-    target && h(RestartDialog, { target, onClose: () => { setTarget(null); trigger.current?.focus(); } }));
+    target && h(RestartDialog, { target, consoleUrl, onClose: () => { setTarget(null); trigger.current?.focus(); } }));
 }

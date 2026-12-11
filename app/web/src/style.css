@@ -93,6 +93,8 @@
 .workbench-card-detail { margin: 0; color: var(--ms-muted); line-height: 1.55; overflow-wrap: anywhere; }
 .workbench-card-feedback { display: grid; gap: 8px; margin-top: 12px; }
 .workbench-card-feedback:empty { display: none; }
+.workbench-update-note { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 0; color: var(--ms-brand); }
+.workbench-update-note code { white-space: nowrap; }
 .workbench-card-actions { margin-top: auto; padding-top: 20px; flex-wrap: wrap; }
 .workbench-card-actions .ant-btn-link { padding-inline: 3px; }
 

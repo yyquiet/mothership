@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
-import { discardManaged, prepareManaged } from "../../../packages/dsh-integration/image/managed.mjs";
-import { tokens } from "../../../packages/dsh-integration/image/appearance/palette.mjs";
+import { discardManagedOverlay as discardManaged, prepareManagedOverlay } from "../image/managed-overlay.mjs";
+import { tokens } from "../image/appearance/palette.mjs";
+
+const prepareManaged = (origin, credential, consoleUrl, appearance = true) =>
+  prepareManagedOverlay({ origin, credential, consoleUrl, appearance });
 
 /** Relative luminance for the opaque shared palette, independent of theme mapping. */
 function luminance(hex) {

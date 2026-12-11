@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "bootstrapApi": 1,
+  "entries": [
+    { "id": "mothership-appearance", "path": "appearance/host.mjs", "when": "appearance", "config": "consoleOrigin" },
+    { "id": "mothership-managed-resources", "path": "runtime-sync.mjs", "when": "resources", "config": "runtimeRoot" },
+    { "id": "mothership-resource-viewer", "path": "resources/host.mjs", "when": "resources", "config": "none" },
+    { "id": "mothership-plugin-market", "path": "plugins/host.mjs", "when": "resources", "config": "none" }
+  ],
+  "disabledNativeIds": ["ui-settings-account", "ui-account-notifications"]
+}

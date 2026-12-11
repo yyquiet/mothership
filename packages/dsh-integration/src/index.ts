@@ -1,4 +1,6 @@
 import type { ResourceAccess } from "@mothership/publications";
+import { createCloudDshReleaseRoutes } from "./routes/cloud-release";
+import { readCloudDshRelease } from "./services/cloud-release";
 import { createManifestRoutes } from "./routes/manifest";
 import { createResourceViewerRoutes } from "./routes/resource-viewer";
 import { createManifestService, type ManifestSources } from "./services/manifest";
@@ -23,4 +25,10 @@ export function createDshIntegration({ access, ...sources }: ManifestSources & {
 /** Assembles the resource viewer invoked with the gateway's verified browser context. */
 export function createDshResourceViewer(sources: DshViewerSources) {
   return createResourceViewerRoutes(createResourceViewerService(sources));
+}
+
+/** Loads the sealed release and assembles its download route. */
+export async function createCloudDshRelease(directory: string) {
+  const release = await readCloudDshRelease(directory);
+  return { descriptor: release.descriptor, routes: createCloudDshReleaseRoutes(release) };
 }

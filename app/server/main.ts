@@ -1,4 +1,4 @@
-import { createDshIntegration, createDshResourcePreferences, createDshResourceViewer } from "@mothership/dsh-integration";
+import { createCloudDshRelease, createDshIntegration, createDshResourcePreferences, createDshResourceViewer } from "@mothership/dsh-integration";
 import { createAgentsModule } from "@mothership/agents";
 import { createMcpModule } from "@mothership/mcp";
 import { createSkillsModule } from "@mothership/skills";
@@ -56,7 +56,17 @@ const identity = createIdentityModule({ db, secret: BETTER_AUTH_SECRET, baseURL:
 const settings = sandboxConfig();
 const resources = systemResourceConfig();
 const resourceOrigin = runtimeOrigin();
-const sandboxes = settings ? createSandboxesModule({ db, identity, ...settings, cluster: createCluster({ ...settings, relaySecret: BETTER_AUTH_SECRET, resourceOrigin, consoleOrigin: new URL(MOTHERSHIP_URL) }) }) : null;
+const cloudReleaseDir = process.env.MOTHERSHIP_DSH_RELEASE_DIR ??
+  (process.env.NODE_ENV === "production" ? "/app/releases/cloud-dsh/current" : undefined);
+const cloudRelease = settings && domain && cloudReleaseDir ? await createCloudDshRelease(cloudReleaseDir) : undefined;
+const cloudReleaseOrigin = cloudRelease ? runtimeOrigin("MOTHERSHIP_DSH_RELEASE_ORIGIN") ?? resourceOrigin : undefined;
+if (cloudRelease && !cloudReleaseOrigin) {
+  throw new Error("Cloud DSH releases require MOTHERSHIP_DSH_RELEASE_ORIGIN or MOTHERSHIP_RESOURCE_ORIGIN reachable from cloud workbenches");
+}
+const sandboxes = settings ? createSandboxesModule({ db, identity, ...settings, cluster: createCluster({
+  ...settings, relaySecret: BETTER_AUTH_SECRET, resourceOrigin, consoleOrigin: platformOrigin,
+  cloudRelease: cloudRelease && cloudReleaseOrigin ? { origin: cloudReleaseOrigin, descriptor: cloudRelease.descriptor } : undefined,
+}) }) : null;
 if (releases) local = createWorkbenchesModule({
   db, identity, platformOrigin: platformOrigin.origin,
   cloud: sandboxes ? {
@@ -155,6 +165,7 @@ workbench = domain && (local || sandboxes && settings) ? createWorkbench({
   local: local ?? undefined, localPlatformOrigin: local ? platformOrigin : undefined,
   port: Number(process.env.WORKBENCH_PUBLIC_PORT ?? 0), secure: !workbenchHttp,
   relaySecret: BETTER_AUTH_SECRET,
+  cloudRelease: cloudRelease && { descriptor: cloudRelease.descriptor, consoleOrigin: platformOrigin.origin },
   viewer: resourceViewer,
   plugins: {
     browser: plugins.browser, actorSession: identity.actorSession,
@@ -163,7 +174,8 @@ workbench = domain && (local || sandboxes && settings) ? createWorkbench({
 }) : null;
 const app = createApp(identity.plugin, plugins.plugin, models.plugin, skills.plugin, mcp.plugin, knowledge.plugin, agents.plugin, integration, ...(sandboxes ? [sandboxes.plugin] : []),
   ...(knowledgeNative ? [knowledgeNative] : []),
-  ...(workbench ? [workbench.plugin] : []), ...(local && releases ? [local.plugin, releases] : [])).listen({ hostname: process.env.HOST ?? "127.0.0.1", port,
+  ...(workbench ? [workbench.plugin] : []), ...(cloudRelease ? [cloudRelease.routes] : []),
+  ...(local && releases ? [local.plugin, releases] : [])).listen({ hostname: process.env.HOST ?? "127.0.0.1", port,
     maxRequestBodySize: resources.maxRequestBodySize });
 console.info("Mothership listening on %s", app.server?.url);
 const workbenchServer = workbench?.start({ hostname: process.env.HOST ?? "127.0.0.1", port: webPort });
