@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { OrganizationScope, ResourceReferenceList, SystemResourceDrawer } from "@mothership/publications/web";
 import type { ResourceReference } from "@mothership/publications/contracts";
-import { WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { usePermissions, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeDocument, KnowledgeEntry, KnowledgeTextDraft } from "../contracts";
 import type { KnowledgeAction } from "./actions";
 import { DocumentPreview } from "./document-preview";
@@ -25,6 +25,7 @@ export function KnowledgeWorkspace({ api, resourceId, initialTab, hidden, servic
   onClose: () => void; onGrant: (entry: KnowledgeEntry) => void;
   onAction: (entry: KnowledgeEntry, action: KnowledgeAction) => void; onNative: NativeAction;
 }) {
+  const permissions = usePermissions();
   const client = useQueryClient();
   const [tab, setTab] = useState<KnowledgeTab>(initialTab);
   const [child, setChild] = useState<Child>();
@@ -50,13 +51,13 @@ export function KnowledgeWorkspace({ api, resourceId, initialTab, hidden, servic
     <SystemResourceDrawer open={!hidden && !child && !history} title={entry ? knowledgeName(entry) : "知识库"}
       subtitle={entry?.source?.description || "资料与高级配置由 WeKnora 维护"} status={entry && <AccessStatus entry={entry}/>}
       onClose={onClose} dirty={!!query.trim()} actions={entry && <Space size={8} wrap>
-        <Button disabled={!canEdit} onClick={() => setChild({ kind: "basic", entry })}>编辑名称与说明</Button>
-        <Button disabled={nativeDisabled || entry.upstreamStatus !== "ready"} onClick={() => onNative(entry.id)}>在 WeKnora 配置 ↗</Button>
+        {permissions["knowledge.write"] && <Button disabled={!canEdit} onClick={() => setChild({ kind: "basic", entry })}>编辑名称与说明</Button>}
+        {permissions["knowledge.native"] && <Button disabled={nativeDisabled || entry.upstreamStatus !== "ready"} onClick={() => onNative(entry.id)}>在 WeKnora 配置 ↗</Button>}
         <Button loading={detail.isFetching} onClick={() => void client.invalidateQueries({ queryKey: [knowledgePath] })}>刷新</Button>
         <Dropdown trigger={["click"]} menu={{ items: [
-          { key: "enabled", label: entry.enabled ? "停用知识库" : "启用知识库", danger: entry.enabled,
-            disabled: !serviceConfigured || !entry.enabled && (!canWrite || entry.maintenance) },
-          { key: "unlink", label: "解除关联", danger: true, disabled: !serviceConfigured || entry.maintenance },
+          ...(permissions["knowledge.enable"] ? [{ key: "enabled", label: entry.enabled ? "停用知识库" : "启用知识库", danger: entry.enabled,
+            disabled: !serviceConfigured || !entry.enabled && (!canWrite || entry.maintenance) }] : []),
+          ...(permissions["knowledge.write"] ? [{ key: "unlink", label: "解除关联", danger: true, disabled: !serviceConfigured || entry.maintenance }] : []),
           { key: "history", label: "操作记录" },
         ], onClick: ({ key }) => {
           if (key === "history") setHistory(true);
@@ -89,10 +90,10 @@ export function KnowledgeWorkspace({ api, resourceId, initialTab, hidden, servic
           { key: "search", label: "检索测试", children: <KnowledgeSearch api={api} resourceId={resourceId} query={query} onQuery={setQuery} disabledReason={searchDisabled} onOpen={openDocument}/> },
           { key: "access", label: "授权与引用", children: <Space orientation="vertical" size={16} className="ms-full-width">
             <Descriptions bordered size="small" column={1} items={[
-              { key: "scope", label: "组织授权", children: <Space wrap><OrganizationScope api={api} organizationIds={entry.organizationIds}/><Button type="link" size="small" disabled={!serviceConfigured} onClick={() => onGrant(entry)}>修改授权</Button></Space> },
+              { key: "scope", label: "使用授权", children: <Space wrap><OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/>{permissions["knowledge.grant"] && <Button type="link" size="small" disabled={!serviceConfigured} onClick={() => onGrant(entry)}>修改授权</Button>}</Space> },
               { key: "default", label: "默认规则", children: "新资源默认无授权；管理员仍可管理与测试。全部组织包含以后新增的启用组织。" },
-              { key: "status", label: "资源状态", children: <><AccessStatus entry={entry}/>启停与组织授权分别管理。</> },
-              { key: "impact", label: "撤权影响", children: "收窄授权前列出失权组织与受影响的引用，再由管理员确认。" },
+              { key: "status", label: "资源状态", children: <><AccessStatus entry={entry}/>启停与使用授权分别管理。</> },
+              { key: "impact", label: "撤权影响", children: "收窄授权前列出受影响的组织、用户与受影响的引用，再由管理员确认。" },
             ]}/>
             <Typography.Title level={5}>当前引用</Typography.Title>
             {references.isPending ? <Spin/> : references.error ? <Alert type="error" title={references.error.message} action={<Button onClick={() => void references.refetch()}>重试</Button>}/>

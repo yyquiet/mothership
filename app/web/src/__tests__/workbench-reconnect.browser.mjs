@@ -26,7 +26,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   if (path === "/api/account-sessions") return Response.json(signedIn ? [context.userId, other].map(id => ({ ...account(id), id })) : []);
   if (path === "/api/auth/sign-in/email") { signedIn = true; active = context.userId; return Response.json({ ok: true }); }
   if (path.endsWith("/activate")) { active = path.split("/").at(-2); return Response.json({ ok: true }); }
-  if (path === "/api/organizations") return Response.json([{ id: context.organizationId, name: "原组织", active: true, role: "member" }]);
+  if (path === "/api/organizations") return Response.json([{ id: context.organizationId, name: "原组织", active: true, role: "member", permissions: { "workspace.read": "self", "workspace.start": "self", "workspace.open": "self", "workbench.manage": "self" } }]);
   const workspace = () => ({ id: context.workspaceId, state: stopped ? "stopped" : "ready", operation: null,
     retained: false, expiresAt: new Date(Date.now() + 60000).toISOString() });
   if (path.endsWith("/sandboxes/mine")) return Response.json(workspace());

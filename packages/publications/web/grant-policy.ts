@@ -12,3 +12,14 @@ export function lostOrganizationIds(previous: OrganizationIds, next: Organizatio
   if (next === null) return [];
   return (previous ?? known).filter((id) => !next.includes(id));
 }
+
+/** Compare paths independently. Losing even a redundant direct grant changes future access. */
+export function grantChanges(previous: { organizationIds: OrganizationIds; userIds?: string[] }, next: OrganizationIds,
+  users: string[], known: readonly string[]) {
+  const lostUsers = (previous.userIds ?? []).filter(id => !users.includes(id));
+  const lostOrganizations = lostOrganizationIds(previous.organizationIds, next, known);
+  const lostFuture = previous.organizationIds === null && next !== null;
+  const narrowed = lostFuture || lostOrganizations.length > 0 || lostUsers.length > 0;
+  const dirty = narrowed || isScopeReduction(next, previous.organizationIds) || users.some(id => !previous.userIds?.includes(id));
+  return { dirty, narrowed, lostOrganizations, lostUsers, lostFuture };
+}

@@ -1,4 +1,4 @@
-import { WorkDrawer } from "@mothership/ui";
+import { usePermissions, WorkDrawer } from "@mothership/ui";
 import { useState } from "react";
 import { Alert, Button, Descriptions, Input, InputNumber, Modal, Progress, Select, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -68,7 +68,7 @@ function QuotaDecision({ action, api, close }: GatewayPageProps & { action: Quot
       {"account" in action && <>
         <Typography.Text strong>{action.account.name} · {action.account.email}</Typography.Text>
         <Typography.Text>{({ pause: "暂停后该账号无法发起新的企业模型请求。额度和历史消费保留。",
-          resume: "恢复后，该账号可在现有预算和组织授权内调用企业模型。额度不会清零。",
+          resume: "恢复后，该账号可在现有预算和使用授权内调用企业模型。额度不会清零。",
           rotate: "旧访问凭据将失效，正在进行的调用可能中断。账号预算和历史消费保留。",
           retry: "按该账号当前的访问设置重新同步。" })[action.kind]}</Typography.Text>
       </>}
@@ -85,6 +85,7 @@ function QuotaDecision({ action, api, close }: GatewayPageProps & { action: Quot
 
 /** Administer monthly budgets once per platform account across all of its organizations. */
 export function PersonalQuotas({ api }: GatewayPageProps) {
+  const permissions = usePermissions();
   const listing = useQuery({ queryKey: [quotasPath], queryFn: ({ signal }) => api<QuotaList>(quotasPath, "GET", undefined, signal) });
   const [search, setSearch] = useState("");
   const [organizationId, setOrganizationId] = useState<string>();
@@ -103,7 +104,7 @@ export function PersonalQuotas({ api }: GatewayPageProps) {
       <Select allowClear aria-label="按组织筛选配额账号" className="gateway-select" placeholder="全部组织" value={organizationId}
         options={listing.data?.organizations.map(({ id, name }) => ({ value: id, label: name }))}
         onChange={(id) => { setOrganizationId(id); setSelectedIds([]); }}/>
-      {listing.data && <Button onClick={() => ask({ kind: "default", defaultBudget: listing.data.settings.defaultBudget,
+      {listing.data && permissions["budget.update"] && <Button onClick={() => ask({ kind: "default", defaultBudget: listing.data.settings.defaultBudget,
         count: allAccounts.filter((account) => account.configuredBudget === null).length })}>默认预算</Button>}
     </div>
     {listing.error && <Alert type="error" showIcon title="加载个人配额失败" description={listing.error.message}
@@ -111,15 +112,15 @@ export function PersonalQuotas({ api }: GatewayPageProps) {
     {listing.data && <Typography.Text type="secondary">默认月预算 {currency(listing.data.settings.defaultBudget)} · 全平台账号 · {rows.length} 个符合筛选</Typography.Text>}
     {selected.length > 0 && <div className="gateway-toolbar gateway-batch" aria-live="polite">
       <Typography.Text strong>已选 {selected.length} 个账号</Typography.Text>
-      <Button disabled={selected.length > batchLimit} onClick={() => ask({ kind: "budget", accounts: selected })}>批量调整</Button>
-      <Button danger disabled={selected.length > batchLimit} onClick={() => ask({ kind: "reset", accounts: selected })}>批量重置额度</Button>
+      {permissions["budget.update"] && <Button disabled={selected.length > batchLimit} onClick={() => ask({ kind: "budget", accounts: selected })}>批量调整</Button>}
+      {permissions["budget.reset"] && <Button danger disabled={selected.length > batchLimit} onClick={() => ask({ kind: "reset", accounts: selected })}>批量重置额度</Button>}
       <Button type="link" onClick={() => setSelectedIds([])}>取消选择</Button>
     </div>}
     {selected.length > batchLimit && <Alert type="warning" showIcon title={`每次最多操作 ${batchLimit} 个账号，请缩小筛选范围或减少勾选。`}/>}
     <Table<QuotaAccount> rowKey="id" dataSource={rows} loading={listing.isPending} pagination={false} scroll={{ x: 950 }}
-      rowSelection={{ columnWidth: 44, selectedRowKeys: selected.map(({ id }) => id), onChange: (keys) => setSelectedIds(keys.map(String)),
+      rowSelection={permissions["budget.update"] || permissions["budget.reset"] ? { columnWidth: 44, selectedRowKeys: selected.map(({ id }) => id), onChange: (keys) => setSelectedIds(keys.map(String)),
         getTitleCheckboxProps: () => ({ "aria-label": "全选当前筛选结果" }),
-        getCheckboxProps: (account) => ({ "aria-label": `选择 ${account.name}（${account.email}）` }) }}
+        getCheckboxProps: (account) => ({ "aria-label": `选择 ${account.name}（${account.email}）` }) } : undefined}
       locale={{ emptyText: listing.error ? "暂时无法加载" : "暂无匹配的账号" }} columns={[
         { title: "账号", width: 170, render: (_, account) => <><strong>{account.name}</strong><span className="ms-cell-note">{account.email}</span></> },
         { title: "所属组织", width: 160, render: (_, account) => account.organizations.map(({ name }) => name).join("、") || "—" },
@@ -130,10 +131,10 @@ export function PersonalQuotas({ api }: GatewayPageProps) {
         </> },
         { title: "剩余额度", width: 100, render: (_, account) => currency(account.remaining) },
         { title: "访问状态", width: 145, render: (_, account) => <><QuotaAccessTag account={account}/>
-          {account.syncError && <Button type="link" onClick={() => ask({ kind: "retry", account })}>重试同步</Button>}</> },
+          {account.syncError && permissions["budget.update"] && <Button type="link" onClick={() => ask({ kind: "retry", account })}>重试同步</Button>}</> },
         { title: "操作", width: 130, fixed: "right", render: (_, account) => <Space size={8} wrap>
-          <Button type="link" onClick={() => ask({ kind: "budget", accounts: [account] })}>调整</Button>
-          <Button type="link" onClick={() => ask({ kind: "reset", accounts: [account] })}>重置额度</Button>
+          {permissions["budget.update"] && <Button type="link" onClick={() => ask({ kind: "budget", accounts: [account] })}>调整</Button>}
+          {permissions["budget.reset"] && <Button type="link" onClick={() => ask({ kind: "reset", accounts: [account] })}>重置额度</Button>}
           <Button type="link" onClick={() => setDetailsId(account.id)}>详情</Button>
         </Space> },
       ]}/>
@@ -141,7 +142,7 @@ export function PersonalQuotas({ api }: GatewayPageProps) {
     <WorkDrawer footer={null} open={!!details} title={details ? `个人配额 · ${details.name}` : "个人配额"} onClose={() => setDetailsId(undefined)}>
       {details && <div className="gateway-stack">
         {details.syncError && <Alert type="error" showIcon title="访问设置同步失败" description={details.syncError}
-          action={<Button size="small" onClick={() => ask({ kind: "retry", account: details })}>重试同步</Button>}/>}
+          action={permissions["budget.update"] && <Button size="small" onClick={() => ask({ kind: "retry", account: details })}>重试同步</Button>}/>}
         <Descriptions column={1} size="small" items={[
           { key: "email", label: "账号", children: details.email },
           { key: "organizations", label: "所属组织", children: details.organizations.map(({ name }) => name).join("、") || "—" },
@@ -154,8 +155,8 @@ export function PersonalQuotas({ api }: GatewayPageProps) {
           { key: "reset", label: "下次自动重置", children: `${gatewayTime(details.nextResetAt)}（北京时间）` },
         ]}/>
         <Space size={8} wrap>
-          <Button danger={!details.paused} onClick={() => ask({ kind: details.paused ? "resume" : "pause", account: details })}>{details.paused ? "恢复访问" : "暂停访问"}</Button>
-          <Button onClick={() => ask({ kind: "rotate", account: details })}>轮换访问凭据</Button>
+          {permissions["budget.update"] && <Button danger={!details.paused} onClick={() => ask({ kind: details.paused ? "resume" : "pause", account: details })}>{details.paused ? "恢复访问" : "暂停访问"}</Button>}
+          {permissions["budget.rotate"] && <Button onClick={() => ask({ kind: "rotate", account: details })}>轮换访问凭据</Button>}
         </Space>
       </div>}
     </WorkDrawer>

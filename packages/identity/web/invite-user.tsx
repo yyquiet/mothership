@@ -1,4 +1,5 @@
-import { WorkDrawer } from "@mothership/ui";
+import { roleOptions } from "./user-management-types";
+import { WorkDrawer, usePermissions } from "@mothership/ui";
 import { Alert, Button, Descriptions, Form, Input, Radio, Select, Space, Typography } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
@@ -9,7 +10,7 @@ type InvitationForm = {
   email: string;
   purpose: "registration" | "organization";
   organizationId?: string;
-  role: "admin" | "member";
+  role?: string;
 };
 type CreatedInvitation = PlatformInvitation & { token: string };
 
@@ -22,6 +23,7 @@ export function InviteUserDrawer({ api, users, organizations, preset, onClose, o
   onClose: () => void;
   onShowInvitations: () => void;
 }) {
+  const permissions = usePermissions();
   const client = useQueryClient();
   const formId = useId();
   const [form] = Form.useForm<InvitationForm>();
@@ -30,13 +32,20 @@ export function InviteUserDrawer({ api, users, organizations, preset, onClose, o
     purpose: preset.organizationId || users.some((user) => user.email.trim().toLowerCase() === preset.email?.trim().toLowerCase())
       ? "organization" : "registration",
     organizationId: organizations.find((organization) => organization.id === preset.organizationId && organization.active)?.id,
-    role: preset.role ?? "member",
+    role: preset.role,
   }));
   const values: InvitationForm = Form.useWatch([], form) ?? initialValues;
   const email = (values.email ?? "").trim().toLowerCase();
   const existing = users.find((user) => user.email.trim().toLowerCase() === email);
-  const activeOrganizations = organizations.filter((organization) => organization.active);
+  const activeOrganizations = organizations.filter((organization) => organization.active && organization.inviteRoles?.length);
   const organization = activeOrganizations.find((item) => item.id === values.organizationId);
+  useEffect(() => {
+    if (!organization?.inviteRoles?.some(option => option.key === values.role)) {
+      const roles = organization?.inviteRoles;
+      const role = roles?.find(option => option.key === "member") ?? roles?.[0];
+      if (role?.key !== values.role) form.setFieldValue("role", role?.key);
+    }
+  }, [form, organization, values.role]);
   const joinsOrganization = values.purpose === "organization";
   const stalePreset = !!preset.organizationId && !activeOrganizations.some((item) => item.id === preset.organizationId);
 
@@ -73,7 +82,7 @@ export function InviteUserDrawer({ api, users, organizations, preset, onClose, o
     onClose={() => { if (!invite.isPending) onClose(); }} closable={!invite.isPending}
     mask={{ closable: !invite.isPending }} keyboard={!invite.isPending}
     footer={(close) => result ? <Space wrap>
-      <Button onClick={onShowInvitations}>查看邀请记录</Button>
+      {permissions["invitation.read"] === "all" && <Button onClick={onShowInvitations}>查看邀请记录</Button>}
       <Button type="primary" onClick={onClose}>完成</Button>
     </Space> : <Space wrap>
       <Button disabled={invite.isPending} onClick={close}>取消</Button>
@@ -86,7 +95,7 @@ export function InviteUserDrawer({ api, users, organizations, preset, onClose, o
         { key: "purpose", label: "邀请类型", children: <InvitationTypeTag invitation={result}/> },
         { key: "organization", label: "目标组织", children: <InvitationOrganization invitation={result}/> },
         ...(result.organizationId ? [
-          { key: "role", label: "组织内角色", children: result.role === "admin" ? "组织管理员" : "成员" },
+          { key: "role", label: "组织内角色", children: result.roleName ?? result.role },
         ] : []),
         { key: "expires", label: "有效期至", children: new Date(result.expiresAt).toLocaleString("zh-CN") },
       ]}/>
@@ -125,7 +134,7 @@ export function InviteUserDrawer({ api, users, organizations, preset, onClose, o
             options={activeOrganizations.map((item) => ({ value: item.id, label: item.name }))}/>
         </Form.Item>
         <Form.Item name="role" label="组织内角色" rules={[{ required: true, message: "请选择组织内角色" }]}>
-          <Select options={[{ value: "member", label: "成员" }, { value: "admin", label: "组织管理员" }]}/>
+          <Select disabled={!organization || invite.isPending} options={roleOptions(organization?.inviteRoles ?? [])}/>
         </Form.Item>
       </>}
       <Typography.Paragraph type="secondary">新注册账号默认为普通用户，组织角色仅在所选组织内生效。</Typography.Paragraph>

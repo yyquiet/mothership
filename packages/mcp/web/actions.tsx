@@ -42,7 +42,7 @@ export function McpActionDialog({ api, entry, action, publication, working, erro
       danger: !action.copy && !action.publish, disabled: (action.publish && !publication?.canPublish) || (!!action.proposal && (!impact.isSuccess || impact.isFetching)) || ((!!action.stop || !!action.deleteResource) && (!refs.isSuccess || refs.isFetching)) }}>
     <div className="ms-mcp-stack">
       <Typography.Text>{action.text}</Typography.Text>
-      {action.publish && publication && <><PublicationSummary api={api} organizationIds={entry.organizationIds} enabled={entry.enabled} checks={publication.checks}
+      {action.publish && publication && <><PublicationSummary api={api} organizationIds={entry.organizationIds} userIds={entry.userIds} enabled={entry.enabled} checks={publication.checks}
         impact="新请求使用新发布；既有会话和 Agent 固定引用继续使用各自的版本。"/>
         <label>更新说明（可选）<Input.TextArea aria-label="更新说明" value={publication.notes} maxLength={2000} rows={3} onChange={e => publication.setNotes(e.target.value)}/></label></>}
       {action.copy && entry.draft && <Alert type="warning" showIcon title="已有待发布草稿将被替换。"/>}

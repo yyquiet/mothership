@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Alert, Button, Descriptions, Input, Modal, Select, Space } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PageHeader, WorkDrawer } from "@mothership/ui";
+import { usePermissions, PageHeader, WorkDrawer } from "@mothership/ui";
 import { dateText, instanceStateText, leaseText, modeText, type Api, type Pool, type RuntimeNode, type Instance } from "./types";
 import { Capacity, InstanceTable, NodeTable, PoolTable, type RuntimeAction } from "./runtime-tables";
 import { NodeForm, PoolForm } from "./runtime-forms";
@@ -17,6 +17,7 @@ export function RuntimePage({ api, kind = "workspace" }: { api: Api; kind?: Runt
 
 /** Navigates from scoped pools to nodes and managed instances. */
 function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
+  const permissions = usePermissions();
   const view = runtimePages[kind], base = view.base;
   const client = useQueryClient();
   const [poolId, setPool] = useState<string>();
@@ -28,8 +29,8 @@ function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
   const [search, setSearch] = useState("");
   const [tagFilter, setTagFilter] = useState<string>();
   const pools = useQuery({ queryKey: [base,"pools"], queryFn: () => api<Pool[]>(base + "/pools"), refetchInterval: 15000 });
-  const nodes = useQuery({ queryKey: [base,"nodes",poolId], enabled: !!poolId, queryFn: () => api<RuntimeNode[]>(base + "/pools/" + encodeURIComponent(poolId!) + "/nodes"), refetchInterval: 15000 });
-  const instances = useQuery({ queryKey: [base,"instances",nodeId], enabled: !!nodeId, queryFn: () => api<Instance[]>(base + "/nodes/" + encodeURIComponent(nodeId!) + "/instances"), refetchInterval: 10000 });
+  const nodes = useQuery({ queryKey: [base,"nodes",poolId], enabled: !!permissions["node.read"] && !!poolId, queryFn: () => api<RuntimeNode[]>(base + "/pools/" + encodeURIComponent(poolId!) + "/nodes"), refetchInterval: 15000 });
+  const instances = useQuery({ queryKey: [base,"instances",nodeId], enabled: !!permissions["node.read"] && !!nodeId, queryFn: () => api<Instance[]>(base + "/nodes/" + encodeURIComponent(nodeId!) + "/instances"), refetchInterval: 10000 });
   const pool = pools.data?.find(p => p.id === poolId);
   const node = nodes.data?.find(n => n.id === nodeId);
   const refresh = () => Promise.all([client.invalidateQueries({ queryKey: [base] }),
@@ -56,7 +57,7 @@ function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
   const poolSaved = (saved: Pool) => {
     const created = editor?.kind === "pool" && !editor.pool;
     edit(undefined);
-    void refresh().then(() => { if (created) openPool(saved.id); });
+    void refresh().then(() => { if (created && permissions["node.read"]) openPool(saved.id); });
   };
   const error = pools.error ?? nodes.error ?? instances.error ?? (!confirm && mutation.error);
   const firstPool = pools.data?.find(p => p.active);
@@ -66,8 +67,8 @@ function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
   return <section className="ms-page">
     <PageHeader title={node?.name ?? pool?.name ?? view.title}
       description={node ? "查看当前节点的实例与分配容量。" : pool ? modeText[pool.mode] + "。默认 " + leaseText(pool.defaultLeaseSeconds) + "，最长 " + leaseText(pool.maxLeaseSeconds) + "。" : view.description}
-      extra={node ? <Button onClick={() => setNode(undefined)}>返回节点</Button> : pool ? pool.active && <Button type="primary" onClick={() => edit({ kind:"node",pool })}>接入节点</Button> :
-        <Space wrap>{firstPool && <Button onClick={() => edit({ kind:"node",pool:firstPool })}>接入节点</Button>}<Button type="primary" onClick={() => edit({ kind:"pool" })}>新建资源池</Button></Space>}/>
+      extra={node ? <Button onClick={() => setNode(undefined)}>返回节点</Button> : pool ? pool.active && permissions["node.manage"] && <Button type="primary" onClick={() => edit({ kind:"node",pool })}>接入节点</Button> :
+        <Space wrap>{firstPool && permissions["node.manage"] && <Button onClick={() => edit({ kind:"node",pool:firstPool })}>接入节点</Button>}{permissions["pool.manage"] && <Button type="primary" onClick={() => edit({ kind:"pool" })}>新建资源池</Button>}</Space>}/>
     {poolId && <Space wrap aria-label={view.title + "导航"}><Button type="link" onClick={() => openPool()}>{view.title}</Button> / {nodeId ?
       <><Button type="link" onClick={() => setNode(undefined)}>{pool?.name ?? poolId}</Button> / {node?.name ?? nodeId}</> : pool?.name ?? poolId}</Space>}
     {error && <Alert type="error" title={error.message}/>}

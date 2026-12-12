@@ -2,9 +2,28 @@ import { describe, expect, test } from "bun:test";
 import { canManage, modeDestination, navigationGroups, pageMode, pageScope, readNavigationPreferences,
   rememberConsolePage, resolveConsolePage, restoreNavigationPreferences, saveNavigationPreferences } from "../console-navigation";
 
-const system = { platformAdmin: true };
-const administrator = { platformAdmin: false, organizationRole: "admin" as const };
-const member = { platformAdmin: false, organizationRole: "member" as const };
+const system = { permissions: { "user.read": "all", "organization.read": "all", "member.read": "all", "pool.read": "all",
+  "knowledge.read": "all", "model.read": "all", "mcp.read": "all", "plugin.read": "all" } } as const;
+const administrator = { permissions: { "organization.read": "organization", "member.read": "organization", "workspace.read": "organization" } } as const;
+const member = { permissions: { "workspace.read": "self" } } as const;
+
+test("a read-only organization role sees only the allowed lists, even after switching accounts", () => {
+  const reader = { permissions: { "member.read": "organization" } } as const;
+  const saved = rememberConsolePage(restoreNavigationPreferences(null), "/models");
+  expect(navigationGroups(reader)).toEqual([{ key: "organization", pages: ["/members"] }]);
+  expect(modeDestination("manage", saved, reader)).toBe("/members");
+  expect(resolveConsolePage("/members", member)).toBe("/workbench");
+  expect(resolveConsolePage("/members", reader)).toBe("/members");
+  expect(resolveConsolePage("/", member)).toBe("/workbench");
+  expect(navigationGroups({ permissions: {} })).toEqual([]);
+});
+
+test("platform resource read does not grant unrelated lists or honor a stale admin flag", () => {
+  const reader = { platformAdmin: true, permissions: { "skill.read": "all" } } as const;
+  expect(navigationGroups(reader)).toEqual([{ key: "resources", pages: ["/skills"] }]);
+  expect(resolveConsolePage("/users", reader)).toBe("/workbench");
+  expect(modeDestination("manage", restoreNavigationPreferences(null), reader)).toBe("/skills");
+});
 
 test("optional knowledge is platform scoped and absent from navigation when not deployed", () => {
   expect(pageScope("/knowledge", system)).toBe("platform");

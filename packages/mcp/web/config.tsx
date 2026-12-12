@@ -1,4 +1,4 @@
-import { WorkDrawer } from "@mothership/ui";
+import { usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Checkbox, Form, Input, Modal, Radio, Select, Space, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -50,6 +50,7 @@ function RowFields({ field, title, form, onChange }: { field: RowKind; title: st
 export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
   api: ResourcePageProps["api"]; path: string; entry?: McpEntry; onClose: () => void; onSaved: (entry: McpEntry) => void; onPreview: (entry: McpEntry) => void;
 }) {
+  const permissions = usePermissions();
   const [form] = Form.useForm<Fields>();
   const [saved, setSaved] = useState(entry), [dirty, setDirty] = useState(false), [discard, setDiscard] = useState(false);
   const [closing, setClosing] = useState(false);
@@ -122,7 +123,7 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
   return <><WorkDrawer open size={720} dirty={false} navigationDirty={dirty} navigationConfirming={closing} submitting={working} title={`配置 MCP · ${transport === "stdio" ? "stdio" : "HTTP"}`} onClose={close}
     footer={<div className="ms-mcp-editor-footer"><Typography.Text type="secondary">测试会保存当前候选，并绑定该修订。</Typography.Text><Space wrap>
       <Button disabled={working} onClick={close}>取消</Button>
-      <Button disabled={blocked} loading={testing} onClick={() => submit.mutate(true)}>{result?.state === "failed" && !dirty ? "重新测试" : "测试配置"}</Button>
+      {permissions["mcp.test"] && <Button disabled={blocked} loading={testing} onClick={() => submit.mutate(true)}>{result?.state === "failed" && !dirty ? "重新测试" : "测试配置"}</Button>}
       <Button type="primary" loading={submit.isPending && !testing} disabled={blocked} onClick={() => submit.mutate(false)}>保存草稿</Button></Space></div>}>
     {conflict && <Alert type="warning" showIcon title={review ? `请核对服务器修订 ${review.revision}` : "MCP 已有变更，本次输入已保留"}
       description={<Space orientation="vertical" className="ms-full-width">
@@ -165,7 +166,7 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
         {prior?.transport === "stdio" && (prior.argumentCount > 0 || prior.missingArgs) && <Form.Item name="dropArgs" valuePropName="checked"><Checkbox>移除原参数</Checkbox></Form.Item>}
         <RowFields title="环境变量" field="env" form={form} onChange={() => setDirty(true)}/>
       </>}
-      <Alert type="info" showIcon title={saved ? "保存和测试仅更新候选，线上连接与组织授权保持原值。" : "新 MCP 默认无授权，可先测试和发布。"}/>
+      <Alert type="info" showIcon title={saved ? "保存和测试仅更新候选，线上连接与使用授权保持原值。" : "新 MCP 默认无授权，可先测试和发布。"}/>
       {dirty && result && <Alert type="warning" showIcon title="配置已修改，原测试结果失效。发布前请重新测试。"/>}
       {!dirty && (result || testing) && <TestStages result={result} running={testing}/>}
       {!conflict && submit.error instanceof Error && <Alert type="error" showIcon title={submit.error.message}/>}

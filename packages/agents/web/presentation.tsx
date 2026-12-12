@@ -32,7 +32,7 @@ export function DependencyMeta({ api, kind, resource, version, grants }: {
   const missing = uncoveredOrganizations(resource.organizationIds, grants, current);
   return <>
     <Typography.Text type="secondary" className="agent-choice-meta">
-      <OrganizationScope api={api} organizationIds={resource.organizationIds}/>
+      <OrganizationScope api={api} organizationIds={resource.organizationIds} userIds={resource.userIds}/>
       {metadata && <> · {metadata}</>}
     </Typography.Text>
     {!!missing?.length && <Typography.Text type="danger" className="agent-choice-meta">

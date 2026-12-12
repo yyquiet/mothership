@@ -2,11 +2,11 @@ import { useId } from "react";
 import { Alert, Button, Form, Input, Select, Typography } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { WorkDrawer } from "@mothership/ui";
-import type { IdentityApi } from "./user-management-types";
+import { roleOptions, type RoleOption, type IdentityApi } from "./user-management-types";
 
 /** Invites into the current organization without requiring the platform user directory. */
-export function InviteMemberDrawer({ api, organizationId, onClose }: {
-  api: IdentityApi; organizationId: string; onClose: () => void;
+export function InviteMemberDrawer({ roles, api, organizationId, onClose }: {
+  roles: RoleOption[]; api: IdentityApi; organizationId: string; onClose: () => void;
 }) {
   const formId = useId();
   const client = useQueryClient();
@@ -24,14 +24,12 @@ export function InviteMemberDrawer({ api, organizationId, onClose }: {
     {link ? <Alert type="success" showIcon title="将链接分享给受邀人" description={<>
       <Typography.Paragraph copyable={{ text: link }} style={{ overflowWrap: "anywhere" }}>{link}</Typography.Paragraph>
       链接有效期为 72 小时，仅在本次生成后显示。接受邀请前不会改变组织成员关系。
-    </>}/> : <Form id={formId} name={formId} layout="vertical" initialValues={{ role: "member" }} disabled={invite.isPending}
+    </>}/> : <Form id={formId} name={formId} layout="vertical" initialValues={{ role: roles.find(option => option.key === "member")?.key ?? roles[0]?.key }} disabled={invite.isPending}
       onFinish={(value: { email: string; role: string }) => { if (!invite.isPending) invite.mutate(value); }}>
       <Form.Item name="email" label="受邀人邮箱" rules={[{ required: true, message: "请输入受邀人邮箱" }, { type: "email", message: "请输入有效的邮箱地址" }]}>
         <Input maxLength={254}/>
       </Form.Item>
-      <Form.Item name="role" label="组织内角色" rules={[{ required: true }]}><Select options={[
-        { value: "member", label: "成员" }, { value: "admin", label: "组织管理员" },
-      ]}/></Form.Item>
+      <Form.Item name="role" label="组织内角色" rules={[{ required: true }]}><Select options={roleOptions(roles)}/></Form.Item>
       {invite.error && <Alert type="error" showIcon title="邀请未生成" description={invite.error.message}/>}
     </Form>}
   </WorkDrawer>;

@@ -2,7 +2,7 @@ import { OrganizationGrantDrawer, OrganizationScope, SystemResourceDrawer } from
 import { useState } from "react";
 import { Alert, Button, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Typography } from "antd";
 import { useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { TableDateTime, WorkDrawer } from "@mothership/ui";
+import { usePermissions, TableDateTime, WorkDrawer } from "@mothership/ui";
 import type { CreateGatewayModel, GatewayModel, GatewayModelConfig, ModelTestResult } from "../contracts";
 import { canEnableCandidate, modelPrice, type GatewayPageProps, type ModelList, modelsPath } from "./gateway-view";
 
@@ -112,6 +112,7 @@ export function ModelEditor({ model, api, close }: GatewayPageProps & {
 
 /** Manage one system-wide definition per model; candidates and active revisions have distinct status. */
 export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQueryResult<ModelList, Error> }) {
+  const permissions = usePermissions();
   const client = useQueryClient();
   const [editor, setEditor] = useState<GatewayModel>();
   const [scope, setScope] = useState<GatewayModel>();
@@ -133,7 +134,7 @@ export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQ
     if (action === "delete" && detailsId === model.id) setDetailsId(undefined);
   }, onSettled: () => client.invalidateQueries({ queryKey: [modelsPath] }) });
   const ask = (action: Decision["action"], model: GatewayModel) => { change.reset(); setDecision({ action, model }); };
-  const scopeLabel = (model: GatewayModel) => <OrganizationScope api={api} organizationIds={model.organizationIds}/>;
+  const scopeLabel = (model: GatewayModel) => <OrganizationScope api={api} organizationIds={model.organizationIds} userIds={model.userIds}/>;
   const enableLabel = (model: GatewayModel) => !model.enabled ? "启用模型" : model.activeRevision !== model.revision ? "启用候选版本" : "重试启用";
   const decisionLabel = decision ? { test: "测试连接", enable: enableLabel(decision.model), disable: "停用模型", delete: "删除模型" }[decision.action] : "";
   return <div className="gateway-stack">
@@ -158,29 +159,29 @@ export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQ
         { title: "授权范围", width: 130, render: (_, model) => scopeLabel(model) },
         { title: "操作", width: 180, fixed: "right", render: (_, model) => <Space size={8} wrap>
           <Button type="link" onClick={() => setDetailsId(model.id)}>查看</Button>
-          <Button type="link" disabled={!configured} onClick={() => setEditor(model)}>编辑</Button>
-          <Button type="link" disabled={!configured} onClick={() => ask("test", model)}>测试</Button>
-          <Button type="link" disabled={!configured} onClick={() => setScope(model)}>授权</Button>
-          {canEnableCandidate(model) && <Button type="link" disabled={!configured || change.isPending} onClick={() => ask("enable", model)}>{model.enabled && model.activeRevision !== model.revision ? "切换" : enableLabel(model)}</Button>}
-          <Button type="link" danger disabled={!model.enabled || change.isPending} onClick={() => ask("disable", model)}>停用</Button>
-          <Button type="link" danger disabled={change.isPending} onClick={() => ask("delete", model)}>删除</Button>
+          {permissions["model.update"] && <Button type="link" disabled={!configured} onClick={() => setEditor(model)}>编辑</Button>}
+          {permissions["model.test"] && <Button type="link" disabled={!configured} onClick={() => ask("test", model)}>测试</Button>}
+          {permissions["model.grant"] && <Button type="link" disabled={!configured} onClick={() => setScope(model)}>授权</Button>}
+          {canEnableCandidate(model) && permissions["model.enable"] && <Button type="link" disabled={!configured || change.isPending} onClick={() => ask("enable", model)}>{model.enabled && model.activeRevision !== model.revision ? "切换" : enableLabel(model)}</Button>}
+          {permissions["model.enable"] && <Button type="link" danger disabled={!model.enabled || change.isPending} onClick={() => ask("disable", model)}>停用</Button>}
+          {permissions["model.delete"] && <Button type="link" danger disabled={change.isPending} onClick={() => ask("delete", model)}>删除</Button>}
         </Space> },
       ]}/>
     <Typography.Text type="secondary">测试结果只反映当时的连接和用量回传情况。模型历史用量在停用后保留。</Typography.Text>
     {editor && <ModelEditor model={editor} api={api} close={() => setEditor(undefined)}/>}
     <OrganizationGrantDrawer api={api} path={modelsPath} entry={scope} open={!!scope} onClose={() => setScope(undefined)}
-      onSave={(entry, organizationIds) => api<GatewayModel>(`${modelsPath}/${entry.id}/organizations`, "PATCH", { organizationIds })}
+      onSave={(entry, organizationIds, userIds) => api<GatewayModel>(`${modelsPath}/${entry.id}/organizations`, "PATCH", { organizationIds, userIds, grantRevision: entry.grantRevision })}
       onSaved={() => client.invalidateQueries({ queryKey: [modelsPath] })}/>
     {details && <SystemResourceDrawer open={!editor && !scope} title={details.name} subtitle={details.alias} onClose={() => setDetailsId(undefined)}
       status={<Tag color={details.enabled ? "success" : "default"}>{details.enabled ? "已启用" : "未启用"}</Tag>}
-      actions={<Space wrap><Button disabled={!configured} onClick={() => setEditor(details)}>编辑配置</Button><Button disabled={!configured} onClick={() => setScope(details)}>授权</Button></Space>}>
+      actions={<Space wrap>{permissions["model.update"] && <Button disabled={!configured} onClick={() => setEditor(details)}>编辑配置</Button>}{permissions["model.grant"] && <Button disabled={!configured} onClick={() => setScope(details)}>授权</Button>}</Space>}>
       <div className="gateway-stack">
         <Descriptions column={1} size="small" items={[
           { key: "alias", label: "网关标识", children: details.alias },
           { key: "active", label: "服务版本", children: details.enabled ? `v${details.activeRevision}` : "未启用" },
           { key: "candidate", label: "候选版本", children: <Space size={8} wrap>v{details.revision} <CandidateTag model={details}/></Space> },
           { key: "scope", label: "授权范围", children: <Space size={8} wrap>{scopeLabel(details)}
-            <Button type="link" disabled={!configured} onClick={() => setScope(details)}>修改授权</Button></Space> },
+            {permissions["model.grant"] && <Button type="link" disabled={!configured} onClick={() => setScope(details)}>修改授权</Button>}</Space> },
           { key: "price", label: "候选输入 / 输出单价", children: `${modelPrice(details.config.inputCostPerMillion)} / ${modelPrice(details.config.outputCostPerMillion)}（每百万 Tokens）` },
         ]}/>
         <Typography.Title level={5} className="ms-subheading">最近测试结果</Typography.Title>

@@ -1,7 +1,7 @@
 import { Alert, Button, Input, Modal, Select, Space, Table, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { TableDateTime, usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
+import { usePermissions, TableDateTime, usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeDocument, KnowledgeDocumentPage, KnowledgeEntry } from "../contracts";
 import { BatchResults, DocumentStatus } from "./presentation";
 import { byteSize, documentQuery, knowledgePath, runBatch, type BatchItem } from "./view";
@@ -13,6 +13,7 @@ export function DocumentList({ api, entry, canWrite, onAdd, onOpen, onOperation 
   api: BrowserApi; entry: KnowledgeEntry; canWrite: boolean; onAdd: () => void; onOpen: (id: string) => void;
   onOperation: (operation: DocumentOperation) => void;
 }) {
+  const permissions = usePermissions();
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);
@@ -25,7 +26,7 @@ export function DocumentList({ api, entry, canWrite, onAdd, onOpen, onOperation 
   function changed() { setPage(1); setSelection([]); }
   return <Space orientation="vertical" size={16} className="ms-full-width">
     <div className="knowledge-section-heading"><Typography.Text type="secondary">资料来自 WeKnora；处理进度会自动刷新。</Typography.Text>
-      <Button type="primary" disabled={!canWrite} onClick={onAdd}>添加资料</Button></div>
+      {permissions["knowledge.write"] && <Button type="primary" disabled={!canWrite} onClick={onAdd}>添加资料</Button>}</div>
     <div className="ms-toolbar">
       <Input allowClear aria-label="搜索资料" placeholder="搜索资料标题" className="knowledge-search" value={query}
         onChange={event => { setQuery(event.target.value); changed(); }}/>
@@ -38,12 +39,12 @@ export function DocumentList({ api, entry, canWrite, onAdd, onOpen, onOperation 
     {documents.error && <Alert type="error" showIcon title={documents.error.message} description="未把读取失败当作空资料列表。"
       action={<Button onClick={() => void documents.refetch()}>重试</Button>}/>}
     {selection.length > 0 && <Space wrap><Typography.Text>已选 {selected.length} 份</Typography.Text>
-      <Button disabled={!canWrite || !selected.some(item => item.canRetry)} onClick={() => onOperation({ operation: "retry", documents: selected.filter(item => item.canRetry) })}>批量重试</Button>
-      <Button danger disabled={!canWrite || !selected.length} onClick={() => onOperation({ operation: "delete", documents: selected })}>批量删除</Button>
+      {permissions["knowledge.write"] && <Button disabled={!canWrite || !selected.some(item => item.canRetry)} onClick={() => onOperation({ operation: "retry", documents: selected.filter(item => item.canRetry) })}>批量重试</Button>}
+      {permissions["knowledge.write"] && <Button danger disabled={!canWrite || !selected.length} onClick={() => onOperation({ operation: "delete", documents: selected })}>批量删除</Button>}
       <Button onClick={() => setSelection([])}>取消选择</Button></Space>}
     <Table<KnowledgeDocument> rowKey="id" size="small" loading={documents.isPending} dataSource={documents.isError ? [] : documents.data?.items}
-      scroll={{ x: 920 }} rowSelection={{ selectedRowKeys: selection, onChange: ids => setSelection(ids.map(String)),
-        getCheckboxProps: item => ({ disabled: !canWrite || item.status === "deleting" }) }}
+      scroll={{ x: 920 }} rowSelection={permissions["knowledge.write"] ? { selectedRowKeys: selection, onChange: ids => setSelection(ids.map(String)),
+        getCheckboxProps: item => ({ disabled: !canWrite || item.status === "deleting" }) } : undefined}
       locale={{ emptyText: documents.isError ? "资料读取失败" : query || status ? "没有匹配的资料" : "暂无资料，添加后等待处理就绪" }}
       pagination={{ current: page, total: documents.data?.total ?? 0, pageSize: 20, showSizeChanger: false,
         onChange: value => { setPage(value); setSelection([]); }, hideOnSinglePage: true }} columns={[
@@ -54,8 +55,8 @@ export function DocumentList({ api, entry, canWrite, onAdd, onOpen, onOperation 
         { title: "更新时间", width: 125, render: (_, item) => <TableDateTime value={item.updatedAt}/> },
         { title: "操作", width: 160, fixed: "right", render: (_, item) => <Space size={8} wrap>
           <Button type="link" onClick={() => onOpen(item.id)}>查看</Button>
-          {item.canRetry && <Button type="link" disabled={!canWrite} onClick={() => onOperation({ operation: "retry", documents: [item] })}>重试</Button>}
-          <Button type="link" danger disabled={!canWrite || item.status === "deleting"} onClick={() => onOperation({ operation: "delete", documents: [item] })}>删除</Button>
+          {item.canRetry && permissions["knowledge.write"] && <Button type="link" disabled={!canWrite} onClick={() => onOperation({ operation: "retry", documents: [item] })}>重试</Button>}
+          {permissions["knowledge.write"] && <Button type="link" danger disabled={!canWrite || item.status === "deleting"} onClick={() => onOperation({ operation: "delete", documents: [item] })}>删除</Button>}
         </Space> },
       ]}/>
   </Space>;

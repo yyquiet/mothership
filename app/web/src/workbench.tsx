@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Space, Spin } from "antd";
-import { ExportOutlined, PageHeader } from "@mothership/ui";
+import { usePermissions, ExportOutlined, PageHeader } from "@mothership/ui";
 import { useQueryClient, useQuery, useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { WorkbenchModelQuota } from "@mothership/models/web";
@@ -36,12 +36,17 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
 }) {
   const base = `/api/organizations/${organizationId}/sandboxes`;
   const localBase = `/api/organizations/${organizationId}/workbenches`;
-  const catalog = useWorkbenchCatalog(localBase, api);
+  const permissions = usePermissions();
+  const canRead = !!permissions["workspace.read"];
+  const canOpen = !!permissions["workspace.open"];
+  const canStart = !!permissions["workspace.start"];
+  const canManageLocal = !!permissions["workbench.manage"];
+  const catalog = useWorkbenchCatalog(localBase, api, canManageLocal);
   const [setup, setSetup] = useState<SetupIntent>();
   const localReconnect = reconnect?.originId ? reconnect : undefined;
   const membershipRequired = catalog.error instanceof ApiError && catalog.error.status === 403 && catalog.error.code === "ACCESS_REVOKED";
   useEffect(() => { if (membershipRequired) setSetup(undefined); }, [membershipRequired]);
-  const localEnabled = !!catalog.data && !(catalog.error instanceof ApiError && [401, 403].includes(catalog.error.status));
+  const localEnabled = canManageLocal && !!catalog.data && !(catalog.error instanceof ApiError && [401, 403].includes(catalog.error.status));
   const noCloudAssignment = localEnabled && !catalog.data?.items.some(entry => entry.source === "cloud");
   const client = useQueryClient();
   const [target, setTarget] = useState<string>();
@@ -78,6 +83,7 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     return true;
   }
   const workspace = useQuery({
+    enabled: canRead,
     queryKey: ["mine", organizationId],
     queryFn: async ({ signal }) => {
       try {
@@ -128,11 +134,11 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
       setTarget(undefined);
     } });
   }
-  const item = denied || membershipRequired ? null : workspace.data;
-  const update = useCloudDshUpdate(api, item?.state === "ready" && !item.operation && !item.retained && !item.error && !expired(item)
+  const item = !canRead || denied || membershipRequired ? null : workspace.data;
+  const update = useCloudDshUpdate(api, canOpen && item?.state === "ready" && !item.operation && !item.retained && !item.error && !expired(item)
     ? base + "/" + item.id + "/dsh-update" : undefined, item?.updatedAt);
   useEffect(() => {
-    if (!reconnect || localReconnect || membershipRequired || reconnectAttempted.current || !workspace.isSuccess || denied) return;
+    if (!canOpen || !reconnect || localReconnect || membershipRequired || reconnectAttempted.current || !workspace.isSuccess || denied) return;
     reconnectAttempted.current = true;
     if (item?.id !== reconnect.workspaceId) { setIssue("原工作台已不可访问，请返回工作区重新确认。"); return; }
     if (item.state === "ready" && !item.operation && !item.retained && !expired(item)) setTarget(item.id);
@@ -193,8 +199,9 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     if (item.error && (item.state !== "failed" || !item.persistent || !item.poolId))
       return localEnabled ? null : <Alert type="error" title={item.error}/>;
     const start = enterAfterStart ? enter : () => command.mutate({ id: item.id, signal: access.current.signal });
-    if (item.retained && !item.operation) return <Button type="primary" onClick={start}>恢复工作台</Button>;
+    if (item.retained && !item.operation) return canStart && <Button type="primary" onClick={start}>恢复工作台</Button>;
     if (item.state === "ready" && !item.operation) {
+      if (!canOpen) return null;
       if (update.failed) return update.canRecover
         ? <Button type="primary" onClick={update.recover} loading={update.pending}>重新检查并启动</Button>
         : null;
@@ -207,7 +214,7 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     if (item.operation === "start" || item.state === "starting") return <>{!localEnabled && <Alert type="info" title="正在准备工作台"/>}
       {enterAfterStart && !target && <Button type="primary" icon={localEnabled ? undefined : <ExportOutlined aria-hidden="true"/>} iconPlacement="end" onClick={enter}>打开 DSH 工作台</Button>}</>;
     if (item.state === "stopping") return localEnabled ? null : <Alert type="info" title="工作台正在停止"/>;
-    return <Button type={enterAfterStart ? "primary" : "default"} onClick={start}>
+    return canStart && <Button type={enterAfterStart ? "primary" : "default"} onClick={start}>
       {item.state === "failed" ? "重试启动" : enterAfterStart ? "打开 DSH 工作台" : "启动工作台"}</Button>;
   }
   const warning = item?.error && !item.operation && (item.state === "failed" && item.persistent && item.poolId);
@@ -225,12 +232,13 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
   return <div className="workbench-stack">
     {localEnabled && <PageHeader title="我的工作台" extra={<Button type="primary"
       onClick={() => setSetup({ kind: "create" })}>连接本地 DSH</Button>}/>}
+    {!canRead && !canManageLocal && <Alert type="info" title="当前角色没有工作台访问权限"/>}
     <div className="workbench-grid">
-      {localEnabled ? <WorkbenchCard source="cloud" name="云端工作台"
+      {canRead && (localEnabled ? <WorkbenchCard source="cloud" name="云端工作台"
         status={cloudStatus}
         actions={content()}>{feedback}</WorkbenchCard>
-        : <Card title="我的工作台" className="workbench"><Space orientation="vertical">{feedback}{content()}</Space></Card>}
-      {!membershipRequired && (localEnabled || catalog.error || localReconnect) && <LocalWorkbenchList base={localBase} api={api} catalog={catalog}
+        : <Card title="我的工作台" className="workbench"><Space orientation="vertical">{feedback}{content()}</Space></Card>)}
+      {canManageLocal && !membershipRequired && (localEnabled || catalog.error || localReconnect) && <LocalWorkbenchList base={localBase} api={api} catalog={catalog}
         intent={setup} setIntent={setSetup} reconnect={localReconnect}/>}
     </div>
     <WorkbenchModelQuota api={api} extra={<Link to="/model-usage">查看我的用量</Link>}/>

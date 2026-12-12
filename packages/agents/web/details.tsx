@@ -1,6 +1,6 @@
 import { Alert, Button, Descriptions, Dropdown, Space, Table, Tabs, Tag, Typography } from "antd";
 import { OrganizationScope, SystemResourceDrawer, type ResourcePageProps } from "@mothership/publications/web";
-import { TableDateTime } from "@mothership/ui";
+import { usePermissions, TableDateTime } from "@mothership/ui";
 import type { OrganizationIds, SystemVersion } from "@mothership/publications/contracts";
 import type { AgentDefinition } from "../contracts";
 import type { AgentEntry } from "./editor";
@@ -27,6 +27,7 @@ function VersionStatus({ entry, version }: { entry: AgentEntry; version?: AgentV
 function AgentVersions({ entry, onView, onAction }: {
   entry: AgentEntry; onView: (id: string) => void; onAction: (action: AgentAction) => void;
 }) {
+  const permissions = usePermissions();
   const rows: { id: string; description: string; version?: AgentVersion }[] = [
     ...(entry.draft ? [{ id: "draft", description: entry.draft.definition.description }] : []),
     ...entry.versions.map((version) => ({ id: version.id, description: version.definition.description, version }))];
@@ -45,16 +46,16 @@ function AgentVersions({ entry, onView, onAction }: {
       { title: "操作", fixed: "right", width: 202, render: (_, { id, version }) => <Space size={8} wrap>
           <Button type="link" size="small" onClick={() => onView(id)}>查看</Button>
           {version ? <>
-            {!version.withdrawnAt && <Button type="link" size="small" onClick={() => onAction({ type: "copy", version })}>复制为草稿</Button>}
-            <Button type="link" size="small" danger={!version.withdrawnAt}
+            {!version.withdrawnAt && permissions["agent.write"] && <Button type="link" size="small" onClick={() => onAction({ type: "copy", version })}>复制为草稿</Button>}
+            {permissions["agent.publish"] && <Button type="link" size="small" danger={!version.withdrawnAt}
               onClick={() => onAction({ type: version.withdrawnAt ? "restore" : "withdraw", version })}>
               {version.withdrawnAt ? "恢复" : "撤回"}
-            </Button>
+            </Button>}
           </> : <>
-            <Button type="link" size="small" onClick={() => onAction({ type: "publish" })}>检查并发布</Button>
-            <Button type="link" size="small" danger onClick={() => onAction({ type: entry.versions.length ? "discard" : "delete" })}>
+            {permissions["agent.publish"] && <Button type="link" size="small" onClick={() => onAction({ type: "publish" })}>检查并发布</Button>}
+            {permissions["agent.write"] && <Button type="link" size="small" danger onClick={() => onAction({ type: entry.versions.length ? "discard" : "delete" })}>
               {entry.versions.length ? "丢弃草稿" : "删除未发布资源"}
-            </Button>
+            </Button>}
           </>}
         </Space> },
     ]}/>
@@ -65,12 +66,13 @@ function AgentOverview({ api, entry, catalog, definition, isDraft, refs, onActio
   api: Api; entry: AgentEntry; catalog: AgentDependencyCatalog; definition?: AgentDefinition; isDraft: boolean;
   refs: Pick<AgentDefinition, "skills" | "mcp" | "knowledge">; onAction: (action: AgentAction) => void; onView: (id: string) => void;
 }) {
+  const permissions = usePermissions();
   const latest = currentAgentVersion(entry);
   const issues = findUnavailableDependencies(refs, catalog, entry.organizationIds);
   return <Space orientation="vertical" size={16} className="ms-full-width">
     {isDraft && <Alert type="warning" title={latest ? `当前预览未发布草稿，线上版本为 v${latest.number}。` : "当前预览未发布草稿。"}
       action={<Space wrap>
-        <Button type="link" size="small" onClick={() => onAction({ type: "publish" })}>检查并发布</Button>
+        {permissions["agent.publish"] && <Button type="link" size="small" onClick={() => onAction({ type: "publish" })}>检查并发布</Button>}
         {latest && <Button type="link" size="small" onClick={() => onView(latest.id)}>查看当前发布</Button>}
       </Space>}/>}
     {!isDraft && entry.draft && <Alert type="info" title="有待发布草稿"
@@ -117,22 +119,22 @@ function AgentOverview({ api, entry, catalog, definition, isDraft, refs, onActio
       </section>
     </div>
     <section className="agent-authorization">
-      <Typography.Title level={5}>授权 · <OrganizationScope api={api} organizationIds={entry.organizationIds}/></Typography.Title>
-      <DependencyCoverage issues={issues} unverified={hasUnverifiedDependencies(refs, catalog)} organizationIds={entry.organizationIds}/>
+      <Typography.Title level={5}>授权 · <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/></Typography.Title>
+      <DependencyCoverage issues={issues} unverified={hasUnverifiedDependencies(refs, catalog)} organizationIds={entry.organizationIds} userIds={entry.userIds}/>
     </section>
   </Space>;
 }
 
-function DependencyCoverage({ issues, organizationIds, unverified }: { issues: string[]; organizationIds: OrganizationIds; unverified: boolean }) {
+function DependencyCoverage({ issues, organizationIds, userIds, unverified }: { issues: string[]; organizationIds: OrganizationIds; userIds?: string[]; unverified: boolean }) {
   if (issues.length || unverified) return <Space orientation="vertical" size={8} className="ms-full-width">
-    {issues.length > 0 && <Alert type="warning" showIcon title="依赖不可用，保留原选择" description={<ul className="agent-change-list">
+    {issues.length > 0 && <Alert type="warning" showIcon title="请核对依赖及授权范围" description={<ul className="agent-change-list">
       {[...new Set(issues)].map((issue) => <li key={issue}>{issue}</li>)}
     </ul>}/>}
     {unverified && <Alert type="warning" showIcon title="依赖目录暂不可用，无法核对完整的授权覆盖"/>}
   </Space>;
-  return <Typography.Text type="secondary">{organizationIds?.length === 0
+  return <Typography.Text type="secondary">{organizationIds?.length === 0 && !userIds?.length
     ? "当前无授权，可先完成发布。添加授权时会检查依赖覆盖。"
-    : "当前目标组织均获准使用固定依赖。"}</Typography.Text>;
+    : "实际使用时按所在组织与个人授权核对全部固定依赖。"}</Typography.Text>;
 }
 
 /** Displays the selected Agent version and provides draft, history, and access controls. */
@@ -143,6 +145,7 @@ export function AgentDetails({ api, entry, catalog, selectedId, tab, onView, onT
   onEdit: (refresh?: boolean) => void; onGrant: () => void; onAction: (action: AgentAction) => void;
   editEnabled: boolean; hasUpdates: boolean; open?: boolean;
 }) {
+  const permissions = usePermissions();
   const explicit = selectedId === "draft" && entry.draft || entry.versions.some(({ id }) => id === selectedId) ? selectedId : undefined;
   const selection = preferredAgentVersion(entry, explicit);
   const isDraft = selection === "draft";
@@ -156,9 +159,9 @@ export function AgentDetails({ api, entry, catalog, selectedId, tab, onView, onT
   const active = entry.versions.filter(({ withdrawnAt }) => !withdrawnAt);
   const publishedIssues = active.flatMap(({ definition }) => findUnavailableDependencies(definition, catalog, entry.organizationIds));
   const more = [
-    { key: "enabled", label: entry.enabled ? "停用资源" : "启用资源", danger: entry.enabled },
+    ...(permissions["agent.enable"] ? [{ key: "enabled", label: entry.enabled ? "停用资源" : "启用资源", danger: entry.enabled }] : []),
     { key: "history", label: "操作记录" },
-    { key: "delete", label: "删除 Agent", danger: true },
+    ...(permissions["agent.write"] ? [{ key: "delete", label: "删除 Agent", danger: true }] : []),
   ];
   return <SystemResourceDrawer open={open} title={candidate?.name ?? entry.name}
     status={<Space size={4} wrap>
@@ -168,8 +171,8 @@ export function AgentDetails({ api, entry, catalog, selectedId, tab, onView, onT
     </Space>}
     subtitle={<>{candidate?.definition.description} <Typography.Text type="secondary" code>{entry.key}</Typography.Text></>}
     actions={<>
-      <Button onClick={() => onEdit()} disabled={!editEnabled}>编辑草稿</Button>
-      <Button onClick={() => onEdit(true)} disabled={!editEnabled || !hasUpdates}>更新依赖</Button>
+      {permissions["agent.write"] && <Button onClick={() => onEdit()} disabled={!editEnabled}>编辑草稿</Button>}
+      {permissions["agent.write"] && <Button onClick={() => onEdit(true)} disabled={!editEnabled || !hasUpdates}>更新依赖</Button>}
       <Dropdown trigger={["click"]} menu={{ items: more, onClick: ({ key }) => {
         if (key === "enabled") onAction({ type: "enabled", enabled: !entry.enabled });
         if (key === "history") onAction({ type: "history" });
@@ -181,9 +184,9 @@ export function AgentDetails({ api, entry, catalog, selectedId, tab, onView, onT
         isDraft={isDraft} refs={refs} onAction={onAction} onView={onView}/> },
       { key: "versions", label: "版本与草稿", children: <AgentVersions entry={entry} onAction={onAction} onView={onView}/> },
       { key: "access", label: "授权与引用", children: <Descriptions size="small" column={1} items={[
-        { key: "scope", label: "组织授权", children: <Space wrap>
-          <OrganizationScope api={api} organizationIds={entry.organizationIds}/>
-          <Button type="link" size="small" onClick={onGrant}>修改授权</Button>
+        { key: "scope", label: "使用授权", children: <Space wrap>
+          <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/>
+          {permissions["agent.grant"] && <Button type="link" size="small" onClick={onGrant}>修改授权</Button>}
         </Space> },
         { key: "rule", label: "授权规则", children: "新资源默认无授权。全部组织包含以后新增的启用组织。" },
         { key: "enabled", label: "资源状态", children: <Tag color={entry.enabled ? "success" : "warning"}>
@@ -191,7 +194,7 @@ export function AgentDetails({ api, entry, catalog, selectedId, tab, onView, onT
         </Tag> },
         { key: "dependencies", label: "依赖覆盖", children: active.length > 0 ? <DependencyCoverage issues={publishedIssues}
           unverified={active.some(({ definition }) => hasUnverifiedDependencies(definition, catalog))}
-          organizationIds={entry.organizationIds}/> : "等待发布后核对依赖覆盖。" },
+          organizationIds={entry.organizationIds} userIds={entry.userIds}/> : "等待发布后核对依赖覆盖。" },
       ]}/> },
     ]}/>
   </SystemResourceDrawer>;

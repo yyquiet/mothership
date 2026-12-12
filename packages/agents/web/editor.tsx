@@ -1,4 +1,4 @@
-import { WorkDrawer } from "@mothership/ui";
+import { usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Checkbox, Descriptions, Form, Input, Modal, Space, Tag, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
@@ -108,7 +108,7 @@ function RevisionReview({ api, catalog, entry, onAccept }: {
         { key: "instructions", label: "系统指令", children: <pre className="agent-conflict-instructions">{candidate.definition.instructions}</pre> },
         { key: "dependencies", label: "固定依赖", children: dependencies.length > 0 ?
           <ul className="agent-change-list">{dependencies.map((dependency) => <li key={dependency}>{dependency}</li>)}</ul> : "无" },
-        { key: "organizations", label: "组织授权", children: <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
+        { key: "organizations", label: "使用授权", children: <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
       ]}/>
       <Button onClick={onAccept}>已核对，保留本次输入</Button>
     </Space>}/>;
@@ -119,6 +119,7 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
   api: Api; path: string; entry?: AgentEntry; catalog: AgentDependencyCatalog; refreshDependencies?: boolean;
   reloadCatalog: () => Promise<void>; onClose: () => void; onSaved: (entry: AgentEntry, check: boolean) => void | Promise<void>;
 }) {
+  const permissions = usePermissions();
   const [form] = Form.useForm<Fields>();
   const [confirm, confirmation] = Modal.useModal();
   const [initial] = useState(() => editorFields(entry, catalog));
@@ -212,7 +213,7 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
       <Space wrap>
         <Button disabled={pending} onClick={close}>取消</Button>
         <Button disabled={blocked} onClick={() => void submit()}>{updating ? "保存更新草稿" : "保存草稿"}</Button>
-        <Button type="primary" loading={save.isPending} disabled={blocked} onClick={() => void submit(true)}>检查并发布</Button>
+        {permissions["agent.publish"] && <Button type="primary" loading={save.isPending} disabled={blocked} onClick={() => void submit(true)}>检查并发布</Button>}
       </Space>
     </div>}>
     {confirmation}
@@ -246,14 +247,14 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
         rules={[{ type: "array", max: kind === "skills" ? 32 : 16, message: `最多选择 ${kind === "skills" ? 32 : 16} 项` }]}>
         <ResourceChoices api={api} kind={kind} resources={catalog[kind]} grants={grants} pins={pins[kind] ?? {}} previousPins={previousPins[kind]}/>
       </Form.Item>)}
-      {issues.length > 0 && <Alert type="warning" title="发布前需处理依赖" description={<>
+      {issues.length > 0 && <Alert type="warning" title="请核对固定依赖与授权范围" description={<>
         <ul className="agent-change-list">{[...new Set(issues)].map((issue) => <li key={issue}>{issue}</li>)}</ul>
-        <div>可以先保存草稿。</div>
+        <div>授权范围不足时仍可发布，使用时必须同时获得全部依赖授权。</div>
       </>}/>}
       {unverified && <Alert type="warning" title="依赖目录暂不可用，无法核对完整的授权覆盖"/>}
-      {!issues.length && !unverified && <Alert type="info" title={grants?.length === 0
+      {!issues.length && !unverified && <Alert type="info" title={grants?.length === 0 && !baseEntry?.userIds?.length
         ? "当前无授权，可先发布，授权时再检查目标组织的依赖覆盖。"
-        : "所选依赖覆盖当前目标组织。发布时将再次检查。"}/>}
+        : "发布时将核对组织与个人的依赖授权。"}/>}
     </Form>
   </WorkDrawer>;
 }

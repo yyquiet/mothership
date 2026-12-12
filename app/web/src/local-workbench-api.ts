@@ -6,9 +6,9 @@ export type Catalog = { items: WorkbenchItem[] };
 export const catalogKey = (base: string) => ["workbenches", base] as const;
 export const retryable = (error: unknown) => !(error instanceof ApiError) || error.status >= 500;
 
-export function useWorkbenchCatalog(base: string, api: RequestApi) {
+export function useWorkbenchCatalog(base: string, api: RequestApi, enabled: boolean) {
   return useQuery({
-    queryKey: catalogKey(base),
+    queryKey: catalogKey(base), enabled,
     queryFn: async ({ signal }) => {
       try {
         return await api<Catalog | null>(base, "GET", undefined, signal);

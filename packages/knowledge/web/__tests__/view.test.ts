@@ -45,6 +45,9 @@ describe("knowledge management view behavior", () => {
   });
   test("distinguishes revoking access from adding grants while upstream is unavailable", () => {
     expect(isGrantReduction(null, ["org-a"])).toBe(true);
+    expect(isGrantReduction(null, null, ["user"], [])).toBe(true);
+    expect(isGrantReduction([], [], ["user"], [])).toBe(true);
+    expect(isGrantReduction(null, [], [], ["user"])).toBe(false);
     expect(isGrantReduction(["org-a", "org-b"], ["org-a"])).toBe(true);
     expect(isGrantReduction(["org-a"], [])).toBe(true);
     expect(isGrantReduction(["org-a"], ["org-a", "org-b"])).toBe(false);

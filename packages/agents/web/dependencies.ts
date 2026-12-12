@@ -9,7 +9,7 @@ export type DependencyVersion = {
 /** Administrative resource information needed by the Agent editor. */
 export type DependencyResource = {
   id: string; name: string; enabled: boolean; currentVersionId: string | null;
-  organizationIds: OrganizationIds; versions: DependencyVersion[];
+  organizationIds: OrganizationIds; userIds?: string[]; versions: DependencyVersion[];
   upstreamStatus?: "ready" | "missing" | "unavailable";
   maintenance?: boolean;
 };

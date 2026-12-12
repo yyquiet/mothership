@@ -1,7 +1,7 @@
 import { Alert, Button, Descriptions, Space, Spin, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { usePermissions, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeDocument, KnowledgeDocumentPreview } from "../contracts";
 import { DocumentStatus } from "./presentation";
 import { byteSize, editableText, knowledgePath } from "./view";
@@ -13,6 +13,7 @@ export function DocumentPreview({ api, resourceId, documentId, referenceId, onSh
   onReplace: (document: KnowledgeDocument) => void; onEdit: (target: DocumentEditTarget) => void;
   onDelete: (document: KnowledgeDocument) => void; onRetry: (document: KnowledgeDocument) => void;
 }) {
+  const permissions = usePermissions();
   const base = `${knowledgePath}/${resourceId}/documents/${documentId}`;
   const path = base + (referenceId ? `?${new URLSearchParams({ referenceId })}` : "");
   const preview = useQuery({ queryKey: [knowledgePath, resourceId, "preview", documentId, referenceId], staleTime: 0,
@@ -38,13 +39,13 @@ export function DocumentPreview({ api, resourceId, documentId, referenceId, onSh
           { key: "size", label: "大小", children: byteSize(document.size) },
           { key: "updated", label: "更新时间", children: document.updatedAt ? new Date(document.updatedAt).toLocaleString() : "—" },
         ]}/>
-        <Space size={8} wrap>
+        {permissions["knowledge.write"] && <Space size={8} wrap>
           <Button disabled={!canWrite || document.status === "deleting" || document.status === "processing"} onClick={() => onReplace(document)}>替换资料</Button>
           {document.source === "text" && <Button loading={edit.isPending} disabled={!canWrite || !!referenceId || preview.isFetching || document.status === "deleting" || document.status === "processing"}
             onClick={() => edit.mutate()}>编辑文本</Button>}
           {document.canRetry && <Button disabled={!canWrite} onClick={() => onRetry(document)}>重试处理</Button>}
           <Button danger disabled={!canWrite || document.status === "deleting"} onClick={() => onDelete(document)}>删除资料</Button>
-        </Space>
+        </Space>}
         {edit.error && <Alert type="error" showIcon title="读取可编辑原文失败" description={edit.error.message}
           action={<Button onClick={() => edit.mutate()}>重试读取原文</Button>}/>}
         <div><Typography.Title level={5}>解析正文</Typography.Title>

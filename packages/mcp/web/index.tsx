@@ -2,7 +2,7 @@ import { Alert, Button, Input, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { OrganizationGrantDrawer, OrganizationScope, type ResourcePageProps } from "@mothership/publications/web";
-import { PageHeader } from "@mothership/ui";
+import { usePermissions, PageHeader } from "@mothership/ui";
 import type { McpTestReport } from "../contracts";
 import { McpEditor } from "./config";
 import { currentMcpVersion, type McpEntry } from "./config-fields";
@@ -15,6 +15,7 @@ type Summary = { versionId: string; sessions: number; state: McpTestReport["stat
 
 /** Lists platform-managed MCP services and opens independent configuration and grant editors. */
 export function McpPage({ api }: Pick<ResourcePageProps, "api">) {
+  const permissions = usePermissions();
   const client = useQueryClient();
   const entries = useQuery({ queryKey: [path], queryFn: () => api<McpEntry[]>(path) });
   const summaries = useQuery({ queryKey: [path, "runtime-summary"], queryFn: () => api<Summary[]>(path + "/runtime-summary"),
@@ -45,7 +46,7 @@ export function McpPage({ api }: Pick<ResourcePageProps, "api">) {
   };
   return <section className="ms-page">
     <PageHeader title="MCP" description="在线配置 HTTP 或 stdio 服务，验证工具发现后发布。"
-      extra={<Button type="primary" onClick={() => setEditor({})}>新增 MCP</Button>}/>
+      extra={permissions["mcp.write"] && <Button type="primary" onClick={() => setEditor({})}>新增 MCP</Button>}/>
     <Space wrap className="ms-toolbar"><Input.Search aria-label="搜索 MCP" placeholder="搜索名称、标识、工具" allowClear value={search} onChange={e => setSearch(e.target.value)}/>
       <Typography.Text type="secondary">连接和服务凭据由平台统一托管。</Typography.Text></Space>
     {entries.error && <Alert type="error" showIcon title={entries.error.message} action={<Button onClick={() => void entries.refetch()}>重试</Button>}/>}
@@ -58,7 +59,7 @@ export function McpPage({ api }: Pick<ResourcePageProps, "api">) {
           return state?.transport === "http" ? "HTTP" : state?.transport === "stdio" ? "stdio" : "待配置";
         } },
         { title: "工具", width: 75, render: (_, entry) => currentMcpVersion(entry) ? `${currentMcpVersion(entry)!.definition.tools.length} 个` : "待发布" },
-        { title: "组织授权", width: 115, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
+        { title: "使用授权", width: 115, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
         { title: "发布 / 运行", width: 200, render: (_, entry) => {
           const current = currentMcpVersion(entry), runtime = current && stats.get(current.id);
           return <Space wrap size={4}>{current ? <Tag color={current.withdrawnAt ? "warning" : "success"}>{current.withdrawnAt ? "已撤回" : "当前发布"} v{current.number}</Tag> : <Tag>未发布</Tag>}
@@ -67,9 +68,9 @@ export function McpPage({ api }: Pick<ResourcePageProps, "api">) {
         } },
         { title: "操作", width: 165, fixed: "right", render: (_, entry) => <Space size={8} wrap>
           <Button type="link" onClick={() => select({ id: entry.id, draft: false, generation: 0 })}>查看</Button>
-          <Button type="link" onClick={() => setEditor({ entry })}>编辑</Button><Button type="link" onClick={() => setGrantId(entry.id)}>授权</Button>
-          <Button type="link" danger={entry.enabled} onClick={() => ask(entry, "toggle")}>{entry.enabled ? "停用" : "启用"}</Button>
-          <Button type="link" danger onClick={() => ask(entry, "delete")}>删除</Button>
+          {permissions["mcp.write"] && <Button type="link" onClick={() => setEditor({ entry })}>编辑</Button>}{permissions["mcp.grant"] && <Button type="link" onClick={() => setGrantId(entry.id)}>授权</Button>}
+          {permissions["mcp.enable"] && <Button type="link" danger={entry.enabled} onClick={() => ask(entry, "toggle")}>{entry.enabled ? "停用" : "启用"}</Button>}
+          {permissions["mcp.write"] && <Button type="link" danger onClick={() => ask(entry, "delete")}>删除</Button>}
         </Space> },
       ]}/>
     {selected && show && <McpDetail open={!editor && !grantId} key={selected.id} generation={show.generation} api={api} entry={selected} previewDraft={show.draft} close={() => select(undefined)}
@@ -77,7 +78,7 @@ export function McpPage({ api }: Pick<ResourcePageProps, "api">) {
     {editor && <McpEditor api={api} entry={editor.entry} path={path} onClose={() => setEditor(undefined)} onSaved={saved}
       onPreview={entry => { select(prior => ({ id: entry.id, draft: true, generation: (prior?.generation ?? 0) + 1 })); setEditor(undefined); }}/>}
     <OrganizationGrantDrawer api={api} path={path} entry={entries.data?.find(entry => entry.id === grantId)} open={!!grantId}
-      onClose={() => setGrantId(undefined)} onSaved={saved} checkImpact={(entry, organizationIds) => api(`${path}/${entry.id}/impact`, "POST", { organizationIds, revision: entry.revision })}/>
+      onClose={() => setGrantId(undefined)} onSaved={saved} checkImpact={(entry, organizationIds, userIds) => api(`${path}/${entry.id}/impact`, "POST", { organizationIds, userIds, revision: entry.revision })}/>
     {pending && <McpActionDialog api={api} {...pending} working={change.isPending} error={change.error}
       onClose={() => setPending(undefined)} onConfirm={() => change.mutate(pending.action)}/>}
   </section>;

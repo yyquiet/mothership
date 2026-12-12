@@ -1,7 +1,7 @@
 import { Alert, Button, Form, Input, Select, Space, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { usePermissions, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeEntry, KnowledgeSource } from "../contracts";
 import { ConfigurationSummary, type NativeAction } from "./presentation";
 import { basicPatch, knowledgeName, knowledgePath, sourceUnavailableReason, type BasicValues } from "./view";
@@ -11,6 +11,7 @@ export function LibraryCreateDrawer({ api, mode, onClose, onSaved, onNative, nat
   api: BrowserApi; mode: "associate" | "create"; onClose: () => void; onSaved: (entry: KnowledgeEntry) => void;
   onNative: NativeAction; nativeDisabled: boolean; serviceReady: boolean;
 }) {
+  const permissions = usePermissions();
   const [form] = Form.useForm<BasicValues & { templateId?: string }>();
   const [requestId] = useState(() => crypto.randomUUID());
   const templateId = Form.useWatch("templateId", form);
@@ -51,11 +52,11 @@ export function LibraryCreateDrawer({ api, mode, onClose, onSaved, onNative, nat
         <ConfigurationSummary configuration={selected.configuration}/>
       </div>}
       <Alert type="info" showIcon title={mode === "create" ? selected ? "只复制完整配置，创建空库" : "按默认配置创建空库" : "直接使用原库的资料与配置"}
-        description={mode === "create" ? selected ? "不复制资料、组织授权或 Agent 引用。原库保持不变；以后修改配置模版不会回写新库。新库默认未启用、未授权。" : "处理配置采用 WeKnora 的默认值，可在高级配置中调整。新库默认未启用、未授权。"
+        description={mode === "create" ? selected ? "不复制资料、使用授权或 Agent 引用。原库保持不变；以后修改配置模版不会回写新库。新库默认未启用、未授权。" : "处理配置采用 WeKnora 的默认值，可在高级配置中调整。新库默认未启用、未授权。"
           : "不会复制资料、改动高级配置或上游分享权限。建立平台关联后默认未启用、未授权。"}/>
       <Space wrap className="knowledge-section">
         <Button onClick={() => void catalog.refetch()} loading={catalog.isFetching}>刷新列表</Button>
-        <Button disabled={nativeDisabled} onClick={() => onNative()}>去 WeKnora 创建 ↗</Button>
+        {permissions["knowledge.native"] && <Button disabled={nativeDisabled} onClick={() => onNative()}>去 WeKnora 创建 ↗</Button>}
       </Space>
     </Form>
   </WorkDrawer>;

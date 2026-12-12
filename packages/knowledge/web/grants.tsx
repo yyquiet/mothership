@@ -10,15 +10,15 @@ export function KnowledgeGrantDrawer({ api, entry, onClose, configured, serviceR
   api: BrowserApi; entry: KnowledgeEntry; onClose: () => void; configured: boolean; serviceReady: boolean;
 }) {
   const client = useQueryClient();
-  const disabledReason = (next: OrganizationIds) => !configured ? "知识库模块未启用，暂不能修改授权。"
-    : !serviceReady && !isGrantReduction(entry.organizationIds, next) ? "服务未就绪，只能收窄现有组织授权。" : undefined;
+  const disabledReason = (next: OrganizationIds, users: string[]) => !configured ? "知识库模块未启用，暂不能修改授权。"
+    : !serviceReady && !isGrantReduction(entry.organizationIds, next, entry.userIds, users) ? "服务未就绪，只能收窄现有使用授权。" : undefined;
   return <OrganizationGrantDrawer api={api} path={knowledgePath} open entry={{ ...entry, name: knowledgeName(entry) }} onClose={onClose}
     disabledReason={disabledReason}
-    checkImpact={(current, organizationIds) => api<ResourceDependencyImpact[]>(`${knowledgePath}/${current.id}/impact`, "POST", { organizationIds, revision: current.revision })}
-    onSave={(current, organizationIds) => {
-      const reason = disabledReason(organizationIds);
+    checkImpact={(current, organizationIds, userIds) => api<ResourceDependencyImpact[]>(`${knowledgePath}/${current.id}/impact`, "POST", { organizationIds, userIds, revision: current.revision })}
+    onSave={(current, organizationIds, userIds) => {
+      const reason = disabledReason(organizationIds, userIds);
       if (reason) throw new Error(reason);
-      return api<KnowledgeEntry>(`${knowledgePath}/${current.id}/organizations`, "PUT", { organizationIds, revision: current.revision });
+      return api<KnowledgeEntry>(`${knowledgePath}/${current.id}/organizations`, "PUT", { organizationIds, userIds, revision: current.revision });
     }}
     onSaved={async () => { await client.invalidateQueries({ queryKey: [knowledgePath] }); }}/ >;
 }

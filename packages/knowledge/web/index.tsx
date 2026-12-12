@@ -2,7 +2,7 @@ import { Alert, Button, Input, Select, Space, Table, Typography, message } from 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { OrganizationScope } from "@mothership/publications/web";
-import { PageHeader, type BrowserApi } from "@mothership/ui";
+import { usePermissions, PageHeader, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeEntry, KnowledgeServiceStatus } from "../contracts";
 import { KnowledgeActionDialog, type KnowledgeAction } from "./actions";
 import { LibraryCreateDrawer } from "./library-editor";
@@ -14,6 +14,7 @@ import "./knowledge.css";
 
 /** Manages system libraries; organization filtering only selects authorization audiences. */
 export function KnowledgePage({ api }: { api: BrowserApi }) {
+  const permissions = usePermissions();
   const client = useQueryClient();
   const [messages, messageHolder] = message.useMessage();
   const [search, setSearch] = useState("");
@@ -65,8 +66,8 @@ export function KnowledgePage({ api }: { api: BrowserApi }) {
     <PageHeader title="知识库" description="平台范围 · 全部组织。资料与高级配置由 WeKnora 管理，平台维护只读授权。"
       extra={<Space size={8} wrap>
         <Button onClick={() => setServiceOpen(true)}>服务状态</Button>
-        <Button disabled={!serviceReady} onClick={() => setCreating("associate")}>关联已有库</Button>
-        <Button type="primary" disabled={!serviceReady} onClick={() => setCreating("create")}>新建知识库</Button>
+        {permissions["knowledge.write"] && permissions["knowledge.publish"] && <Button disabled={!serviceReady} onClick={() => setCreating("associate")}>关联已有库</Button>}
+        {permissions["knowledge.write"] && permissions["knowledge.publish"] && <Button type="primary" disabled={!serviceReady} onClick={() => setCreating("create")}>新建知识库</Button>}
       </Space>}/>
     {service.error && <Alert className="knowledge-section" type="error" showIcon title={service.error.message}
       action={<Button onClick={() => void service.refetch()}>重试服务状态</Button>}/>}
@@ -96,15 +97,15 @@ export function KnowledgePage({ api }: { api: BrowserApi }) {
           <div className="ms-cell-note knowledge-break">{entry.source?.description || (entry.upstreamStatus === "ready" ? "暂无说明" : "上游配置暂不可读")}</div>
         </> },
         { title: "资料状态", width: 220, render: (_, entry) => <DocumentCounts source={entry.source}/> },
-        { title: "组织授权", width: 160, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
+        { title: "使用授权", width: 160, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
         { title: "平台访问", width: 150, render: (_, entry) => <AccessStatus entry={entry}/> },
         { title: "操作", width: 224, fixed: "right", render: (_, entry) => <Space size={8} wrap>
           <Button type="link" onClick={() => open(entry.id, "details")}>查看</Button>
           <Button type="link" onClick={() => open(entry.id, "documents")}>管理资料</Button>
-          <Button type="link" disabled={nativeDisabled || entry.upstreamStatus !== "ready"} onClick={() => void openNative(entry.id)}>WeKnora ↗</Button>
-          <Button type="link" disabled={!serviceConfigured} onClick={() => setGrant({ ...entry, name: knowledgeName(entry) })}>授权</Button>
-          <Button type="link" danger={entry.enabled} disabled={!serviceConfigured || !entry.enabled && (!serviceReady || entry.upstreamStatus !== "ready" || entry.maintenance)}
-            onClick={() => setPending({ entry, action: entry.enabled ? "disable" : "enable" })}>{entry.enabled ? "停用" : "启用"}</Button>
+          {permissions["knowledge.native"] && <Button type="link" disabled={nativeDisabled || entry.upstreamStatus !== "ready"} onClick={() => void openNative(entry.id)}>WeKnora ↗</Button>}
+          {permissions["knowledge.grant"] && <Button type="link" disabled={!serviceConfigured} onClick={() => setGrant({ ...entry, name: knowledgeName(entry) })}>授权</Button>}
+          {permissions["knowledge.enable"] && <Button type="link" danger={entry.enabled} disabled={!serviceConfigured || !entry.enabled && (!serviceReady || entry.upstreamStatus !== "ready" || entry.maintenance)}
+            onClick={() => setPending({ entry, action: entry.enabled ? "disable" : "enable" })}>{entry.enabled ? "停用" : "启用"}</Button>}
         </Space> },
       ]}/>
     {workspace && <KnowledgeWorkspace key={workspace.id} api={api} resourceId={workspace.id} initialTab={workspace.tab}

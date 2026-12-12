@@ -1,3 +1,5 @@
+import { DependencyWarnings } from "@mothership/publications/web";
+import { usePermissions } from "@mothership/ui";
 import { pluginComponentCount } from "../components";
 import { PluginComponentsView, PluginComponentDiff } from "./components";
 import { Alert, Button, Descriptions, Empty, Form, Input, Modal, Space, Spin, Tabs, Tag, Typography } from "antd";
@@ -86,7 +88,7 @@ function PluginDependencies({ definition }: { definition: PluginDefinition }) {
         </div>)}</div> : <Typography.Text type="secondary">无固定企业资源引用。</Typography.Text>}
     </section>
     <Alert type="info" showIcon title="企业资源引用沿用独立授权"
-      description="发布、安装和使用时，平台会检查每个固定依赖的版本及授权。"/>
+      description="发布、安装和使用时，平台会检查每个固定依赖的版本及授权。授权范围不足时仍可发布，使用时须满足全部依赖授权。"/>
   </Space>;
 }
 
@@ -147,6 +149,7 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
   api: BrowserApi; id: string; authorName: (id: string) => string; organizationName: (id: string) => string;
   onClose: () => void; onChanged: () => Promise<void>; onPublished: () => void;
 }) {
+  const permissions = usePermissions();
   const plugins = pluginAdminApi(api);
   const snapshot = useQuery({ queryKey: [submissionsPath, id, "review"], queryFn: ({ signal }) => plugins.review(id, signal),
     refetchOnMount: "always", refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: 0 });
@@ -222,7 +225,7 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
       dirty={Boolean(reason) && !completed} keyboard={!decision} mask={{ closable: !decision }}
       footer={close => review?.submission.status === "pending" ? <>
         <Button danger disabled={!permitted || !!decision} onClick={() => setDecision("reject")}>驳回</Button>
-        <Button type="primary" disabled={!permitted || !!decision} onClick={() => setDecision("approve")}>审核通过并发布</Button>
+        {permissions["plugin.publish"] && <Button type="primary" disabled={!permitted || !!decision} onClick={() => setDecision("approve")}>审核通过并发布</Button>}
       </> : <Button onClick={close} disabled={!!decision}>关闭</Button>}>
       {reading ? <Spin aria-label="读取投稿和发布列表"/> : snapshot.isError ? <Alert type="error" showIcon title="投稿读取失败"
         description={snapshot.error.message} action={<Button onClick={() => void reviewAgain()}>重试</Button>}/>
@@ -250,14 +253,15 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
         {completed ? <Alert type="success" showIcon
           title={decision === "approve" ? `已审核发布 v${review.submission.packageVersion}` : `v${review.submission.packageVersion} 已驳回`}
           description={decision === "reject" ? "投稿作者可查看驳回原因并重新投稿。" : first
-            ? "首版默认未授权且停用。请分别设置组织授权和启用。" : "组织授权与启停状态保持原值，成员可以主动更新。"}/>
+            ? "首版默认未授权且停用。请分别设置使用授权和启用。" : "使用授权与启停状态保持原值，成员可以主动更新。"}/>
           : decision === "approve" ? !pending && !mutation.error &&
-            <PublicationSummary api={api} organizationIds={review.entry ? review.entry.organizationIds : []}
+            <><DependencyWarnings warnings={review.submission.dependencyWarnings}/>
+            <PublicationSummary api={api} organizationIds={review.entry ? review.entry.organizationIds : []} userIds={review.entry?.userIds}
               checks="包结构、入口和随包依赖检查通过。"
-              availability={!review.entry?.enabled ? "资源保持停用；发布不会自动启用或授权。" : review.entry.organizationIds?.length === 0
-                ? "资源已启用，当前无组织授权。" : "保留当前授权和启用状态；固定企业资源仍需独立验权。"}
+              availability={!review.entry?.enabled ? "资源保持停用；发布不会自动启用或授权。" : review.entry.organizationIds?.length === 0 && !review.entry.userIds?.length
+                ? "资源已启用，当前无使用授权。" : "保留当前授权和启用状态；固定企业资源仍需独立验权。"}
               impact={release ? `当前发布从 v${release.definition.packageVersion} 切换到 v${review.submission.packageVersion}。已有版本和工作台安装保留原内容。`
-                : "创建首个发布版本，等待独立授权与启用。"}/>
+                : "创建首个发布版本，等待独立授权与启用。"}/></>
           : <>
             <Typography.Text>驳回 {review.submission.name} v{review.submission.packageVersion}。原发布版本保留，投稿作者可查看原因。</Typography.Text>
             <Form form={form} layout="vertical" disabled={pending} onFinish={values => submit(values.reason)}

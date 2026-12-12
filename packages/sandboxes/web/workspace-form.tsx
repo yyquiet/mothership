@@ -1,4 +1,4 @@
-import { WorkDrawer } from "@mothership/ui";
+import { WorkDrawer, usePermissions } from "@mothership/ui";
 import { useState } from "react";
 import { Alert, Button, Checkbox, Form, Input, InputNumber, Select, Space, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
@@ -14,6 +14,8 @@ export function WorkspaceForm({ api, base, options, members, workspace: w, onClo
   api: Api; base: string; options: WorkspaceOptions; members: Member[]; workspace?: Workspace;
   onClose: () => void; onSaved: (result: Workspace) => void;
 }) {
+  const startScope = usePermissions()["workspace.start"];
+  const mayStart = startScope === "all" || startScope === "organization";
   const [form] = Form.useForm();
   const defaultPool = options.pools.find(p => p.id === options.defaultPoolId && p.availableNodeCount) ?? options.pools.find(p => p.availableNodeCount);
   const [poolId, setPool] = useState(w ? w.poolId : defaultPool?.id);
@@ -31,7 +33,7 @@ export function WorkspaceForm({ api, base, options, members, workspace: w, onClo
     // Only patch changed fields: the server retains the latest candidate during failure recovery.
     const patch = Object.fromEntries(Object.entries(config).filter(([key, value]) => initial?.[key as keyof typeof config] !== value));
     return w ? api<Workspace>(base + "/" + w.id, "PATCH", { ...patch, ...(renew ? { expiresAt } : {}) }) :
-      api<Workspace>(base, "POST", { ...config, expiresAt, memberId, poolId, startNow });
+      api<Workspace>(base, "POST", { ...config, expiresAt, memberId, poolId, startNow: mayStart && startNow });
   }, onSuccess: onSaved });
   function preset(value: string, p = pool) {
     if (p && value !== "custom") form.setFieldValue("expiresAt", localTime(Date.now() + 1000 * (value === "max" ? p.maxLeaseSeconds : p.defaultLeaseSeconds)));
@@ -41,7 +43,7 @@ export function WorkspaceForm({ api, base, options, members, workspace: w, onClo
     footer={(close) => <Space wrap><Button onClick={close} disabled={save.isPending}>取消</Button><Button type="primary" onClick={() => form.submit()} loading={save.isPending} disabled={!w && (!members.length || !defaultPool)}>{w ? running ? "保存并重启" : "保存配置" : "确认分配"}</Button></Space>}>
     <Form layout="vertical" form={form} disabled={save.isPending} onValuesChange={() => { if (save.error) save.reset(); }} onFinish={values => save.mutate(values)}
       initialValues={{ ...options.defaults, image: options.defaultImage, ...initial, memberId: w?.memberId, poolId, preset: w ? "custom" : "default",
-        expiresAt: initial?.expiresAt ? localTime(Date.parse(initial.expiresAt)) : pool ? localTime(Date.now() + 1000 * pool.defaultLeaseSeconds) : undefined, startNow: true }}>
+        expiresAt: initial?.expiresAt ? localTime(Date.parse(initial.expiresAt)) : pool ? localTime(Date.now() + 1000 * pool.defaultLeaseSeconds) : undefined, startNow: mayStart }}>
       {!w && !members.length && <Alert type="info" title="没有待分配工作台的启用成员"/>}
       {!w && !defaultPool && <Alert type="warning" title="没有可分配节点，请检查资源池容量与节点连接"/>}
       {w?.pendingConfig && <Alert type="info" title="修改上次未能应用的候选配置，当前工作台仍保留已生效配置。"/>}
@@ -69,7 +71,7 @@ export function WorkspaceForm({ api, base, options, members, workspace: w, onClo
         if (!Number.isFinite(ms) || ms < Date.now() + 59000) throw new Error("到期时间至少须保留 60 秒");
         if (pool && ms > Date.now() + pool.maxLeaseSeconds * 1000) throw new Error("到期时间超出资源池最长期限");
       } }]}><Input type="datetime-local" step={1} onChange={() => form.setFieldValue("preset", "custom")}/></Form.Item>
-      {!w && <Form.Item name="startNow" valuePropName="checked"><Checkbox>分配后立即启动</Checkbox></Form.Item>}
+      {!w && mayStart && <Form.Item name="startNow" valuePropName="checked"><Checkbox>分配后立即启动</Checkbox></Form.Item>}
       {save.error && <Alert type="error" title={save.error.message} description={admissionHelp(save.error, pool, !!w)}/>}
     </Form>
   </WorkDrawer>;

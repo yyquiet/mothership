@@ -8,7 +8,8 @@ type Actor = { userId: string; email: string };
 type InvitationPreview = {
   email: string;
   organization: { id: string; name: string } | null;
-  role: "admin" | "member" | null;
+  role: string | null;
+  roleName: string | null;
   hasAccount: boolean;
   memberStatus: "active" | "inactive" | null;
 };
@@ -77,7 +78,7 @@ function InvitationContent({ api, token }: { api: Api; token: string }) {
   else if (info) content = <>
     <Typography.Title level={4}>{organization ? `加入 ${organization.name}` : "创建 Mothership 账号"}</Typography.Title>
     <Typography.Paragraph type="secondary">受邀邮箱：{info.email}
-      {organization && <><br/>组织内角色：{info.role === "admin" ? "组织管理员" : "成员"}</>}
+      {organization && <><br/>组织内角色：{info.roleName ?? info.role}</>}
     </Typography.Paragraph>
     {!matchingAccount && (actor.data || invitedAccount) ? <>
       <Alert type="info" title={actor.data ? "当前登录账号与受邀邮箱不一致" : "受邀账号已保留登录"}

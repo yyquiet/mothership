@@ -15,7 +15,7 @@ const descriptions = {
   delete: "删除后全部版本和草稿将不可使用，并清理无引用文件。依赖此 Skill 的 Agent 将不可用；此操作无法恢复。",
   discard: "移除待发布草稿。当前发布、历史版本和授权保持原状。",
   withdraw: "固定此版本的 Agent 将失去对该版本的访问。撤回当前发布时不会自动切换到旧版本。",
-  restore: "恢复该版本的可用性。当前发布指针和组织授权不变。",
+  restore: "恢复该版本的可用性。当前发布指针和使用授权不变。",
 } as const;
 
 /** Confirms draft and availability changes with live checks tied to the observed resource revision. */
@@ -63,7 +63,7 @@ export function SkillActionDialog({ api, entry, action, notes, onNotes, onClose,
     onOk={() => update.mutate()} onCancel={() => { if (!update.isPending) onClose(); }}>
     <Space orientation="vertical" className="ms-full-width" size={12}>
       {action.type === "publish" ? <>
-        <PublicationSummary api={api} organizationIds={entry.organizationIds} enabled={entry.enabled}
+        <PublicationSummary api={api} organizationIds={entry.organizationIds} userIds={entry.userIds} enabled={entry.enabled}
           checks={check.error ? <Typography.Text type="danger">{check.error.message}</Typography.Text> : check.isFetching || !check.data
             ? <Space size={8}><Spin size="small"/>正在校验完整包…</Space>
             : <Typography.Text type="success">SKILL.md、路径和文件校验通过 · {check.data.fileCount} 个文件</Typography.Text>}

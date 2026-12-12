@@ -1,4 +1,4 @@
-import { WorkDrawer } from "@mothership/ui";
+import { WorkDrawer, usePermissions } from "@mothership/ui";
 import { Alert, Button, Descriptions, Input, Modal, Select, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -28,6 +28,7 @@ export function PlatformInvitationsTable({ api, records, loading, onInvite }: {
   loading: boolean;
   onInvite: (preset: InvitationPreset) => void;
 }) {
+  const permissions = usePermissions();
   const client = useQueryClient();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<InvitationStatus | "all">("all");
@@ -78,7 +79,7 @@ export function PlatformInvitationsTable({ api, records, loading, onInvite }: {
         { title: "邀请类型", width: 130, render: (_, record) => <InvitationTypeTag invitation={record}/> },
         { title: "目标组织", width: 220, render: (_, record) => <InvitationOrganization invitation={record}/> },
         { title: "组织内角色", width: 120, render: (_, record) => record.organizationId
-          ? record.role === "admin" ? "组织管理员" : record.role === "member" ? "成员" : "未知" : "—" },
+          ? record.roleName ?? record.role ?? "未知" : "—" },
         { title: "状态", width: 100, render: (_, record) => renderStatus(record) },
         { title: "有效期至", dataIndex: "expiresAt", width: 170, render: (value: string) => <TableDateTime value={value}/> },
         { title: "邀请人", width: 130, render: (_, record) => record.inviter?.name ?? "未知" },
@@ -86,9 +87,9 @@ export function PlatformInvitationsTable({ api, records, loading, onInvite }: {
           const status = invitationStatus(record, now);
           return <Space size={8} wrap>
             <Button type="link" disabled={revoke.isPending} aria-label={`查看发给${record.email}的邀请详情`} onClick={() => setDetailId(record.id)}>查看</Button>
-            {status === "pending" && <Button type="link" danger disabled={revoke.isPending}
+            {permissions["invitation.revoke"] === "all" && status === "pending" && <Button type="link" danger disabled={revoke.isPending}
               aria-label={`撤回发给${record.email}的邀请`} onClick={() => { setNow(Date.now()); revoke.reset(); setRevokeId(record.id); }}>撤回</Button>}
-            {(status === "expired" || status === "revoked") && <Button type="link" disabled={revoke.isPending}
+            {permissions["invitation.create"] === "all" && (status === "expired" || status === "revoked") && <Button type="link" disabled={revoke.isPending}
               aria-label={`重新邀请${record.email}`} onClick={() => onInvite({
                 email: record.email,
                 ...(record.organizationId ? { organizationId: record.organizationId, ...(record.role ? { role: record.role } : {}) } : {}),
@@ -103,7 +104,7 @@ export function PlatformInvitationsTable({ api, records, loading, onInvite }: {
         { key: "purpose", label: "邀请类型", children: <InvitationTypeTag invitation={detail}/> },
         { key: "organization", label: "目标组织", children: <InvitationOrganization invitation={detail}/> },
         ...(detail.organizationId ? [
-          { key: "role", label: "组织内角色", children: detail.role === "admin" ? "组织管理员" : detail.role === "member" ? "成员" : "未知" },
+          { key: "role", label: "组织内角色", children: detail.roleName ?? detail.role ?? "未知" },
         ] : []),
         { key: "status", label: "状态", children: renderStatus(detail) },
         { key: "created", label: "创建时间", children: new Date(detail.createdAt).toLocaleString("zh-CN") },

@@ -1,4 +1,4 @@
-import { WorkDrawer } from "@mothership/ui";
+import { usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Descriptions, Dropdown, Empty, Select, Space, Spin, Table, Tabs, Tag, Typography } from "antd";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useState } from "react";
@@ -27,7 +27,7 @@ function SkillReferences({ api, references }: { api: SkillApi; references: UseQu
       references.data?.length ? <ul className="skill-reference-list">{references.data.map((reference) =>
         <li key={referenceLabel(reference).key}>
           <Typography.Text strong>{referenceLabel(reference).label}</Typography.Text>
-          <Typography.Text type="secondary"><OrganizationScope api={api} organizationIds={reference.organizationIds}/></Typography.Text>
+          <Typography.Text type="secondary"><OrganizationScope api={api} organizationIds={reference.organizationIds} userIds={reference.userIds}/></Typography.Text>
         </li>)}</ul> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无引用"/>}
   </section>;
 }
@@ -37,6 +37,7 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
   api: SkillApi; entry: SkillEntry; selectedId?: string; tab: SkillTab; onNavigate: (tab: SkillTab, version?: string) => void;
   open?: boolean; onClose: () => void; onUpload: () => void; onGrant: () => void; onAction: (action: SkillAction) => void;
 }) {
+  const permissions = usePermissions();
   const [history, setHistory] = useState(false);
   const references = useQuery({ queryKey: ["skill-references", entry.id], enabled: tab !== "files", retry: false,
     queryFn: () => api<ResourceReference[]>(`${skillPath}/${entry.id}/references`) });
@@ -65,10 +66,10 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
     {published && entry.draft && <Tag color="warning">有待发布草稿</Tag>}
   </>} onClose={onClose} actions={<Space wrap size={8}>
     {definition && <SkillDownload api={api} key={base + ":" + draftRevision} url={skillArchiveUrl(base, draftRevision)} filename={name + ".zip"} draft={draftRevision !== undefined}>下载此版本</SkillDownload>}
-    <Button onClick={onUpload}>上传覆盖</Button>
+    {permissions["skill.write"] && <Button onClick={onUpload}>上传覆盖</Button>}
     <Dropdown trigger={["click"]} menu={{ items: [
-      { key: "enabled", label: entry.enabled ? "停用 Skill" : "启用 Skill", danger: entry.enabled },
-      { key: "delete", label: "删除 Skill", danger: true },
+      ...(permissions["skill.enable"] ? [{ key: "enabled", label: entry.enabled ? "停用 Skill" : "启用 Skill", danger: entry.enabled }] : []),
+      ...(permissions["skill.write"] ? [{ key: "delete", label: "删除 Skill", danger: true }] : []),
       { key: "history", label: "操作记录" },
     ], onClick: ({ key }) => key === "history" ? setHistory(true) : onAction({ type: key === "delete" ? "delete" : entry.enabled ? "disable" : "enable" }) }}>
       <Button>更多</Button>
@@ -83,7 +84,7 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
           <Select id="skill-version" aria-label="查看 Skill 版本" value={selected} options={rows.map(({ id, version }) => ({
             value: id, label: version ? `v${version.number} · ${versionState(entry, version).label}` : "待发布草稿",
           }))} onChange={(value) => onNavigate("files", value)}/>
-          <Typography.Text type="secondary">组织授权：<OrganizationScope api={api} organizationIds={entry.organizationIds}/> · 不影响管理员查看</Typography.Text>
+          <Typography.Text type="secondary">使用授权：<OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> · 不影响管理员查看</Typography.Text>
         </div>
         <div className="ms-resource-summary skill-statistics">
           <div><strong>{files.length}</strong><Typography.Text type="secondary">文件总数（含 SKILL.md）</Typography.Text></div>
@@ -114,13 +115,13 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
           { title: "操作", width: 268, render: (_, item) => <Space size={4} wrap>
             <Button size="small" type="link" onClick={() => onNavigate("files", item.id)}>查看文件</Button>
             {item.version ? <>
-              <Button size="small" type="link" disabled={!!item.version.withdrawnAt} onClick={() => onAction({ type: "copy", version: item.version! })}>复制为草稿</Button>
-              <Button size="small" type="link" danger={!item.version.withdrawnAt} onClick={() => onAction({ type: item.version!.withdrawnAt ? "restore" : "withdraw", version: item.version! })}>
-                {item.version.withdrawnAt ? "恢复版本" : "撤回版本"}</Button>
+              {permissions["skill.write"] && <Button size="small" type="link" disabled={!!item.version.withdrawnAt} onClick={() => onAction({ type: "copy", version: item.version! })}>复制为草稿</Button>}
+              {permissions["skill.publish"] && <Button size="small" type="link" danger={!item.version.withdrawnAt} onClick={() => onAction({ type: item.version!.withdrawnAt ? "restore" : "withdraw", version: item.version! })}>
+                {item.version.withdrawnAt ? "恢复版本" : "撤回版本"}</Button>}
             </> : <>
-              <Button size="small" type="link" onClick={() => onAction({ type: "publish" })}>检查并发布</Button>
-              <Button size="small" type="link" danger onClick={() => onAction({ type: entry.versions.length ? "discard" : "delete" })}>
-                {entry.versions.length ? "丢弃草稿" : "删除未发布资源"}</Button>
+              {permissions["skill.publish"] && <Button size="small" type="link" onClick={() => onAction({ type: "publish" })}>检查并发布</Button>}
+              {permissions["skill.write"] && <Button size="small" type="link" danger onClick={() => onAction({ type: entry.versions.length ? "discard" : "delete" })}>
+                {entry.versions.length ? "丢弃草稿" : "删除未发布资源"}</Button>}
             </>}
           </Space> },
         ]}/>
@@ -129,10 +130,10 @@ export function SkillDrawer({ api, entry, selectedId, tab, onNavigate, onClose, 
     }, {
       key: "access", label: "授权与引用", children: <Space orientation="vertical" className="ms-full-width" size={16}>
         <Descriptions bordered size="small" column={1} items={[
-          { key: "scope", label: "组织授权", children: <Space wrap><OrganizationScope api={api} organizationIds={entry.organizationIds}/><Button type="link" size="small" onClick={onGrant}>修改授权</Button></Space> },
+          { key: "scope", label: "使用授权", children: <Space wrap><OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/>{permissions["skill.grant"] && <Button type="link" size="small" onClick={onGrant}>修改授权</Button>}</Space> },
           { key: "default", label: "默认规则", children: "新资源默认无授权；查看、配置和发布不要求先授权。全部组织包含以后新增的启用组织。" },
           { key: "status", label: "资源状态", children: <><Tag color={entry.enabled ? "success" : "default"}>{entry.enabled ? "已启用" : "已停用"}</Tag>启停与授权、发布分别管理。</> },
-          { key: "impact", label: "撤权影响", children: "收窄授权前列出失权组织与受影响的引用，再由管理员确认。" },
+          { key: "impact", label: "撤权影响", children: "收窄授权前列出受影响的组织、用户与受影响的引用，再由管理员确认。" },
         ]}/>
         <SkillReferences api={api} references={references}/>
       </Space>,

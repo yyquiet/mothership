@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Alert, Button, Input, Modal, Select, Space, Table, Tag } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PageHeader, TableDateTime } from "@mothership/ui";
+import { usePermissions, PageHeader, TableDateTime } from "@mothership/ui";
 import { admissionHelp, expired, workspaceStatus, type Api, type Member, type Workspace, type WorkspaceOptions } from "./types";
 import { WorkspaceDetails } from "./workspace-details";
 import { WorkspaceForm } from "./workspace-form";
@@ -16,7 +16,8 @@ const confirms = {
 };
 
 /** Manages workspaces for a single organization, including retained and pending rows. */
-export function SandboxesPage({ api, organizationId }: { api: Api; organizationId: string }) {
+export function SandboxesPage({ api, organizationId, memberId }: { api: Api; organizationId: string; memberId?: string | null }) {
+  const permissions = usePermissions();
   const org = "/api/organizations/" + organizationId, base = org + "/sandboxes";
   const client = useQueryClient();
   const [form, setForm] = useState<Workspace | "new">();
@@ -25,8 +26,9 @@ export function SandboxesPage({ api, organizationId }: { api: Api; organizationI
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const key = ["sandboxes", organizationId];
-  const members = useQuery({ queryKey: ["members", organizationId], queryFn: () => api<Member[]>(org + "/members") });
-  const options = useQuery({ queryKey: ["workspace-options", organizationId], queryFn: () => api<WorkspaceOptions>(org + "/workspace-options") });
+  const canAssign = !!permissions["workspace.assign"] && !!permissions["workspace.options"] && !!permissions["member.read"];
+  const members = useQuery({ enabled: canAssign, queryKey: ["members", organizationId], queryFn: () => api<Member[]>(org + "/members") });
+  const options = useQuery({ enabled: !!permissions["workspace.options"], queryKey: ["workspace-options", organizationId], queryFn: () => api<WorkspaceOptions>(org + "/workspace-options") });
   const items = useQuery({ queryKey: key, queryFn: () => api<Workspace[]>(base),
     refetchInterval: q => q.state.data?.some(w => w.operation) ? 2500 : 10000 });
   const refresh = () => Promise.all([client.invalidateQueries({ queryKey: key }), client.invalidateQueries({ queryKey: ["workspace-options", organizationId] })]);
@@ -45,22 +47,23 @@ export function SandboxesPage({ api, organizationId }: { api: Api; organizationI
     const pending = !!w.operation || ["starting","stopping"].includes(w.state);
     const canManageRuntime = w.persistent && !!w.poolId;
     const active = w.member?.active;
+    const canStart = permissions["workspace.start"] && (permissions["workspace.start"] !== "self" || w.memberId === memberId);
     function ask(action: keyof typeof confirms) { command.reset(); setConfirm({ w, action }); }
     return <Space size={8} wrap>
       {pending ? <><Button type="link" onClick={() => setDetails(w.id)}>查看进度</Button>
-        {w.operation && w.error && <Button type="link" onClick={() => command.mutate({ w, action: "retry" })}>重试</Button>}</> : <>
+        {w.operation && w.error && permissions["workspace.retry"] && <Button type="link" onClick={() => command.mutate({ w, action: "retry" })}>重试</Button>}</> : <>
         {active && canManageRuntime && !expired(w) && (w.state === "ready" ? <>
-          <Button type="link" onClick={() => ask("restart")}>重启</Button><Button type="link" onClick={() => ask("stop")}>停止</Button></> :
-          <Button type="link" onClick={() => command.mutate({ w, action: "start" })}>{w.retained ? "恢复" : w.state === "failed" ? "重试启动" : "启动"}</Button>)}
+          {permissions["workspace.restart"] && <Button type="link" onClick={() => ask("restart")}>重启</Button>}{permissions["workspace.stop"] && <Button type="link" onClick={() => ask("stop")}>停止</Button>}</> :
+          canStart && <Button type="link" onClick={() => command.mutate({ w, action: "start" })}>{w.retained ? "恢复" : w.state === "failed" ? "重试启动" : "启动"}</Button>)}
       </>}
-      {w.actions.edit && <Button type="link" disabled={!options.data} onClick={() => setForm(w)}>{expired(w) ? "延长到期" : "修改"}</Button>}
-      {w.actions.remove && <Button type="link" danger onClick={() => ask("delete")}>移除</Button>}
+      {permissions["workspace.update"] && permissions["workspace.options"] && (w.state !== "ready" || permissions["workspace.restart"]) && w.actions.edit && <Button type="link" disabled={!options.data} onClick={() => setForm(w)}>{expired(w) ? "延长到期" : "修改"}</Button>}
+      {w.actions.remove && permissions["workspace.delete"] && <Button type="link" danger onClick={() => ask("delete")}>移除</Button>}
       {!pending && <Button type="link" onClick={() => setDetails(w.id)}>诊断</Button>}
     </Space>;
   }
   return <section className="ms-page">
     <PageHeader title="成员工作台" description="分配运行环境，管理配置、生命周期与成员工作台数据。"
-      extra={<Button type="primary" disabled={!options.data || !members.data || !items.data} onClick={() => setForm("new")}>分配工作台</Button>}/>
+      extra={canAssign && <Button type="primary" disabled={!options.data || !members.data || !items.data} onClick={() => setForm("new")}>分配工作台</Button>}/>
     <div className="ms-toolbar"><Input allowClear className="identity-user-search" aria-label="搜索成员姓名或邮箱" placeholder="搜索成员姓名或邮箱" value={search} onChange={e => setSearch(e.target.value)}/>
       <Select aria-label="工作台状态" value={filter} onChange={setFilter} options={Object.entries({ all:"全部工作台", ready:"运行中", stopped:"已停止", retained:"已保留", pending:"处理中", expired:"已到期" }).map(([value,label]) => ({ value,label }))}/></div>
     {issue && <Alert type="error" title={issue.message} description={issue === command.error ? commandHelp : undefined}/>}
