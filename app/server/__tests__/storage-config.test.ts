@@ -223,7 +223,8 @@ test("the running application keeps S3 settings out of the browser-visible healt
   await withDeployment(async (directory) => {
     const child = Bun.spawn([process.execPath, "--no-env-file", mainPath], {
       cwd: directory,
-      env: { ...settings, ...serverEnv, PORT: String(port), MOTHERSHIP_URL: `http://127.0.0.1:${port}` },
+      env: { ...settings, ...serverEnv, PORT: String(port), MOTHERSHIP_URL: `http://127.0.0.1:${port}`,
+        MOTHERSHIP_VERSION: "1.2.3", MOTHERSHIP_GIT_REVISION: "7eb592468ac221835fb812c4dfa3fcbf955d6282" },
       stdout: "ignore", stderr: "pipe",
     });
     const stderr = new Response(child.stderr).text();
@@ -236,7 +237,7 @@ test("the running application keeps S3 settings out of the browser-visible healt
       }
       if (!response) throw new Error("Fixture application did not start with S3 settings");
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ status: "ok" });
+      expect(await response.json()).toEqual({ status: "ok", version: "1.2.3", gitRevision: "7eb592468ac221835fb812c4dfa3fcbf955d6282" });
     } finally {
       child.kill("SIGTERM");
       const timeout = setTimeout(() => child.kill("SIGKILL"), 1_000);

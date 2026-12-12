@@ -4,9 +4,12 @@ include:
 services:
   migrate:
     image: ${APP_IMAGE:-mothership:local}
-    build:
+    build: &server-build
       context: .
       target: server
+      args:
+        MOTHERSHIP_VERSION: ${MOTHERSHIP_VERSION:-}
+        MOTHERSHIP_GIT_REVISION: ${MOTHERSHIP_GIT_REVISION:-}
     env_file: ./deploy/app.env
     environment:
       DATABASE_URL: postgres://mothership:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mothership}
@@ -17,9 +20,7 @@ services:
 
   mothership:
     image: ${APP_IMAGE:-mothership:local}
-    build:
-      context: .
-      target: server
+    build: *server-build
     env_file: ./deploy/app.env
     environment:
       HOST: 0.0.0.0
