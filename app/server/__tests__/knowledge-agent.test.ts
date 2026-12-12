@@ -29,15 +29,15 @@ async function setup() {
   const call = (path: string, method = "GET", body?: object) => request(app, path, { method, body, cookie });
   const save = async (input: object) => {
     const response = await call("/api/agents", "POST", { key: crypto.randomUUID(), name: "Knowledge helper", definition: input });
-    expect(response.status, await response.clone().text()).toBe(200);
-    return response.json() as Promise<AgentEntry>;
+    expect(response.status, await response.clone().text()).toBe(201);
+    return (await response.json()).data as AgentEntry;
   };
   const library = async () => {
     const row = await knowledge.create(actor, { key: crypto.randomUUID(), name: "Binding", definition: { instanceId: "local", knowledgeBaseId: crypto.randomUUID() } });
     const version = await knowledge.publishDraft(actor, row.id, row.revision);
     return { entry: (await knowledge.get(actor, row.id))!, version };
   };
-  const fresh = (id: string) => call("/api/agents/" + id).then(r => r.json()) as Promise<AgentEntry>;
+  const fresh = (id: string) => call("/api/agents/" + id).then(r => r.json().then(body => body.data)) as Promise<AgentEntry>;
   return { ...fixture, app, agents, knowledge, library, save, call, fresh };
 }
 
@@ -46,13 +46,13 @@ test.skipIf(!database)("Agent knowledge selection pins only the binding and requ
   const entry = await f.save({ ...definition, knowledge: [library.entry.id] });
   const published = await f.call(`/api/agents/${entry.id}/publish`, "POST", { revision: entry.revision });
   expect(published.status).toBe(200);
-  const version = await published.json() as SystemVersion<AgentDefinition>;
+  const version = (await published.json()).data as SystemVersion<AgentDefinition>;
   expect(version.definition).toMatchObject({ knowledge: [library.version.id] });
   expect(library.version.definition).toEqual(expect.objectContaining({ instanceId: "local" }));
   const current = await f.fresh(entry.id);
   const userId = (await f.identity.activeMember(f.scope.organizationId, f.scope.memberId))!.userId;
   const grants = { revision: current.revision, organizationIds: [], userIds: [userId] };
-  expect((await (await f.call("/api/agents/" + entry.id + "/grant-check", "POST", grants)).json()).dependencyWarnings).toHaveLength(1);
+  expect((await (await f.call("/api/agents/" + entry.id + "/grant-check", "POST", grants)).json()).data.dependencyWarnings).toHaveLength(1);
   expect((await f.call("/api/agents/" + entry.id + "/organizations", "PATCH", grants)).status).toBe(200);
   expect(await f.agents.canUseKnowledge(f.scope, version.id, library.version.id)).toBe(false);
   expect((await f.knowledge.get(f.actor, library.entry.id))?.organizationIds).toEqual([]);
@@ -70,10 +70,10 @@ test.skipIf(!database)("manifest keeps direct and Agent knowledge tools scoped a
   const f = await setup(), selected = await f.library(), direct = await f.library();
   for (const item of [selected, direct]) await f.knowledge.setOrganizations(f.actor, item.entry.id, [f.scope.organizationId], item.entry.revision);
   const agent = await f.save({ ...definition, knowledge: [selected.entry.id] });
-  const pub = await (await f.call(`/api/agents/${agent.id}/publish`, "POST", { revision: agent.revision })).json() as SystemVersion<AgentDefinition>;
+  const pub = (await (await f.call(`/api/agents/${agent.id}/publish`, "POST", { revision: agent.revision })).json()).data as SystemVersion<AgentDefinition>;
   await f.call(`/api/agents/${agent.id}/organizations`, "PATCH", { revision: (await f.fresh(agent.id)).revision, organizationIds: [f.scope.organizationId] });
-  const response = await f.request(f.app, "/api/runtime/manifest", { bearer: "knowledge-fixture" });
-  const snapshot = await response.json() as { mcp: { id: string; kind?: string }[]; agents: { id: string; definition: AgentDefinition; mcp: { id: string; kind?: string }[] }[] };
+  const response = await f.request(f.app, "/api/v1/runtime/manifest", { bearer: "knowledge-fixture" });
+  const snapshot = (await response.json()).data as { mcp: { id: string; kind?: string }[]; agents: { id: string; definition: AgentDefinition; mcp: { id: string; kind?: string }[] }[] };
   expect(snapshot.mcp).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: selected.version.id, kind: "knowledge", toolsRevision: 2 }),
     expect.objectContaining({ id: direct.version.id, kind: "knowledge", toolsRevision: 2 }),
@@ -93,7 +93,7 @@ test.skipIf(!database)("knowledge call authorization uses local policy and reche
   const f = await setup(), library = await f.library();
   await f.knowledge.setOrganizations(f.actor, library.entry.id, [f.scope.organizationId], library.entry.revision);
   const agent = await f.save({ ...definition, knowledge: [library.entry.id] });
-  const version = await (await f.call(`/api/agents/${agent.id}/publish`, "POST", { revision: agent.revision })).json() as SystemVersion<AgentDefinition>;
+  const version = (await (await f.call(`/api/agents/${agent.id}/publish`, "POST", { revision: agent.revision })).json()).data as SystemVersion<AgentDefinition>;
   await f.call(`/api/agents/${agent.id}/organizations`, "PATCH", { revision: (await f.fresh(agent.id)).revision, organizationIds: [f.scope.organizationId] });
   let upstreamReads = 0, revokeDuringRead = false;
   const store = createSystemPublications<AgentDraft, AgentDefinition>({ db: database!.db, identity: f.identity, kind: "agent" });

@@ -8,6 +8,6 @@
     "./theme": "./src/theme.ts",
     "./brand": "./src/brand.ts"
   },
-  "dependencies": { "@ant-design/icons": "6.3.4" },
+  "dependencies": { "@ant-design/icons": "6.3.4", "@mothership/api": "workspace:*" },
   "peerDependencies": { "react": "^19", "antd": "^6" }
 }

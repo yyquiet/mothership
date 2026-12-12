@@ -67,7 +67,7 @@ test.skipIf(!url)("only a running bound instance resolves to the currently activ
   });
   const context = () =>
     runtime.plugin.handle(
-      new Request("http://localhost/api/runtime/plugins/context", {
+      new Request("http://localhost/api/v1/runtime/plugins/context", {
         headers: { authorization: "Bearer " + resourceKey(secret, instance) },
       }),
     );

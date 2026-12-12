@@ -113,6 +113,14 @@ curl -fsS https://console.example.com/health
 
 备份后切换到目标版本，保留原卷名和密钥。按第 3、4 步准备匹配的镜像、复验持久化并执行迁移，最后用测试成员验收。同机部署第二套环境时，项目名、全部具名卷和端口都要独立。[工作台目录与持久化边界](../arch/workspace-storage.md)
 
+### 切换到组件 API v1
+
+本次切换移除了旧路径和旧 JSON 格式。控制层、控制台、Nginx 配置、本地启动器及受管 DSH 扩展需要同时升级。控制台域将 `/api/v1/local-workbenches/control` 与 `/api/v1/local-workbenches/data/…` 的 WebSocket 升级交给工作台网关，其余设备 HTTP 和 `/api/v1/runtime/…` 交给控制层。工作台域的 `/api/v1/workbench/…` 由网关在 DSH 原生代理之前处理。
+
+更新后刷新旧页面，重建仍使用旧扩展的测试工作台。验收时检查控制台登录、资源列表、设备重连、清单刷新和工作台重启。回滚时成组恢复上述组件。本次 API 调整不新增数据库迁移。
+
+普通业务请求可用响应头 `X-Request-Id` 查询进程日志。日志按请求记录路径模板、方法、状态、耗时和错误码，重试会产生新 ID。进程环境变量 `MOTHERSHIP_API_LOG=0` 可关闭该日志。
+
 ### 发布云端 DSH 扩展
 
 控制层镜像内置由同一次源码构建生成的当前扩展包。只更新外观、企业资源同步或受管面板时，用 `./scripts/stack up all` 更新控制层即可。默认复用宿主机上已准备好的 DSH 底座。支持扩展更新的工作台会在「我的工作台」提示短哈希；成员也可从 DSH 用户名菜单进入相同的确认流程。确认后只重启 DSH 子进程，容器可写层、用户工具和工作台挂载保留。下载使用工作台能访问的 `MOTHERSHIP_RESOURCE_ORIGIN`，也可以单独设置 `MOTHERSHIP_DSH_RELEASE_ORIGIN`。如果入口使用反向代理，保持 `/downloads/cloud-dsh/` 路径可达并原样传输归档字节。

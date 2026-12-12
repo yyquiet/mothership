@@ -1,0 +1,10 @@
+{
+  "name": "@mothership/api",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./contracts": "./contracts.ts",
+    "./client": "./client.ts",
+    "./server": "./server.ts"
+  }
+}

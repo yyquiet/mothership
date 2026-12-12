@@ -3,6 +3,7 @@ import { Elysia } from "elysia";
 import { createIdentityModule, IdentityError } from "@mothership/identity";
 import { session } from "@mothership/identity/db";
 import { eq } from "drizzle-orm";
+import { readApiData } from "@mothership/api/client";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { temporaryDatabase } from "./temporary-database";
@@ -60,11 +61,12 @@ async function fixture(remember: { alpha?: boolean; beta?: boolean } = {}) {
   expect((await send("/api/auth/sign-in/email", "POST", { ...users[0], rememberMe: remember.alpha })).status).toBe(200);
   const originalCookie = cookieHeader();
   expect((await send("/api/auth/sign-in/email", "POST", { ...users[1], rememberMe: remember.beta })).status).toBe(200);
-  const list = async () => (await (await send("/api/account-sessions")).json()) as Account[];
+  const list = async () => readApiData<Account[]>(await send("/api/account-sessions"));
+  const me = async () => readApiData<{ userId: string }>(await send("/api/me"));
   const accounts = await list();
   const alpha = accounts.find(account => account.name === "Alpha")!, beta = accounts.find(account => account.name === "Beta")!;
   const advance = (days: number) => setSystemTime(started + days * day);
-  return { identity, app, send, list, alpha, beta, originalCookie, cookieHeader, advance, jar };
+  return { identity, app, send, list, me, alpha, beta, originalCookie, cookieHeader, advance, jar };
 }
 
 for (const [path, status] of [["/api/me", 200], ["/api/account-sessions", 200], ["/api/auth/get-session", 200],
@@ -81,7 +83,7 @@ for (const [path, status] of [["/api/me", 200], ["/api/account-sessions", 200], 
     browser.advance(7.1);
     expect((await browser.list()).map(account => account.name).sort()).toEqual(["Alpha", "Beta"]);
     expect((await browser.send(`/api/account-sessions/${browser.alpha.id}/activate`, "POST", {})).status).toBe(200);
-    expect((await (await browser.send("/api/me")).json() as { userId: string }).userId).toBe(browser.alpha.userId);
+    expect((await browser.me()).userId).toBe(browser.alpha.userId);
     if (path === "/feature/response") expect(browser.jar.get("feature")?.value).toBe("retained");
   });
 }
@@ -95,7 +97,7 @@ test.skipIf(!admin)("switching refreshes an existing retained Cookie to the rene
   expect((await browser.send(`/api/account-sessions/${browser.beta.id}/activate`, "POST", {})).status).toBe(200);
   browser.advance(7.1);
   expect((await browser.list()).map(account => account.name).sort()).toEqual(["Alpha", "Beta"]);
-  expect((await (await browser.send("/api/me")).json() as { userId: string }).userId).toBe(browser.beta.userId);
+  expect((await browser.me()).userId).toBe(browser.beta.userId);
 });
 
 test.skipIf(!admin)("active-account renewal does not extend an idle retained account", async () => {
@@ -160,7 +162,7 @@ test.skipIf(!admin)("password rotation overrides pending renewal and preserves t
   expect(replacement.id).not.toBe(browser.beta.id);
   expect((await browser.send(`/api/account-sessions/${browser.alpha.id}/activate`, "POST", {})).status).toBe(200);
   expect((await browser.send(`/api/account-sessions/${replacement.id}/activate`, "POST", {})).status).toBe(200);
-  expect((await (await browser.send("/api/me")).json() as { userId: string }).userId).toBe(browser.beta.userId);
+  expect((await browser.me()).userId).toBe(browser.beta.userId);
 });
 
 for (const rememberMe of [undefined, true]) {

@@ -35,7 +35,7 @@ const api: BrowserApi = Object.assign(async <T,>(path: string, method = "GET", b
     result = version;
   } else throw new Error(`Unexpected fixture request: ${method} ${path}`);
   return result as T;
-}, { raw: async (): Promise<Response> => { throw new Error("Unexpected raw fixture request"); } });
+}, { page: async () => { throw new Error("Unexpected paginated request"); }, raw: async (): Promise<Response> => { throw new Error("Unexpected raw fixture request"); } });
 
 createRoot(document.getElementById("root")!).render(<ThemeProvider>
   <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>

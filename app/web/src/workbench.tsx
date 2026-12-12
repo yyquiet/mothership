@@ -47,7 +47,7 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
   const membershipRequired = catalog.error instanceof ApiError && catalog.error.status === 403 && catalog.error.code === "ACCESS_REVOKED";
   useEffect(() => { if (membershipRequired) setSetup(undefined); }, [membershipRequired]);
   const localEnabled = canManageLocal && !!catalog.data && !(catalog.error instanceof ApiError && [401, 403].includes(catalog.error.status));
-  const noCloudAssignment = localEnabled && !catalog.data?.items.some(entry => entry.source === "cloud");
+  const noCloudAssignment = localEnabled && !catalog.data?.some(entry => entry.source === "cloud");
   const client = useQueryClient();
   const [target, setTarget] = useState<string>();
   const [denied, setDenied] = useState<ApiError>();

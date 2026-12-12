@@ -48,11 +48,11 @@ test.skipIf(!database)("browser preference writes validate direct grants, payloa
     mcp: { current: async () => [] }, knowledge: { current: async () => granted ? [resource] : [] }, agents: { roster: async () => [] },
   });
   const context = { actor, scope: f.scope, workspaceId, verify: async () => valid };
-  const send = (body: unknown, query = "") => handle(new Request(`https://workspace.test/_mothership/resources/items/${id}/preference${query}`, {
+  const send = (body: unknown, query = "") => handle(new Request(`https://workspace.test/api/v1/workbench/resources/items/${id}/preference${query}`, {
     method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   }), context);
   expect((await send({ enabled: false, revision: 0 })).status).toBe(200);
-  const catalog = await (await handle(new Request("https://workspace.test/_mothership/resources/catalog"), context)).json() as DshResourceCatalog;
+  const catalog = await (await handle(new Request("https://workspace.test/api/v1/workbench/resources/catalog"), context)).json() as DshResourceCatalog;
   expect(catalog.resources[0]).toMatchObject({ id, kind: "knowledge", preference: { enabled: false, revision: 1 } });
   expect((await send({ enabled: true, revision: 0 })).status).toBe(409);
   for (const body of [{ enabled: "false", revision: 1 }, { enabled: true, revision: -1 }, { enabled: true, revision: 1, memberId: "other" }])

@@ -1,3 +1,4 @@
+import { success, failure } from "./api-fixture.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -22,23 +23,23 @@ let launchAttempts = 0, starts = 0, stopped = false;
 const calls = [];
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
-  if (path === "/api/me") return Response.json(signedIn ? account(active) : { error: "Sign in required" }, { status: signedIn ? 200 : 401 });
-  if (path === "/api/account-sessions") return Response.json(signedIn ? [context.userId, other].map(id => ({ ...account(id), id })) : []);
+  if (path === "/api/me") return signedIn ? success(account(active)) : failure(401, "UNAUTHENTICATED", "Sign in required");
+  if (path === "/api/account-sessions") return success(signedIn ? [context.userId, other].map(id => ({ ...account(id), id })) : []);
   if (path === "/api/auth/sign-in/email") { signedIn = true; active = context.userId; return Response.json({ ok: true }); }
-  if (path.endsWith("/activate")) { active = path.split("/").at(-2); return Response.json({ ok: true }); }
-  if (path === "/api/organizations") return Response.json([{ id: context.organizationId, name: "原组织", active: true, role: "member", permissions: { "workspace.read": "self", "workspace.start": "self", "workspace.open": "self", "workbench.manage": "self" } }]);
+  if (path.endsWith("/activate")) { active = path.split("/").at(-2); return success({ ok: true }); }
+  if (path === "/api/organizations") return success([{ id: context.organizationId, name: "原组织", active: true, role: "member", permissions: { "workspace.read": "self", "workspace.start": "self", "workspace.open": "self", "workbench.manage": "self" } }]);
   const workspace = () => ({ id: context.workspaceId, state: stopped ? "stopped" : "ready", operation: null,
     retained: false, expiresAt: new Date(Date.now() + 60000).toISOString() });
-  if (path.endsWith("/sandboxes/mine")) return Response.json(workspace());
-  if (path.endsWith("/start")) { starts++; stopped = false; return Response.json(workspace()); }
+  if (path.endsWith("/sandboxes/mine")) return success(workspace());
+  if (path.endsWith("/start")) { starts++; stopped = false; return success(workspace()); }
   if (path.endsWith("/connect")) {
     assert.equal(request.headers.get("X-Mothership-Account"), context.userId);
     const body = await request.json().catch(() => null);
-    if (!body && ++launchAttempts === 1) return Response.json({ error: "DSH is starting" }, { status: 425 });
+    if (!body && ++launchAttempts === 1) return failure(425, "NOT_READY", "DSH is starting");
     calls.push(body);
-    return Response.json({ url: new URL("/handoff", server.url).href });
+    return success({ url: new URL("/handoff", server.url).href });
   }
-  if (path.startsWith("/api/")) return Response.json(null);
+  if (path.startsWith("/api/")) return success(null);
   if (path === "/handoff") return new Response("<meta charset=utf-8><h1>连接已恢复</h1>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
   const file = Bun.file(resolve("app/web/dist", path === "/workbench" ? "index.html" : path.slice(1)));
   return await file.exists() ? new Response(file) : new Response(null, { status: 404 });

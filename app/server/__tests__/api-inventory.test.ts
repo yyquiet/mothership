@@ -1,0 +1,137 @@
+import { checkErrorCodes } from "@mothership/api/contracts";
+import { updateErrorCodes } from "../workbench/cloud-update";
+import { expect, test } from "bun:test";
+import { createAgentsModule } from "@mothership/agents";
+import { createDshIntegration } from "@mothership/dsh-integration";
+import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
+import { createIdentityModule, identityErrorCodes } from "@mothership/identity";
+import { createKnowledgeModule, createKnowledgeNativeGateway, knowledgeErrorCodes } from "@mothership/knowledge";
+import { createMcpModule } from "@mothership/mcp";
+import { createModelsModule } from "@mothership/models";
+import { createPluginsModule, pluginErrorCodes } from "@mothership/plugins";
+import { createCluster, createSandboxesModule, workspaceErrorCodes } from "@mothership/sandboxes";
+import { createSkillsModule } from "@mothership/skills";
+import { createWorkbenchesModule, workbenchErrorCodes } from "@mothership/workbenches";
+import { contractIssue, classify, nativeProtocol } from "@mothership/api/server";
+import { dshResourceViewerPath, dshWorkbenchConnectionPath, dshWorkbenchRestartPath,
+  dshWorkbenchUpdatePath, isWorkbenchApiPath } from "@mothership/dsh-integration/contracts";
+import { pluginBrowserPath } from "@mothership/plugins/contracts";
+import { createApp } from "../app";
+import { createWorkbench } from "../workbench/gateway";
+import { openDatabase } from "../db/database";
+
+/** Print a machine-readable inventory from the same routes exercised by CI. */
+function report(method: string, path: string) {
+  if (process.env.MOTHERSHIP_API_INVENTORY !== "1") return;
+  const browser = isWorkbenchApiPath(path);
+  const protocol = classify(path, method);
+  const caller = browser ? "DSH browser" : path.startsWith("/api/v1/runtime/") ? "DSH runtime"
+    : path.startsWith("/api/v1/local-workbenches/") ? "launcher" : path.startsWith("/api/open/") ? "third party"
+    : protocol === "native" ? "protocol client" : "console";
+  const reason = nativeProtocol(path) ?? (protocol === "binary" ? "file bytes" : protocol === "mixed" ? "preview or download" : undefined);
+  console.log(JSON.stringify({ origin: browser ? "workbench" : "console", method, path, caller, protocol, reason }));
+}
+
+test("independent gateway and device upgrades use component paths", () => {
+  for (const [method, path] of [
+    ["GET", dshWorkbenchConnectionPath], ["POST", dshWorkbenchRestartPath],
+    ["GET", dshWorkbenchUpdatePath], ["POST", dshWorkbenchUpdatePath],
+    ...["catalog", "usage", "account", "items/:id", "items/:id/file"].map(p => ["GET", dshResourceViewerPath + "/" + p] as const),
+    ["PATCH", dshResourceViewerPath + "/items/:id/preference"],
+    ...["catalog", "installed", "catalog/:id/versions", "catalog/:id/versions/:versionId", "author-targets",
+      "submission-target", "upload-intents/:id", "submissions", "submissions/:id"].map(p => ["GET", pluginBrowserPath + "/" + p] as const),
+    ...["upload-intents", "upload-intents/:id/abandon", "submissions/:id/withdraw"].map(p => ["POST", pluginBrowserPath + "/" + p] as const),
+  ] as const) {
+    expect(isWorkbenchApiPath(path)).toBe(true);
+    expect(contractIssue(method, path)).toBeUndefined();
+    expect(classify(path, method)).toBe("json");
+    report(method, path);
+  }
+  for (const path of ["/downloads/cloud-dsh/v1/bundles/:sha256", "/downloads/local-workbench/releases/:releaseId/:file",
+    ...["bootstrap.sh", "bootstrap.ps1", "release.json"].map(file => "/downloads/local-workbench/v1/" + file)]) {
+    expect(nativeProtocol(path)).toBe("release artifacts and bootstrap scripts");
+    report("GET", path);
+  }
+  for (const path of ["/api/v1/local-workbenches/control", "/api/v1/local-workbenches/data/:id"]) {
+    expect(nativeProtocol(path)).toBe("device WebSocket upgrade");
+    report("GET", path);
+  }
+});
+
+test("assembled feature routes have a documented transport and version", async () => {
+  // Assembly is lazy. Checking the public surface needs neither a DB connection nor credentials.
+  const { client, db } = openDatabase("postgres://localhost:1/unused");
+  const secret = "api-inventory-test-only-local-secret";
+  const baseURL = "http://localhost";
+  const identity = createIdentityModule({ db, baseURL, secret });
+  const access = async () => null;
+  const deps = { db, identity, access };
+  const models = createModelsModule({ ...deps, gateway: null, management: {
+    secret, directory: identity.directory, runtimeReference: () => null, runtimeScope: access,
+  } });
+  const skills = createSkillsModule(deps);
+  const mcp = createMcpModule({ ...deps, secret });
+  const knowledge = createKnowledgeModule({ ...deps, config: null });
+  const native = createKnowledgeNativeGateway({ identity, consoleOrigin: baseURL, serviceKey: secret });
+  const agents = createAgentsModule({ ...deps, skills, mcp, knowledge });
+  const manifest = createDshIntegration({ access, models, skills, mcp, knowledge, agents });
+  const plugins = createPluginsModule({ db, identity, compatibility: pluginCompatibility, objectStore: null,
+    verifyUploadProof: async () => false, resolveRuntime: access });
+  const local = createWorkbenchesModule({ db, identity, platformOrigin: baseURL });
+  const cluster = { url: new URL(baseURL), key: secret };
+  const sandboxes = createSandboxesModule({ db, identity, image: "test", persistent: false, cluster: createCluster({
+    ...cluster, poolId: "default", cpu: 1, memoryMb: 512, diskGb: 1, relaySecret: secret,
+  }) });
+  const gateway = createWorkbench({ identity, cluster, workspaces: sandboxes.service,
+    domain: "test.local", port: 0, secure: false, relaySecret: secret });
+  try {
+    const app = createApp(identity.plugin, models.plugin, skills.plugin, mcp.plugin, agents.plugin,
+      knowledge.plugin, native, manifest, plugins.plugin, local.plugin, sandboxes.plugin, gateway.plugin);
+    const spec = await (await app.handle(new Request(baseURL + "/openapi/json"))).json();
+    const seen = new Set<string>();
+    for (const { method, path } of app.routes) {
+      const key = method + " " + path;
+      expect(contractIssue(method, path), key).toBeUndefined();
+      expect(seen.has(key), key).toBe(false);
+      seen.add(key);
+      report(method, path);
+      const protocol = classify(path, method);
+      if (protocol === "native") continue;
+      const operation = spec.paths[path.replace(/:([^/]+)/g, "{$1}")]?.[method.toLowerCase()];
+      expect(operation?.responses?.[400]?.content["application/json"].schema.required, key).toContain("error");
+      if (protocol === "binary") continue;
+      const success = operation.responses[200] ?? operation.responses[201];
+      expect(success.content["application/json"].schema.required, key).toContain("data");
+    }
+    // Organizations can read authorized models. Only the platform gateway owns writes.
+    expect(seen).toContain("POST /api/model-gateway/models");
+    expect(seen).toContain("POST /api/v1/runtime/models/:id/chat/completions");
+    expect([...seen].filter(key => key.includes("/organizations/:organizationId/models")).sort()).toEqual([
+      "GET /api/organizations/:organizationId/models",
+      "GET /api/organizations/:organizationId/models/catalog",
+    ]);
+    expect(seen).toContain("GET /api/v1/runtime/manifest");
+    expect(seen).toContain("POST /api/v1/local-workbenches/challenges");
+    expect(seen).toContain("GET /api/workspace-resources/pools");
+    expect(seen).toContain("GET /api/sandbox-resources/pools");
+    expect(seen).toContain("PATCH /api/knowledge/:id/enabled");
+  } finally {
+    local.close();
+    await mcp.close();
+    await knowledge.close();
+    await client.end();
+  }
+});
+
+test.each(["/users", "/api/Bad_Name", "/api/runtime/manifest", "/api/local-workbenches/v1/control",
+  "/api/open/users", "/api/v1/users", "/api/v1/runtime/BadPath", "/unregistered-protocol"])(
+  "rejects unclassified or misplaced endpoint %s", path => expect(contractIssue("GET", path)).toBeTruthy(),
+);
+
+test("public error codes have one owner, including after wire normalization", () => {
+  expect(() => checkErrorCodes({ identityErrorCodes, knowledgeErrorCodes, pluginErrorCodes,
+    workspaceErrorCodes, workbenchErrorCodes, updateErrorCodes })).not.toThrow();
+  expect(() => checkErrorCodes({ one: ["invalid-tag"], two: ["INVALID_TAG"] })).toThrow("INVALID_TAG");
+  expect(() => checkErrorCodes({ other: ["not_found"] })).toThrow("NOT_FOUND");
+  expect(() => checkErrorCodes({ other: ["bad code"] })).toThrow("bad code");
+});

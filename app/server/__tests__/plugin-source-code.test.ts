@@ -37,7 +37,7 @@ test.skipIf(!base)("private Git sources freeze with the upload, survive publicat
     const app = createApp(accounts.identity.plugin, mod.plugin);
     const context = { identity: author, verify: async () => true, issueProof: () => crypto.randomUUID() };
     const browser = (path: string, body?: unknown, who = context) => mod.browser(
-      new Request("http://workbench.local/_mothership/plugins/" + path, { method: body === undefined ? "GET" : "POST",
+      new Request("http://workbench.local/api/v1/workbench/plugins/" + path, { method: body === undefined ? "GET" : "POST",
         headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) }), who);
     const { bytes, input } = await fixtureBundle();
     const sources = [{ projectId: "installed/" + input.packageName, packageName: input.packageName,
@@ -49,10 +49,10 @@ test.skipIf(!base)("private Git sources freeze with the upload, survive publicat
     expect(intentResponse.status).toBe(201);
     const intent = await intentResponse.json();
     expect((await browser("upload-intents", { ...intentInput, sourceCode: [{ ...sources[0], commit: "b".repeat(40) }] })).status).toBe(409);
-    const uploaded = await app.handle(new Request("http://localhost/api/runtime/plugins/uploads/" + intent.id,
+    const uploaded = await app.handle(new Request("http://localhost/api/v1/runtime/plugins/uploads/" + intent.id,
       { method: "PUT", headers: { authorization: "PluginUpload " + intent.token }, body: Buffer.from(bytes) }));
     expect(uploaded.status).toBe(200);
-    const submission = await uploaded.json();
+    const submission = (await uploaded.json()).data;
     expect(submission.sourceCode).toEqual(normalizePluginSourceCode(sources));
     expect(submission.definition).not.toHaveProperty("sourceCode");
     expect(JSON.stringify(submission)).not.toContain("secret");
@@ -67,16 +67,16 @@ test.skipIf(!base)("private Git sources freeze with the upload, survive publicat
       artifactSha256: input.sha256, operationId: crypto.randomUUID(),
     });
     expect(reviewed.status).toBe(200);
-    const version = await reviewed.json();
+    const version = (await reviewed.json()).data;
     expect(version.definition).not.toHaveProperty("sourceCode");
     const route = "/" + version.resourceId + "/versions/" + version.id + "/source-code";
     expect((await consoleRequest(route, "GET", undefined, "")).status).toBe(401);
     expect((await consoleRequest(route, "GET", undefined, await accounts.signInMember())).status).toBe(403);
-    expect(await (await consoleRequest(route)).json()).toEqual(normalizePluginSourceCode(sources));
+    expect((await (await consoleRequest(route)).json()).data).toEqual(normalizePluginSourceCode(sources));
     expect((await consoleRequest("/" + crypto.randomUUID() + "/versions/" + version.id + "/source-code")).status).toBe(404);
-    const current = await (await consoleRequest("/" + version.resourceId)).json();
-    const granted = await (await consoleRequest("/" + version.resourceId + "/organizations", "PATCH",
-      { revision: current.revision, organizationIds: [author.organizationId] })).json();
+    const current = (await (await consoleRequest("/" + version.resourceId)).json()).data;
+    const granted = (await (await consoleRequest("/" + version.resourceId + "/organizations", "PATCH",
+      { revision: current.revision, organizationIds: [author.organizationId] })).json()).data;
     expect((await consoleRequest("/" + version.resourceId + "/enabled", "PATCH", { revision: granted.revision, enabled: true })).status).toBe(200);
     const catalog = await browser("catalog");
     expect(catalog.status).toBe(200);

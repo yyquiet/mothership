@@ -53,30 +53,30 @@ function post(id: string, action: string, body: unknown, cookie = fixture.cookie
 async function approveFirst(row: Awaited<ReturnType<typeof candidate>>) {
   const result = await post(row.id, "approve", row.input);
   expect(result.status).toBe(200);
-  const version = await result.json();
+  const version = (await result.json()).data;
   expect(version).toMatchObject({ name: row.name, notes: row.notes, definition: row.definition, number: 1 });
   return version as { resourceId: string; id: string };
 }
 const detail = async (id: string) =>
-  (await fixture.request(app, "/api/plugins/submissions/" + id, { cookie: fixture.cookie })).json();
+  (await (await fixture.request(app, "/api/plugins/submissions/" + id, { cookie: fixture.cookie })).json()).data;
 
 dbTest("administrative list, detail and rejection expose the original submission timestamp", async () => {
   const submittedAt = "2026-12-03T07:46:25.000Z";
   const row = await candidate({ submittedAt });
   const list = await fixture.request(app, "/api/plugins/submissions", { cookie: fixture.cookie });
   expect(list.status).toBe(200);
-  expect(await list.json()).toContainEqual(expect.objectContaining({ id: row.id, submittedAt }));
+  expect((await list.json()).data).toContainEqual(expect.objectContaining({ id: row.id, submittedAt }));
   expect(await detail(row.id)).toMatchObject({ submittedAt });
   const input = { submissionRevision: 1, reason: "补充依赖说明", operationId: uuid() };
   const result = await post(row.id, "reject", input);
   expect(result.status).toBe(200);
-  const receipt = await result.json();
+  const receipt = (await result.json()).data;
   expect(receipt).toMatchObject({ submittedAt });
 
   // A decision recorded before submittedAt was introduced still replays with the original submission time.
   const { submittedAt: _timestamp, ...oldReceipt } = receipt;
   await pluginTestState(catalog.db).replaceReviewReceipt(input.operationId, oldReceipt);
-  expect(await (await post(row.id, "reject", input)).json()).toEqual(receipt);
+  expect((await (await post(row.id, "reject", input)).json()).data).toEqual(receipt);
 });
 
 dbTest(
@@ -149,9 +149,9 @@ dbTest("rejection requires a reason and matching pending revision; only the iden
   expect((await post(row.id, "reject", { ...body, submissionRevision: 2 })).status).toBe(409);
   const rejected = await post(row.id, "reject", body);
   expect(rejected.status).toBe(200);
-  const result = await rejected.json();
+  const result = (await rejected.json()).data;
   expect(result).toMatchObject({ id: row.id, reason: "incomplete", status: "rejected", revision: 2 });
-  expect(await (await post(row.id, "reject", body)).json()).toEqual(result);
+  expect((await (await post(row.id, "reject", body)).json()).data).toEqual(result);
   expect((await post(row.id, "reject", { ...body, reason: "changed" })).status).toBe(409);
   expect((await post(row.id, "approve", { ...row.input, operationId: body.operationId })).status).toBe(409);
   expect((await post(row.id, "approve", row.input)).status).toBe(409);
@@ -189,10 +189,10 @@ dbTest(
     const input = { ...next.input, resourceRevision: entry.revision };
     const approvals = await Promise.all([post(next.id, "approve", input), post(next.id, "approve", input)]);
     expect(approvals.map((r) => r.status)).toEqual([200, 200]);
-    const second = await approvals[0]!.json();
-    expect(await approvals[1]!.json()).toEqual(second);
+    const second = (await approvals[0]!.json()).data;
+    expect((await approvals[1]!.json()).data).toEqual(second);
     expect(second).toMatchObject({ number: 2, resourceId: entry.id, definition: next.definition });
-    expect(await (await post(initial.id, "approve", initial.input)).json()).toEqual(first);
+    expect((await (await post(initial.id, "approve", initial.input)).json()).data).toEqual(first);
     expect(await store.get(fixture.actor, entry.id)).toMatchObject({
       enabled: true,
       organizationIds: [fixture.scope.organizationId],
@@ -214,7 +214,7 @@ dbTest("competing approval and author withdrawal commit only one terminal state"
   const [a, b] = await Promise.all([
     post(row.id, "approve", row.input),
     mod.browser(
-      new Request("http://localhost/_mothership/plugins/submissions/" + row.id + "/withdraw", {
+      new Request("http://localhost/api/v1/workbench/plugins/submissions/" + row.id + "/withdraw", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ revision: 1 }),
@@ -267,7 +267,7 @@ dbTest(
     expect(attempts.map((r) => r.status).sort()).toEqual([200, 409]);
     const winner = attempts.findIndex((r) => r.ok),
       input = inputs[winner]!;
-    const version = await attempts[winner]!.json();
+    const version = (await attempts[winner]!.json()).data;
     const store = publications();
     expect((await store.get(fixture.actor, version.resourceId))?.versions).toHaveLength(1);
     const other = await enterpriseFixture(catalog.db);
@@ -322,13 +322,13 @@ dbTest("reviews compare adjacent large numeric prereleases exactly, rejecting do
   const upgrade = await candidate({ ...target, version: higher });
   const approved = await post(upgrade.id, "approve", { ...upgrade.input, resourceRevision: first.revision });
   expect(approved.status).toBe(200);
-  expect(await approved.json()).toMatchObject({ number: 2, definition: { packageVersion: higher } });
+  expect((await approved.json()).data).toMatchObject({ number: 2, definition: { packageVersion: higher } });
   const current = (await store.get(fixture.actor, resourceId))!;
   for (const version of [lower, higher + "+new-build"]) {
     const blocked = await candidate({ ...target, version });
     const response = await post(blocked.id, "approve", { ...blocked.input, resourceRevision: current.revision });
     expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({ code: "version-not-new" });
+    expect((await response.json()).error).toMatchObject({ code: "VERSION_NOT_NEW" });
     expect((await post(blocked.id, "reject", { submissionRevision: 1, reason: "version", operationId: uuid() })).status).toBe(200);
   }
   expect(await store.get(fixture.actor, resourceId)).toEqual(current);

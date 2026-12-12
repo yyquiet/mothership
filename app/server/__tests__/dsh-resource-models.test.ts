@@ -1,6 +1,7 @@
 import { replaceGrants } from "@mothership/authorization/acl";
 import { afterAll, expect, test } from "bun:test";
 import { createModelsModule } from "@mothership/models";
+import { readApiData } from "@mothership/api/client";
 import { createApp } from "../app";
 import { eq } from "drizzle-orm";
 import { gatewayModel, gatewaySettings } from "../../../packages/models/db/schema";
@@ -71,9 +72,9 @@ test.skipIf(!database)("organization model lists and pinned IDs only resolve aut
   const org = "/api/organizations/" + scope.organizationId;
   const list = (session: string) => request(app, org + "/models", { cookie: session });
   expect((await list(await signInMember())).status).toBe(403);
-  expect(await (await list(cookie)).json()).toEqual([]);
+  expect(await readApiData(await list(cookie))).toEqual([]);
   await replaceGrants(isolated.db, "model", id, { organizationIds: [scope.organizationId], userIds: [] });
-  expect(await (await list(cookie)).json()).toMatchObject([{ id, versions: [{ id }] }]);
+  expect(await readApiData(await list(cookie))).toMatchObject([{ id, versions: [{ id }] }]);
   expect((await models.published(scope.organizationId, id))?.version.id).toBe(id);
   expect((await models.visible(scope, id))?.resource.id).toBe(id);
   const unknown = crypto.randomUUID();
@@ -82,7 +83,7 @@ test.skipIf(!database)("organization model lists and pinned IDs only resolve aut
   await replaceGrants(isolated.db, "model", id, { organizationIds: [], userIds: [] });
   expect(await models.visible(scope, id)).toBeNull();
   expect(await models.published(scope.organizationId, id)).toBeNull();
-  expect(await (await list(cookie)).json()).toEqual([]);
+  expect(await readApiData(await list(cookie))).toEqual([]);
   expect((await request(app, org, { cookie, method: "PATCH", body: { active: false } })).status).toBe(200);
   expect((await list(cookie)).status).toBe(409);
 });

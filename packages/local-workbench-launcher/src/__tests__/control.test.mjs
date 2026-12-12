@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { EventEmitter, once } from "node:events";
+import { platformClient } from "../transport/platform.mjs";
 import { runControl } from "../transport/control.mjs";
 
 test("readiness reaches the control socket immediately and local status follows the send callback", async () => {
@@ -9,8 +10,9 @@ test("readiness reaches the control socket immediately and local status follows 
     readyState = 1;
     frames = [];
     bufferedAmount = 0;
-    constructor() {
+    constructor(url) {
       super();
+      this.url = url;
       queueMicrotask(() => opened.emit("socket", this));
     }
     send(frame, flushed) { this.frames.push({ message: JSON.parse(frame), flushed }); }
@@ -40,6 +42,7 @@ test("readiness reaches the control socket immediately and local status follows 
   });
   try {
     const [socket] = await once(opened, "socket");
+    expect(socket.url.href).toBe("wss://platform.example/api/v1/local-workbenches/control");
     const welcome = { v: 1, type: "welcome", connectionId, workbenchId, bindingGeneration: 1, heartbeatSeconds: 15 };
     socket.emit("message", Buffer.from(JSON.stringify(welcome)), false);
     expect(socket.frames[0].message).toMatchObject({ type: "heartbeat", dshState: "starting" });
@@ -107,3 +110,31 @@ test("a half-open control socket is closed and reconnects with a freshly signed 
     await run;
   }
 }, 6000);
+
+test("generation conflicts stop the control loop before another challenge", async () => {
+  const changes = [];
+  let attempts = 0;
+  const call = platformClient("https://platform.example", async () => {
+    attempts++;
+    return Response.json({
+      requestId: crypto.randomUUID(), error: { code: "GENERATION_CHANGED", message: "Binding changed" },
+    }, { status: 409 });
+  });
+  await runControl({ identity: { platformOrigin: "https://platform.example" }, call,
+    signal: AbortSignal.timeout(150), changed: change => changes.push(change) });
+  expect(attempts).toBe(1);
+  expect(changes).toEqual([{ connected: false, revoked: true }]);
+});
+
+test("device responses require a trace and mutually exclusive data and error", async () => {
+  const requestId = crypto.randomUUID();
+  const error = { code: "GENERATION_CHANGED", message: "Changed" };
+  for (const body of [{ ticket: "legacy" }, { data: {} }, { requestId, data: {}, error }]) {
+    const call = platformClient("https://platform.example", async () => Response.json(body));
+    await expect(call("/control-tickets", {})).rejects.toThrow("Invalid response");
+  }
+  for (const body of [error, { requestId, data: null, error }, { requestId, error: { code: error.code } }]) {
+    const call = platformClient("https://platform.example", async () => Response.json(body, { status: 409 }));
+    await expect(call("/control-tickets", {})).rejects.toMatchObject({ status: 409, code: undefined });
+  }
+});

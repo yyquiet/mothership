@@ -22,19 +22,19 @@ test.skipIf(!database)("deleting published Skills rejects old downloads and coll
     const form = new FormData();
     form.append("paths", JSON.stringify([`${name}/SKILL.md`]));
     form.append("files", new File([`---\nname: ${name}\ndescription: Delete test\n---\nTest.`], "SKILL.md"));
-    const preview = await (await app.handle(new Request("http://localhost/api/skills/inspect", {
+    const preview = (await (await app.handle(new Request("http://localhost/api/skills/inspect", {
       method: "POST", headers: { Cookie: cookie, Origin: "http://localhost" }, body: form,
-    }))).json();
+    }))).json()).data;
     const result = await request(app, "/api/skills/import", { cookie, body: {
       uploadId: preview.uploadId, selections: preview.packages.map(({ id }: { id: string }) => ({ id })),
     } });
-    const { results } = await result.json();
+    const { results } = (await result.json()).data;
     expect(results[0].status).toBe("created");
     return (await skills.get(actor, results[0].resourceId))!;
   };
   try {
     const entry = await upload();
-    const version = await (await request(app, `/api/skills/${entry.id}/publish`, { cookie, body: { revision: entry.revision } })).json();
+    const version = (await (await request(app, `/api/skills/${entry.id}/publish`, { cookie, body: { revision: entry.revision } })).json()).data;
     expect(version.id).toBeString();
     const live = (await skills.get(actor, entry.id))!;
     expect((await request(app, `/api/skills/${entry.id}`, { cookie, method: "DELETE", body: { revision: live.revision } })).status).toBe(200);
@@ -61,9 +61,9 @@ test.skipIf(!database)("collection queued before a concurrent import cannot remo
   const form = new FormData();
   form.append("paths", JSON.stringify([`${name}/SKILL.md`]));
   form.append("files", new File([`---\nname: ${name}\ndescription: Concurrent import\n---\nKept bytes.`], "SKILL.md"));
-  const preview = await (await app.handle(new Request("http://localhost/api/skills/inspect", {
+  const preview = (await (await app.handle(new Request("http://localhost/api/skills/inspect", {
     method: "POST", body: form, headers: { Origin: "http://localhost", Cookie: cookie },
-  }))).json();
+  }))).json()).data;
   let release!: () => void, locked!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const ready = new Promise<void>(resolve => { locked = resolve; });
@@ -90,7 +90,7 @@ test.skipIf(!database)("collection queued before a concurrent import cannot remo
     await waitForBlocked(2);
     release();
     const [, result] = await Promise.all([collection, importing, blocker]);
-    const { results } = await result.json();
+    const { results } = (await result.json()).data;
     expect(results[0].status).toBe("created");
     const response = await request(app, `/api/skills/${results[0].resourceId}/draft/file?path=SKILL.md&revision=1`, { cookie });
     expect(response.status).toBe(200);

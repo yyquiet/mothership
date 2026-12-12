@@ -32,7 +32,7 @@ export function DocumentEditor({ api, entry, replace, editText, onClose, canWrit
         const data = new FormData();
         data.append("file", item.value);
         data.append("requestId", item.requestId);
-        await api.raw(replace ? `${base}/${replace.id}/replace` : `${base}/files`, { method: "POST", body: data });
+        await api(replace ? `${base}/${replace.id}/replace` : `${base}/files`, "POST", data);
       }, setFiles);
       setCompleted(results.every(item => item.state === "succeeded"));
     } else {
@@ -45,7 +45,7 @@ export function DocumentEditor({ api, entry, replace, editText, onClose, canWrit
     }
     await client.invalidateQueries({ queryKey: [knowledgePath] });
   }, onError: error => {
-    if ((error as { code?: string }).code === "stale_text") setNeedsTextReview(true);
+    if ((error as { code?: string }).code === "STALE_TEXT") setNeedsTextReview(true);
     void client.invalidateQueries({ queryKey: [knowledgePath] });
   } });
   const reloadText = useMutation({ mutationFn: () => editableText(api, entry.id, editText!.document.id), onSuccess: setLatestText });

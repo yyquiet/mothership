@@ -31,24 +31,25 @@ const scope = { workspaceId: randomUUID(), instanceId: token };
 const retryTarget = { resourceId: randomUUID(), versionId: randomUUID(), sha256: "a".repeat(64) };
 let downloads = 0, compositionBytes, compositionClientObserved = false;
 const compositionUpload = { id: randomUUID(), token: randomBytes(32).toString("base64url") };
+const success = data => JSON.stringify({ data, requestId: randomUUID() });
 const origin = createServer(async (req, res) => {
-  if (authorProjects && req.method === "PUT" && req.url === "/api/runtime/plugins/uploads/" + compositionUpload.id && req.headers.authorization === "PluginUpload " + compositionUpload.token) {
+  if (authorProjects && req.method === "PUT" && req.url === "/api/v1/runtime/plugins/uploads/" + compositionUpload.id && req.headers.authorization === "PluginUpload " + compositionUpload.token) {
     const chunks = []; let size = 0;
     for await (const chunk of req) { size += chunk.length; if (size > 104857600) return res.writeHead(413).end(); chunks.push(chunk); }
     compositionBytes = Buffer.concat(chunks);
-    return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: compositionUpload.id }));
+    return res.writeHead(200, { "content-type": "application/json" }).end(success({ id: compositionUpload.id }));
   }
   if (req.headers.authorization !== "Bearer " + token) return res.writeHead(403).end();
   res.setHeader("content-type", "application/json");
-  if (authorProjects && req.url === "/api/runtime/plugins/limits")
-    return res.end(JSON.stringify({ compressedBytes: 104857600, unpackedBytes: 268435456, fileBytes: 52428800, files: 5000 }));
+  if (authorProjects && req.url === "/api/v1/runtime/plugins/limits")
+    return res.end(success({ compressedBytes: 104857600, unpackedBytes: 268435456, fileBytes: 52428800, files: 5000 }));
   if (receiptRetry) {
-    const path = "/api/runtime/plugins",
+    const path = "/api/v1/runtime/plugins",
       exact = path + "/catalog/" + retryTarget.resourceId + "/versions/" + retryTarget.versionId;
-    if (req.url === path + "/context") return res.end(JSON.stringify(scope));
+    if (req.url === path + "/context") return res.end(success(scope));
     if (req.url === exact)
       return res.end(
-        JSON.stringify({
+        success({
           ...retryTarget,
           current: true,
           definition: { packageName: "receipt-test", packageVersion: "1.0.0", sha256: retryTarget.sha256, size: 8 },
@@ -62,7 +63,7 @@ const origin = createServer(async (req, res) => {
       const bytes = [];
       for await (const chunk of req) bytes.push(chunk);
       return res.end(
-        JSON.stringify({
+        success({
           ...JSON.parse(Buffer.concat(bytes)),
           workspaceId: scope.workspaceId,
           source: "workspace-report",
@@ -70,9 +71,9 @@ const origin = createServer(async (req, res) => {
       );
     }
   }
-  if (req.url !== "/api/runtime/manifest") return res.writeHead(403).end();
+  if (req.url !== "/api/v1/runtime/manifest") return res.writeHead(403).end();
   res.end(
-    JSON.stringify({ format: 1, defaultModel: null, models: [], skills: [], directSkillIds: [], mcp: [], agents: [] }),
+    success({ format: 1, defaultModel: null, models: [], skills: [], directSkillIds: [], mcp: [], agents: [] }),
   );
 });
 await new Promise((resolve) => origin.listen(0, "127.0.0.1", resolve));
@@ -234,7 +235,7 @@ try {
         compositionClientObserved = Buffer.concat(chunks).toString() === "composition-client-ready";
         return res.writeHead(compositionClientObserved ? 204 : 422).end();
       }
-      if (req.url.startsWith("/_mothership/plugins/")) return marketFixture(req, res);
+      if (req.url.startsWith("/api/v1/workbench/plugins/")) return marketFixture(req, res);
       const upstream = request(
         { host: "127.0.0.1", port: 3081, path: req.url, method: req.method, headers: req.headers },
         (reply) => {

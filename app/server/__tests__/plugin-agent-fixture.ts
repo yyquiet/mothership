@@ -60,17 +60,17 @@ export async function pluginAgentFixture(f: Awaited<ReturnType<typeof catalogFix
       }),
     );
     expect(inspect.status).toBe(200);
-    const scan = await inspect.json();
+    const scan = (await inspect.json()).data;
     const imported = await call("/api/skills/import", "POST", {
       uploadId: scan.uploadId,
       selections: [{ id: scan.packages[0].id }],
     });
-    const skillId = (await imported.json()).results[0].resourceId;
+    const skillId = (await imported.json()).data.results[0].resourceId;
     const skillPath = "/api/skills/" + skillId;
-    const revision = async (path: string) => (await (await call(path)).json()).revision as number;
+    const revision = async (path: string) => (await (await call(path)).json()).data.revision as number;
     const write = async (path: string, suffix: string, method: string, body: object = {}) =>
       call(path + suffix, method, { ...body, revision: await revision(path) });
-    const skillVersion = (await (await write(skillPath, "/publish", "POST")).json()).id as string;
+    const skillVersion = (await (await write(skillPath, "/publish", "POST")).json()).data.id as string;
     const grantSkill = async (enabled: boolean) => {
       expect(
         (
@@ -86,10 +86,10 @@ export async function pluginAgentFixture(f: Awaited<ReturnType<typeof catalogFix
       name: "Guide Agent",
       definition: { description: "Read guide", instructions: "Read", skills: [skillId] },
     });
-    expect(created.status).toBe(200);
-    const agentId = (await created.json()).id,
+    expect(created.status).toBe(201);
+    const agentId = (await created.json()).data.id,
       agentPath = "/api/agents/" + agentId;
-    const agentVersion = await (await write(agentPath, "/publish", "POST")).json();
+    const agentVersion = (await (await write(agentPath, "/publish", "POST")).json()).data;
     expect(agentVersion.definition.skills).toEqual([skillVersion]);
     expect(
       (await write(agentPath, "/organizations", "PATCH", { organizationIds: [f.scope.organizationId] })).status,

@@ -50,7 +50,14 @@ test("cloud updates are pinned to the current release and can recover without a 
     legacy = false;
     expect(await (await call()).json()).toMatchObject({ dsh: "failed", recoveryAllowed: true, recommendedSha256: digest });
     expect((await call(input, { Origin: "https://other.example.test" })).status).toBe(403);
-    expect((await call({ ...input, expectedRecommendedSha256: "f123f1" })).status).toBe(400);
+    expect((await call({ ...input, expectedRecommendedSha256: "f123f1" })).status).toBe(422);
+    expect((await call(input, { "Content-Type": "text/plain" })).status).toBe(415);
+    expect((await call({ ...input, extra: "x".repeat(1024) })).status).toBe(413);
+    const malformed = await workbench.plugin.handle(new Request(url, {
+      method: "POST", headers: { "Cookie": "session=owner", "Origin": "https://console.example.test",
+        "Content-Type": "application/json" }, body: "{",
+    }));
+    expect(malformed.status).toBe(400);
     expect((await call({ ...input, expectedRecommendedSha256: "b".repeat(64) })).status).toBe(409);
     expect((await call({ ...input, expectedInstanceId: crypto.randomUUID() })).status).toBe(409);
     expect(dispatched).toBe(0);

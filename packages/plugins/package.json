@@ -18,6 +18,7 @@
     "./source-code": "./source-code.ts"
   },
   "dependencies": {
+    "@mothership/api": "workspace:*",
     "@mothership/authorization": "workspace:*",
     "@mothership/oss": "workspace:*",
     "@mothership/publications": "workspace:*",

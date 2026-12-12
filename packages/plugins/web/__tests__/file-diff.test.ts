@@ -16,7 +16,7 @@ function transport(responses: Record<string, PluginFilePreview>) {
     paths.push(path);
     if (!(path in responses)) throw new Error(`Unexpected file request: ${path}`);
     return responses[path] as T;
-  }, { raw: async () => { throw new Error("Text comparison must use the JSON preview"); } });
+  }, { page: async () => { throw new Error("Unexpected paginated request"); }, raw: async () => { throw new Error("Text comparison must use the JSON preview"); } });
   return { api, paths };
 }
 

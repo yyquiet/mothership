@@ -3,7 +3,8 @@ import { publicCompositionIssues, publicPluginDiagnostic } from "@mothership/plu
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { createPackager } from "../plugin-packager.mjs";
 
-import { InstallHost, installService, runtimeClient } from "./install-host.mjs";
+import { runtimeClient } from "./runtime.mjs";
+import { InstallHost, installService } from "./install-host.mjs";
 
 const service = "mothershipPluginAuthor",
   pkg = "@mothership/dsh-plugins";

@@ -1,11 +1,11 @@
-import { createRuntimeCredential } from "../runtime-credential.mjs";
-import { workspaceDenial, startPolicySync } from "../plugin-policy.mjs";
+import { runtimeClient } from "./runtime.mjs";
+import { startPolicySync } from "../plugin-policy.mjs";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { createInstaller } from "../plugin-installer.mjs";
-import { createLedger, validId } from "../plugin-ledger.mjs";
+import { createLedger } from "../plugin-ledger.mjs";
 
 /** Native Typert service name shared by the Host registration and implementation. */
 export const installService = "mothershipPluginInstall";
@@ -26,58 +26,6 @@ const errors = new Set([
   "restart-required",
   "version-unavailable",
 ]);
-
-/** Accesses fixed runtime routes using the bound Host credential and caller lifetime. */
-export function runtimeClient(signal) {
-  const credentials = createRuntimeCredential();
-  async function request(path, body, requestSignal = signal) {
-    const { origin } = credentials;
-    const { token } = await credentials.read().catch(() => { throw Error("runtime-unavailable"); });
-    const response = await fetch(new URL("/api/runtime/plugins" + path, origin), {
-      method: body ? "POST" : "GET",
-      headers: { Authorization: "Bearer " + token, ...(body && { "content-type": "application/json" }) },
-      body: body && JSON.stringify(body),
-      credentials: "omit",
-      redirect: "error",
-      cache: "no-store",
-      signal: AbortSignal.any([signal, requestSignal, AbortSignal.timeout(60000)]),
-    });
-    if (!response.ok) {
-      if (response.status === 404 && /^\/catalog\/[^/]+\/versions\/[^/]+$/.test(path)) {
-        const json = response.headers.get("content-type")?.split(";")[0].trim() === "application/json";
-        const code = json && (await response.json().catch(() => null))?.code;
-        if (code === "version-unavailable") throw Object.assign(Error(code), { code, status: 404 });
-        if (!response.bodyUsed) await response.body?.cancel();
-        throw Object.assign(Error("runtime-unavailable"), { status: 503 });
-      }
-      const denied = await workspaceDenial(response);
-      if (!response.bodyUsed) await response.body?.cancel();
-      if (denied)
-        throw Object.assign(Error("workspace-denied"), {
-          code: "workspace-denied",
-          status: 403,
-          binding: denied.binding,
-        });
-      throw Object.assign(Error("runtime-unavailable"), { status: response.status });
-    }
-    return response;
-  }
-  const versionPath = (id, version) => {
-    if (!validId(id) || !validId(version)) throw Error("invalid-request");
-    return "/catalog/" + id + "/versions/" + version;
-  };
-  return {
-    // Enrollment rotation changes the source; routine short-token renewal keeps this ledger identity.
-    binding: credentials.binding,
-    instanceId: credentials.instanceId,
-    policy: async (body) => (await request("/policy", body)).json(),
-    limits: async () => (await request("/limits")).json(),
-    context: async () => (await request("/context")).json(),
-    exact: async (id, version) => (await request(versionPath(id, version))).json(),
-    download: (id, version) => request(versionPath(id, version) + "/download"),
-    receipt: async (body, requestSignal) => (await request("/receipts", body, requestSignal)).json(),
-  };
-}
 
 /** A package's native source and its installation link distinguish local reinstallation from the managed instance. */
 export class InstallHost extends TypertRemoteService {

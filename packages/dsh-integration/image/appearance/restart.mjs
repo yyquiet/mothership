@@ -1,5 +1,6 @@
 import { createElement as h, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { dshResourceBindingHeader, dshWorkbenchRestartPath, dshWorkbenchUpdatePath } from "../../contracts.ts";
+import { apiData, apiError } from "../api.mjs";
 
 const unknownOutcome = "无法确认重启结果，请重新连接工作台查看。";
 const failedStart = "DSH 启动失败。请返回 Mothership 的「我的工作台」重新检查并启动。";
@@ -23,14 +24,23 @@ function boundRequest(path, binding, signal, method = "GET", body, timeout = 800
   });
 }
 
-async function readUpdateStatus(binding, signal, allowLegacy = false) {
-  const response = await boundRequest(dshWorkbenchUpdatePath, binding, signal);
-  if (allowLegacy && response.status === 404) return legacy;
-  if (!response.ok) throw Object.assign(new Error([401, 403].includes(response.status)
-    ? "工作台访问已失效，请返回 Mothership 重新进入。" : "暂时无法检查 DSH 更新，请重新打开菜单。"), { status: response.status });
+/** Only accept replies from the same member and instance as the confirmation. */
+async function boundResult(response, binding) {
   if (response.headers.get(dshResourceBindingHeader) !== binding)
     throw Object.assign(new Error("工作台身份已变化，请重新打开页面。"), { status: 401 });
-  const status = await response.json();
+  try { return apiData(await response.json(), response); }
+  catch { throw new Error("无法读取工作台响应，请重新打开菜单。"); }
+}
+
+async function readUpdateStatus(binding, signal, allowLegacy = false) {
+  const response = await boundRequest(dshWorkbenchUpdatePath, binding, signal);
+  if (!response.ok) {
+    const failure = apiError(await response.json().catch(() => null), response);
+    if (allowLegacy && response.status === 404 && failure?.code === "WORKSPACE_UNAVAILABLE") return legacy;
+    throw Object.assign(new Error([401, 403].includes(response.status)
+      ? "工作台访问已失效，请返回 Mothership 重新进入。" : "暂时无法检查 DSH 更新，请重新打开菜单。"), { status: response.status });
+  }
+  const status = await boundResult(response, binding);
   if (allowLegacy && status?.capability === legacy) return legacy;
   if (!status || status.capability !== "supported")
     throw Object.assign(new Error("无法读取 DSH 更新状态，请重新打开菜单。"), { status: 409 });
@@ -82,9 +92,10 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
     try {
       if (status === legacy) {
         const response = await boundRequest(dshWorkbenchRestartPath, target.binding, signal, "POST", undefined, 60_000);
-        if (response.status === 204) { location.reload(); return; }
-        const reply = await response.json().catch(() => null);
-        throw new Error(reply?.error || unknownOutcome);
+        if (!response.ok) throw new Error(apiError(await response.json().catch(() => null), response)?.message || unknownOutcome);
+        if (response.status !== 200 || await boundResult(response, target.binding) !== null) throw new Error(unknownOutcome);
+        location.reload();
+        return;
       }
       const id = requestId();
       const body = { requestId: id, expectedInstanceId: status.instanceId,
@@ -92,8 +103,13 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
       // A lost response can still have accepted the request. Observe it through GET and never replay the write.
       const response = await boundRequest(dshWorkbenchUpdatePath, target.binding, signal, "POST", body, 10_000).catch(() => null);
       if (response && response.status < 500 && !response.ok) {
-        const reply = await response.json().catch(() => null);
-        throw new Error(response.status === 409 ? "工作台状态已变化，请重新打开菜单并确认。" : reply?.error || unknownOutcome);
+        const failure = apiError(await response.json().catch(() => null), response);
+        throw new Error(response.status === 409 ? "工作台状态已变化，请重新打开菜单并确认。" : failure?.message || unknownOutcome);
+      }
+      if (response?.ok) {
+        const receipt = await boundResult(response, target.binding);
+        if (![200, 202].includes(response.status) || receipt?.requestId !== id || receipt.targetSha256 !== body.expectedRecommendedSha256)
+          throw new Error(unknownOutcome);
       }
       const deadline = Date.now() + (response?.ok ? 120_000 : 15_000);
       while (!signal.aborted && Date.now() < deadline) {

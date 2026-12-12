@@ -7,7 +7,7 @@ import { api, body, checkQuery, json, requestKey } from "./http";
 /** Dedicated credential endpoint. Browser cookies never participate in device authorization. */
 export function deviceRoutes(auth: ReturnType<typeof createDeviceAuth>) {
   const raw = { parse: "none" } as const;
-  const base = "/api/local-workbenches/v1";
+  const base = "/api/v1/local-workbenches";
   const enrollments = new Map<string, { reset: number; count: number }>();
   const plugin = new Elysia({ name: "mothership.local-workbench.devices" });
   return plugin

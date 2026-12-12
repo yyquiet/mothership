@@ -43,22 +43,14 @@ export interface InspectionOptions {
   compatibility: PluginCompatibility;
 }
 
+/** Stable inspection reasons accepted by the plugin upload boundary. */
+export const inspectionCodes = ["archive-limit", "archive-path", "archive-type", "invalid-archive", "manifest", "missing-entry", "install-script", "sensitive-file", "dsh-version", "open-dependency", "reserved"] as const;
+
 /** Stable rejection classification, without echoing untrusted source into diagnostics. */
 export class PluginInspectionError extends Error {
   readonly diagnostic?: PluginDiagnostic;
   constructor(
-    readonly code:
-      | "archive-limit"
-      | "archive-path"
-      | "archive-type"
-      | "invalid-archive"
-      | "manifest"
-      | "missing-entry"
-      | "install-script"
-      | "sensitive-file"
-      | "dsh-version"
-      | "open-dependency"
-      | "reserved",
+    readonly code: typeof inspectionCodes[number],
     readonly location?: string,
     diagnostic?: PluginDiagnostic,
   ) {

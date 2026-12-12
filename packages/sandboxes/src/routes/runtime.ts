@@ -27,7 +27,7 @@ const node = t.Object(
 );
 
 /** Platform-scoped resource management never uses the browser's selected organization. */
-export function createRuntimeRoutes(actor: (headers: Headers) => Promise<Actor>, service: RuntimeService, prefix: "/api/runtime" | "/api/sandbox-resources" = "/api/runtime") {
+export function createRuntimeRoutes(actor: (headers: Headers) => Promise<Actor>, service: RuntimeService, prefix: "/api/workspace-resources" | "/api/sandbox-resources" = "/api/workspace-resources") {
   return new Elysia({ name: "mothership.resources." + service.kind, prefix })
     .onError(routeError)
     .get("/pools", async ({ request }) => service.pools(await actor(request.headers)))

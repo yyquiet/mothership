@@ -1,3 +1,4 @@
+import { workbenchReply } from "./workbench-reply.mjs";
 import { expect, test } from "bun:test";
 import { createMarketState } from "../image/plugins/state.mjs";
 import { createMarketApi } from "../image/plugins/api.mjs";
@@ -87,14 +88,14 @@ test("the browser pins account, member and workspace binding before accepting ex
     data = [row];
   const api = createMarketApi(async (path, options) => {
     calls.push({ path, options });
-    return Response.json(data, { headers: { "x-mothership-plugin-binding": binding } });
+    return workbenchReply(data, { headers: { "x-mothership-plugin-binding": binding } });
   });
   expect(await api.catalog()).toEqual([row]);
   data = { ...row, versionId: crypto.randomUUID() };
   await expect(api.version(rid, vid)).rejects.toMatchObject({ invalid: true });
   data = { ...row, definition: { ...row.definition, sha256: "invalid" } };
   await expect(api.version(rid, vid)).rejects.toMatchObject({ invalid: true });
-  expect(calls[1].path).toBe("/_mothership/plugins/catalog/" + rid + "/versions/" + vid);
+  expect(calls[1].path).toBe("/api/v1/workbench/plugins/catalog/" + rid + "/versions/" + vid);
   expect(new Headers(calls[1].options.headers).get("x-mothership-plugin-binding")).toBe(binding);
   expect(calls[1].options.credentials).toBe("same-origin");
   expect(calls[1].options.cache).toBe("no-store");
@@ -107,8 +108,14 @@ test("backend errors and malformed rows never become an empty successful list", 
     status: 503,
   });
   await expect(
-    createMarketApi(async () => Response.json([{}], { headers: { "x-mothership-plugin-binding": "scope" } })).catalog(),
+    createMarketApi(async () => workbenchReply([{}], { headers: { "x-mothership-plugin-binding": "scope" } })).catalog(),
   ).rejects.toMatchObject({ invalid: true });
+  const headers = { "x-mothership-plugin-binding": "scope", "X-Request-Id": "request-a" };
+  for (const value of [[], { data: [], requestId: "request-b" }, { data: [], requestId: "request-a", error: {} }]) {
+    const api = createMarketApi(async () => Response.json(value, { headers }));
+    await expect(api.catalog()).rejects.toMatchObject({ invalid: true });
+    expect(() => api.currentBinding()).toThrow();
+  }
 });
 test("an open detail keeps its controls mounted during a periodic observation and clears them on identity loss", async () => {
   const state = createMarketState();

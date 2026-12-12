@@ -1,3 +1,4 @@
+import type { CommonErrorCode } from "@mothership/api/contracts";
 import type { DshState } from "../../contracts";
 
 /** Verified device binding kept on the server. Compare both generation and epoch after awaits. */
@@ -13,6 +14,14 @@ export interface LocalBinding {
   credentialEpoch: string;
 }
 
+/** Domain-owned reasons, normalized to upper snake case at the HTTP boundary. */
+export const workbenchErrorCodes = [
+  "ACCESS_REVOKED", "DEVICE_OFFLINE", "DSH_FAILED", "DSH_STARTING",
+  "DSH_STATE", "GENERATION_CHANGED", "INVALID_ORIGIN", "INVALID_PROOF",
+  "PAIRING_CONSUMED", "PAIRING_EXPIRED", "PAIRING_REQUIRED", "PAIRING_STATE",
+  "PAIRING_SUPERSEDED", "REDEMPTION_NOT_FOUND", "RESOURCE_REVOKED", "SOURCE_MISMATCH",
+] as const;
+
 /** Presence is independent of the health of the local DSH process. */
 export interface ActiveDevice extends LocalBinding {
   connectionId: string;
@@ -22,5 +31,5 @@ export interface ActiveDevice extends LocalBinding {
 }
 
 export class WorkbenchError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string = code) { super(message); }
+  constructor(readonly status: number, readonly code: typeof workbenchErrorCodes[number] | CommonErrorCode, message: string = code) { super(message); }
 }

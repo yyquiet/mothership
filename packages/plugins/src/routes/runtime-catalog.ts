@@ -95,7 +95,7 @@ export function runtimeCatalogRoutes(
     }
     return found;
   }
-  const path = "/api/runtime/plugins";
+  const path = "/api/v1/runtime/plugins";
   const version = path + "/catalog/:id/versions/:versionId";
   return new Elysia({ name: "plugins.runtime.catalog" })
     .onError(({ code, error }) =>

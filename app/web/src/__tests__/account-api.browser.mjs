@@ -1,3 +1,4 @@
+import { success } from "./api-fixture.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -31,7 +32,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   events.push(changing ? "activate-start" : `read-start:${key ?? "current"}`);
   if (key) { gate(key).started.resolve(); await gate(key).released.promise; }
   events.push(changing ? "activate-end" : `read-end:${key ?? "current"}`);
-  return Response.json({ account: changing ? "Beta" : account }, { headers: {
+  return success({ account: changing ? "Beta" : account }, { headers: {
     "Set-Cookie": `account=${changing ? "Beta" : account}; Path=/; HttpOnly; SameSite=Lax`,
   } });
 } });

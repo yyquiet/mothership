@@ -79,7 +79,7 @@ test.skipIf(!database)("only administrators can test through the system identity
     expect((await f.call(`/models/${f.model.id}/test`, { body: {}, cookie: await f.fixture.signInMember() })).status).toBe(403);
     const result = await f.call(`/models/${f.model.id}/test`, { body: {} });
     expect(result.status).toBe(200);
-    expect(await result.json()).toMatchObject({ ok: true });
+    expect((await result.json()).data).toMatchObject({ ok: true });
     expect(f.controls.generatedKeys).toBe(0);
     expect(f.controls.completions).toBe(1);
     expect(f.controls.lastCompletion).toMatchObject({ metadata: { spend_logs_metadata: {
@@ -135,20 +135,20 @@ test.skipIf(!database)("model deletion denies members, revokes runtime access an
     expect(f.controls.deletedRoutes).toEqual(expect.arrayContaining([f.model.id + "-r1", f.model.id + "-r2"]));
     expect(f.controls.keyUpdates).toContainEqual(expect.objectContaining({ models: [], blocked: true }));
     expect(await f.models.visible(f.fixture.scope, f.model.id)).toBeNull();
-    const response = await f.fixture.request(createApp(f.fixture.identity.plugin, f.models.plugin), `/api/runtime/models/${f.model.id}/chat/completions`, {
+    const response = await f.fixture.request(createApp(f.fixture.identity.plugin, f.models.plugin), `/api/v1/runtime/models/${f.model.id}/chat/completions`, {
       bearer: key, body: { model: f.model.alias, messages: [{ role: "user", content: "blocked" }] },
     });
     expect(response.status).toBe(403);
-    const list = await (await f.call("/models")).json();
+    const list = (await (await f.call("/models")).json()).data;
     expect(list.models.some((row: { id: string }) => row.id === f.model.id)).toBe(false);
-    const report = await (await f.call("/usage")).json();
+    const report = (await (await f.call("/usage")).json()).data;
     expect(report.totals.spend).toBe(2.5);
     expect(report.models).toContainEqual(expect.objectContaining({ id: f.model.id, name: f.model.name, spend: 2.5 }));
     const [saved] = await database!.db.select().from(gatewayModel).where(eq(gatewayModel.id, f.model.id));
     expect(saved).toMatchObject({ enabled: false, apiKey: "", activeApiKey: null, deletionPending: false, deletedAt: expect.any(Date) });
     const recreated = await f.call("/models", { body: { name: "Recreated", alias: f.model.alias, config, apiKey: "new-key", organizationIds: null } });
-    expect(recreated.status).toBe(200);
-    expect((await recreated.json()).id).not.toBe(f.model.id);
+    expect(recreated.status).toBe(201);
+    expect((await recreated.json()).data.id).not.toBe(f.model.id);
     expect(await f.models.visible(f.fixture.scope, f.model.id)).toBeNull();
     expect((await f.call(`/models/${f.model.id}/enable`, { body: {} })).status).toBe(404);
     expect((await f.call(path, { method: "PATCH", body: { name: "resurrect" } })).status).toBe(404);
@@ -214,7 +214,7 @@ test.skipIf(!database)("alias-only historical rows follow the model lifetime whe
     const [reused] = await database!.db.insert(gatewayModel).values({ name: "Reused alias", alias: f.model.alias, config,
       apiKey: "unused", createdAt: new Date(Date.now() - 2000) }).returning();
     f.controls.ledgerModel = f.model.alias;
-    const report = await (await f.call("/usage")).json();
+    const report = (await (await f.call("/usage")).json()).data;
     expect(report.models).toEqual([expect.objectContaining({ id: reused!.id, name: reused!.name, spend: 2.5 })]);
   } finally { await f.stop(); }
 });

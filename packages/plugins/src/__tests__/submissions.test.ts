@@ -28,7 +28,7 @@ test("module construction defers gateway callbacks and unconfigured storage give
     },
   });
   const response = await module.plugin.handle(
-    new Request("http://localhost/api/runtime/plugins/uploads/" + crypto.randomUUID(), {
+    new Request("http://localhost/api/v1/runtime/plugins/uploads/" + crypto.randomUUID(), {
       method: "PUT",
       headers: { authorization: "PluginUpload " + "a".repeat(43) },
       body: "payload",
@@ -61,7 +61,7 @@ test("a completed withdrawal body requires a fresh browser authorization before 
     { highWaterMark: 0 },
   );
   const result = await app(
-    new Request("http://localhost/_mothership/plugins/submissions/" + id + "/withdraw", {
+    new Request("http://localhost/api/v1/workbench/plugins/submissions/" + id + "/withdraw", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body,

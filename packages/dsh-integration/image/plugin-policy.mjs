@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { validId } from "./plugin-ledger.mjs";
+import { apiError } from "./api.mjs";
 
 const digest = (items) => createHash("sha256").update(JSON.stringify(items)).digest("hex");
 const byResource = (a, b) => (a.resourceId < b.resourceId ? -1 : a.resourceId > b.resourceId ? 1 : 0);
@@ -66,8 +67,8 @@ export function policyForReply(previous, request, reply) {
 export async function workspaceDenial(response) {
   if (response.status !== 403 || response.headers.get("content-type")?.split(";")[0].trim() !== "application/json")
     return null;
-  const body = await response.json().catch(() => null);
-  return body?.code === "PLUGIN_WORKSPACE_DENIED" ? body : null;
+  const error = apiError(await response.json().catch(() => null), response);
+  return error?.code === "PLUGIN_WORKSPACE_DENIED" ? { code: error.code, binding: error.details?.binding } : null;
 }
 
 /** Poll immediately and coalesce native changes during a read. Host disposal owns the signal and timer. */

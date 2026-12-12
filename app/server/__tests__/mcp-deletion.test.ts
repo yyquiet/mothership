@@ -29,15 +29,15 @@ test.skipIf(!database)("MCP deletion clears candidate and published secrets and 
   const send = (path: string, body?: unknown, method?: string) => request(app, path, { cookie, body, method });
   try {
     const definition = { transport: "http", url: new URL("/mcp", upstream.url).href, bearer: "private-delete-test" };
-    const entry = await (await send("/api/mcp", { key: "remove-" + crypto.randomUUID(), name: "Remove MCP", definition })).json();
+    const entry = (await (await send("/api/mcp", { key: "remove-" + crypto.randomUUID(), name: "Remove MCP", definition })).json()).data;
     expect((await send(`/api/mcp/${entry.id}/test`, { revision: entry.revision })).status).toBe(200);
-    const version = await (await send(`/api/mcp/${entry.id}/publish`, { revision: entry.revision })).json();
+    const version = (await (await send(`/api/mcp/${entry.id}/publish`, { revision: entry.revision })).json()).data;
     expect(version.id).toBeString();
-    let current = await (await send(`/api/mcp/${entry.id}`)).json();
-    current = await (await send(`/api/mcp/${entry.id}/organizations`, { revision: current.revision, organizationIds: [scope.organizationId] }, "PATCH")).json();
-    current = await (await send(`/api/mcp/${entry.id}/draft`, { revision: current.revision, name: "Updated", definition }, "PUT")).json();
+    let current = (await (await send(`/api/mcp/${entry.id}`)).json()).data;
+    current = (await (await send(`/api/mcp/${entry.id}/organizations`, { revision: current.revision, organizationIds: [scope.organizationId] }, "PATCH")).json()).data;
+    current = (await (await send(`/api/mcp/${entry.id}/draft`, { revision: current.revision, name: "Updated", definition }, "PUT")).json()).data;
     const init = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1" } } };
-    const opened = await request(app, `/api/runtime/mcp/${version.id}`, { bearer: "device", body: init, headers: { accept: "application/json, text/event-stream" } });
+    const opened = await request(app, `/api/v1/runtime/mcp/${version.id}`, { bearer: "device", body: init, headers: { accept: "application/json, text/event-stream" } });
     expect(opened.status).toBe(200);
     await opened.text();
     expect(sessions.size).toBe(1);
@@ -45,7 +45,7 @@ test.skipIf(!database)("MCP deletion clears candidate and published secrets and 
     expect((await send(`/api/mcp/${entry.id}`, { revision: current.revision }, "DELETE")).status).toBe(200);
     expect(await database!.db.select().from(mcpConfig).where(eq(mcpConfig.resourceId, entry.id))).toEqual([]);
     expect(sessions.size).toBe(0);
-    expect((await request(app, `/api/runtime/mcp/${version.id}`, { bearer: "device", body: init })).status).toBe(403);
+    expect((await request(app, `/api/v1/runtime/mcp/${version.id}`, { bearer: "device", body: init })).status).toBe(403);
     expect((await send(`/api/mcp/${entry.id}`, { revision: current.revision }, "DELETE")).status).toBe(200);
   } finally { await mcp.close(); upstream.stop(true); }
 });
@@ -65,8 +65,8 @@ test.skipIf(!database)("MCP deletion cancels an in-flight connection test and ca
   const mcp = createMcpModule({ db: database!.db, identity, access: async () => null, secret: "deletion-test-secret" });
   const app = createApp(identity.plugin, mcp.plugin);
   try {
-    const entry = await (await request(app, "/api/mcp", { cookie, body: { key: "pending-" + crypto.randomUUID(), name: "Pending",
-      definition: { transport: "http", url: upstream.url.href, bearer: "in-flight-secret" } } })).json();
+    const entry = (await (await request(app, "/api/mcp", { cookie, body: { key: "pending-" + crypto.randomUUID(), name: "Pending",
+      definition: { transport: "http", url: upstream.url.href, bearer: "in-flight-secret" } } })).json()).data;
     const testing = request(app, `/api/mcp/${entry.id}/test`, { cookie, body: { revision: entry.revision } });
     await started;
     const deleted = await request(app, `/api/mcp/${entry.id}`, { cookie, method: "DELETE", body: { revision: entry.revision } });

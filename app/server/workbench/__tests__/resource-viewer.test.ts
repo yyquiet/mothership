@@ -18,6 +18,9 @@ async function fixture(viewer?: (request: Request, context: Context) => Promise<
     if (new URL(request.url).pathname.endsWith("/__mothership/diagnostic") && cloudRelease)
       return Response.json({ dsh: "ready", extensionUpdate: { api: 1, bootstrapApi: 1, dshVersion: "1.0.0",
         runningSha256: "a".repeat(64), selectedSha256: "a".repeat(64), operation: null } });
+    if (new URL(request.url).pathname.endsWith("/__mothership/dsh-update") && cloudRelease)
+      return request.json().then(({ requestId }) =>
+        Response.json({ requestId, targetSha256: cloudRelease.descriptor.sha256 }, { status: 202 }));
     // Resource viewing must not wait for an upstream DSH login exchange.
     return new Response("DSH session unavailable", { status: 503 });
   } });
@@ -51,7 +54,7 @@ async function fixture(viewer?: (request: Request, context: Context) => Promise<
   const cookie = exchange.headers.get("set-cookie")!.split(";")[0]!;
   return {
     workspaceId, organizationId, memberId,
-    request: (path = "/_mothership/resources/catalog", extra?: RequestInit) => fetch(url + path,
+    request: (path = "/api/v1/workbench/resources/catalog", extra?: RequestInit) => fetch(url + path,
       { ...extra, headers: { ...headers, Cookie: cookie, ...extra?.headers } }),
     revoke: () => { revoked = true; },
     identityUnavailable: () => { identityDown = true; },
@@ -66,13 +69,17 @@ test("resource queries use the handoff identity and do not require DSH relay aut
   await using app = await fixture(async (_, context) => Response.json(context));
   const response = await app.request();
   expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({ actor: { userId: "original" }, workspaceId: app.workspaceId,
+  const envelope = await response.json();
+  expect(envelope.requestId).toBeTruthy();
+  expect(envelope.requestId).toBe(response.headers.get("X-Request-Id"));
+  expect(envelope.data).toMatchObject({ actor: { userId: "original" }, workspaceId: app.workspaceId,
     scope: { organizationId: app.organizationId, memberId: app.memberId } });
-  expect((await (await app.request("/_mothership/resources/account")).json()).workbench).toEqual({ source: "cloud", name: "云端工作台" });
+  expect((await (await app.request("/api/v1/workbench/resources/account")).json()).data.workbench).toEqual({ source: "cloud", name: "云端工作台" });
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(response.headers.get("set-cookie")).toBeNull();
   const forged = await app.request(undefined, { headers: { Cookie: "identity=another-account", Authorization: "Bearer sandbox-runtime" } });
   expect(forged.status).toBe(401);
+  expect(await forged.json()).toMatchObject({ requestId: forged.headers.get("X-Request-Id"), error: { code: expect.any(String) } });
 });
 
 test("native update checks require the exact live workbench binding even if DSH login is unavailable", async () => {
@@ -80,12 +87,25 @@ test("native update checks require the exact live workbench binding even if DSH 
   await using app = await fixture(async () => Response.json({}), undefined, {
     consoleOrigin: "http://localhost", descriptor: { format: 1, bootstrapApi: 1, dshVersion: "1.0.0", sha256: digest, bytes: 42 },
   });
-  const tag = (await app.request("/_mothership/resources/account")).headers.get(dshResourceBindingHeader)!;
+  const tag = (await app.request("/api/v1/workbench/resources/account")).headers.get(dshResourceBindingHeader)!;
   expect((await app.request(dshWorkbenchUpdatePath)).status).toBe(401);
   const update = () => app.request(dshWorkbenchUpdatePath, { headers: { [dshResourceBindingHeader]: tag } });
   const response = await update();
   expect(response.headers.get(dshResourceBindingHeader)).toBe(tag);
-  expect(await response.json()).toMatchObject({ capability: "supported", compatible: true, recommendedSha256: digest });
+  const { data } = await response.json();
+  expect(data).toMatchObject({ capability: "supported", compatible: true, recommendedSha256: digest });
+  const requestId = crypto.randomUUID();
+  const accepted = await app.request(dshWorkbenchUpdatePath, {
+    method: "POST", headers: { [dshResourceBindingHeader]: tag, "Content-Type": "application/json" },
+    body: JSON.stringify({ requestId, expectedInstanceId: data.instanceId, expectedRunningSha256: data.runningSha256,
+      expectedRecommendedSha256: digest }),
+  });
+  expect(accepted.status).toBe(202);
+  expect(accepted.headers.get(dshResourceBindingHeader)).toBe(tag);
+  const trace = accepted.headers.get("X-Request-Id");
+  expect(trace).toBeTruthy();
+  expect(trace).not.toBe(requestId);
+  expect(await accepted.json()).toEqual({ requestId: trace, data: { requestId, targetSha256: digest } });
   app.replaceInstance();
   expect((await update()).status).toBe(401);
 });
@@ -93,7 +113,12 @@ test("native update checks require the exact live workbench binding even if DSH 
 test("a reserved viewer path is never forwarded when the viewer is not configured", async () => {
   await using app = await fixture();
   expect((await app.request()).status).toBe(404);
-  expect((await app.request("/_mothership/unknown")).status).toBe(404);
+  for (const path of ["/api/v1/workbench", "/api/v1/workbench/unknown", "/api/v1/workbench%2Funknown",
+    "/_mothership", "/_mothership/resources/catalog", "/_mothership/connection", "/%5Fmothership/connection"]) {
+    const rejected = await app.request(path);
+    expect(rejected.status).toBe(404);
+    expect(await rejected.json()).toMatchObject({ requestId: rejected.headers.get("X-Request-Id"), error: { code: expect.any(String) } });
+  }
 });
 
 test("member restart requires the current same-origin owner and instance, coalesces concurrent clicks and releases failures", async () => {
@@ -107,13 +132,15 @@ test("member restart requires the current same-origin owner and instance, coales
     return new Response(null, { status: calls === 1 ? 502 : 202 });
   });
   const path = dshWorkbenchRestartPath;
-  const tag = (await app.request("/_mothership/resources/account")).headers.get(dshResourceBindingHeader)!;
+  const tag = (await app.request("/api/v1/workbench/resources/account")).headers.get(dshResourceBindingHeader)!;
   const submit = (headers: Record<string, string> = {}) => app.request(path, {
     method: "POST", headers: { [dshResourceBindingHeader]: tag, ...headers },
   });
   expect((await app.request(path)).status).toBe(405);
   expect((await app.request(path, { method: "POST" })).status).toBe(401);
-  expect((await submit({ Origin: "https://elsewhere.test" })).status).toBe(403);
+  const denied = await submit({ Origin: "https://elsewhere.test" });
+  expect(denied.status).toBe(403);
+  expect(await denied.json()).toMatchObject({ requestId: denied.headers.get("X-Request-Id"), error: { code: expect.any(String) } });
   expect((await submit({ Cookie: "mothership-workbench=foreign" })).status).toBe(401);
   expect(calls).toBe(0);
   const first = submit();
@@ -123,7 +150,10 @@ test("member restart requires the current same-origin owner and instance, coales
     expect(calls).toBe(1);
   } finally { release.resolve(); }
   expect((await first).status).toBe(503);
-  expect((await submit()).status).toBe(204);
+  const restarted = await submit();
+  expect(restarted.status).toBe(200);
+  expect(restarted.headers.get(dshResourceBindingHeader)).toBe(tag);
+  expect(await restarted.json()).toEqual({ data: null, requestId: restarted.headers.get("X-Request-Id") });
   app.replaceInstance();
   expect((await submit()).status).toBe(401);
   app.revoke();
@@ -133,9 +163,9 @@ test("member restart requires the current same-origin owner and instance, coales
 
 test("resource preference mutations require a same-origin request bound to the original workspace view", async () => {
   await using app = await fixture(async (_, context) => Response.json(context));
-  const binding = (await (await app.request()).json()).binding;
+  const binding = (await (await app.request()).json()).data.binding;
   expect(typeof binding).toBe("string");
-  const path = `/_mothership/resources/items/${crypto.randomUUID()}/preference`;
+  const path = `/api/v1/workbench/resources/items/${crypto.randomUUID()}/preference`;
   const options = { method: "PATCH", body: JSON.stringify({ enabled: false, revision: 0 }),
     headers: { "Content-Type": "application/json", "X-Mothership-Resource-Binding": binding } };
   expect((await app.request(path, { ...options, headers: { ...options.headers, Origin: "https://other.test" } })).status).toBe(403);
@@ -155,11 +185,11 @@ test("a viewer token parameter reaches viewer validation and returns safe uncach
     agents: { roster: unexpected },
   });
   await using app = await fixture(viewer);
-  const response = await app.request("/_mothership/resources/catalog?token=fixture-token");
+  const response = await app.request("/api/v1/workbench/resources/catalog?token=fixture-token");
   expect(response.status).toBe(422);
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(response.headers.get("content-type")).toContain("application/json");
-  expect(await response.json()).toEqual({ error: "资源查看参数无效" });
+  expect(await response.json()).toMatchObject({ error: { message: "资源查看参数无效" } });
   expect((await app.request("/?token=fixture-token")).status).toBe(404);
 });
 
@@ -168,7 +198,7 @@ test.each([["revoke", "catalog"], ["replaceInstance", "catalog"], ["revoke", "us
   const pending = new Promise<void>(resolve => { release = resolve; });
   const entered = new Promise<void>(resolve => { started = resolve; });
   await using app = await fixture(async () => { started(); await pending; return Response.json({ private: "old-result" }); });
-  const response = app.request(`/_mothership/resources/${section}`);
+  const response = app.request(`/api/v1/workbench/resources/${section}`);
   await entered;
   app[action]();
   release();
@@ -183,11 +213,11 @@ test.skipIf(!process.env.MOTHERSHIP_TEST_DSH_SLOW_HTTP)("slow usage keeps its HT
     await Bun.sleep(delayMs);
     return Response.json({ path: new URL(request.url).pathname });
   });
-  const usagePath = "/_mothership/resources/usage";
+  const usagePath = "/api/v1/workbench/resources/usage";
   // Idle eviction is scheduled by Bun; a short-lived control request has no exact disconnect deadline.
   const usage = await app.request(usagePath);
   expect(usage.status).toBe(200);
-  expect(await usage.json()).toEqual({ path: usagePath });
+  expect((await usage.json()).data).toEqual({ path: usagePath });
 }, 45_000);
 
 test("viewer exceptions do not disclose upstream addresses or credentials", async () => {
@@ -208,25 +238,25 @@ test("the viewer preserves relay transport failure semantics when identity looku
 
 test("connection recovery probes use the original workbench identity without exposing credentials", async () => {
   await using app = await fixture();
-  const response = await app.request("/_mothership/connection");
+  const response = await app.request("/api/v1/workbench/connection");
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ userId: "original", organizationId: app.organizationId, workspaceId: app.workspaceId });
+  expect((await response.json()).data).toEqual({ userId: "original", organizationId: app.organizationId, workspaceId: app.workspaceId });
   expect(app.handoffContext).toEqual({ userId: "original", organizationId: app.organizationId, workspaceId: app.workspaceId });
   expect(response.headers.get("cache-control")).toBe("no-store");
   app.revoke();
-  expect((await app.request("/_mothership/connection")).status).toBe(401);
+  expect((await app.request("/api/v1/workbench/connection")).status).toBe(401);
 });
 
 test("an authorized workspace restarting is retryable instead of revoking the browser handoff", async () => {
   await using app = await fixture();
   app.restart();
-  expect((await app.request("/_mothership/connection")).status).toBe(503);
+  expect((await app.request("/api/v1/workbench/connection")).status).toBe(503);
   app.revoke();
-  expect((await app.request("/_mothership/connection")).status).toBe(401);
+  expect((await app.request("/api/v1/workbench/connection")).status).toBe(401);
 });
 
 test("connection recovery treats an unavailable identity backend as retryable", async () => {
   await using app = await fixture();
   app.identityUnavailable();
-  expect((await app.request("/_mothership/connection")).status).toBe(503);
+  expect((await app.request("/api/v1/workbench/connection")).status).toBe(503);
 });

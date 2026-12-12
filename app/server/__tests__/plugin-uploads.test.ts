@@ -75,7 +75,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           const hostUrl = host.url;
           const browser = async (path: string, method: string, body?: unknown, ctx: Parameters<typeof mod.browser>[1] = context) =>
             mod.browser(
-              new Request("http://workbench.local/_mothership/plugins/" + path, {
+              new Request("http://workbench.local/api/v1/workbench/plugins/" + path, {
                 method,
                 headers: { origin: "http://workbench.local", "content-type": "application/json" },
                 body: body === undefined ? undefined : JSON.stringify(body),
@@ -86,7 +86,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           const intent = (changes = {}) =>
             browser("upload-intents", "POST", { ...input, userId: "forged", ...changes });
           const send = (id: string, token: string, data: Uint8Array = bytes) =>
-            fetch(new URL("/api/runtime/plugins/uploads/" + id, hostUrl), {
+            fetch(new URL("/api/v1/runtime/plugins/uploads/" + id, hostUrl), {
               method: "PUT",
               headers: { authorization: "PluginUpload " + token, "content-type": "application/octet-stream" },
               body: Buffer.from(data),
@@ -131,7 +131,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
             expect((await intent(changes)).status).toBe(409);
           expect((await send(id, "generic-runtime")).status).toBe(401);
           const generic = await mod.plugin.handle(
-            new Request("http://localhost/api/runtime/plugins/uploads/" + id, {
+            new Request("http://localhost/api/v1/runtime/plugins/uploads/" + id, {
               method: "PUT",
               headers: { authorization: "Bearer " + token },
               body: Buffer.from(bytes),
@@ -150,7 +150,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           loseResponse = false;
           const repeated = await Promise.all([send(id, token, new Uint8Array([1])), send(id, token)]);
           expect(repeated.map((x) => x.status)).toEqual([200, 200]);
-          const frozen = await repeated[0]!.json();
+          const frozen = (await repeated[0]!.json()).data;
           expect(frozen).toMatchObject({
             artifactId: id,
             authorId: identity.userId,
@@ -159,7 +159,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
             status: "pending",
             definition: { sha256: input.sha256, size: input.size, packageName: input.packageName },
           });
-          expect(await (await send(id, token)).json()).toMatchObject({ id: frozen.id });
+          expect((await (await send(id, token)).json()).data).toMatchObject({ id: frozen.id });
           expect(puts).toBe(1);
           expect((await abandon(id)).status).toBe(409);
           expect(await pluginTestState(db).submissions()).toHaveLength(1);
@@ -198,7 +198,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
             { highWaterMark: 0 },
           );
           const stale = await mod.browser(
-            new Request("http://workbench.local/_mothership/plugins/submissions/" + frozen.id + "/withdraw", {
+            new Request("http://workbench.local/api/v1/workbench/plugins/submissions/" + frozen.id + "/withdraw", {
               method: "POST",
               headers: { "content-type": "application/json" },
               body: slowRevision,
@@ -274,7 +274,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           const first = send(blocked.id, blocked.token);
           await entered.promise;
           try {
-            expect(await (await send(blocked.id, blocked.token)).json()).toMatchObject({ code: "upload-in-progress" });
+            expect((await (await send(blocked.id, blocked.token)).json()).error).toMatchObject({ code: "UPLOAD_IN_PROGRESS" });
             expect((await abandon(blocked.id)).status).toBe(409);
             expect(await (await browser("upload-intents/" + blocked.id, "GET")).json()).toMatchObject({
               claimed: true,
@@ -312,7 +312,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           });
           const fallback = AbortSignal.timeout(2500);
           const stopped = await mod.plugin.handle(
-            new Request("http://localhost/api/runtime/plugins/uploads/" + stalled.id, {
+            new Request("http://localhost/api/v1/runtime/plugins/uploads/" + stalled.id, {
               method: "PUT",
               headers: { authorization: "PluginUpload " + stalled.token },
               body: stream,
@@ -327,7 +327,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           expect((await send(metadata.id, metadata.token, malformed.bytes)).status).toBe(422);
           // Drive the B2/B3 handoff through both HTTP endpoints with the bytes inspected in RustFS.
           const fresh = await (await intent({ idempotencyKey: uuid() })).json();
-          const submitted = await (await send(fresh.id, fresh.token)).json();
+          const submitted = (await (await send(fresh.id, fresh.token)).json()).data;
           const decision = await accounts.request(mod.plugin, "/api/plugins/submissions/" + submitted.id + "/approve", {
             cookie: accounts.cookie, body: { submissionId: submitted.id, submissionRevision: submitted.revision,
               resourceRevision: null, artifactSha256: input.sha256, operationId: uuid() },
@@ -345,7 +345,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           expect(await pluginTestState(db).forArtifact(next.id)).toHaveLength(0);
           const count = puts;
           await restoreWrite();
-          const recovered = await (await send(next.id, next.token)).json();
+          const recovered = (await (await send(next.id, next.token)).json()).data;
           expect(recovered).toMatchObject({ resourceId, status: "pending" });
           expect(puts).toBe(count);
           const rejection = await accounts.request(mod.plugin, "/api/plugins/submissions/" + recovered.id + "/reject", {
@@ -353,7 +353,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           });
           expect(rejection.status).toBe(200);
           const revision = await (await intent({ idempotencyKey: uuid(), resourceId, notes: "Revised notes" })).json();
-          expect(await (await send(revision.id, revision.token)).json()).toMatchObject({
+          expect((await (await send(revision.id, revision.token)).json()).data).toMatchObject({
             status: "pending",
             notes: "Revised notes",
           });

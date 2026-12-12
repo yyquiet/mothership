@@ -52,7 +52,7 @@ try {
   await visible("投稿详情");
   await capture("reconciled-pending");
   const rows = await evaluate(
-    'fetch("/_mothership/plugins/submissions").then(r=>r.json()).then(rows=>rows.map(({id,name,notes,status})=>({id,name,notes,status})))',
+    'fetch("/api/v1/workbench/plugins/submissions").then(r=>r.json()).then(({data})=>data.map(({id,name,notes,status})=>({id,name,notes,status})))',
   );
   assert(rows.some((row) => row.status === "rejected"));
   assert(rows.some((row) => row.status === "pending" && row.name === "重新投稿的周报助手" && row.notes === before[0]));

@@ -10,6 +10,7 @@ import { isSensitivePluginPath, publicPluginLocation } from "@mothership/plugins
 import { publicPluginDiagnostic } from "@mothership/plugins/diagnostics";
 import { composePluginBundle, inspectCompositionSource, PluginCompositionError } from "@mothership/plugins/composition";
 import { pluginCompatibility } from "../plugin-compatibility.ts";
+import { apiData, apiError } from "./api.mjs";
 import { readPluginGit } from "./plugin-git.mjs";
 import { sourceRepository } from "@mothership/plugins/source-code";
 
@@ -464,7 +465,7 @@ export function createPackager({
   async function send(auth, body, signal) {
     if (!uuid.test(auth?.id) || typeof auth.token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(auth.token))
       fail("upload-token-invalid");
-    const response = await fetcher(new URL("/api/runtime/plugins/uploads/" + auth.id, origin), {
+    const response = await fetcher(new URL("/api/v1/runtime/plugins/uploads/" + auth.id, origin), {
       method: "PUT",
       body,
       signal,
@@ -473,16 +474,17 @@ export function createPackager({
       headers: { Authorization: "PluginUpload " + auth.token, "Content-Type": "application/gzip" },
     });
     if (!response.ok) {
-      const rejection = response.status === 422 ? await response.json().catch(() => null) : null;
+      const rejection = response.status === 422 ? apiError(await response.json().catch(() => null), response) : null;
       if (!response.bodyUsed) await response.body?.cancel();
       throw Object.assign(new Error("upload-failed"), {
         status: response.status,
-        code: rejection?.code,
-        location: publicPluginLocation(rejection?.location),
-        diagnostic: publicPluginDiagnostic(rejection?.diagnostic),
+        // The native authoring RPC uses kebab-case classifications.
+        code: rejection?.code.toLowerCase().replaceAll("_", "-"),
+        location: publicPluginLocation(rejection?.details?.location),
+        diagnostic: publicPluginDiagnostic(rejection?.details?.diagnostic),
       });
     }
-    const result = await response.json();
+    const result = apiData(await response.json(), response);
     if (!uuid.test(result?.id)) fail("upload-unconfirmed");
     return { submissionId: result.id };
   }

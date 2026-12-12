@@ -8,7 +8,7 @@ import { buildClient } from "./client.mjs";
 
 const image = fileURLToPath(new URL("../", import.meta.url));
 const extensionFiles = [
-  "gateway-default.mjs", "gateway-errors.mjs", "managed.mjs", "model-runtime.mjs", "persona.mjs",
+  "api.mjs", "gateway-default.mjs", "gateway-errors.mjs", "managed.mjs", "model-runtime.mjs", "persona.mjs",
   "resource-runtime.mjs", "runtime-credential.mjs", "runtime-sync.mjs", "scoped-resources.mjs",
 ];
 

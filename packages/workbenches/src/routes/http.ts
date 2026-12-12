@@ -22,7 +22,7 @@ export function json(data: unknown, status = 200, headers?: Record<string, strin
 export function noContent() { return new Response(null, { status: 204, headers: noStore }); }
 export function validated<T>(schema: ZodType<T>, input: unknown): T {
   const result = schema.safeParse(input);
-  if (!result.success) throw bad();
+  if (!result.success) throw new WorkbenchError(422, "VALIDATION_FAILED", "请求参数无效");
   return result.data;
 }
 export function requestKey(request: Request) { return validated(uuid, request.headers.get("Idempotency-Key")); }
@@ -42,12 +42,13 @@ export async function body<T>(request: Request, schema: ZodType<T>, optional = f
       size += read.value.byteLength;
       if (size > 16_384) {
         void reader.cancel().catch(() => {});
-        throw bad();
+        throw new WorkbenchError(413, "PAYLOAD_TOO_LARGE", "请求内容过大");
       }
       chunks.push(read.value);
     }
     if (optional && size === 0) return validated(schema, {});
-    if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("Content-Type") ?? "")) throw bad();
+    if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("Content-Type") ?? ""))
+      throw new WorkbenchError(415, "UNSUPPORTED_MEDIA_TYPE", "请使用 JSON 格式");
     const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
     const keys = new Set<string>();
     for (const match of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?/g)) {
@@ -57,7 +58,8 @@ export async function body<T>(request: Request, schema: ZodType<T>, optional = f
       keys.add(key);
     }
     return validated(schema, JSON.parse(text));
-  } catch {
+  } catch (error) {
+    if (error instanceof WorkbenchError) throw error;
     throw bad();
   } finally {
     reader?.releaseLock();

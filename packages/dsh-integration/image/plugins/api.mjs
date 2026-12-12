@@ -1,4 +1,5 @@
 import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
+import { apiData } from "../api.mjs";
 
 const uuid = (value) => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const strings = (row, fields) => row && fields.every((key) => typeof row[key] === "string");
@@ -65,8 +66,9 @@ export function createMarketApi(fetcher = fetch) {
     if (!response.ok) throw { status: response.status };
     const tag = response.headers.get(pluginBrowserBindingHeader);
     if (!tag || (binding && binding !== tag)) throw { status: 401 };
-    if (response.headers.get("content-type")?.split(";")[0] !== "application/json") throw { invalid: true };
-    const data = await response.json();
+    let data;
+    try { data = apiData(await response.json(), response); }
+    catch { throw { invalid: true }; }
     signal?.throwIfAborted();
     if (binding && binding !== tag) throw { status: 401 };
     if (!validate(data)) throw { invalid: true };

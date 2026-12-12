@@ -1,8 +1,9 @@
+import { wrapApiResponse } from "@mothership/api/server";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { PluginWorkspaceIdentity } from "@mothership/plugins/contracts";
 import type { ServerWebSocket } from "bun";
 import { Elysia, t } from "elysia";
-import { dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceBindingHeader, dshResourceViewerPath, dshUsageRequestTimeoutMs, dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchRestartPath, workbenchReturnPath } from "@mothership/dsh-integration/contracts";
+import { dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceBindingHeader, dshResourceViewerPath, dshUsageRequestTimeoutMs, dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchRestartPath, isWorkbenchApiPath, workbenchReturnPath } from "@mothership/dsh-integration/contracts";
 import type { DshViewerContext } from "@mothership/dsh-integration";
 import { IdentityError, type Actor, type createIdentityModule } from "@mothership/identity";
 import type { ResourceScope } from "@mothership/publications";
@@ -129,7 +130,7 @@ export function createWorkbench(options: {
   async function updateDsh(request: Request, workspaceId: string, target: Target, verify: () => Promise<boolean>) {
     if (!options.cloudRelease) return dshUpdateError(404, "WORKSPACE_UNAVAILABLE");
     const confirm = request.method === "POST" ? await readDshUpdateRequest(request) : undefined;
-    if (confirm === null) return dshUpdateError(400, "INVALID_REQUEST");
+    if (confirm instanceof Response) return confirm;
     return serveDshUpdate({ workspaceId, instanceId: target.instanceId, release: options.cloudRelease.descriptor, confirm,
       relay: (path, method, timeout, body) => sendRelay(target, path, method, timeout, body),
       verify, onAccepted: () => clearDshCookies(target.instanceId) });
@@ -317,16 +318,22 @@ export function createWorkbench(options: {
       async fetch(request, server) {
         const url = new URL(request.url);
         if (transport?.matches(url.pathname)) return transport.upgrade(request, server);
+        const browserApi = isWorkbenchApiPath(url.pathname);
+        const started = performance.now();
+        const reply = (response: Response) => wrapApiResponse(request, response, "/api/v1/workbench/*", started);
+        const reject = (status: number, message: string) => browserApi
+          ? reply(viewerError(status, message))
+          : new Response(message, { status });
         const authority = request.headers.get("host") ?? "";
         const hostLabel = authority.split(".")[0] ?? "";
         const isLocal = hostLabel.startsWith("l-");
         const originId = isLocal ? hostLabel.slice(2) : undefined;
         if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(originId ?? hostLabel) || authority !== external(hostLabel).host ||
             (isLocal ? !local : !workspaces))
-          return new Response("Unknown workspace host", { status: 404 });
+          return reject(404, "Unknown workspace host");
         const origin = request.headers.get("origin");
         if ((origin && origin !== external(hostLabel).origin) || request.headers.get("sec-fetch-site") === "cross-site" && url.pathname !== "/_handoff")
-          return new Response("Invalid origin", { status: 403 });
+          return reject(403, "Invalid origin");
         if (url.pathname === "/_handoff") {
           if (request.method === "GET") return handoffPage(url.searchParams.get("returnTo"));
           if (request.method !== "POST" || origin !== external(hostLabel).origin)
@@ -370,31 +377,32 @@ export function createWorkbench(options: {
           const target = await (tolerateTargetErrors ? lookupTarget.catch(() => null) : lookupTarget);
           return target ? { actor, target, scope: { organizationId: session.organizationId, memberId: target.memberId }, workspaceId } : null;
         };
-        if (url.pathname === dshWorkbenchConnectionPath) {
-          if (request.method !== "GET") return viewerError(405, "连接检查方法无效。");
-          try {
-            const session = key ? sessions.read(key, hostLabel) : null;
-            const actor = session ? await identity.actor(new Headers({ cookie: session.identityCookie })) : null;
-            if (!session || !actor || actor.userId !== session.userId) return viewerError(401, "工作台访问已失效。");
-            const { workspaceId, localBinding } = session;
-            if (localBinding) {
-              if (!await local!.catalog.bindingCurrent(localBinding)) return viewerError(401, "工作台访问已失效。");
-              if (activeDevice(localBinding)?.dshState !== "ready") return viewerError(503, "工作台正在准备连接。");
-              return viewerResponse(Response.json({ userId: actor.userId, organizationId: session.organizationId, workspaceId, originId }));
+        // Retired and unknown paths terminate here before any native DSH login or relay.
+        if (browserApi) return reply(await serveBrowserApi());
+        async function serveBrowserApi(): Promise<Response> {
+          if (url.pathname === dshWorkbenchConnectionPath) {
+            if (request.method !== "GET") return viewerError(405, "连接检查方法无效。");
+            try {
+              const session = key ? sessions.read(key, hostLabel) : null;
+              const actor = session ? await identity.actor(new Headers({ cookie: session.identityCookie })) : null;
+              if (!session || !actor || actor.userId !== session.userId) return viewerError(401, "工作台访问已失效。");
+              const { workspaceId, localBinding } = session;
+              if (localBinding) {
+                if (!await local!.catalog.bindingCurrent(localBinding)) return viewerError(401, "工作台访问已失效。");
+                if (activeDevice(localBinding)?.dshState !== "ready") return viewerError(503, "工作台正在准备连接。");
+                return viewerResponse(Response.json({ userId: actor.userId, organizationId: session.organizationId, workspaceId, originId }));
+              }
+              const access = workspaces!.ownedConnection ? await workspaces!.ownedConnection(actor, session.organizationId, workspaceId)
+                : await workspaces!.ownedTarget(actor, session.organizationId, workspaceId).then(target => target ? { target } : null);
+              if (!access) return viewerError(401, "工作台访问已失效。");
+              if (!access.target) return viewerError(503, "工作台正在准备连接。");
+              return viewerResponse(Response.json({ userId: actor.userId, organizationId: session.organizationId, workspaceId }));
+            } catch (error) {
+              if ((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status))
+                return viewerError(401, "工作台访问已失效。");
+              return viewerError(503, "连接检查暂时不可用。");
             }
-            const access = workspaces!.ownedConnection ? await workspaces!.ownedConnection(actor, session.organizationId, workspaceId)
-              : await workspaces!.ownedTarget(actor, session.organizationId, workspaceId).then(target => target ? { target } : null);
-            if (!access) return viewerError(401, "工作台访问已失效。");
-            if (!access.target) return viewerError(503, "工作台正在准备连接。");
-            return viewerResponse(Response.json({ userId: actor.userId, organizationId: session.organizationId, workspaceId }));
-          } catch (error) {
-            if ((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status))
-              return viewerError(401, "工作台访问已失效。");
-            return viewerError(503, "连接检查暂时不可用。");
           }
-        }
-        // This reserved namespace terminates at the browser gateway, before any DSH login or relay.
-        if (url.pathname.startsWith("/_mothership/")) {
           const isPlugin = url.pathname.startsWith(pluginBrowserPath + "/") && !!options.plugins;
           const isViewer = url.pathname.startsWith(dshResourceViewerPath + "/") && !!options.viewer;
           const isRestart = url.pathname === dshWorkbenchRestartPath;
@@ -404,7 +412,7 @@ export function createWorkbench(options: {
           if (isUpdate && request.method !== "GET" && request.method !== "POST")
             return viewerError(405, "DSH 更新请求方法无效。");
           if (isViewer && request.method !== "GET" && !(request.method === "PATCH" &&
-              /^\/_mothership\/resources\/items\/[\da-f-]+\/preference$/i.test(url.pathname)))
+              /^\/items\/[\da-f-]+\/preference$/i.test(url.pathname.slice(dshResourceViewerPath.length))))
             return viewerError(405, "资源请求方法无效。");
           if (request.method !== "GET" && origin !== external(hostLabel).origin)
             return viewerError(403, "无效的工作台来源。");
@@ -434,7 +442,9 @@ export function createWorkbench(options: {
               const result = await restartDsh(context.target);
               if (!await verifyBinding(binding, () => sessions.read(key, hostLabel)))
                 return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
-              return viewerResponse(result);
+              const response = viewerResponse(result);
+              response.headers.set(bindingHeader, scopeTag);
+              return response;
             }
             const response = isPlugin ? await options.plugins!.browser(request, {
               identity: binding,
@@ -676,7 +686,7 @@ function localPathAllowed(path: string) {
   try {
     const decoded = decodeURIComponent(path);
     return decoded.startsWith("/") && !decoded.startsWith("//") && !decoded.includes("\\") && !/\p{Cc}/u.test(decoded) &&
-      !/^\/(?:_handoff|_mothership|__mothership)(?:\/|$)/i.test(decoded) &&
+      !/^\/(?:_handoff|__mothership)(?:\/|$)/i.test(decoded) &&
       !decoded.split("/").some(segment => segment === "." || segment === "..");
   } catch { return false; }
 }

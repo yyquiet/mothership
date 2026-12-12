@@ -37,7 +37,7 @@ export function memberRoutes(deps: WorkbenchesDependencies, binding: ReturnType<
   return new Elysia({ name: "mothership.local-workbench.members" })
     .get(base, ({ request, params }) => api(async () => {
       const { owner, actor } = await session(request, params.organizationId);
-      return json(await catalog.listOwned(owner, actor));
+      return json((await catalog.listOwned(owner, actor)).items);
     }))
     .get(`${base}/:id` as const, ({ request, params }) => api(async () => {
       const { owner, actor } = await session(request, params.organizationId);

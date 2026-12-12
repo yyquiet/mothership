@@ -32,11 +32,14 @@ test("unknown or malformed results preserve the last complete verdict", async ()
     expect(policyForReply(previous, request, invalid)).toBe(previous);
 });
 test("only the structured JSON workspace denial is authoritative", async () => {
-  const body = { code: "PLUGIN_WORKSPACE_DENIED" };
-  expect(await workspaceDenial(Response.json(body, { status: 403 }))).toEqual(body);
+  const binding = { workspaceId: randomUUID(), instanceId: randomUUID() };
+  const body = { requestId: randomUUID(), error: { code: "PLUGIN_WORKSPACE_DENIED", message: "Denied", details: { binding } } };
+  expect(await workspaceDenial(Response.json(body, { status: 403 }))).toEqual({ code: "PLUGIN_WORKSPACE_DENIED", binding });
   for (const response of [
     new Response(JSON.stringify(body), { status: 403 }),
     Response.json(body, { status: 401 }),
+    Response.json(body.error, { status: 403 }),
+    Response.json({ ...body, data: null }, { status: 403 }),
     Response.json({ message: "Forbidden" }, { status: 403 }),
     new Response("<html>Forbidden</html>", { status: 403 }),
   ])

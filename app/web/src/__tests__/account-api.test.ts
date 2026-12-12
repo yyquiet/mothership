@@ -1,10 +1,20 @@
 import { afterAll, expect, test } from "bun:test";
 import { forAccount, request, ApiError } from "../api";
+import { postWorkbench } from "../local-workbench-api";
+import { success, failure, page } from "./api-fixture";
 
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(input) {
-  if (new URL(input.url).pathname === "/denied") return Response.json({ error: "Account changed" }, { status: 409 });
-  if (new URL(input.url).pathname === "/bytes") return new Response(new Uint8Array([0, 1, 255]), { headers: { "X-Observed-Account": input.headers.get("X-Mothership-Account") ?? "" } });
-  return Response.json({ account: input.headers.get("X-Mothership-Account"), method: input.method,
+  const { pathname, searchParams } = new URL(input.url);
+  const account = input.headers.get("X-Mothership-Account");
+  if (input.headers.get("X-Mothership-Session-Refresh") !== "1") return failure(400, "BAD_REQUEST", "Missing refresh header");
+  if (pathname === "/denied") return failure(409, "ACCOUNT_CHANGED", "Account changed");
+  if (pathname === "/bytes") return new Response(new Uint8Array([0, 1, 255]), { headers: { "X-Observed-Account": account ?? "" } });
+  if (pathname === "/api/auth/sign-out") return Response.json({ success: true });
+  if (pathname === "/api/auth/sign-in/email") return Response.json({ message: "Invalid credentials", code: "INVALID_PASSWORD" }, { status: 401 });
+  if (pathname === "/documents") return page([{ account, query: searchParams.get("query") }],
+    { page: Number(searchParams.get("page")), pageSize: Number(searchParams.get("pageSize")), total: 21 });
+  if (pathname === "/restart") return success({ account, key: input.headers.get("Idempotency-Key"), ...await input.json() }, { status: 202 });
+  return success({ account, method: input.method,
     body: input.method === "POST" ? input.headers.get("content-type")?.startsWith("multipart/") ? Object.fromEntries(await input.formData()) : await input.json() : null });
 } });
 afterAll(() => server.stop(true));
@@ -16,17 +26,34 @@ test("requests remain bound to their account after another account creates its o
   expect(await a(server.url.href)).toEqual({ account: "account-a", method: "GET", body: null });
   expect(await request(server.url.href)).toEqual({ account: null, method: "GET", body: null });
 });
-test("account mismatches retain their status so the authentication boundary can synchronize", async () => {
+
+test("account mismatches retain status and code so the authentication boundary can synchronize", async () => {
   const error = await forAccount("old-account")(new URL("denied", server.url).href).catch(error => error);
-  expect(error).toBeInstanceOf(ApiError); if (error instanceof ApiError) expect(error.status).toBe(409);
+  expect(error).toBeInstanceOf(ApiError);
+  expect(error).toMatchObject({ status: 409, message: "Account changed", code: "ACCOUNT_CHANGED", requestId: expect.any(String) });
 });
 
 test("multipart and binary transfers keep the same immutable account binding as JSON", async () => {
   const api = forAccount("upload-owner");
   const form = new FormData(); form.set("paths", '["SKILL.md"]');
-  const response = await api.raw(server.url.href, { method: "POST", body: form });
-  expect(await response.json()).toEqual({ account: "upload-owner", method: "POST", body: { paths: '["SKILL.md"]' } });
+  expect(await api(server.url.href, "POST", form)).toEqual({ account: "upload-owner", method: "POST", body: { paths: '["SKILL.md"]' } });
   const binary = await api.raw(new URL("bytes", server.url).href);
   expect(binary.headers.get("X-Observed-Account")).toBe("upload-owner");
   expect([...new Uint8Array(await binary.arrayBuffer())]).toEqual([0, 1, 255]);
+  await expect(api.raw(new URL("denied", server.url).href)).rejects.toMatchObject({ status: 409, code: "ACCOUNT_CHANGED" });
+});
+
+test("native Better Auth responses bypass ordinary JSON envelope handling", async () => {
+  expect(await request(new URL("api/auth/sign-out", server.url).href, "POST")).toEqual({ success: true });
+  await expect(request(new URL("api/auth/sign-in/email", server.url).href, "POST")).rejects.toMatchObject({
+    status: 401, message: "Invalid credentials", code: "INVALID_PASSWORD",
+  });
+});
+
+test("paged requests and idempotent workbench mutations keep their actor and operation metadata", async () => {
+  const api = forAccount("owner");
+  const result = await api.page(new URL("documents", server.url).href, { page: 2, filters: { query: "a & b" } });
+  expect(result).toMatchObject({ data: [{ account: "owner", query: "a & b" }], pagination: { page: 2, pageSize: 20, total: 21 } });
+  expect(await postWorkbench(api, new URL("restart", server.url).href, { requestId: "command" }, "retry", new AbortController().signal))
+    .toEqual({ account: "owner", requestId: "command", key: "retry" });
 });

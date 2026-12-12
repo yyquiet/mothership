@@ -177,11 +177,11 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
       if (mounted.current) setSwitching(false);
     }
   }
-  const accountApi = useMemo(() => Object.assign(async <T,>(path: string, method = "GET", value?: unknown, signal?: AbortSignal): Promise<T> => {
-    const result = await api<T>(path, method, value, signal);
+  const accountApi = useMemo(() => Object.assign(async <T,>(path: string, method = "GET", value?: unknown, signal?: AbortSignal, headers?: HeadersInit): Promise<T> => {
+    const result = await api<T>(path, method, value, signal, headers);
     if ((path === "/api/me" || path === `/api/users/${actor.userId}`) && method === "PATCH") await authentication.invalidateQueries({ queryKey: ["me"] });
     return result;
-  }, { raw: api.raw }), [api, authentication, actor.userId]);
+  }, api), [api, authentication, actor.userId]);
 
   if (organizations.isPending && scope === "organization") return <Spin fullscreen/>;
   const sidebarProps = { access, current, preferences, onPage: goTo, onMode: changeMode, onToggle: toggleSidebar,

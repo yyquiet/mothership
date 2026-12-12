@@ -113,7 +113,7 @@ test.skipIf(!db)("I3 a single-connection transaction resolves knowledge dependen
 });
 test.skipIf(!db)("I2 real stateless MCP reads have only initial native health I/O and final local policy checks", async () => {
   const f = await fixture(); let entry = await f.get(); entry = await f.module.service.setEnabled(f.actor, entry.id, true, entry.revision); entry = await f.module.service.setOrganizations(f.actor, entry.id, null, entry.revision);
-  const call = () => f.module.plugin.handle(new Request("https://platform.example/api/runtime/knowledge/" + entry.currentVersionId, { method: "POST", headers: { Authorization: "Bearer member", "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_document", arguments: { knowledge_id: "manual" } } }) }));
+  const call = () => f.module.plugin.handle(new Request("https://platform.example/api/v1/runtime/knowledge/" + entry.currentVersionId, { method: "POST", headers: { Authorization: "Bearer member", "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_document", arguments: { knowledge_id: "manual" } } }) }));
   const before = f.counts().libraryReads, response = await call();
   expect(await response.text()).toContain("redacted overlap chunk"); expect(f.counts().libraryReads - before).toBe(1);
   f.revokeAtDocumentDelivery();
@@ -127,7 +127,7 @@ test.skipIf(!db)("I2 native latency never preserves a stale grant, active member
       if (reason === "member") f.deactivate();
       if (reason === "maintenance") await client!`update knowledge_bindings set maintenance=true where resource_id=${entry.id}`;
     });
-    const response = await f.module.plugin.handle(new Request("https://platform.example/api/runtime/knowledge/" + entry.currentVersionId, { method: "POST", headers: { Authorization: "Bearer member", "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_document", arguments: { knowledge_id: "manual" } } }) }));
+    const response = await f.module.plugin.handle(new Request("https://platform.example/api/v1/runtime/knowledge/" + entry.currentVersionId, { method: "POST", headers: { Authorization: "Bearer member", "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_document", arguments: { knowledge_id: "manual" } } }) }));
     expect(await response.text()).not.toContain("redacted overlap chunk");
   }
 });

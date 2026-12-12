@@ -3,11 +3,13 @@ import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { build } from "esbuild";
+import { workbenchReply } from "./workbench-reply.mjs";
 
 const run = promisify(execFile);
 const session = "cloud-dsh-menu-" + crypto.randomUUID();
 const browser = (...args) => run("agent-browser", ["--session", session, ...args], { timeout: 10000 });
 const binding = "fixture-binding";
+const headers = { "X-Mothership-Resource-Binding": binding };
 const oldHash = "f123f1" + "0".repeat(58), nextHash = "f1a3e1" + "0".repeat(58);
 const status = { workspaceId: crypto.randomUUID(), instanceId: crypto.randomUUID(), capability: "supported", dsh: "ready",
   runningSha256: oldHash, selectedSha256: oldHash, recommendedSha256: nextHash, compatible: true, operation: null };
@@ -28,7 +30,7 @@ const entry = await build({
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const { pathname } = new URL(request.url);
   if (pathname === "/menu.js") return new Response(entry.outputFiles[0].contents, { headers: { "Content-Type": "text/javascript" } });
-  if (pathname === "/_mothership/dsh-update") {
+  if (pathname === "/api/v1/workbench/dsh-update") {
     assert.equal(request.headers.get("X-Mothership-Resource-Binding"), binding);
     if (request.method === "POST") {
       const body = await request.json();
@@ -36,16 +38,19 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
       assert.equal(body.expectedInstanceId, status.instanceId);
       assert.equal(body.expectedRunningSha256, oldHash);
       assert.equal(body.expectedRecommendedSha256, nextHash);
+      if (requests.length === 1)
+        return workbenchReply({ requestId: crypto.randomUUID(), targetSha256: nextHash }, { status: 202, headers });
       status.operation = { requestId: body.requestId, targetSha256: nextHash, phase: "failed", errorCode: "START_FAILED" };
       status.dsh = "failed";
-      return Response.json({ requestId: body.requestId, targetSha256: nextHash }, { status: 202 });
+      return workbenchReply({ requestId: body.requestId, targetSha256: nextHash }, { status: 202, headers });
     }
-    return Response.json(status, { headers: { "X-Mothership-Resource-Binding": binding } });
+    return workbenchReply(status, { headers });
   }
-  if (pathname === "/_mothership/restart" && request.method === "POST") {
+  if (pathname === "/api/v1/workbench/restart" && request.method === "POST") {
     assert.equal(request.headers.get("X-Mothership-Resource-Binding"), binding);
     oldRestarts++;
-    return new Response(null, { status: 204 });
+    if (oldRestarts === 1) return new Response(null, { status: 204 });
+    return workbenchReply(null, { headers });
   }
   if (pathname === "/") return new Response('<meta charset="utf-8"><title>原生工作台测试</title><div class="ms-dsh-footer"></div><script src="/menu.js"></script>', {
     headers: { "Content-Type": "text/html; charset=utf-8" },
@@ -64,16 +69,26 @@ try {
   assert.equal(requests.length, 0);
   await menu();
   await browser("find", "role", "button", "click", "--name", "更新并重启", "--exact");
-  await browser("wait", "--text", "请返回 Mothership 的「我的工作台」");
+  await browser("wait", "--text", "无法确认重启结果");
   assert.equal(requests.length, 1);
+  await browser("reload");
+  await menu();
+  await browser("find", "role", "button", "click", "--name", "更新并重启", "--exact");
+  await browser("wait", "--text", "请返回 Mothership 的「我的工作台」");
+  assert.equal(requests.length, 2);
   status.capability = "legacy";
   await browser("reload");
   await menu();
   await browser("find", "role", "button", "click", "--name", "确认重启", "--exact");
-  await browser("wait", "--fn", "!document.querySelector('dialog')");
+  await browser("wait", "--text", "无法确认重启结果");
   assert.equal(oldRestarts, 1);
-  assert.equal(requests.length, 1);
-  console.log("PASS original DSH menu entry, short-hash confirmation, failure guidance and legacy restart");
+  await browser("reload");
+  await menu();
+  await browser("find", "role", "button", "click", "--name", "确认重启", "--exact");
+  await browser("wait", "--fn", "!document.querySelector('dialog')");
+  assert.equal(oldRestarts, 2);
+  assert.equal(requests.length, 2);
+  console.log("PASS DSH update receipt matching, failure guidance and bound restart response");
 } catch (error) {
   console.error((await browser("snapshot").catch(() => ({ stdout: "" }))).stdout);
   throw error;

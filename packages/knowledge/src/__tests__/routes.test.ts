@@ -15,3 +15,10 @@ test("management write trusts only the explicitly configured console origin acro
   expect((await send("https://evil.example")).status).toBe(403);
   expect((await send("http://internal-api:13000")).status).toBe(403);
 });
+
+test.each([["{", 400], ["{}", 422]])("knowledge rejects invalid input %s", async (body, status) => {
+  const response = await plugin().handle(new Request("http://localhost/api/knowledge", {
+    method: "POST", headers: { Origin: "http://localhost", "Content-Type": "application/json" }, body,
+  }));
+  expect(response.status).toBe(status);
+});

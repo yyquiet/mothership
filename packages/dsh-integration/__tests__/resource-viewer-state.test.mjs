@@ -1,3 +1,4 @@
+import { workbenchReply } from "./workbench-reply.mjs";
 import { expect, test } from "bun:test";
 import { createResourceViewerApi } from "../image/resources/api.mjs";
 import { createResourceViewerState } from "../image/resources/state.mjs";
@@ -146,7 +147,7 @@ test.each(["newer", "agent-only"])("a late save cannot overwrite a %s catalog re
 test("knowledge catalogs and exact Agent knowledge dependencies pass the browser contract", async () => {
   const knowledge = { ...skill, kind: "knowledge", files: undefined };
   const agent = { ...skill, kind: "agent", preference: undefined };
-  const api = createResourceViewerApi(async path => Response.json(path.endsWith("/catalog")
+  const api = createResourceViewerApi(async path => workbenchReply(path.endsWith("/catalog")
     ? { ...catalog, resources: [knowledge, agent] }
     : { resource: agent, version: skill.versions[0], instructions: "", dependencies: [{ id: skill.id, kind: "knowledge",
       name: skill.name, versionId: skill.versionId, number: 2 }] }));
@@ -157,12 +158,12 @@ test("knowledge catalogs and exact Agent knowledge dependencies pass the browser
 test("preference API sends only the boolean and revision using the browser binding, and rejects a mismatched reply", async () => {
   let responseBinding = "view-a";
   const api = createResourceViewerApi(async (path, options) => {
-    expect(path).toBe(`/_mothership/resources/items/${skill.id}/preference`);
+    expect(path).toBe(`/api/v1/workbench/resources/items/${skill.id}/preference`);
     expect(options.method).toBe("PATCH");
     expect(options.credentials).toBe("same-origin");
     expect(options.headers["X-Mothership-Resource-Binding"]).toBe("view-a");
     expect(JSON.parse(options.body)).toEqual({ enabled: false, revision: 0 });
-    return Response.json({ id: skill.id, preference: { enabled: false, revision: 1 } },
+    return workbenchReply({ id: skill.id, preference: { enabled: false, revision: 1 } },
       { headers: { "X-Mothership-Resource-Binding": responseBinding } });
   });
   const item = { id: skill.id, enabled: false, revision: 0, binding: "view-a" };
@@ -531,10 +532,10 @@ test("the file API encodes the exact path and uses the existing same-origin sess
   const path = "examples/比较 & 校验 #1.md";
   const controller = new AbortController();
   const api = createResourceViewerApi(async (url, init) => {
-    expect(url).toBe(`/_mothership/resources/items/${skill.id}/file?versionId=${skill.versionId}&path=examples%2F%E6%AF%94%E8%BE%83+%26+%E6%A0%A1%E9%AA%8C+%231.md`);
+    expect(url).toBe(`/api/v1/workbench/resources/items/${skill.id}/file?versionId=${skill.versionId}&path=examples%2F%E6%AF%94%E8%BE%83+%26+%E6%A0%A1%E9%AA%8C+%231.md`);
     expect(init).toMatchObject({ method: "GET", cache: "no-store", credentials: "same-origin", signal: controller.signal });
     expect(new Headers(init.headers).has("Authorization")).toBe(false);
-    return Response.json({ ...file, path });
+    return workbenchReply({ ...file, path });
   });
   await expect(api.file({ id: skill.id, versionId: skill.versionId, path }, controller.signal)).resolves.toEqual({ ...file, path });
 });
@@ -542,8 +543,10 @@ test("the file API encodes the exact path and uses the existing same-origin sess
 test("the API rejects standalone HTML and a detail for the wrong version", async () => {
   const standalone = createResourceViewerApi(async () => new Response("<main>DSH</main>", { headers: { "content-type": "text/html" } }));
   await expect(standalone.catalog()).rejects.toEqual({ invalid: true });
-  const wrong = createResourceViewerApi(async () => Response.json(detail));
+  const wrong = createResourceViewerApi(async () => workbenchReply(detail));
   await expect(wrong.detail({ id: skill.id, versionId: "other-version" })).rejects.toEqual({ invalid: true });
+  const retired = createResourceViewerApi(async () => Response.json(catalog));
+  await expect(retired.catalog()).rejects.toEqual({ invalid: true });
 });
 
 test("an interrupted JSON response is a transport failure", async () => {

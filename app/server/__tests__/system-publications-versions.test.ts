@@ -26,10 +26,10 @@ test.skipIf(!admin)("publication notes survive detail and list reads, and missin
   const notes = "  修正说明\n保留原始内容  ";
   const response = await fixture.request(app, path + "/publish", { cookie: fixture.cookie, body: { revision: draft.revision, notes } });
   expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({ notes });
+  expect((await response.json()).data).toMatchObject({ notes });
   expect((await store.get(fixture.actor, draft.id))?.versions[0]).toMatchObject({ notes });
   const versions = await fixture.request(app, path + "/versions", { cookie: fixture.cookie });
-  expect(await versions.json()).toMatchObject([{ notes }]);
+  expect((await versions.json()).data).toMatchObject([{ notes }]);
   const saved = await store.saveDraft(fixture.actor, draft.id, { revision: draft.revision + 1, name: "Next", definition: { text: "second" } });
   const tooLong = await fixture.request(app, path + "/publish", { cookie: fixture.cookie,
     body: { revision: saved.revision, notes: "a".repeat(2001) } });
@@ -37,7 +37,7 @@ test.skipIf(!admin)("publication notes survive detail and list reads, and missin
   expect((await store.get(fixture.actor, draft.id))?.versions).toHaveLength(1);
   const next = await fixture.request(app, path + "/publish", { cookie: fixture.cookie, body: { revision: saved.revision } });
   expect(next.status).toBe(200);
-  expect(await next.json()).toMatchObject({ notes: null });
+  expect((await next.json()).data).toMatchObject({ notes: null });
 });
 
 test.skipIf(!admin)("copying a historical version creates a candidate through the domain converter and preserves live policy", async () => {
@@ -62,7 +62,7 @@ test.skipIf(!admin)("copying a historical version creates a candidate through th
   const response = await fixture.request(app, `/api/agents/${initial.id}/versions/${first.id}/copy-draft`,
     { cookie: fixture.cookie, body: { revision: current.revision } });
   expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({ name: "Live", enabled: false, organizationIds: [fixture.scope.organizationId],
+  expect((await response.json()).data).toMatchObject({ name: "Live", enabled: false, organizationIds: [fixture.scope.organizationId],
     currentVersionId: latest.id, revision: current.revision + 1,
     draft: { name: "Original", definition: { text: "first" }, revision: current.revision + 1 } });
   const copied = (await store.get(fixture.actor, initial.id))!;
@@ -108,7 +108,7 @@ test.skipIf(!admin)("copy draft needs an explicit converter and conversion failu
   const response = await fixture.request(app, `/api/agents/${draft.id}/versions/${version.id}/copy-draft`,
     { cookie: fixture.cookie, body: { revision: before.revision } });
   expect(response.status).toBe(409);
-  expect(await response.json()).toMatchObject({ error: expect.stringMatching(/convert|support/i) });
+  expect((await response.json()).error).toMatchObject({ message: expect.stringMatching(/convert|support/i) });
   expect(await store.get(fixture.actor, draft.id)).toEqual(before);
 
   const converted = systemPublicationRoutes<typeof schema, { content: string }>({ db: isolated!.db, identity: fixture.identity,

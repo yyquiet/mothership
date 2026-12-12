@@ -1,3 +1,5 @@
+import type { CommonErrorCode } from "@mothership/api/contracts";
+import { inspectionCodes } from "./inspection-types";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { PluginWorkspaceIdentity } from "../../contracts";
 import { publicPluginDiagnostic, type PluginDiagnostic } from "../../diagnostics";
@@ -23,13 +25,34 @@ export async function requireBrowser(ctx: PluginBrowserContext, connection?: Pos
   if (!(await ctx.verify(connection))) throw new SubmissionError(401, "workspace-access-expired");
 }
 
+type KebabCase<T extends string> = T extends `${infer A}_${infer B}` ? `${A}-${KebabCase<B>}` : T;
+
+/** Domain-owned reasons, normalized to upper snake case at the HTTP boundary. */
+export const pluginErrorCodes = [
+  ...inspectionCodes,
+  "PLUGIN_WORKSPACE_DENIED", "admin-required", "archive-metadata-invalid", "archive-mismatch",
+  "artifact-changed", "artifact-unavailable", "dependency-service-unavailable", "file-not-found",
+  "host-upload-required", "intent-unavailable", "invalid-intent", "invalid-json",
+  "invalid-package", "invalid-policy-binding", "invalid-rejection-reason", "invalid-review-input",
+  "invalid-revision", "invalid-runtime-credential", "invalid-runtime-input", "invalid-source-code",
+  "json-required", "maintainer-required", "metadata-too-large", "operation-conflict",
+  "package-already-registered", "package-name-changed", "proof-unavailable", "publication-conflict",
+  "resource-revision-changed", "resource-unavailable", "route-not-found", "stale-workspace-report",
+  "storage-unavailable", "submission-changed", "submission-conflict", "submission-denied",
+  "submission-id-mismatch", "submission-not-found", "submission-service-unavailable", "unknown-plugin-resource",
+  "upload-already-claimed", "upload-closed", "upload-expired", "upload-in-progress",
+  "upload-incomplete", "upload-not-found", "upload-proof-invalid", "upload-token-invalid",
+  "upload-unconfirmed", "version-binding-mismatch", "version-not-new", "version-unavailable",
+  "workspace-access-expired",
+] as const;
+
 /** Only stable, public errors cross the submission/HTTP boundary. */
 export class SubmissionError extends Error {
   readonly location?: string;
   readonly diagnostic?: PluginDiagnostic;
   constructor(
     readonly status: number,
-    readonly code: string,
+    readonly code: typeof pluginErrorCodes[number] | KebabCase<Lowercase<CommonErrorCode>>,
     location?: string,
     diagnostic?: PluginDiagnostic,
   ) {

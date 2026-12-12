@@ -23,6 +23,9 @@ const relayErrors: Record<string, string> = {
   START_FAILED: "DSH 启动失败。",
 };
 
+/** Relay messages reuse two common HTTP codes. */
+export const updateErrorCodes = Object.keys(relayErrors).filter(code => code !== "BUSY" && code !== "INVALID_REQUEST");
+
 /** Keeps runtime errors consistent across the two authenticated browser origins. */
 export function dshUpdateError(status: number, code: string) {
   return Response.json({ code, error: relayErrors[code] ?? "暂时无法完成 DSH 操作。" }, {
@@ -31,8 +34,10 @@ export function dshUpdateError(status: number, code: string) {
 }
 
 /** Parses a bounded update confirmation without forwarding any caller-provided properties. */
-export async function readDshUpdateRequest(request: Request): Promise<DshUpdateRequest | null> {
-  if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json" || !request.body) return null;
+export async function readDshUpdateRequest(request: Request): Promise<DshUpdateRequest | Response> {
+  if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+    return dshUpdateError(415, "INVALID_REQUEST");
+  if (!request.body) return dshUpdateError(400, "INVALID_REQUEST");
   const reader = request.body.getReader();
   try {
     const chunks: Uint8Array[] = [];
@@ -41,16 +46,16 @@ export async function readDshUpdateRequest(request: Request): Promise<DshUpdateR
       const { value, done } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > 1024) { await reader.cancel(); return null; }
+      if (bytes > 1024) { await reader.cancel(); return dshUpdateError(413, "INVALID_REQUEST"); }
       chunks.push(value);
     }
     const data: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    if (!isRecord(data) || Object.keys(data).length !== 4) return null;
+    if (!isRecord(data) || Object.keys(data).length !== 4) return dshUpdateError(422, "INVALID_REQUEST");
     const { requestId, expectedInstanceId, expectedRunningSha256, expectedRecommendedSha256 } = data;
     if (!isUuid(requestId) || !isUuid(expectedInstanceId) || !optionalDigest(expectedRunningSha256) ||
-        !isDigest(expectedRecommendedSha256)) return null;
+        !isDigest(expectedRecommendedSha256)) return dshUpdateError(422, "INVALID_REQUEST");
     return { requestId, expectedInstanceId, expectedRunningSha256, expectedRecommendedSha256 };
-  } catch { return null; }
+  } catch { return dshUpdateError(400, "INVALID_REQUEST"); }
   finally { reader.releaseLock(); }
 }
 

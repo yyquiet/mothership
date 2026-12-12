@@ -134,7 +134,7 @@ function docker(args: string[]) {
 const fixture = Bun.serve<Bridge>({ hostname: "0.0.0.0", port: Number(process.env.DSH_RESOURCE_PREVIEW_PORT ?? 4179),
   async fetch(request, server) {
     const url = new URL(request.url);
-    if (url.pathname === "/api/runtime/manifest") return Response.json({ format: 1, defaultModel: null, models: [], skills: [], directSkillIds: [], mcp: [], agents: [] });
+    if (url.pathname === "/api/v1/runtime/manifest") return Response.json({ requestId: crypto.randomUUID(), data: { format: 1, defaultModel: null, models: [], skills: [], directSkillIds: [], mcp: [], agents: [] } });
     if (url.pathname === "/open") {
       const response = await workbench.plugin.handle(new Request(`http://localhost/api/organizations/${organizationId}/sandboxes/${workspaceId}/connect`, {
         method: "POST", headers: { Cookie: "fixture-browser=preview" },

@@ -5,6 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pair, readIdentity, resumeIdentity, instancePath } from "../instance/identity.mjs";
 
+const success = (data, init) => Response.json({ data, requestId: crypto.randomUUID() }, init);
+const notFound = () => Response.json({
+  requestId: crypto.randomUUID(), error: { code: "REDEMPTION_NOT_FOUND", message: "Receipt not found" },
+}, { status: 404 });
+
 test("recovers a committed redemption using the original private key without storing the pairing code", async () => {
   const directory = await mkdtemp(join(tmpdir(), "mothership-launcher-pair-"));
   try {
@@ -18,10 +23,11 @@ test("recovers a committed redemption using the original private key without sto
     let scope = {};
     let stored;
     const request = async (url, init) => {
+      expect(url).toStartWith(platform + "/api/v1/local-workbenches/");
       const body = JSON.parse(String(init.body));
       if (url.endsWith("/challenges")) {
         scope = body;
-        return Response.json({ challengeId, nonce, expiresAt: "2099-01-01T00:00:00Z" }, { status: 201 });
+        return success({ challengeId, nonce, expiresAt: "2099-01-01T00:00:00Z" }, { status: 201 });
       }
       const der = Buffer.from(scope.publicKey, "base64url");
       const fingerprint = createHash("sha256").update(der).digest("base64url");
@@ -36,10 +42,10 @@ test("recovers a committed redemption using the original private key without sto
         throw new TypeError("response lost");
       }
       expect(body.code).toBeUndefined();
-      if (!stored) return Response.json({ code: "REDEMPTION_NOT_FOUND" }, { status: 404 });
+      if (!stored) return notFound();
       expect(scope.redemptionId).toBe(stored.redemptionId);
       expect(scope.publicKey).toBe(stored.publicKey);
-      return Response.json({ workbenchId: workbench, bindingGeneration: 1, instanceId });
+      return success({ workbenchId: workbench, bindingGeneration: 1, instanceId });
     };
     const options = { root: directory, platform, workbench, pairing, code, projectDirectory: directory, releaseId: "fixture" };
     await expect(pair(options, request)).rejects.toThrow("response lost");
@@ -75,20 +81,20 @@ test("resume preserves the active project during an interrupted rebind and promo
       const body = JSON.parse(init.body);
       if (url.endsWith("/challenges")) {
         challenge = body;
-        return Response.json({ challengeId: "24416e24-c324-4676-bf39-4575155f4b85",
+        return success({ challengeId: "24416e24-c324-4676-bf39-4575155f4b85",
           nonce: "n".repeat(42) + "A", expiresAt: "2099-01-01T00:00:00Z" });
       }
       if (url.endsWith("/recover")) {
         expect(body.code).toBeUndefined();
         if (challenge.pairingId === replacement && committed)
-          return Response.json({ workbenchId: workbench, bindingGeneration: 2, instanceId: newOrigin });
-        return Response.json({ code: "REDEMPTION_NOT_FOUND" }, { status: 404 });
+          return success({ workbenchId: workbench, bindingGeneration: 2, instanceId: newOrigin });
+        return notFound();
       }
       if (challenge.pairingId === replacement) {
         if (responseLost) committed = challenge.redemptionId;
         throw new Error("connection lost");
       }
-      return Response.json({ workbenchId: workbench, bindingGeneration: 1, instanceId: oldOrigin });
+      return success({ workbenchId: workbench, bindingGeneration: 1, instanceId: oldOrigin });
     };
     const original = await pair({ ...options, pairing: initial }, request);
     const rebind = { ...options, pairing: replacement, releaseId: "newer" };

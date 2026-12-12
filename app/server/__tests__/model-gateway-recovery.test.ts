@@ -49,7 +49,7 @@ test.skipIf(!database)("an uncertain key update is retried even after the desire
       body: { organizationIds: null, grantRevision: model!.grantRevision + 1 } });
     expect(recovered.status).toBe(200);
     expect(keyUpdates).toBe(2);
-    expect(await recovered.json()).toMatchObject({ lastError: null, organizationIds: null });
+    expect((await recovered.json()).data).toMatchObject({ lastError: null, organizationIds: null });
     const [quota] = await database.db.select().from(gatewayAccount).where(eq(gatewayAccount.accountId, member.userId));
     const change = (paused: boolean) => fixture.request(app, "/api/model-gateway/quotas/batch", { method: "PATCH", cookie: fixture.cookie,
       body: { ids: [quota!.id], paused } });
@@ -58,11 +58,11 @@ test.skipIf(!database)("an uncertain key update is retried even after the desire
     expect((await change(false)).status).toBe(503);
     const failedRead = await fixture.request(app, "/api/model-gateway/mine", { cookie: await fixture.signInMember() });
     expect(failedRead.status).toBe(200);
-    expect(await failedRead.json()).toMatchObject({ quota: { syncError: expect.any(String), paused: false } });
+    expect((await failedRead.json()).data).toMatchObject({ quota: { syncError: expect.any(String), paused: false } });
     failUpdates = false;
     expect((await change(false)).status).toBe(200);
     const repairedRead = await fixture.request(app, "/api/model-gateway/mine", { cookie: await fixture.signInMember() });
-    expect(await repairedRead.json()).toMatchObject({ quota: { syncError: null, paused: false } });
+    expect((await repairedRead.json()).data).toMatchObject({ quota: { syncError: null, paused: false } });
   } finally {
     await database.db.update(gatewayModel).set({ enabled: false }).where(eq(gatewayModel.id, model!.id));
     await database.db.delete(gatewayCredential).where(eq(gatewayCredential.accountId, member.userId));

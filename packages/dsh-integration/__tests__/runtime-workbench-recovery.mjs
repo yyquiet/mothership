@@ -5,6 +5,7 @@ import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createWorkbench } from "../../../app/server/workbench/gateway.ts";
+import { workbenchReply } from "./workbench-reply.mjs";
 
 const [artifacts, output] = process.argv.slice(2);
 assert(artifacts && output, "Supply built DSH artifacts and screenshot directories");
@@ -21,12 +22,17 @@ const workspace = { id: workspaceId, organizationId, memberId, state: "ready", o
 let workbench, gateway, workspaceOrigin, down = false;
 const consoleServer = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const url = new URL(request.url), path = url.pathname;
-  if (path === "/api/me") return Response.json(actor);
-  if (path === "/api/account-sessions") return Response.json([]);
-  if (path === "/api/organizations") return Response.json([{ id: organizationId, name: "恢复测试组织", active: true, role: "member" }]);
-  if (path.endsWith("/sandboxes/mine")) return Response.json(workspace);
-  if (path.endsWith("/connect")) return workbench.plugin.handle(request);
-  if (path.startsWith("/api/")) return Response.json(null);
+  if (path === "/api/me") return workbenchReply(actor);
+  if (path === "/api/account-sessions") return workbenchReply([]);
+  if (path === "/api/organizations") return workbenchReply([{ id: organizationId, name: "恢复测试组织", active: true, role: "member",
+    permissions: { "workspace.read": "self", "workspace.open": "self", "workspace.start": "self" } }]);
+  if (path.endsWith("/sandboxes/mine")) return workbenchReply(workspace);
+  if (path.endsWith("/connect")) {
+    const response = await workbench.plugin.handle(request);
+    assert.equal(response.status, 200);
+    return workbenchReply(await response.json());
+  }
+  if (path.startsWith("/api/")) return workbenchReply(null);
   const file = Bun.file(resolve("app/web/dist", path === "/workbench" || path === "/" ? "index.html" : path.slice(1)));
   return await file.exists() ? new Response(file) : new Response(null, { status: 404 });
 } });
@@ -49,7 +55,7 @@ try {
     "-e", "PROBE_CONSOLE_URL=" + consoleServer.url.origin,
     "-v", resolve(artifacts, "appearance") + ":/opt/mothership/appearance:ro",
     "-v", resolve("packages/dsh-integration/__tests__/native-recovery-host.mjs") + ":/probe.mjs:ro",
-    "--entrypoint", "node", "mothership-dsh:0.1.0", "/probe.mjs"]);
+    "--entrypoint", "node", process.env.CLOUD_DSH_TEST_IMAGE ?? "mothership-dsh:0.1.0", "/probe.mjs"]);
   const mapping = (await run("docker", ["port", container, "3091/tcp"])).stdout.trim();
   const clusterUrl = new URL("http://" + mapping);
   await until(async () => (await fetch(new URL("/__probe/control", clusterUrl)).catch(() => null))?.ok, "native DSH readiness");
@@ -93,7 +99,7 @@ try {
   await until(() => evaluate('!document.querySelector(".ms-dsh-account-name")'), "collapsed account avatar");
   await openAccount();
   assert(await evaluate('document.querySelector(".ms-dsh-account-menu:popover-open").getBoundingClientRect().width >= 200'), "menu escapes the collapsed rail");
-  await browser("press", "Escape");
+  await browser("click", ".ms-dsh-account-trigger");
   await browser("click", "[data-sidebar-toggle]");
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     await browser("set", "viewport", String(width), String(height));

@@ -32,7 +32,7 @@ export async function mountScopedMcp(ctx, versionId, agentVersionId, kind = "mcp
   const handle = ctx.plugin(nativeMcp, {
     serverName: "ent_" + versionId.replaceAll("-", "").slice(0, 27),
     transport: "streamable-http",
-    url: new URL("/api/runtime/" + (kind === "knowledge" ? "knowledge" : "mcp") + "/" + versionId, origin).href,
+    url: new URL("/api/v1/runtime/" + (kind === "knowledge" ? "knowledge" : "mcp") + "/" + versionId, origin).href,
     headers: { Authorization: "Bearer " + token, ...(agentVersionId ? { "X-Mothership-Agent-Version": agentVersionId } : {}) },
     // The platform can spend 65 seconds starting and negotiating a tool sandbox.
     startupTimeoutMs: 75_000,

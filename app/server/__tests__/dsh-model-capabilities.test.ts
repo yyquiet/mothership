@@ -31,7 +31,7 @@ test.skipIf(!database)("DSH image capability comes from the active model config,
   const integration = createDshIntegration({ access: async () => fixture.scope, models: { current: models.current },
     skills: { current: async () => [] }, mcp: { current: async () => [] }, agents: { roster: async () => [] },
   });
-  const response = await fixture.request(integration, "/api/runtime/manifest");
+  const response = await fixture.request(integration, "/api/v1/runtime/manifest");
   expect(response.status).toBe(200);
   const result = await response.json();
   for (const [index, record] of records.entries()) expect(result.models.find((row: { id: string }) => row.id === record.id)).toEqual({

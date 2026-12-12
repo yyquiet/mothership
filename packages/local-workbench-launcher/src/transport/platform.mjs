@@ -1,6 +1,6 @@
 import { createHash, createPrivateKey, sign } from "node:crypto";
 
-export const devicePath = "/api/local-workbenches/v1";
+export const devicePath = "/api/v1/local-workbenches";
 
 /** Matches the lowercase canonical UUID wire format. */
 export const uuid = (value) => typeof value === "string" &&
@@ -50,9 +50,21 @@ export function platformClient(platform, request = fetch, signal) {
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     });
     const value = await response.json().catch(() => null);
-    if (!response.ok) throw new PlatformError(response.status, /^[A-Z_]{1,50}$/.test(value?.code) ? value.code : undefined);
-    if (!value || typeof value !== "object") throw new Error("Invalid response from the platform.");
-    return value;
+    const trace = response.headers.get("X-Request-Id");
+    const traced = /^application\/json(?:;|$)/i.test(response.headers.get("Content-Type") ?? "") &&
+      typeof value?.requestId === "string" && value.requestId.trim().length > 0 &&
+      !Object.hasOwn(value, "pagination") && (trace === null || trace === value.requestId);
+    if (!response.ok) {
+      // Preserve HTTP denials, but only a structured error can stop retries for an old generation.
+      const error = value?.error;
+      const valid = response.status >= 400 && traced && !Object.hasOwn(value, "data") && typeof error?.message === "string" &&
+        error.message.trim() && typeof error.code === "string" && /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/.test(error.code);
+      throw new PlatformError(response.status, valid ? error.code : undefined);
+    }
+    if (![200, 201, 202].includes(response.status) || !traced || Object.hasOwn(value, "error") ||
+        !value.data || typeof value.data !== "object" || Array.isArray(value.data))
+      throw new Error("Invalid response from the platform.");
+    return value.data;
   };
 }
 

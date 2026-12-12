@@ -52,7 +52,7 @@ test("the cloud release carries complete modules and identical inputs give ident
     ]);
     for (const path of ["appearance/host.mjs", "appearance/client.js", "resources/host.mjs",
       "resources/client.js", "plugins/host.mjs", "plugins/client.js", "runtime-sync.mjs",
-      "resource-runtime.mjs", "pi-ai-config.mjs", "managed.mjs"]) {
+      "resource-runtime.mjs", "pi-ai-config.mjs", "managed.mjs", "api.mjs"]) {
       expect(files.get(path)?.length).toBeGreaterThan(0);
     }
   } finally {

@@ -30,8 +30,11 @@ test.skipIf(!testUrl)(
       ).status,
     ).toBe(200);
     expect((await call("/enabled", "PATCH", { enabled: false, revision: await f.revision() })).status).toBe(200);
+    const unsupported = await call("", "DELETE", { revision: await f.revision() });
+    expect(unsupported.status).toBe(405);
+    expect(unsupported.headers.get("Allow")).toBe("GET");
+    expect((await unsupported.json()).error.code).toBe("METHOD_NOT_ALLOWED");
     for (const [method, suffix] of [
-      ["DELETE", ""],
       ["PUT", "/draft"],
       ["POST", "/publish"],
       ["DELETE", "/draft"],
@@ -48,7 +51,7 @@ test.skipIf(!testUrl)(
   async () => {
     await using f = await catalogFixture();
     const path = "/api/plugins/" + f.entry.id;
-    const read = async (): Promise<SystemResourceEntry<PluginDefinition>> => (await f.request(f.app, path, { cookie: f.cookie })).json();
+    const read = async (): Promise<SystemResourceEntry<PluginDefinition>> => (await (await f.request(f.app, path, { cookie: f.cookie })).json()).data;
     const write = (method: string, suffix: string, body: unknown, cookie?: string) =>
       f.request(f.app, path + suffix, { method, body, cookie });
     const current = await read();
@@ -90,18 +93,18 @@ test.skipIf(!testUrl)(
     expect((await grant(null, disabled.revision)).status).toBe(200);
     const granted = await read();
     expect(granted).toMatchObject({ enabled: false, organizationIds: null, currentVersionId: v2.id, versions: initial.versions });
-    expect(await (await f.runtimeRequest("/catalog")).json()).toEqual([]);
+    expect((await (await f.runtimeRequest("/catalog")).json()).data).toEqual([]);
     expect((await enable(true, disabled.revision)).status).toBe(409);
     expect((await enable(true, granted.revision)).status).toBe(200);
     const enabled = await read();
-    expect(await (await f.runtimeRequest("/catalog")).json()).toMatchObject([{ versionId: v2.id }]);
+    expect((await (await f.runtimeRequest("/catalog")).json()).data).toMatchObject([{ versionId: v2.id }]);
 
     expect((await write("DELETE", versionPath, { revision: granted.revision }, f.cookie)).status).toBe(409);
     expect((await write("DELETE", versionPath, { revision: enabled.revision }, f.cookie)).status).toBe(200);
     const withdrawn = await read();
     expect(withdrawn).toMatchObject({ enabled: true, organizationIds: null, currentVersionId: v2.id,
       versions: [{ id: v2.id, withdrawnAt: expect.any(String) }, { id: f.v1.id, withdrawnAt: null }] });
-    expect(await (await f.runtimeRequest("/catalog")).json()).toEqual([]);
+    expect((await (await f.runtimeRequest("/catalog")).json()).data).toEqual([]);
     expect((await f.runtimeRequest(`/catalog/${initial.id}/versions/${f.v1.id}`)).status).toBe(200);
     expect((await enable(false, withdrawn.revision)).status).toBe(200);
     const held = await read();
@@ -111,9 +114,9 @@ test.skipIf(!testUrl)(
     expect(restored).toMatchObject({ enabled: false, organizationIds: null, currentVersionId: v2.id, versions: initial.versions });
     expect((await grant([f.scope.organizationId], restored.revision)).status).toBe(200);
     expect(await read()).toMatchObject({ enabled: false, organizationIds: [f.scope.organizationId], currentVersionId: v2.id, versions: initial.versions });
-    expect(await (await f.runtimeRequest("/catalog")).json()).toEqual([]);
+    expect((await (await f.runtimeRequest("/catalog")).json()).data).toEqual([]);
 
-    const history: SystemPublicationEvent[] = await (await f.request(f.app, path + "/history", { cookie: f.cookie })).json();
+    const history: SystemPublicationEvent[] = (await (await f.request(f.app, path + "/history", { cookie: f.cookie })).json()).data;
     expect(history.filter(({ operation }) => ["organizations", "enabled", "withdraw", "restore"].includes(operation))
       .map(({ operation, versionId, details }) => ({ operation, versionId, details }))).toMatchObject([
       { operation: "organizations", details: { actorEmail: f.actor.email, organizationIds: [f.scope.organizationId] } },
@@ -137,9 +140,9 @@ test.skipIf(!testUrl || !process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP)(
       try {
         const limits = { compressedBytes: 32, unpackedBytes: 128, fileBytes: 8, files: 1 };
         await using f = await catalogFixture(s3, limits);
-        expect(await (await f.runtimeRequest("/limits")).json()).toEqual(limits);
+        expect((await (await f.runtimeRequest("/limits")).json()).data).toEqual(limits);
         const rejected = await f.mod.browser(
-          new Request("http://workbench.local/_mothership/plugins/upload-intents", {
+          new Request("http://workbench.local/api/v1/workbench/plugins/upload-intents", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
@@ -170,7 +173,7 @@ test.skipIf(!testUrl || !process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP)(
           { cookie: f.cookie },
         );
         expect(preview.headers.get("content-type")).toContain("application/json");
-        expect(await preview.json()).toMatchObject({ path: "untrusted.html", text: f.content });
+        expect((await preview.json()).data).toMatchObject({ path: "untrusted.html", text: f.content });
         const raw = await f.request(
           f.app,
           "/api/plugins/" + f.entry.id + "/versions/" + f.v1.id + "/file?path=untrusted.html&download=1",
@@ -220,7 +223,7 @@ test.skipIf(!testUrl)(
       const path = "/api/plugins/submissions/" + body.submissionId;
       const response = await f.request(f.app, path + "/approve", { body, cookie: f.cookie });
       expect(response.status).toBe(status);
-      expect(await (await f.request(f.app, path, { cookie: f.cookie })).json()).toMatchObject({
+      expect((await (await f.request(f.app, path, { cookie: f.cookie })).json()).data).toMatchObject({
         status: status === 422 ? "pending" : "published",
       });
     }
@@ -259,28 +262,28 @@ test.skipIf(!testUrl)(
     await grantSkill(true);
     const first = await approve([agentPin]);
     expect(first.status).toBe(200);
-    const v = await first.json(),
+    const v = (await first.json()).data,
       path = "/api/plugins/" + v.resourceId;
     const grants = { organizationIds: [f.scope.organizationId] };
     await grantSkill(false);
     const check = await call(path + "/grant-check", "POST", { ...grants, revision: await revision(path) });
-    expect((await check.json()).dependencyWarnings).toHaveLength(1);
+    expect((await check.json()).data.dependencyWarnings).toHaveLength(1);
     expect((await write(path, "/organizations", "PATCH", grants)).status).toBe(200);
     expect((await write(path, "/enabled", "PATCH", { enabled: true })).status).toBe(200);
     expect((await write(path, "/versions/" + v.id, "DELETE")).status).toBe(200);
     expect((await write(path, "/versions/" + v.id + "/restore", "POST")).status).toBe(200);
-    expect((await (await call(path)).json()).versions[0].withdrawnAt).toBeNull();
-    const exact = "/api/runtime/plugins/catalog/" + v.resourceId + "/versions/" + v.id;
+    expect((await (await call(path)).json()).data.versions[0].withdrawnAt).toBeNull();
+    const exact = "/api/v1/runtime/plugins/catalog/" + v.resourceId + "/versions/" + v.id;
     expect((await call(exact)).status).toBe(404);
     await grantSkill(true);
     expect((await call(exact)).status).toBe(200);
     expect((await write(skillPath, "/versions/" + skillVersion, "DELETE")).status).toBe(200);
     const pending = await f.pending([agentPin]),
       route = "/api/plugins/submissions/" + pending.submissionId;
-    const before = (await (await call("/api/plugins")).json()).length;
+    const before = (await (await call("/api/plugins")).json()).data.length;
     expect((await call(route + "/approve", "POST", pending)).status).toBe(422);
-    expect(await (await call(route)).json()).toMatchObject({ status: "pending", resourceId: null });
-    expect((await (await call("/api/plugins")).json()).length).toBe(before);
+    expect((await (await call(route)).json()).data).toMatchObject({ status: "pending", resourceId: null });
+    expect((await (await call("/api/plugins")).json()).data.length).toBe(before);
   },
   30000,
 );
