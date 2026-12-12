@@ -50,6 +50,9 @@ COPY app/server ./app/server
 COPY app/drizzle ./app/drizzle
 COPY --from=cloud-release / /app/releases/cloud-dsh/current/
 RUN mkdir -p /data/skills && chown bun:bun /data/skills
+ARG MOTHERSHIP_VERSION
+ARG MOTHERSHIP_GIT_REVISION
+ENV MOTHERSHIP_VERSION=${MOTHERSHIP_VERSION} MOTHERSHIP_GIT_REVISION=${MOTHERSHIP_GIT_REVISION}
 EXPOSE 3000 3001
 USER bun
 CMD ["bun", "app/server/main.ts"]

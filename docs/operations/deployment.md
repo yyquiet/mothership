@@ -69,6 +69,10 @@ curl -fsS https://console.example.com/health
 
 第二条健康检查命令使用你的真实域名。`mothership` 和 `web` 应显示 `healthy`。一次性任务 `migrate`、`cluster-init`、`rustfs-init` 显示 `Exited (0)` 表示成功。若本机检查成功、域名检查失败，先查 DNS、证书和反向代理。
 
+系统发布版本在根目录 `package.json` 的 `version` 字段维护。`./scripts/stack up all` 构建时将发布版本和 `git rev-parse HEAD` 得到的完整提交号分别写入服务端镜像的 `MOTHERSHIP_VERSION` 和 `MOTHERSHIP_GIT_REVISION`。直接构建服务端镜像时可以通过同名 `--build-arg` 传入。未提供环境变量时，服务端从 `package.json` 读取发布版本，Git 提交号返回 `null`。
+
+`GET /health` 返回 `status`、发布版本 `version` 和完整提交号 `gitRevision`。登录后打开右上角账号菜单，可在底部看到 `1.0.0(7eb5924)` 这样的版本号。没有提交号时，界面只显示发布版本。
+
 ## 5. 用成员账号验收
 
 1. 在控制台用配置的管理员账号登录，创建组织并邀请一位成员。邀请链接手工分享。

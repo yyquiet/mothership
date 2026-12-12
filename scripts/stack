@@ -26,7 +26,13 @@ case "$action" in
   up)
     if [ "$mode" != deps ] && [ "$mode" != all ]; then echo 'Use up deps or up all' >&2; exit 1; fi
     compose config --quiet
-    if [ "${STACK_BUILD:-true}" = true ]; then compose build; fi
+    if [ "${STACK_BUILD:-true}" = true ]; then
+      if [ "$mode" = all ]; then
+        export MOTHERSHIP_VERSION="${MOTHERSHIP_VERSION:-$(sed -n 's/^  "version": "\([^"]*\)",$/\1/p' package.json)}"
+        export MOTHERSHIP_GIT_REVISION="${MOTHERSHIP_GIT_REVISION:-$(git rev-parse --verify HEAD 2>/dev/null || true)}"
+      fi
+      compose build
+    fi
     # Read a single non-secret value without evaluating operator-owned env as shell code.
     dsh_image=$(sed -n "s/^DSH_IMAGE='\([^']*\)'$/\1/p" "$STACK_ENV")
     test -n "$dsh_image"

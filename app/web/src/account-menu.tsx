@@ -18,6 +18,14 @@ export function AccountMenu({ actor, api, mobile, onChanged, onPrepare, onSettin
   const [working, setWorking] = useState(false), [adding, setAdding] = useState(false);
   const [open, setOpen] = useState(false), [settingsView, setSettingsView] = useState(false);
   const sessions = useQuery({ queryKey: ["account-sessions"], queryFn: () => api<AccountSession[]>("/api/account-sessions") });
+  const { data: versionLabel } = useQuery({ queryKey: ["/health"], queryFn: async ({ signal }) => {
+    const response = await fetch("/health", { signal, credentials: "omit" });
+    if (!response.ok) throw new Error(`GET /health (${response.status})`);
+    const health = await response.json();
+    if (typeof health?.version !== "string") return null;
+    const revision = typeof health.gitRevision === "string" ? health.gitRevision.slice(0, 7) : "";
+    return revision ? `${health.version}(${revision})` : health.version;
+  } });
   async function change(path: string, method: string) {
     if (working || !await requestLeave()) return;
     setWorking(true);
@@ -48,6 +56,8 @@ export function AccountMenu({ actor, api, mobile, onChanged, onPrepare, onSettin
     { type: "divider" },
     { key: "current-out", label: "退出当前账号", icon: <LogoutOutlined/>, danger: true, disabled: working || !current },
     { key: "all-out", label: "退出全部账号", icon: <LogoutOutlined/>, danger: true, disabled: working },
+    ...(versionLabel ? [{ type: "divider" as const }, { type: "group" as const, key: "version",
+      label: <div className="account-menu-version"><span>系统版本</span><span>{versionLabel}</span></div> }] : []),
   ];
   async function select(key: string) {
     if (working) return;

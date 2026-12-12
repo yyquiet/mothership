@@ -53,6 +53,7 @@
 .account-option strong, .account-option small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-option small { color: var(--ms-muted); font-size: 12px; }
 .account-current { flex: none; color: var(--ms-brand); font-size: 14px; }
+.account-menu-version { display: flex; justify-content: space-between; gap: 12px; color: var(--ms-muted); font-size: 12px; }
 .account-change-notice { margin: 16px 34px 0; }
 .header-scope { display: inline-flex; align-items: center; gap: 8px; color: var(--ms-muted); font-size: 12px; }
 .shell-intro { margin: 32px 34px 22px; }
