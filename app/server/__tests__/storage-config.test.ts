@@ -3,6 +3,8 @@ import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { openDatabase } from "../db/database";
+import { temporaryDatabase } from "./temporary-database";
 import { storageConfig } from "../config";
 
 const configurePath = fileURLToPath(new URL("../../../deploy/configure.ts", import.meta.url));
@@ -216,14 +218,18 @@ test("application startup rejects incomplete S3 settings without exposing creden
   }
 });
 
-test("the running application keeps S3 settings out of the browser-visible health status", async () => {
+const testURL = process.env.MOTHERSHIP_TEST_DATABASE_URL;
+test.skipIf(!testURL)("the running application keeps S3 settings out of the browser-visible health status", async () => {
   const reservation = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   const port = reservation.port!;
   await reservation.stop();
+  const { client } = openDatabase(testURL!);
+  await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
+  await using isolated = await temporaryDatabase(testURL!, client);
   await withDeployment(async (directory) => {
     const child = Bun.spawn([process.execPath, "--no-env-file", mainPath], {
       cwd: directory,
-      env: { ...settings, ...serverEnv, PORT: String(port), MOTHERSHIP_URL: `http://127.0.0.1:${port}`,
+      env: { ...settings, ...serverEnv, DATABASE_URL: isolated.url, PORT: String(port), MOTHERSHIP_URL: `http://127.0.0.1:${port}`,
         MOTHERSHIP_VERSION: "1.2.3", MOTHERSHIP_GIT_REVISION: "7eb592468ac221835fb812c4dfa3fcbf955d6282" },
       stdout: "ignore", stderr: "pipe",
     });

@@ -4,6 +4,7 @@
   "type": "module",
   "description": "账号、邀请、组织、成员与角色",
   "dependencies": {
+    "@mothership/authorization": "workspace:*",
     "better-auth": "1.6.11",
     "drizzle-orm": "0.45.2",
     "elysia": "1.4.28",
@@ -13,7 +14,8 @@
     ".": "./src/index.ts",
     "./db": "./db/schema.ts",
     "./web": "./web/index.tsx",
-    "./testing": "./src/__tests__/workbench-fixture.ts"
+    "./testing": "./src/__tests__/workbench-fixture.ts",
+    "./role-references": "./src/repositories/role-references.ts"
   },
   "peerDependencies": {
     "react": "^19",

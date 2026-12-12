@@ -1,8 +1,8 @@
-import { PublicationError, type SystemPublicationContext, type ResourceScope } from "@mothership/publications";
+import { hasGrantGap, type PublicationScope, PublicationError, type SystemPublicationContext, type ResourceScope } from "@mothership/publications";
 import type { PluginDefinition, PluginDependency } from "../../contracts";
 type Context = SystemPublicationContext<PluginDefinition>;
-type Pin = { resource: { id: string; organizationIds: string[] | null }; version: { id: string } };
-type GrantContext = Pick<Context, "actor" | "connection" | "organizationIds">;
+type Pin = { resource: PublicationScope & { id: string }; version: { id: string }; dependencyWarnings?: string[] };
+type GrantContext = Pick<Context, "actor" | "connection" | "organizationIds" | "userIds">;
 type DependencySource = {
   publishedVersion(versionId: string, connection: Context["connection"]): Promise<Pin | null>;
   /** Persisted grants for impact previews when content is under maintenance. */
@@ -10,7 +10,7 @@ type DependencySource = {
     actor: Context["actor"],
     versionId: string,
     connection: Context["connection"],
-  ): Promise<string[] | null | undefined>;
+  ): Promise<PublicationScope | undefined>;
   visible(scope: ResourceScope, versionId: string): Promise<(Pin & { policyReferences?: PluginDependency[] }) | null>;
 };
 /** The Agent owner resolves its transitive pins for both administrative grants and the final runtime snapshot. */
@@ -23,28 +23,30 @@ export type PluginDependencies = Record<Exclude<PluginDependency["kind"], "agent
 
 /** Checks the exact candidate or all retained versions before widening resource access. */
 export async function validatePluginGrants(context: Context, sources?: PluginDependencies) {
-  const { operation, organizationIds, connection } = context;
-  if (operation === "organizations" && organizationIds?.length === 0) return;
+  const { operation, organizationIds } = context;
+  if (operation === "organizations" && organizationIds?.length === 0 && !context.userIds?.length) return [];
   const versions =
     operation === "publish"
       ? context.versions.slice(0, 1)
       : operation === "restore"
         ? context.versions.filter((v) => v.id === context.versionId)
         : context.versions;
-  for (const { definition } of versions)
-    for (const dep of definition.dependencies) {
-      if (!sources) throw new PublicationError(503, "Dependency catalog unavailable");
-      const pin =
-        dep.kind === "agent"
-          ? await sources.agent.publishedForGrant(dep.versionId, { actor: context.actor, connection, organizationIds })
-          : await sources[dep.kind].publishedVersion(dep.versionId, connection);
-      const grants = pin?.resource.organizationIds;
-      if (
-        !pin ||
-        pin.resource.id !== dep.resourceId ||
-        pin.version.id !== dep.versionId ||
-        (grants && (organizationIds === null || organizationIds.some((id) => !grants.includes(id))))
-      )
-        throw new PublicationError(422, "固定依赖版本不可用或组织授权范围不足");
-    }
+  return checkDependencies(context, versions.flatMap(({ definition }) => definition.dependencies), sources);
+}
+
+/** A pending submission is checked against the resource's existing audience before approval. */
+export async function checkDependencies(context: GrantContext, dependencies: PluginDependency[], sources?: PluginDependencies) {
+  const warnings = new Set<string>();
+  for (const dep of dependencies) {
+    if (!sources) throw new PublicationError(503, "Dependency catalog unavailable");
+    const pin = dep.kind === "agent"
+      ? await sources.agent.publishedForGrant(dep.versionId, context)
+      : await sources[dep.kind].publishedVersion(dep.versionId, context.connection);
+    if (!pin || pin.resource.id !== dep.resourceId || pin.version.id !== dep.versionId)
+      throw new PublicationError(422, "固定依赖版本不可用");
+    if (hasGrantGap(context, pin.resource))
+      warnings.add("依赖 " + dep.kind + "（" + dep.versionId + "）未覆盖全部受众，缺少授权的成员无法使用该版本。");
+    for (const warning of pin.dependencyWarnings ?? []) warnings.add(warning);
+  }
+  return [...warnings];
 }

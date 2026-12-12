@@ -3,19 +3,13 @@ import { boolean, integer, jsonb, numeric, pgTable, text, timestamp, unique, uni
 import { organization } from "@mothership/identity/db";
 import type { GatewayModelConfig, ModelTestResult } from "../contracts";
 
-export const modelGrant = pgTable("model_grants", {
-  id: uuid().primaryKey().defaultRandom(),
-  organizationId: uuid("organization_id").notNull().references(() => organization.id),
-  alias: text().notNull(),
-}, (table) => [unique().on(table.organizationId, table.alias)]);
-
 /** Platform model candidates never overwrite the last enabled provider configuration. */
 export const gatewayModel = pgTable("gateway_models", {
   id: uuid().primaryKey().defaultRandom(), name: text().notNull(), alias: text().notNull(),
   config: jsonb().$type<GatewayModelConfig>().notNull(), apiKey: text("api_key_ciphertext").notNull(),
   activeConfig: jsonb("active_config").$type<GatewayModelConfig>(), activeApiKey: text("active_api_key_ciphertext"),
   revision: integer().notNull().default(1), activeRevision: integer("active_revision"), testedRevision: integer("tested_revision"),
-  enabled: boolean().notNull().default(false), organizationIds: jsonb("organization_ids").$type<string[] | null>(),
+  enabled: boolean().notNull().default(false), grantRevision: integer("grant_revision").notNull().default(1),
   testResult: jsonb("test_result").$type<ModelTestResult>(), lastError: text("last_error"),
   deletedAt: timestamp("deleted_at", { withTimezone: true }), deletionPending: boolean("deletion_pending").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

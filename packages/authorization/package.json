@@ -1,0 +1,15 @@
+{
+  "name": "@mothership/authorization",
+  "private": true,
+  "type": "module",
+  "description": "角色权限、数据范围与资源授权",
+  "dependencies": {
+    "drizzle-orm": "0.45.2",
+    "@mothership/identity": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./acl": "./src/acl.ts",
+    "./db": "./db/schema.ts"
+  }
+}

@@ -1,6 +1,7 @@
+import { roleBindings } from "@mothership/authorization";
 import { afterAll, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
-import { invitation, member, platformAdmin, user } from "../../../packages/identity/db/schema";
+import { invitation, member, user } from "@mothership/identity/db";
 import { openDatabase } from "../db/database";
 import { enterpriseFixture } from "./enterprise-fixture";
 
@@ -61,7 +62,7 @@ test.skipIf(!database)("registration-only signup creates an ordinary account wit
   expect(Date.parse(inv.expiresAt) - Date.parse(inv.createdAt)).toBeGreaterThan(71 * 60 * 60 * 1000);
   expect(Date.parse(inv.expiresAt) - Date.parse(inv.createdAt)).toBeLessThanOrEqual(72 * 60 * 60 * 1000 + 1000);
   expect(await (await f.send("/api/invitations/preview", { token: inv.token }, "")).json()).toEqual({
-    email, organization: null, role: null, hasAccount: false, memberStatus: null,
+    email, organization: null, role: null, roleName: null, hasAccount: false, memberStatus: null,
   });
   expect((await f.accept(inv.token, "", {})).status).toBe(400);
   const accepted = await f.accept(inv.token);
@@ -72,15 +73,15 @@ test.skipIf(!database)("registration-only signup creates an ordinary account wit
   expect(await (await f.send("/api/organizations", undefined, cookie)).json()).toEqual([]);
   expect(await (await f.send("/api/me", undefined, cookie)).json()).toMatchObject({ userId: result.id, platformAdmin: false });
   expect((await database!.db.select().from(member).where(eq(member.userId, result.id)))).toEqual([]);
-  expect((await database!.db.select().from(platformAdmin).where(eq(platformAdmin.userId, result.id)))).toEqual([]);
+  expect((await roleBindings(database!.db, "platform", [result.id])).has(result.id)).toBe(false);
   const listed = await (await f.send("/api/users")).json() as PlatformUser[];
   expect(listed.find((row) => row.id === result.id)).toMatchObject({ email, name: "Managed user", platformAdmin: false, organizations: [] });
-  expect(Object.keys(listed.find((row) => row.id === result.id)!).sort()).toEqual(["active", "canSuspend", "createdAt", "email", "id", "name", "organizations", "platformAdmin", "updatedAt"]);
+  expect(Object.keys(listed.find((row) => row.id === result.id)!).sort()).toEqual(["active", "canSuspend", "createdAt", "email", "id", "name", "organizations", "platformAdmin", "role", "roleName", "updatedAt"]);
   const invitations = await (await f.send("/api/invitations")).json() as (Invitation & { organization: null; inviter: { id: string; name: string } })[];
   const saved = invitations.find((row) => row.id === inv.id)!;
   expect(saved).toMatchObject({ email, organization: null, inviter: { id: f.actor.userId, name: "Publisher" } });
   expect(saved.usedAt).not.toBeNull();
-  expect(Object.keys(saved).sort()).toEqual(["createdAt", "email", "expiresAt", "id", "inviter", "inviterId", "organization", "organizationId", "requiresRegistration", "revokedAt", "role", "usedAt"]);
+  expect(Object.keys(saved).sort()).toEqual(["createdAt", "email", "expiresAt", "id", "inviter", "inviterId", "organization", "organizationId", "requiresRegistration", "revokedAt", "role", "roleName", "usedAt"]);
   expect((await f.accept(inv.token)).status).toBe(409);
 });
 
@@ -100,8 +101,8 @@ test.skipIf(!database)("platform user listing preserves all memberships includin
   expect((await f.send(`/api/organizations/${org.id}`, { active: false }, undefined, "PATCH")).status).toBe(200);
   const list = await (await f.send("/api/users")).json() as PlatformUser[];
   expect(list.find((row) => row.id === current.userId)?.organizations).toEqual(expect.arrayContaining([
-    { id: f.scope.organizationId, name: "Enterprise integration", active: true, memberId: f.scope.memberId, role: "member", memberActive: false },
-    { id: org.id, name: "Disabled organization", active: false, memberId: joining.id, role: "admin", memberActive: true },
+    { id: f.scope.organizationId, name: "Enterprise integration", active: true, memberId: f.scope.memberId, role: "member", roleName: "普通成员", memberActive: false },
+    { id: org.id, name: "Disabled organization", active: false, memberId: joining.id, role: "admin", roleName: "组织管理员", memberActive: true },
   ]));
   expect(list.find((row) => row.id === f.actor.userId)).toMatchObject({ platformAdmin: true, organizations: [] });
   const saved = (await (await f.send("/api/invitations")).json() as { id: string; organization: unknown }[]).find((row) => row.id === inv.id);
@@ -190,7 +191,7 @@ test.skipIf(!database)("legacy organization invitations remain scoped and accept
   const [legacy] = await database!.db.insert(invitation).values({ organizationId: f.scope.organizationId, email, role: "member",
     tokenHash: new Bun.CryptoHasher("sha256").update(token).digest("hex"), expiresAt: new Date(Date.now() + 60000) }).returning();
   expect(await (await f.send("/api/invitations/preview", { token }, "")).json()).toEqual({
-    email, organization: { id: f.scope.organizationId, name: "Enterprise integration" }, role: "member", hasAccount: false, memberStatus: null,
+    email, organization: { id: f.scope.organizationId, name: "Enterprise integration" }, role: "member", roleName: "普通成员", hasAccount: false, memberStatus: null,
   });
   const records = await (await f.send("/api/invitations")).json() as (Invitation & { inviter: unknown })[];
   expect(records.find((row) => row.id === legacy!.id)).toMatchObject({ inviterId: null, inviter: null, requiresRegistration: null });

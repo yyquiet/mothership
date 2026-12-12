@@ -4,7 +4,7 @@ import { Script } from "node:vm";
 const id = "9b541cf8-46c3-4f90-9917-fd98ed834491";
 function gateway(role: "admin" | "member" | "anonymous" = "admin") {
   return createKnowledgeNativeGateway({serviceKey:"server-only-key",consoleOrigin:"http://localhost:39225",nativeOrigin:"http://localhost:39980",oidcEnabled:true,
-    identity:{actor:async()=>role==="anonymous"?null:{userId:"user",email:"admin@example.test",platformAdmin:role==="admin"}}});
+    identity:{actor:async()=>role==="anonymous"?null:{userId:"user",email:"admin@example.test",platformAdmin:role==="admin",permissions:role==="admin"?{"knowledge.native":"all"}:undefined}}});
 }
 test("native launch is a protected same-origin login bridge bound to one library", async () => {
   const response=await gateway().handle(new Request("http://localhost/api/knowledge-native/open/"+id));

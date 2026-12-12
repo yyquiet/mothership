@@ -1,4 +1,4 @@
-import { WorkDrawer } from "@mothership/ui";
+import { usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Descriptions, Space, Spin } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { dateText, stateLabels, workspaceStatus, type Api, type Workspace } from "./types";
@@ -7,6 +7,7 @@ import { dateText, stateLabels, workspaceStatus, type Api, type Workspace } from
 export function WorkspaceDetails({ api, base, workspace: w, poolName, onClose, onRetry, busy }: {
   api: Api; base: string; workspace: Workspace; poolName: string; onClose: () => void; onRetry: () => void; busy: boolean;
 }) {
+  const permissions = usePermissions();
   const path = base + "/" + w.id + "/diagnostic";
   const diag = useQuery({ queryKey: [path], queryFn: () => api<{ workspace: Workspace; dsh: string }>(path), refetchInterval: w.operation ? 2500 : 10000 });
   const dsh: Record<string, string> = { ready: "可访问", failed: "启动失败", starting: "启动中", unavailable: "不可访问" };
@@ -21,7 +22,7 @@ export function WorkspaceDetails({ api, base, workspace: w, poolName, onClose, o
       {pending && <Alert type="info" title="待应用配置" description={pending.image + " · " + pending.cpu + " 核 / " + pending.memoryMb + " MiB / " + pending.diskGb + " GiB · " + dateText(pending.expiresAt)}/>}
       {w.operation && <Alert type={w.error ? "warning" : "info"} title={workspaceStatus(w)} description="状态会自动刷新，服务端确认操作完成后更新。"/>}
       {w.error && <Alert type="error" title={w.error}/>}
-      {w.operation && w.error && <Button onClick={onRetry} loading={busy}>重试操作</Button>}
+      {w.operation && w.error && permissions["workspace.retry"] && <Button onClick={onRetry} loading={busy}>重试操作</Button>}
       <strong>运行诊断</strong>
       {diag.error ? <Alert type="error" title={diag.error.message}/> : diag.data ?
         <Descriptions column={1} size="small" items={[{ key: "compute", label: "计算实例", children: stateLabels[diag.data.workspace.state] ?? diag.data.workspace.state },

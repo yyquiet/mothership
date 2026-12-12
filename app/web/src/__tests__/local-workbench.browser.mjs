@@ -48,7 +48,7 @@ try {
     const path = new URL(request.url).pathname;
     if (path === "/api/me") return Response.json(account);
     if (path === "/api/account-sessions") return Response.json([{ ...account, id: accountId }]);
-    if (path === "/api/organizations") return Response.json([{ id: organizationId, name: "测试组织", active: true, role: "member" }]);
+    if (path === "/api/organizations") return Response.json([{ id: organizationId, name: "测试组织", active: true, role: "member", permissions: { "workspace.read": "self", "workspace.start": "self", "workspace.open": "self", "workbench.manage": "self" } }]);
     if (path.endsWith("/sandboxes/mine")) return Response.json(account.platformAdmin ? null : cloud);
     if (path.startsWith(base)) {
       assert.equal(request.headers.get("X-Mothership-Account"), accountId);

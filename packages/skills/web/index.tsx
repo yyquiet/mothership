@@ -2,7 +2,7 @@ import { Alert, Button, Input, Space, Table, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { OrganizationGrantDrawer, OrganizationScope } from "@mothership/publications/web";
-import { PageHeader } from "@mothership/ui";
+import { usePermissions, PageHeader } from "@mothership/ui";
 import { SkillActionDialog } from "./actions";
 import { SkillDrawer, type SkillTab } from "./detail";
 import { byteSize } from "./files";
@@ -22,6 +22,7 @@ function ReleaseStatus({ entry }: { entry: SkillEntry }) {
 
 /** Lists platform Skills and opens their file viewer, upload and independent grant controls. */
 export function SkillsPage({ api }: { api: SkillApi }) {
+  const permissions = usePermissions();
   const client = useQueryClient();
   const [search, setSearch] = useState("");
   const [view, setView] = useState<{ id: string; tab: SkillTab; version?: string }>();
@@ -40,7 +41,7 @@ export function SkillsPage({ api }: { api: SkillApi }) {
 
   return <section className="ms-page">
     <PageHeader title="Skill" description="上传完整文件夹；查看文件包与版本；授权独立管理。"
-      extra={<Button type="primary" onClick={() => setUpload(true)}>上传 Skill</Button>}/>
+      extra={permissions["skill.write"] && <Button type="primary" onClick={() => setUpload(true)}>上传 Skill</Button>}/>
     <div className="ms-toolbar">
       <Input aria-label="搜索 Skill" placeholder="搜索名称、标识" allowClear value={search}
         onChange={(event) => setSearch(event.target.value)} className="skill-search"/>
@@ -58,14 +59,14 @@ export function SkillsPage({ api }: { api: SkillApi }) {
           const files = skillVersionFiles(entry, currentSkillVersion(entry));
           return files.length ? `${files.length} 个 · ${byteSize(skillFileBytes(files))}` : "—";
         } },
-        { title: "组织授权", width: 134, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
+        { title: "使用授权", width: 134, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
         { title: "发布状态", width: 144, render: (_, entry) => <ReleaseStatus entry={entry}/> },
         { title: "操作", width: 181, fixed: "right", render: (_, entry) => <Space size={8} wrap>
           <Button type="link" onClick={() => setView({ id: entry.id, tab: "files" })}>查看</Button>
-          <Button type="link" onClick={() => setUpload(entry)}>上传覆盖</Button>
-          <Button type="link" onClick={() => setGrant(entry)}>授权</Button>
-          <Button type="link" danger={entry.enabled} onClick={() => setPending({ entry, action: { type: entry.enabled ? "disable" : "enable" } })}>{entry.enabled ? "停用" : "启用"}</Button>
-          <Button type="link" danger onClick={() => setPending({ entry, action: { type: "delete" } })}>删除</Button>
+          {permissions["skill.write"] && <Button type="link" onClick={() => setUpload(entry)}>上传覆盖</Button>}
+          {permissions["skill.grant"] && <Button type="link" onClick={() => setGrant(entry)}>授权</Button>}
+          {permissions["skill.enable"] && <Button type="link" danger={entry.enabled} onClick={() => setPending({ entry, action: { type: entry.enabled ? "disable" : "enable" } })}>{entry.enabled ? "停用" : "启用"}</Button>}
+          {permissions["skill.write"] && <Button type="link" danger onClick={() => setPending({ entry, action: { type: "delete" } })}>删除</Button>}
         </Space> },
       ]}/>
     {shown && view && <SkillDrawer open={!upload && !grant} key={shown.id} api={api} entry={shown} tab={view.tab} selectedId={view.version}
@@ -77,7 +78,7 @@ export function SkillsPage({ api }: { api: SkillApi }) {
         setView({ id, tab: "files", version: draft ? "draft" : undefined });
       }}/>}
     <OrganizationGrantDrawer api={api} path={skillPath} entry={grant} open={!!grant} onClose={() => setGrant(undefined)} onSaved={reload}
-      checkImpact={(entry, organizationIds) => readSkillImpact(api, entry, { organizationIds })}/>
+      checkImpact={(entry, organizationIds, userIds) => readSkillImpact(api, entry, { organizationIds, userIds })}/>
     {pending && <SkillActionDialog api={api} {...pending} notes={notes[noteKey] ?? ""}
       onNotes={(value) => setNotes((previous) => ({ ...previous, [noteKey]: value }))} onClose={() => setPending(undefined)} onSuccess={async (published) => {
         await reload();

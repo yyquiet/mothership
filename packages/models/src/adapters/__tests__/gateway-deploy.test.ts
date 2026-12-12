@@ -24,7 +24,7 @@ test("deployment config provisions isolated database and encryption secrets whil
     expect(first.LITELLM_SALT_KEY).not.toBe(first.LITELLM_API_KEY);
     expect(first.NODE_PORT).toBe("29229");
     expect(first.MODEL_ALIAS).toBe("legacy/assistant");
-    expect(app.LITELLM_MODELS).toBe("");
+    expect(app.LITELLM_MODELS).toBeUndefined();
     expect(app.LITELLM_DB_PASSWORD).toBeUndefined();
     expect(app.LITELLM_SALT_KEY).toBeUndefined();
     expect(update().exitCode).toBe(0);

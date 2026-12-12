@@ -1,8 +1,9 @@
+import { usePermissions } from "@mothership/ui";
 import { Alert, Button, Input, Modal, Space, Spin, Tag, Typography, theme } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ResourceDependencyImpact } from "@mothership/publications/contracts";
-import { DependencyImpactList, OrganizationScope, PublicationSummary, type ResourcePageProps } from "@mothership/publications/web";
+import { useGrantCheck, DependencyWarnings, DependencyImpactList, OrganizationScope, PublicationSummary, type ResourcePageProps } from "@mothership/publications/web";
 import type { AgentVersion } from "./details";
 import type { AgentEntry } from "./editor";
 import { findUnavailableDependencies, type AgentDependencyCatalog } from "./dependencies";
@@ -30,13 +31,14 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
   initialNotes?: string; onClose: () => void; onBack: (notes: string) => void;
   onSaved: (result: unknown) => void | Promise<void>;
 }) {
+  const permissions = usePermissions();
   const { token } = theme.useToken();
   const base = `${path}/${entry.id}`;
   const publishing = action.type === "publish";
   const [notes, setNotes] = useState(initialNotes ?? "");
   const check = useQuery({
     queryKey: [path, entry.id, "publish-check", entry.revision], enabled: publishing, staleTime: 0,
-    queryFn: () => api<{ issues: string[] }>(base + "/publish-check"),
+    queryFn: () => api<{ issues: string[]; dependencyWarnings?: string[] }>(base + "/publish-check"),
   });
   const mutation = useMutation({
     mutationFn: async () => {
@@ -64,27 +66,32 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
   const impacted = action.type === "withdraw" ? [action.version] : disable || action.type === "delete" ? activeVersions : [];
   const reactivating = action.type === "restore" ? [action.version]
     : action.type === "enabled" && action.enabled ? activeVersions : [];
-  const issues = [...new Set(reactivating.flatMap(({ definition }) => findUnavailableDependencies(definition, catalog, entry.organizationIds)))];
+  const recheck = reactivating.length > 0;
+  const grants = useGrantCheck(api, base, entry.revision, recheck, action.type === "restore" ? action.version.id : undefined);
+  // Only structural failures block reactivation. Audience gaps are advisory.
+  const issues = [...new Set(reactivating.flatMap(({ definition }) => findUnavailableDependencies(definition, catalog)))];
   const publishIssues = check.data?.issues ?? [];
   const publishBlocked = publishing && (!check.data || check.isFetching || !!check.error || !!publishIssues.length);
-  const blocked = publishBlocked || issues.length > 0 || !canConfirmAgentImpact(needsImpact, impact);
+  const blocked = publishBlocked || recheck && (!grants.isSuccess || grants.isFetching) || issues.length > 0 || !canConfirmAgentImpact(needsImpact, impact);
   const draft = entry.draft?.definition;
   // Match AntD's confirmation layer: a sibling detail drawer may mount after this dialog.
   return <Modal open zIndex={token.zIndexPopupBase + 1000} title={`${title} · ${entry.name}${"version" in action ? ` · v${action.version.number}` : ""}`}
     onCancel={() => { if (!pending) publishing ? onBack(notes) : onClose(); }} closable={!pending} confirmLoading={pending}
-    okText={publishing ? "确认发布" : title} cancelText={publishing ? "返回继续编辑" : "取消"}
+    okText={publishing ? "确认发布" : title} cancelText={publishing && permissions["agent.write"] ? "返回继续编辑" : "取消"}
     okButtonProps={{ danger: disable || action.type === "discard" || action.type === "delete" || action.type === "withdraw", disabled: blocked }}
     onOk={() => { if (!blocked) mutation.mutate(); }}>
     <Space orientation="vertical" size={16} className="ms-full-width">
       {mutation.error && <Alert type="error" showIcon title={mutation.error.message}/>}
+      {recheck && <DependencyWarnings check={grants}/>}
       {publishing && <>
+        <DependencyWarnings warnings={check.data?.dependencyWarnings}/>
         {check.error && <Alert type="error" showIcon title={check.error.message}
           action={<Button size="small" onClick={() => void check.refetch()}>重试检查</Button>}/>}
         {publishIssues.length > 0 && <Alert type="warning" showIcon title="发布检查未通过" description={<>
           <ul className="agent-change-list">{publishIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul>
           <div>草稿已保留，可返回继续编辑。</div>
         </>}/>}
-        <PublicationSummary api={api} organizationIds={entry.organizationIds} enabled={entry.enabled}
+        <PublicationSummary api={api} organizationIds={entry.organizationIds} userIds={entry.userIds} enabled={entry.enabled}
           checks={<Space wrap>{check.isFetching ? <Spin size="small"/> : <Tag color={publishBlocked ? "error" : "success"}>
             {publishBlocked ? "未通过" : "通过"}
           </Tag>}系统指令与固定依赖版本</Space>}
@@ -105,7 +112,7 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
             : <Typography.Text type="secondary">没有受影响的插件引用。</Typography.Text>)}
       {impacted.length > 0 && <Alert type="warning" showIcon title="受影响的 Agent 版本与组织" description={<>
         <div>{impacted.map(({ number }) => `v${number}`).join("、")}</div>
-        <OrganizationScope api={api} organizationIds={entry.organizationIds}/>
+        <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/>
       </>}/>}
       {issues.length > 0 && <Alert type="warning" showIcon title="依赖检查未通过"
         description={<ul className="agent-change-list">{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul>}/>}

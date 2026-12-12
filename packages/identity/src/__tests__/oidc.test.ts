@@ -1,3 +1,4 @@
+import { setUserRole, syncAuthorization } from "@mothership/authorization";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SQL } from "bun";
 import { drizzle } from "drizzle-orm/bun-sql";
@@ -5,7 +6,7 @@ import { migrate } from "drizzle-orm/bun-sql/migrator";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { eq } from "drizzle-orm";
 import { createIdentityModule } from "../index";
-import { oauthAccessToken, platformAdmin, session, user, verification } from "../../db/schema";
+import { oauthAccessToken, session, user, verification } from "../../db/schema";
 
 const baseURL = "http://localhost";
 const secret = "oidc-tests-identity-secret-long-enough";
@@ -101,6 +102,7 @@ describe.skipIf(!url)("OIDC with isolated PostgreSQL", () => {
     const database = drizzle(sql);
     await migrate(database, { migrationsFolder: new URL("../../../../app/drizzle/", import.meta.url).pathname });
     db = database as unknown as PostgresJsDatabase;
+    await syncAuthorization(db);
     identity = createIdentityModule({ db, baseURL, secret, oidc });
     adminId = await identity.bootstrapAdmin({ email: "oidc-admin@example.test", name: "First administrator", password });
     secondId = await identity.bootstrapAdmin({ email: "oidc-second@example.test", name: "Second administrator", password });
@@ -198,9 +200,9 @@ describe.skipIf(!url)("OIDC with isolated PostgreSQL", () => {
 
   test("revocation between authorization and exchange rejects the code", async () => {
     const authorizationCode = await code(secondCookie);
-    await db.delete(platformAdmin).where(eq(platformAdmin.userId, secondId));
+    await setUserRole(db, secondId, null);
     expect((await token(authorizationCode)).status).toBe(401);
-    await db.insert(platformAdmin).values({ userId: secondId });
+    await setUserRole(db, secondId, "platform_admin");
     const logoutCode = await code(secondCookie);
     await request("/api/auth/sign-out", { cookie: secondCookie, body: {} });
     expect((await token(logoutCode)).status).toBe(401);
@@ -212,9 +214,9 @@ describe.skipIf(!url)("OIDC with isolated PostgreSQL", () => {
     const result = await response.json() as { access_token: string };
     const info = () => request("/api/auth/oauth2/userinfo", { headers: { Authorization: "Bearer " + result.access_token } });
     expect((await info()).status).toBe(200);
-    await db.delete(platformAdmin).where(eq(platformAdmin.userId, secondId));
+    await setUserRole(db, secondId, null);
     expect((await info()).status).toBe(401);
-    await db.insert(platformAdmin).values({ userId: secondId });
+    await setUserRole(db, secondId, "platform_admin");
     await db.update(user).set({ active: false }).where(eq(user.id, secondId));
     expect((await info()).status).toBe(401);
     await db.update(user).set({ active: true }).where(eq(user.id, secondId));

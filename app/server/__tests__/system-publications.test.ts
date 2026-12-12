@@ -1,3 +1,5 @@
+import { setUserRole, syncAuthorization } from "@mothership/authorization";
+import { temporaryDatabase } from "./temporary-database";
 import { afterAll, expect, test } from "bun:test";
 import * as publications from "@mothership/publications";
 import { t } from "elysia";
@@ -24,7 +26,7 @@ test.skipIf(!database)("system drafts are platform-only and publish without givi
   const memberCookie = await fixture.signInMember();
   expect((await fixture.request(app, path, { cookie: memberCookie })).status).toBe(403);
   expect((await fixture.request(app, path, { cookie: memberCookie, body: input })).status).toBe(403);
-  await expect(store.create({ ...fixture.actor, platformAdmin: false }, input)).rejects.toThrow("Platform administrator");
+  await expect(store.create({ ...fixture.actor, platformAdmin: false, permissions: {} }, input)).rejects.toMatchObject({ status: 403 });
   const opened = await fixture.request(app, path, { cookie, body: input });
   expect(opened.status).toBe(200);
   const draft = await opened.json() as Awaited<ReturnType<typeof store.create>>;
@@ -123,4 +125,80 @@ test.skipIf(!database)("competing updates share one revision and failed scope va
   expect(await store.removeDraft(actor, referenced.id, detached.revision)).toEqual({ id: referenced.id });
   expect(await store.get(actor, referenced.id)).toBeNull();
   expect((await store.history(actor, referenced.id))[0]?.operation).toBe("deleteDraft");
+});
+
+test.skipIf(!database)("personal grants follow the account, combine with organizations, and never authorize administration", async () => {
+  if (!database) return;
+  const first = await enterpriseFixture(database.db), other = await enterpriseFixture(database.db);
+  const { identity, scope, actor, cookie, request } = first;
+  const userId = (await identity.activeMember(scope.organizationId, scope.memberId))!.userId;
+  const { token } = await (await request(identity.plugin, `/api/organizations/${other.scope.organizationId}/invitations`, {
+    cookie, body: { email: first.subscriber, role: "member" },
+  })).json();
+  const { id: memberId } = await (await request(identity.plugin, "/api/invitations/accept", {
+    cookie: await first.signInMember(), body: { token },
+  })).json();
+  const second = { organizationId: other.scope.organizationId, memberId };
+  const { plugin, store } = publications.systemPublicationRoutes({ db: database.db, identity, kind: "skill", path: "/api/skills", schema });
+  const draft = await store.create(actor, { key: uniqueKey(), name: "Scoped", definition: { text: "v1" } });
+  const version = await store.publishDraft(actor, draft.id, draft.revision);
+  const grant = async (revision: number, organizationIds: string[] | null, userIds?: string[]) =>
+    request(plugin, `/api/skills/${draft.id}/organizations`, { method: "PATCH", cookie, body: { revision, organizationIds, userIds } });
+  const revision = draft.revision + 1;
+  expect((await grant(revision, [], ["unknown"])).status).toBe(400);
+  const both = await grant(revision, [scope.organizationId], [userId, userId]);
+  expect(await both.json()).toMatchObject({ userIds: [userId], organizationIds: [scope.organizationId] });
+  expect((await grant(revision, [], [])).status).toBe(409);
+  expect(await store.visible(second, version.id)).not.toBeNull();
+  expect(await store.visible(other.scope, version.id)).toBeNull();
+  const forged = { ...other.scope, userId };
+  expect(await store.visible(forged, version.id)).toBeNull();
+  expect((await store.current(second)).find(row => row.resource.id === draft.id)?.resource.userIds).toBeUndefined();
+  expect((await grant(revision + 1, [scope.organizationId], [])).ok).toBe(true);
+  expect(await store.visible(second, version.id)).toBeNull();
+  expect(await store.visible(scope, version.id)).not.toBeNull();
+  expect((await grant(revision + 2, null, [userId])).ok).toBe(true);
+  expect((await grant(revision + 3, [])).ok).toBe(true);
+  expect(await store.visible(second, version.id)).not.toBeNull();
+  expect(await store.visible(other.scope, version.id)).toBeNull();
+  expect((await store.history(actor, draft.id))[0]?.details).toMatchObject({ organizationIds: [], userIds: [userId] });
+  expect((await request(plugin, "/api/skills", { cookie: await first.signInMember() })).status).toBe(403);
+  expect((await grant(revision + 4, [], [])).ok).toBe(true);
+  expect(await store.visible(scope, version.id)).toBeNull();
+  expect(await store.authorizedVersions(second, [version.id])).toEqual([]);
+});
+
+test.skipIf(!database)("read, grant, publish and activation are distinct, including revocation after actor resolution", async () => {
+  if (!database) return;
+  await using isolated = await temporaryDatabase(url!, database.client);
+  const { db } = isolated;
+  const { identity, actor, signInMember, scope, request } = await enterpriseFixture(db);
+  await syncAuthorization(db, { roles: [
+    { key: "platform_admin", name: "Administrator", scope: "platform", permissions: [{ key: "*", scope: "all" }] },
+    { key: "admin", name: "Owner", scope: "organization", permissions: [{ key: "*", scope: "organization" }] },
+    { key: "member", name: "Member", scope: "organization", permissions: [] },
+    { key: "reader", name: "Reader", scope: "platform", permissions: [{ key: "skill.read", scope: "all" }] },
+    { key: "editor", name: "Grant editor", scope: "platform", permissions: [{ key: "skill.grant", scope: "all" }] },
+  ] });
+  const { plugin, store } = publications.systemPublicationRoutes({ db, identity, kind: "skill", path: "/api/skills", schema });
+  const item = await store.create(actor, { key: uniqueKey(), name: "Private", definition: { text: "private" } });
+  const cookie = await signInMember(), member = (await identity.activeMember(scope.organizationId, scope.memberId))!;
+  const call = (path: string, method: string, body?: object) => request(plugin, "/api/skills/" + item.id + path, { method, cookie, body });
+  const grants = { revision: item.revision, organizationIds: null, userIds: [member.userId] };
+  await setUserRole(db, member.userId, "reader");
+  expect((await call("", "GET")).status).toBe(200);
+  expect((await call("/history", "GET")).status).toBe(200);
+  expect((await call("/organizations", "PATCH", grants)).status).toBe(403);
+  expect((await call("/enabled", "PATCH", { revision: item.revision, enabled: false })).status).toBe(403);
+  expect((await call("/publish", "POST", { revision: item.revision })).status).toBe(403);
+  expect((await call("", "DELETE", { revision: item.revision })).status).toBe(403);
+
+  await setUserRole(db, member.userId, "editor");
+  expect((await call("", "GET")).status).toBe(403);
+  expect(await (await call("/organizations", "PATCH", grants)).json()).toEqual({ id: item.id, revision: item.revision + 1 });
+  const stale = (await identity.actor(new Headers({ cookie })))!;
+  await setUserRole(db, member.userId, null);
+  await expect(store.setOrganizations(stale, item.id, [], item.revision + 1, [])).rejects.toMatchObject({ status: 403 });
+  const version = await store.publishDraft(actor, item.id, item.revision + 1);
+  expect(await store.visible(scope, version.id)).toBeNull();
 });

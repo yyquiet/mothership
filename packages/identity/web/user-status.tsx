@@ -18,7 +18,7 @@ export function UserStatusModal({ user, api, onClose }: { user: PlatformUser; ap
     <Typography.Paragraph>{user.active
       ? "停用后立即撤销所有登录会话，拒绝登录和全部组织的运行时访问，并请求停止所有工作台。工作台数据、组织成员状态和模型预算保留。"
       : "恢复后需要重新登录。原先停用的组织、成员及暂停的模型预算继续保留原状态；工作台需手动启动。"}</Typography.Paragraph>
-    {user.active && user.platformAdmin && <Alert type="warning" showIcon title="该用户是系统管理员，停用后将同时失去平台管理访问。"/>}
+    {user.active && user.role && <Alert type="warning" showIcon title="停用后将同时失去平台角色授予的访问权限。"/>}
     {mutation.error && <Alert type="error" showIcon title="操作未成功" description={mutation.error.message}/>}
   </Modal>;
 }

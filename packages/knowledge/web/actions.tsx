@@ -48,8 +48,8 @@ export function KnowledgeActionDialog({ api, entry: openedEntry, action, onClose
       {reloadError && <Alert type="error" title={reloadError}/>}
       <Typography.Paragraph>{action === "unlink"
         ? "撤销平台访问并清理本地关联。WeKnora 中的知识库、配置和资料全部保留，不删除上游库；重新关联后需要重新启用和授权。"
-        : action === "disable" ? "获授权组织将无法继续检索或读取原文。资料、配置和组织授权保留；恢复后按当前授权重新可用。"
-          : "只启用平台访问，不自动授权组织。实际检索仍须满足当前组织授权、上游可用和资料就绪条件。"}</Typography.Paragraph>
+        : action === "disable" ? "获授权组织将无法继续检索或读取原文。资料、配置和使用授权保留；恢复后按当前授权重新可用。"
+          : "只启用平台访问，不自动授权组织。实际检索仍须满足当前使用授权、上游可用和资料就绪条件。"}</Typography.Paragraph>
       {entry.maintenance && <Alert type="warning" showIcon title="知识库仍在维护中" description={action === "unlink" ? "请先在操作记录核实恢复，不能通过解除关联跳过维护屏障；仍可停用或收窄授权。" : "启用访问不会绕过维护期间的检索限制。"}/>}
       <div><Typography.Text strong>引用此知识库的资源</Typography.Text>
         {references.isPending ? <Spin/> : references.error ? <Alert type="error" title={references.error.message}

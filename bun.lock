@@ -19,6 +19,7 @@
       "dependencies": {
         "@elysiajs/openapi": "1.4.15",
         "@mothership/agents": "workspace:*",
+        "@mothership/authorization": "workspace:*",
         "@mothership/dsh-integration": "workspace:*",
         "@mothership/identity": "workspace:*",
         "@mothership/knowledge": "workspace:*",
@@ -52,6 +53,7 @@
     "packages/agents": {
       "name": "@mothership/agents",
       "dependencies": {
+        "@mothership/authorization": "workspace:*",
         "@mothership/publications": "workspace:*",
         "@mothership/ui": "workspace:*",
         "elysia": "1.4.28",
@@ -61,6 +63,13 @@
         "@tanstack/react-query": "^5",
         "antd": "^6",
         "react": "^19",
+      },
+    },
+    "packages/authorization": {
+      "name": "@mothership/authorization",
+      "dependencies": {
+        "@mothership/identity": "workspace:*",
+        "drizzle-orm": "0.45.2",
       },
     },
     "packages/dsh-integration": {
@@ -85,6 +94,7 @@
     "packages/identity": {
       "name": "@mothership/identity",
       "dependencies": {
+        "@mothership/authorization": "workspace:*",
         "@mothership/ui": "workspace:*",
         "better-auth": "1.6.11",
         "drizzle-orm": "0.45.2",
@@ -100,6 +110,7 @@
       "name": "@mothership/knowledge",
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.32.2",
+        "@mothership/authorization": "workspace:*",
         "@mothership/identity": "workspace:*",
         "@mothership/publications": "workspace:*",
         "@mothership/ui": "workspace:*",
@@ -120,6 +131,7 @@
       "name": "@mothership/mcp",
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.32.2",
+        "@mothership/authorization": "workspace:*",
         "@mothership/identity": "workspace:*",
         "@mothership/publications": "workspace:*",
         "@mothership/sandboxes": "workspace:*",
@@ -139,6 +151,7 @@
     "packages/models": {
       "name": "@mothership/models",
       "dependencies": {
+        "@mothership/authorization": "workspace:*",
         "@mothership/identity": "workspace:*",
         "@mothership/publications": "workspace:*",
         "@mothership/ui": "workspace:*",
@@ -160,6 +173,7 @@
     "packages/plugins": {
       "name": "@mothership/plugins",
       "dependencies": {
+        "@mothership/authorization": "workspace:*",
         "@mothership/oss": "workspace:*",
         "@mothership/publications": "workspace:*",
         "@mothership/ui": "workspace:*",
@@ -186,6 +200,7 @@
     "packages/publications": {
       "name": "@mothership/publications",
       "dependencies": {
+        "@mothership/authorization": "workspace:*",
         "@mothership/identity": "workspace:*",
         "@mothership/ui": "workspace:*",
         "drizzle-orm": "0.45.2",
@@ -200,6 +215,7 @@
     "packages/sandboxes": {
       "name": "@mothership/sandboxes",
       "dependencies": {
+        "@mothership/authorization": "workspace:*",
         "@mothership/identity": "workspace:*",
         "@mothership/ui": "workspace:*",
         "drizzle-orm": "0.45.2",
@@ -215,6 +231,7 @@
     "packages/skills": {
       "name": "@mothership/skills",
       "dependencies": {
+        "@mothership/authorization": "workspace:*",
         "@mothership/identity": "workspace:*",
         "@mothership/publications": "workspace:*",
         "@mothership/ui": "workspace:*",
@@ -247,6 +264,7 @@
     "packages/workbenches": {
       "name": "@mothership/workbenches",
       "dependencies": {
+        "@mothership/authorization": "workspace:*",
         "@mothership/identity": "workspace:*",
         "@mothership/sandboxes": "workspace:*",
         "drizzle-orm": "0.45.2",
@@ -405,6 +423,8 @@
     "@mothership/agents": ["@mothership/agents@workspace:packages/agents"],
 
     "@mothership/app": ["@mothership/app@workspace:app"],
+
+    "@mothership/authorization": ["@mothership/authorization@workspace:packages/authorization"],
 
     "@mothership/dsh-integration": ["@mothership/dsh-integration@workspace:packages/dsh-integration"],
 

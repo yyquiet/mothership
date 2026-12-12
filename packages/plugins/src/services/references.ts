@@ -1,14 +1,16 @@
 import {
   organizationImpact,
+  type PublicationScope,
   type SystemPublicationContext,
   type SystemPublicationDependencies,
 } from "@mothership/publications";
+import { can } from "@mothership/authorization";
 import type { PluginReferenceFields, ResourceImpactProposal } from "@mothership/publications/contracts";
 import type { PluginDefinition, PluginDependency } from "../../contracts";
 import type { publicationStore } from "./publication-store";
 import type { PluginDependencies } from "./dependencies";
 type Context = SystemPublicationContext<PluginDefinition>;
-type Ref = PluginReferenceFields & { dependencyVersionIds: string[]; organizationIds: string[] | null };
+type Ref = PluginReferenceFields & PublicationScope & { dependencyVersionIds: string[] };
 /** Administrators can inspect immutable plugin pins without granting access or revealing package bytes. */
 export function pluginReferences(
   store: ReturnType<typeof publicationStore>,
@@ -22,9 +24,10 @@ export function pluginReferences(
   ) {
     const targets = new Set(ids),
       refs: Ref[] = [];
+    if (!can(actor, "plugin.read")) return refs;
     for (const entry of await store.list(actor, connection))
       for (const version of entry.versions) {
-        if (activeKind && (!entry.enabled || version.withdrawnAt || entry.organizationIds?.length === 0)) continue;
+        if (activeKind && (!entry.enabled || version.withdrawnAt || (entry.organizationIds?.length === 0 && !entry.userIds?.length))) continue;
         const matched = version.definition.dependencies.filter(
           (d) => (!activeKind || d.kind === activeKind) && targets.has(d.versionId),
         );
@@ -36,6 +39,7 @@ export function pluginReferences(
             versionId: version.id,
             versionNumber: version.number,
             organizationIds: entry.organizationIds,
+            ...(entry.userIds?.length && { userIds: entry.userIds }),
             dependencyVersionIds: matched.map((d) => d.versionId),
           });
       }
@@ -57,15 +61,15 @@ export function pluginReferences(
       if (!proposal.organizationIds || !refs.length) return [];
       if (!options.sources) throw new Error("Dependency catalog unavailable");
       const source = options.sources[kind];
-      const previous = new Map(
+      const previous = new Map<string, PublicationScope>(
         await Promise.all(
           [...new Set(refs.flatMap((ref) => ref.dependencyVersionIds))].map(async (id) => {
             if (source.grantScope) {
               const scope = await source.grantScope(actor, id, connection);
-              return [id, scope === undefined ? [] : scope] as const;
+              return [id, scope ?? { organizationIds: [] }] as const;
             }
             const row = await source.publishedVersion(id, connection);
-            return [id, row ? row.resource.organizationIds : []] as const;
+            return [id, row?.resource ?? { organizationIds: [] }] as const;
           }),
         ),
       );
@@ -76,6 +80,7 @@ export function pluginReferences(
         async () =>
           (await options.identity.directory?.organizations(actor))?.filter((row) => row.active).map((row) => row.id) ??
           [],
+        proposal.userIds,
       );
     },
   };

@@ -1,4 +1,4 @@
-import { WorkDrawer } from "@mothership/ui";
+import { usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Descriptions, Dropdown, Grid, Select, Space, Table, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -28,11 +28,12 @@ function Runtime({ version, current, report, sessions, busy, onCheck, onStop, pi
   version: Version; current: boolean; report?: McpTestReport | null; sessions?: number; busy: boolean;
   onCheck: () => void; onStop: () => void; picker: React.ReactNode;
 }) {
+  const permissions = usePermissions();
   const stdio = version.definition.transport === "stdio";
   return <div className="ms-mcp-stack">
     <Alert type="info" showIcon title="运行会话按组织、工作台和 MCP 版本隔离。每个 stdio 会话使用独立的平台工具沙盒。"/>
-    <Space wrap>{picker}<Button onClick={onCheck} loading={busy} disabled={version.definition.transport === "unconfigured"}>{stdio ? "启动诊断 / 重新连接" : "检查连接"}</Button>
-      <Button disabled={!sessions} onClick={onStop}>结束此版本运行会话</Button></Space>
+    <Space wrap>{picker}{permissions["mcp.test"] && <Button onClick={onCheck} loading={busy} disabled={version.definition.transport === "unconfigured"}>{stdio ? "启动诊断 / 重新连接" : "检查连接"}</Button>}
+      {permissions["mcp.enable"] && <Button disabled={!sessions} onClick={onStop}>结束此版本运行会话</Button>}</Space>
     <div className="ms-resource-summary"><div>发布<strong>{version.withdrawnAt ? "已撤回" : current ? "当前发布" : "历史版本"} v{version.number}</strong></div>
       <div>运行<strong>{runtimeLabel(busy ? "running" : report?.state, sessions)}</strong></div><div>当前会话<strong>{sessions ?? "—"}</strong></div></div>
     <Descriptions column={1} items={[
@@ -52,6 +53,7 @@ function Runtime({ version, current, report, sessions, busy, onCheck, onStop, pi
 export function McpDetail({ api, entry, previewDraft, generation, close, edit, grant, open = true }: { api: Api; entry: McpEntry; previewDraft: boolean; generation: number;
   open?: boolean; close: () => void; edit: () => void; grant: () => void;
 }) {
+  const permissions = usePermissions();
   const client = useQueryClient();
   const screens = Grid.useBreakpoint();
   const current = currentMcpVersion(entry);
@@ -104,8 +106,8 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
   return <SystemResourceDrawer open={open && !history && !toolOpen} title={draft?.name ?? version?.name ?? entry.name} subtitle={(config && "description" in config && config.description) || entry.key}
     status={<Space wrap><Tag color={draft ? "warning" : version?.withdrawnAt ? "error" : "success"}>{versionName}{version?.withdrawnAt ? " · 已撤回" : ""}</Tag>
       {!entry.enabled && <Tag>已停用</Tag>}</Space>}
-    actions={<Space wrap><Button onClick={edit}>编辑配置</Button><Button loading={busy} disabled={version?.definition.transport === "unconfigured"} onClick={checkVersion}>检查连接</Button>
-      <Dropdown trigger={["click"]} menu={{ items: [{ key: "toggle", label: entry.enabled ? "停用资源" : "启用资源" }, { key: "delete", label: "删除 MCP", danger: true }, { key: "history", label: "操作记录" }], onClick: ({ key }) => {
+    actions={<Space wrap>{permissions["mcp.write"] && <Button onClick={edit}>编辑配置</Button>}{permissions["mcp.test"] && <Button loading={busy} disabled={version?.definition.transport === "unconfigured"} onClick={checkVersion}>检查连接</Button>}
+      <Dropdown trigger={["click"]} menu={{ items: [...(permissions["mcp.enable"] ? [{ key: "toggle", label: entry.enabled ? "停用资源" : "启用资源" }] : []), ...(permissions["mcp.write"] ? [{ key: "delete", label: "删除 MCP", danger: true }] : []), { key: "history", label: "操作记录" }], onClick: ({ key }) => {
         if (key === "history") setHistory(true);
         else if (key === "delete" || key === "toggle") ask(mcpLifecycleConfirmation(entry, key));
       } }}><Button>更多</Button></Dropdown></Space>} onClose={close}>
@@ -139,25 +141,25 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
             <TableDateTime value={row.version.publishedAt}/></div> : "尚未发布" },
           { title: "操作", width: screens.sm ? 220 : 116, fixed: "right", render: (_, row) => <Space wrap size={8}>
             <Button type="link" onClick={() => { select(row.id); setTab("config"); }}>查看内容</Button>
-            {row.version ? <><Button type="link" disabled={!!row.version.withdrawnAt || row.version.definition.transport === "unconfigured"} onClick={() => ask({
+            {row.version ? <>{permissions["mcp.write"] && <Button type="link" disabled={!!row.version.withdrawnAt || row.version.definition.transport === "unconfigured"} onClick={() => ask({
               title: `复制 v${row.version!.number} 为草稿`, text: "复制后必须重新测试。已更换或移除的历史私密值需要重新填写。", copy: true,
-              url: resource + "/versions/" + row.id + "/copy-draft", method: "POST" })}>复制为草稿</Button>
-              <Button type="link" danger={!row.version.withdrawnAt} onClick={() => { const restored = !!row.version!.withdrawnAt;
+              url: resource + "/versions/" + row.id + "/copy-draft", method: "POST" })}>复制为草稿</Button>}
+              {permissions["mcp.publish"] && <Button type="link" danger={!row.version.withdrawnAt} onClick={() => { const restored = !!row.version!.withdrawnAt;
                 ask({ title: (restored ? "恢复" : "撤回") + " v" + row.version!.number, text: restored ? "恢复此版本的可用性，不切换当前发布或更换凭据。" : "成员将无法继续使用此版本。",
                   proposal: restored ? undefined : { withdrawnVersionId: row.id }, url: resource + "/versions/" + row.id + (restored ? "/restore" : ""), method: restored ? "POST" : "DELETE" }); }}>
-                {row.version.withdrawnAt ? "恢复版本" : "撤回版本"}</Button></> : <>
-              <Button type="link" onClick={() => ask({ title: "检查并发布 MCP", publish: true, text: "确认候选修订、组织授权和发布影响。", url: resource + "/publish", method: "POST" })}>检查并发布</Button>
-              <Button type="link" danger onClick={() => ask({ title: entry.versions.length ? "丢弃草稿" : "删除未发布资源", remove: true,
+                {row.version.withdrawnAt ? "恢复版本" : "撤回版本"}</Button>}</> : <>
+              {permissions["mcp.publish"] && <Button type="link" onClick={() => ask({ title: "检查并发布 MCP", publish: true, text: "确认候选修订、使用授权和发布影响。", url: resource + "/publish", method: "POST" })}>检查并发布</Button>}
+              {permissions["mcp.write"] && <Button type="link" danger onClick={() => ask({ title: entry.versions.length ? "丢弃草稿" : "删除未发布资源", remove: true,
                 deleteResource: !entry.versions.length,
                 text: entry.versions.length ? "丢弃本次候选配置，保留发布版本。" : "删除此资源、候选配置及服务凭据，并结束连接测试；此操作无法恢复。",
                 url: resource + (entry.versions.length ? "/draft" : ""), method: "DELETE" })}>
-                {entry.versions.length ? "丢弃草稿" : "删除未发布资源"}</Button></>}</Space> },
+                {entry.versions.length ? "丢弃草稿" : "删除未发布资源"}</Button>}</>}</Space> },
         ]}/><Typography.Title level={5}>版本引用</Typography.Title>{refView}</div> },
       { key: "access", label: "授权与引用", children: <div className="ms-mcp-stack"><Descriptions column={1} items={[
-        { key: "scope", label: "组织授权", children: <Space wrap><OrganizationScope api={api} organizationIds={entry.organizationIds}/><Button type="link" onClick={grant}>修改授权</Button></Space> },
+        { key: "scope", label: "使用授权", children: <Space wrap><OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/>{permissions["mcp.grant"] && <Button type="link" onClick={grant}>修改授权</Button>}</Space> },
         { key: "policy", label: "默认规则", children: "新资源默认无授权。全部组织包含以后新增的启用组织。" },
         { key: "state", label: "资源状态", children: <Tag color={entry.enabled ? "success" : "default"}>{entry.enabled ? "已启用" : "已停用"}</Tag> },
-        { key: "impact", label: "撤权影响", children: "收窄授权前会列出失权组织和受影响的固定引用。" },
+        { key: "impact", label: "撤权影响", children: "收窄授权前会列出受影响的组织、用户和受影响的固定引用。" },
       ]}/><Typography.Title level={5}>当前引用{refs.data ? " · " + refs.data.length : ""}</Typography.Title>{refView}</div> },
     ]}/>
     {action && <McpActionDialog api={api} entry={entry} action={action}

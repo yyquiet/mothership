@@ -1,4 +1,5 @@
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { grantedTo, grantScope, readGrants, type GrantScope } from "@mothership/authorization/acl";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { systemPublicationEvent as event, systemResource as resource, systemVersion as version } from "../../db/schema";
 import type { SystemPublication, SystemResource, SystemResourceEntry, SystemResourceKind, SystemVersion } from "../../contracts";
@@ -6,15 +7,12 @@ import type { SystemPublication, SystemResource, SystemResourceEntry, SystemReso
 type ResourceRow = typeof resource.$inferSelect;
 const enabledResource = and(isNull(resource.deletedAt), eq(resource.enabled, true));
 const availableVersion = and(enabledResource, isNull(version.withdrawnAt));
-const grantedTo = (organizationId: string) => or(isNull(resource.organizationIds),
-  sql`${resource.organizationIds} @> ${JSON.stringify([organizationId])}::jsonb`);
-
-function publicResource(row: ResourceRow): SystemResource<Date> {
-  const { id, kind, key, name, enabled, organizationIds, revision, currentVersionId, updatedAt } = row;
-  return { id, kind, key, name, enabled, organizationIds, revision, currentVersionId, updatedAt };
+function publicResource(row: ResourceRow, scope?: GrantScope): SystemResource<Date> {
+  const { id, kind, key, name, enabled, revision, currentVersionId, updatedAt } = row;
+  return { id, kind, key, name, enabled, revision, currentVersionId, updatedAt, ...(scope ?? { organizationIds: [] }) };
 }
 
-/** Stores platform resources separately from the legacy organization-owned model catalog. */
+/** Stores platform resources, their immutable versions and publication history. */
 export function createSystemPublicationRepository<Draft, Definition>(db: PostgresJsDatabase, kind: SystemResourceKind) {
   const matches = (id?: string, includeDeleted = false) => and(eq(resource.kind, kind), includeDeleted ? undefined : isNull(resource.deletedAt), id === undefined ? undefined : eq(resource.id, id));
   const typed = (row: typeof version.$inferSelect) => row as SystemVersion<Definition, Date>;
@@ -22,11 +20,12 @@ export function createSystemPublicationRepository<Draft, Definition>(db: Postgre
     async entries(id?: string, includeDeleted = false): Promise<SystemResourceEntry<Draft, Definition, Date>[]> {
       const rows = await db.select({ resource, version }).from(resource).leftJoin(version, eq(resource.id, version.resourceId))
         .where(matches(id, includeDeleted)).orderBy(asc(resource.key), asc(resource.id), desc(version.number));
+      const grants = await readGrants(db, kind, [...new Set(rows.map(row => row.resource.id))]);
       const entries = new Map<string, SystemResourceEntry<Draft, Definition, Date>>();
       for (const row of rows) {
         let entry = entries.get(row.resource.id);
         if (!entry) {
-          entry = { ...publicResource(row.resource), draft: row.resource.draft as SystemResourceEntry<Draft, Definition, Date>["draft"], versions: [] };
+          entry = { ...publicResource(row.resource, grants.get(row.resource.id) ?? grantScope()), draft: row.resource.draft as SystemResourceEntry<Draft, Definition, Date>["draft"], versions: [] };
           entries.set(entry.id, entry);
         }
         if (row.version) entry.versions.push(typed(row.version));
@@ -64,25 +63,28 @@ export function createSystemPublicationRepository<Draft, Definition>(db: Postgre
         .where(and(matches(undefined, true), eq(version.id, versionId)));
       return row?.resourceId;
     },
-    async published({ resourceId, versionId, current, organizationId, includeWithdrawn }: {
-      resourceId?: string; versionId?: string; current?: boolean; organizationId?: string; includeWithdrawn?: boolean;
+    async published({ resourceId, versionId, current, organizationId, userId, includeWithdrawn }: {
+      resourceId?: string; versionId?: string; current?: boolean; organizationId?: string; userId?: string; includeWithdrawn?: boolean;
     }): Promise<SystemPublication<Definition, Date>[]> {
       const rows = await db.select({ resource, version }).from(resource).innerJoin(version, eq(resource.id, version.resourceId))
         .where(and(matches(resourceId, true), includeWithdrawn ? enabledResource : availableVersion,
           versionId === undefined ? undefined : eq(version.id, versionId),
           current ? eq(version.id, resource.currentVersionId) : undefined,
-          organizationId === undefined ? undefined : grantedTo(organizationId)))
+          organizationId === undefined ? undefined : grantedTo(kind, resource.id, organizationId, userId)))
         .orderBy(asc(resource.key), asc(resource.id), desc(version.number));
-      return rows.map((row) => ({ resource: publicResource(row.resource), version: typed(row.version) }));
+      // Member projections deliberately omit recipient lists, even for a grant to that member.
+      const grants = organizationId === undefined
+        ? await readGrants(db, kind, [...new Set(rows.map(row => row.resource.id))]) : undefined;
+      return rows.map((row) => ({ resource: publicResource(row.resource, grants?.get(row.resource.id)), version: typed(row.version) }));
     },
   };
 }
 
 /** Reads authorization metadata for a mixed set of system versions in one database snapshot. */
-export async function readAuthorizedSystemVersions(db: PostgresJsDatabase, organizationId: string, versionIds: readonly string[]) {
+export async function readAuthorizedSystemVersions(db: PostgresJsDatabase, organizationId: string, userId: string, versionIds: readonly string[]) {
   return db.select({ versionId: version.id, resourceId: resource.id, kind: resource.kind, currentVersionId: resource.currentVersionId })
     .from(version).innerJoin(resource, eq(version.resourceId, resource.id))
-    .where(and(inArray(version.id, versionIds), availableVersion, grantedTo(organizationId)));
+    .where(and(inArray(version.id, versionIds), availableVersion, grantedTo(resource.kind, resource.id, organizationId, userId)));
 }
 
 /** Serializes policy checks and mutations across all system kinds, including dependency changes. */

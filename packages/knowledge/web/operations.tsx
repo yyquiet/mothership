@@ -1,7 +1,7 @@
 import { Alert, Button, Checkbox, Descriptions, Empty, Form, Input, Modal, Radio, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { TableDateTime, usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
+import { usePermissions, TableDateTime, usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeEntry, KnowledgeOperation } from "../contracts";
 import type { NativeAction } from "./presentation";
 import { canResolveOperation, knowledgePath, resolutionPayload } from "./view";
@@ -16,13 +16,14 @@ const statusNames: Record<string, string> = { started: "执行已开始 · 待�
 export function KnowledgeOperations({ api, resourceId, configured, onNative, nativeDisabled }: {
   api: BrowserApi; resourceId: string; configured: boolean; onNative: NativeAction; nativeDisabled: boolean;
 }) {
+  const permissions = usePermissions();
   const [selected, setSelected] = useState<KnowledgeOperation>();
   const operations = useQuery({ queryKey: [knowledgePath, resourceId, "operations"],
     queryFn: () => api<{ items: KnowledgeOperation[] }>(`${knowledgePath}/${resourceId}/operations`),
     refetchInterval: query => query.state.data?.items.some(item => canResolveOperation(item.status) || item.status === "abandoning") ? 3000 : false });
   return <Space orientation="vertical" size={16} className="ms-full-width">
     <div className="knowledge-section-heading"><Typography.Title level={5}>资料操作与恢复</Typography.Title>
-      <Space wrap><Button disabled={nativeDisabled} onClick={() => onNative(resourceId)}>去 WeKnora 核实 ↗</Button>
+      <Space wrap>{permissions["knowledge.native"] && <Button disabled={nativeDisabled} onClick={() => onNative(resourceId)}>去 WeKnora 核实 ↗</Button>}
         <Button loading={operations.isFetching} onClick={() => void operations.refetch()}>刷新任务</Button></Space></div>
     <Typography.Paragraph type="secondary">显示平台任务的真实结果。未知或中断的写入需先到 WeKnora 核实；核实操作仍由服务端检查，不能跳过维护。</Typography.Paragraph>
     {operations.error && <Alert type="error" showIcon title={operations.error.message} action={<Button onClick={() => void operations.refetch()}>重试读取</Button>}/>}
@@ -36,7 +37,7 @@ export function KnowledgeOperations({ api, resourceId, configured, onNative, nat
         </div> },
         { title: "更新时间", width: 125, render: (_, operation) => <TableDateTime value={operation.updatedAt}/> },
         { title: "操作", width: 115, fixed: "right", render: (_, operation) => <Space size={8} wrap>
-          {canResolveOperation(operation.status) ? <Button type="link" disabled={!configured} onClick={() => setSelected(operation)}>核实恢复</Button> : "—"}
+          {canResolveOperation(operation.status) ? permissions["knowledge.write"] && <Button type="link" disabled={!configured} onClick={() => setSelected(operation)}>核实恢复</Button> : "—"}
         </Space> },
       ]}/>
     {selected && <ResolveOperationDialog key={selected.id} api={api} resourceId={resourceId} operation={selected} configured={configured}
@@ -48,6 +49,7 @@ export function KnowledgeOperations({ api, resourceId, configured, onNative, nat
 function ResolveOperationDialog({ api, resourceId, operation: openedOperation, configured, onClose, onNative, nativeDisabled }: {
   api: BrowserApi; resourceId: string; operation: KnowledgeOperation; configured: boolean; onClose: () => void; onNative: NativeAction; nativeDisabled: boolean;
 }) {
+  const permissions = usePermissions();
   const client = useQueryClient();
   const [operation, setOperation] = useState(openedOperation);
   const [decision, setDecision] = useState<"verified" | "abandon">();
@@ -85,7 +87,7 @@ function ResolveOperationDialog({ api, resourceId, operation: openedOperation, c
     <Space orientation="vertical" size={16} className="ms-full-width">
       <Alert type="warning" showIcon title="先去 WeKnora 核实，再提交明确决定"
         description="不得猜测资料 ID。仍在处理、归属不符或证据不足时，服务端会拒绝恢复并保留维护屏障；这不会强制将未知操作标成成功。"/>
-      <Button disabled={nativeDisabled || busy} onClick={() => onNative(resourceId)}>在 WeKnora 核实 ↗</Button>
+      {permissions["knowledge.native"] && <Button disabled={nativeDisabled || busy} onClick={() => onNative(resourceId)}>在 WeKnora 核实 ↗</Button>}
       <Descriptions size="small" column={1} items={[
         { key: "operation", label: "任务", children: <span className="knowledge-break">{operationNames[operation.kind] ?? operation.kind} · {operation.id}</span> },
         { key: "status", label: "当前状态", children: statusNames[operation.status] ?? operation.status },

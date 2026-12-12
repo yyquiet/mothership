@@ -56,6 +56,8 @@ export type PluginDefinition = {
 };
 /** Frozen author submission; first publication has no resourceId yet. */
 export type PluginSubmission = {
+  /** Admin preview only, recomputed from current dependency policy. */
+  dependencyWarnings?: string[];
   id: string;
   resourceId: string | null;
   artifactId: string;

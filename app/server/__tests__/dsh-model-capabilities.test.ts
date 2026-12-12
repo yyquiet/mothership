@@ -1,3 +1,4 @@
+import { replaceGrants } from "@mothership/authorization/acl";
 import { afterAll, expect, test } from "bun:test";
 import { createModelsModule } from "@mothership/models";
 import { createDshIntegration } from "@mothership/dsh-integration";
@@ -17,11 +18,12 @@ test.skipIf(!database)("DSH image capability comes from the active model config,
     contextWindow: 65536, inputCostPerMillion: 1, outputCostPerMillion: 3, supportsTools: true, supportsImages: true };
   const records = [true, false].map((supportsImages, index) => ({
     id: crypto.randomUUID(), name: `Model ${index}`, alias: `gateway-${index}`, enabled: true,
-    organizationIds: [fixture.scope.organizationId], revision: 4, activeRevision: 3,
+    revision: 4, activeRevision: 3,
     config: { ...config, contextWindow: 131072, supportsImages: !supportsImages },
     activeConfig: { ...config, supportsImages }, apiKey: "unused-candidate-key", activeApiKey: "unused-active-key",
   }));
   await isolated.db.insert(gatewayModel).values(records);
+  for (const row of records) await replaceGrants(isolated.db, "model", row.id, { organizationIds: [fixture.scope.organizationId], userIds: [] });
   const models = createModelsModule({ db: isolated.db, identity: fixture.identity, access: async () => null, gateway: null,
     management: { secret: "capability-fixture-secret", directory: fixture.identity.directory,
       runtimeReference: () => null, runtimeScope: async () => null },

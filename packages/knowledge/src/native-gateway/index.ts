@@ -1,3 +1,4 @@
+import { can } from "@mothership/authorization";
 import { Elysia } from "elysia";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Actor } from "@mothership/identity";
@@ -33,7 +34,7 @@ export function createKnowledgeNativeGateway(deps: KnowledgeNativeGatewayDepende
   const browserStatus = async (request: Request) => {
     try {
       const actor = await deps.identity.actor(new Headers({ Cookie: request.headers.get("cookie") ?? "" }));
-      return !actor ? 401 : actor.platformAdmin ? 204 : 403;
+      return !actor ? 401 : can(actor, "knowledge.native") ? 204 : 403;
     } catch { return 503; }
   };
   return new Elysia({ name: "mothership.knowledge-native-gateway" })

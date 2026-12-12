@@ -84,15 +84,13 @@ export function runtimeOrigin(key: "MOTHERSHIP_RESOURCE_ORIGIN" | "MOTHERSHIP_DS
 
 /** Reads the private LiteLLM management connection; the system catalog is persisted by models. */
 export function modelGatewayConfig() {
-  const { LITELLM_URL, LITELLM_API_KEY, LITELLM_MODELS } = process.env;
-  if (!LITELLM_URL && !LITELLM_API_KEY && !LITELLM_MODELS) return null;
+  const { LITELLM_URL, LITELLM_API_KEY } = process.env;
+  if (!LITELLM_URL && !LITELLM_API_KEY) return null;
   if (!LITELLM_URL || !LITELLM_API_KEY) throw new Error("LiteLLM URL and management key must be configured together");
   const baseURL = new URL(LITELLM_URL.endsWith("/") ? LITELLM_URL : LITELLM_URL + "/");
   if (!["https:", "http:"].includes(baseURL.protocol) || baseURL.username || baseURL.password || baseURL.search || baseURL.hash)
     throw new Error("Invalid LITELLM_URL");
-  const aliases = new Set((LITELLM_MODELS ?? "").split(",").map((value) => value.trim()).filter(Boolean));
-  if ([...aliases].some((value) => !/^[A-Za-z0-9_.:/-]{1,150}$/.test(value))) throw new Error("Invalid LITELLM_MODELS");
-  return { baseURL, key: LITELLM_API_KEY, aliases };
+  return { baseURL, key: LITELLM_API_KEY };
 }
 
 /** Reads the optional external knowledge service without contacting it during platform startup. */

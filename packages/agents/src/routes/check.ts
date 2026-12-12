@@ -36,6 +36,7 @@ export function createAgentCheckRoutes({ db, identity, dependencyImpact, depende
       if (body.withdrawnVersionId && !entry.versions.some(v => v.id === body.withdrawnVersionId)) throw new PublicationError(404,"Version not found");
       return dependencyImpact?.(actor, entry.versions.filter(v => !v.withdrawnAt).map(v => v.id), body) ?? [];
     }, { params, body: t.Object({ revision: t.Integer({minimum:1}), enabled: t.Optional(t.Boolean()),
+      userIds: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 256 }), { maxItems: 10_000 })),
       organizationIds: t.Optional(t.Nullable(t.Array(uuid, {maxItems:10000}))), withdrawnVersionId: t.Optional(uuid) }) })
     .get(path + "/:id/publish-check", async ({ params: { id }, request }) => {
       const { actor, entry } = await read(request, id);

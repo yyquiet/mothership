@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { createManifestService } from "../services/manifest";
 
 const scope = { organizationId: "organization", memberId: "member" };
-const row = (id: string, versionId = id) => ({ resource: { id, key: id, name: id, kind: "skill" as const,
-  organizationId: scope.organizationId, audience: null, enabled: true, organizationIds: null, revision: 1,
+const row = <K extends string>(id: K, versionId: string = id) => ({ resource: { id, key: id, name: id, kind: id,
+  organizationId: scope.organizationId, enabled: true, organizationIds: null, revision: 1,
   currentVersionId: versionId, updatedAt: new Date() },
   version: { id: versionId, resourceId: id, name: id, number: 1, notes: null, publishedAt: new Date(), withdrawnAt: null,
     definition: { alias: id, contextWindow: 1024 } } });

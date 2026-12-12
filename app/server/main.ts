@@ -1,3 +1,4 @@
+import { syncAuthorization } from "@mothership/authorization";
 import { createCloudDshRelease, createDshIntegration, createDshResourcePreferences, createDshResourceViewer } from "@mothership/dsh-integration";
 import { createAgentsModule } from "@mothership/agents";
 import { createMcpModule } from "@mothership/mcp";
@@ -43,6 +44,7 @@ if (releaseDir && (!domain || platformOrigin.protocol !== (workbenchHttp ? "http
 const releases = releaseDir ? await releaseRoutes(releaseDir, platformOrigin.origin) : null;
 let local: ReturnType<typeof createWorkbenchesModule> | null = null;
 let workbench: ReturnType<typeof createWorkbench> | null = null;
+await syncAuthorization(db);
 const identity = createIdentityModule({ db, secret: BETTER_AUTH_SECRET, baseURL: MOTHERSHIP_URL, oidc: knowledgeOidc,
   async memberLifecycle(tx, org, member, action) {
     await planMemberWorkspaces(tx, org, member, action);

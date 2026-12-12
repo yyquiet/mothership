@@ -1,3 +1,4 @@
+import { can, capabilities, type Principal, type RoleDefinition } from "@mothership/authorization";
 import type { createAuthFactory } from "../adapters/better-auth";
 import type { createIdentityRepository, createIdentityTransaction } from "../repositories/identity";
 import { IdentityError, type Actor, type Role } from "../types";
@@ -5,8 +6,16 @@ import { IdentityError, type Actor, type Role } from "../types";
 type Repository = ReturnType<typeof createIdentityRepository>;
 type Invitation = NonNullable<Awaited<ReturnType<Repository["invitation"]>>>;
 type Organization = NonNullable<Awaited<ReturnType<Repository["organization"]>>>;
-type OrganizationAccess = (current: Actor, id: string, admin: boolean) => Promise<Organization>;
-type OrganizationLock = (tx: Repository, id: string, current: Actor) => Promise<Organization>;
+type OrganizationAccess = (current: Actor, id: string, action: string) => Promise<Organization>;
+type OrganizationLock = (tx: Repository, id: string, current: Actor, action: string) => Promise<{ org: Organization; principal: Principal }>;
+
+function requireGlobal(current: Actor, action: string) {
+  if (!can(current, action)) throw new IdentityError(403, "Permission denied");
+}
+
+function withRoleName<T extends { role: string | null }>(entry: T, roles: RoleDefinition[]) {
+  return { ...entry, roleName: roles.find(role => role.key === entry.role && role.scope === "organization")?.name ?? null };
+}
 
 const tokenHash = (token: string) => new Bun.CryptoHasher("sha256").update(token).digest("hex");
 const emailKey = (email: string) => email.trim().toLowerCase();
@@ -26,13 +35,22 @@ function requireAcceptable(inv: Invitation, org: Organization | undefined) {
 
 /** Shares invitation rules between platform administration and the existing tenant endpoints. */
 export function createInvitationService(authFor: ReturnType<typeof createAuthFactory>, repository: Repository,
-  transaction: ReturnType<typeof createIdentityTransaction>, requireOrg: OrganizationAccess, lockOrg: OrganizationLock) {
+  transaction: ReturnType<typeof createIdentityTransaction>, requireOrg: OrganizationAccess, lockOrg: OrganizationLock,
+  lockedActor: (tx: Repository, current: Actor) => Promise<Actor>) {
   /** Creates an invitation while serializing account and duplicate checks for the normalized email. */
-  const create = (current: Actor, organizationId: string | null, rawEmail: string, role: Role | null) =>
+  const create = (current: Actor, organizationId: string | null, rawEmail: string, role: Role | null, global = false) =>
     transaction(async (tx) => {
       // Every flow acquires organization, email, then invitation locks to avoid cross-flow deadlocks.
-      if (organizationId && !(await lockOrg(tx, organizationId, current)).active) {
-        throw new IdentityError(409, "该组织已停用，无法创建邀请。");
+      await tx.lockConfiguration();
+      if (global) requireGlobal(await lockedActor(tx, current), "invitation.create");
+      const catalog = await tx.catalog();
+      if (organizationId) {
+        const { org, principal } = await lockOrg(tx, organizationId, current, "invitation.create");
+        if (!org.active) throw new IdentityError(409, "该组织已停用，无法创建邀请。");
+        if (!catalog.some(entry => entry.key === role && entry.scope === "organization"))
+          throw new IdentityError(400, "Invalid organization role");
+        if (!capabilities(principal, catalog).inviteRoles.some(entry => entry.key === role))
+          throw new IdentityError(403, "Role not assignable");
       }
       const email = emailKey(rawEmail);
       await tx.emailLock(email);
@@ -48,38 +66,41 @@ export function createInvitationService(authFor: ReturnType<typeof createAuthFac
       const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
       const created = await tx.createInvitation({ organizationId, email, role, inviterId: current.userId,
         requiresRegistration: !account, expiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000), tokenHash: tokenHash(token) });
-      return { ...await tx.globalInvitation(created.id), token };
+      return { ...withRoleName((await tx.globalInvitation(created.id))!, catalog), token };
     });
 
   /** Revokes only a pending invitation, with an optional tenant scope imposed by the caller. */
   const revoke = (current: Actor, invitationId: string, organizationId?: string) => transaction(async (tx) => {
+    if (!organizationId) requireGlobal(await lockedActor(tx, current), "invitation.revoke");
     const found = await tx.invitation(invitationId);
     if (!found || (organizationId !== undefined && found.organizationId !== organizationId)) {
       throw new IdentityError(404, "邀请不存在。");
     }
-    if (found.organizationId) await lockOrg(tx, found.organizationId, current);
+    if (found.organizationId) await lockOrg(tx, found.organizationId, current, "invitation.revoke");
     await tx.emailLock(emailKey(found.email));
     const inv = (await tx.lockInvitation(found.id))!;
     requirePending(inv);
-    return tx.revokeInvitation(inv.id);
+    return withRoleName((await tx.revokeInvitation(inv.id))!, await tx.catalog());
   });
 
   return {
     /** Lists global invitation history without token hashes or authentication data. */
-    listGlobalInvitations(current: Actor) {
-      if (!current.platformAdmin) throw new IdentityError(403, "Platform administrator required");
-      return repository.globalInvitations();
+    async listGlobalInvitations(current: Actor) {
+      requireGlobal(current, "invitation.read");
+      const catalog = await repository.catalog();
+      return (await repository.globalInvitations()).map(entry => withRoleName(entry, catalog));
     },
     /** Invites a new account alone, or a new or existing account into one organization. */
     inviteGlobally(current: Actor, input: { email: string; organizationId?: string; role?: Role }) {
-      if (!current.platformAdmin) throw new IdentityError(403, "Platform administrator required");
+      requireGlobal(current, "invitation.create");
       if (!input.organizationId && input.role !== undefined) throw new IdentityError(400, "未指定组织时不能设置组织角色。");
-      return create(current, input.organizationId ?? null, input.email, input.organizationId ? input.role ?? "member" : null);
+      return create(current, input.organizationId ?? null, input.email, input.organizationId ? input.role ?? "member" : null, true);
     },
     /** Retains the tenant-scoped invitation list for organization administrators. */
     async listInvitations(current: Actor, id: string) {
-      await requireOrg(current, id, true);
-      return repository.invitations(id);
+      await requireOrg(current, id, "invitation.read");
+      const catalog = await repository.catalog();
+      return (await repository.invitations(id)).map(entry => withRoleName(entry, catalog));
     },
     /** Uses the same duplicate and account rules as platform invitations. */
     invite(current: Actor, id: string, email: string, role: Role) {
@@ -87,12 +108,12 @@ export function createInvitationService(authFor: ReturnType<typeof createAuthFac
     },
     /** Revokes a pending invitation within the organization administrator's scope. */
     async revokeInvitation(current: Actor, id: string, invitationId: string) {
-      await requireOrg(current, id, true);
+      await requireOrg(current, id, "invitation.revoke");
       return revoke(current, invitationId, id);
     },
     /** Lets platform administrators revoke a pending invitation in any scope. */
     revokeGlobalInvitation(current: Actor, invitationId: string) {
-      if (!current.platformAdmin) throw new IdentityError(403, "Platform administrator required");
+      requireGlobal(current, "invitation.revoke");
       return revoke(current, invitationId);
     },
     /** Reveals only the existing account and membership state to holders of a valid token. */
@@ -103,19 +124,23 @@ export function createInvitationService(authFor: ReturnType<typeof createAuthFac
       requireAcceptable(inv, org);
       const account = await repository.accountByEmail(inv.email);
       const existing = org && account && await repository.membership(org.id, account.id);
-      return { email: inv.email, organization: org ? { id: org.id, name: org.name } : null, role: inv.role,
-        hasAccount: !!account, memberStatus: existing ? existing.member.active ? "active" : "inactive" : null };
+      return withRoleName({ email: inv.email, organization: org ? { id: org.id, name: org.name } : null, role: inv.role,
+        hasAccount: !!account, memberStatus: existing ? existing.member.active ? "active" : "inactive" : null }, await repository.catalog());
     },
     /** Atomically creates an account if needed, joins its optional organization, and consumes the token. */
     accept(current: Actor | null, input: { token: string; name?: string; password?: string }) {
       return transaction(async (tx, connection) => {
         await tx.accountStatusLock();
+        await tx.lockConfiguration();
         const found = await tx.invitationByHash(tokenHash(input.token));
         if (!found) throw new IdentityError(404, "邀请链接无效，请联系管理员。");
         const org = found.organizationId ? await tx.organization(found.organizationId, true) : undefined;
         await tx.emailLock(emailKey(found.email));
         const inv = (await tx.lockInvitation(found.id))!;
         requireAcceptable(inv, org);
+        const catalog = await tx.catalog();
+        if (org && !catalog.some(entry => entry.key === inv.role && entry.scope === "organization"))
+          throw new IdentityError(409, "受邀角色已失效，请联系管理员。");
         const existing = await tx.accountByEmail(inv.email);
         let userId: string;
         if (existing) {
@@ -135,7 +160,7 @@ export function createInvitationService(authFor: ReturnType<typeof createAuthFac
         const joined = org && inv.role ? await tx.join(org.id, userId, inv.role) : undefined;
         if (org && !joined) throw new IdentityError(409, "您已是本组织成员，无需再次加入；如已停用，请联系组织管理员恢复。");
         await tx.consumeInvitation(inv.id);
-        return joined ?? { id: userId };
+        return joined ? withRoleName(joined, catalog) : { id: userId };
       });
     },
   };

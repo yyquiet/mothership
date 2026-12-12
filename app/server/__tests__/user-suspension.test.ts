@@ -1,6 +1,7 @@
+import { roleBindings, setMemberRole } from "@mothership/authorization";
 import { afterAll, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
-import { invitation, member, platformAdmin, session, user } from "@mothership/identity/db";
+import { invitation, member, session, user } from "@mothership/identity/db";
 import { gatewayAccount } from "../../../packages/models/db/schema";
 import { sandbox } from "@mothership/sandboxes/db";
 import { planMemberWorkspaces } from "@mothership/sandboxes";
@@ -113,8 +114,9 @@ test.skipIf(!database)("concurrent administrator suspensions retain an active pl
   const cookie = signIn.headers.getSetCookie().map((line) => line.split(";")[0]).join("; ");
   const results = await Promise.all([f.send(id, false), f.send(f.actor.userId, false, cookie)]);
   expect(results.map((row) => row.status).sort()).toEqual([200, 401]);
-  const activeAdmins = await f.db.select({ id: user.id }).from(platformAdmin).innerJoin(user, eq(platformAdmin.userId, user.id)).where(eq(user.active, true));
-  expect(activeAdmins).toHaveLength(1);
+  const active = await f.db.select({ id: user.id }).from(user).where(eq(user.active, true));
+  const bindings = await roleBindings(f.db, "platform", active.map(account => account.id));
+  expect([...bindings.values()].filter(keys => keys.includes("platform_admin"))).toHaveLength(1);
 });
 
 // Session creation after revocation would make a racing login cookie work again after restore.
@@ -185,8 +187,9 @@ for (const action of ["demote", "disable", "remove"] as const) {
 test.skipIf(!database)("suspending an administrator completes alongside an invitation already holding their organization lock", async () => {
   await using f = await fixture();
   const [administrator] = await f.db.insert(member).values({
-    organizationId: f.scope.organizationId, userId: f.actor.userId, role: "admin",
+    organizationId: f.scope.organizationId, userId: f.actor.userId,
   }).returning();
+  await setMemberRole(f.db, administrator!.id, "admin");
   const email = `suspending-admin-${crypto.randomUUID()}@example.test`;
   const password = "other platform administrator password";
   await f.identity.bootstrapAdmin({ email, name: "Other platform administrator", password });
@@ -232,5 +235,6 @@ test.skipIf(!database)("suspending an administrator completes alongside an invit
   expect((await f.db.select().from(user).where(eq(user.id, f.actor.userId)))[0]!.active).toBe(false);
   expect(await f.db.select().from(session).where(eq(session.userId, f.actor.userId))).toEqual([]);
   expect(await f.db.select().from(invitation).where(eq(invitation.email, invitedEmail))).toHaveLength(1);
-  expect((await f.db.select().from(member).where(eq(member.id, administrator!.id)))[0]).toMatchObject({ active: true, role: "admin" });
+  expect((await f.db.select().from(member).where(eq(member.id, administrator!.id)))[0]).toMatchObject({ active: true });
+  expect((await roleBindings(f.db, "organization", [administrator!.id])).get(administrator!.id)).toEqual(["admin"]);
 });

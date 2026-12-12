@@ -1,27 +1,59 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { gatewayAccount, gatewayAudit, gatewayCredential, gatewayModel, gatewaySettings } from "../../db/schema";
+import { grantedTo, grantScope, readGrants, replaceGrants, type GrantScope } from "@mothership/authorization/acl";
+import { activePlatformPermission, assertGrantUsers } from "@mothership/identity";
+import type { GatewayDirectory } from "../gateway-types";
 import { GatewayError } from "../gateway-types";
 
-export type ModelRow = typeof gatewayModel.$inferSelect;
+export type ModelRecord = typeof gatewayModel.$inferSelect;
+export type ModelRow = ModelRecord & GrantScope;
 export type AccountRow = typeof gatewayAccount.$inferSelect;
 export type CredentialRow = typeof gatewayCredential.$inferSelect;
 
 /** All reads and writes are limited to tables owned by the models package. */
 function createGatewayDataRepository(db: PostgresJsDatabase) {
+  async function withGrants(rows: ModelRecord[]): Promise<ModelRow[]> {
+    const grants = await readGrants(db, "model", rows.map(row => row.id));
+    return rows.map(row => ({ ...row, ...(grants.get(row.id) ?? grantScope()) }));
+  }
+  async function saveGrants(id: string, scope: GrantScope) {
+    await assertGrantUsers(db, scope.userIds);
+    await replaceGrants(db, "model", id, scope);
+  }
   return {
-    models: (includeDeleted = false) => db.select().from(gatewayModel).where(includeDeleted ? undefined : isNull(gatewayModel.deletedAt)).orderBy(gatewayModel.createdAt),
-    async model(id: string): Promise<ModelRow | null> { return (await db.select().from(gatewayModel).where(eq(gatewayModel.id, id)))[0] ?? null; },
-    async byAlias(alias: string): Promise<ModelRow | null> { return (await db.select().from(gatewayModel).where(and(eq(gatewayModel.alias, alias), isNull(gatewayModel.deletedAt))))[0] ?? null; },
-    async addModel(input: typeof gatewayModel.$inferInsert) {
+    async authorize(userId: string, actions: string[]) {
+      for (const action of actions) {
+        if (!await activePlatformPermission(db, userId, action)) throw new GatewayError(403, "无权执行该模型操作。");
+      }
+    },
+    activeMember: (directory: GatewayDirectory, scope: { organizationId: string; memberId: string }) => directory.member(scope, db),
+    async models(includeDeleted = false) {
+      return withGrants(await db.select().from(gatewayModel)
+        .where(includeDeleted ? undefined : isNull(gatewayModel.deletedAt)).orderBy(gatewayModel.createdAt));
+    },
+    /** Apply the same SQL decision to the DSH catalog and the upstream virtual key. */
+    allowedModels(organizationId: string, userId?: string, id?: string) {
+      return db.select().from(gatewayModel).where(and(isNull(gatewayModel.deletedAt), eq(gatewayModel.enabled, true),
+        sql`${gatewayModel.activeConfig} is not null`, grantedTo("model", gatewayModel.id, organizationId, userId),
+        id === undefined ? undefined : eq(gatewayModel.id, id)))
+        .orderBy(gatewayModel.createdAt);
+    },
+    async model(id: string) {
+      const rows = await db.select().from(gatewayModel).where(eq(gatewayModel.id, id));
+      return (await withGrants(rows))[0] ?? null;
+    },
+    async addModel(input: typeof gatewayModel.$inferInsert, scope: GrantScope) {
       const [row] = await db.insert(gatewayModel).values(input).onConflictDoNothing().returning();
       if (!row) throw new GatewayError(409, "网关标识已存在。");
-      return row;
+      await saveGrants(row.id, scope);
+      return { ...row, ...scope };
     },
-    async updateModel(id: string, patch: Partial<typeof gatewayModel.$inferInsert>) {
+    async updateModel(id: string, patch: Partial<typeof gatewayModel.$inferInsert>, scope?: GrantScope) {
       const [row] = await db.update(gatewayModel).set({ ...patch, updatedAt: new Date() }).where(eq(gatewayModel.id, id)).returning();
       if (!row) throw new GatewayError(404, "模型不存在。");
-      return row;
+      if (scope) await saveGrants(id, scope);
+      return (await withGrants([row]))[0]!;
     },
     async settings() {
       await db.insert(gatewaySettings).values({ key: "default" }).onConflictDoNothing();

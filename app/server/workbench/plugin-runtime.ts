@@ -40,7 +40,7 @@ export function pluginRuntimeAccess(
     resolveRuntime: pluginRuntimeIdentity(secret, runtime),
     async lockReceiptWorkspace(tx: PostgresJsDatabase, scope: PluginWorkspaceIdentity): Promise<boolean> {
       if (!runtime) throw Error("Runtime unavailable");
-      return (await identity.lockActiveWorkbenchMember(tx, scope)) && !!(await runtime.lockWorkbenchTarget(tx, scope));
+      return (await identity.lockActiveWorkbenchMember(tx, scope, "workspace.open")) && !!(await runtime.lockWorkbenchTarget(tx, scope));
     },
   };
 }

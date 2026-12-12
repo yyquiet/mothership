@@ -13,7 +13,7 @@ export function KnowledgeHistory({ api, resourceId, configured, onNative, native
 }) {
   const events = useQuery({ queryKey: [knowledgePath, resourceId, "events"], staleTime: 0,
     queryFn: () => api<SystemPublicationEvent[]>(`${knowledgePath}/${resourceId}/events`) });
-  const names: Record<string, string> = { create: "建立知识库关联", saveDraft: "更新基础资料", sourceUpdate: "发起上游修改或恢复核实", organizations: "调整组织授权",
+  const names: Record<string, string> = { create: "建立知识库关联", saveDraft: "更新基础资料", sourceUpdate: "发起上游修改或恢复核实", organizations: "调整使用授权",
     enabled: "调整平台访问", delete: "解除关联", publish: "更新平台接入", withdraw: "撤回平台接入", restore: "恢复平台接入" };
   return <Space orientation="vertical" size={16} className="ms-full-width">
     <KnowledgeOperations api={api} resourceId={resourceId} configured={configured} onNative={onNative} nativeDisabled={nativeDisabled}/>
@@ -25,7 +25,7 @@ export function KnowledgeHistory({ api, resourceId, configured, onNative, native
         <TableDateTime value={event.at}/><div>
           <strong>{event.operation === "enabled" && event.details?.enabled !== undefined ? event.details.enabled ? "启用平台访问" : "停用平台访问" : names[event.operation] ?? event.operation}</strong>
           <div className="ms-cell-note">{event.details?.actorEmail ?? `用户 ID：${event.userId}`}</div>
-          {event.details && "organizationIds" in event.details && <div>调整后授权：<OrganizationScope api={api} organizationIds={event.details.organizationIds ?? null}/></div>}
+          {event.details && "organizationIds" in event.details && <div>调整后授权：<OrganizationScope api={api} organizationIds={event.details.organizationIds ?? null} userIds={event.details.userIds} expanded/></div>}
         </div>
       </div>)}
   </Space>;

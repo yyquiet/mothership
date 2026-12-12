@@ -1,3 +1,4 @@
+import { knowledgePermissions } from "./permissions";
 import { afterAll, afterEach, expect, test } from "bun:test";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -10,7 +11,7 @@ const servers: ReturnType<typeof Bun.serve>[] = [];
 afterEach(() => { for (const server of servers.splice(0)) server.stop(true); });
 const kb = (id: string, name = "Native title") => ({ id, name, description: "", type: "document", tenant_id: 7 });
 function setup(options: { failDuplicate?: boolean; failCreate?: boolean } = {}) {
-  const id = crypto.randomUUID(), actor = { userId: "knowledge-test-" + id, email: "test@example.test", platformAdmin: true };
+  const id = crypto.randomUUID(), actor = { userId: "knowledge-test-" + id, email: "test@example.test", platformAdmin: true, permissions: knowledgePermissions };
   let duplicates = 0, creates = 0, name = "Native title";
   const impacts: unknown[] = [];
   const server = Bun.serve({ port: 0, async fetch(request) {
@@ -21,7 +22,7 @@ function setup(options: { failDuplicate?: boolean; failCreate?: boolean } = {}) 
     if (path.endsWith("/knowledge")) return Response.json({ success: true, data: [], total: 0, page: 1, page_size: 20 });
     return Response.json({ success: true, data: kb(path.split("/").at(-1)!, name) });
   } }); servers.push(server);
-  const deps = { db: db!, identity: { activeMember: async () => true, requireOrg: async () => ({}), actor: async () => actor }, access: async () => ({ organizationId: crypto.randomUUID(), memberId: crypto.randomUUID() }),
+  const deps = { db: db!, identity: { activePlatformPermission: async () => true, activeMember: async () => actor, requireOrg: async () => ({}), actor: async () => actor }, access: async () => ({ organizationId: crypto.randomUUID(), memberId: crypto.randomUUID() }),
     dependencyImpact: async (...args: unknown[]) => { impacts.push(args); return []; },
     config: { baseURL: new URL(server.url), frontendURL: new URL("https://native.example"), key: "secret", workspaceId: "7", instanceId: id } } as unknown as KnowledgeDependencies;
   return { actor, id, module: createKnowledgeModule(deps), impacts, duplicates: () => duplicates, creates: () => creates, rename: (value: string) => { name = value; } };
@@ -78,7 +79,7 @@ test.skipIf(!db)("native management fallback is a fixed configured frontend URL 
   const entry = await f.module.service.associate(f.actor, { knowledgeBaseId: f.id, requestId: crypto.randomUUID() });
   expect(await f.module.service.native(f.actor, entry.id)).toEqual({ url: `https://native.example/platform/knowledge-bases/${f.id}` });
   expect(await f.module.service.native(f.actor)).toEqual({ url: "https://native.example/platform/knowledge-bases" });
-  await expect(f.module.service.native({ ...f.actor, platformAdmin: false }, entry.id)).rejects.toThrow("administrator");
+  await expect(f.module.service.native({ ...f.actor, platformAdmin: false, permissions: {} }, entry.id)).rejects.toMatchObject({ status: 403 });
 });
 test.skipIf(!db)("concurrent associations produce exactly one disabled platform binding without exhausting the connection pool", async () => {
   const f = setup(); await actorFor(f);

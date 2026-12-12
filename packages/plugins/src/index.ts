@@ -9,7 +9,7 @@ import { browserRoutes } from "./routes/browser";
 import { uploadRoutes } from "./routes/runtime";
 import type { PluginCompatibility } from "./services/inspection-types";
 import { reviewService } from "./services/review";
-import { submissionService } from "./services/submissions";
+import { createSubmissionPermission, submissionService } from "./services/submissions";
 import type { VerifyUploadProof } from "./services/submission-types";
 import { uploadService } from "./services/uploads";
 
@@ -35,9 +35,7 @@ export function createPluginsModule(options: {
   objectStore: ObjectStore | null;
   compatibility: PluginCompatibility;
   limits?: import("./services/inspection-types").ArchiveLimits;
-  identity: SystemPublicationDependencies["identity"] & {
-    activePlatformAdmin: import("./services/maintainer").ActivePluginAdmin;
-  };
+  identity: SystemPublicationDependencies["identity"];
   verifyUploadProof: VerifyUploadProof;
   resolveRuntime: ResolvePluginRuntime;
   lockReceiptWorkspace?: import("./routes/runtime-catalog").LockReceiptWorkspace;
@@ -47,12 +45,13 @@ export function createPluginsModule(options: {
   const limits = options.limits ?? defaultArchiveLimits;
   const repo = submissionRepository(options.db);
   const submissions = submissionService(repo);
+  const maySubmit = createSubmissionPermission(options.identity);
   const uploads = uploadService(
     repo,
     options.objectStore,
     options.compatibility,
-    options.verifyUploadProof,
-    options.identity.activePlatformAdmin,
+    async (proof, tx) => await options.verifyUploadProof(proof, tx) && await maySubmit(proof, tx),
+    (tx, userId) => options.identity.activePlatformPermission(tx, userId, "plugin.write"),
     limits,
   );
   const store = publicationStore(options.db, options.identity, options.sources);
@@ -65,7 +64,7 @@ export function createPluginsModule(options: {
       options.objectStore,
     ),
     ...pluginReferences(store, options),
-    browser: browserRoutes(uploads, submissions, catalog, receipts, async id => {
+    browser: browserRoutes(uploads, submissions, catalog, receipts, maySubmit, async id => {
       const version = await store.publicationSnapshot(id);
       return version ? { name: version.name, definition: version.definition } : null;
     }),

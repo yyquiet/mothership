@@ -1,5 +1,5 @@
 import { Button, Space, Table, Tag } from "antd";
-import { TableDateTime } from "@mothership/ui";
+import { TableDateTime, usePermissions } from "@mothership/ui";
 import { instanceStateText, leaseText, modeText, type Instance, type Pool, type RuntimeNode } from "./types";
 import type { RuntimePageKind } from "./runtime-config";
 
@@ -18,10 +18,12 @@ export function Capacity({ item }: { item: Pool | RuntimeNode }) {
 }
 function Links<T extends Pool | RuntimeNode>({ item, onView, onAction, busy }: Pick<TableProps<T>, "onView"|"onAction"|"busy"> & { item: T }) {
   const node = "poolId" in item;
-  return <Space size={8} wrap><Button type="link" onClick={() => onView(item)}>{node ? "查看实例" : "查看节点"}</Button>
-    {node && <Button type="link" disabled={busy} onClick={() => onAction(item,"check")}>检查连接</Button>}
+  const permissions = usePermissions();
+  const canManage = permissions[node ? "node.manage" : "pool.manage"];
+  return <Space size={8} wrap>{permissions["node.read"] && <Button type="link" onClick={() => onView(item)}>{node ? "查看实例" : "查看节点"}</Button>}
+    {canManage && <>{node && <Button type="link" disabled={busy} onClick={() => onAction(item,"check")}>检查连接</Button>}
       <Button type="link" disabled={busy} onClick={() => onAction(item,"edit")}>修改</Button><Button type="link" disabled={busy} onClick={() => onAction(item,"toggle")}>{item.active ? "暂停新分配" : "恢复新分配"}</Button>
-      {!item.protected && <Button type="link" disabled={busy} danger onClick={() => onAction(item,"delete")}>移除</Button>}</Space>;
+      {!item.protected && <Button type="link" disabled={busy} danger onClick={() => onAction(item,"delete")}>移除</Button>}</>}</Space>;
 }
 /** Lists all platform pools with capacity and lease policy. */
 export function PoolTable(props: TableProps<Pool>) {

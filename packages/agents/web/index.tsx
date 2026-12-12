@@ -1,4 +1,4 @@
-import { WorkDrawer } from "@mothership/ui";
+import { usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Empty, Input, Space, Table, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -25,11 +25,12 @@ function canEdit(entry: AgentEntry, catalog: AgentDependencyCatalog) {
 
 /** Administers platform Agent configurations, immutable versions and organization grants. */
 export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omit<ResourcePageProps, "api">>) {
+  const permissions = usePermissions();
   const client = useQueryClient();
   const entries = useQuery({ queryKey: [path], queryFn: () => api<AgentEntry[]>(path) });
-  const skills = useQuery({ queryKey: ["/api/skills"], queryFn: () => api<DependencyResource[]>("/api/skills") });
-  const mcp = useQuery({ queryKey: ["/api/mcp"], queryFn: () => api<DependencyResource[]>("/api/mcp") });
-  const knowledge = useQuery({ queryKey: ["/api/knowledge"], queryFn: () => api<DependencyResource[]>("/api/knowledge") });
+  const skills = useQuery({ queryKey: ["/api/skills"], enabled: !!permissions["skill.read"], queryFn: () => api<DependencyResource[]>("/api/skills") });
+  const mcp = useQuery({ queryKey: ["/api/mcp"], enabled: !!permissions["mcp.read"], queryFn: () => api<DependencyResource[]>("/api/mcp") });
+  const knowledge = useQuery({ queryKey: ["/api/knowledge"], enabled: !!permissions["knowledge.read"], queryFn: () => api<DependencyResource[]>("/api/knowledge") });
   const catalog = { skills: skills.isError ? undefined : skills.data, mcp: mcp.isError ? undefined : mcp.data,
     knowledge: knowledge.isError ? undefined : knowledge.data };
   const [search, setSearch] = useState("");
@@ -43,7 +44,7 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
   const selected = entries.data?.find(({ id }) => id === shownId);
   const refresh = () => client.invalidateQueries({ queryKey: [path] });
   async function reloadCatalog() {
-    await Promise.all([skills.refetch(), mcp.refetch(), knowledge.refetch()]);
+    await Promise.all([permissions["skill.read"] && skills.refetch(), permissions["mcp.read"] && mcp.refetch(), permissions["knowledge.read"] && knowledge.refetch()]);
   }
   function show(id: string, nextTab: AgentTab = "overview", versionId?: string) {
     setShownId(id);
@@ -68,7 +69,7 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
   function backToEditor(entry: AgentEntry, notes: string) {
     setPublicationNotes({ id: entry.id, revision: entry.revision, notes });
     setPending(undefined);
-    setEditing({ entry });
+    if (permissions["agent.write"]) setEditing({ entry });
   }
   async function saveAction(result: unknown) {
     if (!pending) return;
@@ -95,7 +96,7 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
   const hasUpdates = !!dependencyUpdates(selectedDraftPins, catalog).length;
   return <section className="ms-page">
     <PageHeader title="定制 Agent" description="定义职责和指令，组合 Skill、MCP 和知识库。运行时沿用 DSH 当前选择的模型。"
-      extra={<Button type="primary" onClick={() => setEditing({})}>新建 Agent</Button>}/>
+      extra={permissions["agent.write"] && <Button type="primary" onClick={() => setEditing({})}>新建 Agent</Button>}/>
     <Space wrap className="ms-toolbar">
       <Input.Search aria-label="搜索 Agent" placeholder="搜索名称、标识、用途" allowClear
         value={search} onChange={(event) => setSearch(event.target.value)} className="agent-search"/>
@@ -113,7 +114,7 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
           const definition = currentAgentVersion(entry)?.definition ?? entry.draft?.definition;
           return `${definition?.skills?.length ?? 0} Skill · ${definition?.mcp?.length ?? 0} MCP · ${definition?.knowledge?.length ?? 0} 知识库`;
         } },
-        { title: "组织授权", width: 130, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
+        { title: "使用授权", width: 130, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
         { title: "当前版本", width: 92, render: (_, entry) => {
           const version = currentAgentVersion(entry);
           return version ? `v${version.number}` : "—";
@@ -126,7 +127,7 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
             knowledge: Object.values(entry.draft?.definition.pins?.knowledge ?? {}),
           };
           const pins = version ? toAgentDraft(version.definition, catalog).pins : entry.draft?.definition.pins;
-          const issues = findUnavailableDependencies(refs, catalog, entry.organizationIds);
+          const issues = findUnavailableDependencies(refs, catalog);
           return <Space size={4} wrap>
             {version ? <Tag color={version.withdrawnAt ? "error" : "success"}>{version.withdrawnAt ? "当前版本已撤回" : "已发布"}</Tag>
               : <Tag>未发布</Tag>}
@@ -138,10 +139,10 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
         } },
         { title: "操作", fixed: "right", width: 170, render: (_, entry) => <Space size={8} wrap>
           <Button type="link" onClick={() => show(entry.id)}>查看</Button>
-          <Button type="link" disabled={!canEdit(entry, catalog)} onClick={() => setEditing({ entry })}>编辑</Button>
-          <Button type="link" onClick={() => setGrant(entry)}>授权</Button>
-          <Button type="link" danger={entry.enabled} onClick={() => setPending({ entry, action: { type: "enabled", enabled: !entry.enabled } })}>{entry.enabled ? "停用" : "启用"}</Button>
-          <Button type="link" danger onClick={() => setPending({ entry, action: { type: "delete" } })}>删除</Button>
+          {permissions["agent.write"] && <Button type="link" disabled={!canEdit(entry, catalog)} onClick={() => setEditing({ entry })}>编辑</Button>}
+          {permissions["agent.grant"] && <Button type="link" onClick={() => setGrant(entry)}>授权</Button>}
+          {permissions["agent.enable"] && <Button type="link" danger={entry.enabled} onClick={() => setPending({ entry, action: { type: "enabled", enabled: !entry.enabled } })}>{entry.enabled ? "停用" : "启用"}</Button>}
+          {permissions["agent.write"] && <Button type="link" danger onClick={() => setPending({ entry, action: { type: "delete" } })}>删除</Button>}
         </Space> },
       ]}/>
     {selected && <AgentDetails open={!editing && pending?.action.type !== "history" && !grant} key={selected.id} api={api} entry={selected} catalog={catalog} selectedId={selection} tab={tab}
@@ -151,8 +152,8 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
     {editing && <AgentEditor key={editing.entry ? `${editing.entry.id}:${editing.entry.revision}` : "new"}
       api={api} path={path} entry={editing.entry} refreshDependencies={editing.refreshDependencies} catalog={catalog}
       reloadCatalog={reloadCatalog} onClose={() => setEditing(undefined)} onSaved={saveEditor}/>}
-    <OrganizationGrantDrawer api={api} path={path} entry={grant} open={!!grant}
-      checkImpact={(current, organizationIds) => api<ResourceDependencyImpact[]>(path + "/" + current.id + "/impact", "POST", { organizationIds, revision: current.revision })} onClose={() => setGrant(undefined)} onSaved={refresh}/>
+    <OrganizationGrantDrawer checkDependencies api={api} path={path} entry={grant} open={!!grant}
+      checkImpact={(current, organizationIds, userIds) => api<ResourceDependencyImpact[]>(path + "/" + current.id + "/impact", "POST", { organizationIds, userIds, revision: current.revision })} onClose={() => setGrant(undefined)} onSaved={refresh}/>
     {pending?.action.type === "history" && <WorkDrawer open title={`操作记录 · ${pending.entry.name}`} footer={null} onClose={() => setPending(undefined)}>
       <ResourceHistory api={api} path={path} resourceId={pending.entry.id}/>
     </WorkDrawer>}

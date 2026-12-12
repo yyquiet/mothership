@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ThemeProvider, type BrowserApi } from "@mothership/ui";
+import { PermissionContext, ThemeProvider, type BrowserApi } from "@mothership/ui";
 import { AgentsPage } from "@mothership/agents/web";
 import type { AgentDefinition, AgentDraft } from "@mothership/agents/contracts";
 import type { SystemResourceEntry } from "@mothership/publications/contracts";
@@ -39,6 +39,9 @@ const api: BrowserApi = Object.assign(async <T,>(path: string, method = "GET", b
 
 createRoot(document.getElementById("root")!).render(<ThemeProvider>
   <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <AgentsPage api={api}/>
+    <PermissionContext.Provider value={{ "agent.read": "all", "agent.write": "all", "agent.publish": "all",
+      "skill.read": "all", "mcp.read": "all", "knowledge.read": "all" }}>
+      <AgentsPage api={api}/>
+    </PermissionContext.Provider>
   </QueryClientProvider>
 </ThemeProvider>);

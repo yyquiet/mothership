@@ -84,8 +84,9 @@ export function runtimeCatalogRoutes(
       if (includeBinding) throw new BoundDenial(found.denied);
       throw new SubmissionError(403, "PLUGIN_WORKSPACE_DENIED");
     }
+    const member = await identity.activeMember(found.organizationId, found.memberId);
     if (
-      !(await identity.activeMember(found.organizationId, found.memberId)) ||
+      !member || member.userId !== found.userId ||
       (expected &&
         (Object.keys(expected) as (keyof PluginWorkspaceIdentity)[]).some((key) => expected[key] !== found[key]))
     ) {

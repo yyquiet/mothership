@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Alert, Button, Card, Empty, Input, Progress, Select, Spin, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { PageHeader } from "@mothership/ui";
+import { usePermissions, PageHeader } from "@mothership/ui";
 import type { QuotaAccount, UsageBucket, UsageReport } from "../contracts";
 import { count, currency, gatewayDay, type GatewayPageProps, gatewayPath, gatewayTime, type MineUsage, type ModelList, modelsPath,
   quotaAccess, type QuotaList, quotaRows, quotasPath, type UsageFilter, usageQuery, validateUsageDates } from "./gateway-view";
@@ -123,9 +123,10 @@ function ReportError({ error, retry }: { error: Error; retry: () => void }) {
 
 /** Shows settled platform usage only for the last explicitly submitted query. */
 export function AdminUsage({ api }: GatewayPageProps) {
+  const permissions = usePermissions();
   const filter = useReportFilter(false);
-  const quotas = useQuery({ queryKey: [quotasPath], queryFn: ({ signal }) => api<QuotaList>(quotasPath, "GET", undefined, signal) });
-  const models = useQuery({ queryKey: [modelsPath], queryFn: ({ signal }) => api<ModelList>(modelsPath, "GET", undefined, signal) });
+  const quotas = useQuery({ queryKey: [quotasPath], enabled: !!permissions["budget.read"], queryFn: ({ signal }) => api<QuotaList>(quotasPath, "GET", undefined, signal) });
+  const models = useQuery({ queryKey: [modelsPath], enabled: !!permissions["model.read"], queryFn: ({ signal }) => api<ModelList>(modelsPath, "GET", undefined, signal) });
   const report = useQuery({ queryKey: [reportPath, filter.appliedQuery], queryFn: ({ signal }) => api<UsageReport>(`${reportPath}?${filter.appliedQuery}`, "GET", undefined, signal) });
   const choices: ReportChoices = {
     organizations: (quotas.data?.organizations ?? models.data?.organizations ?? []).map(({ id, name }) => ({ value: id, label: name })),

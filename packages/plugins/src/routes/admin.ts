@@ -1,3 +1,4 @@
+import { can } from "@mothership/authorization";
 import { Elysia, getSchemaValidator, t, type TSchema } from "elysia";
 import { PublicationError, type SystemPublicationDependencies } from "@mothership/publications";
 import type { reviewService } from "../services/review";
@@ -57,7 +58,7 @@ export function adminSubmissionRoutes(
   async function admin(request: Request) {
     const user = await lookup(request.headers);
     if (!user) throw new SubmissionError(401, "sign-in-required");
-    if (!user.platformAdmin) throw new SubmissionError(403, "admin-required");
+    if (!can(user, "plugin.read")) throw new SubmissionError(403, "admin-required");
     return user;
   }
   const path = "/api/plugins/submissions";
@@ -90,8 +91,8 @@ export function adminSubmissionRoutes(
     .get(
       path + "/:id",
       async ({ request, params }) => {
-        await admin(request);
-        return service.detail(params.id);
+        const actor = await admin(request);
+        return review.preview(actor, await service.detail(params.id));
       },
       { params },
     )

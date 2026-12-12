@@ -1,4 +1,4 @@
-import { PublicationError, type SystemPublicationContext, type ResourceScope } from "@mothership/publications";
+import { hasGrantGap, type PublicationScope, PublicationError, type SystemPublicationContext, type ResourceScope } from "@mothership/publications";
 import type { OrganizationIds } from "@mothership/publications/contracts";
 import { selectionsFromVersionIds, type AgentDefinition, type AgentDraft } from "../../contracts";
 
@@ -7,7 +7,7 @@ type Connection = Context["connection"];
 type DependencyRead = Pick<Context, "actor" | "connection">;
 type DependencyVersion = { id: string; number: number; definition: unknown };
 type DependencyPublication = {
-  resource: { id: string; key: string; name: string; organizationIds: OrganizationIds };
+  resource: { id: string; key: string; name: string; organizationIds: OrganizationIds; userIds?: string[] };
   version: DependencyVersion;
 };
 
@@ -25,7 +25,7 @@ export type AgentResources = { skills: DependencySource; mcp: DependencySource; 
   /** Current platform policy only; final delivery must not introduce another upstream wait. */
   policyVisible?: DependencySource["visible"];
   /** Administrative scope reads remain independent of live content availability. */
-  grantScope?: (actor: Context["actor"], versionId: string, connection?: Connection) => Promise<OrganizationIds | undefined>;
+  grantScope?: (actor: Context["actor"], versionId: string, connection?: Connection) => Promise<PublicationScope | undefined>;
 } };
 
 const unavailableKnowledge: DependencySource = {
@@ -137,17 +137,14 @@ export function createAgentDependencyRules(resources: AgentResources) {
     };
   }
 
-  async function validateVersions({ actor, connection, organizationIds, versions }: DependencyRead & Pick<Context, "organizationIds"> & {
+  async function validateVersions({ actor, connection, organizationIds, userIds, versions }: DependencyRead & PublicationScope & {
     versions: { definition: AgentDefinition }[];
   }) {
     const refs = await Promise.all(kinds.map((kind) =>
       resolve(kind, [...new Set(versions.flatMap(({ definition }) => definition[kind] ?? []))], { actor, connection })));
-    for (const { resource, version } of refs.flat()) {
-      const allowed = resource.organizationIds;
-      if (allowed !== null && (organizationIds === null || organizationIds.some((id) => !allowed.includes(id)))) {
-        throw new PublicationError(422, `依赖「${resource.name} · v${version.number}」的组织授权未覆盖 Agent 的授权范围`);
-      }
-    }
+    return refs.flat().flatMap(({ resource, version }) =>
+      hasGrantGap({ organizationIds, userIds }, resource)
+        ? ["依赖「" + resource.name + " · v" + version.number + "」未覆盖全部受众，缺少授权的成员无法使用该版本。"] : []);
   }
 
   return {
@@ -177,19 +174,20 @@ export function createAgentDependencyRules(resources: AgentResources) {
     },
     async validateOrganizations(context: Context) {
       const { operation, organizationIds, versionId } = context;
-      if (operation === "organizations" && organizationIds?.length === 0) return;
+      if (operation === "organizations" && organizationIds?.length === 0 && !context.userIds?.length) return [];
       // Switching current content must also work after an upstream change invalidates an older snapshot.
       const versions = operation === "publish" ? context.versions.slice(0, 1)
         : operation === "restore" ? context.versions.filter(({ id }) => id === versionId) : context.versions;
-      await validateVersions({ ...context, versions });
+      return validateVersions({ ...context, versions });
     },
     /** Uses the publication rules for a preview. The write checks them again under the publication lock. */
     async check(entry: NonNullable<Context["entry"]>, context: DependencyRead) {
       if (!entry.draft) return { issues: ["请先保存草稿"] };
       try {
         const definition = await preparePublish(entry.draft.definition, context);
-        await validateVersions({ ...context, organizationIds: entry.organizationIds, versions: [{ definition }] });
-        return { issues: [] };
+        const dependencyWarnings = await validateVersions({ ...context, organizationIds: entry.organizationIds,
+          userIds: entry.userIds, versions: [{ definition }] });
+        return { issues: [], ...(dependencyWarnings.length && { dependencyWarnings }) };
       } catch (error) {
         if (error instanceof PublicationError) return { issues: [error.message] };
         throw error;

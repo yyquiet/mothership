@@ -3,7 +3,7 @@ import { Alert, Button, Empty, Select, Space, Spin, Table, Tabs, Tag, Typography
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { OrganizationGrantDrawer, OrganizationScope, ResourceHistory } from "@mothership/publications/web";
-import { PageHeader, TableDateTime, WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { usePermissions, PageHeader, TableDateTime, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import type { PluginSubmission } from "../contracts";
 import { PluginAvailabilityDialog } from "./actions";
 import { PluginDetailDrawer, PluginPublicationStatus } from "./detail";
@@ -28,6 +28,7 @@ function PublicationHistoryDrawer({ api, entries, onClose }: { api: BrowserApi; 
 
 /** Platform plugin publication management. The caller supplies the current account and query scope. */
 export function PluginsPage({ api }: { api: BrowserApi }) {
+  const permissions = usePermissions();
   const plugins = pluginAdminApi(api);
   const client = useQueryClient();
   const [tab, setTab] = useState("published");
@@ -36,8 +37,8 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
   const savedGrant = useRef(false);
   const [confirmation, setConfirmation] = useState<{ entry: PluginEntry; action: PluginAvailabilityAction }>();
   const entries = useQuery({ queryKey: [pluginPath], queryFn: ({ signal }) => plugins.entries(signal) });
-  const submissions = useQuery({ queryKey: [submissionsPath], queryFn: ({ signal }) => plugins.submissions(signal) });
-  const users = useQuery({ queryKey: ["users"], enabled: !!submissions.data?.length,
+  const submissions = useQuery({ queryKey: [submissionsPath], enabled: !!permissions["plugin.review"], queryFn: ({ signal }) => plugins.submissions(signal) });
+  const users = useQuery({ queryKey: ["users"], enabled: !!permissions["user.read"] && !!submissions.data?.length,
     queryFn: ({ signal }) => api<DirectoryRow[]>("/api/users", "GET", undefined, signal) });
   const organizations = useQuery({ queryKey: ["organizations"],
     queryFn: ({ signal }) => api<DirectoryRow[]>("/api/organizations", "GET", undefined, signal) });
@@ -51,7 +52,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
     .map(row => [row.publishedVersionId, row.authorId]));
   const namesByUser = new Map(users.data?.map(({ id, name }) => [id, name]));
   const namesByOrganization = new Map(organizations.data?.map(({ id, name }) => [id, name]));
-  const authorName = (id: string) => namesByUser.get(id) || (users.isPending ? "加载作者…" : "未知作者");
+  const authorName = (id: string) => namesByUser.get(id) || (users.isFetching ? "加载作者…" : "未知作者");
   const organizationName = (id: string) => namesByOrganization.get(id) || (organizations.isPending ? "加载来源组织…" : "未知组织");
   function releaseAuthor(entry: PluginEntry) {
     const id = authorsByVersion.get(entry.currentVersionId);
@@ -86,12 +87,12 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
       action={<Button loading={submissions.isFetching} onClick={() => void submissions.refetch()}>重试</Button>}/>}
     <Tabs activeKey={tab} onChange={setTab} items={[
       { key: "published", label: "已发布插件", children: <div className="plugin-list-panel">
-        <Typography.Text type="secondary">每行管理一个整包。组织授权作用于整个 Bundle 的全部组件及可用版本。</Typography.Text>
+        <Typography.Text type="secondary">每行管理一个整包。使用授权作用于整个 Bundle 的全部组件及可用版本。</Typography.Text>
         <p className="plugin-scroll-hint ms-cell-note">表格可左右滑动，操作固定在右侧。</p>
         {entries.error && <Alert type="error" showIcon title="已发布插件读取失败" description={entries.error.message}
           action={<Button loading={entries.isFetching} onClick={() => void entries.refetch()}>重试</Button>}/>}
         <Table<PluginEntry> className="plugin-directory-table" rowKey="id" dataSource={entries.data} loading={entries.isFetching} tableLayout="fixed" scroll={{ x: 1200 }} pagination={{ hideOnSinglePage: true }}
-          locale={{ emptyText: entries.isError ? "列表读取失败" : <Empty description="还没有已发布插件"><Button onClick={() => setTab("pending")}>查看待审核</Button></Empty> }}
+          locale={{ emptyText: entries.isError ? "列表读取失败" : <Empty description="还没有已发布插件">{permissions["plugin.review"] && <Button onClick={() => setTab("pending")}>查看待审核</Button>}</Empty> }}
           columns={[
             { title: "插件", width: 280, render: (_, entry) => <div className="plugin-table-identity">
               <Button type="link" className="plugin-name-link" onClick={() => openDetail(entry.id)}>{entry.name}</Button>
@@ -104,20 +105,20 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
             } },
             { title: "包含组件", width: 100, render: (_, entry) => <Button type="link" onClick={() => openDetail(entry.id)}>{pluginComponentCount(currentPluginVersion(entry)?.definition.components)}</Button> },
             { title: "上架状态", width: 150, render: (_, entry) => <PluginPublicationStatus entry={entry}/> },
-            { title: "组织授权", width: 136, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
+            { title: "使用授权", width: 136, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
             { title: "发布时间", width: 120, render: (_, entry) => <TableDateTime value={currentPluginVersion(entry)?.publishedAt}/> },
             { title: "操作", width: 144, fixed: "right", render: (_, entry) => <Space size={8} wrap>
               <Button type="link" onClick={() => openDetail(entry.id)}>查看</Button>
-              <Button type="link" disabled={!canChangeList} onClick={() => setGrant(entry)}>授权</Button>
-              <Button type="link" danger={entry.enabled} disabled={!canChangeList}
+              {permissions["plugin.grant"] && <Button type="link" disabled={!canChangeList} onClick={() => setGrant(entry)}>授权</Button>}
+              {permissions["plugin.enable"] && <Button type="link" danger={entry.enabled} disabled={!canChangeList}
                 onClick={() => setConfirmation({ entry, action: { type: entry.enabled ? "disable" : "enable" } })}>
                 {entry.enabled ? "停用" : "上架"}
-              </Button>
+              </Button>}
             </Space> },
           ]}/>
         {Boolean(entries.data?.length) && <Typography.Text type="secondary">明确失权后，受管插件在工作台下一次成功同步时停用，已安装文件保留。</Typography.Text>}
       </div> },
-      { key: "pending", label: <Space size={6}>待审核{pending.length > 0 && <Tag color="warning">{pending.length}</Tag>}</Space>,
+      ...(permissions["plugin.review"] ? [{ key: "pending", label: <Space size={6}>待审核{pending.length > 0 && <Tag color="warning">{pending.length}</Tag>}</Space>,
         children: <div className="plugin-list-panel">
           <Typography.Text type="secondary">每个版本都需要审核。待审期间，原发布版本继续沿用当前策略。</Typography.Text>
           <p className="plugin-scroll-hint ms-cell-note">表格可左右滑动，操作固定在右侧。</p>
@@ -134,7 +135,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
               { title: "投稿时间", width: 120, render: (_, row) => <TableDateTime value={row.submittedAt}/> },
               { title: "操作", width: 100, fixed: "right", render: (_, row) => <Button type="link" onClick={() => openReview(row.id)}>审阅投稿</Button> },
             ]}/>
-        </div> },
+        </div> }] : []),
     ]}/>
     {overlay?.type === "review" && <PluginReviewDrawer key={overlay.id} id={overlay.id} api={api} authorName={authorName}
       organizationName={organizationName} onClose={close} onChanged={refreshLists} onPublished={() => { close(); setTab("published"); }}/>}
@@ -143,8 +144,8 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
       readNotice={detail.error ? <Alert type="error" showIcon title="插件详情刷新失败" description={detail.error.message}
         action={<Button loading={detail.isFetching} onClick={() => void detail.refetch()}>重试</Button>}/>
         : detail.isFetching && <Alert type="info" showIcon title="正在读取最新插件详情"/>}
-      actions={<Button disabled={!canChangeDetail} onClick={() => setGrant(shown)}>组织授权</Button>}
-      versionActions={version => <Button type="link" danger={!version.withdrawnAt} disabled={!canChangeDetail}
+      actions={permissions["plugin.grant"] && <Button disabled={!canChangeDetail} onClick={() => setGrant(shown)}>使用授权</Button>}
+      versionActions={version => permissions["plugin.publish"] && <Button type="link" danger={!version.withdrawnAt} disabled={!canChangeDetail}
         onClick={() => setConfirmation({ entry: shown, action: { type: version.withdrawnAt ? "restore" : "withdraw", version } })}>
         {version.withdrawnAt ? "恢复版本" : "下架版本"}
       </Button>}/>
@@ -153,7 +154,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
           action={<Button loading={detail.isFetching} onClick={() => void detail.refetch()}>重试</Button>}/> : <Spin aria-label="加载插件详情"/>}
       </WorkDrawer>)}
     {overlay?.type === "history" && <PublicationHistoryDrawer api={api} entries={entries.data ?? []} onClose={close}/>}
-    <OrganizationGrantDrawer api={api} path="/api/plugins" entry={grant} open={grant !== undefined} onClose={closeGrant} onSaved={refreshSavedGrant} description={<Alert type="info" showIcon title="整包授权" description={`授权涵盖该 Bundle 的全部组件（当前发布：${pluginComponentCount(grant ? currentPluginVersion(grant)?.definition.components : undefined)}），并作用于全部可用版本。固定企业资源仍需独立授权。`}/>}/>
+    <OrganizationGrantDrawer checkDependencies api={api} path="/api/plugins" entry={grant} open={grant !== undefined} onClose={closeGrant} onSaved={refreshSavedGrant} description={<Alert type="info" showIcon title="整包授权" description={`授权涵盖该 Bundle 的全部组件（当前发布：${pluginComponentCount(grant ? currentPluginVersion(grant)?.definition.components : undefined)}），并作用于全部可用版本。固定企业资源仍需独立授权。`}/>}/>
     {confirmation && <PluginAvailabilityDialog api={api} {...confirmation} refresh={refresh} onClose={() => setConfirmation(undefined)}/>}
   </section>;
 }

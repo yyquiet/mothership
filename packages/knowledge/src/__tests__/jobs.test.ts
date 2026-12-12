@@ -1,3 +1,4 @@
+import { knowledgePermissions } from "./permissions";
 import { afterAll, afterEach, expect, test } from "bun:test";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -8,7 +9,7 @@ afterAll(() => client?.end());
 const servers: ReturnType<typeof Bun.serve>[] = [];
 afterEach(() => { for (const server of servers.splice(0)) server.stop(true); });
 async function fixture() {
-  const instanceId = crypto.randomUUID(), actor = { userId: "knowledge-jobs-" + instanceId, email: "jobs@example.test", platformAdmin: true };
+  const instanceId = crypto.randomUUID(), actor = { userId: "knowledge-jobs-" + instanceId, email: "jobs@example.test", platformAdmin: true, permissions: knowledgePermissions };
   await client!`insert into users (id,name,email,email_verified,active,created_at,updated_at) values (${actor.userId},'Knowledge jobs',${actor.userId + '@example.test'},true,true,now(),now())`;
   const document = (id: string, status = "completed") => ({ id, knowledge_base_id: "library", tenant_id: 7, type: "file", title: id, file_name: id + ".txt", parse_status: status, enable_status: "enabled", updated_at: "2026-11-30T00:00:00Z" });
   const documents = new Map([ ["old", document("old")], ["second", document("second")] ]);
@@ -28,7 +29,7 @@ async function fixture() {
     }
     return Response.json({ success: false }, { status: 404 });
   } }); servers.push(server);
-  const deps = { db: db!, identity: { activeMember: async () => true, requireOrg: async () => ({}), actor: async () => actor }, access: async () => null,
+  const deps = { db: db!, identity: { activePlatformPermission: async () => true, activeMember: async () => actor, requireOrg: async () => ({}), actor: async () => actor }, access: async () => null,
     config: { baseURL: new URL(server.url), frontendURL: new URL("https://native.example"), key: "secret", workspaceId: "7", instanceId } } as unknown as KnowledgeDependencies;
   const module = createKnowledgeModule(deps), entry = await module.service.associate(actor, { knowledgeBaseId: "library", requestId: crypto.randomUUID() });
   return { actor, module, entry, documents, uploads: () => uploads, deletes: () => deletes, failNextDelete: () => { failDelete = true; }, rejectNextUpload: () => { rejectUpload = true; } };

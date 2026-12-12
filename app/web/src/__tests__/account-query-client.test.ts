@@ -36,7 +36,10 @@ test("an organization-specific refusal does not sign out a valid account", async
   const authentication = new QueryClient();
   authentication.setQueryData(["me"], { userId: "current" });
   const account = createAccountQueryClient(authentication);
+  account.setQueryData(["organizations"], []);
   await expect(account.fetchQuery({ queryKey: ["members", "other"], queryFn: async () => { throw new ApiError(403, "forbidden"); } })).rejects.toThrow("forbidden");
   expect(authentication.getQueryData(["me"])).toEqual({ userId: "current" });
+  expect(authentication.getQueryState(["me"])?.isInvalidated).toBe(true);
+  expect(account.getQueryState(["organizations"])?.isInvalidated).toBe(true);
   account.clear(); authentication.clear();
 });

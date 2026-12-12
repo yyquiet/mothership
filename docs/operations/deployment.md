@@ -2,6 +2,14 @@
 
 在一台 Linux 服务器上运行完整的 Mothership。Docker Compose 启动控制台、API、模型网关、数据库和两个沙盒节点。下面假设 HTTPS 反向代理也运行在这台服务器上。控制层运行单实例，MCP 会话保存在进程内。
 
+## 权限配置与初始化
+
+**首次部署此版本只支持空库。** 控制层的旧迁移 0000 至 0026 已合并为 [0000_baseline.sql](../../app/drizzle/0000_baseline.sql)。旧库的迁移记录与新基线不兼容，直接执行 `bun run db:migrate` 会尝试重复建表。需要保留旧数据的环境请勿直接升级。已按新基线初始化的数据库可重复运行迁移和权限同步，后续无需重新建库。
+
+编辑 [roles.yaml](../../packages/authorization/config/roles.yaml) 后重新构建并部署控制层，参见[配置示例](../arch/authorization.md)。先执行数据库迁移，再初始化首位管理员和启动服务。迁移、管理员初始化和服务启动都执行可重复的权限同步，使用同一版本的配置。切换版本时停止旧实例，避免不同配置交替同步。
+
+同步在数据库互斥事务内展开通配符并替换映射，保留稳定角色、绑定与资源授权。角色改名保留原键。保留 `platform_admin`、`admin` 和 `member` 三个内置键及其作用域。删除自定义角色或修改作用域前，先处理绑定和未过期的待接受邀请。配置无效时同步回滚，启动中止。按报错修正配置或恢复上次配置后重新部署。收窄角色权限前核对管理员仍能完成分配和恢复操作。
+
 ## 1. 准备主机和域名
 
 安装 Git、Docker Engine 和 Docker Compose **2.20.0 或更高版本**。部署账号应能运行 `docker info` 和 `docker compose version`。机器须支持 privileged Linux 容器，内置节点依靠它运行独立的 Docker daemon。首次构建需要联网下载镜像和依赖，宿主机无需安装 Bun。
@@ -14,6 +22,19 @@
 | `*.workbench.example.com` | `http://127.0.0.1:3001` | 每个成员工作台的独立地址 |
 
 两个入口都保留原始 `Host`、支持 WebSocket Upgrade，并覆盖客户端传入的转发 IP 头。工作台入口关闭响应缓冲，控制台入口允许至少 256 MiB 的请求体。数据库、节点和管理端口保持回环监听。沙盒也需要能解析控制台域名并通过 HTTPS 访问它，才能获取企业资源和调用模型。
+
+### 登录限流与外层代理
+
+内置 Nginx 将 `$remote_addr` 写入 `X-Forwarded-For` 和 `X-Real-IP`。前面还有 HTTPS 代理时，这个地址默认是上一跳，多个用户可能共用登录限额。保持控制台和 API 端口仅对受控网络开放。
+
+如果外层代理能可靠识别客户端，请让它用实际客户端地址**覆盖**传入的 `X-Real-IP`。在 `web` 容器中将以下配置只读挂载到 `/etc/nginx/conf.d/real-ip.conf`，将示例地址替换为容器实际看到的、仅属于可信代理的来源地址。
+
+```nginx
+set_real_ip_from 192.0.2.10;
+real_ip_header X-Real-IP;
+```
+
+不要信任所有地址。如果容器看到的是共享网关，需先确保只有可信代理能通过该入口访问。重新加载后从两个不同客户端验证来源地址和限流相互独立。详见 [Nginx 真实地址模块](https://nginx.org/en/docs/http/ngx_http_realip_module.html)。
 
 ## 2. 生成生产配置
 

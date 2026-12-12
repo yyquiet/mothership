@@ -40,7 +40,7 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
   const scopeTwo = { organizationId: secondOrg.id, memberId: secondMember.id };
   const scopes = new Map([["workspace-one", fixture.scope], ["workspace-two", scopeTwo]]);
   const access = async (request: Request) => scopes.get(request.headers.get("Authorization")?.replace("Bearer ", "") ?? "") ?? null;
-  const connection = { baseURL: new URL(gatewayURL), key: gatewayKey, aliases: new Set<string>() };
+  const connection = { baseURL: new URL(gatewayURL), key: gatewayKey };
   const native = createLiteLlmClient(connection);
   const models = createModelsModule({ db: database.db, identity: fixture.identity, access, gateway: connection,
     management: { secret: "gateway-live-test-configuration-secret", directory: fixture.identity.directory,
@@ -87,7 +87,7 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
         inputCostPerMillion: 1_000_000, outputCostPerMillion: 1_000_000, supportsTools: false, supportsImages: false },
     } });
     expect(created.status).toBe(200);
-    const model = await created.json() as { id: string; alias: string };
+    const model = await created.json() as { id: string; alias: string; grantRevision: number };
     id = model.id;
     const tested = await fixture.request(app, `/api/model-gateway/models/${id}/test`, { cookie: fixture.cookie, body: {} });
     expect(tested.status).toBe(200);
@@ -178,7 +178,7 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
     await settled(async () => await native.userSpend("mothership:" + member.id) >= 12 &&
       (await native.usage({ from: new Date(Date.now() - 60_000).toISOString(), to: new Date().toISOString(), userId: "mothership:" + member.id })).filter(row => row.spend === 4).length === 3);
     expect((await fixture.request(app, `/api/model-gateway/models/${id}`, { method: "PATCH", cookie: fixture.cookie,
-      body: { organizationIds: [fixture.scope.organizationId] } })).status).toBe(200);
+      body: { organizationIds: [fixture.scope.organizationId], grantRevision: model.grantRevision } })).status).toBe(200);
     expect((await complete(keyTwo)).status).toBe(403);
     expect((await fixture.request(app, `/api/model-gateway/quotas/${quota.id}/rotate`, { cookie: fixture.cookie, body: {} })).status).toBe(200);
     expect((await complete(keyOne)).status).toBe(401);

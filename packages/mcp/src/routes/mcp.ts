@@ -1,6 +1,6 @@
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { IdentityError, type Actor } from "@mothership/identity";
-import { createSystemPublicationRoutes, PublicationError, requireSystemPublicationAdmin, uuid, type SystemPublicationDependencies } from "@mothership/publications";
+import { createSystemPublicationRoutes, PublicationError, requirePublicationPermission, uuid, type SystemPublicationDependencies } from "@mothership/publications";
 import { systemResourceKeyPattern, type ResourceDependencyImpact, type ResourceImpactProposal, type ResourceReference, type SystemResourceEntry } from "@mothership/publications/contracts";
 import { Elysia, t } from "elysia";
 import { z } from "zod";
@@ -18,6 +18,7 @@ const createInput = z.strictObject({ key: z.string().regex(new RegExp(systemReso
 const saveInput = z.strictObject({ name, definition: mcpConfigInput, revision: z.number().int().min(1) });
 const impactInput = t.Object({
   revision: t.Integer({ minimum: 1 }), enabled: t.Optional(t.Boolean()), withdrawnVersionId: t.Optional(uuid),
+  userIds: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 256 }), { maxItems: 10_000 })),
   organizationIds: t.Optional(t.Nullable(t.Array(uuid, { maxItems: 10_000 }))),
 });
 const presentDraft = (draft: McpDraft) => "connection" in draft ? presentConnection(draft.connection) : null;
@@ -38,7 +39,7 @@ export function createMcpRoutes(identity: Identity, service: ReturnType<typeof c
   const actor = async (request: Request) => {
     const current = await identity.actor(request.headers);
     if (!current) throw new PublicationError(401, "Sign in required");
-    requireSystemPublicationAdmin(current);
+    requirePublicationPermission(current, "mcp.read");
     return current;
   };
   const input = async <Schema extends typeof createInput | typeof saveInput>(request: Request, schema: Schema): Promise<z.infer<Schema>> => {
@@ -49,8 +50,10 @@ export function createMcpRoutes(identity: Identity, service: ReturnType<typeof c
   };
 
   const requireVersion = async (request: Request, id: string, versionId: string) => {
-    const entry = await service.entry(await actor(request), id);
+    const admin = await actor(request);
+    const entry = await service.entry(admin, id);
     if (!entry.versions.some(version => version.id === versionId)) throw new PublicationError(404, "Version not found");
+    return admin;
   };
   const shared = createSystemPublicationRoutes({ identity, kind: "mcp", path, store: service.store, draftWrites: false,
     schema: t.Unsafe<McpDraft>({}), presentDraft, presentVersion,
@@ -89,7 +92,7 @@ export function createMcpRoutes(identity: Identity, service: ReturnType<typeof c
       return { sessions: runtime.sessionCount(versionId) };
     }, { params: versions })
     .delete(path + "/:id/versions/:versionId/sessions", async ({ request, params: { id, versionId } }) => {
-      await requireVersion(request, id, versionId);
+      requirePublicationPermission(await requireVersion(request, id, versionId), "mcp.enable");
       return runtime.stopSessions(versionId);
     }, { params: versions })
     .post(path + "/:id/impact", async ({ request, params: { id }, body }) => {

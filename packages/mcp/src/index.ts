@@ -25,7 +25,7 @@ export function createMcpModule(deps: SystemPublicationDependencies & {
     onDelete: async ids => { await runtime.stopVersions(ids); } }, repo, leases);
   const runtime = createMcpRuntime(deps, service, leases);
   const plugin = createMcpRoutes(deps.identity, service, runtime, deps.dependencyImpact, deps.dependencyReferences);
-  const { current, visible, published, publishedVersion, currentVersion, publishedForResource, publishedTo } = service;
-  return { plugin, current, visible, published, publishedVersion, currentVersion, publishedForResource, publishedTo,
+  const { current, visible, publishedVersion, currentVersion, publishedForResource, publishedTo } = service;
+  return { plugin, current, visible, publishedVersion, currentVersion, publishedForResource, publishedTo,
     list: service.store.list, reconcile: runtime.reconcile, close: runtime.close };
 }

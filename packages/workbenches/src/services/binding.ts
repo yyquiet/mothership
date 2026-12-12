@@ -1,3 +1,4 @@
+import { can } from "@mothership/authorization";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Actor, createIdentityModule, MemberLifecycle, WorkbenchLoginAnchor } from "@mothership/identity";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -40,11 +41,11 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
   const repo = repository(db);
   async function member(actor: Actor, organizationId: string): Promise<Owner> {
     const current = await identity.membership(organizationId, actor.userId);
-    if (!current) throw denied();
+    if (!current || !can(current, "workbench.manage", { ownerMemberId: current.id })) throw denied();
     return { organizationId, memberId: current.id, membershipGeneration: current.generation };
   }
   async function lockMember(tx: PostgresJsDatabase, session: MemberSession) {
-    if (!await identity.lockWorkbenchMemberSession(tx, session.anchor, { ...session.owner, userId: session.actor.userId })) throw denied();
+    if (!await identity.lockWorkbenchMemberSession(tx, session.anchor, { ...session.owner, userId: session.actor.userId }, "workbench.manage")) throw denied();
   }
   async function view(row: Enrollment, connection = db): Promise<LocalWorkbench> {
     const pending = row.bindingGeneration === 0;
@@ -76,8 +77,9 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
   }
   async function activeBinding(row: Enrollment, tx = db): Promise<LocalBinding | null> {
     if (row.revokedAt || !row.devicePublicKey) return null;
-    const [identityRow, origin] = await Promise.all([identity.directory.member(row), repository(tx).activeOrigin(row.id, row.bindingGeneration)]);
-    if (!origin || identityRow?.generation !== row.membershipGeneration) return null;
+    const [identityRow, origin] = await Promise.all([identity.directory.member(row, tx), repository(tx).activeOrigin(row.id, row.bindingGeneration)]);
+    if (!origin || identityRow?.generation !== row.membershipGeneration ||
+      !can(identityRow, "workbench.manage", { organizationId: row.organizationId, memberId: row.memberId, ownerMemberId: row.memberId })) return null;
     return { workspaceId: row.id, workbenchName: row.name, organizationId: row.organizationId, memberId: row.memberId, userId: identityRow.userId,
       membershipGeneration: row.membershipGeneration, bindingGeneration: row.bindingGeneration, originId: origin.id, credentialEpoch: row.credentialEpoch };
   }
@@ -90,9 +92,10 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
     } else if (!initial || !saved || !matches(saved.codeHash, codeDigest(code))) throw invalidProof();
     if (initial.credentialEpoch !== issuedEpoch) throw denied();
     const current = await identity.directory.member(initial);
-    if (current?.generation !== initial.membershipGeneration) throw denied();
+    if (current?.generation !== initial.membershipGeneration ||
+      !can(current, "workbench.manage", { organizationId: initial.organizationId, memberId: initial.memberId, ownerMemberId: initial.memberId })) throw denied();
     const result = await db.transaction(async tx => {
-      if (!await identity.lockActiveWorkbenchMember(tx, { ...initial, userId: current.userId })) throw denied();
+      if (!await identity.lockActiveWorkbenchMember(tx, { ...initial, userId: current.userId }, "workbench.manage")) throw denied();
       const locked = repository(tx);
       const row = await locked.find(scope.workbenchId, undefined, true);
       if (!row || row.revokedAt) throw denied();
@@ -131,7 +134,7 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
       return (await activeBinding(row))?.originId === binding.originId;
     },
     async lockLocalTarget(tx: PostgresJsDatabase, binding: LocalBinding) {
-      if (!await identity.lockActiveWorkbenchMember(tx, binding)) return false;
+      if (!await identity.lockActiveWorkbenchMember(tx, binding, "workbench.manage")) return false;
       const row = await repository(tx).find(binding.workspaceId, binding, true);
       if (!row || row.credentialEpoch !== binding.credentialEpoch || row.bindingGeneration !== binding.bindingGeneration) return false;
       return !row.revokedAt && (await repository(tx).activeOrigin(row.id, row.bindingGeneration))?.id === binding.originId;

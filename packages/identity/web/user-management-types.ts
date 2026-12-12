@@ -1,22 +1,30 @@
 /** Browser-only request boundary for identity administration. */
 export type IdentityApi = <T>(path: string, method?: string, data?: unknown) => Promise<T>;
 
+/** Role names and permitted choices come from the active server configuration. */
+export type RoleOption = { key: string; name: string };
+
+/** Ant Design options for single-role assignments. */
+export const roleOptions = (roles: RoleOption[]) => roles.map(({ key, name }) => ({ value: key, label: name }));
+
 /** An organization available to the system administrator, including suspended organizations. */
-export type ManagementOrganization = { id: string; name: string; active: boolean };
+export type ManagementOrganization = { id: string; name: string; active: boolean; inviteRoles?: RoleOption[] };
 
 /** A safe account profile and all its actual organization memberships. */
 export type PlatformUser = {
   id: string;
   name: string;
   email: string;
-  platformAdmin: boolean;
+  role: string | null;
+  roleName: string | null;
   active: boolean;
   canSuspend: boolean;
   createdAt: string;
   updatedAt: string;
   organizations: (ManagementOrganization & {
     memberId: string;
-    role: "admin" | "member";
+    role: string;
+    roleName: string;
     memberActive: boolean;
   })[];
 };
@@ -26,7 +34,8 @@ export type PlatformInvitation = {
   id: string;
   email: string;
   organizationId: string | null;
-  role: "admin" | "member" | null;
+  role: string | null;
+  roleName: string | null;
   requiresRegistration: boolean | null;
   inviterId: string | null;
   createdAt: string;
@@ -41,5 +50,5 @@ export type PlatformInvitation = {
 export type InvitationPreset = {
   email?: string;
   organizationId?: string;
-  role?: "admin" | "member";
+  role?: string;
 };

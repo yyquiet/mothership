@@ -1,6 +1,6 @@
 import { createAuthFactory } from "./adapters/better-auth";
 import {
-  activePlatformAdmin,
+  activePlatformPermission,
   createIdentityRepository,
   createIdentityTransaction,
   lockActiveWorkbenchMember,
@@ -15,6 +15,7 @@ import { createSessionReader } from "./adapters/session-reader";
 import { createSessionCookieRoutes } from "./routes/session-cookies";
 import type { IdentityDependencies } from "./types";
 
+export { activePlatformPermission, assertGrantUsers, assertGrantOrganizations } from "./repositories/identity";
 export { IdentityError } from "./types";
 export type { Actor, Role, MemberLifecycle, OrganizationLifecycle, IdentityOidcConfig, WorkbenchLoginAnchor } from "./types";
 
@@ -36,7 +37,7 @@ export function createIdentityModule({ db, memberLifecycle, organizationLifecycl
     bootstrapAdmin,
     actor,
     actorSession,
-    activePlatformAdmin,
+    activePlatformPermission,
     lockActiveWorkbenchMember,
     lockWorkbenchMemberSession,
     membership,

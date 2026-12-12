@@ -1,3 +1,4 @@
+import { can } from "@mothership/authorization";
 import { isModelTestVerified } from "../../contracts";
 import type { Actor } from "@mothership/identity";
 import type { CreateGatewayModel, GatewayModel, GatewayModelConfig, ModelTestResult } from "../../contracts";
@@ -9,15 +10,32 @@ import { modelSecrets, syncMessage, validMoney } from "./gateway-utils";
 /** A revision uses an immutable upstream route so failed candidate activation cannot replace a running route. */
 export const modelRoute = (row: Pick<ModelRow, "id" | "activeRevision">) => `mothership-model-${row.id}-r${row.activeRevision}`;
 export const modelRouteId = (row: Pick<ModelRow, "id" | "activeRevision">) => `${row.id}-r${row.activeRevision}`;
-export const grantedModel = (row: ModelRow, organizationId: string) => !row.deletedAt && row.enabled && !!row.activeConfig &&
-  (row.organizationIds === null || row.organizationIds.includes(organizationId));
+
+type ModelPatch = Partial<Pick<CreateGatewayModel, "name" | "config" | "apiKey" | "organizationIds" | "userIds">>
+  & { grantRevision?: number; enabled?: boolean };
+
+/** The HTTP boundary and transaction must enforce the same rights for mixed patches. */
+export function modelActions(input: ModelPatch, create = false) {
+  const actions: string[] = [];
+  if (input.organizationIds !== undefined || input.userIds !== undefined) actions.push("model.grant");
+  if (input.enabled !== undefined) actions.push("model.enable");
+  if (create) actions.push("model.create");
+  else if (!actions.length || input.name !== undefined || input.config !== undefined || input.apiKey !== undefined)
+    actions.push("model.update");
+  return actions;
+}
 
 /** Formats only public administration data; neither candidate nor enabled secrets can reach the response. */
 export function publicModel(row: ModelRow): GatewayModel {
   return { id: row.id, name: row.name, alias: row.alias, config: row.config, hasApiKey: !!row.apiKey,
-    enabled: row.enabled, organizationIds: row.organizationIds, revision: row.revision, activeRevision: row.activeRevision,
+    enabled: row.enabled, organizationIds: row.organizationIds, userIds: row.userIds, grantRevision: row.grantRevision, revision: row.revision, activeRevision: row.activeRevision,
     testStatus: row.testedRevision === row.revision && isModelTestVerified(row.config, row.testResult) ? "verified" : row.testResult && !row.testResult.ok ? "failed" : "untested",
     testedAt: row.testResult?.testedAt ?? null, lastError: row.lastError, testResult: row.testResult };
+}
+
+/** A write-only operator receives revision tokens without the provider settings or grant lists. */
+function mutationResult(actor: Actor, row: ModelRow) {
+  return can(actor, "model.read") ? publicModel(row) : { id: row.id, revision: row.revision, grantRevision: row.grantRevision };
 }
 
 /** Validates provider-neutral model configuration at the management boundary. */
@@ -61,24 +79,39 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
       if (!input.name.trim() || !input.apiKey.trim() || /[\r\n\0]/.test(input.apiKey)) throw new GatewayError(422, "请输入模型名称和有效密钥。");
       if (/^(preview|demo)\//i.test(input.alias)) throw new GatewayError(422, "演示模型标识不可用于真实模型接入。");
       const config = validateModelConfig(input.config), organizationIds = await scope(actor, input.organizationIds === undefined ? [] : input.organizationIds);
-      const row = await repository.addModel({ name: input.name.trim(), alias: input.alias, config, apiKey: secrets.seal(input.apiKey), organizationIds });
-      await repository.audit(actor.userId, "model.create", [row.id], { alias: row.alias, organizationIds });
-      return publicModel(row);
+      const userIds = [...new Set(input.userIds)];
+      return repository.locked(["alias:" + input.alias], async tx => {
+        await tx.authorize(actor.userId, modelActions(input, true));
+        const row = await tx.addModel({ name: input.name.trim(), alias: input.alias, config, apiKey: secrets.seal(input.apiKey) },
+          { organizationIds, userIds });
+        await tx.audit(actor.userId, "model.create", [row.id], { alias: row.alias, organizationIds, userIds });
+        return mutationResult(actor, row);
+      });
     },
-    async update(actor: Actor, id: string, input: { name?: string; config?: GatewayModelConfig; apiKey?: string; organizationIds?: string[] | null; enabled?: boolean }) {
+    async update(actor: Actor, id: string, input: ModelPatch) {
+      if (input.userIds !== undefined && input.organizationIds === undefined)
+        throw new GatewayError(422, "请同时提交组织和个人授权范围。");
       if (input.organizationIds !== undefined && [input.name, input.config, input.apiKey, input.enabled].some((value) => value !== undefined))
         throw new GatewayError(422, "组织授权必须单独保存。请刷新页面后再编辑模型配置。");
+      if (input.organizationIds !== undefined && input.grantRevision === undefined)
+        throw new GatewayError(422, "请提交当前授权修订。");
       const ids = input.organizationIds === undefined ? undefined : await scope(actor, input.organizationIds);
       let result = await repository.locked(["model:" + id], async tx => {
+        await tx.authorize(actor.userId, modelActions(input));
         const row = await tx.model(id); if (!row || row.deletedAt) throw new GatewayError(404, "模型不存在。");
         if (input.name !== undefined && !input.name.trim()) throw new GatewayError(422, "模型名称不能为空。");
         if (input.enabled === true) throw new GatewayError(409, "请测试候选配置后显式启用模型。");
         const changed = input.config !== undefined || !!input.apiKey;
         if (input.apiKey && /[\r\n\0]/.test(input.apiKey)) throw new GatewayError(422, "密钥包含无效字符。");
-        return tx.updateModel(id, { ...(input.name === undefined ? {} : { name: input.name.trim() }),
+        if (ids !== undefined && row.grantRevision !== input.grantRevision)
+          throw new GatewayError(409, "模型授权已更改，请刷新后重新确认。");
+        const grants = ids === undefined ? undefined : { organizationIds: ids, userIds: [...new Set(input.userIds ?? row.userIds)] };
+        const updated = await tx.updateModel(id, { ...(input.name === undefined ? {} : { name: input.name.trim() }),
           ...(input.config ? { config: validateModelConfig(input.config) } : {}), ...(input.apiKey ? { apiKey: secrets.seal(input.apiKey) } : {}),
-          ...(ids === undefined ? {} : { organizationIds: ids }), ...(input.enabled === false ? { enabled: false } : {}),
-          ...(changed ? { revision: row.revision + 1, testedRevision: null, testResult: null } : {}) });
+          ...(grants ? { grantRevision: row.grantRevision + 1 } : {}), ...(input.enabled === false ? { enabled: false } : {}),
+          ...(changed ? { revision: row.revision + 1, testedRevision: null, testResult: null } : {}) }, grants);
+        await tx.audit(actor.userId, "model.update", [id], { enabled: updated.enabled, revision: updated.revision, ...grants });
+        return updated;
       });
       if (input.enabled === false || ids !== undefined) {
         try {
@@ -86,8 +119,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
           if (result.lastError === syncMessage()) result = await repository.updateModel(id, { lastError: null });
         } catch { await repository.updateModel(id, { lastError: syncMessage() }); throw new GatewayError(503, syncMessage()); }
       }
-      await repository.audit(actor.userId, "model.update", [id], { enabled: result.enabled, revision: result.revision, organizationIds: result.organizationIds });
-      return publicModel(result);
+      return mutationResult(actor, result);
     },
     async test(actor: Actor, id: string) {
       const row = await requireModel(id);
@@ -105,6 +137,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
       // A completed system call must remain traceable even if the candidate changed during the probe.
       await repository.audit(actor.userId, "model.test", [id], { revision: row.revision, ok: result.ok, testedAt: result.testedAt });
       await repository.locked(["model:" + id], async tx => {
+        await tx.authorize(actor.userId, ["model.test"]);
         const current = await tx.model(id);
         if (!current || current.deletedAt) throw new GatewayError(404, "模型不存在。");
         if (current?.revision !== row.revision) throw new GatewayError(409, "配置已更改，请重新测试。");
@@ -115,6 +148,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
     },
     async enable(actor: Actor, id: string) {
       const result = await repository.locked(["model:" + id], async tx => {
+        await tx.authorize(actor.userId, ["model.enable"]);
         const row = await tx.model(id);
         if (!row || row.deletedAt) throw new GatewayError(404, "模型不存在。");
         if (row.testedRevision !== row.revision || !isModelTestVerified(row.config, row.testResult)) throw new GatewayError(409, "请先完成当前配置的连接、用量及声明能力测试。");
@@ -124,15 +158,16 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
       });
       try { await refresh(); } catch { await repository.updateModel(id, { lastError: syncMessage() }); throw new GatewayError(503, syncMessage()); }
       await repository.audit(actor.userId, "model.enable", [id], { revision: result.activeRevision });
-      return publicModel(result);
+      return mutationResult(actor, result);
     },
     async remove(actor: Actor, id: string) {
       const row = await repository.locked(["model:" + id], async tx => {
+        await tx.authorize(actor.userId, ["model.delete"]);
         const current = await tx.model(id);
         if (!current) throw new GatewayError(404, "模型不存在。");
         if (current.deletedAt) return current;
         const removed = await tx.updateModel(id, { enabled: false, deletedAt: new Date(), deletionPending: true,
-          apiKey: "", activeApiKey: null, lastError: null });
+          apiKey: "", activeApiKey: null, lastError: null }, { organizationIds: [], userIds: [] });
         await tx.audit(actor.userId, "model.delete", [id], { name: current.name, alias: current.alias });
         return removed;
       });

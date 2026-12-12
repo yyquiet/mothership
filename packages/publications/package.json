@@ -9,6 +9,7 @@
     "./web": "./web/index.tsx"
   },
   "dependencies": {
+    "@mothership/authorization": "workspace:*",
     "@mothership/identity": "workspace:*",
     "drizzle-orm": "0.45.2",
     "elysia": "1.4.28",

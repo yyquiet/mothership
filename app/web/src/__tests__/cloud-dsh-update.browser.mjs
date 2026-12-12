@@ -24,7 +24,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   const { pathname } = new URL(request.url);
   if (pathname === "/api/me") return Response.json(account);
   if (pathname === "/api/account-sessions") return Response.json([{ ...account, id: account.userId }]);
-  if (pathname === "/api/organizations") return Response.json([{ id: organizationId, name: "更新测试", active: true, role: "member" }]);
+  if (pathname === "/api/organizations") return Response.json([{ id: organizationId, name: "更新测试", active: true, role: "member", permissions: { "workspace.read": "self", "workspace.start": "self", "workspace.open": "self", "workbench.manage": "self" } }]);
   if (pathname === base + "/sandboxes/mine") return Response.json(workspace);
   if (pathname === base + "/workbenches") return localEnabled
     ? Response.json({ items: [{ id: workspaceId, name: "云端工作台", source: "cloud", cloud: workspace, allowedActions: ["open"] }] })

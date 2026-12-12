@@ -21,6 +21,8 @@ export interface GatewayModel {
   hasApiKey: boolean;
   enabled: boolean;
   organizationIds: string[] | null;
+  userIds: string[];
+  grantRevision: number;
   revision: number;
   activeRevision: number | null;
   testStatus: "untested" | "verified" | "failed";
@@ -113,6 +115,7 @@ export interface CreateGatewayModel {
   config: GatewayModelConfig;
   apiKey: string;
   organizationIds?: string[] | null;
+  userIds?: string[];
 }
 
 /** Candidate verification includes the capabilities declared by this configuration. */

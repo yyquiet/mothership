@@ -67,7 +67,7 @@ export function PluginDetailDrawer({ api, entry, author, open, onClose, actions,
       <Descriptions column={1} size="small" items={[
         { key: "version", label: "当前发布", children: current ? `v${current.definition.packageVersion}` : "—" },
         { key: "author", label: "投稿作者", children: author ?? "未知" },
-        { key: "scope", label: "组织授权", children: <OrganizationScope api={api} organizationIds={entry.organizationIds}/> },
+        { key: "scope", label: "使用授权", children: <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
       ]}/>
       {current && <PluginComponentsView title="当前发布包含的组件" definition={current.definition} onFile={path => {
         setFilesVersion(current.id);

@@ -1,3 +1,4 @@
+import { syncAuthorization } from "@mothership/authorization";
 import { fileURLToPath } from "node:url";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { openDatabase } from "../db/database";
@@ -15,6 +16,7 @@ export async function temporaryDatabase(baseURL: string, admin: ReturnType<typeo
   };
   try {
     await migrate(db, { migrationsFolder: fileURLToPath(new URL("../../drizzle/", import.meta.url)) });
+    await syncAuthorization(db);
     return { db, url: url.href, [Symbol.asyncDispose]: dispose };
   } catch (error) {
     await dispose();

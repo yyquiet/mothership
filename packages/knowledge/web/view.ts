@@ -76,9 +76,10 @@ export function documentQuery(page: number, query: string, status: string) {
 }
 
 /** Offline access changes may only remove grants; swapping to another organization adds access. */
-export function isGrantReduction(previous: string[] | null, next: string[] | null) {
-  if (previous === null) return next !== null;
-  return next !== null && next.every(id => previous.includes(id)) && next.length < previous.length;
+export function isGrantReduction(previous: string[] | null, next: string[] | null, beforeUsers: string[] = [], users: string[] = []) {
+  if (users.some(id => !beforeUsers.includes(id))) return false;
+  if (previous !== null && (next === null || next.some(id => !previous.includes(id)))) return false;
+  return users.length < beforeUsers.length || next !== null && (previous === null || next.length < previous.length);
 }
 
 /** Keeps original Markdown intact and submits the native version that the administrator actually edited. */
