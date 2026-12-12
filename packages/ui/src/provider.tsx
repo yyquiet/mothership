@@ -28,7 +28,7 @@ export function ThemeProvider({ children, locale }: { children: ReactNode; local
     document.documentElement.style.colorScheme = snapshot.resolved;
   }, [snapshot.resolved]);
   const value = useMemo(() => ({ ...snapshot, setPreference: store.setPreference }), [snapshot, store]);
-  return <AppearanceContext.Provider value={value}><ConfigProvider locale={locale} theme={themes[snapshot.resolved]}>
+  return <AppearanceContext.Provider value={value}><ConfigProvider locale={locale} theme={themes[snapshot.resolved]} modal={{ centered: true }}>
     <style href="mothership-theme" precedence="theme">{themeVariables}</style><PageLeaveProvider>{children}</PageLeaveProvider>
   </ConfigProvider></AppearanceContext.Provider>;
 }

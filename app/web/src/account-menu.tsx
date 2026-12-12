@@ -13,7 +13,7 @@ export function AccountMenu({ actor, api, mobile, onChanged, onPrepare, onSettin
   actor: AccountActor; api: RequestApi; onChanged: () => Promise<void>; onPrepare: () => void;
   mobile: boolean; onSettings: (kind: "name" | "password") => void;
 }) {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const { requestLeave } = usePageLeaveGuard();
   const [working, setWorking] = useState(false), [adding, setAdding] = useState(false);
   const [open, setOpen] = useState(false), [settingsView, setSettingsView] = useState(false);
@@ -32,6 +32,16 @@ export function AccountMenu({ actor, api, mobile, onChanged, onPrepare, onSettin
     try { await api(path, method, method === "POST" ? {} : undefined); await onChanged(); }
     catch (error) { void message.error(error instanceof Error ? error.message : "账号操作失败，请重试。"); void sessions.refetch(); }
     finally { setWorking(false); }
+  }
+  async function confirmSignOut(session?: AccountSession) {
+    const label = session ? "退出当前账号" : "退出全部账号";
+    const confirmed = await modal.confirm({ title: `${label}？`,
+      content: session ? `将退出「${session.name || session.email}」，本浏览器中的其他账号仍保持登录。`
+        : "这会退出本浏览器中已登录的所有账号。继续使用控制台时，需要重新登录。",
+      okText: label, cancelText: "取消", okButtonProps: { danger: true }, focusable: { autoFocusButton: "cancel" } });
+    if (!confirmed) return;
+    if (session) await change(`/api/account-sessions/${session.id}`, "DELETE");
+    else await change("/api/auth/sign-out", "POST");
   }
   const current = sessions.data?.find(session => session.userId === actor.userId);
   const settingsItems: MenuProps["items"] = [
@@ -69,8 +79,8 @@ export function AccountMenu({ actor, api, mobile, onChanged, onPrepare, onSettin
     if (key === "name" || key === "password") onSettings(key);
     else if (key === "add") {
       if (await requestLeave()) { onPrepare(); setAdding(true); }
-    } else if (key === "current-out" && current) await change(`/api/account-sessions/${current.id}`, "DELETE");
-    else if (key === "all-out") await change("/api/auth/sign-out", "POST");
+    } else if (key === "current-out" && current) await confirmSignOut(current);
+    else if (key === "all-out") await confirmSignOut();
     else if (key.startsWith("account:")) await change(`/api/account-sessions/${key.slice(8)}/activate`, "POST");
   }
   return <>

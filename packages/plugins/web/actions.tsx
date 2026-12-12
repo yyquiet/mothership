@@ -35,7 +35,7 @@ export function PluginAvailabilityDialog({ api, entry, action, refresh, onClose 
     void mutation.mutateAsync().catch(() => undefined).finally(() => { submitting.current = false; });
   }
 
-  return <Modal open centered width={560} title={`${message.title} · ${entry.name}${version}`}
+  return <Modal open width={560} title={`${message.title} · ${entry.name}${version}`}
     closable={!pending} keyboard={!pending} mask={{ closable: !pending }} onCancel={() => { if (!submitting.current) onClose(); }}
     okText={error && !conflict ? "重试" : message.confirm} cancelText="取消" confirmLoading={pending}
     cancelButtonProps={{ disabled: pending }} okButtonProps={{ danger: action.type === "disable" || action.type === "withdraw", disabled: !!conflict }}

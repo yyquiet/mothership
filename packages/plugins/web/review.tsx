@@ -233,7 +233,7 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
             author={authorName(review.submission.authorId)} organization={organizationName(review.submission.source.organizationId)}/>
         </>}
     </WorkDrawer>
-    {decision && review && <Modal open centered className="plugin-review-modal plugin-break" width={560}
+    {decision && review && <Modal open className="plugin-review-modal plugin-break" width={560}
       title={completed ? "审核结果" : decision === "approve" ? "审核通过并发布" : "驳回此版本"}
       closable={!pending} keyboard={!pending} mask={{ closable: !pending }} onCancel={() => void cancel()}
       footer={completed ? <Button type="primary" onClick={() => void cancel()}>{decision === "approve" ? "返回插件管理" : "关闭"}</Button>
