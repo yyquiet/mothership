@@ -175,7 +175,7 @@ test.skipIf(!testUrl || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
         });
         const send = async () => {
           const reply = await mod.browser(
-            new Request("http://workbench.local/_mothership/plugins/upload-intents", {
+            new Request("http://workbench.local/api/v1/workbench/plugins/upload-intents", {
               method: "POST",
               headers: { origin: "http://workbench.local", "content-type": "application/json" },
               body: JSON.stringify({ ...input, idempotencyKey: crypto.randomUUID() }),
@@ -186,7 +186,7 @@ test.skipIf(!testUrl || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           const { id, token } = await reply.json();
           uploadId = id;
           return mod.plugin.handle(
-            new Request("http://localhost/api/runtime/plugins/uploads/" + id, {
+            new Request("http://localhost/api/v1/runtime/plugins/uploads/" + id, {
               method: "PUT",
               headers: { authorization: "PluginUpload " + token, "content-type": "application/octet-stream" },
               body: Buffer.from(bytes),

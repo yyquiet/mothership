@@ -1,4 +1,5 @@
 // Run after build:web with bun app/web/src/__tests__/permissions.browser.mjs
+import { success, failure } from "./api-fixture.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
@@ -25,43 +26,57 @@ for (const page of additional) {
   manager.permissions[key + ".read"] = manager.permissions[key + ".grant"] = "all";
 }
 const writes = new Map();
+const pools = "/api/workspace-resources/pools", poolWrites = [];
+let pool;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
   if (path === "/health") return Response.json({});
-  if (path === "/api/me") return Response.json(account);
-  if (path === "/api/account-sessions") return Response.json([reader, manager].map(user => ({ ...user, id: user.userId })));
-  if (path === "/api/account-sessions/manager/activate") { account = manager; return Response.json({}); }
-  if (path === "/api/organizations") return Response.json([{ ...organizations[0], memberId: member.id,
+  if (path === "/api/me") return success(account);
+  if (path === "/api/account-sessions") return success([reader, manager].map(user => ({ ...user, id: user.userId })));
+  if (path === "/api/account-sessions/manager/activate") { account = manager; return success({ ok: true }); }
+  if (path === "/api/organizations") return success([{ ...organizations[0], memberId: member.id,
     permissions: account === reader ? { "member.read": "organization" } : manager.permissions }]);
-  if (account === reader && path === "/api/organizations/a/members") return Response.json([member]);
-  if (account === manager && path === "/api/skills") return Response.json([skill]);
-  if (account === manager && path === "/api/grant-subjects") return Response.json({ users, organizations });
-  if (account === manager && path === "/api/skills/skill/impact") { previews.push(await request.json()); return Response.json([]); }
+  if (account === reader && path === "/api/organizations/a/members") return success([member]);
+  if (account === manager && path === "/api/skills") return success([skill]);
+  if (account === manager && path === "/api/grant-subjects") return success({ users, organizations });
+  if (account === manager && path === "/api/skills/skill/impact") { previews.push(await request.json()); return success([]); }
   if (account === manager && path === "/api/skills/skill/organizations" && request.method === "PATCH") {
     const patch = await request.json();
     saves.push(patch);
     skill = { ...skill, ...patch, revision: skill.revision + 1 };
-    return Response.json(skill);
+    return success(skill);
   }
   if (account === manager) {
-    if (path === "/api/users" && manager.permissions["user.read"]) return Response.json([{ ...member, roleName: "自定义系统角色", organizations: [], createdAt: "2026-12-12", updatedAt: "2026-12-12", canSuspend: false }]);
-    if (path === "/api/knowledge/service") return Response.json({ configured: true, state: "ready" });
-    if (path === "/api/mcp/runtime-summary") return Response.json([]);
+    if (path === pools && request.method === "GET") return success(pool ? [pool] : []);
+    if (path === pools && request.method === "POST" || path === pools + "/test" && request.method === "PATCH") {
+      const values = await request.json();
+      poolWrites.push([request.method, values.name]);
+      pool = { ...pool, id: "test", active: true, nodeCount: 0, availableNodeCount: 0, ...values };
+      return success(pool, { status: request.method === "POST" ? 201 : 200 });
+    }
+    if (path === pools + "/test" && request.method === "DELETE") {
+      poolWrites.push(["DELETE", pool.name]);
+      pool = undefined;
+      return success(null);
+    }
+    if (path === "/api/users" && manager.permissions["user.read"]) return success([{ ...member, roleName: "自定义系统角色", organizations: [], createdAt: "2026-12-12", updatedAt: "2026-12-12", canSuspend: false }]);
+    if (path === "/api/knowledge/service") return success({ configured: true, state: "ready" });
+    if (path === "/api/mcp/runtime-summary") return success([]);
     for (const page of additional) {
       const base = page === "models" ? "/api/model-gateway/models" : "/api/" + page;
       const entry = { ...skill, id: page, name: "受控资源 " + page, grantRevision: 8, alias: "model", config: { protocol: "openai" } };
-      if (path === base) return Response.json(page === "models" ? { configured: true, models: [entry], organizations } : [entry]);
+      if (path === base) return success(page === "models" ? { configured: true, models: [entry], organizations } : [entry]);
       if (path === base + "/" + page + "/grant-check" && ["agents", "plugins"].includes(page))
-        return Response.json({ dependencyWarnings: ["依赖知识库仅授权组织甲"] });
+        return success({ dependencyWarnings: ["依赖知识库仅授权组织甲"] });
       if (path === base + "/" + page + "/organizations") {
         writes.set(page, { method: request.method, body: await request.json() });
-        return Response.json(entry);
+        return success(entry);
       }
     }
   }
   if (path.startsWith("/api/")) {
     forbidden.push(path);
-    return Response.json({ error: "unexpected " + path }, { status: 403 });
+    return failure(403, "PERMISSION_DENIED", "unexpected " + path);
   }
   const asset = Bun.file(resolve("app/web/dist", path.startsWith("/assets/") ? path.slice(1) : "index.html"));
   return new Response(asset);
@@ -114,7 +129,7 @@ try {
       await click("确认调整授权");
     }
     await browser("wait", "--fn", "!document.querySelector('#resource-grant-users')");
-    assert.deepEqual(writes.get(page), { method: page === "knowledge" ? "PUT" : "PATCH",
+    assert.deepEqual(writes.get(page), { method: "PATCH",
       body: { organizationIds: null, userIds: ["u"], ...(page === "models" ? { grantRevision: 8 } : { revision: 4 }) } });
   }
   manager.permissions = { "user.read": "all" };
@@ -124,8 +139,24 @@ try {
   await click("查看成员甲的用户详情");
   await wait("用户详情");
   await check('!/(邀请加入组织|停用用户|不能停用)/.test(document.body.innerText)');
+  manager.permissions = { "pool.read": "all", "pool.manage": "all" };
+  await browser("open", server.url.origin + "/runtime");
+  await wait("新建资源池");
+  for (const [action, name] of [["新建资源池", "临时工作台池"], ["修改", "备用工作台池"]]) {
+    await click(action);
+    await wait("资源池名称");
+    await browser("fill", ".ant-drawer #name", name);
+    await browser("click", ".ant-drawer-footer button.ant-btn-primary");
+    await wait(name);
+    await browser("wait", "--fn", "!document.querySelector('.ant-drawer #name')");
+  }
+  await click("移除");
+  await wait("移除资源");
+  await browser("click", ".ant-modal-footer button:last-child");
+  await browser("wait", "--fn", "!document.body.innerText.includes('备用工作台池')");
+  assert.deepEqual(poolWrites, [["POST", "临时工作台池"], ["PATCH", "备用工作台池"], ["DELETE", "备用工作台池"]]);
   assert.deepEqual(forbidden, []);
-  console.log("PASS read-only membership, account switch, desktop/mobile mixed grant revocation, six grant contracts, dependency alerts and request boundaries");
+  console.log("PASS read-only membership, account switch, desktop/mobile mixed grant revocation, six grant contracts, workspace pool CRUD and request boundaries");
 } catch (error) {
   console.error(await browser("snapshot"));
   throw error;

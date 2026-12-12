@@ -12,7 +12,7 @@ export async function readMcpJson(request: Pick<Request, "body">, limit: number)
       bytes += value.byteLength;
       if (bytes > limit) {
         void reader.cancel().catch(() => undefined);
-        throw new Error("Body too large");
+        throw new RangeError("Body too large");
       }
       pieces.push(decoder.decode(value, { stream: true }));
     }

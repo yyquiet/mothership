@@ -26,8 +26,8 @@ test.skipIf(!url)("member can enroll two native workbenches and a repeated reque
   const repeated = a.status === 201 ? b : a;
   expect(created.status).toBe(201);
   expect(repeated.status).toBe(200);
-  const first = await created.json() as { workbench: { id: string }; pairing: { id: string }; code: string };
-  expect(await repeated.json()).toMatchObject({ workbench: { id: first.workbench.id }, code: null });
+  const first = (await created.json()).data as { workbench: { id: string }; pairing: { id: string }; code: string };
+  expect((await repeated.json()).data).toMatchObject({ workbench: { id: first.workbench.id }, code: null });
   expect((await enroll(key, "不同设备")).status).toBe(409);
   expect((await enroll(crypto.randomUUID(), "第二台电脑")).status).toBe(201);
 
@@ -35,13 +35,13 @@ test.skipIf(!url)("member can enroll two native workbenches and a repeated reque
   const der = publicKey.export({ type: "spki", format: "der" });
   const fp = createHash("sha256").update(der).digest("base64url");
   const redemptionId = crypto.randomUUID();
-  const device = "/api/local-workbenches/v1";
+  const device = "/api/v1/local-workbenches";
   async function proof(purpose: "pair" | "recover") {
     const r = await request(app, device + "/challenges", { body: {
       purpose, redemptionId, workbenchId: first.workbench.id, pairingId: first.pairing.id, publicKey: der.toString("base64url"),
     } });
     expect(r.status).toBe(201);
-    const { challengeId, nonce } = await r.json() as { challengeId: string; nonce: string };
+    const { challengeId, nonce } = (await r.json()).data as { challengeId: string; nonce: string };
     const bytes = ["mothership-local-workbench-v1", "http://localhost", purpose, first.workbench.id, first.pairing.id,
       redemptionId, "-", fp, challengeId, nonce].join("\n");
     return { challengeId, signature: sign(null, Buffer.from(bytes), privateKey).toString("base64url") };
@@ -49,12 +49,12 @@ test.skipIf(!url)("member can enroll two native workbenches and a repeated reque
   const redeemed = await request(app, device + "/pairings/redeem", {
     headers: { "Idempotency-Key": redemptionId }, body: { ...await proof("pair"), code: first.code },
   });
-  const binding = await redeemed.json();
+  const binding = (await redeemed.json()).data;
   expect(redeemed.status).toBe(200);
   expect(binding).toMatchObject({ workbenchId: first.workbench.id, bindingGeneration: 1 });
   const recovered = await request(app, device + "/pairings/recover", { body: await proof("recover") });
   expect(recovered.status).toBe(200);
-  expect(await recovered.json()).toEqual(binding);
+  expect((await recovered.json()).data).toEqual(binding);
   const listed = await request(app, base, { cookie });
-  expect(await listed.json()).toMatchObject({ items: [{ source: "local", connectionState: "offline" }, { source: "local", connectionState: "pending" }] });
+  expect((await listed.json()).data).toMatchObject([{ source: "local", connectionState: "offline" }, { source: "local", connectionState: "pending" }]);
 });

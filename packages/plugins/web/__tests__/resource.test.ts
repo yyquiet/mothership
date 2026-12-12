@@ -32,7 +32,7 @@ function transport(responses: Record<string, unknown> = {}) {
     if (response instanceof Error) throw response;
     if (response === undefined) throw new Error(`Unexpected request ${method} ${path}`);
     return response as T;
-  }, { raw: async (path: string, init?: RequestInit) => {
+  }, { page: async () => { throw new Error("Unexpected paginated request"); }, raw: async (path: string, init?: RequestInit) => {
     calls.push([init?.method ?? "GET", path, undefined]);
     return new Response("data");
   } });
@@ -70,7 +70,7 @@ test("first publication pins a null resource revision without fetching a resourc
 
 test("rejection preserves the application error, revision, reason and operation ID", async () => {
   const url = `/api/plugins/submissions/${submissionId}/reject`;
-  const error = Object.assign(new Error("请求失败 (409)"), { status: 409, code: "submission-changed" });
+  const error = Object.assign(new Error("请求失败 (409)"), { status: 409, code: "SUBMISSION_CHANGED" });
   const { api, calls } = transport({ [`POST ${url}`]: error });
   const plugins = pluginAdminApi(api);
   await expect(plugins.reject(submission, "  补充依赖说明  ", operationId)).rejects.toBe(error);

@@ -28,7 +28,7 @@ export function createModelRoutes(identity: PublicationDependencies["identity"],
       await service.unassign(await actor(request), organizationId, id);
       return status(204, null);
     }, { params: t.Object({ organizationId: uuid, id: uuid }) })
-    .post("/api/runtime/models/:id/chat/completions", async ({ request, params: { id } }) => {
+    .post("/api/v1/runtime/models/:id/chat/completions", async ({ request, params: { id } }) => {
       const scope = await access(request);
       const item = scope && await service.visible(scope, id);
       if (!scope || !item || !gateway) return Response.json({ error: "Model not available" }, { status: 403 });

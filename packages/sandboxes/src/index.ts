@@ -29,3 +29,5 @@ export function createSandboxesModule({ db, ...deps }: SandboxDependencies) {
   const plugin = new Elysia().use(plugins);
   return { plugin, service, initialize: async () => { await runtime.initialize(); await toolRuntime.initialize(); } };
 }
+
+export { workspaceErrorCodes } from "./types";

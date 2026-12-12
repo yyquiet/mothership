@@ -18,3 +18,5 @@ export function createKnowledgeModule(deps: KnowledgeDependencies) {
   const { list, grantScope, currentVersion, publishedVersion, publishedForResource, visible, policyVisible, current, publishedTo, reconcile } = service;
   return { plugin, list, grantScope, currentVersion, publishedVersion, publishedForResource, visible, policyVisible, current, publishedTo, reconcile, close: runtime.close, service };
 }
+
+export { knowledgeErrorCodes } from "./types";

@@ -1,0 +1,109 @@
+import { expect, test } from "bun:test";
+import { Elysia, t } from "elysia";
+import { createApp } from "../app";
+
+const app = createApp(new Elysia()
+  .get("/api/users", () => [{ id: "user" }])
+  .post("/api/users", ({ body }) => body, { body: t.Object({ name: t.String() }) })
+  .get("/api/knowledge/:id/documents", () => ({ items: ["file"], page: 1, pageSize: 20, total: 1 }))
+  .get("/api/me", () => Response.json({ id: "user" }, { headers: [["set-cookie", "a=1"], ["set-cookie", "b=2"]] }))
+  .delete("/api/users/:id", () => new Response(null, { status: 204 }))
+  .get("/api/account-sessions", ({ status }) => status(409, { error: "Changed", code: "ACCOUNT_CHANGED" }))
+  .get("/api/invitations", () => { throw new Error("private diagnostic"); })
+  .get("/api/v1/runtime/skills/:id/file", () => Response.json({ raw: true }))
+  .post("/api/v1/runtime/models/:id/chat/completions", () => new Response("data: token\n\n", { headers: { "Content-Type": "text/event-stream" } }))
+  .get("/api/auth/get-session", () => Response.json({ token: "native" })));
+
+const call = (path: string, init?: RequestInit) => app.handle(new Request("http://localhost" + path, init));
+
+test("JSON responses correlate per request and preserve cookies", async () => {
+  const first = await call("/api/users");
+  const id = first.headers.get("X-Request-Id");
+  expect(id).toBeTruthy();
+  expect(await first.json()).toEqual({ data: [{ id: "user" }], requestId: id });
+  const next = await call("/api/me");
+  expect(next.headers.getSetCookie()).toEqual(["a=1", "b=2"]);
+  expect((await next.json()).requestId).not.toBe(id);
+  const empty = await call("/api/users/1", { method: "DELETE" });
+  expect(empty.status).toBe(200);
+  expect(await empty.json()).toMatchObject({ data: null });
+});
+
+test("created and paged responses match their OpenAPI contract", async () => {
+  const created = await call("/api/users", { method: "POST", headers: { "content-type": "application/json" }, body: '{"name":"AA"}' });
+  expect(created.status).toBe(201);
+  expect(await created.json()).toMatchObject({ data: { name: "AA" } });
+  const page = await call("/api/knowledge/123/documents");
+  expect(await page.json()).toMatchObject({ data: ["file"], pagination: { page: 1, pageSize: 20, total: 1 } });
+  const { paths } = await (await call("/openapi/json")).json();
+  const responses = paths["/api/users"].post.responses;
+  expect(responses[201].content["application/json"].schema.required).toContain("requestId");
+  expect(responses[422].content["application/json"].schema.required).toContain("error");
+});
+
+test.each([
+  ["/api/account-sessions", 409, "ACCOUNT_CHANGED", undefined],
+  ["/api/invitations", 500, "INTERNAL_ERROR", undefined],
+  ["/api/missing", 404, "NOT_FOUND", undefined],
+  ["/api/users", 422, "VALIDATION_FAILED", '{"name":42,"secret":"private diagnostic"}'],
+  ["/api/users", 400, "INVALID_REQUEST", "{"],
+])("safe error %s %i", async (path, status, code, body?: string) => {
+  const response = await call(path, body ? { method: "POST", body, headers: { "content-type": "application/json" } } : {});
+  expect(response.status).toBe(status);
+  const result = await response.json();
+  expect(result.error).toMatchObject({ code, message: expect.any(String) });
+  expect(result.requestId).toBe(response.headers.get("X-Request-Id"));
+  expect(JSON.stringify(result)).not.toContain("private diagnostic");
+});
+
+test("native protocols and JSON files preserve raw bodies", async () => {
+  expect(await (await call("/api/auth/get-session")).json()).toEqual({ token: "native" });
+  expect(await (await call("/api/v1/runtime/skills/id/file")).json()).toEqual({ raw: true });
+  expect(await (await call("/api/v1/runtime/models/id/chat/completions", { method: "POST" })).text()).toBe("data: token\n\n");
+});
+
+test("network requests use the same contract as in-process routes", async () => {
+  const server = createApp(new Elysia().get("/api/me", () => "signed in")).listen({ hostname: "127.0.0.1", port: 0 });
+  try {
+    const result = await fetch(new URL("/api/me", server.server!.url));
+    expect(await result.json()).toEqual({ data: "signed in", requestId: result.headers.get("X-Request-Id") });
+  } finally { await server.stop(true); }
+});
+
+test("method mismatch returns Allow for known resources and preserves real 404s", async () => {
+  for (const [path, allowed] of [["/api/users", "GET, POST"], ["/api/users/123", "DELETE"]] as const) {
+    const response = await call(path, { method: "PUT" });
+    expect(response.status).toBe(405);
+    expect(response.headers.get("Allow")).toBe(allowed);
+    expect((await response.json()).error.code).toBe("METHOD_NOT_ALLOWED");
+  }
+  expect((await call("/api/unknown", { method: "PUT" })).status).toBe(404);
+});
+
+test("malformed JSON emitted by a handler stays inside the sanitized error boundary", async () => {
+  const server = createApp(new Elysia().get("/api/users", () => new Response("private diagnostic", {
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  })));
+  const result = await server.handle(new Request("http://localhost/api/users"));
+  expect(result.status).toBe(500);
+  expect(result.headers.get("Cache-Control")).toBe("no-store");
+  expect(await result.json()).toEqual({ requestId: result.headers.get("X-Request-Id"),
+    error: { code: "INTERNAL_ERROR", message: "服务内部错误" } });
+});
+
+test("document writes and version creation use their documented status", async () => {
+  const root = "/api/knowledge/:id/documents";
+  const versions = "/api/organizations/:organizationId/models/:id/versions";
+  const server = createApp(new Elysia()
+    .post(root + "/files", () => ({ status: "processing" }))
+    .post(root + "/text", () => ({ status: "ready" }))
+    .post(versions, () => ({ id: "version" })));
+  const send = (path: string, method: string) => server.handle(new Request("http://localhost" + path, { method }));
+  const { paths } = await (await send("/openapi/json", "GET")).json();
+  for (const [path, status] of [[root + "/files", 202], [root + "/text", 201], [versions, 201]] as const) {
+    const result = await send(path.replace(/:\w+/g, "123"), "POST");
+    expect(result.status).toBe(status);
+    expect((await result.json()).data).toBeTruthy();
+    expect(paths[path.replace(/:(\w+)/g, "{$1}")].post.responses[status]).toBeTruthy();
+  }
+});

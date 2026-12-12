@@ -273,7 +273,7 @@ test.skipIf(!database)("offline instance views use matching Cluster bindings wit
     f.instances.set("wrong-node", { ...binding, sandbox_id: "wrong-node", server_id: "other-node" });
     f.controls.unfilteredBindings = true;
     f.controls.inventoryAvailable = false;
-    const response = await f.call("/api/runtime/nodes/" + node.id + "/instances");
+    const response = await f.call("/api/workspace-resources/nodes/" + node.id + "/instances");
     expect(response.status).toBe(200);
     expect((await response.json()).map((instance: {instanceId:string}) => instance.instanceId)).toEqual(["valid-binding"]);
     expect(f.controls.nativeInventoryReads).toBe(0);
@@ -286,7 +286,7 @@ test.skipIf(!database)(
     const f = await fixture();
     try {
       const cookie = await f.signInMember();
-      expect((await f.call("/api/runtime/pools", "GET", undefined, cookie)).status).toBe(403);
+      expect((await f.call("/api/workspace-resources/pools", "GET", undefined, cookie)).status).toBe(403);
       expect((await f.call(f.root + "/workspace-options", "GET", undefined, cookie)).status).toBe(403);
       const options = await (await f.call(f.root + "/workspace-options")).json();
       expect(options.images).toEqual(["trusted", "trusted:2"]);
@@ -295,11 +295,11 @@ test.skipIf(!database)(
         protected: true,
         capacityCount: 1,
       });
-      expect((await f.call("/api/runtime/pools/default", "DELETE")).status).toBe(409);
-      expect((await f.call("/api/runtime/nodes/default-node", "PATCH", { active: false })).status).toBe(200);
+      expect((await f.call("/api/workspace-resources/pools/default", "DELETE")).status).toBe(409);
+      expect((await f.call("/api/workspace-resources/nodes/default-node", "PATCH", { active: false })).status).toBe(200);
       expect(
         (
-          await f.call("/api/runtime/nodes", "POST", {
+          await f.call("/api/workspace-resources/nodes", "POST", {
             poolId: "default",
             name: "no",
             baseUrl: "http://test",
@@ -343,12 +343,12 @@ test.skipIf(!database)(
       });
       expect([...f.instances.keys()][0]).not.toBe(old);
       expect(await (await f.call(endpoint + "/stop", "POST")).json()).toMatchObject({ state: "stopped" });
-      expect(await (await f.call("/api/runtime/pools/budget/nodes")).json()).toMatchObject([{ reservedDiskGb: 8 }]);
-      expect((await f.call("/api/runtime/nodes/budget-node", "PATCH", { baseUrl: "http://different" })).status).toBe(
+      expect(await (await f.call("/api/workspace-resources/pools/budget/nodes")).json()).toMatchObject([{ reservedDiskGb: 8 }]);
+      expect((await f.call("/api/workspace-resources/nodes/budget-node", "PATCH", { baseUrl: "http://different" })).status).toBe(
         409,
       );
-      expect((await f.call("/api/runtime/nodes/budget-node", "PATCH", { diskCapacityGb: 7 })).status).toBe(409);
-      expect((await f.call("/api/runtime/nodes/budget-node", "DELETE")).status).toBe(409);
+      expect((await f.call("/api/workspace-resources/nodes/budget-node", "PATCH", { diskCapacityGb: 7 })).status).toBe(409);
+      expect((await f.call("/api/workspace-resources/nodes/budget-node", "DELETE")).status).toBe(409);
       expect((await f.call(endpoint, "DELETE")).status).toBe(202);
       f.setCleanup(404);
       await f.module.service.reconcileSuspensions();
@@ -546,7 +546,7 @@ test.skipIf(!database)(
       });
       expect(releaseVerdict).toBe("Runtime identity not ready");
       expect(await resolve(hostRequest(oldInstance))).toBe("denied"); // The old credential now has no binding projection.
-      expect(await (await f.call("/api/runtime/pools/budget/nodes")).json()).toMatchObject([{ reservedDiskGb: 8 }]);
+      expect(await (await f.call("/api/workspace-resources/pools/budget/nodes")).json()).toMatchObject([{ reservedDiskGb: 8 }]);
       const b = [...f.instances.values()][0]!;
       f.instances.set(b.sandbox_id, { ...b, state: "active" });
       await f.module.service.reconcileSuspensions();
@@ -653,7 +653,7 @@ test.skipIf(!database)(
     const f = await fixture();
     try {
       const pool = await (
-        await f.call("/api/runtime/pools", "POST", {
+        await f.call("/api/workspace-resources/pools", "POST", {
           name: "Resource budget",
           mode: "resources",
           defaultLeaseSeconds: 1000,
@@ -677,8 +677,8 @@ test.skipIf(!database)(
         { apiKey: "" },
         { maxSandboxes: 1 },
       ])
-        expect((await f.call("/api/runtime/nodes", "POST", { ...nodeBody, ...patch })).ok).toBe(false);
-      const n = await (await f.call("/api/runtime/nodes", "POST", nodeBody)).json();
+        expect((await f.call("/api/workspace-resources/nodes", "POST", { ...nodeBody, ...patch })).ok).toBe(false);
+      const n = await (await f.call("/api/workspace-resources/nodes", "POST", nodeBody)).json();
       expect(n).toMatchObject({ poolId: pool.id, capacity: { cpu: 4, memoryMb: 4096, diskGb: 10 } });
       expect(JSON.stringify(n)).not.toContain("private-key");
       f.unbound.set(n.id, [
@@ -690,24 +690,24 @@ test.skipIf(!database)(
           metadata: { secret: "native-private-value" },
         },
       ]);
-      const inventory = await (await f.call("/api/runtime/nodes/" + n.id + "/instances")).json();
+      const inventory = await (await f.call("/api/workspace-resources/nodes/" + n.id + "/instances")).json();
       expect(inventory).toEqual([]);
       expect(JSON.stringify(inventory)).not.toContain("native-private-value");
-      expect((await f.call("/api/runtime/nodes/" + n.id, "DELETE")).status).toBe(409);
+      expect((await f.call("/api/workspace-resources/nodes/" + n.id, "DELETE")).status).toBe(409);
       const p = f.root + "/sandboxes";
       const create = (diskGb: number) => f.call(p, "POST", { memberId: f.scope.memberId, poolId: pool.id, diskGb });
       expect((await create(7)).status).toBe(409);
       const w = await (await create(6)).json();
       expect(w.nodeId).toBe(n.id);
-      expect(await (await f.call("/api/runtime/pools/" + pool.id + "/nodes")).json()).toMatchObject([
+      expect(await (await f.call("/api/workspace-resources/pools/" + pool.id + "/nodes")).json()).toMatchObject([
         { reservedDiskGb: 10, allocated: { diskGb: 4 } },
       ]);
-      expect((await f.call("/api/runtime/pools/" + pool.id, "DELETE")).status).toBe(409);
+      expect((await f.call("/api/workspace-resources/pools/" + pool.id, "DELETE")).status).toBe(409);
       f.setCleanup(204);
       await f.call(p + "/" + w.id, "DELETE");
       f.unbound.clear();
-      expect((await f.call("/api/runtime/nodes/" + n.id, "DELETE")).status).toBe(204);
-      expect((await f.call("/api/runtime/pools/" + pool.id, "DELETE")).status).toBe(204);
+      expect((await f.call("/api/workspace-resources/nodes/" + n.id, "DELETE")).status).toBe(204);
+      expect((await f.call("/api/workspace-resources/pools/" + pool.id, "DELETE")).status).toBe(204);
     } finally {
       await f.stop();
     }
@@ -838,7 +838,7 @@ test.skipIf(!database).each(["default", "budget"])("final review: known rejectio
     f.controls.beforeCreate = async () => rejected();
     const first = await (await assign(f.scope.memberId)).json();
     expect(first).toMatchObject({ state: "failed", actions: { edit: true } });
-    const usage = async () => (await (await f.call(`/api/runtime/pools/${poolId}/nodes`)).json())[0];
+    const usage = async () => (await (await f.call(`/api/workspace-resources/pools/${poolId}/nodes`)).json())[0];
     expect(await usage()).toMatchObject({ allocatedCount: 0, ...(poolId === "budget" ? { allocated: { cpu: 0, memoryMb: 0 }, reservedDiskGb: 2 } : {}) });
     const invite = await (await f.request(f.identity.plugin, f.root + "/invitations", { cookie: f.cookie, body: { email: crypto.randomUUID()+"@example.test", role: "member" } })).json();
     const second = await (await f.request(f.identity.plugin, "/api/invitations/accept", { body: { token: invite.token, name: "Second", password: "isolated-password" } })).json();
@@ -858,7 +858,7 @@ test.skipIf(!database)("final review: decimal CPU fits exactly, supports matchin
     f.unbound.set(node.id, [{ provider_sandbox_id: "external", state: "Running", expires_at: null, metadata: {}, resources: { cpu: 0.1, memoryMb: 10, diskGb: 1 } }]);
     const w = await (await f.call(f.paths, "POST", { memberId: f.scope.memberId, poolId: node.poolId, cpu: 0.2, startNow: true })).json();
     expect(w.state).toBe("ready");
-    const path = "/api/runtime/nodes/" + node.id;
+    const path = "/api/workspace-resources/nodes/" + node.id;
     expect(await (await f.call(path, "PATCH", { cpuCapacity: 0.3 })).json()).toMatchObject({ allocated: { cpu: 0.3 } });
     expect((await f.call(path, "PATCH", { cpuCapacity: 0.29 })).status).toBe(409);
     expect(await (await f.call(path, "PATCH", { active: false })).json()).toMatchObject({ active: false, allocatedCount: 2 });
@@ -875,7 +875,7 @@ test.skipIf(!database)("residual: repeated platform pause preserves hard-disable
   try {
     const node = f.nodes[1]!;
     node.status = "disabled";
-    const pause = (active: boolean) => f.call("/api/runtime/nodes/" + node.id, "PATCH", { active });
+    const pause = (active: boolean) => f.call("/api/workspace-resources/nodes/" + node.id, "PATCH", { active });
     for (let replay = 0; replay < 2; replay++) {
       expect(await (await pause(false)).json()).toMatchObject({ active: false });
       expect(node.status).toBe("disabled");
@@ -920,7 +920,7 @@ test.skipIf(!database)("final review: platform pause writes draining even with a
     const node = f.nodes[1]!;
     const w = await (await f.call(f.paths, "POST", { memberId: f.scope.memberId, poolId: node.poolId, startNow: true })).json();
     expect(w.state).toBe("ready");
-    expect(await (await f.call("/api/runtime/nodes/" + node.id, "PATCH", { active: false })).json()).toMatchObject({ active: false, allocatedCount: 1 });
+    expect(await (await f.call("/api/workspace-resources/nodes/" + node.id, "PATCH", { active: false })).json()).toMatchObject({ active: false, allocatedCount: 1 });
     expect(node.status).toBe("draining");
     expect(await (await f.call(f.paths + "/" + w.id)).json()).toMatchObject({ state: "ready", operation: null });
   } finally { await f.stop(); }
@@ -988,7 +988,7 @@ test.skipIf(!database)("final review: durable released history survives a lost D
     f.controls.lostHistoryResponse = false;
     expect((await f.call(path + "/retry", "POST")).status).toBe(204);
     expect(f.controls.cleanupCalls).toBe(1);
-    expect((await f.call("/api/runtime/nodes/" + w.nodeId, "DELETE")).status).toBe(204);
+    expect((await f.call("/api/workspace-resources/nodes/" + w.nodeId, "DELETE")).status).toBe(204);
   } finally { await f.stop(); }
 });
 
@@ -1154,7 +1154,7 @@ test.skipIf(!database)(
         metadata: {},
       };
       f.unbound.set(node.id, [known]);
-      const pools = () => f.call("/api/runtime/pools").then((r) => r.json());
+      const pools = () => f.call("/api/workspace-resources/pools").then((r) => r.json());
       expect(await pools()).toMatchObject([
         expect.not.objectContaining({ resources: expect.anything() }),
         {
@@ -1389,7 +1389,7 @@ test.skipIf(!database)(
   async () => {
     const f = await interruptedLifecycle();
     try {
-      const nodes = () => f.call("/api/runtime/pools/default/nodes").then((r) => r.json());
+      const nodes = () => f.call("/api/workspace-resources/pools/default/nodes").then((r) => r.json());
       expect(await nodes()).toMatchObject([{ configurationLocked: false }]);
       const w = await f.assign();
       await f.call(f.paths + "/" + w.id + "/stop", "POST");
@@ -1400,7 +1400,7 @@ test.skipIf(!database)(
       expect(await nodes()).toMatchObject([
         { healthy: true, allocatedCount: 0, countInventoryComplete: false, configurationLocked: true },
       ]);
-      const pool = (await (await f.call("/api/runtime/pools")).json()).find((p: { id: string }) => p.id === "default");
+      const pool = (await (await f.call("/api/workspace-resources/pools")).json()).find((p: { id: string }) => p.id === "default");
       expect(pool).toMatchObject({ allocatedCount: 0, countInventoryComplete: false, availableNodeCount: 0 });
       f.controls.inventoryAvailable = true;
       f.unbound.set(w.nodeId, [

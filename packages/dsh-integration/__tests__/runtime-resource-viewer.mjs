@@ -10,12 +10,12 @@ import { runInNewContext } from "node:vm";
 const home = await mkdtemp(join(tmpdir(), "mothership-resource-viewer-probe-"));
 const key = "r".repeat(43), runtimeToken = "fixture-runtime-not-browser";
 const origin = createServer((request, response) => {
-  if (request.headers.authorization !== "Bearer " + runtimeToken || request.url !== "/api/runtime/manifest") {
+  if (request.headers.authorization !== "Bearer " + runtimeToken || request.url !== "/api/v1/runtime/manifest") {
     response.writeHead(403).end();
     return;
   }
   response.setHeader("content-type", "application/json");
-  response.end(JSON.stringify({ format: 1, defaultModel: null, models: [], skills: [], directSkillIds: [], mcp: [], agents: [] }));
+  response.end(JSON.stringify({ requestId: crypto.randomUUID(), data: { format: 1, defaultModel: null, models: [], skills: [], directSkillIds: [], mcp: [], agents: [] } }));
 });
 await new Promise(resolve => origin.listen(0, "127.0.0.1", resolve));
 const originPort = origin.address().port;

@@ -18,7 +18,7 @@ export function KnowledgeGrantDrawer({ api, entry, onClose, configured, serviceR
     onSave={(current, organizationIds, userIds) => {
       const reason = disabledReason(organizationIds, userIds);
       if (reason) throw new Error(reason);
-      return api<KnowledgeEntry>(`${knowledgePath}/${current.id}/organizations`, "PUT", { organizationIds, userIds, revision: current.revision });
+      return api<KnowledgeEntry>(`${knowledgePath}/${current.id}/organizations`, "PATCH", { organizationIds, userIds, revision: current.revision });
     }}
     onSaved={async () => { await client.invalidateQueries({ queryKey: [knowledgePath] }); }}/ >;
 }

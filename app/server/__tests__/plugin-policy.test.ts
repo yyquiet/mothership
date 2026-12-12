@@ -8,10 +8,10 @@ test.skipIf(!testUrl)(
   "exact installed versions survive publication updates and distinguish grant, withdrawal and failures",
   async () => {
     await using f = await catalogFixture();
-    expect(await (await f.runtimeRequest("/context")).json()).toEqual(f.workspace);
+    expect((await (await f.runtimeRequest("/context")).json()).data).toEqual(f.workspace);
     const items = [{ resourceId: f.entry.id, versionId: f.v1.id }];
     const body = { format: 1, generation: 8, requestDigest: digest(JSON.stringify(items)), items };
-    const decision = async () => (await f.runtimeRequest("/policy", body)).json();
+    const decision = async () => (await (await f.runtimeRequest("/policy", body)).json()).data;
     expect(await decision()).toMatchObject({
       generation: 8,
       complete: true,
@@ -26,9 +26,9 @@ test.skipIf(!testUrl)(
     const current = await f.store.publishDraft(f.actor, f.entry.id, draft.revision);
     expect((await decision()).items[0].allowed).toBe(true);
     await f.store.withdraw(f.actor, f.entry.id, current.id, await f.revision());
-    expect(await (await f.runtimeRequest("/catalog")).json()).toEqual([]);
+    expect((await (await f.runtimeRequest("/catalog")).json()).data).toEqual([]);
     expect((await decision()).items[0].allowed).toBe(true);
-    expect(await (await f.runtimeRequest("/catalog/" + f.entry.id + "/versions")).json()).toMatchObject([
+    expect((await (await f.runtimeRequest("/catalog/" + f.entry.id + "/versions")).json()).data).toMatchObject([
       { versionId: current.id, current: true, reason: "withdrawn" },
       { versionId: f.v1.id, current: false, reason: "allowed" },
     ]);
@@ -49,14 +49,14 @@ test.skipIf(!testUrl)(
     ]) {
       expect((await f.runtimeRequest("/policy", invalid)).status).toBe(422);
     }
-    const history = await (await f.runtimeRequest("/catalog/" + f.entry.id + "/versions")).json();
-    expect(history).toMatchObject({ code: "resource-unavailable" });
+    const history = (await (await f.runtimeRequest("/catalog/" + f.entry.id + "/versions")).json()).error;
+    expect(history).toMatchObject({ code: "RESOURCE_UNAVAILABLE" });
     f.runtime(null);
     expect((await f.runtimeRequest("/context")).status).toBe(401);
     expect((await f.runtimeRequest("/policy", body)).status).toBe(401);
     f.runtime("denied");
-    expect(await (await f.runtimeRequest("/context")).json()).toEqual({ code: "PLUGIN_WORKSPACE_DENIED" });
-    expect(await (await f.runtimeRequest("/policy", body)).json()).toEqual({ code: "PLUGIN_WORKSPACE_DENIED" });
+    expect((await (await f.runtimeRequest("/context")).json()).error).toMatchObject({ code: "PLUGIN_WORKSPACE_DENIED" });
+    expect((await (await f.runtimeRequest("/policy", body)).json()).error).toMatchObject({ code: "PLUGIN_WORKSPACE_DENIED" });
     f.offline();
     expect((await f.runtimeRequest("/policy", body)).status).toBe(503);
   },
@@ -77,10 +77,10 @@ test.skipIf(!testUrl)(
       expect((await patch(false)).status).toBe(200);
       const response = await f.runtimeRequest("/catalog");
       expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({ code: "PLUGIN_WORKSPACE_DENIED" });
-      expect(await (await f.runtimeRequest("/context")).json()).toEqual({
+      expect((await response.json()).error).toMatchObject({ code: "PLUGIN_WORKSPACE_DENIED" });
+      expect((await (await f.runtimeRequest("/context")).json()).error).toMatchObject({
         code: "PLUGIN_WORKSPACE_DENIED",
-        binding: { workspaceId: f.workspace.workspaceId, instanceId: f.workspace.instanceId },
+        details: { binding: { workspaceId: f.workspace.workspaceId, instanceId: f.workspace.instanceId } },
       });
       expect((await patch(true)).status).toBe(200);
     }
@@ -131,15 +131,15 @@ test.skipIf(!testUrl)(
       ]);
       await grant([]);
       const policy = await f.runtimeRequest("/policy", body);
-      expect(await policy.json()).toMatchObject({ items: [{ reason: "dependency", allowed: false }] });
+      expect((await policy.json()).data).toMatchObject({ items: [{ reason: "dependency", allowed: false }] });
       expect((await f.runtimeRequest("/catalog/" + f.entry.id + "/versions/" + v2.id + "/download")).status).toBe(404);
       await grant([], [f.workspace.userId]);
-      expect(await (await f.runtimeRequest("/policy", body)).json()).toMatchObject({ items: [{ allowed: true }] });
+      expect((await (await f.runtimeRequest("/policy", body)).json()).data).toMatchObject({ items: [{ allowed: true }] });
       expect(await f.mod.dependencyImpact(f.actor, pin.kind, [pin.versionId], { organizationIds: [], userIds: [] }))
         .toMatchObject([{ versionId: v2.id, userIds: [f.workspace.userId] }]);
       await grant([f.scope.organizationId]);
     }
-    expect(await (await f.runtimeRequest("/policy", body)).json()).toMatchObject({
+    expect((await (await f.runtimeRequest("/policy", body)).json()).data).toMatchObject({
       items: [{ reason: "allowed", allowed: true }],
     });
     const wrong = [{ resourceId: crypto.randomUUID(), versionId: v2.id }];
@@ -168,14 +168,14 @@ test.skipIf(!testUrl)(
       userEnabled: true,
     };
     const call = (body: unknown) => f.runtimeRequest("/receipts", body);
-    const result = await (await call(report)).json();
+    const result = (await (await call(report)).json()).data;
     expect(result).toMatchObject({ ...report, workspaceId: f.workspace.workspaceId, source: "workspace-report" });
-    const refreshed = await (await call(report)).json();
+    const refreshed = (await (await call(report)).json()).data;
     expect(refreshed).toMatchObject({ ...report, id: result.id, instanceId: f.workspace.instanceId, fresh: true });
     expect(Date.parse(refreshed.observedAt)).toBeGreaterThanOrEqual(Date.parse(result.observedAt));
     const installed = async (instanceId: string) =>
       (
-        await f.mod.browser(new Request("http://workbench.local/_mothership/plugins/installed"), {
+        await f.mod.browser(new Request("http://workbench.local/api/v1/workbench/plugins/installed"), {
           identity: { ...f.workspace, instanceId },
           verify: async () => true,
           issueProof: () => null,
@@ -185,20 +185,20 @@ test.skipIf(!testUrl)(
     expect(await installed(f.workspace.instanceId)).toMatchObject([
       { fresh: false, observed: "unknown", policy: "unknown" },
     ]);
-    expect((await (await call(report)).json()).fresh).toBe(true);
+    expect((await (await call(report)).json()).data.fresh).toBe(true);
     const replacement = crypto.randomUUID();
     expect(await installed(replacement)).toMatchObject([{ fresh: false, observed: "unknown" }]);
     expect((await call({ ...report, generation: 3 })).status).toBe(409);
     expect((await call({ ...report, observed: "failed" })).status).toBe(409);
     expect((await call({ ...report, workspaceId: crypto.randomUUID() })).status).toBe(422);
     f.runtime({ ...f.workspace, instanceId: replacement });
-    expect(await (await call({ ...report, generation: 1 })).json()).toMatchObject({
+    expect((await (await call({ ...report, generation: 1 })).json()).data).toMatchObject({
       id: result.id,
       instanceId: replacement,
       generation: 1,
     });
     f.runtime({ ...f.workspace, workspaceId: crypto.randomUUID() });
-    expect((await (await call(report)).json()).id).not.toBe(result.id);
+    expect((await (await call(report)).json()).data.id).not.toBe(result.id);
   },
   30000,
 );
@@ -271,7 +271,7 @@ test.skipIf(!testUrl)(
     await grantMcp(true);
     const approve = await owners.approve([owners.agentPin, { kind: "mcp", resourceId: m.id, versionId: mv.id }]);
     expect(approve.status).toBe(200);
-    const v = await approve.json(),
+    const v = (await approve.json()).data,
       path = "/api/plugins/" + v.resourceId;
     expect(
       (await owners.write(path, "/organizations", "PATCH", { organizationIds: [], userIds: [f.workspace.userId] })).status,
@@ -279,14 +279,14 @@ test.skipIf(!testUrl)(
     expect((await owners.write(path, "/enabled", "PATCH", { enabled: true })).status).toBe(200);
     const items = [{ resourceId: v.resourceId, versionId: v.id }];
     const policy = async () =>
-      (
-        await owners.call("/api/runtime/plugins/policy", "POST", {
+      (await (
+        await owners.call("/api/v1/runtime/plugins/policy", "POST", {
           format: 1,
           generation: 1,
           requestDigest: digest(JSON.stringify(items)),
           items,
         })
-      ).json();
+      ).json()).data;
     expect((await policy()).items[0].allowed).toBe(true);
     const interleave = async () => {
       await grantMcp(false);
@@ -300,7 +300,7 @@ test.skipIf(!testUrl)(
     expect((await policy()).items[0]).toMatchObject({ allowed: false, reason: "dependency" });
     await interleave();
     expect(
-      (await owners.call("/api/runtime/plugins/catalog/" + v.resourceId + "/versions/" + v.id + "/download")).status,
+      (await owners.call("/api/v1/runtime/plugins/catalog/" + v.resourceId + "/versions/" + v.id + "/download")).status,
     ).toBe(404);
   },
   30000,
@@ -328,7 +328,7 @@ test.skipIf(!testUrl)(
     }
     const reply = await get(f.cookie);
     expect(reply.status).toBe(200);
-    const rows = await reply.json();
+    const rows = (await reply.json()).data;
     expect(rows.length).toBe(2);
     expect(new Set(rows.map((r: { workspaceId: string }) => r.workspaceId)).size).toBe(2);
     for (const row of rows) expect(row).toMatchObject({ source: "workspace-report", versionId: f.v1.id });
@@ -344,20 +344,20 @@ test.skipIf(!testUrl)("personal plugin and Agent grants intersect the same user'
   const library = await knowledge.publishDraft(f.actor, resource.id, resource.revision);
   const policy = await knowledge.setOrganizations(f.actor, resource.id, [f.scope.organizationId], resource.revision + 1);
   const personal = { organizationIds: [], userIds: [f.workspace.userId] };
-  const agent = await (await owners.call("/api/agents", "POST", {
+  const agent = (await (await owners.call("/api/agents", "POST", {
     key: "library-agent", name: "Library Agent",
     definition: { description: "Search", instructions: "Search", knowledge: [resource.id] },
-  })).json();
+  })).json()).data;
   const agentPath = "/api/agents/" + agent.id;
-  const version = await (await owners.write(agentPath, "/publish", "POST")).json();
+  const version = (await (await owners.write(agentPath, "/publish", "POST")).json()).data;
   expect((await owners.write(agentPath, "/organizations", "PATCH", personal)).status).toBe(200);
-  const plugin = await (await owners.approve([{ kind: "agent", resourceId: agent.id, versionId: version.id }])).json();
+  const plugin = (await (await owners.approve([{ kind: "agent", resourceId: agent.id, versionId: version.id }])).json()).data;
   const pluginPath = "/api/plugins/" + plugin.resourceId;
   const check = await owners.write(pluginPath, "/grant-check", "POST", personal);
-  expect((await check.json()).dependencyWarnings).toEqual([expect.stringContaining("Library")]);
+  expect((await check.json()).data.dependencyWarnings).toEqual([expect.stringContaining("Library")]);
   expect((await owners.write(pluginPath, "/organizations", "PATCH", personal)).status).toBe(200);
   expect((await owners.write(pluginPath, "/enabled", "PATCH", { enabled: true })).status).toBe(200);
-  const exact = "/api/runtime/plugins/catalog/" + plugin.resourceId + "/versions/" + plugin.id;
+  const exact = "/api/v1/runtime/plugins/catalog/" + plugin.resourceId + "/versions/" + plugin.id;
   expect((await owners.call(exact)).status).toBe(200);
 
   const other = await enterpriseFixture(f.db);

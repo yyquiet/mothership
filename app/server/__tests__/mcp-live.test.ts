@@ -61,7 +61,7 @@ test.skipIf(!database)("uses live Cluster tool sandboxes for stdio and retries r
   const clients: { client: Client; transport: StreamableHTTPClientTransport }[] = [];
   const connect = async (versionId: string) => {
     const client = new Client({ name: "fixture", version: "1" });
-    const transport = new StreamableHTTPClientTransport(new URL("http://localhost/api/runtime/mcp/" + versionId), {
+    const transport = new StreamableHTTPClientTransport(new URL("http://localhost/api/v1/runtime/mcp/" + versionId), {
       requestInit: { headers: { Authorization: "Bearer fixture-workspace" } },
       fetch: (input, init) => app.handle(new Request(input, init)),
     });
@@ -71,21 +71,21 @@ test.skipIf(!database)("uses live Cluster tool sandboxes for stdio and retries r
   };
   try {
     const created = await request(app, "/api/mcp", { cookie, body: { key: "stdio-" + crypto.randomUUID(), name: "Stdio sandbox", definition } });
-    expect(created.status).toBe(200);
+    expect(created.status).toBe(201);
     const createdText = await created.text();
     expect(createdText).not.toContain(secret);
     expect(createdText).not.toContain(program);
-    const entry = JSON.parse(createdText);
+    const entry = JSON.parse(createdText).data;
     const base = "/api/mcp/" + entry.id;
-    const report = await (await request(app, base + "/test", { cookie, body: { revision: entry.draft.revision } })).json();
+    const report = (await (await request(app, base + "/test", { cookie, body: { revision: entry.draft.revision } })).json()).data;
     expect(report).toMatchObject({ state: "passed", stages: { connection: "passed", initialize: "passed", discovery: "passed" } });
     expect(allocations).toHaveLength(1);
     expect(await cluster.get(allocations[0]!)).not.toBeNull();
     await mcp.reconcile();
     expect(await cluster.get(allocations[0]!)).toBeNull();
-    const version = await (await request(app, base + "/publish", { cookie, body: { revision: entry.revision } })).json();
-    const grant = await (await request(app, base + "/organizations", { cookie, method: "PATCH",
-      body: { organizationIds: [scope.organizationId], revision: entry.revision + 1 } })).json();
+    const version = (await (await request(app, base + "/publish", { cookie, body: { revision: entry.revision } })).json()).data;
+    const grant = (await (await request(app, base + "/organizations", { cookie, method: "PATCH",
+      body: { organizationIds: [scope.organizationId], revision: entry.revision + 1 } })).json()).data;
     const first = await connect(version.id), second = await connect(version.id);
     expect(allocations).toHaveLength(3);
     expect((await first.listTools()).tools.map(({ name }) => name)).toEqual(["echo"]);
@@ -102,10 +102,10 @@ test.skipIf(!database)("uses live Cluster tool sandboxes for stdio and retries r
     await mcp.reconcile();
     expect(await cluster.get(allocations[2]!)).toBeNull();
 
-    const draft = await (await request(app, base + "/draft", { cookie, method: "PUT", body: {
+    const draft = (await (await request(app, base + "/draft", { cookie, method: "PUT", body: {
       name: "Stdio sandbox", revision: grant.revision + 1, definition: { ...definition, command: "/no-such-mcp-executable" },
-    }})).json();
-    const failed = await (await request(app, base + "/test", { cookie, body: { revision: draft.draft.revision } })).json();
+    }})).json()).data;
+    const failed = (await (await request(app, base + "/test", { cookie, body: { revision: draft.draft.revision } })).json()).data;
     expect(failed).toMatchObject({ state: "failed", stages: { connection: "failed", initialize: "pending", discovery: "pending" } });
     expect(allocations).toHaveLength(4);
     expect(await cluster.get(allocations[3]!)).toBeNull();

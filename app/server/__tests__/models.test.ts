@@ -31,11 +31,11 @@ test.skipIf(!database)("LiteLLM streams use mapped model names and never expose 
     expect((await request(app, path, { cookie, body: input })).status).toBe(422);
     const grant = await request(app, path + "/catalog", { cookie, body: { alias: "approved/model" } });
     expect(grant.status).toBe(200);
-    const { id: grantId } = await grant.json() as { id: string };
+    const { id: grantId } = (await grant.json()).data as { id: string };
     const published = await request(app, path, { cookie, body: input });
-    expect(published.status).toBe(200);
-    const { versions } = await published.json() as { versions: { id: string }[] };
-    const endpoint = `/api/runtime/models/${versions[0]!.id}/chat/completions`;
+    expect(published.status).toBe(201);
+    const { versions } = (await published.json()).data as { versions: { id: string }[] };
+    const endpoint = `/api/v1/runtime/models/${versions[0]!.id}/chat/completions`;
     const body = { model: "chat", messages: [], user: "forged", stream: true, api_base: "https://unapproved.example.test", extra_body: { api_key: "ignored" } };
     expect((await request(app, endpoint, { body })).status).toBe(403);
     expect((await request(app, endpoint, { bearer: "workspace", body: { ...body, model: "other" } })).status).toBe(400);
@@ -43,7 +43,7 @@ test.skipIf(!database)("LiteLLM streams use mapped model names and never expose 
     expect(streamed.headers.get("Content-Type")).toBe("text/event-stream");
     expect(streamed.headers.get("X-Secret")).toBeNull();
     expect(await streamed.text()).toContain('"ready":true');
-    expect((await request(app, path + "/catalog/" + grantId, { cookie, method: "DELETE" })).status).toBe(204);
+    expect((await request(app, path + "/catalog/" + grantId, { cookie, method: "DELETE" })).status).toBe(200);
     expect((await request(app, endpoint, { body, bearer: "workspace" })).status).toBe(403);
   } finally {
     await upstream.stop(true);

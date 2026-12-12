@@ -50,8 +50,7 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
       data.append("paths", JSON.stringify(files.map(({ path }) => path)));
       for (const { file } of files) data.append("files", file);
       const query = target ? "?" + new URLSearchParams({ target: target.id }) : "";
-      const response = await api.raw(path + "/inspect" + query, { method: "POST", body: data });
-      return await response.json() as SkillInspection;
+      return api<SkillInspection>(path + "/inspect" + query, "POST", data);
     },
     onSuccess: (record, { names }) => {
       const packages = record.packages.filter(({ name }) => !names || names.includes(name));

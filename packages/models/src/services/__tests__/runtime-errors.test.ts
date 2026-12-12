@@ -12,7 +12,7 @@ function runtime(options: { budget?: number; used?: number; paused?: boolean; cr
   return createGatewayRuntime(repository as never, {} as never, management as never, {} as never, quotas as never,
     async () => options.model === false ? null : { key: "alias", model: {} as never });
 }
-const request = () => new Request("http://localhost/api/runtime/models/model/chat/completions", {
+const request = () => new Request("http://localhost/api/v1/runtime/models/model/chat/completions", {
   method: "POST", headers: { Authorization: "Bearer fixture" }, body: JSON.stringify({ model: "alias", messages: [] }),
 });
 for (const options of [{ budget: 0 }, { used: 10 }]) test(`budget denial is a non-retryable quota error ${JSON.stringify(options)}`, async () => {

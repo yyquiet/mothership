@@ -25,9 +25,14 @@ export class WorkspaceError extends Error {
   constructor(
     readonly status: number,
     message: string,
-    readonly code?: "NO_ELIGIBLE_NODE" | "INVALID_CUSTOM_TAG",
+    readonly code?: typeof workspaceErrorCodes[number],
   ) {
     super(message);
   }
 }
 export type Workspace = typeof sandbox.$inferSelect;
+
+/** Domain-owned reasons, normalized to upper snake case at the HTTP boundary. */
+export const workspaceErrorCodes = [
+  "INVALID_CUSTOM_TAG", "NO_ELIGIBLE_NODE",
+] as const;

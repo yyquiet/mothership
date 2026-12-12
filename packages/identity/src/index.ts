@@ -48,3 +48,5 @@ export function createIdentityModule({ db, memberLifecycle, organizationLifecycl
     directory,
   };
 }
+
+export { identityErrorCodes } from "./types";

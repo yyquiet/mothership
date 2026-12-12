@@ -1,3 +1,4 @@
+import type { CommonErrorCode } from "@mothership/api/contracts";
 import type { Actor } from "@mothership/identity";
 import type { ResourceAccess, ResourceScope, SystemPublicationDependencies } from "@mothership/publications";
 import type { ResourceDependencyImpact, ResourceImpactProposal, ResourceReference } from "@mothership/publications/contracts";
@@ -48,7 +49,15 @@ export type KnowledgeDependencies = SystemPublicationDependencies & {
   dependencyImpact?: (actor: Actor, kind: "knowledge", versionIds: string[], proposal: ResourceImpactProposal) => Promise<ResourceDependencyImpact[]>;
   nativeLaunch?: (actor: Actor, binding?: KnowledgeBinding) => Promise<{ url: string }>;
 };
+/** Domain-owned reasons, normalized to upper snake case at the HTTP boundary. */
+export const knowledgeErrorCodes = [
+  "already_associated", "invalid_upstream_response", "knowledge_unconfigured", "maintenance",
+  "mcp_unavailable", "operation_identity_changed", "operation_pending", "operation_processing",
+  "operation_unfinished", "operation_unknown", "source_conflict", "stale_reference",
+  "stale_text", "upstream_conflict", "upstream_missing", "upstream_unavailable",
+] as const;
+
 /** Errors deliberately omit upstream response bodies, URLs and credentials. */
 export class KnowledgeError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: typeof knowledgeErrorCodes[number] | Lowercase<CommonErrorCode>) { super(message); }
 }

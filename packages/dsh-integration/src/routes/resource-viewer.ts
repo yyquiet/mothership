@@ -9,6 +9,9 @@ const headers = {
   "Content-Security-Policy": "sandbox; default-src 'none'",
 };
 const failures: Record<number, string> = {
+  400: "请求格式错误",
+  413: "请求内容过大",
+  415: "请使用 JSON 格式",
   403: "当前工作台身份已失效",
   404: "找不到当前可查看的资源或文件",
   409: "资源偏好已变化，请刷新后重试",
@@ -26,9 +29,9 @@ function validQuery(query: URLSearchParams, names: string[]) {
 
 /** Bounds the only writable viewer envelope before any storage or authorization work. */
 async function preferenceBody(request: Request) {
-  if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return null;
+  if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return failure(415);
   const reader = request.body?.getReader();
-  if (!reader) return null;
+  if (!reader) return failure(400);
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
@@ -36,15 +39,15 @@ async function preferenceBody(request: Request) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > 256) { await reader.cancel(); return null; }
+      if (size > 256) { await reader.cancel(); return failure(413); }
       chunks.push(value);
     }
-    const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
     const row = value as Record<string, unknown>;
     if (Object.keys(row).length !== 2 || typeof row.enabled !== "boolean" || !Number.isSafeInteger(row.revision) || (row.revision as number) < 0) return null;
     return { enabled: row.enabled, revision: row.revision as number };
-  } catch { return null; }
+  } catch { return failure(400); }
   finally { reader.releaseLock(); }
 }
 
@@ -72,6 +75,7 @@ export function createResourceViewerRoutes(viewer: ReturnType<typeof createResou
     try {
       if (preference) {
         const body = await preferenceBody(request);
+        if (body instanceof Response) return body;
         if (!body || request.signal.aborted) return failure(422);
         await viewer.authorize(context);
         return Response.json(await viewer.setPreference(context, id!.toLowerCase(), body.enabled, body.revision), { headers });

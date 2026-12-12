@@ -2,7 +2,7 @@ import { Alert, Button, Input, Modal, Select, Space, Table, Typography } from "a
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { usePermissions, TableDateTime, usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
-import type { KnowledgeDocument, KnowledgeDocumentPage, KnowledgeEntry } from "../contracts";
+import type { KnowledgeDocument, KnowledgeEntry } from "../contracts";
 import { BatchResults, DocumentStatus } from "./presentation";
 import { byteSize, documentQuery, knowledgePath, runBatch, type BatchItem } from "./view";
 
@@ -20,9 +20,9 @@ export function DocumentList({ api, entry, canWrite, onAdd, onOpen, onOperation 
   const [selection, setSelection] = useState<string[]>([]);
   const parameters = documentQuery(page, query, status);
   const documents = useQuery({ queryKey: [knowledgePath, entry.id, "documents", parameters],
-    queryFn: () => api<KnowledgeDocumentPage>(`${knowledgePath}/${entry.id}/documents?${parameters}`),
-    refetchInterval: query => query.state.data?.items.some(item => item.status === "processing" || item.status === "deleting") ? 3000 : false });
-  const selected = (documents.data?.items ?? []).filter(item => selection.includes(item.id));
+    queryFn: ({ signal }) => api.page<KnowledgeDocument>(`${knowledgePath}/${entry.id}/documents`, parameters, signal),
+    refetchInterval: query => query.state.data?.data.some(item => item.status === "processing" || item.status === "deleting") ? 3000 : false });
+  const selected = (documents.data?.data ?? []).filter(item => selection.includes(item.id));
   function changed() { setPage(1); setSelection([]); }
   return <Space orientation="vertical" size={16} className="ms-full-width">
     <div className="knowledge-section-heading"><Typography.Text type="secondary">资料来自 WeKnora；处理进度会自动刷新。</Typography.Text>
@@ -42,11 +42,11 @@ export function DocumentList({ api, entry, canWrite, onAdd, onOpen, onOperation 
       {permissions["knowledge.write"] && <Button disabled={!canWrite || !selected.some(item => item.canRetry)} onClick={() => onOperation({ operation: "retry", documents: selected.filter(item => item.canRetry) })}>批量重试</Button>}
       {permissions["knowledge.write"] && <Button danger disabled={!canWrite || !selected.length} onClick={() => onOperation({ operation: "delete", documents: selected })}>批量删除</Button>}
       <Button onClick={() => setSelection([])}>取消选择</Button></Space>}
-    <Table<KnowledgeDocument> rowKey="id" size="small" loading={documents.isPending} dataSource={documents.isError ? [] : documents.data?.items}
+    <Table<KnowledgeDocument> rowKey="id" size="small" loading={documents.isPending} dataSource={documents.isError ? [] : documents.data?.data}
       scroll={{ x: 920 }} rowSelection={permissions["knowledge.write"] ? { selectedRowKeys: selection, onChange: ids => setSelection(ids.map(String)),
         getCheckboxProps: item => ({ disabled: !canWrite || item.status === "deleting" }) } : undefined}
       locale={{ emptyText: documents.isError ? "资料读取失败" : query || status ? "没有匹配的资料" : "暂无资料，添加后等待处理就绪" }}
-      pagination={{ current: page, total: documents.data?.total ?? 0, pageSize: 20, showSizeChanger: false,
+      pagination={{ current: page, total: documents.data?.pagination.total ?? 0, pageSize: documents.data?.pagination.pageSize ?? 20, showSizeChanger: false,
         onChange: value => { setPage(value); setSelection([]); }, hideOnSinglePage: true }} columns={[
         { title: "资料标题", width: 240, render: (_, item) => <Button type="link" className="knowledge-name" onClick={() => onOpen(item.id)}>{item.title}</Button> },
         { title: "来源", width: 90, render: (_, item) => ({ file: "文件", text: "文本", url: "网页" })[item.source] },
@@ -82,15 +82,15 @@ export function DocumentOperationDialog({ api, resourceId, operation, onClose, o
   usePageLeaveRegistration(true, { dirty: false, pending: save.isPending });
   const waiting = items.find(item => item.state === "waiting");
   const progress = useQuery({ queryKey: [knowledgePath, resourceId, "batch-progress", waiting?.id, waiting?.requestId], enabled: !!waiting,
-    refetchInterval: 2500, queryFn: async () => {
-      const entry = await api<KnowledgeEntry>(`${knowledgePath}/${resourceId}`);
+    refetchInterval: 2500, queryFn: async ({ signal }) => {
+      const entry = await api<KnowledgeEntry>(`${knowledgePath}/${resourceId}`, "GET", undefined, signal);
       if (entry.maintenance) return { pending: true };
       // A preview can reject a processing document; only a full native listing proves deletion.
       for (let page = 1; ; page++) {
-        const documents = await api<KnowledgeDocumentPage>(`${knowledgePath}/${resourceId}/documents?page=${page}&pageSize=50`);
-        const document = documents.items.find(document => document.id === waiting!.id);
+        const { data, pagination } = await api.page<KnowledgeDocument>(`${knowledgePath}/${resourceId}/documents`, { page, pageSize: 50 }, signal);
+        const document = data.find(document => document.id === waiting!.id);
         if (document) return { pending: document.status === "processing" || document.status === "deleting", document };
-        if (page * documents.pageSize >= documents.total) return { pending: false };
+        if (page * pagination.pageSize >= pagination.total) return { pending: false };
       }
     } });
   useEffect(() => {

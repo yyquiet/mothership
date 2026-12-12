@@ -156,7 +156,7 @@ export async function restoredPluginDigest(
     resolveRuntime: async () => scope,
     verifyUploadProof: async () => false,
   });
-  const response = await mod.plugin.handle(new Request("http://localhost/api/runtime/plugins" + download));
+  const response = await mod.plugin.handle(new Request("http://localhost/api/v1/runtime/plugins" + download));
   if (!response.ok) throw Error("Restored publication download failed (" + response.status + ")");
   return Bun.CryptoHasher.hash("sha256", new Uint8Array(await response.arrayBuffer()), "hex");
 }

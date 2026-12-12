@@ -122,7 +122,7 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
       const { url } = await api<{ url: string }>(path + "/connect", "POST",
         automatic ? { returnTo: reconnect!.returnTo, expectedOriginId: reconnect!.originId } : undefined, signal);
       if (signal.aborted) return;
-      const latest = client.getQueryData<Catalog>(catalogKey(base))?.items.find(row => row.id === item.id && row.source === "local");
+      const latest = client.getQueryData<Catalog>(catalogKey(base))?.find(row => row.id === item.id && row.source === "local");
       if (!latest || latest.source !== "local" || latest.bindingGeneration !== item.bindingGeneration || !latest.allowedActions.includes("open")) {
         setIssue("工作台状态已变化。请确认当前设备后重新打开。");
         return;
@@ -246,16 +246,15 @@ export function LocalWorkbenchList({ api, base, catalog, intent, setIntent, reco
 }) {
   const client = useQueryClient();
   const unauthorized = catalog.error instanceof ApiError && [401, 403].includes(catalog.error.status);
-  const items = unauthorized ? [] : (catalog.data?.items ?? []).filter(row => row.source === "local");
+  const items = unauthorized ? [] : (catalog.data ?? []).filter(row => row.source === "local");
   useEffect(() => { if (unauthorized) setIntent(undefined); }, [unauthorized]);
   const refresh = () => catalog.refetch();
   async function saveItem(workbench: LocalWorkbench) {
     await client.cancelQueries({ queryKey: catalogKey(base), exact: true });
     client.setQueryData<Catalog>(catalogKey(base), old => {
-      const rows = old?.items ?? [];
-      const items = rows.some(row => row.id === workbench.id)
+      const rows = old ?? [];
+      return rows.some(row => row.id === workbench.id)
         ? rows.map(row => row.id === workbench.id ? workbench : row) : [...rows, workbench];
-      return { items };
     });
     void refresh();
   }

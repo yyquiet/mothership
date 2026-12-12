@@ -24,12 +24,12 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
   const cookie = await signInMember();
   const organization = `/api/organizations/${scope.organizationId}`;
   const base = organization + "/workbenches";
-  const path = "/api/local-workbenches/v1";
+  const path = "/api/v1/local-workbenches";
   const creation = await request(app, base + "/local", {
     cookie, headers: { "Idempotency-Key": crypto.randomUUID() }, body: { name: "设备一", targetOS: "linux" },
   });
   expect(creation.status).toBe(201);
-  const first = await creation.json() as { workbench: { id: string }; pairing: { id: string }; code: string };
+  const first = (await creation.json()).data as { workbench: { id: string }; pairing: { id: string }; code: string };
   const id = first.workbench.id;
   const memberPath = base + "/" + id;
   const forbidden = await request(app, memberPath, { cookie: admin });
@@ -47,7 +47,7 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
       purpose, workbenchId: id, ...(pairing ? { ...binding, publicKey: der.toString("base64url") } : binding),
     } });
     expect(chall.status).toBe(201);
-    const { challengeId, nonce } = await chall.json() as { challengeId: string; nonce: string };
+    const { challengeId, nonce } = (await chall.json()).data as { challengeId: string; nonce: string };
     const message = ["mothership-local-workbench-v1", "http://localhost", purpose, id,
       pairing ? binding.pairingId : "-", pairing ? binding.redemptionId : "-", pairing ? "-" : binding.bindingGeneration,
       fingerprint, challengeId, nonce].join("\n");
@@ -59,12 +59,12 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
       body: { ...await proof("pair", { pairingId: pairing.id, redemptionId }), code },
     });
     expect(response.status).toBe(200);
-    return response.json() as Promise<{ instanceId: string; bindingGeneration: number }>;
+    return (await response.json()).data as { instanceId: string; bindingGeneration: number };
   }
   async function connect(generation: number, send = (_frame: string) => {}) {
     const response = await request(app, path + "/control-tickets", { body: await proof("control", { bindingGeneration: generation }) });
     expect(response.status).toBe(200);
-    const { ticket } = await response.json() as { ticket: string };
+    const { ticket } = (await response.json()).data as { ticket: string };
     const upgrade = new Request("http://localhost" + path + "/control", { headers: { Authorization: "Bearer " + ticket } });
     const binding = await module.authorizeControl(upgrade);
     expect(binding).not.toBeNull();
@@ -80,7 +80,7 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
   });
   expect(replacement.status).toBe(201);
   expect(device.signal.aborted).toBe(false);
-  const next = await redeem(await replacement.json() as typeof first);
+  const next = await redeem((await replacement.json()).data as typeof first);
   expect(next.instanceId).not.toBe(current.instanceId);
   expect(device.signal.aborted).toBe(true);
   expect(await module.catalog.resolveOrigin(current.instanceId)).toBeNull();
@@ -101,21 +101,21 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
   const key = crypto.randomUUID();
   const queued = await restart(key);
   expect(queued.status).toBe(202);
-  const operation = await queued.json() as { id: string };
-  expect(await (await dispatch.promise).json()).toMatchObject({ id: operation.id, status: "dispatched" });
+  const operation = (await queued.json()).data as { id: string };
+  expect((await (await dispatch.promise).json()).data).toMatchObject({ id: operation.id, status: "dispatched" });
   expect((await restart(crypto.randomUUID())).status).toBe(409);
   await module.acknowledgeRestart(device, { operationId: operation.id, result: "ready" });
-  expect(await (await restart(key)).json()).toMatchObject({ id: operation.id, status: "dispatched" });
+  expect((await (await restart(key)).json()).data).toMatchObject({ id: operation.id, status: "dispatched" });
   await module.acknowledgeRestart(replacementDevice, { operationId: operation.id, result: "ready" });
   const terminal = await restart(key);
   expect(terminal.status).toBe(200);
-  expect(await terminal.json()).toMatchObject({ id: operation.id, status: "succeeded" });
+  expect((await terminal.json()).data).toMatchObject({ id: operation.id, status: "succeeded" });
   expect(frames).toHaveLength(1);
 
   const issued = await request(app, path + "/runtime-tokens", { body: await proof("runtime", { bindingGeneration: next.bindingGeneration }) });
   expect(issued.status).toBe(200);
-  const { accessToken } = await issued.json() as { accessToken: string };
-  const runtimeRequest = new Request("http://localhost/api/runtime", { headers: { Authorization: "Bearer " + accessToken } });
+  const { accessToken } = (await issued.json()).data as { accessToken: string };
+  const runtimeRequest = new Request("http://localhost/api/v1/runtime/manifest", { headers: { Authorization: "Bearer " + accessToken } });
   const reference = module.runtime.reference(runtimeRequest);
   expect(reference).toBeString();
   expect(await module.runtime.scope(reference!)).toEqual(scope);
@@ -127,8 +127,11 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
   expect(await module.runtime.scope(reference!)).toBeNull();
   expect((await connect(next.bindingGeneration)).signal.aborted).toBe(false);
   const deletion = () => request(app, memberPath, { method: "DELETE", cookie });
-  expect((await deletion()).status).toBe(204);
-  expect((await deletion()).status).toBe(204);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await deletion();
+    expect(result.status).toBe(200);
+    expect(await result.json()).toEqual({ data: null, requestId: result.headers.get("X-Request-Id") });
+  }
   expect(await module.catalog.resolveOrigin(next.instanceId)).toBeNull();
   module.close();
 });

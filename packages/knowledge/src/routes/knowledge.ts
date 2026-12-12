@@ -22,9 +22,17 @@ const schemas = {
 };
 /** Parses untrusted JSON without echoing uploaded content, credentials or schema diagnostics. */
 async function input<S extends z.ZodType>(request: Request, schema: S): Promise<z.infer<S>> {
+  if (request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+    throw new KnowledgeError(415, "JSON required");
   if (Number(request.headers.get("Content-Length")) > 3 * 1024 * 1024) throw new KnowledgeError(413, "Request is too large");
-  let value: unknown; try { const text = await request.text(); if (text.length > 3 * 1024 * 1024) throw new Error(); value = JSON.parse(text); } catch { throw new KnowledgeError(422, "Invalid knowledge request"); }
-  const result = schema.safeParse(value); if (!result.success) throw new KnowledgeError(422, "Invalid knowledge request"); return result.data;
+  const bytes = await request.bytes();
+  if (bytes.byteLength > 3 * 1024 * 1024) throw new KnowledgeError(413, "Request is too large");
+  let value: unknown;
+  try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+  catch { throw new KnowledgeError(400, "Invalid knowledge request"); }
+  const result = schema.safeParse(value);
+  if (!result.success) throw new KnowledgeError(422, "Invalid knowledge request");
+  return result.data;
 }
 
 /** Administration uses the current identity actor; runtime accepts only workspace bearer access. */
@@ -38,7 +46,8 @@ export function createKnowledgeRoutes(deps: KnowledgeDependencies, service: Retu
   };
   const fileInput = async (request: Request) => {
     if (Number(request.headers.get("Content-Length")) > 50 * 1024 * 1024) throw new KnowledgeError(413, "File is too large");
-    let form: FormData; try { form = await request.formData(); } catch { throw new KnowledgeError(422, "Invalid upload"); }
+    if (!request.headers.get("Content-Type")?.startsWith("multipart/form-data;")) throw new KnowledgeError(415, "Multipart form required");
+    let form: FormData; try { form = await request.formData(); } catch { throw new KnowledgeError(400, "Invalid upload"); }
     const file = form.get("file"), token = form.get("requestId");
     if (!(file instanceof File) || !file.size || file.size > 50 * 1024 * 1024 || !requestId.safeParse(token).success || form.getAll("file").length !== 1) throw new KnowledgeError(422, "Provide one file and a valid request ID");
     return { file, requestId: token as string };
@@ -57,14 +66,14 @@ export function createKnowledgeRoutes(deps: KnowledgeDependencies, service: Retu
     .post(root + "/native", async ({ request }) => service.native(await actor(request)), { parse: "none" })
     .get(root + "/:id", async ({ request, params: { id } }) => service.entry(await actor(request), id), { params })
     .patch(root + "/:id", async ({ request, params: { id } }) => service.patch(await actor(request), id, await input(request, schemas.patch)), { params, parse: "none" })
-    .put(root + "/:id/organizations", async ({ request, params: { id } }) => { const admin = await actor(request), body = await input(request, schemas.organizations); return service.setOrganizations(admin, id, body.organizationIds, body.revision, body.userIds); }, { params, parse: "none" })
-    .put(root + "/:id/enabled", async ({ request, params: { id } }) => { const admin = await actor(request), body = await input(request, schemas.enabled); return service.setEnabled(admin, id, body.enabled, body.revision); }, { params, parse: "none" })
+    .patch(root + "/:id/organizations", async ({ request, params: { id } }) => { const admin = await actor(request), body = await input(request, schemas.organizations); return service.setOrganizations(admin, id, body.organizationIds, body.revision, body.userIds); }, { params, parse: "none" })
+    .patch(root + "/:id/enabled", async ({ request, params: { id } }) => { const admin = await actor(request), body = await input(request, schemas.enabled); return service.setEnabled(admin, id, body.enabled, body.revision); }, { params, parse: "none" })
     .delete(root + "/:id", async ({ request, params: { id } }) => service.remove(await actor(request), id, (await input(request, schemas.revision)).revision), { params, parse: "none" })
     .post(root + "/:id/native", async ({ request, params: { id } }) => service.native(await actor(request), id), { params, parse: "none" })
     .get(root + "/:id/references", async ({ request, params: { id } }) => service.references(await actor(request), id), { params })
     .post(root + "/:id/impact", async ({ request, params: { id } }) => { const admin = await actor(request), body = await input(request, schemas.organizations); return service.impact(admin, id, body.organizationIds, body.revision, body.userIds); }, { params, parse: "none" })
     .get(root + "/:id/events", async ({ request, params: { id } }) => service.history(await actor(request), id), { params })
-    .get(root + "/:id/operations", async ({ request, params: { id } }) => service.operations(await actor(request), id), { params })
+    .get(root + "/:id/operations", async ({ request, params: { id } }) => (await service.operations(await actor(request), id)).items, { params })
     .post(root + "/:id/operations/:operationId/resolve", async ({ request, params: { id, operationId } }) => service.resolveOperation(await actor(request), id, operationId, await input(request, schemas.resolve)), { params: t.Object({ id: uuid, operationId: uuid }), parse: "none" })
     .get(root + "/:id/documents", async ({ request, params: { id }, query }) => {
       const parsed = z.object({ page: z.coerce.number().int().min(1).max(20_000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20), query: z.string().max(200).optional(), status: z.enum(["", "ready", "processing", "failed", "deleting"]).optional() }).safeParse(query);
@@ -82,7 +91,6 @@ export function createKnowledgeRoutes(deps: KnowledgeDependencies, service: Retu
     .post(root + "/:id/documents/:documentId/retry", async ({ request, params: { id, documentId } }) => service.documentWrite(await actor(request), id, "retry", { ...await input(request, schemas.request), documentId }), { params: documentParams, parse: "none" })
     .post(root + "/:id/documents/:documentId/replace", async ({ request, params: { id, documentId } }) => service.documentWrite(await actor(request), id, "replace", { ...await fileInput(request), documentId }), { params: documentParams, parse: "none" })
     .patch(root + "/:id/documents/:documentId/text", async ({ request, params: { id, documentId } }) => service.documentWrite(await actor(request), id, "text-update", { ...await input(request, schemas.textUpdate), documentId }), { params: documentParams, parse: "none" })
-    .put(root + "/:id/documents/:documentId/text", async ({ request, params: { id, documentId } }) => service.documentWrite(await actor(request), id, "text-update", { ...await input(request, schemas.textUpdate), documentId }), { params: documentParams, parse: "none" })
     .post(root + "/:id/search", async ({ request, params: { id } }) => service.search(await actor(request), id, (await input(request, schemas.search)).query), { params, parse: "none" })
-    .all("/api/runtime/knowledge/:id", ({ request, params: { id } }) => runtime.request(request, id), { params, parse: "none" });
+    .all("/api/v1/runtime/knowledge/:id", ({ request, params: { id } }) => runtime.request(request, id), { params, parse: "none" });
 }

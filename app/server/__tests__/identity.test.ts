@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { readApiData } from "@mothership/api/client";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { createIdentityModule } from "@mothership/identity";
@@ -34,15 +35,15 @@ test.skipIf(!database)("invite-only accounts and tenant-scoped administration", 
   const rootCookie = await signIn(root, rootPassword);
   const org = async (name: string) => {
     const response = await send("/api/organizations", { name }, rootCookie);
-    expect(response.status).toBe(200);
-    return await response.json() as { id: string };
+    expect(response.status).toBe(201);
+    return readApiData<{ id: string }>(response);
   };
   const first = await org("First");
   const second = await org("Second");
   expect(first.id).not.toBe(second.id);
   const invitation = await send(`/api/organizations/${first.id}/invitations`, { email, role: "admin" }, rootCookie);
-  expect(invitation.status).toBe(200);
-  const { token } = await invitation.json() as { token: string };
+  expect(invitation.status).toBe(201);
+  const { token } = await readApiData<{ token: string }>(invitation);
   const join = { token, name: "Member", password: rootPassword };
   expect((await send("/api/invitations/accept", { ...join, token: "incorrect" })).status).toBe(404);
   const simultaneous = await Promise.all([send("/api/invitations/accept", join), send("/api/invitations/accept", join)]);
@@ -51,7 +52,7 @@ test.skipIf(!database)("invite-only accounts and tenant-scoped administration", 
   expect((await send(`/api/organizations/${first.id}/members`, undefined, cookie)).status).toBe(200);
   expect((await send(`/api/organizations/${second.id}/members`, undefined, cookie)).status).toBe(404);
   expect((await send("/api/organizations", { name: "Unauthorized" }, cookie)).status).toBe(403);
-  const members = await (await send(`/api/organizations/${first.id}/members`, undefined, cookie)).json() as { id: string }[];
+  const members = await readApiData<{ id: string }[]>(await send(`/api/organizations/${first.id}/members`, undefined, cookie));
   expect((await send(`/api/organizations/${first.id}/members/${members[0]!.id}`, { active: false }, rootCookie, "PATCH")).status).toBe(409);
 });
 
@@ -74,8 +75,8 @@ test.skipIf(!database)("self-service password changes verify credentials and rep
   const cookies = (response: Response) => response.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
   await identity.bootstrapAdmin({ email: root, name: "Root", password });
   const rootCookie = cookies(await send("/api/auth/sign-in/email", { email: root, password }));
-  const org = await (await send("/api/organizations", { name: "Password changes" }, rootCookie)).json() as { id: string };
-  const invitation = await (await send(`/api/organizations/${org.id}/invitations`, { email, role: "member" }, rootCookie)).json() as { token: string };
+  const org = await readApiData<{ id: string }>(await send("/api/organizations", { name: "Password changes" }, rootCookie));
+  const invitation = await readApiData<{ token: string }>(await send(`/api/organizations/${org.id}/invitations`, { email, role: "member" }, rootCookie));
   expect((await send("/api/invitations/accept", { token: invitation.token, name: "Member", password })).status).toBe(200);
   const cookie = cookies(await send("/api/auth/sign-in/email", { email, password }));
   const otherCookie = cookies(await send("/api/auth/sign-in/email", { email, password }));

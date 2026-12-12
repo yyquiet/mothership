@@ -28,7 +28,7 @@ function fixture() {
     }, close: async () => undefined,
   };
   const runtime = createKnowledgeRuntime({ access: async request => request.headers.get("Authorization") === "Bearer member" ? scope : null, authorizeAgent: async () => selected }, service, engine, upstream);
-  const call = (method: string, params: unknown = {}, token = "member", agent?: string) => runtime.request(new Request("https://platform.example/api/runtime/knowledge/" + versionId, {
+  const call = (method: string, params: unknown = {}, token = "member", agent?: string) => runtime.request(new Request("https://platform.example/api/v1/runtime/knowledge/" + versionId, {
     method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...(agent ? { "x-mothership-agent-version": agent } : {}) },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   }), versionId);

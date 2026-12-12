@@ -1,3 +1,4 @@
+import { success, failure } from "./api-fixture.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
@@ -19,18 +20,19 @@ const workspace = { id: workspaceId, memberId: account.userId, state: "ready", o
 const status = { workspaceId, instanceId, capability: "supported", dsh: "ready", runningSha256: oldHash,
   selectedSha256: oldHash, recommendedSha256: nextHash, compatible: true, operation: null, recoveryAllowed: false };
 const posts = [];
-let localEnabled = true, finishAfter = 0;
+let localEnabled = true, relayAvailable = true, finishAfter = 0;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const { pathname } = new URL(request.url);
-  if (pathname === "/api/me") return Response.json(account);
-  if (pathname === "/api/account-sessions") return Response.json([{ ...account, id: account.userId }]);
-  if (pathname === "/api/organizations") return Response.json([{ id: organizationId, name: "更新测试", active: true, role: "member", permissions: { "workspace.read": "self", "workspace.start": "self", "workspace.open": "self", "workbench.manage": "self" } }]);
-  if (pathname === base + "/sandboxes/mine") return Response.json(workspace);
+  if (pathname === "/api/me") return success(account);
+  if (pathname === "/api/account-sessions") return success([{ ...account, id: account.userId }]);
+  if (pathname === "/api/organizations") return success([{ id: organizationId, name: "更新测试", active: true, role: "member", permissions: { "workspace.read": "self", "workspace.start": "self", "workspace.open": "self", "workbench.manage": "self" } }]);
+  if (pathname === base + "/sandboxes/mine") return success(workspace);
   if (pathname === base + "/workbenches") return localEnabled
-    ? Response.json({ items: [{ id: workspaceId, name: "云端工作台", source: "cloud", cloud: workspace, allowedActions: ["open"] }] })
-    : new Response(null, { status: 404 });
+    ? success([{ id: workspaceId, name: "云端工作台", source: "cloud", cloud: workspace, allowedActions: ["open"] }])
+    : failure(404, "NOT_FOUND", "Local workbenches disabled");
   if (pathname === updatePath) {
     assert.equal(request.headers.get("X-Mothership-Account"), account.userId);
+    if (!relayAvailable) return failure(503, "RELAY_UNREACHABLE", "Relay unavailable");
     if (request.method === "POST") {
       const body = await request.json();
       assert.match(body.requestId, /^[\da-f-]{36}$/i);
@@ -41,7 +43,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
       status.operation = { requestId: body.requestId, targetSha256: nextHash, phase: "restarting", errorCode: null };
       status.dsh = "starting";
       finishAfter = Date.now() + 1600;
-      return Response.json({ requestId: body.requestId, targetSha256: nextHash }, { status: 202 });
+      return success({ requestId: body.requestId, targetSha256: nextHash }, { status: 202 });
     }
     if (finishAfter > 0 && Date.now() >= finishAfter) {
       finishAfter = 0;
@@ -50,9 +52,9 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
       status.operation.phase = "ready";
       status.recoveryAllowed = false;
     }
-    return Response.json(status);
+    return success(status);
   }
-  if (pathname.startsWith("/api/")) return Response.json(null);
+  if (pathname.startsWith("/api/")) return success(null);
   const asset = Bun.file(resolve("app/web/dist", pathname === "/workbench" ? "index.html" : pathname.slice(1)));
   return await asset.exists() ? new Response(asset) : new Response(null, { status: 404 });
 } });
@@ -91,6 +93,10 @@ try {
   await click("重新检查并启动");
   await wait("正在重启 DSH");
   await wait("打开 DSH 工作台");
+  assert.equal(posts.length, 2);
+  relayAvailable = false;
+  await browser("reload");
+  await wait("暂时无法检查 DSH 状态，请检查工作台连接。");
   assert.equal(posts.length, 2);
   console.log("PASS desktop/mobile update confirmation, same-container recovery and confirmation-only POST");
 } catch (error) {

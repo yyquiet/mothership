@@ -12,7 +12,7 @@ export default defineConfig({
     port: Number(process.env.WEB_PORT ?? 5173),
     strictPort: true,
     proxy: {
-      "^/api/local-workbenches/v1/(control$|data/)": { target: workbenchTarget.origin, ws: true },
+      "^/api/v1/local-workbenches/(control$|data/)": { target: workbenchTarget.origin, ws: true },
       "/downloads/local-workbench/": apiTarget,
       "/downloads/cloud-dsh/": apiTarget,
       "/api": {

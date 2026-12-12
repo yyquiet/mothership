@@ -72,6 +72,6 @@ export function createGatewayRoutes(identity: PublicationDependencies["identity"
       service.listForOrganization(await actor(request), params.organizationId), { params: t.Object({ organizationId: uuid }) })
     .get("/api/organizations/:organizationId/models/catalog", async ({ request, params }) =>
       service.organizationCatalog(await actor(request), params.organizationId), { params: t.Object({ organizationId: uuid }) })
-    .post("/api/runtime/models/:id/chat/completions", async ({ request, params }) =>
+    .post("/api/v1/runtime/models/:id/chat/completions", async ({ request, params }) =>
       service.runtime.complete(request, params.id, await access(request)), { params: idParams, parse: "none" });
 }

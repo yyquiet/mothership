@@ -3,6 +3,7 @@ import { brandMarkPaths, brandIconUrl } from "@mothership/ui/brand";
 import { appearanceCss, bootMarker, packageId, tokens } from "./palette.mjs";
 import { createWorkbenchAccount, decorateDocumentTitle } from "./account.mjs";
 import { installWorkbenchConnection } from "./connection.mjs";
+import { apiData } from "../api.mjs";
 import { AccountMenu, glyph } from "./account-menu.mjs";
 import { dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchReconnectEvent, readWorkbenchContext, workbenchReconnectUrl } from "../../contracts.ts";
 
@@ -59,7 +60,7 @@ export function apply(ctx) {
       check: async signal => {
         const response = await fetch(dshWorkbenchConnectionPath, { credentials: "same-origin", cache: "no-store", redirect: "error", signal });
         if (response.status === 200) {
-          const value = readWorkbenchContext(await response.json(), hostLabel);
+          const value = readWorkbenchContext(apiData(await response.json(), response), hostLabel);
           signal.throwIfAborted();
           if (!value) throw Error("Invalid workbench identity");
           context = value;

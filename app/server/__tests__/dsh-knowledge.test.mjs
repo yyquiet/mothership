@@ -10,7 +10,7 @@ const base = () => ({ format: 1, defaultModel: null, models: [], directSkillIds:
 }] });
 
 async function read(value) {
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(value) });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ data: value, requestId: crypto.randomUUID() }) });
   try { return await readManifest(server.url, "workspace-token", AbortSignal.timeout(1000)); }
   finally { await server.stop(true); }
 }

@@ -51,7 +51,7 @@ async function setup(dependencyReferences?: NonNullable<Parameters<typeof create
       uploadId: preview.uploadId, selections: preview.packages.map(({ id }) => ({ id })),
     } });
     expect(response.status).toBe(200);
-    return await response.json() as Imported;
+    return (await response.json()).data as Imported;
   };
   return { path, request, inspect, commit, skills, scope, signInMember, artifactRoot, pin: (versionId: string) => { pinned = versionId; },
     cleanup: () => rm(artifactRoot, { recursive: true, force: true }) };
@@ -69,24 +69,24 @@ test.skipIf(!database)("Skill imports a complete binary bundle as a private draf
       [`${name}/scripts/task.sh`, "#!/bin/sh\nprintf 'hello'\n"],
     ]);
     expect(response.status).toBe(200);
-    const preview = await response.json() as Inspected;
+    const preview = (await response.json()).data as Inspected;
     expect(preview.failures).toEqual([]);
     expect(preview.packages[0]?.diff.added).toEqual(["SKILL.md", "references/nested/file.bin", "scripts/task.sh"]);
     expect((await skills.current(scope)).some(({ resource }) => resource.key === name)).toBe(false);
     const imported = (await commit(preview)).results[0]!;
     expect(imported.status).toBe("created");
     const url = path + "/" + imported.resourceId;
-    const draft = await (await request(url)).json() as { revision: number; organizationIds: string[] };
+    const draft = (await (await request(url)).json()).data as { revision: number; organizationIds: string[] };
     expect(draft.organizationIds).toEqual([]);
     const check = await request(url + "/draft/check", { body: { revision: draft.revision } });
     expect(check.status).toBe(200);
-    expect(await check.json()).toEqual({ fileCount: 3 });
+    expect((await check.json()).data).toEqual({ fileCount: 3 });
     expect((await request(url + "/draft/check", { body: { revision: draft.revision + 1 } })).status).toBe(409);
     const published = await request(url + "/publish", { body: { revision: draft.revision } });
     expect(published.status).toBe(200);
-    const first = await published.json() as { id: string; definition: SkillManifest };
+    const first = (await published.json()).data as { id: string; definition: SkillManifest };
     expect((await skills.current(scope)).some(({ resource }) => resource.key === name)).toBe(false);
-    const artifact = (versionId: string) => `/api/runtime/skills/${versionId}/file?path=references%2Fnested%2Ffile.bin`;
+    const artifact = (versionId: string) => `/api/v1/runtime/skills/${versionId}/file?path=references%2Fnested%2Ffile.bin`;
     expect((await request(artifact(first.id))).status).toBe(403);
     expect((await request(artifact(first.id), { bearer: "workspace" })).status).toBe(404);
     const grant = await request(url + "/organizations", { method: "PATCH", body: { organizationIds: [scope.organizationId], revision: draft.revision + 1 } });
@@ -99,18 +99,18 @@ test.skipIf(!database)("Skill imports a complete binary bundle as a private draf
     const zipBytes = new Uint8Array(await archive.arrayBuffer());
     const duplicate = await inspect([[name + ".zip", zipBytes]]);
     expect(duplicate.status).toBe(200);
-    expect((await commit(await duplicate.json() as Inspected)).results[0]?.status).toBe("unchanged");
+    expect((await commit((await duplicate.json()).data as Inspected)).results[0]?.status).toBe("unchanged");
 
     const overwriteFiles: FileInput[] = [[name + "/SKILL.md", rootFile(name)], [name + "/scripts/task.sh", "#!/bin/sh\nprintf 'changed'\n"],
       [name + "/references/notes.md", "# Notes"]];
-    const pending = await (await inspect(overwriteFiles)).json() as Inspected;
-    const stale = await (await inspect(overwriteFiles)).json() as Inspected;
+    const pending = (await (await inspect(overwriteFiles)).json()).data as Inspected;
+    const stale = (await (await inspect(overwriteFiles)).json()).data as Inspected;
     expect(pending.packages[0]?.diff).toEqual({ added: ["references/notes.md"], changed: ["scripts/task.sh"], removed: ["references/nested/file.bin"] });
     expect((await commit(pending)).results[0]?.status).toBe("updated");
     expect((await commit(stale)).results[0]).toMatchObject({ status: "failed", reinspectionRequired: true });
-    const releaseWhileDraftExists = await (await inspect([[name + ".zip", zipBytes]])).json() as Inspected;
+    const releaseWhileDraftExists = (await (await inspect([[name + ".zip", zipBytes]])).json()).data as Inspected;
     expect((await commit(releaseWhileDraftExists)).results[0]?.status).toBe("unchanged");
-    const secondDraft = await (await request(url)).json() as { revision: number; organizationIds: string[] };
+    const secondDraft = (await (await request(url)).json()).data as { revision: number; organizationIds: string[] };
     expect(secondDraft.organizationIds).toEqual([scope.organizationId]);
     const second = await request(url + "/publish", { body: { revision: secondDraft.revision } });
     expect(second.status).toBe(200);
@@ -136,15 +136,15 @@ test.skipIf(!database)("targeted Skill upload rejects batches and wrong identifi
   const owned: FileInput = [`${name}/SKILL.md`, rootFile(name)];
   const wrong: FileInput = [`${another}/SKILL.md`, rootFile(another)];
   try {
-    const target = (await commit(await (await inspect([owned])).json() as Inspected)).results[0]!.resourceId!;
-    const before = await (await request(`${path}/${target}`)).json();
+    const target = (await commit((await (await inspect([owned])).json()).data as Inspected)).results[0]!.resourceId!;
+    const before = (await (await request(`${path}/${target}`)).json()).data;
     const batch = await inspect([owned, wrong], undefined, target);
     expect(batch.status).toBe(422);
-    expect(await batch.json()).toMatchObject({ error: expect.stringContaining("批量上传") });
+    expect((await batch.json()).error).toMatchObject({ message: expect.stringContaining("批量上传") });
     const mismatch = await inspect([wrong], undefined, target);
     expect(mismatch.status).toBe(422);
-    expect(await mismatch.json()).toMatchObject({ error: expect.stringContaining("批量上传") });
-    expect(await (await request(`${path}/${target}`)).json()).toEqual(before);
+    expect((await mismatch.json()).error).toMatchObject({ message: expect.stringContaining("批量上传") });
+    expect((await (await request(`${path}/${target}`)).json()).data).toEqual(before);
   } finally { await fixture.cleanup(); }
 });
 
@@ -160,17 +160,17 @@ test.skipIf(!database)("legacy Skill copy materializes original files into a dra
   const legacy: LegacySkillDefinition = { description: "Historical Skill", instructions: "# Legacy instructions", files: [{ path: "docs/tips.txt", text: "Legacy text\n" }] };
   let publishedId: string;
   try {
-    const imported = (await commit(await (await inspect([[`${name}/SKILL.md`, rootFile(name)]])).json() as Inspected)).results[0]!;
+    const imported = (await commit((await (await inspect([[`${name}/SKILL.md`, rootFile(name)]])).json()).data as Inspected)).results[0]!;
     const url = `${path}/${imported.resourceId}`;
-    const initial = await (await request(url)).json() as { revision: number };
+    const initial = (await (await request(url)).json()).data as { revision: number };
     const release = await request(url + "/publish", { body: { revision: initial.revision, notes: "Original release" } });
     expect(release.status).toBe(200);
-    publishedId = (await release.json() as { id: string }).id;
+    publishedId = ((await release.json()).data as { id: string }).id;
     await database!.client`update system_resource_versions set definition = ${JSON.stringify(legacy)}::jsonb where id = ${publishedId}`;
 
     const response = await request(url + `/versions/${publishedId}/copy-draft`, { body: { revision: initial.revision + 1 } });
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ currentVersionId: publishedId, organizationIds: [],
+    expect((await response.json()).data).toMatchObject({ currentVersionId: publishedId, organizationIds: [],
       draft: { definition: { format: 1, name, files: [{ path: "SKILL.md" }, { path: "docs/tips.txt" }] } },
       versions: [{ id: publishedId, notes: "Original release", definition: legacy }],
     });
@@ -182,7 +182,7 @@ test.skipIf(!database)("legacy Skill copy materializes original files into a dra
     expect((await request(url + "/draft/check", { body: { revision: initial.revision + 2 } })).status).toBe(200);
     const references = await request(url + "/references");
     expect(references.status).toBe(200);
-    expect(await references.json()).toEqual([{ agentId, agentName: "Pinned draft", agentVersionId: draftId, agentVersionNumber: null, organizationIds: [] }]);
+    expect((await references.json()).data).toEqual([{ agentId, agentName: "Pinned draft", agentVersionId: draftId, agentVersionNumber: null, organizationIds: [] }]);
     expect((await request(url + "/references", { cookie: await signInMember() })).status).toBe(403);
   } finally { await fixture.cleanup(); }
 });
@@ -193,7 +193,7 @@ test.skipIf(!database)("Skill SVG uses a sandboxed image response and downloads 
   const name = "svg-" + crypto.randomUUID();
   try {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>/* never executed in image mode */</script></svg>';
-    const imported = (await commit(await (await inspect([[`${name}/SKILL.md`, rootFile(name)], [`${name}/diagram.svg`, svg]])).json() as Inspected)).results[0]!;
+    const imported = (await commit((await (await inspect([[`${name}/SKILL.md`, rootFile(name)], [`${name}/diagram.svg`, svg]])).json()).data as Inspected)).results[0]!;
     const url = `${path}/${imported.resourceId}/draft/file?path=diagram.svg`;
     const preview = await request(url + "&preview=image");
     expect(preview.status).toBe(200);
@@ -229,13 +229,13 @@ test.skipIf(!database)("Skill inspection rejects ambiguous paths and reports inv
       ["batch/oversize/raw.bin", new Uint8Array(20 * 1024 * 1024 + 1)],
     ]);
     expect(response.status).toBe(200);
-    const preview = await response.json() as Inspected;
+    const preview = (await response.json()).data as Inspected;
     expect(preview.packages.map(({ name }) => name).sort()).toEqual([another, name]);
     expect(preview.failures.map(({ name }) => name).sort()).toEqual(["conflicting", "invalid-name", "oversize"]);
     const first = await request(path + "/import", { body: {
       uploadId: preview.uploadId, selections: [{ id: preview.packages[0]!.id }],
     } });
-    expect((await first.json() as Imported).results[0]?.status).toBe("created");
+    expect(((await first.json()).data as Imported).results[0]?.status).toBe("created");
     expect((await commit(preview)).results.map(({ status }) => status)).toEqual(["failed", "created"]);
   } finally { await fixture.cleanup(); }
 });
@@ -244,12 +244,12 @@ test.skipIf(!database)("draft bytes and ZIP downloads stay bound to the revision
   const fixture = await setup();
   const { path, request, inspect, commit } = fixture;
   const name = "snapshot-" + crypto.randomUUID();
-  const upload = async (value: string) => commit(await (await inspect([[name + "/SKILL.md", rootFile(name) + value],
-    [name + "/diagram.svg", value]])).json() as Inspected);
+  const upload = async (value: string) => commit((await (await inspect([[name + "/SKILL.md", rootFile(name) + value],
+    [name + "/diagram.svg", value]])).json()).data as Inspected);
   try {
     const entry = (await upload("first")).results[0]!;
     const url = path + "/" + entry.resourceId;
-    const first = await (await request(url)).json() as { draft: { revision: number } };
+    const first = (await (await request(url)).json()).data as { draft: { revision: number } };
     const firstRevision = first.draft.revision;
     await upload("second");
     for (const file of ["file?path=SKILL.md&", "file?path=diagram.svg&preview=image&", "archive?"]) {
@@ -266,23 +266,23 @@ test.skipIf(!database)("migration-era Skill keys keep their resource identity ac
   const name = "old-" + crypto.randomUUID(), oldKey = name.replace("old-", "report_writer-");
   const legacy = { description: "Reporting", instructions: "Create a report." };
   try {
-    const id = (await commit(await (await inspect([[name + "/SKILL.md", rootFile(name)]])).json() as Inspected)).results[0]!.resourceId!;
+    const id = (await commit((await (await inspect([[name + "/SKILL.md", rootFile(name)]])).json()).data as Inspected)).results[0]!.resourceId!;
     const artifact = "legacy-" + id.replaceAll("-", "");
     const url = path + "/" + id;
-    const version = await (await request(url + "/publish", { body: { revision: 1 } })).json() as { id: string };
+    const version = (await (await request(url + "/publish", { body: { revision: 1 } })).json()).data as { id: string };
     await database!.client`update system_resources set key = ${oldKey} where id = ${id}`;
     await database!.client`update system_resource_versions set definition = ${JSON.stringify(legacy)}::jsonb where id = ${version.id}`;
     const copied = await request(url + "/versions/" + version.id + "/copy-draft", { body: { revision: 2 } });
     expect(copied.status).toBe(200);
-    expect(await copied.json()).toMatchObject({ key: oldKey, draft: { definition: { name: artifact } }, versions: [{ definition: legacy }] });
+    expect((await copied.json()).data).toMatchObject({ key: oldKey, draft: { definition: { name: artifact } }, versions: [{ definition: legacy }] });
     expect((await request(url + "/draft/check", { body: { revision: 3 } })).status).toBe(200);
     expect((await request(url + "/publish", { body: { revision: 3 } })).status).toBe(200);
     for (const target of [id, undefined]) {
       const files: FileInput[] = [[artifact + "/SKILL.md", rootFile(artifact) + String(target)]];
-      const inspected = await (await inspect(files, undefined, target)).json() as Inspected;
+      const inspected = (await (await inspect(files, undefined, target)).json()).data as Inspected;
       expect(inspected.packages[0]?.existing?.id).toBe(id);
       expect((await commit(inspected)).results[0]).toMatchObject({ status: "updated", resourceId: id });
     }
-    expect(await (await request(url)).json()).toMatchObject({ key: oldKey, draft: { name } });
+    expect((await (await request(url)).json()).data).toMatchObject({ key: oldKey, draft: { name } });
   } finally { await fixture.cleanup(); }
 });

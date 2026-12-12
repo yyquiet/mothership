@@ -4,6 +4,7 @@
   "type": "module",
   "description": "WeKnora 知识库管理、组织授权与受控检索",
   "dependencies": {
+    "@mothership/api": "workspace:*",
     "@mothership/authorization": "workspace:*",
     "@mothership/identity": "workspace:*",
     "@mothership/publications": "workspace:*",

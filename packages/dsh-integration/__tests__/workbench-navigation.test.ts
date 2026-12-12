@@ -11,7 +11,7 @@ test("reconnection carries the original public identity and preserves the native
   expect(workbenchReconnectUrl("https://console.example.test", null, path)).toBe("https://console.example.test/workbench");
 });
 
-test.each(["https://evil.test/", "//evil.test/", "/\\evil.test/", "/_handoff#secret", "/_mothership/connection", "/__mothership/session", "/?token=secret", "/\n/evil.test"])("unsafe return destination %s remains at the workspace root", input => {
+test.each(["https://evil.test/", "//evil.test/", "/\\evil.test/", "/_handoff#secret", "/_mothership/connection", "/api/v1/workbench/connection", "/api/v1/workbench", "/api%2Fv1%2Fworkbench/restart", "/__mothership/session", "/?token=secret", "/\n/evil.test"])("unsafe return destination %s remains at the workspace root", input => {
   expect(workbenchReturnPath(input)).toBe("/");
 });
 

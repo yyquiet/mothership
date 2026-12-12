@@ -19,8 +19,8 @@ export function KnowledgeOperations({ api, resourceId, configured, onNative, nat
   const permissions = usePermissions();
   const [selected, setSelected] = useState<KnowledgeOperation>();
   const operations = useQuery({ queryKey: [knowledgePath, resourceId, "operations"],
-    queryFn: () => api<{ items: KnowledgeOperation[] }>(`${knowledgePath}/${resourceId}/operations`),
-    refetchInterval: query => query.state.data?.items.some(item => canResolveOperation(item.status) || item.status === "abandoning") ? 3000 : false });
+    queryFn: () => api<KnowledgeOperation[]>(`${knowledgePath}/${resourceId}/operations`),
+    refetchInterval: query => query.state.data?.some(item => canResolveOperation(item.status) || item.status === "abandoning") ? 3000 : false });
   return <Space orientation="vertical" size={16} className="ms-full-width">
     <div className="knowledge-section-heading"><Typography.Title level={5}>资料操作与恢复</Typography.Title>
       <Space wrap>{permissions["knowledge.native"] && <Button disabled={nativeDisabled} onClick={() => onNative(resourceId)}>去 WeKnora 核实 ↗</Button>}
@@ -28,7 +28,7 @@ export function KnowledgeOperations({ api, resourceId, configured, onNative, nat
     <Typography.Paragraph type="secondary">显示平台任务的真实结果。未知或中断的写入需先到 WeKnora 核实；核实操作仍由服务端检查，不能跳过维护。</Typography.Paragraph>
     {operations.error && <Alert type="error" showIcon title={operations.error.message} action={<Button onClick={() => void operations.refetch()}>重试读取</Button>}/>}
     <Table<KnowledgeOperation> rowKey="id" size="small" pagination={{ hideOnSinglePage: true, pageSize: 10 }} loading={operations.isPending}
-      scroll={{ x: 830 }} dataSource={operations.isError ? [] : operations.data?.items} locale={{ emptyText: operations.isError ? "任务读取失败" : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无资料操作任务"/> }} columns={[
+      scroll={{ x: 830 }} dataSource={operations.isError ? [] : operations.data} locale={{ emptyText: operations.isError ? "任务读取失败" : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无资料操作任务"/> }} columns={[
         { title: "操作 / 任务 ID", width: 230, render: (_, operation) => <><strong>{operationNames[operation.kind] ?? operation.kind}</strong><div className="ms-cell-note knowledge-break">{operation.id}</div></> },
         { title: "真实状态", width: 150, render: (_, operation) => <Tag color={operation.status === "failed" || operation.status === "unknown" ? "error"
           : ["complete", "resolved", "abandoned"].includes(operation.status) ? "success" : "warning"}>{statusNames[operation.status] ?? operation.status}</Tag> },
@@ -58,9 +58,9 @@ function ResolveOperationDialog({ api, resourceId, operation: openedOperation, c
   const [confirmCleanup, setConfirmCleanup] = useState(false);
   const [entry, setEntry] = useState<KnowledgeEntry>();
   const reload = useMutation({ mutationFn: async () => {
-    const [current, tasks] = await Promise.all([api<KnowledgeEntry>(`${knowledgePath}/${resourceId}`), api<{ items: KnowledgeOperation[] }>(`${knowledgePath}/${resourceId}/operations`)]);
+    const [current, tasks] = await Promise.all([api<KnowledgeEntry>(`${knowledgePath}/${resourceId}`), api<KnowledgeOperation[]>(`${knowledgePath}/${resourceId}/operations`)]);
     setEntry(current);
-    setOperation(tasks.items.find(item => item.id === operation.id) ?? operation);
+    setOperation(tasks.find(item => item.id === operation.id) ?? operation);
     setVerifiedNative(false);
     setConfirmCleanup(false);
   } });

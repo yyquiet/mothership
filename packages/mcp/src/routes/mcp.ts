@@ -43,7 +43,12 @@ export function createMcpRoutes(identity: Identity, service: ReturnType<typeof c
     return current;
   };
   const input = async <Schema extends typeof createInput | typeof saveInput>(request: Request, schema: Schema): Promise<z.infer<Schema>> => {
-    const value = await readMcpJson(request, 512 * 1024).catch(() => null);
+    if (request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+      throw new PublicationError(415, "JSON required");
+    const value = await readMcpJson(request, 512 * 1024).catch(error => {
+      if (error instanceof RangeError) throw new PublicationError(413, "MCP configuration is too large");
+      throw new PublicationError(400, "Invalid JSON");
+    });
     const parsed = schema.safeParse(value);
     if (!parsed.success) throw new PublicationError(422, "MCP configuration is invalid");
     return parsed.data as z.infer<Schema>;
@@ -105,6 +110,6 @@ export function createMcpRoutes(identity: Identity, service: ReturnType<typeof c
       const candidates = entry.versions.filter(version => !version.withdrawnAt && isManaged(version.definition));
       return await dependencyImpact?.(current, "mcp", candidates.map(version => version.id), proposal) ?? [];
     }, { params, body: impactInput })
-    .all("/api/runtime/mcp/:id", ({ request, params: { id } }) => runtime.request(request, id), { params, parse: "none" })
+    .all("/api/v1/runtime/mcp/:id", ({ request, params: { id } }) => runtime.request(request, id), { params, parse: "none" })
     .use(shared);
 }

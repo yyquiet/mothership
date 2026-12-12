@@ -24,7 +24,7 @@ test("managed Skills retain original bytes and isolate versions under distinct s
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(request) {
     if (request.headers.get("Authorization") !== "Bearer skill-token") return new Response(null, { status: 403 });
     const url = new URL(request.url);
-    if (![`/api/runtime/skills/${first.id}/file`, `/api/runtime/skills/${second.id}/file`].includes(url.pathname)) return new Response(null, { status: 404 });
+    if (![`/api/v1/runtime/skills/${first.id}/file`, `/api/v1/runtime/skills/${second.id}/file`].includes(url.pathname)) return new Response(null, { status: 404 });
     return new Response(contents.get(url.searchParams.get("path")));
   } });
   try {

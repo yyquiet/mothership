@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { workbenchReply } from "./workbench-reply.mjs";
 
 async function attempt(opts = {}) {
   const { createSubmissionAttempt } = await import("../image/plugins/author-attempt.mjs").catch(() => ({}));
@@ -146,7 +147,7 @@ test("author client pins its original gateway binding across intent, status and 
     const expected = new Headers(init.headers).get("x-mothership-plugin-binding");
     if (expected && expected !== activeBinding) return new Response(null, { status: 401 });
     seen.push(url);
-    return Response.json(
+    return workbenchReply(
       url.endsWith("/submissions")
         ? []
         : url.endsWith("/abandon")

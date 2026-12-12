@@ -6,7 +6,7 @@ import { errorResponse } from "./errors";
 /** The raw Host stream is only accepted under a dedicated, single-purpose upload credential. */
 export function uploadRoutes(uploads: ReturnType<typeof uploadService>) {
   return new Elysia({ name: "plugins.uploads" }).put(
-    "/api/runtime/plugins/uploads/:id",
+    "/api/v1/runtime/plugins/uploads/:id",
     async ({ request, params }) => {
       try {
         const token = /^PluginUpload ([A-Za-z0-9_-]{43})$/.exec(request.headers.get("authorization") ?? "")?.[1];

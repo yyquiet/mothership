@@ -369,3 +369,17 @@ test("a failed consumption report does not discard the independently available a
   expect(data.report).toBeNull();
   expect(data.errors).toEqual({ report: "暂时无法读取个人用量。" });
 });
+
+test.each([
+  ["application/json", "{", 400],
+  ["application/json", "{}", 422],
+  ["application/json", "x".repeat(257), 413],
+  ["text/plain", "{}", 415],
+])("viewer preference validates %s body before writing", async (type, body, status) => {
+  const handle = createDshResourceViewer(fixture().build);
+  const request = new Request(`${origin}${dshResourceViewerPath}/items/${id(20)}/preference`, {
+    method: "PATCH", headers: { "Content-Type": type }, body,
+  });
+  const result = await handle(request, { actor, scope, workspaceId, verify: async () => true });
+  expect(result.status).toBe(status);
+});

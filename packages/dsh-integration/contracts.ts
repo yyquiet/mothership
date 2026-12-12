@@ -1,7 +1,15 @@
 import type { BudgetPeriod, UsageBucket, UsageTotals } from "@mothership/models/contracts";
 
 /** Browser routes reserved by the authenticated workbench gateway. */
-export const dshResourceViewerPath = "/_mothership/resources";
+export const dshResourceViewerPath = "/api/v1/workbench/resources";
+
+/** Both generations stay reserved at the gateway, even when a path separator is escaped. */
+export function isWorkbenchApiPath(pathname: string): boolean {
+  const reserved = /^\/(?:api\/v1\/workbench|_mothership)(?:\/|$)/i;
+  if (reserved.test(pathname)) return true;
+  try { return reserved.test(decodeURIComponent(pathname)); }
+  catch { return false; }
+}
 
 /** Binds browser mutations to the exact account, membership, workspace and running instance. */
 export const dshResourceBindingHeader = "X-Mothership-Resource-Binding";
@@ -105,9 +113,9 @@ export const dshDirectoryPickerPath = "/api/directoryPicker/pick";
 export const dshPluginInstallMethod = "mothershipPluginInstall/invoke";
 
 /** Browser-only identity probe; no runtime or upstream credentials are returned. */
-export const dshWorkbenchConnectionPath = "/_mothership/connection";
+export const dshWorkbenchConnectionPath = "/api/v1/workbench/connection";
 /** Restarts only the native DSH process in the member's current sandbox. */
-export const dshWorkbenchRestartPath = "/_mothership/restart";
+export const dshWorkbenchRestartPath = "/api/v1/workbench/restart";
 /** Requests an explicit control-plane handoff from independently mounted DSH panels. */
 export const dshWorkbenchReconnectEvent = "mothership:workbench-reconnect";
 /** Public handoff hints live only in the current workspace tab; they never authorize a request. */
@@ -136,7 +144,8 @@ export function workbenchReturnPath(value: unknown): string {
   try {
     const url = new URL(value, "https://workbench.invalid");
     if (url.origin !== "https://workbench.invalid" || url.pathname.startsWith("//") ||
-      /^\/(?:_handoff|_mothership|__mothership)(?:\/|$)/.test(decodeURIComponent(url.pathname)) || url.searchParams.has("token")) return "/";
+      isWorkbenchApiPath(url.pathname) || /^\/(?:_handoff|__mothership)(?:\/|$)/i.test(decodeURIComponent(url.pathname)) ||
+      url.searchParams.has("token")) return "/";
     return url.pathname + url.search + url.hash;
   } catch { return "/"; }
 }
@@ -164,7 +173,7 @@ export function workbenchReconnectUrl(consoleUrl: string, context: Omit<Workbenc
 }
 
 /** Member update command on the authenticated DSH browser origin. */
-export const dshWorkbenchUpdatePath = "/_mothership/dsh-update";
+export const dshWorkbenchUpdatePath = "/api/v1/workbench/dsh-update";
 
 /** Byte identity and compatibility checks for the deployment's complete extension bundle. */
 export type DshReleaseDescriptor = {

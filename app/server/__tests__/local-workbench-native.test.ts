@@ -100,7 +100,7 @@ for (const scheme of ["https", "http"] as const) test.skipIf(!database)(`a real 
     while (local.connections.current(id!)?.dshState !== "ready" && Date.now() < deadline) await Bun.sleep(100);
     const connected = await member(base + "/" + id + "/connect", "POST", {});
     if (!connected.ok) throw new Error(`Connect status ${connected.status}: ${await connected.text()}`);
-    const handoff = new URL((await connected.json() as { url: string }).url);
+    const handoff = new URL(((await connected.json()).data as { url: string }).url);
     const headers = { Host: handoff.host, Origin: handoff.origin };
     const session = await fetch(transport + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
     expect(session.status).toBe(204);
@@ -113,7 +113,7 @@ for (const scheme of ["https", "http"] as const) test.skipIf(!database)(`a real 
   try {
     const enroll = await member(base + "/local", "POST", { name: "隔离原生 DSH", targetOS: process.platform === "darwin" ? "macos" : "linux" });
     expect(enroll.status).toBe(201);
-    const first = await enroll.json() as { workbench: { id: string }; pairing: { id: string }; code: string };
+    const first = (await enroll.json()).data as { workbench: { id: string }; pairing: { id: string }; code: string };
     id = first.workbench.id;
     expect(await run("pair", ["--pairing", first.pairing.id, "--project", project], first.code + "\n")).toContain("已连接");
     const original = await open();

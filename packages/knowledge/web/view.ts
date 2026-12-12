@@ -67,12 +67,12 @@ export function upstreamProblem(entry: KnowledgeEntry) {
   if (entry.upstreamStatus === "unavailable") return entry.upstreamMessage ?? "无法读取 WeKnora；资料数量与配置暂不可用。";
 }
 
-/** Builds only supported, encoded server-side document filters. */
+/** Keeps empty filters out of both the document query key and its request. */
 export function documentQuery(page: number, query: string, status: string) {
-  const params = new URLSearchParams({ page: String(page), pageSize: "20" });
-  if (query.trim()) params.set("query", query.trim());
-  if (status) params.set("status", status);
-  return params.toString();
+  const filters: Record<string, string> = {};
+  if (query.trim()) filters.query = query.trim();
+  if (status) filters.status = status;
+  return { page, filters };
 }
 
 /** Offline access changes may only remove grants; swapping to another organization adds access. */

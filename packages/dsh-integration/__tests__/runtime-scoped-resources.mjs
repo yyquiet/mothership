@@ -50,11 +50,11 @@ const resourceUri = (key) => "resource://" + key + "/info";
 const upstream = createServer(async (req, res) => {
   const url = new URL(req.url, "http://fixture");
   const json = (value) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
-  const identifier = url.pathname.split("/")[4];
+  const identifier = url.pathname.split("/")[5];
   const personal = url.pathname === "/personal";
   if (!personal && req.headers.authorization !== "Bearer " + token) return res.writeHead(401).end();
-  if (url.pathname === "/api/runtime/manifest") return json(manifest);
-  if (url.pathname.startsWith("/api/runtime/skills/")) {
+  if (url.pathname === "/api/v1/runtime/manifest") return json({ data: manifest, requestId: crypto.randomUUID() });
+  if (url.pathname.startsWith("/api/v1/runtime/skills/")) {
     if (!artifacts.has(identifier) || url.searchParams.get("path") !== "SKILL.md") return res.writeHead(404).end();
     return res.writeHead(200, { "Content-Type": "application/octet-stream" }).end(artifacts.get(identifier));
   }
@@ -63,7 +63,7 @@ const upstream = createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks));
-  if (url.pathname.startsWith("/api/runtime/models/")) {
+  if (url.pathname.startsWith("/api/v1/runtime/models/")) {
     const label = body.tools?.length && body.messages
       .filter(({ role }) => role === "user")
       .map(({ content }) => (JSON.stringify(content) ?? "").match(/SCOPED_PROBE_[a-z_]+/)?.[0])
@@ -84,7 +84,7 @@ const upstream = createServer(async (req, res) => {
     : identifier === knowledgeA ? "library_alpha" : identifier === knowledgeB ? "library_beta" : personal ? "personal" : undefined;
   if (!key) return res.writeHead(404).end();
   const isKnowledge = identifier === knowledgeA || identifier === knowledgeB;
-  if (isKnowledge && !url.pathname.startsWith("/api/runtime/knowledge/")) return res.writeHead(404).end();
+  if (isKnowledge && !url.pathname.startsWith("/api/v1/runtime/knowledge/")) return res.writeHead(404).end();
   const agent = req.headers["x-mothership-agent-version"];
   if (agent && !manifest.agents.some((row) => row.id === agent && row.mcp.some(({ id }) => id === identifier))) {
     return res.writeHead(403).end();
@@ -257,7 +257,7 @@ try {
   assert.match(contents(v2.at(-1)), /MCP_TOOL_RESULT_beta/);
   assert.match(contents(v2.at(-1)), /MCP_TOOL_RESULT_library_beta/);
   assert(invocations.some(({ agent, method }) => agent === agentV2 && method === "tools/call"));
-  assert(invocations.some(({ key, agent, method, path }) => key === "library_beta" && agent === agentV2 && method === "tools/call" && path === `/api/runtime/knowledge/${knowledgeB}`));
+  assert(invocations.some(({ key, agent, method, path }) => key === "library_beta" && agent === agentV2 && method === "tools/call" && path === `/api/v1/runtime/knowledge/${knowledgeB}`));
 
   assert.equal((await local("/__mothership/restart", { method: "POST" })).status, 202);
   await ready();

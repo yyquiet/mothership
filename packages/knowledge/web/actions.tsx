@@ -22,7 +22,7 @@ export function KnowledgeActionDialog({ api, entry: openedEntry, action, onClose
   const save = useMutation({ mutationFn: () => {
     if (action === "unlink" && entry.maintenance) throw new Error("存在未完成资料操作，请先在操作记录核实恢复后再解除关联。");
     return action === "unlink" ? api(`${knowledgePath}/${entry.id}`, "DELETE", { revision: entry.revision })
-      : api(`${knowledgePath}/${entry.id}/enabled`, "PUT", { enabled: action === "enable", revision: entry.revision });
+      : api(`${knowledgePath}/${entry.id}/enabled`, "PATCH", { enabled: action === "enable", revision: entry.revision });
   },
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: [knowledgePath] });

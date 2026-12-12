@@ -76,7 +76,7 @@ export async function catalogFixture(
       },
     });
     const app = createApp(mod.plugin);
-    const path = "/api/runtime/plugins";
+    const path = "/api/v1/runtime/plugins";
     const runtimeRequest = (route: string, body?: unknown) => fixture.request(app, path + route, { body });
     const store = createSystemPublications<PluginDefinition>({ db, kind: "plugin", identity: fixture.identity });
     const artifactId = crypto.randomUUID(),

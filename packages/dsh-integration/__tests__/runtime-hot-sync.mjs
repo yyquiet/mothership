@@ -21,12 +21,12 @@ const seen = { model: [], authorization: [], mcp: [] };
 
 const upstream = createServer(async (req, res) => {
   const json = (value) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
-  const isModelRequest = req.url === "/api/runtime/models/" + model + "/chat/completions";
+  const isModelRequest = req.url === "/api/v1/runtime/models/" + model + "/chat/completions";
   const credentials = isModelRequest ? [workspaceToken, ...virtualKeys] : [workspaceToken];
   if (!credentials.some((token) => req.headers.authorization === "Bearer " + token)) return res.writeHead(401).end();
-  if (req.url === "/api/runtime/manifest") {
+  if (req.url === "/api/v1/runtime/manifest") {
     manifestReads++;
-    return failRead ? res.writeHead(503).end() : json(manifest);
+    return failRead ? res.writeHead(503).end() : json({ data: manifest, requestId: crypto.randomUUID() });
   }
   if (req.method === "GET") return res.writeHead(405).end();
   if (req.method === "DELETE") return res.writeHead(204).end();
@@ -44,8 +44,8 @@ const upstream = createServer(async (req, res) => {
       object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: call ? "tool_calls" : "stop" }] };
     return res.writeHead(200, { "Content-Type": "text/event-stream" }).end("data: " + JSON.stringify(response) + "\n\ndata: [DONE]\n\n");
   }
-  if (req.url === "/api/runtime/mcp/" + reservedMcp && failMcp) return res.writeHead(503).end();
-  if (req.url === "/api/runtime/mcp/" + mcp || req.url === "/api/runtime/mcp/" + reservedMcp) {
+  if (req.url === "/api/v1/runtime/mcp/" + reservedMcp && failMcp) return res.writeHead(503).end();
+  if (req.url === "/api/v1/runtime/mcp/" + mcp || req.url === "/api/v1/runtime/mcp/" + reservedMcp) {
     seen.mcp.push(body.method);
     if (body.id === undefined) return res.writeHead(202).end();
     const result = body.method === "initialize"

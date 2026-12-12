@@ -1,3 +1,4 @@
+import { success, failure } from "./api-fixture.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -46,21 +47,21 @@ try {
   const base = "/api/organizations/" + organizationId + "/workbenches";
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, ...(http ? {} : { tls: { key: Bun.file(key), cert: Bun.file(cert) } }), async fetch(request) {
     const path = new URL(request.url).pathname;
-    if (path === "/api/me") return Response.json(account);
-    if (path === "/api/account-sessions") return Response.json([{ ...account, id: accountId }]);
-    if (path === "/api/organizations") return Response.json([{ id: organizationId, name: "测试组织", active: true, role: "member", permissions: { "workspace.read": "self", "workspace.start": "self", "workspace.open": "self", "workbench.manage": "self" } }]);
-    if (path.endsWith("/sandboxes/mine")) return Response.json(account.platformAdmin ? null : cloud);
+    if (path === "/api/me") return success(account);
+    if (path === "/api/account-sessions") return success([{ ...account, id: accountId }]);
+    if (path === "/api/organizations") return success([{ id: organizationId, name: "测试组织", active: true, role: "member", permissions: { "workspace.read": "self", "workspace.start": "self", "workspace.open": "self", "workbench.manage": "self" } }]);
+    if (path.endsWith("/sandboxes/mine")) return success(account.platformAdmin ? null : cloud);
     if (path.startsWith(base)) {
       assert.equal(request.headers.get("X-Mothership-Account"), accountId);
       if (path === base) {
-        if (catalogStatus === 403) return Response.json({ error: "无权访问此组织的工作台", code: "ACCESS_REVOKED" }, { status: 403 });
-        if (catalogStatus === 503) return Response.json({ error: "工作台服务暂不可用" }, { status: 503 });
-        return Response.json({ items: [{ id: cloud.id, name: "云端工作台", source: "cloud", cloud, allowedActions: ["open"] }, ...items] });
+        if (catalogStatus === 403) return failure(403, "ACCESS_REVOKED", "无权访问此组织的工作台");
+        if (catalogStatus === 503) return failure(503, "UNAVAILABLE", "工作台服务暂不可用");
+        return success([{ id: cloud.id, name: "云端工作台", source: "cloud", cloud, allowedActions: ["open"] }, ...items]);
       }
       const written = request.headers.get("Idempotency-Key");
       if (enrollment && path === base + "/" + enrollment.id && request.method === "DELETE") {
         items.splice(items.findIndex(entry => entry.id === enrollment.id), 1);
-        return new Response(null, { status: 204 });
+        return success(null);
       }
       if (path === base + "/local" || path === base + "/" + offline.id + "/pairings") {
         assert.match(written, /^[\da-f-]{36}$/i);
@@ -78,26 +79,26 @@ try {
         const pairing = { id: crypto.randomUUID(), purpose: rebind ? "rebind" : "initial", targetOS: body.targetOS,
           expectedGeneration: enrollment.bindingGeneration, expiresAt: new Date(Date.now() + 30_000).toISOString(), status: "issued" };
         enrollment.pairing = pairing;
-        return Response.json({ workbench: enrollment, pairing, code: issuedCode }, { status: 201 });
+        return success({ workbench: enrollment, pairing, code: issuedCode }, { status: 201 });
       }
       if (path === base + "/" + ready.id + "/connect") {
         const body = await request.json().catch(() => null);
-        if (body && body.expectedOriginId !== originId) return Response.json({ error: "generation changed", code: "GENERATION_CHANGED" }, { status: 409 });
+        if (body && body.expectedOriginId !== originId) return failure(409, "GENERATION_CHANGED", "generation changed");
         calls.push(body);
-        return Response.json({ url: new URL("/native", server.url).href });
+        return success({ url: new URL("/native", server.url).href });
       }
       if (path === base + "/" + failing.id + "/restart") {
         assert.match(written, /^[\da-f-]{36}$/i);
         assert.deepEqual(await request.json(), { expectedGeneration: failing.bindingGeneration });
         operation = { id: crypto.randomUUID(), workbenchId: failing.id, kind: "restart", status: "queued", bindingGeneration: failing.bindingGeneration,
           createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(), dispatchedAt: null, finishedAt: null, errorCode: null };
-        return Response.json(operation, { status: 202 });
+        return success(operation, { status: 202 });
       }
       if (path === base + "/" + failing.id + "/operations/" + operation?.id)
-        return Response.json({ ...operation, status: "failed", finishedAt: new Date().toISOString(), errorCode: "START_FAILURE" });
+        return success({ ...operation, status: "failed", finishedAt: new Date().toISOString(), errorCode: "START_FAILURE" });
     }
     if (path === "/native") return new Response("<meta charset=utf-8><h1>原生工作台夹具</h1>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
-    if (path.startsWith("/api/")) return Response.json(null);
+    if (path.startsWith("/api/")) return success(null);
     const file = Bun.file(resolve("app/web/dist", path === "/workbench" ? "index.html" : path.slice(1)));
     return await file.exists() ? new Response(file) : new Response(null, { status: 404 });
   } });

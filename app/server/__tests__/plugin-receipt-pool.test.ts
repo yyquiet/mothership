@@ -73,7 +73,7 @@ for (const max of [1, 2]) {
       };
       const post = (id: string, input: BodyInit = JSON.stringify(body)) =>
         mod.plugin.handle(
-          new Request("http://localhost/api/runtime/plugins/receipts", {
+          new Request("http://localhost/api/v1/runtime/plugins/receipts", {
             method: "POST",
             headers: { authorization: "Bearer " + resourceKey(secret, id), "content-type": "application/json" },
             body: input,

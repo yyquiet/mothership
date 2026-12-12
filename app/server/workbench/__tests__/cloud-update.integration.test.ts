@@ -63,8 +63,8 @@ test.skipIf(!image || !releaseDir)("real DSH loads current extensions and recove
   let current = initial.sha256;
   const downloads = Bun.serve({ hostname: "0.0.0.0", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
-    if (path === "/api/runtime/manifest")
-      return Response.json({ format: 1, defaultModel: null, models: [], skills: [], mcp: [], agents: [], directSkillIds: [] });
+    if (path === "/api/v1/runtime/manifest")
+      return Response.json({ requestId: crypto.randomUUID(), data: { format: 1, defaultModel: null, models: [], skills: [], mcp: [], agents: [], directSkillIds: [] } });
     const sha = path.split("/").at(-1);
     if (sha !== current) return new Response(null, { status: 404 });
     if (sha === initial.sha256) return published.routes.handle(request);

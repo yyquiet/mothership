@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { apiData } from "./api.mjs";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const skillKey = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
@@ -11,7 +12,7 @@ export const emptyManifest = { format: 1, defaultModel: null, models: [], direct
 
 /** Reads and fingerprints the member-specific manifest. */
 export async function readManifest(origin, credential, signal, local = false) {
-  const response = await fetch(new URL("/api/runtime/manifest", origin), {
+  const response = await fetch(new URL("/api/v1/runtime/manifest", origin), {
     headers: { Authorization: "Bearer " + credential }, redirect: "error",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
   });
@@ -23,9 +24,10 @@ export async function readManifest(origin, credential, signal, local = false) {
     await response.body?.cancel();
     throw new Error("Managed configuration unavailable");
   }
-  const content = await response.text();
-  const manifest = JSON.parse(content);
+  const manifest = apiData(await response.json(), response);
   if (manifest?.format !== 1) throw new Error("Unsupported Mothership runtime manifest");
+  // Fingerprint the unmodified payload before normalizing optional manifest fields.
+  const digest = createHash("sha256").update(JSON.stringify(manifest)).digest("hex");
   const check = (rows) => {
     if (!Array.isArray(rows) || rows.some((row) => !row || typeof row.id !== "string" || !uuid.test(row.id) ||
       typeof row.key !== "string" || typeof row.name !== "string" || !Number.isSafeInteger(row.number)) ||
@@ -67,7 +69,7 @@ export async function readManifest(origin, credential, signal, local = false) {
   if (manifest.defaultModel !== null && !manifest.models.some(({ id }) => id === manifest.defaultModel)) {
     throw new Error("Invalid default model");
   }
-  return { manifest, digest: createHash("sha256").update(content).digest("hex") };
+  return { manifest, digest };
 }
 function artifactPath(path) {
   if (typeof path !== "string" || !path || Buffer.byteLength(path) > 1024 || /[\x00-\x1f\x7f\\:*?"<>|]/.test(path) ||
@@ -112,7 +114,7 @@ function checkArtifact(definition) {
 async function downloadSkillFile(origin, credential, id, file) {
   const token = typeof credential === "function" ? await credential() : credential;
   if (typeof token !== "string" || !bearerToken.test(token)) throw new Error("Skill workspace credentials unavailable");
-  const url = new URL("/api/runtime/skills/" + id + "/file", origin);
+  const url = new URL("/api/v1/runtime/skills/" + id + "/file", origin);
   url.searchParams.set("path", file.path);
   const response = await fetch(url, { headers: { Authorization: "Bearer " + token },
     redirect: "error", signal: AbortSignal.timeout(30_000) });

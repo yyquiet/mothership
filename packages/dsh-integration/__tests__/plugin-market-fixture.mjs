@@ -44,9 +44,12 @@ const submission = {
 };
 /** Controlled browser gateway for the native visual probe; responds only on the real member API paths. */
 export function marketFixture(req, res) {
-  const path = req.url.slice("/_mothership/plugins/".length);
+  const path = req.url.slice("/api/v1/workbench/plugins/".length);
+  const requestId = crypto.randomUUID();
+  const failure = { requestId, error: { code: "UNAVAILABLE", message: "fixture-unavailable" } };
+  res.setHeader("X-Request-Id", requestId);
   if (path === "catalog" && existsSync("/tmp/d1-probe-catalog-error")) {
-    res.writeHead(503, { "Content-Type": "application/json" }).end(JSON.stringify({ error: "fixture-unavailable" }));
+    res.writeHead(503, { "Content-Type": "application/json" }).end(JSON.stringify(failure));
     return;
   }
   const scenarioPath = "/tmp/d1-probe-scenario.json";
@@ -120,5 +123,5 @@ export function marketFixture(req, res) {
     "Cache-Control": "no-store",
     "x-mothership-plugin-binding": "fixture-member-workspace",
   });
-  res.end(JSON.stringify(data === undefined ? { error: "unavailable" } : data));
+  res.end(JSON.stringify(data === undefined ? failure : { data, requestId }));
 }

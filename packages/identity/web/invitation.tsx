@@ -37,8 +37,7 @@ function InvitationContent({ api, token }: { api: Api; token: string }) {
     queryFn: () => api<{ id: string; email: string }[]>("/api/account-sessions") });
   const invitedAccount = accounts.data?.find(account => account.email.toLowerCase() === info?.email);
   async function sessionAction(path: string, body: unknown = {}) {
-    return api.raw(path, { method: "POST", headers: { "Content-Type": "application/json",
-      ...(actor.data ? { "X-Mothership-Account": actor.data.userId } : {}) }, body: JSON.stringify(body) });
+    return api(path, "POST", body, undefined, actor.data ? { "X-Mothership-Account": actor.data.userId } : undefined);
   }
   const join = useMutation({
     mutationFn: async (input: JoinInput) => {

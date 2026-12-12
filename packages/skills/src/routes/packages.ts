@@ -38,8 +38,8 @@ function fileResponse(filename: string, bytes: Buffer, image: boolean) {
 
 async function multipart(request: Request) {
   const contentType = request.headers.get("Content-Type");
-  if (!contentType?.startsWith("multipart/form-data;") || !request.body)
-    throw new PublicationError(422, "请选择文件夹或 ZIP");
+  if (!contentType?.startsWith("multipart/form-data;")) throw new PublicationError(415, "请选择文件夹或 ZIP");
+  if (!request.body) throw new PublicationError(400, "上传表单无效");
   // Multipart adds file headers and path metadata beyond the enforced file-byte limit.
   const maxBody = skillLimits.batch + 56 * 1024 * 1024;
   const tooLarge = () => new PublicationError(413, "一次上传最多 200 MiB");
@@ -56,7 +56,7 @@ async function multipart(request: Request) {
   try { form = await new Response(stream, { headers: { "Content-Type": contentType } }).formData(); }
   catch (error) {
     if (error instanceof PublicationError) throw error;
-    throw new PublicationError(422, "上传表单无效");
+    throw new PublicationError(400, "上传表单无效");
   }
   const files = form.getAll("files");
   const pathsField = form.get("paths");
@@ -170,7 +170,7 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
     .get(path + "/:id/versions/:versionId/file", ({ request, params, query }) => readFile(request, params.id, query, params.versionId),
       { params: versionParams, query: fileQuery })
     .get(path + "/:id/versions/:versionId/archive", ({ request, params }) => archive(request, params.id, params.versionId), { params: versionParams })
-    .get("/api/runtime/skills/:versionId/file", async ({ request, params, query, set }) => {
+    .get("/api/v1/runtime/skills/:versionId/file", async ({ request, params, query, set }) => {
       set.headers["Cache-Control"] = baseHeaders["Cache-Control"];
       const scope = await access?.(request);
       if (!scope) throw new PublicationError(403, "Workspace not authorized");

@@ -1,4 +1,5 @@
 import { dshResourceBindingHeader, dshResourceViewerPath } from "../../contracts.ts";
+import { apiData } from "../api.mjs";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const textFields = (value, keys) => isRecord(value) && keys.every(key => typeof value[key] === "string");
@@ -60,14 +61,16 @@ export function createResourceViewerApi(fetcher = fetch) {
     }
     if (!response.ok) throw { status: response.status };
     if (init.binding && response.headers.get(dshResourceBindingHeader) !== init.binding) throw { status: 401 };
-    if (response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") throw { invalid: true };
-    let data;
+    let envelope;
     try {
-      data = await response.json();
+      envelope = await response.json();
     } catch (error) {
       throw error instanceof SyntaxError ? { invalid: true } : { transport: true };
     }
-    if (!validate(data)) throw { invalid: true };
+    let data;
+    try { data = apiData(envelope, response); }
+    catch { throw { invalid: true }; }
+    if (data === null || !validate(data)) throw { invalid: true };
     return data;
   }
 

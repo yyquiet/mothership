@@ -3,7 +3,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { dshDirectoryPickerPath } from "@mothership/dsh-integration/contracts";
 import type { ActiveDevice, LocalBinding } from "@mothership/workbenches";
 
-const base = "/api/local-workbenches/v1";
+const base = "/api/v1/local-workbenches";
 const metadataLimit = 16 * 1024;
 const blockSize = 64 * 1024;
 const nativeLimit = 100 * 1024 * 1024;

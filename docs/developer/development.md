@@ -37,6 +37,24 @@ OpenSandbox Cluster 使用独立的依赖、锁文件和检查命令，见[上�
 
 默认测试包含身份与 OIDC、Skill ZIP/目录和原始文件、MCP HTTP 及本地 stdio 子进程、可选知识库的假 HTTP 上游、Agent 固定依赖和工具沙盒适配。知识库测试不调用付费 Embedding，也不依赖已部署的 WeKnora；真实适配验收只使用新建 QA 空库，结束后清理自建资料。本地 stdio 用例需要可执行的 `node`。真实工具节点测试另外设置 `MOTHERSHIP_MCP_LIVE_CLUSTER_URL`、`MOTHERSHIP_MCP_LIVE_CLUSTER_KEY`、`MOTHERSHIP_MCP_LIVE_POOL`、`MOTHERSHIP_MCP_LIVE_IMAGE`，然后运行 `bun run test`。只使用专用的 `usage:tool` 池，事先将匹配源码的 runner 镜像导入该节点；用例会创建和回收真实沙盒。资源数据与运行边界见[系统资源](../arch/system-resources.md)。
 
+## HTTP API 契约
+
+按调用方的发布周期选择路径。普通资源用小写短横线和复数名词，路径参数与 JSON 字段用 camelCase。GET 查询、POST 创建、PUT 整体替换、PATCH 局部更新、DELETE 删除。发布、审查、重启等操作使用 `POST /资源/:id/动作`。保留资源修订号与业务幂等键。
+
+| 调用方 | 路径 |
+| --- | --- |
+| 同步发布的控制台 | `/api/...`，不加版本。工作台资源用 `/api/workspace-resources`，工具沙盒资源用 `/api/sandbox-resources` |
+| 独立升级的组件 | 控制台域的 `/api/v1/runtime/...`、`/api/v1/local-workbenches/...`，工作台域的 `/api/v1/workbench/...` |
+| 第三方系统 | 预留 `/api/open/v1/...`，当前没有开放业务接口 |
+
+普通 JSON 使用 HTTP 状态表达结果。成功返回 `{ data, requestId }`，新建用 201，异步受理用 202，其余用 200。无返回值时 data 为 null。非分页集合直接放在 data 中。页码列表另加同级 `pagination: { page, pageSize, total }`。页码从 1 开始，每页默认 20、最大 100，超出末页仍返回总数。预览续读游标由业务层维护。
+
+失败返回 `{ error: { code, message, details? }, requestId }`，使用 4xx 或 5xx。无法解析用 400，参数校验失败用 422，冲突用 409。客户端按状态和大写下划线字符串码处理。通用码在 `@mothership/api/contracts` 声明，业务码在所属模块声明并通过公开入口接入 `api-inventory.test.ts`。仅公开已投影的诊断信息。每次请求独立生成 requestId，并写入 `X-Request-Id`。业务操作的 requestId 保留在 data 内。
+
+功能路由返回业务值或带状态的响应，在 `createApp` 和工作台网关经 `@mothership/api/server` 统一输出。新增路由时核对 `packages/api/routes.ts` 中的分类、创建状态与协议例外，并核对 `/openapi/json`。控制台通过 BrowserApi 读取普通数据和分页，原始通道用于文件或协议响应。multipart 上传的 JSON 回执仍要解包。Better Auth、原生知识库跳转和鉴权、模型推理、MCP、SSE、WebSocket、DSH 原生代理、探针、OpenAPI 和发行引导遵循各自协议。文件成功时直接传字节，传输前的业务失败走统一错误。
+
+`bun run check:api` 装配实际功能路由，检查路径、版本、错误码冲突、OpenAPI 和客户端契约。运行 `MOTHERSHIP_API_INVENTORY=1 bun run check:api` 可按行查看方法、路径、调用方、协议和例外原因。清单包含可选模块及独立网关入口。`bun run typecheck` 已包含这项检查。修改网关或设备通道时还应运行工作台和启动器测试。前端构建后可执行 `bun app/web/src/__tests__/knowledge-documents.browser.mjs` 验证模拟接口下的分页和上传重试。
+
 ## 创建或修改模块
 
 先在目录架构中确认能力归属；复用已有功能包，不为未来版本预建框架。新增包使用 TypeScript strict 和 ESM，在 `app` 显式装配，完成后同步更新架构、开发和运维文档中受影响的部分。外部输入在 HTTP、配置或外部服务边界校验。

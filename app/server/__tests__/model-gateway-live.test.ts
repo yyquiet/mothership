@@ -79,20 +79,20 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
   try {
     const quotaResponse = await fixture.request(app, "/api/model-gateway/quotas", { cookie: fixture.cookie });
     expect(quotaResponse.status).toBe(200);
-    const { accounts } = await quotaResponse.json() as { accounts: { id: string; accountId: string }[] };
+    const { accounts } = (await quotaResponse.json()).data as { accounts: { id: string; accountId: string }[] };
     const quota = accounts.find(account => account.accountId === member.id)!;
     const created = await fixture.request(app, "/api/model-gateway/models", { cookie: fixture.cookie, body: {
       name: "Gateway live " + crypto.randomUUID(), alias: "live-" + crypto.randomUUID(), apiKey: "gateway-provider-only", organizationIds: null,
       config: { protocol: "openai", baseURL: `http://host.docker.internal:${provider.port}/v1`, model: "gateway-fixture", contextWindow: 4096,
         inputCostPerMillion: 1_000_000, outputCostPerMillion: 1_000_000, supportsTools: false, supportsImages: false },
     } });
-    expect(created.status).toBe(200);
-    const model = await created.json() as { id: string; alias: string; grantRevision: number };
+    expect(created.status).toBe(201);
+    const model = (await created.json()).data as { id: string; alias: string; grantRevision: number };
     id = model.id;
     const tested = await fixture.request(app, `/api/model-gateway/models/${id}/test`, { cookie: fixture.cookie, body: {} });
     expect(tested.status).toBe(200);
-    expect(await tested.json()).toMatchObject({ ok: true });
-    const adminUsage = await (await fixture.request(app, "/api/model-gateway/mine", { cookie: fixture.cookie })).json();
+    expect((await tested.json()).data).toMatchObject({ ok: true });
+    const adminUsage = (await (await fixture.request(app, "/api/model-gateway/mine", { cookie: fixture.cookie })).json()).data;
     expect(adminUsage.quota).toMatchObject({ budget: 0, used: 0 });
     expect(adminUsage.report.totals).toMatchObject({ spend: 0, requests: 0 });
     expect((await fixture.request(app, `/api/model-gateway/models/${id}/enable`, { cookie: fixture.cookie, body: {} })).status).toBe(200);
@@ -103,7 +103,7 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
     const keyTwo = await issue("workspace-two");
     expect(keyOne).not.toBe(keyTwo);
     expect(keyOne).not.toBe(gatewayKey);
-    const complete = (key: string, body: Record<string, unknown> = {}) => fixture.request(app, `/api/runtime/models/${id}/chat/completions`, {
+    const complete = (key: string, body: Record<string, unknown> = {}) => fixture.request(app, `/api/v1/runtime/models/${id}/chat/completions`, {
       bearer: key, body: { model: model.alias, messages: [{ role: "user", content: "OK" }], ...body },
     });
     const beforeDenied = providerCalls;
@@ -128,9 +128,9 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
     expect((await fixture.request(app, `/api/model-gateway/models/${id}`, { method: "PATCH", cookie: fixture.cookie,
       body: { apiKey: "intentionally-invalid-candidate" } })).status).toBe(200);
     const failedCandidate = await fixture.request(app, `/api/model-gateway/models/${id}/test`, { cookie: fixture.cookie, body: {} });
-    expect(await failedCandidate.json()).toMatchObject({ ok: false });
+    expect((await failedCandidate.json()).data).toMatchObject({ ok: false });
     expect((await fixture.request(app, `/api/model-gateway/models/${id}/enable`, { cookie: fixture.cookie, body: {} })).status).toBe(409);
-    const catalog = await (await fixture.request(app, "/api/model-gateway/models", { cookie: fixture.cookie })).json() as {
+    const catalog = (await (await fixture.request(app, "/api/model-gateway/models", { cookie: fixture.cookie })).json()).data as {
       models: { id: string; enabled: boolean; activeRevision: number; revision: number }[];
     };
     expect(catalog.models.find(item => item.id === id)).toMatchObject({ enabled: true, activeRevision: 1, revision: 2 });
@@ -140,7 +140,7 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
     expect(exhausted.status).toBe(429);
     expect(await exhausted.json()).toMatchObject({ error: { code: "insufficient_quota" } });
     expect((await fixture.request(app, "/api/model-gateway/quotas/reset", { cookie: fixture.cookie, body: { ids: [quota.id] } })).status).toBe(200);
-    const ownBefore = await (await fixture.request(app, "/api/model-gateway/mine", { cookie: memberCookie })).json() as {
+    const ownBefore = (await (await fixture.request(app, "/api/model-gateway/mine", { cookie: memberCookie })).json()).data as {
       quota: { used: number; remaining: number; resetCount: number }; report: { totals: { spend: number } };
     };
     expect(ownBefore.quota).toMatchObject({ used: 0, remaining: 3, resetCount: 1 });
@@ -148,7 +148,7 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
     expect((await complete(keyTwo)).status).toBe(200);
     await settled(async () => await native.userSpend("mothership:" + member.id) >= 8 &&
       (await native.usage({ from: new Date(Date.now() - 60_000).toISOString(), to: new Date().toISOString(), userId: "mothership:" + member.id })).filter(row => row.spend === 4).length === 2);
-    const usage = await (await fixture.request(app, "/api/model-gateway/usage?accountId=" + member.id, { cookie: fixture.cookie })).json() as {
+    const usage = (await (await fixture.request(app, "/api/model-gateway/usage?accountId=" + member.id, { cookie: fixture.cookie })).json()).data as {
       totals: { spend: number; inputTokens: number; outputTokens: number }; organizations: { id: string; spend: number }[];
     };
     expect(usage.totals).toMatchObject({ spend: 8, inputTokens: 6, outputTokens: 2 });
@@ -157,13 +157,13 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
     ]));
     expect((await fixture.request(app, "/api/model-gateway/quotas/batch", { method: "PATCH", cookie: fixture.cookie,
       body: { ids: [quota.id, crypto.randomUUID()], budget: 999 } })).status).toBe(404);
-    const unchanged = await (await fixture.request(app, "/api/model-gateway/mine", { cookie: memberCookie })).json() as { quota: { budget: number } };
+    const unchanged = (await (await fixture.request(app, "/api/model-gateway/mine", { cookie: memberCookie })).json()).data as { quota: { budget: number } };
     expect(unchanged.quota.budget).toBe(3);
     await database.db.update(gatewayAccount).set({ periodStart: new Date("2020-01-01T00:00:00Z") }).where(eq(gatewayAccount.id, quota.id));
     const rolled = await Promise.all([0, 1].map(async () => {
       const response = await fixture.request(app, "/api/model-gateway/mine", { cookie: memberCookie });
       expect(response.status).toBe(200);
-      return response.json() as Promise<{ quota: { used: number; remaining: number; resetCount: number }; report: { totals: { spend: number } } }>;
+      return response.json().then(body => body.data) as Promise<{ quota: { used: number; remaining: number; resetCount: number }; report: { totals: { spend: number } } }>;
     }));
     for (const result of rolled) {
       expect(result.quota).toMatchObject({ used: 0, remaining: 3, resetCount: 0 });

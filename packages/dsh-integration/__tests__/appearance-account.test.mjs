@@ -1,3 +1,4 @@
+import { workbenchReply } from "./workbench-reply.mjs";
 import { expect, test } from "bun:test";
 import { createWorkbenchAccount, decorateDocumentTitle } from "../image/appearance/account.mjs";
 
@@ -41,11 +42,11 @@ test("account reads use only the workbench cookie and project validated public f
   const requests = [];
   const account = createWorkbenchAccount(async (path, options) => {
     requests.push({ path, options });
-    return Response.json({ ...identity, credential: "must-not-be-retained", workbench: { source: "local", name: "ly-mac", privateKey: "hidden" } });
+    return workbenchReply({ ...identity, credential: "must-not-be-retained", workbench: { source: "local", name: "ly-mac", privateKey: "hidden" } });
   });
   await account.refresh();
   expect(account.getSnapshot()).toEqual({ ...identity, workbench: { source: "local", name: "ly-mac" } });
-  expect(requests[0].path).toBe("/_mothership/resources/account");
+  expect(requests[0].path).toBe("/api/v1/workbench/resources/account");
   expect(requests[0].options).toMatchObject({ credentials: "same-origin", cache: "no-store", redirect: "error" });
   expect(requests[0].options.headers).toEqual({ Accept: "application/json" });
   account.dispose();
@@ -56,10 +57,11 @@ test.each([
   () => new Response(null, { status: 403 }),
   () => new Response(null, { status: 503 }),
   () => new Response("<html>login</html>"),
-  () => Response.json({ ...identity, name: null }),
+  () => Response.json(identity),
+  () => workbenchReply({ ...identity, name: null }),
   () => { throw new Error("offline"); },
 ])("a rejected, invalid or failed account refresh clears the old identity", async failure => {
-  let read = () => Response.json(identity);
+  let read = () => workbenchReply(identity);
   const account = createWorkbenchAccount(async () => read());
   await account.refresh();
   expect(account.getSnapshot()?.name).toBe("成员");
@@ -75,14 +77,14 @@ test("a replaced or disposed request cannot restore a stale account", async () =
   const first = account.refresh();
   const second = account.refresh();
   expect(pending[0].signal.aborted).toBe(true);
-  pending[1].resolve(Response.json({ ...identity, name: "新姓名" }));
+  pending[1].resolve(workbenchReply({ ...identity, name: "新姓名" }));
   await second;
-  pending[0].resolve(Response.json(identity));
+  pending[0].resolve(workbenchReply(identity));
   await first;
   expect(account.getSnapshot()?.name).toBe("新姓名");
   const last = account.refresh();
   account.dispose();
-  pending[2].resolve(Response.json(identity));
+  pending[2].resolve(workbenchReply(identity));
   await last;
   expect(account.getSnapshot()).toBeNull();
 });

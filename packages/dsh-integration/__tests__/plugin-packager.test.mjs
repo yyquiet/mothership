@@ -38,11 +38,12 @@ async function fixture(run, readLimits, uploadResponse) {
       scratch,
       installed: async () => [],
       origin: "http://127.0.0.1",
-      fetcher: async (_, options) => {
+      fetcher: async (url, options) => {
+        expect(url.pathname).toStartWith("/api/v1/runtime/plugins/uploads/");
         expect([...new Headers(options.headers).keys()].sort()).toEqual(["authorization", "content-type"]);
         expect(options.redirect).toBe("error");
         sent.push({ sha256: createHash("sha256").update(options.body).digest("hex"), size: options.body.length });
-        return uploadResponse ? uploadResponse() : Response.json({ id: randomUUID() });
+        return uploadResponse ? uploadResponse() : Response.json({ requestId: randomUUID(), data: { id: randomUUID() } });
       },
     });
     await run({ pack, project, manifest, root, sent });
@@ -88,7 +89,11 @@ test("a platform upload rejection carries its sanitized author diagnosis through
     const error=await pack.upload("workspace/weekly",preview,auth()).catch(error=>error);
     expect(error).toMatchObject({status:422,code:"open-dependency",location:"client.js",diagnostic:{rule:"client-native-import",file:"client.js",line:168,column:30}});
     expect(JSON.stringify(error)).not.toContain("private");
-  },undefined,()=>Response.json({code:"open-dependency",location:"client.js",diagnostic:{rule:"client-native-import",file:"client.js",line:168,column:30,token:"private"}},{status:422})));
+  }, undefined, () => Response.json({
+    requestId: randomUUID(), error: { code: "OPEN_DEPENDENCY", message: "Rejected", details: {
+      location: "client.js", diagnostic: { rule: "client-native-import", file: "client.js", line: 168, column: 30, token: "private" },
+    } },
+  }, { status: 422 })));
 test("the confirmed npm distribution contains only published files and matches the uploaded bytes", () =>
   fixture(async ({ pack, sent }) => {
     const [project] = (await pack.findProjects("workspace")).projects;

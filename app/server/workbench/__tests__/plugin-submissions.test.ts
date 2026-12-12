@@ -108,7 +108,7 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
     const exchange = await fetch(base + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
     const cookie = exchange.headers.get("set-cookie")!.split(";")[0]!;
     const post = (extra: Record<string, string>) =>
-      fetch(base + "/_mothership/plugins/upload-intents", {
+      fetch(base + "/api/v1/workbench/plugins/upload-intents", {
         method: "POST",
         headers: { host: handoff.host, ...extra },
       });
@@ -154,7 +154,7 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
     activeUser = null;
     expect(await bench.verifyPluginProof(proof)).toBe(false);
     activeUser = "author";
-    const late = await fetch(base + "/_mothership/plugins/late", { headers: { ...headers, cookie } });
+    const late = await fetch(base + "/api/v1/workbench/plugins/late", { headers: { ...headers, cookie } });
     expect(late.status).toBe(401);
     expect(await late.text()).not.toContain("author");
     activeUser = "author";
@@ -261,7 +261,7 @@ test.skipIf(!process.env.MOTHERSHIP_TEST_DATABASE_URL)(
         const exchange = await fetch(base + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
         const workbenchCookie = exchange.headers.getSetCookie()[0]!.split(";")[0]!;
         const request = (path: string, body?: unknown) =>
-          fetch(base + "/_mothership/plugins/" + path, {
+          fetch(base + "/api/v1/workbench/plugins/" + path, {
             method: body === undefined ? "GET" : "POST",
             headers: { ...headers, Cookie: workbenchCookie, "Content-Type": "application/json" },
             body: body === undefined ? undefined : JSON.stringify(body),
@@ -278,10 +278,10 @@ test.skipIf(!process.env.MOTHERSHIP_TEST_DATABASE_URL)(
         };
         const intent = await request("upload-intents", input);
         expect(intent.status).toBe(201);
-        const { id, token } = await intent.json();
+        const { id, token } = (await intent.json()).data;
         const result = await request("upload-intents/" + id);
         expect(result.status).toBe(200);
-        const receipt = await result.json();
+        const receipt = (await result.json()).data;
         expect(receipt).toMatchObject({ id, status: "uploading", submissionId: null });
         expect(receipt).not.toHaveProperty("token");
         const binding = { userId: member.userId, organizationId, memberId };
@@ -304,7 +304,7 @@ test.skipIf(!process.env.MOTHERSHIP_TEST_DATABASE_URL)(
         expect(await accounts.identity.actor(new Headers({ cookie: otherLogin }))).not.toBeNull();
         expect((await request("upload-intents/" + id)).status).toBe(401);
         const put = await mod.plugin.handle(
-          new Request("http://localhost/api/runtime/plugins/uploads/" + id, {
+          new Request("http://localhost/api/v1/runtime/plugins/uploads/" + id, {
             method: "PUT",
             headers: { authorization: "PluginUpload " + token },
             body: "test",

@@ -29,12 +29,12 @@ async function setup() {
     request(app, "/api/agents" + path, { method, body, cookie: auth });
   const write = async <T>(path: string, method: string, body: object) => {
     const response = await call(path, method, body);
-    expect(response.status, await response.clone().text()).toBe(200);
-    return response.json() as Promise<T>;
+    expect(response.status, await response.clone().text()).toBe(path === "" ? 201 : 200);
+    return (await response.json()).data as T;
   };
   const create = (definition: Fields & { refreshDependencies?: boolean }) =>
     write<AgentEntry>("", "POST", { key: crypto.randomUUID(), name: "Helper", definition });
-  const fresh = (id: string) => (call("/" + id).then((res) => res.json()) as Promise<AgentEntry>);
+  const fresh = (id: string) => (call("/" + id).then((res) => res.json().then(body => body.data)) as Promise<AgentEntry>);
   const save = (entry: AgentEntry, definition: Fields & { refreshDependencies?: boolean }) =>
     write<AgentEntry>(`/${entry.id}/draft`, "PUT", { name: entry.name, definition, revision: entry.revision });
   const publish = (entry: AgentEntry, notes?: string) =>
@@ -51,7 +51,7 @@ async function setup() {
     const version = await mcp.publishDraft(actor, entry.id, entry.revision);
     return { entry: (await mcp.get(actor, entry.id))!, version };
   };
-  const manifest = () => request(app, "/api/runtime/manifest", { bearer: "runtime-fixture" }).then((res) => res.json());
+  const manifest = () => request(app, "/api/v1/runtime/manifest", { bearer: "runtime-fixture" }).then((res) => res.json().then(body => body.data));
   return { actor, agents, skills, mcp, skill, remote, manifest, call, create, fresh, save, publish, grant, scope, signInMember };
 }
 
@@ -84,7 +84,7 @@ test.skipIf(!database)("editing instructions leaves pins in place and only an ex
   const edited = await save(await fresh(initial.id), { ...fields, instructions: "Continue using the fixed guide.", skills: [guide.entry.id] });
   const check = await call(`/${initial.id}/publish-check`);
   expect(check.status).toBe(200);
-  expect(await check.json()).toEqual({ issues: [] });
+  expect((await check.json()).data).toEqual({ issues: [] });
   expect((await publish(edited)).definition.skills).toEqual([guide.version.id]);
 
   const refreshed = await save(await fresh(initial.id), { ...fields, skills: [guide.entry.id], refreshDependencies: true });
@@ -99,7 +99,7 @@ test.skipIf(!database)("grant and publish previews warn about audience gaps, whi
   const old = await publish(initial);
   let entry = await fresh(initial.id);
   const preview = await call("/" + entry.id + "/grant-check", "POST", { revision: entry.revision, organizationIds: [scope.organizationId] });
-  expect((await preview.json()).dependencyWarnings).toHaveLength(2);
+  expect((await preview.json()).data.dependencyWarnings).toHaveLength(2);
   expect((await grant(entry, [scope.organizationId])).status).toBe(200);
   expect(await agents.canUseMcp(scope, old.id, service.version.id)).toBe(false);
   expect((await skills.get(actor, guide.entry.id))?.organizationIds).toEqual([]);
@@ -112,7 +112,7 @@ test.skipIf(!database)("grant and publish previews warn about audience gaps, whi
 
   const unrelated = await remote();
   const newer = await save(await fresh(entry.id), { ...fields, mcp: [unrelated.entry.id] });
-  const check = await (await call("/" + entry.id + "/publish-check")).json();
+  const check = (await (await call("/" + entry.id + "/publish-check")).json()).data;
   expect(check.issues).toEqual([]);
   expect(check.dependencyWarnings).toHaveLength(1);
   const next = await publish(newer);
@@ -137,7 +137,7 @@ test.skipIf(!database)("Agent publication rejects two Skills with the same origi
   const entry = await create({ ...fields, skills: [left.entry.id, right.entry.id] });
   const publishResponse = await call(`/${entry.id}/publish`, "POST", { revision: entry.revision });
   expect(publishResponse.status).toBe(422);
-  expect((await publishResponse.json() as { error: string }).error).toContain("same");
+  expect((await publishResponse.json()).error.message).toContain("same");
 
   const single = await save(entry, { ...fields, skills: [left.entry.id] });
   await publish(single);
@@ -302,7 +302,7 @@ test.skipIf(!database)("an Agent can publish repaired dependencies after an olde
   const successor = await skills.publishDraft(actor, guide.entry.id, update.revision);
   await skills.withdraw(actor, guide.entry.id, guide.version.id, (await skills.get(actor, guide.entry.id))!.revision);
   const draft = await save(await fresh(agent.id), { ...definition, refreshDependencies: true });
-  expect(await (await call(`/${agent.id}/publish-check`)).json()).toEqual({ issues: [] });
+  expect((await (await call(`/${agent.id}/publish-check`)).json()).data).toEqual({ issues: [] });
   const repaired = await publish(draft);
   expect(repaired.definition.skills).toEqual([successor.id]);
   expect((await fresh(agent.id)).versions.find(({ id }) => id === initial.id)?.definition.skills).toEqual([guide.version.id]);
@@ -323,7 +323,7 @@ test.skipIf(!database)("copying Agent history preserves its fixed pins and can b
   const entry = await fresh(initial.id);
   const copied = await call(`/${entry.id}/versions/${first.id}/copy-draft`, "POST", { revision: entry.revision });
   expect(copied.status, await copied.clone().text()).toBe(200);
-  const result = await copied.json() as AgentEntry;
+  const result = (await copied.json()).data as AgentEntry;
   expect(result.draft?.definition.pins?.skills).toEqual({ [guide.entry.id]: guide.version.id });
   expect(result.currentVersionId).toBe(second.id);
   expect(result.versions).toMatchObject([

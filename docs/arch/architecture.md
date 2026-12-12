@@ -12,6 +12,7 @@ mothership/
 │   │   └── workbench/              # DSH HTTP / WebSocket 接入和连接管理，测试放在其 __tests__/
 │   └── web/                        # Vite 入口、路由树、后台布局、登录后分流
 ├── packages/                       # 功能包平铺：@mothership/<name>
+│   ├── api/                        # HTTP 契约、路由分类、OpenAPI 响应与浏览器客户端
 │   ├── identity/                   # 登录、邀请、组织与成员关系
 │   ├── authorization/              # 角色配置、权限判定与资源授权
 │   ├── ui/                         # 共享主题、品牌、页面组件与基础样式
@@ -39,6 +40,8 @@ mothership/
 ├── CLAUDE.md                       # 协作规则正文
 └── AGENTS.md → CLAUDE.md
 ```
+
+自有接口分为控制台内部接口、独立升级的组件接口和预留的第三方开放接口。控制层在 Elysia 装配处统一处理业务返回值，工作台浏览器接口在独立网关复用同一契约。DSH 原生请求、供应商协议及流式传输保留原格式。见 [HTTP API 契约](../developer/development.md#http-api-契约)。
 
 控制层 API 和独立的成员工作台入口由应用进程启动。TLS 和域名由部署入口代理；Cluster 独立运行。
 
@@ -108,7 +111,7 @@ mothership/
 
 每次加入组织生成新的 `generation`。成员列表返回该值，移出请求必须携带确认时看到的代次；服务端持有组织锁时比较，避免旧请求误删重新加入的成员。对于已由 Cluster 释放的实例，控制层持久记录实例、原生实例、节点和池标识；Cluster 在同一事务中核对并清除匹配的释放历史，重复清理不会影响其他绑定。
 
-sandboxes 向系统管理员分别提供「工作台资源」和「沙盒资源」的池、节点与实例视图。`/api/runtime` 固定管理 `usage:workspace`，`/api/sandbox-resources` 固定管理 `usage:tool`；池、节点的查询、修改、删除和连接检查均核验用途，跨域 ID 返回 404。工作台分配及其选项只接受工作台池。Cluster 保存通用 tags 字符串数组，不解释用途或保留标签；`usage:` 的保留、互斥和归一化校验由 sandboxes 负责。
+sandboxes 向系统管理员分别提供「工作台资源」和「沙盒资源」的池、节点与实例视图。`/api/workspace-resources` 固定管理 `usage:workspace`，`/api/sandbox-resources` 固定管理 `usage:tool`；池、节点的查询、修改、删除和连接检查均核验用途，跨域 ID 返回 404。工作台分配及其选项只接受工作台池。Cluster 保存通用 tags 字符串数组，不解释用途或保留标签；`usage:` 的保留、互斥和归一化校验由 sandboxes 负责。
 
 两类资源分别有内置数量池和内置节点，标识互不相同。内置资源可修改配置、暂停和恢复新分配，仅禁止删除；内置池下另行接入的普通节点不继承不可删除身份。初始化只创建缺失资源，保留管理员已保存的名称、租期、容量、连接及启停状态。暂停新分配保留已有实例运行。实例视图只返回归属已核实的分配，未绑定的原生实例留给 Cluster 运维核查，其未知占用仍参与保守容量核算。
 

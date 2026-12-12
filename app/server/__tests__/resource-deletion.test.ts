@@ -32,7 +32,7 @@ test.skipIf(!admin)("deleting a published resource revokes every version while r
   entry = await store.saveDraft(fixture.actor, entry.id, { revision: entry.revision, name: "Candidate", definition: { text: "unpublished content" } });
   const response = await fixture.request(app, `/api/skills/${entry.id}`, { method: "DELETE", cookie: fixture.cookie, body: { revision: entry.revision } });
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ id: entry.id });
+  expect((await response.json()).data).toEqual({ id: entry.id });
   expect(await store.get(fixture.actor, entry.id)).toBeNull();
   expect(await store.publishedVersion(version.id)).toBeNull();
   expect(await store.visible(fixture.scope, version.id)).toBeNull();
@@ -144,7 +144,7 @@ test.skipIf(!admin)("legacy deletion of an unpublished draft cleans owned data a
   const path = `/api/mcp/${entry.id}/draft`;
   const response = await fixture.request(app, path, { method: "DELETE", cookie: fixture.cookie, body: { revision: entry.revision } });
   expect(response.status).toBe(503);
-  expect(await response.json()).toEqual({ error: "Resource deleted; runtime cleanup failed; retry deletion" });
+  expect((await response.json()).error).toMatchObject({ message: "Resource deleted; runtime cleanup failed; retry deletion" });
   expect(await isolated!.db.execute(sql`select * from legacy_delete_owned_data where resource_id = ${entry.id}`)).toHaveLength(0);
   const [tombstone] = await isolated!.db.execute(sql`select enabled, draft, current_version_id from system_resources where id = ${entry.id}`);
   expect(tombstone).toMatchObject({ enabled: false, draft: null, current_version_id: null });
@@ -191,8 +191,8 @@ test.skipIf(!admin)("deleting a dependency invalidates Agent runtime and publica
   const call = (path: string, method = "GET", body?: object) => fixture.request(app, "/api/agents" + path, { method, body, cookie: fixture.cookie });
   const write = async <T>(path: string, method: string, body: object): Promise<T> => {
     const response = await call(path, method, body);
-    expect(response.status, await response.clone().text()).toBe(200);
-    return response.json();
+    expect(response.status, await response.clone().text()).toBe(path === "" ? 201 : 200);
+    return (await response.json()).data;
   };
   type Entry = SystemResourceEntry<AgentDraft, AgentDefinition>;
   const skill = await skills.create(fixture.actor, { key: key(), name: "Guide", definition: { name: "guide" } });
@@ -213,7 +213,7 @@ test.skipIf(!admin)("deleting a dependency invalidates Agent runtime and publica
   expect(await agents.canUseSkill(fixture.scope, published.id, version.id)).toBe(false);
   expect(await agents.canUseSkillVersion(fixture.scope, version.id)).toBe(false);
   expect(await agents.canUseMcp(fixture.scope, published.id, remoteVersion.id)).toBe(false);
-  expect(await (await call(`/${agent.id}`)).json()).toEqual(configured);
+  expect((await (await call(`/${agent.id}`)).json()).data).toEqual(configured);
   const catalog = { skills: [], mcp: [{ id: remote.id, name: remote.name, enabled: true, currentVersionId: remoteVersion.id,
     organizationIds: [fixture.scope.organizationId], versions: [{ id: remoteVersion.id, number: 1, withdrawnAt: null }] }] };
   const retained = toAgentDraft(published.definition, catalog);

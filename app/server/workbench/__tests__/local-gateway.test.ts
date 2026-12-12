@@ -51,7 +51,7 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
   const gateway = workbench.start({ hostname: "127.0.0.1", port });
   const address = new URL("http://127.0.0.1:" + gateway.port);
   const openChannels: WebSocket[] = [];
-  const device = new Client(toSocketURL(address, "/api/local-workbenches/v1/control"), {
+  const device = new Client(toSocketURL(address, "/api/v1/local-workbenches/control"), {
     headers: { Host: platform.host, Authorization: "Bearer fixture" },
   });
   const browserLogin = new Request(platform, { headers: { Cookie: "member=fixture" } });
@@ -62,7 +62,7 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
       if (input.type === "welcome") device.send(JSON.stringify({ v: 1, type: "heartbeat", connectionId: input.connectionId,
         dshState: "ready", launcherVersion: "fixture", dshVersion: "fixture" }));
       if (input.type !== "open") return;
-      const channel = new Client(toSocketURL(address, "/api/local-workbenches/v1/data/" + input.channelId), {
+      const channel = new Client(toSocketURL(address, "/api/v1/local-workbenches/data/" + input.channelId), {
         headers: { Host: platform.host, Authorization: "Bearer " + input.ticket },
       });
       channel.binaryType = "arraybuffer";
@@ -108,11 +108,16 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
       workspaceId: binding.workspaceId, originId: binding.originId, organizationId: binding.organizationId, userId: binding.userId,
     });
     const headers = { Host: url.host, Origin: url.origin, Cookie: session.headers.get("Set-Cookie")!.split(";")[0]! };
-    const account = await fetch(new URL("/_mothership/resources/account", address), { headers });
+    const account = await fetch(new URL("/api/v1/workbench/resources/account", address), { headers });
     expect(account.status).toBe(200);
-    expect(await account.json()).toEqual({ workbench: { source: "local", name: "ly-mac" } });
-    const anonymous = await fetch(new URL("/_mothership/resources/account", address), { headers: { Host: url.host } });
+    expect((await account.json()).data).toEqual({ workbench: { source: "local", name: "ly-mac" } });
+    const anonymous = await fetch(new URL("/api/v1/workbench/resources/account", address), { headers: { Host: url.host } });
     expect(anonymous.status).toBe(401);
+    for (const path of ["/_mothership/resources/account", "/api/v1/workbench/unknown", "/api/v1/%77orkbench/unknown"]) {
+      const retired = await fetch(new URL(path, address), { headers });
+      expect(retired.status).toBe(404);
+      expect(await retired.json()).toMatchObject({ error: { code: expect.any(String) } });
+    }
     const page = await fetch(new URL("/plugins/test", address), { headers });
     expect(page.headers.get("Set-Cookie")).toBeNull();
     expect(await page.text()).toBe("native page");

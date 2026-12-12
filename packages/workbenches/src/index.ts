@@ -42,3 +42,5 @@ export function createWorkbenchesModule(deps: WorkbenchesDependencies) {
     },
   };
 }
+
+export { workbenchErrorCodes } from "./services/types";

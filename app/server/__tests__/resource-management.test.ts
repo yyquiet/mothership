@@ -89,10 +89,10 @@ afterAll(async () => {
 });
 
 test.skipIf(!database)("both platform APIs isolate pools, nodes and foreign-ID mutations before contacting a provider", async () => {
-  expect((await (await call("/api/runtime/pools")).json()).map((p: any) => p.id)).toEqual(["default"]);
+  expect((await (await call("/api/workspace-resources/pools")).json()).map((p: any) => p.id)).toEqual(["default"]);
   expect((await (await call("/api/sandbox-resources/pools")).json()).map((p: any) => p.id)).toEqual(["tool-default"]);
   for (const [base, foreignPool, foreignNode, provider] of [
-    ["/api/runtime", "tool-default", "tool-node", providers[1]],
+    ["/api/workspace-resources", "tool-default", "tool-node", providers[1]],
     ["/api/sandbox-resources", "default", "default-node", providers[0]],
   ] as const) {
     const before = provider!.reads();
@@ -121,11 +121,11 @@ test.skipIf(!database)("custom tags cannot claim a reserved namespace and normal
   expect(pool.tags).toEqual(["usage:tool", "env:prod"]);
   const updated = await call("/api/sandbox-resources/pools/" + pool.id, "PATCH", { tags: ["region:east"] });
   expect((await updated.json()).tags).toEqual(["usage:tool", "region:east"]);
-  expect((await call("/api/runtime/pools/" + pool.id + "/nodes")).status).toBe(404);
+  expect((await call("/api/workspace-resources/pools/" + pool.id + "/nodes")).status).toBe(404);
 });
 
 test.skipIf(!database)("both built-in pools and nodes are editable and retain immutable non-delete identity", async () => {
-  for (const [base, pool, node] of [["/api/runtime", "default", "default-node"], ["/api/sandbox-resources", "tool-default", "tool-node"]]) {
+  for (const [base, pool, node] of [["/api/workspace-resources", "default", "default-node"], ["/api/sandbox-resources", "tool-default", "tool-node"]]) {
     const edited = await call(base + "/pools/" + pool, "PATCH", { name: "Renamed built-in", defaultLeaseSeconds: 2400, maxLeaseSeconds: 9600 });
     expect(edited.status).toBe(200);
     expect(await edited.json()).toMatchObject({ protected: true, name: "Renamed built-in", defaultLeaseSeconds: 2400 });
@@ -139,13 +139,13 @@ test.skipIf(!database)("both built-in pools and nodes are editable and retain im
 });
 
 test.skipIf(!database)("repeated initialization preserves edited defaults, credentials, location and scheduling state", async () => {
-  await call("/api/runtime/nodes/default-node", "PATCH", { active: false });
+  await call("/api/workspace-resources/nodes/default-node", "PATCH", { active: false });
   await initializeBuiltinResources({ url: upstream, key: "resource-integration-key", poolId: "default", nodeId: "default-node",
     nodeUrl: "http://outdated-bootstrap.example", nodeKey: "outdated-key", workspaceRoot: "/outdated" });
   expect(await (await raw("/api/v1/pools/default")).json()).toMatchObject({ name: "Renamed built-in", defaultLeaseSeconds: 2400 });
   expect(await (await raw("/api/v1/servers/default-node")).json()).toMatchObject({ name: "Renamed node", maxSandboxes: 12, status: "draining",
     baseUrl: providers[0]!.server.url.origin, workspaceRoot: "/workspace" });
-  await call("/api/runtime/nodes/default-node", "PATCH", { active: true });
+  await call("/api/workspace-resources/nodes/default-node", "PATCH", { active: true });
 });
 
 test.skipIf(!database)("default tool node is named tools-sandbox-node and preserves its editable builtin identity", async () => {
@@ -160,7 +160,7 @@ test.skipIf(!database)("default tool node is named tools-sandbox-node and preser
     await initializeBuiltinResources(options);
     const nodes = await (await request("/api/sandbox-resources/pools/tool-default/nodes")).json();
     expect(nodes.find((node: any) => node.id === options.nodeId)).toMatchObject({ name: "tools-sandbox-node", protected: true, maxSandboxes: 10 });
-    expect((await request("/api/runtime/nodes/" + options.nodeId + "/instances")).status).toBe(404);
+    expect((await request("/api/workspace-resources/nodes/" + options.nodeId + "/instances")).status).toBe(404);
     expect((await request("/api/sandbox-resources/nodes/" + options.nodeId, "DELETE")).status).toBe(409);
     const edited = await request("/api/sandbox-resources/nodes/" + options.nodeId, "PATCH", { name: "Edited tools node", maxSandboxes: 7, active: false });
     expect(edited.status).toBe(200);
@@ -177,7 +177,7 @@ test.skipIf(!database)("ordinary nodes in built-in pools remain removable and du
   expect(created.status).toBe(200);
   const node = await created.json();
   expect(node.protected).toBe(false);
-  expect((await call("/api/runtime/nodes", "POST", { poolId: "default", name: "Duplicate",
+  expect((await call("/api/workspace-resources/nodes", "POST", { poolId: "default", name: "Duplicate",
     baseUrl: provider.server.url.origin, workspaceRoot: "/workspace", apiKey: "test-provider", maxSandboxes: 2 })).status).toBe(409);
   expect((await call("/api/sandbox-resources/nodes/" + node.id, "DELETE")).status).toBe(204);
 });
@@ -187,7 +187,7 @@ test.skipIf(!database)("builtin initialization preserves an empty node moved to 
   const provider = nativeNode(); providers.push(provider);
   const cluster = createCluster({ url: upstream, key: "resource-integration-key", poolId: "default", cpu: 1, memoryMb: 1024, diskGb: 5, relaySecret: "test" });
   const movable = createSandboxesModule({ db: database!.db, identity: f.identity, cluster, image: "trusted", persistent: true, poolId: "default", nodeId });
-  const edit = (method: string, body?: unknown) => f.request(movable.plugin, "/api/runtime/nodes/" + nodeId, { method, body, cookie: f.cookie });
+  const edit = (method: string, body?: unknown) => f.request(movable.plugin, "/api/workspace-resources/nodes/" + nodeId, { method, body, cookie: f.cookie });
   expect((await raw("/api/v1/pools", "POST", { id: poolId, name: "Moved", tags: ["usage:workspace"],
     scheduling_mode: "count", default_lease_seconds: 1800, max_lease_seconds: 7200 })).status).toBe(200);
   expect((await raw("/api/v1/servers", "POST", { id: nodeId, pool_id: "default", name: "Moved built-in", base_url: provider.server.url.origin,
@@ -248,7 +248,7 @@ test.skipIf(!database)("rotated credentials can be repaired with unchanged capac
 test.skipIf(!database)("unclassified and conflicting pools are hidden and member workspaces reject tool pools", async () => {
   for (const [id, tags] of [["unknown", []], ["conflicting", ["usage:workspace", "usage:tool"]], ["future", ["usage:future"]]] as const) {
     expect((await raw("/api/v1/pools", "POST", { id, name: id, tags })).status).toBe(200);
-    for (const base of ["/api/runtime", "/api/sandbox-resources"]) {
+    for (const base of ["/api/workspace-resources", "/api/sandbox-resources"]) {
       expect((await call(base + "/pools/" + id + "/nodes")).status).toBe(404);
       expect((await (await call(base + "/pools")).json()).some((p: any) => p.id === id)).toBe(false);
     }
@@ -260,7 +260,7 @@ test.skipIf(!database)("unclassified and conflicting pools are hidden and member
 
 test.skipIf(!database)("instance views exclude unbound provider instances and remain isolated while paused", async () => {
   for (const [base, pool, node, provider] of [
-    ["/api/runtime", "default", "default-node", providers[0]], ["/api/sandbox-resources", "tool-default", "tool-node", providers[1]],
+    ["/api/workspace-resources", "default", "default-node", providers[0]], ["/api/sandbox-resources", "tool-default", "tool-node", providers[1]],
   ] as const) {
     const allocation = await raw("/api/v2/pools/" + pool + "/sandboxes", "POST", { sandbox_id: "allocation-" + node, server_id: node, lease_seconds: 600,
       resources: { cpu: 1, memoryMb: 1024, diskGb: 5, gpuCount: 0 }, sandbox: { image: { uri: "test" } } });

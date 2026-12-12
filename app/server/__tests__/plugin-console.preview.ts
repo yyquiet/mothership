@@ -69,8 +69,13 @@ function seed(scenario: Scenario) {
 }
 let scenario: Scenario = "update";
 let state = seed(scenario);
-const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
-const failure = (status: number, code: string) => json({ code }, status);
+function reply(body: object, status: number) {
+  const requestId = id();
+  return Response.json({ ...body, requestId }, { status, headers: { "Cache-Control": "no-store", "X-Request-Id": requestId } });
+}
+const json = (data: unknown) => reply({ data }, 200);
+const failure = (status: number, code: string, message = "请求失败") =>
+  reply({ error: { code: code.toUpperCase().replaceAll("-", "_"), message } }, status);
 
 /** Commits one fixture publication, either for this reviewer or for the concurrent-admin scenario. */
 function publish({ entry, submission }: typeof state) {
@@ -148,7 +153,7 @@ const api = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   if (pathname === `/api/plugins/submissions/${submission.id}`) return json(submission);
   if (detail && entry) {
     if (detailRead === "slow") await Bun.sleep(2400);
-    if (detailRead === "fail") return json({ error: "插件详情服务暂不可用" }, 503);
+    if (detailRead === "fail") return failure(503, "submission-service-unavailable", "插件详情服务暂不可用");
     return json(entry);
   }
   if (pathname === `/api/plugins/${resourceId}/history` && entry) return json([...state.history, ...entry.versions.map(version => ({
@@ -167,10 +172,10 @@ const api = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     if (enable && typeof body?.enabled !== "boolean") return failure(422, "invalid-enabled");
     if (Object.keys(body ?? {}).length !== (grant || enable ? 2 : 1)) return failure(422, "invalid-management-input");
     await Bun.sleep(1000);
-    if (state.entry !== entry || body?.revision !== entry.revision) return json({ error: "资源修订已变化" }, 409);
+    if (state.entry !== entry || body?.revision !== entry.revision) return failure(409, "revision-changed", "资源修订已变化");
     if (!grant && scenario === "action-failure" && !state.injected) {
       state.injected = true;
-      return json({ error: "发布服务暂不可用" }, 503);
+      return failure(503, "submission-service-unavailable", "发布服务暂不可用");
     }
     if (grant) {
       entry.organizationIds = body.organizationIds;

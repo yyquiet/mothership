@@ -22,7 +22,7 @@ export function localTarget(origin, path) {
   const url = new URL(path, origin);
   const pathname = decodeURIComponent(url.pathname);
   if (url.origin !== origin || /%(?:25)*(?:2f|5c)/i.test(url.pathname) || /[\\\u0000-\u001f\u007f]/u.test(pathname) || url.searchParams.has("token") ||
-    /^\/(?:__mothership|_mothership|_handoff)(?:\/|$)/i.test(pathname))
+    /^\/(?:__mothership|_mothership|_handoff|api\/v1\/workbench)(?:\/|$)/i.test(pathname))
     throw new Error("Reserved native route.");
   return url;
 }

@@ -25,7 +25,7 @@ test("local HTTP relays only selected request headers and terminates a rotated c
     send: frame => {
       const open = JSON.parse(frame);
       if (open.type !== "open") return;
-      const url = new URL("/api/local-workbenches/v1/data/" + open.channelId, gateway.url);
+      const url = new URL("/api/v1/local-workbenches/data/" + open.channelId, gateway.url);
       url.protocol = "ws:";
       deviceSocket = new Client(url, { headers: { Host: origin.host, Authorization: "Bearer " + open.ticket } });
       deviceSocket.addEventListener("message", ({ data }) => {
@@ -77,7 +77,7 @@ test("a connected native directory picker can wait for the user past the handsha
     const response = pick();
     const { channelId, ticket } = await opened.promise;
     let state!: DeviceSocketState;
-    await relay.upgrade(new Request(new URL("/api/local-workbenches/v1/data/" + channelId, origin), {
+    await relay.upgrade(new Request(new URL("/api/v1/local-workbenches/data/" + channelId, origin), {
       headers: { Host: origin.host, Upgrade: "websocket", Authorization: "Bearer " + ticket },
     }), { upgrade(_request, { data }) { state = data; return true; } });
     const socket = { data: state, readyState: WebSocket.OPEN, close() {}, sendBinary: () => 1,

@@ -30,7 +30,7 @@ WeKnora 是知识库名称、说明、处理配置、资料、正文、分块、
 
 ## 运行时与引用
 
-DSH 继续使用原生 MCP 客户端，通过 `/api/runtime/knowledge/:versionId` 访问平台授权代理，再调用 WeKnora 官方 MCP。只转发官方 `list_knowledge_bases`、`search_knowledge`、`list_documents`、`read_document` 四个工具，保留官方参数结构、结构化结果和分页。描述标明当前库名称，目录只返回当前绑定库；模型可以通过名称发现新库。检索强制 `semantic`，不开放关键词、问答生成或写入工具。
+DSH 继续使用原生 MCP 客户端，通过 `/api/v1/runtime/knowledge/:versionId` 访问平台授权代理，再调用 WeKnora 官方 MCP。只转发官方 `list_knowledge_bases`、`search_knowledge`、`list_documents`、`read_document` 四个工具，保留官方参数结构、结构化结果和分页。描述标明当前库名称，目录只返回当前绑定库；模型可以通过名称发现新库。检索强制 `semantic`，不开放关键词、问答生成或写入工具。
 
 官方端点由运维在受管空间创建，其 ID 和 token 仅保存在平台私有配置。一个端点可覆盖该空间所有库；平台在每个版本路由中固定单库范围，拒绝外库名称、ID 和文档。每次上游调用使用独立、有时限和响应大小限制的 MCP 连接。未配置 MCP 时基础管理仍可使用，运行时返回不可用，不回退到自建检索工具。
 

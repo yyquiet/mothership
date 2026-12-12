@@ -28,14 +28,14 @@ test.skipIf(!database)("system drafts are platform-only and publish without givi
   expect((await fixture.request(app, path, { cookie: memberCookie, body: input })).status).toBe(403);
   await expect(store.create({ ...fixture.actor, platformAdmin: false, permissions: {} }, input)).rejects.toMatchObject({ status: 403 });
   const opened = await fixture.request(app, path, { cookie, body: input });
-  expect(opened.status).toBe(200);
-  const draft = await opened.json() as Awaited<ReturnType<typeof store.create>>;
+  expect(opened.status).toBe(201);
+  const draft = (await opened.json()).data as Awaited<ReturnType<typeof store.create>>;
   expect(draft).toMatchObject({ enabled: true, organizationIds: [], currentVersionId: null,
     draft: { definition: input.definition, revision: 1 }, versions: [] });
   expect(await store.currentVersion(draft.id)).toBeNull();
   const publication = await fixture.request(app, `${path}/${draft.id}/publish`, { cookie, body: { revision: draft.revision } });
   expect(publication.status).toBe(200);
-  const version = await publication.json() as { id: string };
+  const version = (await publication.json()).data as { id: string };
   expect(version.id).not.toBe(draft.id);
   expect(await store.publishedVersion(version.id)).toMatchObject({ version: { definition: input.definition } });
   expect(await store.visible(fixture.scope, version.id)).toBeNull();

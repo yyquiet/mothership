@@ -4,6 +4,7 @@
   "type": "module",
   "description": "Local workbench ownership, device pairing and connections",
   "dependencies": {
+    "@mothership/api": "workspace:*",
     "@mothership/authorization": "workspace:*",
     "@mothership/identity": "workspace:*",
     "@mothership/sandboxes": "workspace:*",

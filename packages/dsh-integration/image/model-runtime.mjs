@@ -13,7 +13,7 @@ export function registerModel(ctx, row, origin, readToken) {
   const profiles = resolveProfiles({ [provider]: {
     displayName: row.name + " · v" + row.number,
     apiKeyEnv: "MOTHERSHIP_RESOURCE_TOKEN", api: "openai-completions",
-    baseURL: new URL("/api/runtime/models/" + row.id, origin).href,
+    baseURL: new URL("/api/v1/runtime/models/" + row.id, origin).href,
     models: [{ id: row.key, name: row.name, contextWindow: row.contextWindow,
       input: row.supportsImages === true ? ["text", "image"] : ["text"] }],
   } });
