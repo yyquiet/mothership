@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { createLocalTransport, type DeviceSocketState } from "../local-transport";
 import type { ActiveDevice } from "@mothership/workbenches";
 
@@ -53,6 +53,50 @@ test("local HTTP relays only selected request headers and terminates a rotated c
     deviceSocket?.close();
     local.stop();
     await gateway.stop(true);
+  }
+});
+
+test("a connected native directory picker can wait for the user past the handshake deadline", async () => {
+  const origin = new URL("https://console.localhost");
+  const opened = Promise.withResolvers<{ channelId: string; ticket: string }>();
+  const delivered = Promise.withResolvers<void>();
+  const device: ActiveDevice = {
+    workspaceId: crypto.randomUUID(), organizationId: crypto.randomUUID(), memberId: crypto.randomUUID(), userId: crypto.randomUUID(),
+    workbenchName: "ly-mac", membershipGeneration: crypto.randomUUID(), bindingGeneration: 1, credentialEpoch: crypto.randomUUID(),
+    originId: crypto.randomUUID(), connectionId: crypto.randomUUID(), signal: new AbortController().signal, dshState: "ready",
+    send(frame) { const message = JSON.parse(frame); if (message.type === "open") opened.resolve(message); },
+  };
+  const relay = createLocalTransport({
+    connections: { current: () => device }, authorizeControl: async () => null, verifyControl: async () => true,
+  }, origin);
+  const pick = () => relay.request(device, new Request("https://workbench.test/api/directoryPicker/pick", {
+    method: "POST", body: "{}",
+  }), new Headers());
+  jest.useFakeTimers();
+  try {
+    const response = pick();
+    const { channelId, ticket } = await opened.promise;
+    let state!: DeviceSocketState;
+    await relay.upgrade(new Request(new URL("/api/local-workbenches/v1/data/" + channelId, origin), {
+      headers: { Host: origin.host, Upgrade: "websocket", Authorization: "Bearer " + ticket },
+    }), { upgrade(_request, { data }) { state = data; return true; } });
+    const socket = { data: state, readyState: WebSocket.OPEN, close() {}, sendBinary: () => 1,
+      sendText(frame: string) { if (JSON.parse(frame).type === "requestEnd") delivered.resolve(); return frame.length; },
+    };
+    relay.open(socket);
+    await delivered.promise;
+    const unconnected = pick();
+    jest.advanceTimersByTime(15_000);
+    expect((await unconnected).status).toBe(504);
+    relay.message(socket, JSON.stringify({ type: "responseHead", status: 200, headers: [] }));
+    relay.message(socket, Buffer.from("/selected"));
+    relay.message(socket, JSON.stringify({ type: "responseEnd" }));
+    const result = await response;
+    expect(result.status).toBe(200);
+    expect(await result.text()).toBe("/selected");
+  } finally {
+    relay.stop();
+    jest.useRealTimers();
   }
 });
 

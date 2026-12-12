@@ -1,5 +1,6 @@
 import type { ServerWebSocket } from "bun";
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { dshDirectoryPickerPath } from "@mothership/dsh-integration/contracts";
 import type { ActiveDevice, LocalBinding } from "@mothership/workbenches";
 
 const base = "/api/local-workbenches/v1";
@@ -298,7 +299,10 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
                   }
                 } finally { bodyReader.releaseLock(); bodyReader = undefined; }
               }
-              if (!channel.closed) await send(channel, JSON.stringify({ type: "requestEnd" }));
+              if (channel.closed) return;
+              // The native chooser sends no response headers while the user is choosing a folder.
+              if (request.method === "POST" && url.pathname === dshDirectoryPickerPath) clearTimeout(channel.timer);
+              await send(channel, JSON.stringify({ type: "requestEnd" }));
             };
             void upload().catch(error => {
               if (!channel.closed) finish(channel, error instanceof RelayError ? error : new RelayError(502, "Local upload failed"));
