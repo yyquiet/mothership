@@ -49,7 +49,7 @@ test.skipIf(!database)("valid invitation previews select account creation or sig
   const existingPreview = await preview(existing.token);
   expect(existingPreview.status).toBe(200);
   expect(await existingPreview.json()).toEqual({
-    email, organization: { id: org.id, name: "Invited organization" }, role: "member", hasAccount: true, memberStatus: null,
+    email, organization: { id: org.id, name: "Invited organization" }, role: "member", roleName: "普通成员", hasAccount: true, memberStatus: null,
   });
   for (const current of [undefined, cookie]) {
     expect((await request(identity.plugin, "/api/invitations/accept", {

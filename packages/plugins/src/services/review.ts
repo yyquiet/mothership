@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
-  requireSystemPublicationAdmin,
+  requirePublicationPermission,
+  PublicationError,
   systemPublicationTransaction,
   type SystemPublicationContext,
   type SystemPublicationDependencies,
@@ -19,7 +20,7 @@ import { reviewRepository } from "../repositories/review";
 import { submissionRepository } from "../repositories/submissions";
 import { checkMaintainer } from "./maintainer";
 import { publicationStore } from "./publication-store";
-import type { PluginDependencies } from "./dependencies";
+import { checkDependencies, type PluginDependencies } from "./dependencies";
 import { SubmissionError, validText } from "./submission-types";
 
 type Actor = SystemPublicationContext<PluginDefinition>["actor"];
@@ -66,8 +67,7 @@ async function preparePublicationDraft(
   }
   if (revision !== null) throw new SubmissionError(409, "resource-revision-changed");
   // Scoped npm names may exceed the system key length or contain '/' and '@'.
-  const created = await store.create(actor, { key: submission.id, name, definition });
-  return store.setEnabled(actor, created.id, false, created.revision);
+  return store.create(actor, { key: submission.id, name, definition });
 }
 
 /** Atomically commits a review decision and its replayable original result. */
@@ -77,7 +77,6 @@ export function reviewService({
   sources,
 }: SystemPublicationDependencies & {
   sources?: PluginDependencies;
-  identity: { activePlatformAdmin: import("./maintainer").ActivePluginAdmin };
 }) {
   async function decide<Result extends PluginApprovalReply | PluginRejectionReply>(
     actor: Actor,
@@ -88,11 +87,15 @@ export function reviewService({
     fields: (string | number | null)[],
     apply: (connection: PostgresJsDatabase, repo: ReviewStore, submission: PluginSubmission) => Promise<Result>,
   ): Promise<Result> {
-    requireSystemPublicationAdmin(actor);
+    requirePublicationPermission(actor, "plugin.review");
+    if (kind === "plugin-approve") requirePublicationPermission(actor, "plugin.publish");
     const digest = createHash("sha256")
       .update(JSON.stringify([submissionId, revision, ...fields]))
       .digest("hex");
     return systemPublicationTransaction(db, async (connection) => {
+      if (!await identity.activePlatformPermission(connection, actor.userId, "plugin.review") ||
+          (kind === "plugin-approve" && !await identity.activePlatformPermission(connection, actor.userId, "plugin.publish")))
+        throw new SubmissionError(403, "admin-required");
       const repo = reviewRepository(connection);
       const previous = await repo.operation(operationId);
       if (previous) {
@@ -124,6 +127,20 @@ export function reviewService({
     });
   }
   return {
+    async preview(actor: Actor, submission: PluginSubmission) {
+      if (submission.status !== "pending" || !submission.resourceId || !submission.definition.dependencies.length) return submission;
+      const entry = await publicationStore(db, identity, sources).get(actor, submission.resourceId);
+      if (!entry) return submission;
+      try {
+        const dependencyWarnings = await checkDependencies({ actor, connection: db,
+          organizationIds: entry.organizationIds, userIds: entry.userIds }, submission.definition.dependencies, sources);
+        return dependencyWarnings.length ? { ...submission, dependencyWarnings } : submission;
+      } catch (error) {
+        // An invalid dependency must not prevent inspection or rejection of a pending submission.
+        if (error instanceof PublicationError) return { ...submission, dependencyWarnings: [error.message] };
+        throw error;
+      }
+    },
     approve(actor: Actor, input: PluginApprovalInput) {
       return decide<PluginApprovalReply>(
         actor,
@@ -133,7 +150,7 @@ export function reviewService({
         input.operationId,
         [input.resourceRevision, input.artifactSha256],
         async (connection, repo, submission) => {
-          await assertReviewedSnapshot(connection, repo, submission, input, identity.activePlatformAdmin);
+          await assertReviewedSnapshot(connection, repo, submission, input, (tx, id) => identity.activePlatformPermission(tx, id, "plugin.write"));
           const store = publicationStore(connection, identity, sources);
           const entry = await preparePublicationDraft(store, actor, submission, input.resourceRevision);
           if (!submission.resourceId) await repo.claimName(entry.id, submission.packageName, submission.authorId);

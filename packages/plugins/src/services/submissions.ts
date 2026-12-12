@@ -1,5 +1,17 @@
+import { can } from "@mothership/authorization";
+import type { SystemPublicationDependencies } from "@mothership/publications";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { PluginWorkspaceIdentity } from "../../contracts";
 import type { SubmissionRepository } from "../repositories/submissions";
 import { requireBrowser, SubmissionError, type PluginBrowserContext } from "./submission-types";
+
+/** Rechecks the browser and upload proof against the member, including the final write transaction. */
+export function createSubmissionPermission(identity: SystemPublicationDependencies["identity"]) {
+  return async (scope: PluginWorkspaceIdentity, connection?: PostgresJsDatabase) => {
+    const member = await identity.activeMember(scope.organizationId, scope.memberId, connection);
+    return member?.userId === scope.userId && can(member, "plugin.submit");
+  };
+}
 
 /** Author queries and optimistic withdrawal of an existing pending revision. */
 export function submissionService(repo: SubmissionRepository) {

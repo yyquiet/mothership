@@ -1,3 +1,4 @@
+import { knowledgePermissions } from "./permissions";
 import { afterAll, afterEach, expect, test } from "bun:test";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -10,7 +11,7 @@ const servers: ReturnType<typeof Bun.serve>[] = [];
 afterEach(() => { for (const server of servers.splice(0)) server.stop(true); });
 const original = "# Source\n\n[Link](https://example.test/a?q=1)\n\n![Image](https://example.test/p.png)\n\nOverlap stays only once.";
 async function fixture() {
-  const instanceId = crypto.randomUUID(), actor = { userId: "knowledge-review-" + instanceId, email: "review@example.test", platformAdmin: true };
+  const instanceId = crypto.randomUUID(), actor = { userId: "knowledge-review-" + instanceId, email: "review@example.test", platformAdmin: true, permissions: knowledgePermissions };
   await client!`insert into users (id,name,email,email_verified,active,created_at,updated_at) values (${actor.userId},'Knowledge review',${actor.userId + '@example.test'},true,true,now(),now())`;
   let name = "Original", description = "First description", active = true, libraryReads = 0, writes = 0, uploads = 0, failUpdate = false, skipUpdate = false;
   let pausePatch: (() => Promise<void>) | undefined, onLastDocument: (() => void) | undefined, onLibrary: (() => Promise<void>) | undefined;
@@ -59,7 +60,7 @@ async function fixture() {
     return Response.json({ success: false }, { status: 404 });
   } }); servers.push(server);
   const scope = { organizationId: crypto.randomUUID(), memberId: crypto.randomUUID() };
-  const deps = { db: db!, identity: { activeMember: async () => active, requireOrg: async () => ({}), actor: async () => actor }, access: async () => active ? scope : null,
+  const deps = { db: db!, identity: { activePlatformPermission: async () => true, activeMember: async () => active ? actor : null, requireOrg: async () => ({}), actor: async () => actor }, access: async () => active ? scope : null,
     config: { baseURL: new URL(server.url), frontendURL: new URL("https://native.example"), key: "secret", workspaceId: "7", instanceId, mcp: { endpointId: "endpoint", token: "fixture-mcp-token" } } } as unknown as KnowledgeDependencies;
   const module = createKnowledgeModule(deps), entry = await module.service.associate(actor, { knowledgeBaseId: "library", requestId: crypto.randomUUID() });
   const get = () => module.service.entry(actor, entry.id);

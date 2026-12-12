@@ -1,10 +1,11 @@
+import { can } from "@mothership/authorization";
 import { createHash } from "node:crypto";
 import { createPublications, type PublicationDependencies, type ResourceScope } from "@mothership/publications";
 import type { ModelDefinition } from "../definition";
 import { createLiteLlmClient, type LiteLlmClient } from "../adapters/gateway";
 import { GatewayError, type GatewayManagement } from "../gateway-types";
-import { createGatewayRepository, type ModelRow } from "../repositories/gateway";
-import { createGatewayCatalog, grantedModel } from "./catalog";
+import { createGatewayRepository, type ModelRecord } from "../repositories/gateway";
+import { createGatewayCatalog } from "./catalog";
 import { modelSecrets, syncMessage } from "./gateway-utils";
 import { createGatewayQuotas } from "./quotas";
 import { createGatewayRuntime } from "./runtime";
@@ -14,7 +15,7 @@ import type { WorkspaceModel } from "../../contracts";
 import type { ModelGateway } from "../definition";
 
 /** Resolves a platform model through the existing publication interface without duplicating its ownership. */
-function asPublication(row: ModelRow, organizationId: string) {
+function asPublication(row: ModelRecord, organizationId: string) {
   const definition: ModelDefinition = { alias: row.alias, contextWindow: row.activeConfig!.contextWindow,
     supportsImages: row.activeConfig!.supportsImages };
   return { resource: { id: row.id, organizationId, kind: "model" as const, key: row.alias, name: row.name, audience: null, updatedAt: row.updatedAt },
@@ -40,13 +41,16 @@ export function createManagedModelService(deps: PublicationDependencies & { gate
   };
   const legacy = createPublications<ModelDefinition>({ ...deps, kind: "model" });
   const lookup = async (organizationId: string, id: string, scope?: ResourceScope) => {
-    if (scope && !await identity.activeMember(scope.organizationId, scope.memberId)) return null;
-    const row = await repository.model(id);
-    if (row) return grantedModel(row, organizationId) ? { item: asPublication(row, organizationId), model: row } : null;
+    const member = scope && await identity.activeMember(scope.organizationId, scope.memberId);
+    if (scope && (!member || !can(member, "model.use"))) return null;
+    const [row] = await repository.allowedModels(organizationId, member?.userId, { id });
+    if (row) return { item: asPublication(row, organizationId), model: row };
+    // A revoked native ID must never resolve through a legacy publication.
+    if (await repository.hasModel(id)) return null;
     const item = scope ? await legacy.visible(scope, id) : await legacy.published(organizationId, id);
     if (!item) return null;
-    const mapped = await repository.byAlias(item.version.definition.alias);
-    return mapped && grantedModel(mapped, organizationId) ? { item, model: mapped } : null;
+    const [mapped] = await repository.allowedModels(organizationId, member?.userId, { alias: item.version.definition.alias });
+    return mapped ? { item, model: mapped } : null;
   };
   let runtime: ReturnType<typeof createGatewayRuntime>;
   const quotas = createGatewayQuotas(repository, client, management.directory, accountId => runtime.refresh(accountId));
@@ -62,8 +66,9 @@ export function createManagedModelService(deps: PublicationDependencies & { gate
     configured: !!deps.gateway,
     /** Lists active capabilities independently of the account's remaining invocation budget. */
     async workspaceCatalog(scope: ResourceScope): Promise<WorkspaceModel[]> {
-      if (!await identity.activeMember(scope.organizationId, scope.memberId)) return [];
-      return (await repository.models()).filter(row => grantedModel(row, scope.organizationId)).map(row => {
+      const member = await identity.activeMember(scope.organizationId, scope.memberId);
+      if (!member || !can(member, "model.use")) return [];
+      return (await repository.allowedModels(scope.organizationId, member.userId)).map(row => {
         const config = row.activeConfig!, revision = row.activeRevision ?? 1;
         return { id: row.id, versionId: workspaceVersionId(row.id, revision), revision,
           name: row.name, alias: row.alias, contextWindow: config.contextWindow,
@@ -72,22 +77,23 @@ export function createManagedModelService(deps: PublicationDependencies & { gate
       });
     },
     async current(scope: ResourceScope) {
-      if (!await identity.activeMember(scope.organizationId, scope.memberId)) return [];
-      return (await repository.models()).filter(row => grantedModel(row, scope.organizationId)).map(row => asPublication(row, scope.organizationId));
+      const member = await identity.activeMember(scope.organizationId, scope.memberId);
+      if (!member || !can(member, "model.use")) return [];
+      return (await repository.allowedModels(scope.organizationId, member.userId)).map(row => asPublication(row, scope.organizationId));
     },
     async visible(scope: ResourceScope, id: string) { return (await lookup(scope.organizationId, id, scope))?.item ?? null; },
     async published(organizationId: string, id: string) { return (await lookup(organizationId, id))?.item ?? null; },
     async listForOrganization(actor: import("@mothership/identity").Actor, organizationId: string) {
-      await identity.requireOrg(actor, organizationId, true);
-      const rows = (await repository.models()).filter(row => grantedModel(row, organizationId));
+      await identity.requireOrg(actor, organizationId, "model.catalog");
+      const rows = (await repository.allowedModels(organizationId));
       const active = rows.map(row => { const item = asPublication(row, organizationId); return { ...item.resource, versions: [item.version] }; });
       const history = (await legacy.list(actor, organizationId)).filter(resource =>
         resource.versions.some(version => rows.some(row => row.alias === version.definition.alias)));
       return [...active, ...history];
     },
     async organizationCatalog(actor: import("@mothership/identity").Actor, organizationId: string) {
-      await identity.requireOrg(actor, organizationId, true);
-      return { configured: !!deps.gateway, assigned: (await repository.models()).filter(row => grantedModel(row, organizationId))
+      await identity.requireOrg(actor, organizationId, "model.catalog");
+      return { configured: !!deps.gateway, assigned: (await repository.allowedModels(organizationId))
         .map(row => ({ id: row.id, alias: row.alias, enabled: true })), choices: [] };
     },
     /** Reconciles revocations even when the affected DSH no longer polls its manifest. */

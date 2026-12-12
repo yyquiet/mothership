@@ -1,3 +1,4 @@
+import { can } from "@mothership/authorization";
 import type { Actor } from "@mothership/identity";
 import { ClusterError, type Allocation } from "../adapters/cluster";
 import { createWorkspaceRepository, type createRuntimeLock, type Workspaces } from "../repositories/workspaces";
@@ -91,13 +92,16 @@ export function createWorkspaceService(
     if (!w) throw new WorkspaceError(404, "工作台不存在。");
     return w;
   }
-  async function authorized(actor: Actor, org: string, id: string, admin = false) {
-    const organization = await identity.requireOrg(actor, org, admin);
+  async function authorized(actor: Actor, org: string, id: string, action = "workspace.read") {
+    const organization = await identity.requireOrg(actor, org, can(actor, action) ? action : undefined);
     if (!organization.active) conflict("组织已停用。");
     const row = await current(id, org);
     const member = await identity.membership(org, actor.userId);
-    if (!actor.platformAdmin && member?.role !== "admin" && row.memberId !== member?.id)
-      throw new WorkspaceError(404, "工作台不存在。");
+    const context = { organizationId: org, memberId: member?.id, ownerMemberId: row.memberId };
+    if (!can(actor, action, context) && !can(member, action, context)) {
+      if (member?.id !== row.memberId) throw new WorkspaceError(404, "工作台不存在。");
+      throw new WorkspaceError(403, "无权执行此工作台操作。");
+    }
     return row;
   }
   async function view(w: Workspace, organizationActive = true) {
@@ -198,7 +202,7 @@ export function createWorkspaceService(
     await identity.requireOrg(actor, org);
     const access = await identity.membership(org, actor.userId);
     const row = await repo.read(id, org);
-    return row && access?.id === row.memberId ? row : null;
+    return row && access?.id === row.memberId && can(access, "workspace.open", { ownerMemberId: row.memberId }) ? row : null;
   }
   /** Read the current binding before a command discards its expiry evidence between worker ticks. */
   async function observeExpiry(w: Workspace) {
@@ -374,7 +378,7 @@ export function createWorkspaceService(
   }
   async function perform(actor: Actor, org: string, id: string, op: Operation | "retry") {
     return exclusive(async () => {
-      let w = await authorized(actor, org, id, op !== "start");
+      let w = await authorized(actor, org, id, "workspace." + op);
       protect(w);
       // Stop revokes access on commit; expiry is observed before start or restart.
       if (op === "start" || op === "restart") w = await observeExpiry(w);
@@ -405,12 +409,13 @@ export function createWorkspaceService(
     view,
     perform,
     async list(actor: Actor, org: string) {
-      const organization = await identity.requireOrg(actor, org, true);
+      const organization = await identity.requireOrg(actor, org, "workspace.read");
       return Promise.all((await repo.list(org)).map((w) => view(w, organization.active)));
     },
     async assign(actor: Actor, org: string, memberId: string, input: WorkspaceInput = {}) {
       return exclusive(async () => {
-        await identity.requireOrg(actor, org, true);
+        await identity.requireOrg(actor, org, "workspace.assign");
+        if (input.startNow) await identity.requireOrg(actor, org, "workspace.start");
         if (!(await identity.activeMember(org, memberId))) throw new WorkspaceError(404, "有效成员不存在。");
         const old = await repo.byMember(org, memberId);
         if (old) {
@@ -433,10 +438,11 @@ export function createWorkspaceService(
     },
     async patch(actor: Actor, org: string, id: string, input: WorkspaceInput) {
       return exclusive(async () => {
-        let w = await authorized(actor, org, id, true);
+        let w = await authorized(actor, org, id, "workspace.update");
         protect(w);
         w = await observeExpiry(w);
         if (!actions(w, !!(await active(w))).edit) conflict("当前成员或工作台状态不允许修改配置。");
+        if (w.state === "ready") await identity.requireOrg(actor, org, "workspace.restart");
         const renewLease = input.expiresAt !== undefined || !!w.pendingConfig?.renewLease;
         if (expired(w) && (!renewLease || (input.expiresAt !== undefined && new Date(input.expiresAt) <= new Date())))
           conflict("工作台已到期，请指定新的到期时间。");
@@ -469,7 +475,7 @@ export function createWorkspaceService(
     async mine(actor: Actor, org: string) {
       await identity.requireOrg(actor, org);
       const member = await identity.membership(org, actor.userId);
-      return member ? ((await repo.byMember(org, member.id)) ?? null) : null;
+      return member && can(member, "workspace.read", { ownerMemberId: member.id }) ? ((await repo.byMember(org, member.id)) ?? null) : null;
     },
     async get(actor: Actor, org: string, id: string) {
       return authorized(actor, org, id);
@@ -503,14 +509,15 @@ export function createWorkspaceService(
       return row ? { target: liveTarget(row) } : null;
     },
     async adminTarget(actor: Actor, org: string, id: string) {
-      const row = await authorized(actor, org, id, true);
+      await identity.requireOrg(actor, org, "workspace.read");
+      const row = await authorized(actor, org, id);
       return { workspace: await view(row), target: (await active(row)) ? liveTarget(row) : null };
     },
     /** Distinguish an inactive membership from an unavailable runtime without granting instance access. */
     async runtimeBinding(instanceId: string) {
       const row = await repo.byInstance(instanceId);
       if (!row) return null;
-      const memberActive = !!(await active(row));
+      const memberActive = can(await active(row), "workspace.open", { ownerMemberId: row.memberId });
       const latest = await repo.byInstance(instanceId);
       if (!latest || latest.id !== row.id || latest.revision !== row.revision) return null;
       return { workspaceId: row.id, instanceId, memberActive };
@@ -521,7 +528,7 @@ export function createWorkspaceService(
       if (!row || !liveTarget(row)) return null;
       const { organizationId, memberId } = row;
       const current = await identity.directory.member({ organizationId, memberId });
-      if (!current) return null;
+      if (!current || !can(current, "workspace.open", { organizationId, memberId, ownerMemberId: memberId })) return null;
       // Identity lookup crosses a package boundary. Recheck the binding if a stop or replacement raced it.
       const latest = await repo.byInstance(instanceId);
       if (!latest || latest.id !== row.id || latest.revision !== row.revision || !liveTarget(latest)) return null;
@@ -540,7 +547,7 @@ export function createWorkspaceService(
         !["ready", "starting"].includes(w.state) ||
         (until && until <= new Date()) ||
         (w.state === "ready" && !until) ||
-        !(await active(w))
+        !can(await identity.activeMember(w.organizationId, w.memberId), "workspace.open", { ownerMemberId: w.memberId })
       )
         return null;
       return { organizationId: w.organizationId, memberId: w.memberId };

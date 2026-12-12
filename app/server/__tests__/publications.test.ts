@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { createIdentityModule, type Actor } from "@mothership/identity";
+import { createIdentityModule } from "@mothership/identity";
 import { createPublications } from "@mothership/publications";
 import { openDatabase } from "../db/database";
 
@@ -12,14 +12,14 @@ test.skipIf(!database)("resource versions stay immutable and reject cross-tenant
   const { db } = database;
   const identity = createIdentityModule({ db, baseURL: "http://localhost", secret: "local-publication-test-secret" });
   const email = `pub-${crypto.randomUUID()}@example.test`;
-  const userId = await identity.bootstrapAdmin({ email, name: "Publisher", password: "publication password" });
-  const actor: Actor = { userId, email, platformAdmin: true };
+  await identity.bootstrapAdmin({ email, name: "Publisher", password: "publication password" });
   const send = (path: string, body: unknown, cookie?: string) => identity.plugin.handle(new Request(`http://localhost${path}`, {
     method: "POST", body: JSON.stringify(body),
     headers: { "Content-Type": "application/json", Origin: "http://localhost", "X-Forwarded-For": "192.0.2.4", ...(cookie ? { Cookie: cookie } : {}) },
   }));
   const login = await send("/api/auth/sign-in/email", { email, password: "publication password" });
   const cookie = login.headers.getSetCookie().map((entry) => entry.split(";")[0]).join("; ");
+  const actor = (await identity.actor(new Headers({ cookie })))!;
   const first = await (await send("/api/organizations", { name: "Publication A" }, cookie)).json() as { id: string };
   const second = await (await send("/api/organizations", { name: "Publication B" }, cookie)).json() as { id: string };
   const invite = await (await send(`/api/organizations/${first.id}/invitations`, {

@@ -1,4 +1,4 @@
-import { PublicationError, requireSystemPublicationAdmin, type SystemPublicationContext } from "@mothership/publications";
+import { PublicationError, requirePublicationPermission, type SystemPublicationContext } from "@mothership/publications";
 import type { SystemResourceEntry } from "@mothership/publications/contracts";
 import { isSkillManifest, skillArtifactName, type LegacySkillDefinition, type SkillDefinition, type SkillFile, type SkillImportResult, type SkillInspection, type SkillManifest } from "../../contracts";
 import type { SkillArtifacts } from "../repositories/artifacts";
@@ -78,7 +78,7 @@ function partition(entries: UploadFile[]) {
 export function createSkillPackages(store: Store, artifacts: SkillArtifacts) {
   return {
     async inspect(actor: Actor, files: File[], paths: string[], target?: string): Promise<SkillInspection> {
-      requireSystemPublicationAdmin(actor);
+      requirePublicationPermission(actor, "skill.write");
       if (!files.length || paths.length !== files.length || files.length > skillLimits.files * skillLimits.packages)
         throw new PublicationError(422, "上传的文件数量或路径不匹配");
       if (files.reduce((sum, file) => sum + file.size, 0) > skillLimits.batch) throw new PublicationError(413, "一次上传最多 200 MiB");
@@ -148,7 +148,7 @@ export function createSkillPackages(store: Store, artifacts: SkillArtifacts) {
       } finally { archive?.close(); }
     },
     async import(actor: Actor, uploadId: string, selections: { id: string }[]): Promise<SkillImportResult[]> {
-      requireSystemPublicationAdmin(actor);
+      requirePublicationPermission(actor, "skill.write");
       const preview = await artifacts.loadPreview(uploadId, actor.userId);
       const checked = new Map(preview.packages.map((entry) => [entry.id, entry]));
       if (new Set(selections.map(({ id }) => id)).size !== selections.length || selections.some(({ id }) => !checked.has(id)))

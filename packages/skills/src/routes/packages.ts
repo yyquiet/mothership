@@ -1,5 +1,5 @@
 import { IdentityError } from "@mothership/identity";
-import { PublicationError, requireSystemPublicationAdmin, uuid } from "@mothership/publications";
+import { PublicationError, requirePublicationPermission, uuid } from "@mothership/publications";
 import { Elysia, t } from "elysia";
 import { isSkillManifest, skillArtifactName, type SkillDefinition } from "../../contracts";
 import type { SkillsDependencies } from "..";
@@ -78,7 +78,7 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
   const admin = async (request: Request) => {
     const actor = await identity.actor(request.headers);
     if (!actor) throw new PublicationError(401, "Sign in required");
-    requireSystemPublicationAdmin(actor);
+    requirePublicationPermission(actor, "skill.read");
     return actor;
   };
   const notFound = () => new PublicationError(404, "找不到 Skill 版本");
@@ -144,6 +144,7 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
       return await dependencyImpact?.(actor, versionIds, proposed) ?? [];
     }, { params: resourceParams, body: t.Object({
       revision: t.Integer({ minimum: 1 }),
+      userIds: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 256 }), { maxItems: 10_000 })),
       organizationIds: t.Optional(t.Nullable(t.Array(uuid, { maxItems: 10_000 }))),
       enabled: t.Optional(t.Boolean()),
       withdrawnVersionId: t.Optional(uuid),
@@ -173,10 +174,16 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
       set.headers["Cache-Control"] = baseHeaders["Cache-Control"];
       const scope = await access?.(request);
       if (!scope) throw new PublicationError(403, "Workspace not authorized");
-      const active = await store.visible(scope, params.versionId);
-      if (!active || active.resource.currentVersionId !== params.versionId && !await allowRuntimeVersion?.(scope, params.versionId))
-        throw notFound();
+      const authorize = async () => {
+        const active = await store.visible(scope, params.versionId);
+        if (!active || active.resource.currentVersionId !== params.versionId && !await allowRuntimeVersion?.(scope, params.versionId))
+          throw notFound();
+        return active;
+      };
+      const active = await authorize();
       const key = "enterprise-" + active.resource.key + "-v" + active.version.number;
-      return fileResponse(query.path, await bytesOf(active.version.definition, key, query.path), false);
+      const bytes = await bytesOf(active.version.definition, key, query.path);
+      await authorize();
+      return fileResponse(query.path, bytes, false);
     }, { params: runtimeParams, query: fileQuery });
 }

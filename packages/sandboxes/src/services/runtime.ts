@@ -1,3 +1,4 @@
+import { can } from "@mothership/authorization";
 import type { Actor } from "@mothership/identity";
 import type { Pool, RuntimeNode } from "../adapters/runtime";
 import type { createRuntimeLock, Workspaces } from "../repositories/workspaces";
@@ -73,8 +74,8 @@ const bad = (message: string): never => {
 };
 const fixedTarget = (n: RuntimeNode) => JSON.stringify([n.transportMode, n.baseUrl, n.routeHost ?? null]);
 const safeName = (s?: string) => (s === undefined ? undefined : s.trim() || bad("名称不能为空。"));
-function platform(actor: Actor) {
-  if (!actor.platformAdmin) throw new WorkspaceError(403, "需要系统管理员权限。");
+function platform(actor: Actor, action: string) {
+  if (!can(actor, action)) throw new WorkspaceError(403, "需要系统管理员权限。");
 }
 
 /** Computes resource-mode reservations from logical data and live inventory under the same scheduling lock as writes. */
@@ -310,7 +311,7 @@ export function createRuntimeService(
       verifyNode(await getNode(w.nodeId!), w);
     },
     async options(a: Actor, org: string) {
-      await deps.identity.requireOrg(a, org, true);
+      await deps.identity.requireOrg(a, org, "workspace.options");
       return {
         defaultPoolId,
         defaultImage: deps.image,
@@ -320,15 +321,15 @@ export function createRuntimeService(
       };
     },
     async pools(a: Actor) {
-      platform(a);
+      platform(a, "pool.read");
       return Promise.all((await pools()).map(summary));
     },
     async nodes(a: Actor, poolId: string) {
-      platform(a);
+      platform(a, "node.read");
       return nodes(await getPool(poolId));
     },
     async writePool(a: Actor, id: string | null, input: PoolInput) {
-      platform(a);
+      platform(a, "pool.manage");
       return exclusive(async () => {
         const p = id ? await getPool(id) : null;
         if (p && input.mode && p.schedulingMode !== input.mode) bad("资源池模式不可变更。");
@@ -359,7 +360,7 @@ export function createRuntimeService(
       });
     },
     async deletePool(a: Actor, id: string) {
-      platform(a);
+      platform(a, "pool.manage");
       return exclusive(async () => {
         await getPool(id);
         if (id === defaultPoolId) fail("内置资源池不可删除。");
@@ -368,7 +369,7 @@ export function createRuntimeService(
       });
     },
     async writeNode(a: Actor, id: string | null, input: NodeInput) {
-      platform(a);
+      platform(a, "node.manage");
       return exclusive(async () => {
         const n = id ? await getNode(id) : null;
         const poolId = input.poolId ?? n?.poolId ?? bad("请选择资源池。");
@@ -461,7 +462,7 @@ export function createRuntimeService(
       });
     },
     async deleteNode(a: Actor, id: string) {
-      platform(a);
+      platform(a, "node.manage");
       return exclusive(async () => {
         await getNode(id);
         if (id === defaultNodeId) fail("内置节点不可删除。");
@@ -473,13 +474,13 @@ export function createRuntimeService(
       });
     },
     async check(a: Actor, id: string) {
-      platform(a);
+      platform(a, "node.manage");
       const n = await getNode(id);
       await api.mutate("servers/" + encodeURIComponent(id) + "/health-check", "POST");
       return (await nodes(await getPool(n.poolId))).find((n) => n.id === id);
     },
     async instances(a: Actor, id: string) {
-      platform(a);
+      platform(a, "node.read");
       const n = await getNode(id);
       const inventory = await api.inventory(id, false);
       const rows = await Promise.all(

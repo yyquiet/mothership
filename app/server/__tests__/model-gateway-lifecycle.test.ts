@@ -1,3 +1,4 @@
+import { replaceGrants } from "@mothership/authorization/acl";
 import { afterAll, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { createModelsModule } from "@mothership/models";
@@ -59,6 +60,7 @@ async function lifecycleFixture() {
   const secret = modelSecrets("lifecycle-secret").seal("provider-credential");
   const [model] = await database!.db.insert(gatewayModel).values({ name: "Lifecycle model", alias: "lifecycle-" + crypto.randomUUID(),
     config, activeConfig: config, apiKey: secret, activeApiKey: secret, revision: 2, activeRevision: 2, enabled: true }).returning();
+  await replaceGrants(database!.db, "model", model!.id, { organizationIds: null, userIds: [] });
   controls.ledgerModel = `mothership-model-${model!.id}-r2`;
   return { fixture, controls, models, model: model!, call, async stop() {
     await database!.db.update(gatewayModel).set({ enabled: false }).where(eq(gatewayModel.id, model!.id));

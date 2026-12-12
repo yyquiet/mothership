@@ -156,8 +156,8 @@ test.skipIf(!admin)("audit records retain the actual administrator, version and 
   expect(history.find((event) => event.operation === "enabled")).toMatchObject({ userId: other.actor.userId,
     details: { actorEmail: other.actor.email, enabled: false } });
   expect(history.filter((event) => event.operation === "organizations").map((event) => event.details)).toEqual([
-    { actorEmail: other.actor.email, organizationIds: [] },
-    { actorEmail: fixture.actor.email, organizationIds: [fixture.scope.organizationId] },
+    { actorEmail: other.actor.email, organizationIds: [], userIds: [] },
+    { actorEmail: fixture.actor.email, organizationIds: [fixture.scope.organizationId], userIds: [] },
   ]);
   expect(JSON.stringify(history)).not.toContain("private-body-123");
 });

@@ -1,3 +1,4 @@
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { Actor } from "@mothership/identity";
 import type { ResourceScope } from "@mothership/publications";
 import type { OrganizationOption } from "../contracts";
@@ -7,7 +8,7 @@ export interface GatewayDirectory {
   accounts(actor: Actor): Promise<{ id: string; name: string; email: string; organizations: OrganizationOption[] }[]>;
   account(id: string): Promise<{ id: string; name: string; email: string; organizations: OrganizationOption[] } | null>;
   organizations(actor: Actor): Promise<OrganizationOption[]>;
-  member(scope: ResourceScope): Promise<{ userId: string; generation: string } | null>;
+  member(scope: ResourceScope, tx?: PostgresJsDatabase): Promise<{ userId: string; generation: string; permissions?: Actor["permissions"] } | null>;
 }
 
 /** Runtime lookups preserve sandbox ownership and lease checks outside the models package. */

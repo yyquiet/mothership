@@ -9,6 +9,7 @@
     "./contracts": "./contracts.ts"
   },
   "dependencies": {
+    "@mothership/authorization": "workspace:*",
     "@mothership/publications": "workspace:*",
     "elysia": "1.4.28",
     "@mothership/ui": "workspace:*",

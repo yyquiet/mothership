@@ -1,5 +1,5 @@
 import type { Actor } from "@mothership/identity";
-import { createSystemPublications, PublicationError, type ResourceScope, type SystemPublicationDependencies } from "@mothership/publications";
+import { createSystemPublications, PublicationError, requirePublicationPermission, type ResourceScope, type SystemPublicationDependencies } from "@mothership/publications";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { McpProcessReport, McpTestReport, McpTestStage, McpTestStages } from "../../contracts";
 import { connectMcp, discoverTools, McpUpstreamError } from "../adapters/streamable-http";
@@ -154,6 +154,7 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
       return draft && "configId" in draft.definition ? timely((await repo.get(draft.definition.configId))?.tested ?? null) : null;
     },
     async test(actor: Actor, id: string, revision: number) {
+      requirePublicationPermission(actor, "mcp.test");
       const draft = (await entry(actor, id)).draft;
       if (!draft || draft.revision !== revision || !("configId" in draft.definition)) throw staleTest();
       const configId = draft.definition.configId;
@@ -164,6 +165,7 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
       });
     },
     async diagnose(actor: Actor, id: string, versionId: string) {
+      requirePublicationPermission(actor, "mcp.test");
       const { configId } = await versionDefinition(actor, id, versionId);
       const row = await repo.get(configId);
       if (!row) throw missingConfig();
@@ -196,10 +198,6 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
     async currentVersion(id: string, connection?: PostgresJsDatabase) { return managed(await store.currentVersion(id, connection)); },
     async publishedForResource(id: string, connection?: PostgresJsDatabase) {
       return (await store.publishedForResource(id, connection)).filter(item => managed(item));
-    },
-    async published(organizationId: string, id: string) {
-      const item = managed(await store.publishedVersion(id));
-      return item && (item.resource.organizationIds === null || item.resource.organizationIds.includes(organizationId)) ? item : null;
     },
     async visible(scope: ResourceScope, id: string) { return managed(await store.visible(scope, id)); },
     async current(scope: ResourceScope) { return (await store.current(scope)).filter(item => managed(item)); },

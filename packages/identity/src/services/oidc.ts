@@ -1,3 +1,4 @@
+import { can } from "@mothership/authorization";
 import type { createAuthFactory } from "../adapters/better-auth";
 import type { createIdentityService } from "./identity";
 import type { createOidcRepository } from "../repositories/oidc";
@@ -27,7 +28,7 @@ export function createOidcService(config: IdentityOidcConfig,
           (query.has("prompt") && query.get("prompt") !== "none") || query.has("max_age")) return error("invalid_request");
         const actor = await identity.actor(request.headers);
         if (!actor) return error("login_required", 401);
-        if (!actor.platformAdmin) return error("access_denied", 403);
+        if (!can(actor, "knowledge.native")) return error("access_denied", 403);
         const current = await auth.api.getSession({ headers: request.headers });
         if (!current) return error("login_required", 401);
         const source = { userId: actor.userId, sourceSessionId: current.session.id };

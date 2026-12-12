@@ -229,7 +229,7 @@ test.skipIf(!testUrl)(
 );
 
 test.skipIf(!testUrl)(
-  "real Agent inner Skill revocation fences plugin grants, enable, restore and approval atomically",
+  "real Agent inner Skill revocation warns on plugin grants and blocks runtime, withdrawal blocks approval",
   async () => {
     await using f = await catalogFixture();
     await using owners = await pluginAgentFixture(f);
@@ -248,13 +248,13 @@ test.skipIf(!testUrl)(
         body: { organizationIds: [], revision: await revision(skillPath) },
       });
       expect(staged.status).toBe(200);
-      await expect(
-        owners.agents.publishedForGrant(agentPin.versionId, {
+      expect(
+        await owners.agents.publishedForGrant(agentPin.versionId, {
           actor: f.actor,
           organizationIds: [f.scope.organizationId],
           connection: tx,
         }),
-      ).rejects.toThrow("授权范围");
+      ).toMatchObject({ dependencyWarnings: [expect.stringContaining("未覆盖")] });
     });
     await grantSkill(true);
     const first = await approve([agentPin]);
@@ -263,17 +263,17 @@ test.skipIf(!testUrl)(
       path = "/api/plugins/" + v.resourceId;
     const grants = { organizationIds: [f.scope.organizationId] };
     await grantSkill(false);
-    const unchanged = await revision(path);
-    expect((await write(path, "/organizations", "PATCH", grants)).status).toBe(422);
-    expect(await revision(path)).toBe(unchanged);
-    await grantSkill(true);
+    const check = await call(path + "/grant-check", "POST", { ...grants, revision: await revision(path) });
+    expect((await check.json()).dependencyWarnings).toHaveLength(1);
     expect((await write(path, "/organizations", "PATCH", grants)).status).toBe(200);
-    await grantSkill(false);
-    expect((await write(path, "/enabled", "PATCH", { enabled: true })).status).toBe(422);
-    expect((await (await call(path)).json()).enabled).toBe(false);
+    expect((await write(path, "/enabled", "PATCH", { enabled: true })).status).toBe(200);
     expect((await write(path, "/versions/" + v.id, "DELETE")).status).toBe(200);
-    expect((await write(path, "/versions/" + v.id + "/restore", "POST")).status).toBe(422);
-    expect((await (await call(path)).json()).versions[0].withdrawnAt).toBeTruthy();
+    expect((await write(path, "/versions/" + v.id + "/restore", "POST")).status).toBe(200);
+    expect((await (await call(path)).json()).versions[0].withdrawnAt).toBeNull();
+    const exact = "/api/runtime/plugins/catalog/" + v.resourceId + "/versions/" + v.id;
+    expect((await call(exact)).status).toBe(404);
+    await grantSkill(true);
+    expect((await call(exact)).status).toBe(200);
     expect((await write(skillPath, "/versions/" + skillVersion, "DELETE")).status).toBe(200);
     const pending = await f.pending([agentPin]),
       route = "/api/plugins/submissions/" + pending.submissionId;

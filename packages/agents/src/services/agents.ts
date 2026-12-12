@@ -1,4 +1,5 @@
-import { organizationImpact } from "@mothership/publications";
+import { can } from "@mothership/authorization";
+import { organizationImpact, type PublicationScope } from "@mothership/publications";
 import type { createSystemPublications, ResourceScope, SystemPublicationContext, SystemPublicationDependencies } from "@mothership/publications";
 import type { ResourceImpactProposal, ResourceReference, SystemResourceKind } from "@mothership/publications/contracts";
 import type { AgentDefinition, AgentDraft, AgentDependencyImpact, AgentDependencyReference } from "../../contracts";
@@ -69,12 +70,13 @@ export function createAgentRuntime(resources: AgentResources, store: Pick<AgentS
   };
 }
 
-/** Returns the Agent and its own grant scope; rejects inner pins that cannot serve the proposed organizations. */
+/** Checks structural validity and reports coverage gaps for the Agent’s own pins. */
 export function createAgentGrantReader(store: AgentStore, rules: ReturnType<typeof createAgentDependencyRules>) {
-  return async (versionId: string, context: Pick<Context, "actor" | "connection" | "organizationIds">) => {
+  return async (versionId: string, context: Pick<Context, "actor" | "connection" | "organizationIds" | "userIds">) => {
     const row = await store.publishedVersion(versionId, context.connection);
-    if (row) await rules.validateVersions({ ...context, versions: [row.version] });
-    return row;
+    if (!row) return null;
+    const dependencyWarnings = await rules.validateVersions({ ...context, versions: [row.version] });
+    return { ...row, dependencyWarnings };
   };
 }
 
@@ -84,17 +86,18 @@ export function createAgentImpact(resources: AgentResources & Pick<SystemPublica
     includeWithdrawn: boolean, connection?: Context["connection"]) {
     const targets = new Set(versionIds);
     const refs: AgentDependencyReference[] = [];
+    if (!can(actor, "agent.read")) return refs;
     for (const entry of await store.list(actor, connection)) {
       for (const version of entry.versions) {
         if (!includeWithdrawn && version.withdrawnAt) continue;
         const ids = keys.flatMap((key) => (version.definition[key] ?? []).filter((id) => targets.has(id)));
         if (ids.length) refs.push({ agentId: entry.id, agentName: version.name, agentVersionId: version.id, agentVersionNumber: version.number,
-          organizationIds: entry.organizationIds, dependencyVersionIds: ids });
+          organizationIds: entry.organizationIds, ...(entry.userIds?.length && { userIds: entry.userIds }), dependencyVersionIds: ids });
       }
       const draft = entry.draft;
       const ids = keys.flatMap((key) => Object.values(draft?.definition.pins?.[key] ?? {}).filter((id) => targets.has(id)));
       if (draft && ids.length) refs.push({ agentId: entry.id, agentName: draft.name, agentVersionId: null, agentVersionNumber: null,
-        organizationIds: entry.organizationIds, dependencyVersionIds: ids });
+        organizationIds: entry.organizationIds, ...(entry.userIds?.length && { userIds: entry.userIds }), dependencyVersionIds: ids });
     }
     return refs;
   }
@@ -115,16 +118,16 @@ export function createAgentImpact(resources: AgentResources & Pick<SystemPublica
       const dependencies = resources[kind === "skill" ? "skills" : kind];
       if (!dependencies) return [];
       const ids = [...new Set(refs.flatMap(({ dependencyVersionIds }) => dependencyVersionIds))];
-      const previous = new Map(await Promise.all(ids.map(async (id) => {
+      const previous = new Map<string, PublicationScope>(await Promise.all(ids.map(async (id) => {
         if (kind === "knowledge" && resources.knowledge?.grantScope) {
           const scope = await resources.knowledge.grantScope(actor, id, connection);
-          return [id, scope === undefined ? [] : scope] as const;
+          return [id, scope ?? { organizationIds: [] }] as const;
         }
         const publication = await dependencies.publishedVersion(id, connection);
-        return [id, publication ? publication.resource.organizationIds : []] as const;
+        return [id, publication?.resource ?? { organizationIds: [] }] as const;
       })));
       return organizationImpact(refs, allowed, previous, async () =>
-        (await resources.identity.directory?.organizations(actor))?.filter(row => row.active).map(row => row.id) ?? []);
+        (await resources.identity.directory?.organizations(actor))?.filter(row => row.active).map(row => row.id) ?? [], proposed.userIds);
     },
   };
 }

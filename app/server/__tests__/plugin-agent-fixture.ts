@@ -17,7 +17,8 @@ export async function pluginAgentFixture(f: Awaited<ReturnType<typeof catalogFix
   try {
     const skills = createSkillsModule({ db: f.db, identity: f.identity, artifactRoot, access: async () => f.scope });
     const mcp = f.domains.mcp;
-    const agents = createAgentsModule({ db: f.db, identity: f.identity, skills, mcp });
+    const agents = createAgentsModule({ db: f.db, identity: f.identity, skills, mcp, knowledge: f.domains.knowledge });
+    let workspace = f.workspace;
     let beforeMcp: (() => Promise<void>) | undefined;
     const plugins = createPluginsModule({
       db: f.db,
@@ -25,7 +26,7 @@ export async function pluginAgentFixture(f: Awaited<ReturnType<typeof catalogFix
       objectStore: null,
       compatibility: pluginCompatibility,
       verifyUploadProof: async () => false,
-      resolveRuntime: async () => f.workspace,
+      resolveRuntime: async () => workspace,
       sources: {
         skill: skills,
         knowledge: f.domains.knowledge,
@@ -109,6 +110,7 @@ export async function pluginAgentFixture(f: Awaited<ReturnType<typeof catalogFix
       skillVersion,
       agentPin,
       approve,
+      useWorkspace(scope: typeof f.workspace) { workspace = scope; },
       beforeMcp(run: () => Promise<void>) {
         beforeMcp = run;
       },

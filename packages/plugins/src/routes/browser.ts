@@ -1,6 +1,6 @@
 import { authorTargets } from "../services/author-targets";
 import { pluginBrowserPath } from "../../contracts";
-import type { submissionService } from "../services/submissions";
+import type { createSubmissionPermission, submissionService } from "../services/submissions";
 import { requireBrowser, SubmissionError, type PluginBrowserHandler } from "../services/submission-types";
 import { uuidPattern, type uploadService } from "../services/uploads";
 
@@ -16,6 +16,7 @@ export function browserRoutes(
   submissions: ReturnType<typeof submissionService>,
   catalog: ReturnType<typeof catalogService>,
   receipts: ReturnType<typeof receiptRepository>,
+  maySubmit: ReturnType<typeof createSubmissionPermission>,
   publication?: Parameters<typeof authorTargets>[2],
 ): PluginBrowserHandler {
   return async (request, ctx) => {
@@ -37,6 +38,9 @@ export function browserRoutes(
         await requireBrowser(ctx);
         return Response.json(data, { headers: { "Cache-Control": "no-store" } });
       }
+      if (!await maySubmit(ctx.identity)) throw new SubmissionError(403, "submission-denied");
+      const { verify, identity } = ctx;
+      ctx = { ...ctx, verify: async tx => await verify(tx) && await maySubmit(identity, tx) };
       if (route.length === 1 && group === "author-targets" && request.method === "GET") {
         const data = await authorTargets(await submissions.list(ctx.identity.userId), name => uploads.target(ctx, name), publication);
         await requireBrowser(ctx);

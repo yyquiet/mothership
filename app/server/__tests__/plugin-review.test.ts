@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
 import { createPluginsModule } from "@mothership/plugins";
-import type { PluginDefinition } from "@mothership/plugins/contracts";
+import type { PluginDefinition, PluginWorkspaceIdentity } from "@mothership/plugins/contracts";
 import { seedReviewCandidate, pluginTestState } from "@mothership/plugins/testing";
 import { createSystemPublications } from "@mothership/publications";
 import { createApp } from "../app";
@@ -15,13 +15,7 @@ const admin = url ? openDatabase(url).client : null;
 const dbTest = test.skipIf(!admin);
 const uuid = () => crypto.randomUUID();
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-const author = {
-  userId: "plugin-author",
-  organizationId: uuid(),
-  workspaceId: uuid(),
-  memberId: uuid(),
-  instanceId: uuid(),
-};
+let author: PluginWorkspaceIdentity;
 let catalog: Awaited<ReturnType<typeof temporaryDatabase>>;
 let fixture: Awaited<ReturnType<typeof enterpriseFixture>>;
 let mod: ReturnType<typeof createPluginsModule>;
@@ -33,6 +27,8 @@ beforeAll(async () => {
   if (!url || !admin) return;
   catalog = await temporaryDatabase(url, admin);
   fixture = await enterpriseFixture(catalog.db);
+  author = { ...fixture.scope, userId: (await fixture.identity.directory.member(fixture.scope))!.userId,
+    workspaceId: uuid(), instanceId: uuid() };
   mod = createPluginsModule({
     db: catalog.db,
     identity: fixture.identity,
@@ -49,7 +45,7 @@ afterAll(async () => {
 });
 
 const candidate = (changes?: Parameters<typeof seedReviewCandidate>[2]) =>
-  seedReviewCandidate(catalog.db, { ...author, ...fixture.scope }, changes);
+  seedReviewCandidate(catalog.db, author, changes);
 
 function post(id: string, action: string, body: unknown, cookie = fixture.cookie) {
   return fixture.request(app, "/api/plugins/submissions/" + id + "/" + action, { cookie, body });

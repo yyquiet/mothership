@@ -1,5 +1,6 @@
 import { Elysia, t, type Static, type TSchema } from "elysia";
-import { IdentityError } from "@mothership/identity";
+import { can } from "@mothership/authorization";
+import { IdentityError, type Actor } from "@mothership/identity";
 import { systemResourceKeyPattern, type SystemResourceEntry, type SystemResourceKind, type SystemVersion } from "../../contracts";
 import { createSystemPublicationService } from "../services/system";
 import { PublicationError, type PublicationDependencies } from "../types";
@@ -10,6 +11,8 @@ const versionParams = t.Object({ id: uuid, versionId: uuid });
 const name = t.String({ minLength: 1, maxLength: 120 });
 const key = t.String({ pattern: systemResourceKeyPattern });
 const revision = t.Integer({ minimum: 1 });
+const organizationIds = t.Nullable(t.Array(uuid, { maxItems: 10_000 }));
+const userIds = t.Optional(t.Array(t.String({ minLength: 1, maxLength: 256 }), { maxItems: 10_000 }));
 const revisionBody = t.Object({ revision });
 
 /** Optional projections keep private stored fields out of administration responses. */
@@ -38,6 +41,13 @@ export function createSystemPublicationRoutes<Schema extends TSchema, Definition
     draft: entry.draft && presentDraft ? { ...entry.draft, definition: presentDraft(entry.draft.definition) } : entry.draft,
     versions: entry.versions.map(showVersion),
   });
+  // A grant-only operator can change the ACL without receiving stored drafts or immutable definitions.
+  const mutate = async <T extends { id: string }>(request: Request, write: (current: Actor) => Promise<T>, present: (value: T) => unknown) => {
+    const current = await actor(request);
+    const result = await write(current);
+    if (can(current, kind + ".read")) return present(result);
+    return { id: result.id, ...("revision" in result && { revision: result.revision }) };
+  };
   const get = async (request: Request, id: string) => {
     const entry = await store.get(await actor(request), id);
     if (!entry) throw new PublicationError(404, "Resource not found");
@@ -49,30 +59,34 @@ export function createSystemPublicationRoutes<Schema extends TSchema, Definition
       if (options.reviewedOnly && code === "UNKNOWN") return status(503, { error: "Publication service unavailable" });
     });
   if (!options.reviewedOnly && options.draftWrites !== false) plugin
-    .post(path, async ({ request, body }) => show(await store.create(await actor(request),
-      body as { key: string; name: string; definition: Static<Schema> })), { body: t.Object({ key, name, definition: schema }) })
-    .put(path + "/:id/draft", async ({ request, params: { id }, body }) => show(await store.saveDraft(await actor(request), id,
-      body as { name: string; definition: Static<Schema>; revision: number })), { params, body: t.Object({ name, definition: schema, revision }) });
+    .post(path, async ({ request, body }) => mutate(request, current => store.create(current,
+      body as { key: string; name: string; definition: Static<Schema> }), show), { body: t.Object({ key, name, definition: schema }) })
+    .put(path + "/:id/draft", async ({ request, params: { id }, body }) => mutate(request, current => store.saveDraft(current, id,
+      body as { name: string; definition: Static<Schema>; revision: number }), show), { params, body: t.Object({ name, definition: schema, revision }) });
   plugin
     .get(path, async ({ request }) => (await store.list(await actor(request))).map(show))
     .get(path + "/:id", async ({ request, params: { id } }) => show(await get(request, id)), { params });
   if (!options.reviewedOnly) plugin
     .delete(path + "/:id", async ({ request, params: { id }, body }) => store.remove(await actor(request), id, body.revision), { params, body: revisionBody })
     .delete(path + "/:id/draft", async ({ request, params: { id }, body }) => store.removeDraft(await actor(request), id, body.revision), { params, body: revisionBody })
-    .post(path + "/:id/publish", async ({ request, params: { id }, body }) => showVersion(await store.publishDraft(await actor(request), id, body.revision, body.notes)),
+    .post(path + "/:id/publish", async ({ request, params: { id }, body }) => mutate(request, current => store.publishDraft(current, id, body.revision, body.notes), showVersion),
       { params, body: t.Object({ revision, notes: t.Optional(t.String({ maxLength: 2000 })) }) })
     .post(path + "/:id/versions/:versionId/copy-draft", async ({ request, params: { id, versionId }, body }) =>
-      show(await store.copyVersionToDraft(await actor(request), id, versionId, body.revision)), { params: versionParams, body: revisionBody });
+      mutate(request, current => store.copyVersionToDraft(current, id, versionId, body.revision), show), { params: versionParams, body: revisionBody });
+  if (kind === "agent" || kind === "plugin") plugin
+    .post(path + "/:id/grant-check", async ({ request, params: { id }, body }) =>
+      store.grantCheck(await actor(request), id, body),
+    { params, body: t.Object({ revision, organizationIds: t.Optional(organizationIds), userIds, restoredVersionId: t.Optional(uuid) }) });
   return plugin
     .patch(path + "/:id/organizations", async ({ request, params: { id }, body }) =>
-      show(await store.setOrganizations(await actor(request), id, body.organizationIds, body.revision)),
-    { params, body: t.Object({ organizationIds: t.Nullable(t.Array(uuid, { maxItems: 10000 })), revision }) })
-    .patch(path + "/:id/enabled", async ({ request, params: { id }, body }) => show(await store.setEnabled(await actor(request), id, body.enabled, body.revision)),
+      mutate(request, current => store.setOrganizations(current, id, body.organizationIds, body.revision, body.userIds), show),
+    { params, body: t.Object({ organizationIds, userIds, revision }) })
+    .patch(path + "/:id/enabled", async ({ request, params: { id }, body }) => mutate(request, current => store.setEnabled(current, id, body.enabled, body.revision), show),
       { params, body: t.Object({ enabled: t.Boolean(), revision }) })
     .get(path + "/:id/versions", async ({ request, params: { id } }) => (await get(request, id)).versions.map(showVersion), { params })
     .get(path + "/:id/history", async ({ request, params: { id } }) => store.history(await actor(request), id), { params })
     .delete(path + "/:id/versions/:versionId", async ({ request, params: { id, versionId }, body }) =>
-      showVersion(await store.withdraw(await actor(request), id, versionId, body.revision)), { params: versionParams, body: revisionBody })
+      mutate(request, current => store.withdraw(current, id, versionId, body.revision), showVersion), { params: versionParams, body: revisionBody })
     .post(path + "/:id/versions/:versionId/restore", async ({ request, params: { id, versionId }, body }) =>
-      showVersion(await store.restore(await actor(request), id, versionId, body.revision)), { params: versionParams, body: revisionBody });
+      mutate(request, current => store.restore(current, id, versionId, body.revision), showVersion), { params: versionParams, body: revisionBody });
 }

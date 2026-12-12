@@ -17,7 +17,7 @@ test("module construction defers gateway callbacks and unconfigured storage give
       throw Error("unexpected runtime credential check");
     },
     identity: {
-      activePlatformAdmin: async () => false,
+      activePlatformPermission: async () => false,
       actor: async () => null,
       activeMember: async () => {
         throw Error("Unexpected member lookup");
@@ -48,7 +48,7 @@ test("a completed withdrawal body requires a fresh browser authorization before 
       record.revision++;
       return record;
     },
-  } as unknown as ReturnType<typeof submissionService>, null!, null!);
+  } as unknown as ReturnType<typeof submissionService>, null!, null!, async () => true);
   let authorized = true;
   const body = new ReadableStream<Uint8Array>(
     {

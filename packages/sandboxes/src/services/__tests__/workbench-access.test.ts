@@ -6,13 +6,15 @@ function fixture() {
   const row = { id: "workspace", organizationId: "org", memberId: "member", state: "ready", retained: false,
     operation: null as string | null, instanceId: "instance", providerId: "native", expiresAt: new Date(Date.now() + 60000), nativeExpiresAt: null };
   const actor = { userId: "user", name: "Member", email: "member@example.test", platformAdmin: false };
+  const member = { id: row.memberId, organizationId: row.organizationId, permissions: { "workspace.open": "self" } as Record<string, string> };
   const deps = { identity: {
+    activeMember: async () => member,
     requireOrg: async () => ({ active: true }),
-    membership: async (_org: string, user: string) => ({ id: user === "user" ? "member" : "other" }),
+    membership: async (_org: string, user: string) => ({ id: user === "user" ? "member" : "other", organizationId: "org", permissions: { "workspace.open": "self" } }),
   } } as unknown as Parameters<typeof createWorkspaceService>[0];
-  const repo = { read: async (id: string, org: string) => id === row.id && org === row.organizationId ? row : null } as unknown as Parameters<typeof createWorkspaceService>[1];
+  const repo = { byInstance: async () => row, read: async (id: string, org: string) => id === row.id && org === row.organizationId ? row : null } as unknown as Parameters<typeof createWorkspaceService>[1];
   const service = createWorkspaceService(deps, repo, {} as Parameters<typeof createWorkspaceService>[2], {} as Parameters<typeof createWorkspaceService>[3]);
-  return { row, actor, service };
+  return { row, actor, member, service };
 }
 
 test("an owned workspace keeps its access while its original runtime restarts", async () => {
@@ -28,4 +30,12 @@ test("connection status never exposes another member or another organization's w
   const f = fixture();
   expect(await f.service.ownedConnection({ ...f.actor, userId: "other" }, "org", "workspace")).toBeNull();
   expect(await f.service.ownedConnection(f.actor, "different-org", "workspace")).toBeNull();
+});
+
+test("losing workspace.open denies the installed plugin host even with active membership", async () => {
+  const { service, member } = fixture();
+  expect((await service.runtimeBinding("instance"))?.memberActive).toBe(true);
+  member.permissions = {};
+  expect((await service.runtimeBinding("instance"))?.memberActive).toBe(false);
+  expect(await service.runtimeScope("instance")).toBeNull();
 });

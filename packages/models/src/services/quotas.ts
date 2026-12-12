@@ -94,6 +94,7 @@ export function createGatewayQuotas(repository: Repository, client: LiteLlmClien
       const distinct = [...new Set(ids)], rows = await repository.accountsByIds(distinct);
       if (!distinct.length || rows.length !== distinct.length) throw new GatewayError(404, "存在无效的配额账号，请刷新列表。");
       await repository.locked(rows.map(row => "account:" + row.accountId), async tx => {
+        await tx.authorize(actor.userId, ["budget.update"]);
         for (const row of rows) await tx.updateAccount(row.id, { ...(input.budget === undefined ? {} : { budget: String(input.budget) }),
           ...(input.paused === undefined ? {} : { paused: input.paused }) });
         await tx.audit(actor.userId, "quota.update", distinct, input);
@@ -105,6 +106,7 @@ export function createGatewayQuotas(repository: Repository, client: LiteLlmClien
       const distinct = [...new Set(ids)], rows = await repository.accountsByIds(distinct);
       if (!distinct.length || rows.length !== distinct.length) throw new GatewayError(404, "存在无效的配额账号，请刷新列表。");
       for (const row of rows) await withAccount(row.accountId, async context => {
+        await context.repository.authorize(actor.userId, ["budget.reset"]);
         const spend = Number(context.row.spendBaseline) + context.used;
         await context.repository.updateAccount(row.id, { spendBaseline: String(spend), resetAt: new Date(), resetCount: context.row.resetCount + 1 });
         await context.repository.audit(actor.userId, "quota.reset", [row.id], { previousUsed: context.used, budget: context.budget });
@@ -114,9 +116,14 @@ export function createGatewayQuotas(repository: Repository, client: LiteLlmClien
       return { reset: distinct.length };
     },
     async settings(actor: Actor, defaultBudget: number) {
-      validMoney(defaultBudget); await repository.settings();
-      const result = await repository.setDefaultBudget(defaultBudget);
-      await repository.audit(actor.userId, "quota.defaults", [result.id], { defaultBudget });
+      validMoney(defaultBudget);
+      const result = await repository.locked(["settings"], async tx => {
+        await tx.authorize(actor.userId, ["budget.update"]);
+        await tx.settings();
+        const updated = await tx.setDefaultBudget(defaultBudget);
+        await tx.audit(actor.userId, "quota.defaults", [updated.id], { defaultBudget });
+        return updated;
+      });
       await syncRows((await repository.accounts()).filter(row => row.budget === null));
       return { id: result.id, defaultBudget };
     },

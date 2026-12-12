@@ -1,4 +1,5 @@
 import { pluginTestState } from "@mothership/plugins/testing";
+import { enterpriseFixture } from "./enterprise-fixture";
 import { pluginAgentFixture } from "./plugin-agent-fixture";
 import { test, expect } from "bun:test";
 import { catalogFixture, digest, testUrl } from "./plugin-catalog-fixture";
@@ -116,14 +117,14 @@ test.skipIf(!testUrl)(
         method: "PATCH",
         body: { organizationIds, revision: await f.revision() },
       });
-    expect((await change(null)).status).toBe(422);
+    expect((await change(null)).status).toBe(200);
     expect((await change([f.scope.organizationId])).status).toBe(200);
     const items = [{ resourceId: f.entry.id, versionId: v2.id }],
       body = { format: 1, generation: 2, requestDigest: digest(JSON.stringify(items)), items };
     for (const pin of pins) {
       const domain = f.domains[pin.kind];
-      const grant = async (orgs: string[]) =>
-        domain.setOrganizations(f.actor, pin.resourceId, orgs, (await domain.get(f.actor, pin.resourceId))!.revision);
+      const grant = async (orgs: string[], userIds: string[] = []) =>
+        domain.setOrganizations(f.actor, pin.resourceId, orgs, (await domain.get(f.actor, pin.resourceId))!.revision, userIds);
       const impact = await f.mod.dependencyImpact(f.actor, pin.kind, [pin.versionId], { organizationIds: [] });
       expect(impact).toMatchObject([
         { kind: "plugin", versionId: v2.id, reason: "organization", organizationIds: [f.scope.organizationId] },
@@ -132,6 +133,10 @@ test.skipIf(!testUrl)(
       const policy = await f.runtimeRequest("/policy", body);
       expect(await policy.json()).toMatchObject({ items: [{ reason: "dependency", allowed: false }] });
       expect((await f.runtimeRequest("/catalog/" + f.entry.id + "/versions/" + v2.id + "/download")).status).toBe(404);
+      await grant([], [f.workspace.userId]);
+      expect(await (await f.runtimeRequest("/policy", body)).json()).toMatchObject({ items: [{ allowed: true }] });
+      expect(await f.mod.dependencyImpact(f.actor, pin.kind, [pin.versionId], { organizationIds: [], userIds: [] }))
+        .toMatchObject([{ versionId: v2.id, userIds: [f.workspace.userId] }]);
       await grant([f.scope.organizationId]);
     }
     expect(await (await f.runtimeRequest("/policy", body)).json()).toMatchObject({
@@ -269,7 +274,7 @@ test.skipIf(!testUrl)(
     const v = await approve.json(),
       path = "/api/plugins/" + v.resourceId;
     expect(
-      (await owners.write(path, "/organizations", "PATCH", { organizationIds: [f.scope.organizationId] })).status,
+      (await owners.write(path, "/organizations", "PATCH", { organizationIds: [], userIds: [f.workspace.userId] })).status,
     ).toBe(200);
     expect((await owners.write(path, "/enabled", "PATCH", { enabled: true })).status).toBe(200);
     const items = [{ resourceId: v.resourceId, versionId: v.id }];
@@ -330,3 +335,46 @@ test.skipIf(!testUrl)(
   },
   30000,
 );
+
+test.skipIf(!testUrl)("personal plugin and Agent grants intersect the same user's current knowledge organization", async () => {
+  await using f = await catalogFixture();
+  await using owners = await pluginAgentFixture(f);
+  const { knowledge } = f.domains;
+  const resource = await knowledge.create(f.actor, { key: "library", name: "Library", definition: { fixture: true } });
+  const library = await knowledge.publishDraft(f.actor, resource.id, resource.revision);
+  const policy = await knowledge.setOrganizations(f.actor, resource.id, [f.scope.organizationId], resource.revision + 1);
+  const personal = { organizationIds: [], userIds: [f.workspace.userId] };
+  const agent = await (await owners.call("/api/agents", "POST", {
+    key: "library-agent", name: "Library Agent",
+    definition: { description: "Search", instructions: "Search", knowledge: [resource.id] },
+  })).json();
+  const agentPath = "/api/agents/" + agent.id;
+  const version = await (await owners.write(agentPath, "/publish", "POST")).json();
+  expect((await owners.write(agentPath, "/organizations", "PATCH", personal)).status).toBe(200);
+  const plugin = await (await owners.approve([{ kind: "agent", resourceId: agent.id, versionId: version.id }])).json();
+  const pluginPath = "/api/plugins/" + plugin.resourceId;
+  const check = await owners.write(pluginPath, "/grant-check", "POST", personal);
+  expect((await check.json()).dependencyWarnings).toEqual([expect.stringContaining("Library")]);
+  expect((await owners.write(pluginPath, "/organizations", "PATCH", personal)).status).toBe(200);
+  expect((await owners.write(pluginPath, "/enabled", "PATCH", { enabled: true })).status).toBe(200);
+  const exact = "/api/runtime/plugins/catalog/" + plugin.resourceId + "/versions/" + plugin.id;
+  expect((await owners.call(exact)).status).toBe(200);
+
+  const other = await enterpriseFixture(f.db);
+  const { token } = await (await f.request(f.identity.plugin, "/api/organizations/" + other.scope.organizationId + "/invitations", {
+    cookie: f.cookie, body: { email: f.subscriber, role: "member" },
+  })).json();
+  const { id: memberId } = await (await f.request(f.identity.plugin, "/api/invitations/accept", {
+    cookie: await f.signInMember(), body: { token },
+  })).json();
+  const second = { ...f.workspace, memberId, organizationId: other.scope.organizationId, workspaceId: crypto.randomUUID(), instanceId: crypto.randomUUID() };
+  owners.useWorkspace(second);
+  expect((await owners.call(exact)).status).toBe(404);
+  expect(await owners.agents.canUseKnowledge(second, version.id, library.id)).toBe(false);
+  const expanded = await knowledge.setOrganizations(f.actor, resource.id, policy.organizationIds, policy.revision, personal.userIds);
+  expect((await owners.call(exact)).status).toBe(200);
+  await knowledge.setOrganizations(f.actor, resource.id, expanded.organizationIds, expanded.revision, []);
+  expect((await owners.call(exact)).status).toBe(404);
+  owners.useWorkspace(f.workspace);
+  expect((await owners.call(exact)).status).toBe(200);
+}, 30_000);

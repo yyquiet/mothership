@@ -50,10 +50,15 @@ test.skipIf(!database)("Agent knowledge selection pins only the binding and requ
   expect(version.definition).toMatchObject({ knowledge: [library.version.id] });
   expect(library.version.definition).toEqual(expect.objectContaining({ instanceId: "local" }));
   const current = await f.fresh(entry.id);
-  expect((await f.call(`/api/agents/${entry.id}/organizations`, "PATCH", { revision: current.revision, organizationIds: [f.scope.organizationId] })).status).toBe(422);
+  const userId = (await f.identity.activeMember(f.scope.organizationId, f.scope.memberId))!.userId;
+  const grants = { revision: current.revision, organizationIds: [], userIds: [userId] };
+  expect((await (await f.call("/api/agents/" + entry.id + "/grant-check", "POST", grants)).json()).dependencyWarnings).toHaveLength(1);
+  expect((await f.call("/api/agents/" + entry.id + "/organizations", "PATCH", grants)).status).toBe(200);
+  expect(await f.agents.canUseKnowledge(f.scope, version.id, library.version.id)).toBe(false);
   expect((await f.knowledge.get(f.actor, library.entry.id))?.organizationIds).toEqual([]);
   await f.knowledge.setOrganizations(f.actor, library.entry.id, [f.scope.organizationId], library.entry.revision);
-  expect((await f.call(`/api/agents/${entry.id}/organizations`, "PATCH", { revision: current.revision, organizationIds: [f.scope.organizationId] })).status).toBe(200);
+  const impacts = await f.agents.dependencyImpact(f.actor, "knowledge", [library.version.id], { organizationIds: [] });
+  expect(impacts).toMatchObject([{ agentId: entry.id, userIds: [userId] }]);
   expect(await f.agents.canUseKnowledge(f.scope, version.id, library.version.id)).toBe(true);
   const other = await f.library();
   expect(await f.agents.canUseKnowledge(f.scope, version.id, other.version.id)).toBe(false);

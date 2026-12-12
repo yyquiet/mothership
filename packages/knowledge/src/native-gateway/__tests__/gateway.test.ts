@@ -2,9 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import postgres from "postgres";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
-import { eq } from "drizzle-orm";
+import { setUserRole, syncAuthorization } from "@mothership/authorization";
 import { createIdentityModule } from "@mothership/identity";
-import { platformAdmin } from "@mothership/identity/db";
 import { createKnowledgeNativeGateway } from "../index";
 
 const consoleOrigin = "http://localhost:3000";
@@ -64,6 +63,7 @@ describe.skipIf(!url)("native gateway with real identity sessions", () => {
     const isolated = new URL(url!); isolated.pathname = "/" + databaseName;
     client = postgres(isolated.href, { onnotice() {} }); db = drizzle(client);
     await migrate(db, { migrationsFolder: new URL("../../../../../app/drizzle/", import.meta.url).pathname });
+    await syncAuthorization(db);
     identity = createIdentityModule({ db, baseURL: consoleOrigin, secret: "native-gate-test-identity-long-secret" });
     userId = await identity.bootstrapAdmin({ email: "native-gate@example.test", name: "Native administrator", password });
     await identity.bootstrapAdmin({ email: "native-owner@example.test", name: "Owner", password });
@@ -99,10 +99,10 @@ describe.skipIf(!url)("native gateway with real identity sessions", () => {
   });
 
   test("downgraded administrators immediately lose native access with old cookies while service calls remain admitted", async () => {
-    await db.delete(platformAdmin).where(eq(platformAdmin.userId, userId));
+    await setUserRole(db, userId, null);
     expect((await authorize()).status).toBe(403);
     expect((await authorize({ "X-API-Key": serviceKey, Cookie: "", "X-Mothership-Native-Method": "POST" })).status).toBe(204);
-    await db.insert(platformAdmin).values({ userId });
+    await setUserRole(db, userId, "platform_admin");
   });
 
   test("suspension and sign-out invalidate old cookies at the native access boundary", async () => {
@@ -187,9 +187,9 @@ describe.skipIf(!url)("native gateway with real identity sessions", () => {
         "X-Mothership-Native-Origin": browserOrigin, "X-Mothership-Native-Method": "GET" } })).status).toBe(403);
       expect(forwarded).toBe(beforeWrites);
       expect((await send("/api/v1/knowledge-bases", { method: "POST", body: "machine", headers: { "X-API-Key": serviceKey } })).status).toBe(200);
-      await db.delete(platformAdmin).where(eq(platformAdmin.userId, userId));
+      await setUserRole(db, userId, null);
       expect((await send("/api/v1/auth/me", { headers: { Cookie: cookie } })).status).toBe(403);
-      await db.insert(platformAdmin).values({ userId });
+      await setUserRole(db, userId, "platform_admin");
       authServer.stop(true);
       expect((await send("/api/v1/auth/me", { headers: { Cookie: cookie } })).status).toBe(500);
     } finally {

@@ -18,6 +18,6 @@ test.skipIf(!database)("reserving an external metadata edit invalidates stale po
   expect(result.enabled).toBe(entry.enabled);
   expect(result.draft?.definition).toEqual({ knowledgeBaseId: "native-library" });
   await expect(store.setOrganizations(actor, entry.id, null, entry.revision)).rejects.toThrow("revision changed");
-  await expect(store.recordExternalChange({ ...actor, platformAdmin: false }, entry.id, result.revision)).rejects.toThrow("administrator");
+  await expect(store.recordExternalChange({ ...actor, platformAdmin: false, permissions: {} }, entry.id, result.revision)).rejects.toMatchObject({ status: 403 });
   expect((await store.history(actor, entry.id)).at(0)).toMatchObject({ operation: "sourceUpdate", details: { actorEmail: actor.email } });
 });

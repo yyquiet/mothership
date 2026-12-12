@@ -48,15 +48,10 @@ export const organization = pgTable("organizations", {
   id: uuid().primaryKey().defaultRandom(), name: text().notNull(), active: boolean().notNull().default(true),
   createdAt: createdAt(),
 });
-export const platformAdmin = pgTable("platform_admins", {
-  id: uuid().primaryKey().defaultRandom(),
-  userId: text("user_id").unique().notNull().references(() => user.id),
-});
 export const member = pgTable("members", {
   id: uuid().primaryKey().defaultRandom(),
   organizationId: uuid("organization_id").notNull().references(() => organization.id),
   userId: text("user_id").notNull().references(() => user.id),
-  role: text({ enum: ["admin", "member"] }).notNull(),
   active: boolean().notNull().default(true), createdAt: createdAt(),
   removedAt: timestamp("removed_at", { withTimezone: true }),
   generation: uuid().notNull().defaultRandom(),
@@ -64,7 +59,7 @@ export const member = pgTable("members", {
 export const invitation = pgTable("invitations", {
   id: uuid().primaryKey().defaultRandom(),
   organizationId: uuid("organization_id").references(() => organization.id),
-  email: text().notNull(), role: text({ enum: ["admin", "member"] }),
+  email: text().notNull(), role: text(),
   inviterId: text("inviter_id").references(() => user.id, { onDelete: "set null" }),
   requiresRegistration: boolean("requires_registration"),
   tokenHash: text("token_hash").notNull().unique(),
@@ -74,7 +69,7 @@ export const invitation = pgTable("invitations", {
   createdAt: createdAt(),
 }, (table) => [check("invitations_organization_role_check", sql`
   (${table.organizationId} is null and ${table.role} is null) or
-  (${table.organizationId} is not null and ${table.role} is not null and ${table.role} in ('admin', 'member'))
+  (${table.organizationId} is not null and ${table.role} is not null)
 `)]);
 
 /** Better Auth client metadata. The configured client secret remains in server configuration. */

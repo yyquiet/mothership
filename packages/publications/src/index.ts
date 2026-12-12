@@ -7,13 +7,13 @@ import type { SystemResourceKind } from "../contracts";
 import { createSystemPublicationRoutes, type SystemPublicationPresentation } from "./routes/system";
 import { createSystemPublicationService, type SystemPublicationDependencies, type SystemPublicationHooks } from "./services/system";
 
-export { organizationImpact } from "./services/impact";
+export { hasGrantGap, organizationImpact, type PublicationScope } from "./services/impact";
 export { guardedUpstream } from "./adapters/upstream";
 export { uuid } from "./routes/publications";
 export { PublicationError } from "./types";
 export type { Audience, DefinitionContext, PublicationDependencies, ResourceAccess, ResourceScope } from "./types";
 export { createSystemPublicationRoutes } from "./routes/system";
-export { requireSystemPublicationAdmin } from "./services/system";
+export { requirePublicationPermission } from "./services/system";
 export { systemPublicationTransaction } from "./repositories/system";
 export type { SystemPublicationContext, SystemPublicationAfterDeleteContext, SystemPublicationDependencies, SystemPublicationHooks } from "./services/system";
 

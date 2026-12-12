@@ -19,6 +19,8 @@ test.skipIf(!database)("migration keeps identities and definitions, narrows audi
     for (const table of ["enterprise_resources", "resource_versions", "publication_events", "system_resources", "system_resource_versions", "system_publication_events"]) {
       await tx`create temporary table ${tx(table)} (like public.${tx(table)} including all) on commit drop`;
     }
+    // Replay the 0013 backfill against its own schema, before the ACL migration dropped this column.
+    await tx`alter table system_resources add column organization_ids jsonb default '[]'::jsonb`;
     await tx`insert into enterprise_resources (id, organization_id, kind, key, name, audience) values
       (${skill}, ${own}, 'skill', 'shared', 'Original', null),
       (${collision}, ${other}, 'skill', 'shared', 'Duplicate', '["member-only"]'),

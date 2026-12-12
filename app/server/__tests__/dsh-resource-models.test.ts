@@ -1,3 +1,4 @@
+import { replaceGrants } from "@mothership/authorization/acl";
 import { afterAll, expect, test } from "bun:test";
 import { createModelsModule, type ModelDefinition } from "@mothership/models";
 import { createPublications } from "@mothership/publications";
@@ -18,12 +19,15 @@ test.skipIf(!database)("workspace models expose serving capabilities, retain zer
   const serving = { protocol: "openai" as const, baseURL: "https://private.provider.test/v1", model: "provider-model",
     contextWindow: 128000, supportsImages: false, supportsTools: true, inputCostPerMillion: 2, outputCostPerMillion: 8 };
   const draft = { ...serving, contextWindow: 64000, inputCostPerMillion: 100 };
-  const [active] = await isolated.db.insert(gatewayModel).values([
+  const [active, other, disabled] = await isolated.db.insert(gatewayModel).values([
     { name: "Available", alias: "available", config: draft, apiKey: "candidate-private", activeConfig: serving, activeApiKey: "serving-private",
-      enabled: true, activeRevision: 2, organizationIds: [fixture.scope.organizationId] },
-    { name: "Other organization", alias: "other", config: serving, apiKey: "private", activeConfig: serving, enabled: true, organizationIds: [crypto.randomUUID()] },
-    { name: "Disabled", alias: "disabled", config: serving, apiKey: "private", activeConfig: serving, enabled: false, organizationIds: null },
+      enabled: true, activeRevision: 2 },
+    { name: "Other organization", alias: "other", config: serving, apiKey: "private", activeConfig: serving, enabled: true },
+    { name: "Disabled", alias: "disabled", config: serving, apiKey: "private", activeConfig: serving, enabled: false },
   ]).returning();
+  await replaceGrants(isolated.db, "model", active!.id, { organizationIds: [fixture.scope.organizationId], userIds: [] });
+  await replaceGrants(isolated.db, "model", other!.id, { organizationIds: [crypto.randomUUID()], userIds: [] });
+  await replaceGrants(isolated.db, "model", disabled!.id, { organizationIds: null, userIds: [] });
   const models = createModelsModule({ db: isolated.db, identity: fixture.identity, access: async () => null, gateway: null,
     management: { secret: "dsh-resource-test-secret", directory: fixture.identity.directory, runtimeReference: () => null, runtimeScope: async () => null } });
   const catalog = await models.workspaceCatalog(fixture.scope);

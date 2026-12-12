@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Actor } from "@mothership/identity";
-import { createSystemPublications, PublicationError, requireSystemPublicationAdmin, type ResourceScope } from "@mothership/publications";
+import { createSystemPublications, PublicationError, requirePublicationPermission, type ResourceScope } from "@mothership/publications";
 import type { OrganizationIds, SystemResourceEntry, SystemPublication } from "@mothership/publications/contracts";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { KnowledgeBinding, KnowledgeEntry, KnowledgeServiceStatus, KnowledgeSource } from "../../contracts";
@@ -23,12 +23,12 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     const value = entry.versions.find(v => v.id === entry.currentVersionId)?.definition ?? entry.draft?.definition;
     if (!value) throw new KnowledgeError(409, "Knowledge association is incomplete"); return value;
   };
-  const store = createSystemPublications<KnowledgeBinding>({ ...deps, kind: "knowledge", prepareDraft(value) {
+  const store = createSystemPublications<KnowledgeBinding>({ ...deps, kind: "knowledge", initiallyDisabled: true, prepareDraft(value) {
     if (!deps.config || value.instanceId !== deps.config.instanceId || !value.knowledgeBaseId) throw new KnowledgeError(422, "Invalid knowledge binding");
     return { instanceId: value.instanceId, knowledgeBaseId: value.knowledgeBaseId };
   } });
   const get = async (actor: Actor, id: string, revision?: number) => {
-    requireSystemPublicationAdmin(actor); const entry = await store.get(actor, id);
+    const entry = await store.get(actor, id);
     if (!entry) throw new PublicationError(404, "Knowledge association not found");
     if (revision !== undefined && revision !== entry.revision) throw new PublicationError(409, "Resource revision changed; reload and retry"); return entry;
   };
@@ -90,7 +90,11 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     await repo.attach(row.id, entry.id); return entry;
   });
   const start = async (actor: Actor, requestId: string, kind: string, input: unknown, resourceId?: string, targetId?: string) => {
-    requireSystemPublicationAdmin(actor);
+    requirePublicationPermission(actor, "knowledge.write");
+    if (kind === "associate" || kind === "create") {
+      requirePublicationPermission(actor, "knowledge.read");
+      requirePublicationPermission(actor, "knowledge.publish");
+    }
     return repo.claim({ id: requestId, actorId: actor.userId, kind, fingerprint: hash(input), resourceId, targetId });
   };
   const complete = async (operation: KnowledgeOperation, patch: { upstreamId?: string; resourceId?: string } = {}) => {
@@ -166,6 +170,7 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     upstreamId: operation.upstreamId ?? undefined, status: operation.status, updatedAt: operation.updatedAt.toISOString() });
   /** Manual recovery checks the current association, exact task generation and native terminal state before changing access. */
   const resolveOperation = (actor: Actor, id: string, operationId: string, input: { revision: number; decision: "verified" | "abandon"; upstreamId?: string }) => withBinding(actor, id, async state => {
+    requirePublicationPermission(actor, "knowledge.write");
     await get(actor, id, input.revision);
     const operation = await repo.operation(operationId);
     if (!operation || operation.resourceId !== id) throw new KnowledgeError(404, "Operation not found");
@@ -239,10 +244,11 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     async entry(actor: Actor, id: string) { return present(await get(actor, id)); },
     /** Administrative impact uses persisted policy even while content is unavailable or under maintenance. */
     async grantScope(actor: Actor, versionId: string, connection?: PostgresJsDatabase) {
-      return (await store.list(actor, connection)).find(entry => entry.versions.some(version => version.id === versionId))?.organizationIds;
+      const entry = (await store.list(actor, connection)).find(entry => entry.versions.some(version => version.id === versionId));
+      return entry && { organizationIds: entry.organizationIds, userIds: entry.userIds };
     },
     async catalog(actor: Actor) {
-      requireSystemPublicationAdmin(actor); const rows = await configured().catalog(), links = await repo.bindings();
+      requirePublicationPermission(actor, "knowledge.read"); const rows = await configured().catalog(), links = await repo.bindings();
       return rows.map(row => ({ ...row, linkedResourceId: links.find(link => link.instanceId === deps.config?.instanceId && link.knowledgeBaseId === row.id)?.resourceId ?? undefined }));
     },
     async associate(actor: Actor, input: { knowledgeBaseId: string; requestId: string }) {
@@ -271,6 +277,7 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       } catch (error) { await repo.updateOperation(operation.id, { status: nativeId ? "created" : "unknown" }); throw error; }
     },
     async patch(actor: Actor, id: string, input: { revision: number; baseline: { name: string; description: string }; name?: string; description?: string }) {
+      requirePublicationPermission(actor, "knowledge.write");
       return withBinding(actor, id, async state => {
         await get(actor, id, input.revision);
         if (state.row.maintenance || await repo.hasUnfinished(id)) throw new KnowledgeError(409, "Knowledge base is under maintenance", "maintenance");
@@ -282,33 +289,38 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
         return present(await get(actor, id));
       });
     },
-    async setOrganizations(actor: Actor, id: string, ids: string[] | null, revision: number) {
+    async setOrganizations(actor: Actor, id: string, ids: string[] | null, revision: number, userIds?: string[]) {
+      requirePublicationPermission(actor, "knowledge.grant");
       const entry = await get(actor, id, revision);
-      const addsAccess = entry.organizationIds !== null && (ids === null || ids.some(value => !entry.organizationIds!.includes(value)));
+      const existingUsers = new Set(entry.userIds);
+      const addsAccess = (entry.organizationIds !== null && (ids === null || ids.some(value => !entry.organizationIds!.includes(value)))) ||
+        userIds?.some(value => !existingUsers.has(value));
       if (addsAccess) { const state = await local(actor, id); if (state.row.maintenance) throw new KnowledgeError(409, "Knowledge base is under maintenance"); if (!(await configured().library(state.value.knowledgeBaseId)).supported) throw new KnowledgeError(422, "Unsupported knowledge-base type"); }
-      return present(await store.setOrganizations(actor, id, ids, revision));
+      return present(await store.setOrganizations(actor, id, ids, revision, userIds));
     },
     async setEnabled(actor: Actor, id: string, enabled: boolean, revision: number) {
+      requirePublicationPermission(actor, "knowledge.enable");
       if (enabled) { const state = await local(actor, id); if (state.row.maintenance) throw new KnowledgeError(409, "Knowledge base is under maintenance"); if (!(await configured().library(state.value.knowledgeBaseId)).supported) throw new KnowledgeError(422, "Unsupported knowledge-base type"); }
       return present(await store.setEnabled(actor, id, enabled, revision));
     },
     async remove(actor: Actor, id: string, revision: number) {
+      requirePublicationPermission(actor, "knowledge.write");
       return withBinding(actor, id, async state => {
         if (state.row.maintenance || await repo.hasUnfinished(id)) throw new KnowledgeError(409, "Knowledge base has unfinished operations; revoke access or resolve them before unlinking", "operation_unfinished");
         const result = await store.remove(actor, id, revision); await repo.remove(id); return result;
       }, false);
     },
     async native(actor: Actor, id?: string) {
-      requireSystemPublicationAdmin(actor); configured(); const value = id ? binding(await get(actor, id)) : undefined;
+      requirePublicationPermission(actor, "knowledge.native"); configured(); const value = id ? binding(await get(actor, id)) : undefined;
       if (value) await configured().library(value.knowledgeBaseId);
       if (deps.nativeLaunch && await configured().sso().catch(() => false)) return deps.nativeLaunch(actor, value);
       const target = new URL("/platform/knowledge-bases" + (value ? "/" + encodeURIComponent(value.knowledgeBaseId) : ""), deps.config!.frontendURL);
       return { url: target.href };
     },
     async references(actor: Actor, id: string) { const entry = await get(actor, id); return await deps.dependencyReferences?.(actor, entry.versions.map(v => v.id)) ?? []; },
-    async impact(actor: Actor, id: string, organizationIds: OrganizationIds, revision: number) {
+    async impact(actor: Actor, id: string, organizationIds: OrganizationIds, revision: number, userIds?: string[]) {
       const entry = await get(actor, id, revision);
-      return await deps.dependencyImpact?.(actor, "knowledge", entry.versions.map(v => v.id), { organizationIds }) ?? [];
+      return await deps.dependencyImpact?.(actor, "knowledge", entry.versions.map(v => v.id), { organizationIds, ...(userIds && { userIds }) }) ?? [];
     },
     async history(actor: Actor, id: string) { await get(actor, id); return store.history(actor, id); },
     async documents(actor: Actor, id: string, options: { page?: number; pageSize?: number; query?: string; status?: string }) { const state = await local(actor, id); await reconcile(); return configured().documents(state.value.knowledgeBaseId, options); },

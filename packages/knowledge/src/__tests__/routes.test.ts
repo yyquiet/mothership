@@ -1,10 +1,11 @@
+import { knowledgePermissions } from "./permissions";
 import { expect, test } from "bun:test";
 import { createKnowledgeRoutes } from "../routes/knowledge";
 import type { KnowledgeDependencies } from "../types";
 import type { createKnowledgeService } from "../services/knowledge";
 import type { createKnowledgeRuntime } from "../services/runtime";
 function plugin(consoleOrigin?: string) {
-  const deps = { consoleOrigin, identity: { actor: async () => ({ userId: "admin", email: "admin@example.test", platformAdmin: true }) } } as unknown as KnowledgeDependencies;
+  const deps = { consoleOrigin, identity: { actor: async () => ({ userId: "admin", email: "admin@example.test", platformAdmin: true, permissions: knowledgePermissions }) } } as unknown as KnowledgeDependencies;
   return createKnowledgeRoutes(deps, { native: async () => ({ url: "https://native.example/platform/knowledge-bases" }) } as unknown as ReturnType<typeof createKnowledgeService>, {} as ReturnType<typeof createKnowledgeRuntime>);
 }
 test("management write trusts only the explicitly configured console origin across an internal API proxy", async () => {

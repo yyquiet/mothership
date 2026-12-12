@@ -1,7 +1,7 @@
 import { Elysia, t } from "elysia";
 import { z } from "zod";
 import { IdentityError } from "@mothership/identity";
-import { PublicationError, requireSystemPublicationAdmin, uuid } from "@mothership/publications";
+import { PublicationError, requirePublicationPermission, uuid } from "@mothership/publications";
 import { KnowledgeError, type KnowledgeDependencies } from "../types";
 import type { createKnowledgeService } from "../services/knowledge";
 import type { createKnowledgeRuntime } from "../services/runtime";
@@ -13,7 +13,7 @@ const schemas = {
   create: z.strictObject({ name: z.string().trim().min(1).max(120), description: z.string().max(4000).optional(), templateId: nativeId.optional(), requestId }),
   associate: z.strictObject({ knowledgeBaseId: nativeId, requestId }),
   patch: z.strictObject({ revision, baseline: z.strictObject({ name: z.string(), description: z.string() }), name: z.string().trim().min(1).max(120).optional(), description: z.string().max(4000).optional() }).refine(value => value.name !== undefined || value.description !== undefined),
-  organizations: z.strictObject({ revision, organizationIds: z.array(z.uuid()).max(10_000).nullable() }),
+  organizations: z.strictObject({ revision, organizationIds: z.array(z.uuid()).max(10_000).nullable(), userIds: z.array(z.string().min(1).max(256)).max(10_000).optional() }),
   enabled: z.strictObject({ revision, enabled: z.boolean() }), revision: z.strictObject({ revision }), request: z.strictObject({ requestId }),
   text: z.strictObject(textInput), url: z.strictObject({ requestId, url: z.url().max(2048).refine(value => ["http:", "https:"].includes(new URL(value).protocol)) }),
   textUpdate: z.strictObject({ ...textInput, stamp: z.string().min(1).max(4096) }),
@@ -34,7 +34,7 @@ export function createKnowledgeRoutes(deps: KnowledgeDependencies, service: Retu
       const origin = request.headers.get("Origin");
       if (!origin || origin !== (deps.consoleOrigin ?? new URL(request.url).origin)) throw new KnowledgeError(403, "Trusted origin required");
     }
-    const current = await deps.identity.actor(request.headers); if (!current) throw new KnowledgeError(401, "Sign in required"); requireSystemPublicationAdmin(current); return current;
+    const current = await deps.identity.actor(request.headers); if (!current) throw new KnowledgeError(401, "Sign in required"); requirePublicationPermission(current, "knowledge.read"); return current;
   };
   const fileInput = async (request: Request) => {
     if (Number(request.headers.get("Content-Length")) > 50 * 1024 * 1024) throw new KnowledgeError(413, "File is too large");
@@ -57,12 +57,12 @@ export function createKnowledgeRoutes(deps: KnowledgeDependencies, service: Retu
     .post(root + "/native", async ({ request }) => service.native(await actor(request)), { parse: "none" })
     .get(root + "/:id", async ({ request, params: { id } }) => service.entry(await actor(request), id), { params })
     .patch(root + "/:id", async ({ request, params: { id } }) => service.patch(await actor(request), id, await input(request, schemas.patch)), { params, parse: "none" })
-    .put(root + "/:id/organizations", async ({ request, params: { id } }) => { const admin = await actor(request), body = await input(request, schemas.organizations); return service.setOrganizations(admin, id, body.organizationIds, body.revision); }, { params, parse: "none" })
+    .put(root + "/:id/organizations", async ({ request, params: { id } }) => { const admin = await actor(request), body = await input(request, schemas.organizations); return service.setOrganizations(admin, id, body.organizationIds, body.revision, body.userIds); }, { params, parse: "none" })
     .put(root + "/:id/enabled", async ({ request, params: { id } }) => { const admin = await actor(request), body = await input(request, schemas.enabled); return service.setEnabled(admin, id, body.enabled, body.revision); }, { params, parse: "none" })
     .delete(root + "/:id", async ({ request, params: { id } }) => service.remove(await actor(request), id, (await input(request, schemas.revision)).revision), { params, parse: "none" })
     .post(root + "/:id/native", async ({ request, params: { id } }) => service.native(await actor(request), id), { params, parse: "none" })
     .get(root + "/:id/references", async ({ request, params: { id } }) => service.references(await actor(request), id), { params })
-    .post(root + "/:id/impact", async ({ request, params: { id } }) => { const admin = await actor(request), body = await input(request, schemas.organizations); return service.impact(admin, id, body.organizationIds, body.revision); }, { params, parse: "none" })
+    .post(root + "/:id/impact", async ({ request, params: { id } }) => { const admin = await actor(request), body = await input(request, schemas.organizations); return service.impact(admin, id, body.organizationIds, body.revision, body.userIds); }, { params, parse: "none" })
     .get(root + "/:id/events", async ({ request, params: { id } }) => service.history(await actor(request), id), { params })
     .get(root + "/:id/operations", async ({ request, params: { id } }) => service.operations(await actor(request), id), { params })
     .post(root + "/:id/operations/:operationId/resolve", async ({ request, params: { id, operationId } }) => service.resolveOperation(await actor(request), id, operationId, await input(request, schemas.resolve)), { params: t.Object({ id: uuid, operationId: uuid }), parse: "none" })

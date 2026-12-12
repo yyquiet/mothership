@@ -1,0 +1,39 @@
+roles:
+  - key: platform_admin
+    name: 系统管理员
+    scope: platform
+    permissions:
+      - { key: "*", scope: all }
+  - key: admin
+    name: 组织管理员
+    scope: organization
+    permissions:
+      - { key: organization.read, scope: organization }
+      - { key: member.*, scope: organization }
+      - { key: invitation.*, scope: organization }
+      - { key: catalog.*, scope: organization }
+      - { key: workspace.*, scope: organization }
+      - { key: workbench.manage, scope: self }
+      - { key: model.catalog, scope: organization }
+      - { key: model.use, scope: organization }
+      - { key: skill.use, scope: organization }
+      - { key: agent.use, scope: organization }
+      - { key: mcp.use, scope: organization }
+      - { key: knowledge.use, scope: organization }
+      - { key: plugin.use, scope: organization }
+      - { key: plugin.submit, scope: organization }
+  - key: member
+    name: 普通成员
+    scope: organization
+    permissions:
+      - { key: workspace.read, scope: self }
+      - { key: workspace.start, scope: self }
+      - { key: workspace.open, scope: self }
+      - { key: workbench.manage, scope: self }
+      - { key: model.use, scope: organization }
+      - { key: skill.use, scope: organization }
+      - { key: agent.use, scope: organization }
+      - { key: mcp.use, scope: organization }
+      - { key: knowledge.use, scope: organization }
+      - { key: plugin.use, scope: organization }
+      - { key: plugin.submit, scope: organization }

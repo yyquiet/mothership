@@ -15,6 +15,7 @@ export type SystemResource<Stamp = string> = {
   name: string;
   enabled: boolean;
   organizationIds: OrganizationIds;
+  userIds?: string[];
   revision: number;
   currentVersionId: string | null;
   updatedAt: Stamp;
@@ -54,6 +55,7 @@ export type SystemPublicationOperation = "create" | "saveDraft" | "copyDraft" | 
 export type SystemPublicationEventDetails = {
   actorEmail: string;
   organizationIds?: OrganizationIds;
+  userIds?: string[];
   enabled?: boolean;
   versionNumber?: number;
   draftRevision?: number;
@@ -73,6 +75,7 @@ export type SystemPublicationEvent<Stamp = string> = {
 /** Proposed access change used to preview references before a resource is changed. */
 export type ResourceImpactProposal = {
   organizationIds?: OrganizationIds;
+  userIds?: string[];
   enabled?: boolean;
   withdrawnVersionId?: string;
 };
@@ -92,12 +95,13 @@ type ReferenceFields = AgentReferenceFields | PluginReferenceFields;
 export type ResourceDependencyImpact = ReferenceFields & {
   dependencyVersionIds: string[];
   organizationIds: OrganizationIds;
+  userIds?: string[];
   reason: "organization" | "disabled" | "withdrawn";
   futureOrganizations?: boolean;
 };
 
 /** Fixed references include drafts, immutable releases and ungranted resources, independently of policy-change impact. */
-export type ResourceReference = ReferenceFields & { organizationIds: OrganizationIds; dependencyVersionIds?: string[] };
+export type ResourceReference = ReferenceFields & { organizationIds: OrganizationIds; userIds?: string[]; dependencyVersionIds?: string[] };
 
 /** Supplies a stable list key and a human-facing reference label without changing existing Agent DTOs. */
 export function referenceLabel(reference: ResourceReference) {

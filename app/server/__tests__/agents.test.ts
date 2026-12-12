@@ -91,34 +91,41 @@ test.skipIf(!database)("editing instructions leaves pins in place and only an ex
   expect((await publish(refreshed)).definition.skills).toEqual([next.id]);
 });
 
-test.skipIf(!database)("publishing checks the candidate and grants check every active historical pin", async () => {
+test.skipIf(!database)("grant and publish previews warn about audience gaps, while exact runtime pins remain enforced", async () => {
   const { actor, agents, skills, skill, remote, mcp, create, fresh, save, publish, grant, call, scope } = await setup();
   const guide = await skill();
   const service = await remote();
   const initial = await create({ ...fields, skills: [guide.entry.id], mcp: [service.entry.id] });
   const old = await publish(initial);
   let entry = await fresh(initial.id);
-  expect((await grant(entry, [scope.organizationId])).status).toBe(422);
+  const preview = await call("/" + entry.id + "/grant-check", "POST", { revision: entry.revision, organizationIds: [scope.organizationId] });
+  expect((await preview.json()).dependencyWarnings).toHaveLength(2);
+  expect((await grant(entry, [scope.organizationId])).status).toBe(200);
+  expect(await agents.canUseMcp(scope, old.id, service.version.id)).toBe(false);
   expect((await skills.get(actor, guide.entry.id))?.organizationIds).toEqual([]);
   expect((await mcp.get(actor, service.entry.id))?.organizationIds).toEqual([]);
   await skills.setOrganizations(actor, guide.entry.id, [scope.organizationId], guide.entry.revision);
   await mcp.setOrganizations(actor, service.entry.id, null, service.entry.revision);
-  expect((await grant(entry, null)).status).toBe(422);
-  expect((await grant(entry, [scope.organizationId])).status).toBe(200);
+  expect((await grant(await fresh(entry.id), null)).status).toBe(200);
+  expect((await grant(await fresh(entry.id), [scope.organizationId])).status).toBe(200);
   expect(await agents.canUseMcp(scope, old.id, service.version.id)).toBe(true);
 
   const unrelated = await remote();
   const newer = await save(await fresh(entry.id), { ...fields, mcp: [unrelated.entry.id] });
-  expect((await call(`/${entry.id}/publish`, "POST", { revision: newer.revision })).status).toBe(422);
-  await mcp.setOrganizations(actor, unrelated.entry.id, null, unrelated.entry.revision);
+  const check = await (await call("/" + entry.id + "/publish-check")).json();
+  expect(check.issues).toEqual([]);
+  expect(check.dependencyWarnings).toHaveLength(1);
   const next = await publish(newer);
+  expect(await agents.canUseMcp(scope, next.id, unrelated.version.id)).toBe(false);
+  await mcp.setOrganizations(actor, unrelated.entry.id, null, unrelated.entry.revision);
   expect(await agents.canUseMcp(scope, next.id, service.version.id)).toBe(false);
   expect(await agents.canUseMcp(scope, next.id, unrelated.version.id)).toBe(true);
   const currentGuide = (await skills.get(actor, guide.entry.id))!;
   await skills.setOrganizations(actor, guide.entry.id, [], currentGuide.revision);
   expect(await agents.canUseMcp(scope, old.id, service.version.id)).toBe(false);
   entry = await fresh(entry.id);
-  expect((await grant(entry, [scope.organizationId])).status).toBe(422);
+  expect((await grant(entry, [scope.organizationId])).status).toBe(200);
+  entry = await fresh(entry.id);
   expect((await call(`/${entry.id}/versions/${old.id}`, "DELETE", { revision: entry.revision })).status).toBe(200);
   expect((await grant(await fresh(entry.id), [scope.organizationId])).status).toBe(200);
 });

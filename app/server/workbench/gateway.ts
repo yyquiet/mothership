@@ -268,7 +268,7 @@ export function createWorkbench(options: {
       if (connection) {
         const lockMemberSession = identity.lockWorkbenchMemberSession ?? options.plugins?.lockMemberSession;
         if (!session.login || !lockMemberSession) return false;
-        const loginExpiry = await lockMemberSession(connection, session.login, binding);
+        const loginExpiry = await lockMemberSession(connection, session.login, binding, session.localBinding ? "workbench.manage" : "workspace.open");
         if (!loginExpiry) return false;
         if (session.localBinding) {
           const active = session.localBinding;

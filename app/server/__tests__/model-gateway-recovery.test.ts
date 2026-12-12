@@ -1,3 +1,4 @@
+import { replaceGrants } from "@mothership/authorization/acl";
 import { afterAll, expect, test } from "bun:test";
 import { createModelsModule } from "@mothership/models";
 import { gatewayAccount, gatewayCredential, gatewayModel } from "../../../packages/models/db/schema";
@@ -20,6 +21,7 @@ test.skipIf(!database)("an uncertain key update is retried even after the desire
     inputCostPerMillion: 1, outputCostPerMillion: 2, supportsTools: false, supportsImages: false };
   const [model] = await database.db.insert(gatewayModel).values({ name: "Recovery model", alias: "recovery-" + crypto.randomUUID(),
     config, activeConfig: config, apiKey: "not-used-in-this-test", enabled: true, activeRevision: 1 }).returning();
+  await replaceGrants(database!.db, "model", model!.id, { organizationIds: null, userIds: [] });
   let failUpdates = false, keyUpdates = 0;
   const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
@@ -41,10 +43,10 @@ test.skipIf(!database)("an uncertain key update is retried even after the desire
     await models.runtime!(fixture.scope, new Request("http://localhost/runtime"));
     failUpdates = true;
     expect((await fixture.request(app, `/api/model-gateway/models/${model!.id}`, { method: "PATCH", cookie: fixture.cookie,
-      body: { organizationIds: [other.id] } })).status).toBe(503);
+      body: { organizationIds: [other.id], grantRevision: model!.grantRevision } })).status).toBe(503);
     failUpdates = false;
     const recovered = await fixture.request(app, `/api/model-gateway/models/${model!.id}`, { method: "PATCH", cookie: fixture.cookie,
-      body: { organizationIds: null } });
+      body: { organizationIds: null, grantRevision: model!.grantRevision + 1 } });
     expect(recovered.status).toBe(200);
     expect(keyUpdates).toBe(2);
     expect(await recovered.json()).toMatchObject({ lastError: null, organizationIds: null });

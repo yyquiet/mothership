@@ -9,6 +9,7 @@
     "./contracts": "./contracts.ts"
   },
   "dependencies": {
+    "@mothership/authorization": "workspace:*",
     "@mothership/identity": "workspace:*",
     "@mothership/publications": "workspace:*",
     "@mothership/ui": "workspace:*",

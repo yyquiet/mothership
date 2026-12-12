@@ -1,3 +1,4 @@
+import { syncAuthorization } from "@mothership/authorization";
 import { createIdentityModule } from "@mothership/identity";
 import { openDatabase } from "./database";
 
@@ -7,6 +8,7 @@ if (!DATABASE_URL || !BETTER_AUTH_SECRET || !MOTHERSHIP_URL || !ADMIN_EMAIL || !
 }
 const { db, client } = openDatabase(DATABASE_URL);
 try {
+  await syncAuthorization(db);
   const identity = createIdentityModule({ db, secret: BETTER_AUTH_SECRET, baseURL: MOTHERSHIP_URL });
   await identity.bootstrapAdmin({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD, name: "Platform administrator" });
   console.info("Platform administrator is ready.");

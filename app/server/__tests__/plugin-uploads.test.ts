@@ -14,14 +14,6 @@ import { withRustfs } from "./rustfs-fixture";
 
 const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;
 const uuid = () => crypto.randomUUID();
-const identity = {
-  userId: "author",
-  memberId: uuid(),
-  workspaceId: uuid(),
-  organizationId: uuid(),
-  instanceId: uuid(),
-};
-const context = { identity, verify: async () => true, issueProof: () => uuid() };
 test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
   "real PG and RustFS freeze one authorized submission, recover committed bytes and reject changed bindings",
   async () => {
@@ -31,6 +23,13 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
       await using catalog = await temporaryDatabase(url!, admin);
       const db = catalog.db;
       const accounts = await enterpriseFixture(db);
+      const workspace = async (fixture: typeof accounts) => ({
+        ...fixture.scope, userId: (await fixture.identity.directory.member(fixture.scope))!.userId,
+        workspaceId: uuid(), instanceId: uuid(),
+      });
+      const identity = await workspace(accounts);
+      const context = { identity, verify: async () => true, issueProof: () => uuid() };
+      const other = { ...context, identity: await workspace(await enterpriseFixture(db)) };
       await withRustfs(async (fixture) => {
         expect((await fixture.runInit()).code).toBe(0);
         const store = createS3ObjectStore(await fixture.appConfig());
@@ -111,7 +110,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           const lost = await (await intent({ idempotencyKey: lostKey })).json();
           expect(await (await intent({ idempotencyKey: lostKey })).json()).toMatchObject({ id: lost.id, token: null });
           expect(await (await browser("upload-intents/" + lost.id, "GET")).json()).toMatchObject({ claimed: false });
-          expect((await abandon(lost.id, { ...context, identity: { ...identity, userId: "other" } })).status).toBe(404);
+          expect((await abandon(lost.id, other)).status).toBe(404);
           expect(await (await abandon(lost.id)).json()).toMatchObject({ status: "invalid", claimed: false });
           expect((await abandon(lost.id)).status).toBe(200);
           expect((await send(lost.id, lost.token)).status).toBe(409);
@@ -154,7 +153,7 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           const frozen = await repeated[0]!.json();
           expect(frozen).toMatchObject({
             artifactId: id,
-            authorId: "author",
+            authorId: identity.userId,
             name: input.name,
             notes: input.notes,
             status: "pending",
@@ -165,7 +164,6 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           expect((await abandon(id)).status).toBe(409);
           expect(await pluginTestState(db).submissions()).toHaveLength(1);
           expect((await pluginTestState(db).artifacts(id))[0]!.status).toBe("ready");
-          const other = { ...context, identity: { ...identity, userId: "other" } };
           expect(await (await browser("submissions", "GET", undefined, other)).json()).toEqual([]);
           const parallelInput = { ...input, idempotencyKey: uuid() };
           const pair = await Promise.all(

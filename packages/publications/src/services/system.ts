@@ -1,4 +1,6 @@
-import { IdentityError, type Actor, type createIdentityModule } from "@mothership/identity";
+import { can } from "@mothership/authorization";
+import { grantScope, replaceGrants } from "@mothership/authorization/acl";
+import { assertGrantOrganizations, assertGrantUsers, type Actor, type createIdentityModule } from "@mothership/identity";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { systemResourceKeyPattern, type OrganizationIds, type SystemPublicationEventDetails, type SystemPublicationOperation, type SystemResourceEntry,
   type SystemPublication, type SystemResourceKind, type SystemVersion } from "../../contracts";
@@ -17,6 +19,7 @@ export type SystemPublicationContext<Draft, Definition = Draft> = {
   key: string;
   revision: number;
   organizationIds: OrganizationIds;
+  userIds?: string[];
   entry: Entry<Draft, Definition> | null;
   versions: Version<Definition>[];
   connection: PostgresJsDatabase;
@@ -31,7 +34,10 @@ export type SystemPublicationAfterDeleteContext<Draft, Definition = Draft> = Omi
 export type SystemPublicationHooks<Draft, Definition = Draft> = {
   prepareDraft?: (draft: Draft, context: SystemPublicationContext<Draft, Definition>) => Draft | Promise<Draft>;
   copyVersionToDraft?: (context: SystemPublicationContext<Draft, Definition>, source: Version<Definition>) => Draft | Promise<Draft>;
-  validateOrganizations?: (context: SystemPublicationContext<Draft, Definition>) => void | Promise<void>;
+  /** Dependency gaps are advisory. Invalid versions and bindings still throw. */
+  validateOrganizations?: (context: SystemPublicationContext<Draft, Definition>) => void | Promise<void | string[]>;
+  /** Creates review-owned and external bindings disabled until an explicit activation. */
+  initiallyDisabled?: boolean;
   /** Validates and cleans the candidate on legacy draft deletion, before any full resource cleanup. */
   validateDelete?: (context: SystemPublicationContext<Draft, Definition>) => void | Promise<void>;
   /** Removes domain-owned stored data atomically with the resource tombstone. */
@@ -42,14 +48,15 @@ export type SystemPublicationHooks<Draft, Definition = Draft> = {
   ? { preparePublish?: PreparePublish<Draft, Definition> }
   : { preparePublish: PreparePublish<Draft, Definition> });
 
-/** Uses the identity directory when available to validate grants in one read. */
+/** Sensitive mutations always revalidate the platform binding on the transaction connection. */
 export type SystemPublicationDependencies = Omit<PublicationDependencies, "identity"> & {
-  identity: PublicationDependencies["identity"] & Partial<Pick<ReturnType<typeof createIdentityModule>, "directory">>;
+  identity: PublicationDependencies["identity"] & Pick<ReturnType<typeof createIdentityModule>, "activePlatformPermission"> &
+    Partial<Pick<ReturnType<typeof createIdentityModule>, "directory">>;
 };
 
 /** Checks access for a platform resource administration operation. */
-export function requireSystemPublicationAdmin(actor: Actor) {
-  if (!actor.platformAdmin) throw new PublicationError(403, "Platform administrator required");
+export function requirePublicationPermission(actor: Actor, action: string) {
+  if (!can(actor, action)) throw new PublicationError(403, "Permission denied");
 }
 
 function validName(value: string) {
@@ -63,10 +70,17 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
   SystemPublicationDependencies & { kind: SystemResourceKind } & SystemPublicationHooks<Draft, Definition>) {
   const repository = (connection = db) => createSystemPublicationRepository<Draft, Definition>(connection, kind);
   type Repository = ReturnType<typeof repository>;
-  const write = <Output>(actor: Actor, run: (store: Repository, connection: PostgresJsDatabase) => Promise<Output>) => {
-    requireSystemPublicationAdmin(actor);
-    return systemPublicationTransaction(db, (connection) => run(repository(connection), connection));
+  const write = <Output>(actor: Actor, action: "write" | "grant" | "publish" | "enable", run: (store: Repository, connection: PostgresJsDatabase) => Promise<Output>) => {
+    const permission = kind + "." + action;
+    requirePublicationPermission(actor, permission);
+    return systemPublicationTransaction(db, async (connection) => {
+      if (!await identity.activePlatformPermission(connection, actor.userId, permission))
+        throw new PublicationError(403, "Permission denied");
+      return run(repository(connection), connection);
+    });
   };
+  // Reviewed plugins stage the approved bytes in the same transaction as publication.
+  const draftAction = kind === "plugin" ? "publish" : "write";
   const find = async (store: Repository, id: string, revision?: number) => {
     const [entry] = await store.entries(id);
     if (!entry) throw new PublicationError(404, "Resource not found");
@@ -79,7 +93,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
   const activeVersions = (entry: Entry<Draft, Definition>) => entry.versions.filter(({ withdrawnAt }) => withdrawnAt === null);
   const context = (actor: Actor, connection: PostgresJsDatabase, entry: Entry<Draft, Definition>, revision = entry.draft?.revision ?? entry.revision,
     organizationIds = entry.organizationIds, versions = activeVersions(entry)): SystemPublicationContext<Draft, Definition> => ({
-    actor, connection, resourceId: entry.id, key: entry.key, revision, entry, organizationIds, versions,
+    actor, connection, resourceId: entry.id, key: entry.key, revision, entry, organizationIds, userIds: entry.userIds ?? [], versions,
   });
   const findRemoval = async (store: Repository, id: string, revision: number) => {
     const state = await store.deletionState(id);
@@ -93,7 +107,8 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
   });
   const deleteEntry = async (store: Repository, latest: SystemPublicationContext<Draft, Definition>, operation: "delete" | "deleteDraft") => {
     await hooks.deleteResource?.(latest);
-    await store.update(latest.resourceId, latest.revision, { deletedAt: new Date(), enabled: false, draft: null, organizationIds: [], currentVersionId: null });
+    await store.update(latest.resourceId, latest.revision, { deletedAt: new Date(), enabled: false, draft: null, currentVersionId: null });
+    await replaceGrants(latest.connection, kind, latest.resourceId, grantScope());
     await record(store, latest.actor, latest.resourceId, operation);
     return latest;
   };
@@ -106,10 +121,13 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       throw new PublicationError(503, "Resource deleted; runtime cleanup failed; retry deletion");
     }
   };
-  const authorized = async <Output>(scope: ResourceScope, run: () => Promise<Output[]>): Promise<Output[]> =>
-    await identity.activeMember(scope.organizationId, scope.memberId) ? run() : [];
+  const authorized = async <Output>(scope: ResourceScope,
+    run: (userId: string, member: NonNullable<Awaited<ReturnType<typeof identity.activeMember>>>) => Promise<Output[]>): Promise<Output[]> => {
+    const member = await identity.activeMember(scope.organizationId, scope.memberId);
+    return member && can(member, kind + ".use") ? run(member.userId, member) : [];
+  };
   const changeWithdrawal = async (actor: Actor, id: string, versionId: string, revision: number, withdraw: boolean) =>
-    write(actor, async (store, connection) => {
+    write(actor, "publish", async (store, connection) => {
       const entry = await find(store, id, revision);
       const version = entry.versions.find((item) => item.id === versionId);
       if (!version) throw new PublicationError(404, "Version not found");
@@ -124,28 +142,28 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     });
   return {
     async list(actor: Actor, connection?: PostgresJsDatabase) {
-      requireSystemPublicationAdmin(actor);
+      requirePublicationPermission(actor, kind + ".read");
       return repository(connection).entries();
     },
     async get(actor: Actor, id: string, connection?: PostgresJsDatabase) {
-      requireSystemPublicationAdmin(actor);
+      requirePublicationPermission(actor, kind + ".read");
       return (await repository(connection).entries(id))[0] ?? null;
     },
     async create(actor: Actor, input: { key: string; name: string; definition: Draft }) {
-      return write(actor, async (store, connection) => {
+      return write(actor, draftAction, async (store, connection) => {
         const name = validName(input.name), { key } = input;
         if (!keyPattern.test(key)) throw new PublicationError(422, "Invalid resource key");
         if (await store.keyExists(key)) throw new PublicationError(409, "Resource key already exists");
         const id = crypto.randomUUID(), revision = 1, organizationIds: string[] = [];
         const definition = hooks.prepareDraft ? await hooks.prepareDraft(input.definition,
-          { actor, connection, resourceId: id, key, revision, entry: null, organizationIds, versions: [] }) : input.definition;
-        await store.add({ id, key, name, enabled: true, organizationIds, revision, draft: { name, definition, revision } });
+          { actor, connection, resourceId: id, key, revision, entry: null, organizationIds, userIds: [], versions: [] }) : input.definition;
+        await store.add({ id, key, name, enabled: !hooks.initiallyDisabled, revision, draft: { name, definition, revision } });
         await record(store, actor, id, "create");
         return find(store, id);
       });
     },
     async saveDraft(actor: Actor, id: string, input: { name: string; definition: Draft; revision: number }) {
-      return write(actor, async (store, connection) => {
+      return write(actor, draftAction, async (store, connection) => {
         const entry = await find(store, id, input.revision);
         const name = validName(input.name), revision = entry.revision + 1;
         const definition = hooks.prepareDraft ? await hooks.prepareDraft(input.definition, context(actor, connection, entry, revision)) : input.definition;
@@ -158,7 +176,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       if (notes !== undefined && (typeof notes !== "string" || Array.from(notes).length > 2000)) {
         throw new PublicationError(422, "Publication notes must contain at most 2000 characters");
       }
-      return write(actor, async (store, connection) => {
+      return write(actor, "publish", async (store, connection) => {
         const entry = await find(store, id, revision);
         const draft = entry.draft;
         if (!draft) throw new PublicationError(409, "No draft to publish");
@@ -173,33 +191,39 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
         return version;
       });
     },
-    async setOrganizations(actor: Actor, id: string, ids: OrganizationIds, revision: number) {
-      requireSystemPublicationAdmin(actor);
+    /** Replays the relevant validation hook without persisting a proposal or changing its revision. */
+    async grantCheck(actor: Actor, id: string, proposal: { revision: number; organizationIds?: OrganizationIds; userIds?: string[]; restoredVersionId?: string }) {
+      requirePublicationPermission(actor, kind + ".read");
+      const entry = await find(repository(), id, proposal.revision);
+      const versionId = proposal.restoredVersionId;
+      const versions = versionId ? entry.versions.filter(item => item.id === versionId) : activeVersions(entry);
+      if (versionId && !versions.length) throw new PublicationError(404, "Version not found");
+      const dependencyWarnings = await hooks.validateOrganizations?.({
+        ...context(actor, db, entry), versions, versionId,
+        organizationIds: proposal.organizationIds === undefined ? entry.organizationIds : proposal.organizationIds,
+        userIds: proposal.userIds ?? entry.userIds ?? [],
+        operation: versionId ? "restore" : proposal.organizationIds === undefined ? "enabled" : "organizations",
+      });
+      return { dependencyWarnings: dependencyWarnings ?? [] };
+    },
+    async setOrganizations(actor: Actor, id: string, ids: OrganizationIds, revision: number, userIds?: string[]) {
+      requirePublicationPermission(actor, kind + ".grant");
       const organizationIds = ids === null ? null : [...new Set(ids)].sort();
-      if (organizationIds?.length) {
-        const invalid = () => new PublicationError(422, "Select a valid organization");
-        if (identity.directory) {
-          const known = new Set((await identity.directory.organizations(actor)).map(({ id }) => id));
-          if (organizationIds.some((organizationId) => !known.has(organizationId))) throw invalid();
-        } else {
-          try {
-            await Promise.all(organizationIds.map((organizationId) => identity.requireOrg(actor, organizationId, true)));
-          } catch (error) {
-            if (error instanceof IdentityError && error.status === 404) throw invalid();
-            throw error;
-          }
-        }
-      }
-      return write(actor, async (store, connection) => {
+      return write(actor, "grant", async (store, connection) => {
         const entry = await find(store, id, revision);
-        await hooks.validateOrganizations?.({ ...context(actor, connection, entry, undefined, organizationIds), operation: "organizations" });
-        await store.update(id, entry.revision, { organizationIds });
-        await record(store, actor, id, "organizations", undefined, { organizationIds });
+        // Omitting the independent user list preserves existing personal grants.
+        const scope = { organizationIds, userIds: [...new Set(userIds ?? entry.userIds ?? [])].sort() };
+        if (scope.organizationIds?.length) await assertGrantOrganizations(connection, scope.organizationIds);
+        if (scope.userIds.length) await assertGrantUsers(connection, scope.userIds);
+        await hooks.validateOrganizations?.({ ...context(actor, connection, entry), ...scope, operation: "organizations" });
+        await replaceGrants(connection, kind, id, scope);
+        await store.update(id, entry.revision, {});
+        await record(store, actor, id, "organizations", undefined, scope);
         return find(store, id);
       });
     },
     async setEnabled(actor: Actor, id: string, enabled: boolean, revision: number) {
-      return write(actor, async (store, connection) => {
+      return write(actor, "enable", async (store, connection) => {
         const entry = await find(store, id, revision);
         if (entry.enabled === enabled) return entry;
         if (enabled) await hooks.validateOrganizations?.({ ...context(actor, connection, entry), operation: "enabled" });
@@ -210,7 +234,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     },
     /** Reserves an external edit attempt; network I/O must happen after this transaction has committed. */
     async recordExternalChange(actor: Actor, id: string, revision: number) {
-      return write(actor, async (store) => {
+      return write(actor, "write", async (store) => {
         const entry = await find(store, id, revision);
         await store.update(id, entry.revision, {});
         await record(store, actor, id, "sourceUpdate");
@@ -220,7 +244,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     withdraw: (actor: Actor, id: string, versionId: string, revision: number) => changeWithdrawal(actor, id, versionId, revision, true),
     restore: (actor: Actor, id: string, versionId: string, revision: number) => changeWithdrawal(actor, id, versionId, revision, false),
     async copyVersionToDraft(actor: Actor, id: string, versionId: string, revision: number) {
-      return write(actor, async (store, connection) => {
+      return write(actor, "write", async (store, connection) => {
         const entry = await find(store, id, revision);
         const source = entry.versions.find((item) => item.id === versionId);
         if (!source) throw new PublicationError(404, "Version not found");
@@ -236,7 +260,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       });
     },
     async removeDraft(actor: Actor, id: string, revision: number) {
-      const committed = await write(actor, async (store, connection) => {
+      const committed = await write(actor, "write", async (store, connection) => {
         const { entry, deleted } = await findRemoval(store, id, revision);
         if (deleted) {
           if (entry.versions.length) throw new PublicationError(404, "Resource not found");
@@ -255,7 +279,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     },
     /** Irrevocably removes live access while retaining immutable versions and audit references. */
     async remove(actor: Actor, id: string, revision: number) {
-      const committed = await write(actor, async (store, connection) => {
+      const committed = await write(actor, "write", async (store, connection) => {
         const { entry, deleted } = await findRemoval(store, id, revision);
         const latest = removalContext(actor, connection, entry);
         return deleted ? latest : deleteEntry(store, latest, "delete");
@@ -275,7 +299,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       ]);
     },
     async history(actor: Actor, id: string) {
-      requireSystemPublicationAdmin(actor);
+      requirePublicationPermission(actor, kind + ".read");
       const events = await repository().history(id);
       if (!events) throw new PublicationError(404, "Resource not found");
       return events;
@@ -290,17 +314,18 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     },
     publishedForResource: (resourceId: string, connection?: PostgresJsDatabase) => repository(connection).published({ resourceId }),
     async visible(scope: ResourceScope, versionId: string): Promise<SystemPublication<Definition, Date> | null> {
-      return (await authorized(scope, () => repository().published({ organizationId: scope.organizationId, versionId })))[0] ?? null;
+      return (await authorized(scope, userId => repository().published({ userId, organizationId: scope.organizationId, versionId })))[0] ?? null;
     },
     /** Confirms enabled, granted, unwithdrawn versions across system kinds without returning domain definitions. */
     async authorizedVersions(scope: ResourceScope, versionIds: readonly string[]) {
-      return versionIds.length ? authorized(scope, () => readAuthorizedSystemVersions(db, scope.organizationId, versionIds)) : [];
+      return versionIds.length ? authorized(scope, async (userId, member) =>
+        (await readAuthorizedSystemVersions(db, scope.organizationId, userId, versionIds)).filter(row => can(member, row.kind + ".use"))) : [];
     },
     /** Returns history only for enabled resources granted to the active member. Callers project withdrawn metadata. */
-    visibleHistory: (scope: ResourceScope, resourceId: string) => authorized(scope, () => repository().published({ resourceId, organizationId: scope.organizationId, includeWithdrawn: true })),
+    visibleHistory: (scope: ResourceScope, resourceId: string) => authorized(scope, userId => repository().published({ userId, resourceId, organizationId: scope.organizationId, includeWithdrawn: true })),
     /** Internal binding check also covers withdrawn versions. */
     versionOwner: (versionId: string) => repository().versionOwner(versionId),
-    current: (scope: ResourceScope) => authorized(scope, () => repository().published({ organizationId: scope.organizationId, current: true })),
-    publishedTo: (scope: ResourceScope) => authorized(scope, () => repository().published({ organizationId: scope.organizationId })),
+    current: (scope: ResourceScope) => authorized(scope, userId => repository().published({ userId, organizationId: scope.organizationId, current: true })),
+    publishedTo: (scope: ResourceScope) => authorized(scope, userId => repository().published({ userId, organizationId: scope.organizationId })),
   };
 }

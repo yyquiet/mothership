@@ -1,6 +1,8 @@
+import { can } from "@mothership/authorization";
+import { createIdentityRepository } from "./identity";
 import { and, eq, gt, lt } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import { oauthAccessToken, oauthApplication, platformAdmin, session, user, verification } from "../../db/schema";
+import { oauthAccessToken, oauthApplication, session, user, verification } from "../../db/schema";
 import type { IdentityOidcConfig } from "../types";
 
 export interface OidcSourceSession { userId: string; sourceSessionId: string }
@@ -10,9 +12,8 @@ export function createOidcRepository(db: PostgresJsDatabase) {
   const sourceIsActive = async ({ userId, sourceSessionId }: OidcSourceSession) => {
     const [row] = await db.select({ id: session.id }).from(session)
       .innerJoin(user, and(eq(user.id, session.userId), eq(user.active, true)))
-      .innerJoin(platformAdmin, eq(platformAdmin.userId, user.id))
       .where(and(eq(session.id, sourceSessionId), eq(session.userId, userId), gt(session.expiresAt, new Date())));
-    return Boolean(row);
+    return !!row && can(await createIdentityRepository(db).platform(userId), "knowledge.native");
   };
   return {
     sourceIsActive,

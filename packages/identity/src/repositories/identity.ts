@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { and, eq, gt, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import { platformAdmin, member, organization, invitation, session, user } from "../../db/schema";
-import type { Role, WorkbenchLoginAnchor } from "../types";
+import { can, effectiveRoles, lockRoleConfiguration, roleBindings, roleCatalog, setMemberRole, setUserRole } from "@mothership/authorization";
+import { member, organization, invitation, session, user } from "../../db/schema";
+import { IdentityError, type Role, type WorkbenchLoginAnchor } from "../types";
 
 const publicInvitation = {
   id: invitation.id, email: invitation.email, organizationId: invitation.organizationId, role: invitation.role,
@@ -16,42 +17,68 @@ const globalInvitation = { ...publicInvitation,
 };
 const organizationFields = { id: organization.id, name: organization.name, active: organization.active };
 type NewInvitation = Pick<typeof invitation.$inferInsert, "organizationId" | "email" | "role" | "expiresAt" | "tokenHash" | "inviterId" | "requiresRegistration">;
-type MemberPatch = Partial<Pick<typeof member.$inferSelect, "role" | "active" | "removedAt">>;
+type MemberPatch = Partial<Pick<typeof member.$inferSelect, "active" | "removedAt">>;
 
-/** Holds the active account and its platform role through a caller's authorization-sensitive transaction. */
-export async function activePlatformAdmin(connection: PostgresJsDatabase, userId: string) {
-  const [row] = await connection.select({id: platformAdmin.id}).from(platformAdmin)
-    .innerJoin(user, eq(platformAdmin.userId, user.id))
-    .where(and(eq(platformAdmin.userId,userId),eq(user.active,true))).for("share");
-  return !!row;
+/** Revalidates account and platform bindings on the caller's transaction before a sensitive write. */
+export async function activePlatformPermission(db: PostgresJsDatabase, userId: string, action: string) {
+  const [row] = await db.select({ id: user.id }).from(user).where(and(eq(user.id, userId), eq(user.active, true))).for("share");
+  return !!row && can(await createIdentityRepository(db).platform(userId, true), action);
 }
+
+/** Verifies platform subjects even for disabled accounts, whose grants survive suspension. */
+export async function assertGrantUsers(db: PostgresJsDatabase, userIds: readonly string[]) {
+  const ids = [...new Set(userIds)];
+  if (!ids.length) return;
+  const users = await db.select({ id: user.id }).from(user).where(inArray(user.id, ids));
+  if (users.length !== ids.length) throw new IdentityError(400, "Unknown grant user");
+}
+
+/** Existing grants remain valid records while a tenant is suspended. */
+export async function assertGrantOrganizations(db: PostgresJsDatabase, organizationIds: readonly string[]) {
+  const ids = [...new Set(organizationIds)];
+  if (!ids.length) return;
+  if (ids.some(id => !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)))
+    throw new IdentityError(422, "Unknown grant organization");
+  const rows = await db.select({ id: organization.id }).from(organization).where(inArray(organization.id, ids));
+  if (rows.length !== ids.length) throw new IdentityError(422, "Unknown grant organization");
+}
+
+type Membership = typeof member.$inferSelect;
 
 /** Reads identities and persists tenant records on the supplied connection. */
 export function createIdentityRepository(db: PostgresJsDatabase) {
+  const platform = async (userId: string, lock = false) => {
+    if (lock) {
+      await lockRoleConfiguration(db);
+      await roleBindings(db, "platform", [userId], true);
+    }
+    return effectiveRoles(db, userId);
+  };
+  const effectiveMember = async (row: Membership) => {
+    const { role, roleName, permissions } = await effectiveRoles(db, row.userId, row.id);
+    return { ...row, role, roleName, permissions };
+  };
+  const activeMember = async (organizationId: string, id: string, connection?: PostgresJsDatabase): Promise<Awaited<ReturnType<typeof effectiveMember>> | null> => {
+    if (connection) return createIdentityRepository(connection).activeMember(organizationId, id);
+    const [row] = await db.select({ member }).from(member)
+      .innerJoin(organization, eq(member.organizationId, organization.id))
+      .innerJoin(user, eq(member.userId, user.id))
+      .where(and(eq(member.organizationId, organizationId), eq(member.id, id), eq(user.active, true), isNull(member.removedAt), eq(member.active, true), eq(organization.active, true)));
+    return row ? effectiveMember(row.member) : null;
+  };
   return {
-    async isPlatformAdmin(userId: string) {
-      return !!(await db.select({ id: platformAdmin.id }).from(platformAdmin).where(eq(platformAdmin.userId, userId)))[0];
-    },
+    platform, activeMember, effectiveMember,
+    catalog: () => roleCatalog(db),
+    lockConfiguration: () => lockRoleConfiguration(db),
+    bindPlatform: (id: string, key: string | null) => setUserRole(db, id, key),
+    bindMember: (id: string, key: string | null) => setMemberRole(db, id, key),
+    userRoles: (ids: string[]) => roleBindings(db, "platform", ids),
+    memberRoles: (ids: string[]) => roleBindings(db, "organization", ids),
     async membership(organizationId: string, userId: string) {
       return (await db.select({ member, active: organization.active }).from(member)
         .innerJoin(organization, eq(member.organizationId, organization.id))
         .innerJoin(user, eq(member.userId, user.id))
         .where(and(eq(member.organizationId, organizationId), eq(member.userId, userId), eq(user.active, true), isNull(member.removedAt))))[0];
-    },
-    async activeMember(organizationId: string, id: string) {
-      const [row] = await db.select({ id: member.id }).from(member)
-        .innerJoin(organization, eq(member.organizationId, organization.id))
-        .innerJoin(user, eq(member.userId, user.id))
-        .where(and(eq(member.organizationId, organizationId), eq(member.id, id), eq(user.active, true), isNull(member.removedAt), eq(member.active, true), eq(organization.active, true)));
-      return row ?? null;
-    },
-    /** Resolves the platform identity behind an active, current organization membership. */
-    async memberIdentity(organizationId: string, id: string) {
-      return (await db.select({ userId: member.userId, generation: member.generation }).from(member)
-        .innerJoin(organization, eq(member.organizationId, organization.id))
-        .innerJoin(user, eq(member.userId, user.id))
-        .where(and(eq(member.organizationId, organizationId), eq(member.id, id), isNull(member.removedAt),
-          eq(member.active, true), eq(organization.active, true), eq(user.active, true))))[0] ?? null;
     },
     /** Returns only account directory fields, never credentials, sessions or removed memberships. */
     async directoryAccount(id: string) {
@@ -92,9 +119,10 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
       // Status writes must allow inviter FK checks while waiting for that inviter's organization lock.
       return (await (lock ? query.for("no key update") : query))[0];
     },
-    async activePlatformAdministrators() {
-      return db.select({ id: user.id }).from(platformAdmin).innerJoin(user, eq(platformAdmin.userId, user.id))
-        .where(eq(user.active, true));
+    async hasOtherActivePlatformAdmin(userId: string) {
+      const others = await db.select({ id: user.id }).from(user).where(and(ne(user.id, userId), eq(user.active, true)));
+      const roles = await roleBindings(db, "platform", others.map(row => row.id));
+      return [...roles.values()].some(keys => keys.includes("platform_admin"));
     },
     accountMemberships: (userId: string) => db.select().from(member).where(eq(member.userId, userId)).orderBy(member.organizationId),
     revokeAccountSessions: (userId: string) => db.delete(session).where(eq(session.userId, userId)),
@@ -106,18 +134,18 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
       return (await db.update(user).set({ name, updatedAt: new Date() }).where(eq(user.id, id))
         .returning({ id: user.id, name: user.name }))[0];
     },
-    addPlatformAdmin: (userId: string) => db.insert(platformAdmin).values({ userId }),
+    grantUsers: () => db.select({ id: user.id, name: user.name, email: user.email, active: user.active }).from(user).orderBy(user.name, user.id),
     /** Selects safe account fields and every membership in one query, including disabled rows. */
     platformUsers: () => db.select({ id: user.id, name: user.name, email: user.email, active: user.active,
-      platformAdmin: sql<boolean>`${platformAdmin.id} is not null`, createdAt: user.createdAt, updatedAt: user.updatedAt,
+      createdAt: user.createdAt, updatedAt: user.updatedAt,
       organization: { id: organization.id, name: organization.name, active: organization.active,
-        memberId: member.id, role: member.role, memberActive: member.active },
-    }).from(user).leftJoin(platformAdmin, eq(platformAdmin.userId, user.id))
+        memberId: member.id, memberActive: member.active },
+    }).from(user)
       .leftJoin(member, and(eq(member.userId, user.id), isNull(member.removedAt))).leftJoin(organization, eq(member.organizationId, organization.id))
       .orderBy(user.createdAt, user.id, organization.name, organization.id),
-    allOrganizations: () => db.select({ ...organizationFields, role: sql<Role>`'admin'` }).from(organization),
+    allOrganizations: () => db.select(organizationFields).from(organization),
     organizationsFor(userId: string) {
-      return db.select({ ...organizationFields, role: member.role }).from(member)
+      return db.select({ ...organizationFields, memberId: member.id }).from(member)
         .innerJoin(organization, eq(member.organizationId, organization.id))
         .innerJoin(user, eq(member.userId, user.id))
         .where(and(eq(member.userId, userId), eq(user.active, true), isNull(member.removedAt), eq(member.active, true), eq(organization.active, true)));
@@ -129,7 +157,7 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
       return (await db.update(organization).set(patch).where(eq(organization.id, id)).returning())[0]!;
     },
     members(organizationId: string) {
-      return db.select({ id: member.id, userId: user.id, name: user.name, email: user.email, role: member.role,
+      return db.select({ id: member.id, userId: user.id, name: user.name, email: user.email,
         active: member.active, generation: member.generation, removedAt: member.removedAt }).from(member).innerJoin(user, eq(user.id, member.userId))
         .where(and(eq(member.organizationId, organizationId), isNull(member.removedAt)));
     },
@@ -147,9 +175,10 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
     async hasOtherActiveAdministrator(organizationId: string, memberId: string) {
       const rows = await db.select({ id: member.id }).from(member)
         .innerJoin(user, eq(member.userId, user.id))
-        .where(and(eq(member.organizationId, organizationId), ne(member.id, memberId), eq(member.role, "admin"),
-          eq(member.active, true), eq(user.active, true), isNull(member.removedAt))).limit(1);
-      return rows.length > 0;
+        .where(and(eq(member.organizationId, organizationId), ne(member.id, memberId),
+          eq(member.active, true), eq(user.active, true), isNull(member.removedAt)));
+      const roles = await roleBindings(db, "organization", rows.map(row => row.id));
+      return [...roles.values()].some(keys => keys.includes("admin"));
     },
     async updateMember(id: string, patch: MemberPatch) {
       return (await db.update(member).set(patch).where(eq(member.id, id)).returning())[0]!;
@@ -187,9 +216,12 @@ export function createIdentityRepository(db: PostgresJsDatabase) {
       return (await db.select().from(invitation).where(eq(invitation.id, id)).for("update"))[0];
     },
     async join(organizationId: string, userId: string, role: Role) {
-      return (await db.insert(member).values({ organizationId, userId, role }).onConflictDoUpdate({
-        target: [member.organizationId, member.userId], set: { role, removedAt: null, active: true, generation: crypto.randomUUID() }, setWhere: isNotNull(member.removedAt),
-      }).returning())[0];
+      const [joined] = await db.insert(member).values({ organizationId, userId }).onConflictDoUpdate({
+        target: [member.organizationId, member.userId], set: { removedAt: null, active: true, generation: crypto.randomUUID() }, setWhere: isNotNull(member.removedAt),
+      }).returning();
+      if (!joined) return;
+      await setMemberRole(db, joined.id, role);
+      return { ...joined, role };
     },
     consumeInvitation: (id: string) => db.update(invitation).set({ usedAt: new Date() }).where(eq(invitation.id, id)),
   };
@@ -200,10 +232,20 @@ export function workbenchLoginAnchor(source: { id: string; token: string }): Wor
   return { id: source.id, tokenDigest: createHash("sha256").update(source.token).digest("hex") };
 }
 
+type WorkbenchMember = { userId: string; memberId: string; organizationId: string; membershipGeneration?: string };
+
+/** Account and organization locks serialize role assignment. Keep deployment sync out of this write as well. */
+async function permitsWorkbenchAction(tx: PostgresJsDatabase, scope: WorkbenchMember, action: string) {
+  await lockRoleConfiguration(tx);
+  const { permissions } = await effectiveRoles(tx, scope.userId, scope.memberId);
+  return can({ ...scope, permissions }, action, { ownerMemberId: scope.memberId });
+}
+
 /** Locks the verified Host account, organization and membership until its caller commits. */
 export async function lockActiveWorkbenchMember(
   tx: PostgresJsDatabase,
-  scope: { userId: string; memberId: string; organizationId: string; membershipGeneration?: string },
+  scope: WorkbenchMember,
+  action?: string,
 ): Promise<boolean> {
   const [current] = await tx.select({ id: member.id }).from(member)
     .innerJoin(user, eq(user.id, member.userId))
@@ -212,13 +254,14 @@ export async function lockActiveWorkbenchMember(
       eq(member.active, true), isNull(member.removedAt), eq(user.active, true), eq(organization.active, true),
       scope.membershipGeneration ? eq(member.generation, scope.membershipGeneration) : undefined))
     .for("share", { noWait: true });
-  return !!current;
+  return !!current && (!action || await permitsWorkbenchAction(tx, scope, action));
 }
 /** Holds the original active login, account, organization and membership through a caller's commit. */
 export async function lockWorkbenchMemberSession(
   connection: PostgresJsDatabase,
   anchor: WorkbenchLoginAnchor,
-  binding: { userId: string; organizationId: string; memberId: string; membershipGeneration?: string },
+  binding: WorkbenchMember,
+  action?: string,
 ): Promise<Date | null> {
   const [current] = await connection
     .select({ id: session.id, token: session.token, expiresAt: session.expiresAt })
@@ -241,7 +284,8 @@ export async function lockWorkbenchMemberSession(
       ),
     )
     .for("share", { noWait: true });
-  return current && workbenchLoginAnchor(current).tokenDigest === anchor.tokenDigest ? current.expiresAt : null;
+  if (!current || workbenchLoginAnchor(current).tokenDigest !== anchor.tokenDigest) return null;
+  return !action || await permitsWorkbenchAction(connection, binding, action) ? current.expiresAt : null;
 }
 /** Runs all writes, including account creation via the same connection, in one transaction. */
 export function createIdentityTransaction(db: PostgresJsDatabase) {

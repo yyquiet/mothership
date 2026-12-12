@@ -1,3 +1,4 @@
+import { syncAuthorization } from "@mothership/authorization";
 import { afterAll, expect, test } from "bun:test";
 import { createModelsModule } from "@mothership/models";
 import type { GatewayModel, QuotaAccount } from "@mothership/models/contracts";
@@ -116,18 +117,27 @@ test.skipIf(!database)("enabled models with no grants reject valid workspace cre
       const result = await complete();
       expect(result.status).toBe(403);
       expect(await result.json()).toMatchObject({ error: {
-        code: "mothership_model_unavailable", message: expect.stringContaining("未向当前组织授权"),
+        code: "mothership_model_unavailable", message: expect.stringContaining("当前账号未获授权"),
       } });
       expect(completions).toHaveLength(callCount);
     };
     const before = completions.length;
     await denied(before);
-    expect((await patch("/organizations", { organizationIds: [fixture.scope.organizationId] })).status).toBe(200);
+    for (const endpoint of ["", "/organizations"]) {
+      expect((await patch(endpoint, { organizationIds: null })).status).toBe(422);
+    }
+    expect((await patch("/organizations", { organizationIds: [fixture.scope.organizationId], grantRevision: record.grantRevision })).status).toBe(200);
+    expect((await patch("", { organizationIds: null, grantRevision: record.grantRevision })).status).toBe(409);
+    const direct = await patch("/organizations", { organizationIds: [], userIds: [quota.accountId], grantRevision: record.grantRevision + 1 });
+    expect(direct.status).toBe(200);
+    expect(await direct.json()).toMatchObject({ organizationIds: [], userIds: [quota.accountId] });
+    expect((await patch("/organizations", { organizationIds: [], userIds: [], grantRevision: record.grantRevision + 1 })).status).toBe(409);
+    expect((await models.current(fixture.scope)).some(item => item.resource.id === record.id)).toBe(true);
     const granted = await complete();
     expect(granted.status).toBe(200);
     expect(await granted.text()).toContain("OK");
     expect(completions).toHaveLength(before + 1);
-    const cleared = await patch("/organizations", { organizationIds: [] });
+    const cleared = await patch("/organizations", { organizationIds: [], userIds: [], grantRevision: record.grantRevision + 2 });
     expect(cleared.status).toBe(200);
     expect(await cleared.json()).toMatchObject({ organizationIds: [], enabled: true, activeRevision: record.revision,
       revision: record.revision, testStatus: "verified" });
@@ -143,6 +153,34 @@ test.skipIf(!database)("enabled models with no grants reject valid workspace cre
     expect(renamed.status).toBe(200);
     expect(await renamed.json()).toMatchObject({ name: "Configuration only", organizationIds: [], enabled: true, testStatus: "verified" });
     await denied(before + 1);
+
+    const config = Bun.YAML.parse(await Bun.file(new URL("../../../packages/authorization/config/roles.yaml", import.meta.url)).text()) as { roles: unknown[] };
+    config.roles.push({ key: "operator", name: "Operator", scope: "platform", permissions: [
+      { key: "model.grant", scope: "all" }, { key: "model.enable", scope: "all" },
+    ] });
+    for (const action of ["budget.read", "usage.read"]) config.roles.push({
+      key: action.split(".")[0], scope: "platform", name: action, permissions: [{ key: action, scope: "all" }],
+    });
+    await syncAuthorization(isolated.db, config);
+    expect((await fixture.request(app, "/api/users/" + quota.accountId, {
+      cookie, method: "PATCH", body: { role: "operator" },
+    })).status).toBe(200);
+    const operator = await fixture.signInMember();
+    const change = (body: unknown) => fixture.request(app, path, { cookie: operator, method: "PATCH", body });
+    expect((await change({ name: "Forbidden", enabled: false })).status).toBe(403);
+    expect(await (await change({ enabled: false })).json()).toEqual({
+      id: record.id, revision: record.revision, grantRevision: record.grantRevision + 3,
+    });
+    expect(await (await change({ organizationIds: null, grantRevision: record.grantRevision + 3 })).json()).toEqual({
+      id: record.id, revision: record.revision, grantRevision: record.grantRevision + 4,
+    });
+    for (const [role, route] of [["budget", "quotas"], ["usage", "usage"]]) {
+      expect((await fixture.request(app, "/api/users/" + quota.accountId, {
+        cookie, method: "PATCH", body: { role },
+      })).status).toBe(200);
+      expect((await fixture.request(app, "/api/model-gateway/" + route, { cookie: operator })).status).toBe(200);
+      expect((await change({ enabled: false })).status).toBe(403);
+    }
   } finally { proxy.stop(true); }
 });
 

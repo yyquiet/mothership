@@ -1,3 +1,4 @@
+import { can } from "@mothership/authorization";
 import { IdentityError, type Actor } from "@mothership/identity";
 import { PublicationError, type createPublications, type DefinitionContext, type PublicationDependencies, type ResourceScope } from "@mothership/publications";
 import type { ModelDefinition, ModelGateway } from "../definition";
@@ -24,8 +25,8 @@ export function createModelPolicy(grants: Grants, gateway: ModelGateway | null) 
 export function createModelService(identity: PublicationDependencies["identity"], grants: Grants, gateway: ModelGateway | null,
   policy: ReturnType<typeof createModelPolicy>, store: ReturnType<typeof createPublications<ModelDefinition>>) {
   const admin = async (actor: Actor, orgId: string, platform = false) => {
-    if (platform && !actor.platformAdmin) throw new PublicationError(403, "Platform administrator required");
-    if (!(await identity.requireOrg(actor, orgId, true)).active) throw new IdentityError(409, "Organization is suspended");
+    if (platform && !can(actor, "model.grant")) throw new PublicationError(403, "Platform administrator required");
+    if (!(await identity.requireOrg(actor, orgId, "model.catalog")).active) throw new IdentityError(409, "Organization is suspended");
   };
   const current = async (scope: ResourceScope) => {
     const items = await store.current(scope);
@@ -48,7 +49,7 @@ export function createModelService(identity: PublicationDependencies["identity"]
       await admin(actor, organizationId);
       const assigned = await grants.list(organizationId);
       return { configured: !!gateway, assigned: assigned.map((item) => ({ ...item, enabled: policy.enabled(item.alias) })),
-        choices: actor.platformAdmin ? [...(gateway?.aliases ?? [])] : [] };
+        choices: can(actor, "model.grant") ? [...(gateway?.aliases ?? [])] : [] };
     },
     async assign(actor: Actor, organizationId: string, alias: string) {
       await admin(actor, organizationId, true);

@@ -15,6 +15,7 @@ export function publicationStore(
     db: connection,
     identity,
     kind: "plugin",
+    initiallyDisabled: true,
     validateOrganizations: (context) => validatePluginGrants(context, sources),
     preparePublish(definition, context) {
       if (

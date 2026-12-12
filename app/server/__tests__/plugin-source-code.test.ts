@@ -56,7 +56,10 @@ test.skipIf(!base)("private Git sources freeze with the upload, survive publicat
     expect(submission.sourceCode).toEqual(normalizePluginSourceCode(sources));
     expect(submission.definition).not.toHaveProperty("sourceCode");
     expect(JSON.stringify(submission)).not.toContain("secret");
-    expect((await browser("submissions/" + submission.id, undefined, { ...context, identity: { ...author, userId: "other-author" } })).status).toBe(404);
+    const other = await enterpriseFixture(isolated.db);
+    const outside = { ...author, ...other.scope, userId: (await other.identity.directory.member(other.scope))!.userId };
+    expect((await browser("submissions/" + submission.id, undefined, { ...context, identity: outside })).status).toBe(404);
+    expect((await browser("submissions", undefined, { ...context, identity: { ...author, userId: outside.userId } })).status).toBe(403);
     const consoleRequest = (path: string, method = "GET", body?: unknown, cookie = accounts.cookie) =>
       accounts.request(app, "/api/plugins" + path, { method, body, cookie });
     const reviewed = await consoleRequest("/submissions/" + submission.id + "/approve", "POST", {

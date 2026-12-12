@@ -7,7 +7,7 @@ import type { createOidcService } from "../services/oidc";
 
 const id = t.String({ format: "uuid" });
 const name = t.String({ minLength: 1, maxLength: 120 });
-const role = t.Union([t.Literal("member"), t.Literal("admin")]);
+const role = t.String({ pattern: "^[a-z][a-z0-9_-]{0,63}$" });
 const email = t.String({ format: "email", maxLength: 254 });
 const invitationToken = t.String({ minLength: 1, maxLength: 128 });
 
@@ -46,13 +46,14 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
     .post("/api/account-sessions/deactivate", async ({ request }) => { await expectedActor(request); return sessions.deactivate(request); })
     .post("/api/account-sessions/:id/activate", async ({ request, params }) => { await expectedActor(request); return sessions.activate(request, params.id); }, { params: t.Object({ id: t.String({ minLength: 1, maxLength: 128 }) }) })
     .delete("/api/account-sessions/:id", async ({ request, params }) => { await expectedActor(request); return sessions.revoke(request, params.id); }, { params: t.Object({ id: t.String({ minLength: 1, maxLength: 128 }) }) })
-    .get("/api/me", async ({ request }) => actor(request))
+    .get("/api/me", async ({ request }) => service.me(await actor(request)))
     .patch("/api/me", async ({ request, body }) => service.updateProfile(await actor(request), body), {
       body: t.Object({ name }),
     })
+    .get("/api/grant-subjects", async ({ request }) => service.grantSubjects(await actor(request)))
     .get("/api/users", async ({ request }) => service.listUsers(await actor(request)))
-    .patch("/api/users/:userId", async ({ request, params, body }) => service.updateUser(await actor(request), params.userId, body.active), {
-      params: t.Object({ userId: id }), body: t.Object({ active: t.Boolean() }),
+    .patch("/api/users/:userId", async ({ request, params, body }) => service.updateUser(await actor(request), params.userId, body), {
+      params: t.Object({ userId: id }), body: t.Object({ active: t.Optional(t.Boolean()), role: t.Optional(t.Nullable(role)) }, { minProperties: 1 }),
     })
     .get("/api/invitations", async ({ request }) => service.listGlobalInvitations(await actor(request)))
     .post("/api/invitations", async ({ request, body }) => service.inviteGlobally(await actor(request), body), {
