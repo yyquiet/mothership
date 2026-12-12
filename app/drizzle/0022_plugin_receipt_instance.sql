@@ -1,1 +1,0 @@
-ALTER TABLE "plugin_installations" ADD COLUMN "instance_id" uuid;

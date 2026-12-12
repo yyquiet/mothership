@@ -4,6 +4,8 @@
 
 `models` 拥有系统级模型目录、组织与个人授权、账号费用预算和聚合用量。系统管理员无需选择组织即可管理；普通账号仅能查询本人的用量。个人预算跨组织共用。工作台模型目录取决于当前组织和账号。
 
+模型目录只读取 `gateway_models`。组织目录按 `model.catalog` 校验查询权限，列出组织获授的已启用模型。成员使用模型还需具备 `model.use`，并通过 `resource_grants` 的组织或个人授权。运行时按模型 UUID 查找，未知或已撤权的 ID 不会按别名匹配其他模型。
+
 ## 配置与调用
 
 模型使用独立 UUID；别名是唯一业务字段，上游模型 ID 单独保存在配置中。支持 OpenAI 兼容 Chat Completions 和 Anthropic Messages。供应商密钥通过 `BETTER_AUTH_SECRET` 派生密钥加密保存，管理 API 只返回是否已配置，不回传明文。浏览器只导入 `@mothership/models/contracts` 或 `web`。

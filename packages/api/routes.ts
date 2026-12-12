@@ -50,9 +50,8 @@ export function classify(path: string, method: string) {
 
 const creationPaths = [
   /^\/api\/knowledge\/[^/]+\/documents\/(files|text|url)$/,
-  /^\/api\/organizations\/[^/]+\/models\/[^/]+\/versions$/,
   /^\/api\/(users|organizations|invitations|model-gateway\/models|knowledge|mcp|agents|skills)$/,
-  /^\/api\/organizations\/[^/]+\/(invitations|sandboxes|models)$/,
+  /^\/api\/organizations\/[^/]+\/(invitations|sandboxes)$/,
   /^\/api\/(workspace|sandbox)-resources\/(nodes|pools)$/,
 ];
 

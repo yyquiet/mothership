@@ -91,16 +91,16 @@ test("malformed JSON emitted by a handler stays inside the sanitized error bound
     error: { code: "INTERNAL_ERROR", message: "服务内部错误" } });
 });
 
-test("document writes and version creation use their documented status", async () => {
+test("document writes and gateway model creation use their documented status", async () => {
   const root = "/api/knowledge/:id/documents";
-  const versions = "/api/organizations/:organizationId/models/:id/versions";
+  const models = "/api/model-gateway/models";
   const server = createApp(new Elysia()
     .post(root + "/files", () => ({ status: "processing" }))
     .post(root + "/text", () => ({ status: "ready" }))
-    .post(versions, () => ({ id: "version" })));
+    .post(models, () => ({ id: "model" })));
   const send = (path: string, method: string) => server.handle(new Request("http://localhost" + path, { method }));
   const { paths } = await (await send("/openapi/json", "GET")).json();
-  for (const [path, status] of [[root + "/files", 202], [root + "/text", 201], [versions, 201]] as const) {
+  for (const [path, status] of [[root + "/files", 202], [root + "/text", 201], [models, 201]] as const) {
     const result = await send(path.replace(/:\w+/g, "123"), "POST");
     expect(result.status).toBe(status);
     expect((await result.json()).data).toBeTruthy();

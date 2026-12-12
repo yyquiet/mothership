@@ -48,8 +48,8 @@ export type SystemPublication<Definition, Stamp = string> = {
   version: SystemVersion<Definition, Stamp>;
 };
 
-/** Audit operations include legacy audience edits carried over during migration. */
-export type SystemPublicationOperation = "create" | "saveDraft" | "copyDraft" | "publish" | "organizations" | "enabled" | "withdraw" | "restore" | "deleteDraft" | "delete" | "audience" | "sourceUpdate";
+/** Audited changes to platform resources and their releases. */
+export type SystemPublicationOperation = "create" | "saveDraft" | "copyDraft" | "publish" | "organizations" | "enabled" | "withdraw" | "restore" | "deleteDraft" | "delete" | "sourceUpdate";
 
 /** Non-secret facts captured at the time of an administrative change, never reconstructed from current policy. */
 export type SystemPublicationEventDetails = {

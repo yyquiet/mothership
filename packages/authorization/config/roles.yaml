@@ -11,7 +11,6 @@ roles:
       - { key: organization.read, scope: organization }
       - { key: member.*, scope: organization }
       - { key: invitation.*, scope: organization }
-      - { key: catalog.*, scope: organization }
       - { key: workspace.*, scope: organization }
       - { key: workbench.manage, scope: self }
       - { key: model.catalog, scope: organization }

@@ -45,7 +45,6 @@ register("usage", "read");
 register("workspace", "assign update options stop restart retry delete", organization);
 register("workspace", "read start open", personal);
 register("workbench", "manage", personal);
-register("catalog", "read write grant publish", organization);
 register("model", "read create update test enable grant delete");
 register("model", "catalog", organization);
 for (const module of ["skill", "agent", "mcp", "knowledge", "plugin"]) {

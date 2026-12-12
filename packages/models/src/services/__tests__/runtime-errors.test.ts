@@ -10,7 +10,7 @@ function runtime(options: { budget?: number; used?: number; paused?: boolean; cr
     directory: { member: async () => ({ userId: "user", generation: "generation" }) } };
   const quotas = { withAccount: async (_: unknown, callback: (context: unknown) => unknown) => callback({ row: { paused: !!options.paused }, budget: options.budget ?? 10, used: options.used ?? 0 }) };
   return createGatewayRuntime(repository as never, {} as never, management as never, {} as never, quotas as never,
-    async () => options.model === false ? null : { key: "alias", model: {} as never });
+    async () => options.model === false ? null : { id: "model", alias: "alias", activeRevision: 1 });
 }
 const request = () => new Request("http://localhost/api/v1/runtime/models/model/chat/completions", {
   method: "POST", headers: { Authorization: "Bearer fixture" }, body: JSON.stringify({ model: "alias", messages: [] }),

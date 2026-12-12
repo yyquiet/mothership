@@ -33,18 +33,15 @@ function createGatewayDataRepository(db: PostgresJsDatabase) {
         .where(includeDeleted ? undefined : isNull(gatewayModel.deletedAt)).orderBy(gatewayModel.createdAt));
     },
     /** Apply the same SQL decision to the DSH catalog and the upstream virtual key. */
-    allowedModels(organizationId: string, userId?: string, target?: { id: string } | { alias: string }) {
+    allowedModels(organizationId: string, userId?: string, id?: string) {
       return db.select().from(gatewayModel).where(and(isNull(gatewayModel.deletedAt), eq(gatewayModel.enabled, true),
         sql`${gatewayModel.activeConfig} is not null`, grantedTo("model", gatewayModel.id, organizationId, userId),
-        target ? ("id" in target ? eq(gatewayModel.id, target.id) : eq(gatewayModel.alias, target.alias)) : undefined))
+        id === undefined ? undefined : eq(gatewayModel.id, id)))
         .orderBy(gatewayModel.createdAt);
     },
     async model(id: string) {
       const rows = await db.select().from(gatewayModel).where(eq(gatewayModel.id, id));
       return (await withGrants(rows))[0] ?? null;
-    },
-    async hasModel(id: string) {
-      return !!(await db.select({ id: gatewayModel.id }).from(gatewayModel).where(eq(gatewayModel.id, id)))[0];
     },
     async addModel(input: typeof gatewayModel.$inferInsert, scope: GrantScope) {
       const [row] = await db.insert(gatewayModel).values(input).onConflictDoNothing().returning();

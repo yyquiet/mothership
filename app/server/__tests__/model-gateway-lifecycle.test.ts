@@ -50,7 +50,7 @@ async function lifecycleFixture() {
     return new Response(null, { status: 404 });
   } });
   const models = createModelsModule({ db: database!.db, identity: fixture.identity, access: async () => fixture.scope,
-    gateway: { baseURL: new URL("/v1/", proxy.url), key: "fixture-master", aliases: new Set() },
+    gateway: { baseURL: new URL("/v1/", proxy.url), key: "fixture-master" },
     management: { secret: "lifecycle-secret", directory: fixture.identity.directory, runtimeReference: () => "lifecycle-workspace",
       runtimeScope: async () => fixture.scope },
   });

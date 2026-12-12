@@ -35,7 +35,7 @@ test.skipIf(!database)("an uncertain key update is retried even after the desire
   } });
   try {
     const models = createModelsModule({ db: database.db, identity: fixture.identity,
-      access: async () => fixture.scope, gateway: { baseURL: new URL("/v1/", proxy.url), key: "sk-test-management", aliases: new Set() },
+      access: async () => fixture.scope, gateway: { baseURL: new URL("/v1/", proxy.url), key: "sk-test-management" },
       management: { secret: "recovery-test-secret", directory: fixture.identity.directory, runtimeReference: () => "recovery-workspace",
         runtimeScope: async ref => ref === "recovery-workspace" ? fixture.scope : null },
     });
@@ -83,7 +83,7 @@ test.skipIf(!database)("a regressed native spend counter cannot silently grant a
   } });
   try {
     const models = createModelsModule({ db: database.db, identity: fixture.identity, access: async () => fixture.scope,
-      gateway: { baseURL: new URL("/v1/", proxy.url), key: "sk-test-management", aliases: new Set() },
+      gateway: { baseURL: new URL("/v1/", proxy.url), key: "sk-test-management" },
       management: { secret: "counter-regression-secret", directory: fixture.identity.directory,
         runtimeReference: () => "regressed-workspace", runtimeScope: async () => fixture.scope },
     });

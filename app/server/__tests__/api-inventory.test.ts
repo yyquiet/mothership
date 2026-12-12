@@ -103,14 +103,13 @@ test("assembled feature routes have a documented transport and version", async (
       const success = operation.responses[200] ?? operation.responses[201];
       expect(success.content["application/json"].schema.required, key).toContain("data");
     }
-    // The alternate model catalog is mounted only without managed gateway configuration.
-    const catalog = createModelsModule({ ...deps, gateway: null });
-    const alternative = createApp(catalog.plugin);
-    for (const { method, path } of alternative.routes) {
-      if (seen.has(method + " " + path)) continue;
-      expect(contractIssue(method, path)).toBeUndefined();
-      report(method, path);
-    }
+    // Organizations can read authorized models. Only the platform gateway owns writes.
+    expect(seen).toContain("POST /api/model-gateway/models");
+    expect(seen).toContain("POST /api/v1/runtime/models/:id/chat/completions");
+    expect([...seen].filter(key => key.includes("/organizations/:organizationId/models")).sort()).toEqual([
+      "GET /api/organizations/:organizationId/models",
+      "GET /api/organizations/:organizationId/models/catalog",
+    ]);
     expect(seen).toContain("GET /api/v1/runtime/manifest");
     expect(seen).toContain("POST /api/v1/local-workbenches/challenges");
     expect(seen).toContain("GET /api/workspace-resources/pools");

@@ -15,7 +15,7 @@ const completionFields = new Set(["messages", "tools", "tool_choice", "parallel_
 /** Issues workspace-scoped virtual keys and rechecks current ownership at every inference entry. */
 export function createGatewayRuntime(repository: ReturnType<typeof createGatewayRepository>, client: LiteLlmClient,
   management: GatewayManagement, secrets: ReturnType<typeof modelSecrets>, quotas: ReturnType<typeof createGatewayQuotas>,
-  resolve: (scope: ResourceScope, id: string) => Promise<{ model: ModelRecord; key: string } | null>) {
+  resolve: (scope: ResourceScope, id: string) => Promise<Pick<ModelRecord, "id" | "alias" | "activeRevision"> | null>) {
   async function currentOwner(row: CredentialRow) {
     const scope = await management.runtimeScope(row.workspaceRef);
     if (!scope || scope.organizationId !== row.organizationId || scope.memberId !== row.memberId) return null;
@@ -110,7 +110,7 @@ export function createGatewayRuntime(repository: ReturnType<typeof createGateway
       let body: unknown;
       try { body = await request.json(); } catch { throw new GatewayError(400, "模型请求不是有效 JSON。"); }
       if (!body || typeof body !== "object" || !("messages" in body) || !Array.isArray(body.messages) ||
-        !("model" in body) || body.model !== target.key) throw new GatewayError(400, "模型请求与已授权模型不匹配。");
+        !("model" in body) || body.model !== target.alias) throw new GatewayError(400, "模型请求与已授权模型不匹配。");
       const input = Object.fromEntries(Object.entries(body).filter(([name]) => completionFields.has(name)));
       const current = credential;
       const key = await quotas.withAccount(current.accountId, async context => {
@@ -118,7 +118,7 @@ export function createGatewayRuntime(repository: ReturnType<typeof createGateway
         if (context.budget <= 0 || context.used >= context.budget)
           throw new GatewayInferenceError(429, "本周期额度已用完，请联系系统管理员。", "insufficient_quota", "insufficient_quota");
         const synced = await syncKey(context.repository, current, context);
-        if (synced.revoked || synced.blocked || !synced.allowedModels.includes(modelRoute(target.model)))
+        if (synced.revoked || synced.blocked || !synced.allowedModels.includes(modelRoute(target)))
           throw new GatewayInferenceError(403, "模型授权配置尚未同步完成，请稍后重试。", "mothership_authorization_pending");
         return secrets.open(synced.encryptedKey);
       });
@@ -133,7 +133,7 @@ export function createGatewayRuntime(repository: ReturnType<typeof createGateway
       return guardedUpstream(request, stillAllowed, async signal => {
         if (signal.aborted) return new Response(null, { status: 499 });
         // LiteLLM loses terminal usage on early cancellation; only client delivery follows this gate.
-        const response = await client.complete({ ...input, model: modelRoute(target.model), user: "mothership:" + current.accountId,
+        const response = await client.complete({ ...input, model: modelRoute(target), user: "mothership:" + current.accountId,
           ...(input.stream === true ? { stream_options: { include_usage: true } } : {}),
           metadata: { mothershipOrganizationId: scope.organizationId, mothershipWorkspaceId: current.workspaceRef } }, key, AbortSignal.timeout(600_000));
         if (response.ok) return settlementResponse(response, signal);

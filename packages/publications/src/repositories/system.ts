@@ -12,7 +12,7 @@ function publicResource(row: ResourceRow, scope?: GrantScope): SystemResource<Da
   return { id, kind, key, name, enabled, revision, currentVersionId, updatedAt, ...(scope ?? { organizationIds: [] }) };
 }
 
-/** Stores platform resources separately from the legacy organization-owned model catalog. */
+/** Stores platform resources, their immutable versions and publication history. */
 export function createSystemPublicationRepository<Draft, Definition>(db: PostgresJsDatabase, kind: SystemResourceKind) {
   const matches = (id?: string, includeDeleted = false) => and(eq(resource.kind, kind), includeDeleted ? undefined : isNull(resource.deletedAt), id === undefined ? undefined : eq(resource.id, id));
   const typed = (row: typeof version.$inferSelect) => row as SystemVersion<Definition, Date>;

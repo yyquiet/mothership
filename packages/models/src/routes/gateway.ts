@@ -2,7 +2,7 @@ import { modelActions } from "../services/catalog";
 import { can } from "@mothership/authorization";
 import { Elysia, t } from "elysia";
 import { IdentityError } from "@mothership/identity";
-import { PublicationError, uuid, type PublicationDependencies, type ResourceAccess } from "@mothership/publications";
+import { uuid, type PublicationDependencies, type ResourceAccess } from "@mothership/publications";
 import { GatewayError, GatewayInferenceError } from "../gateway-types";
 import type { createManagedModelService } from "../services/gateway";
 import { budgetPeriod } from "../services/gateway-utils";
@@ -31,7 +31,7 @@ export function createGatewayRoutes(identity: PublicationDependencies["identity"
     .onError(({ error, status }) => {
       if (error instanceof GatewayInferenceError)
         return status(error.status, { error: { message: error.message, type: error.type, code: error.code } });
-      if (error instanceof GatewayError || error instanceof IdentityError || error instanceof PublicationError)
+      if (error instanceof GatewayError || error instanceof IdentityError)
         return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
     })
     .get(path + "/models", async ({ request }) => ({ ...await service.catalog.list(await actor(request, "model.read")), configured: service.configured }))

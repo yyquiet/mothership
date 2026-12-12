@@ -9,7 +9,7 @@ test("model manifests preserve declared image capability without exposing privat
   const manifest = createManifestService({
     models: { current: async () => definitions.map((definition, index) => ({
       resource: { id: `model-${index}`, key: `gateway-${index}`, name: `Model ${index}`, kind: "model" as const,
-        organizationId: "org", audience: null, updatedAt: new Date() },
+        organizationId: "org", updatedAt: new Date() },
       version: { id: `model-${index}`, resourceId: `model-${index}`, number: 2, definition,
         publishedAt: new Date(), withdrawnAt: null },
     })) },
