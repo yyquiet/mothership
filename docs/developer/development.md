@@ -78,11 +78,16 @@ OpenSandbox Cluster 是可独立使用的基础服务，不能依赖 Mothership 
 
 依赖方向是 `routes → services → repositories / adapters`，入口负责装配。按职责建立目录；没有自有数据库读写的包不建空仓储。例如 Skill 的校验在 `skills/src/services/`，通用发布接口和数据读写由 `publications` 提供，Skill 不重复实现。独立的 OpenSandbox Cluster fork 沿用其上游目录约定。
 
+<a id="authorization"></a>
+
 ### 角色与授权
 
-调整角色优先参考[成员与授权](../arch/authorization.md)。新增操作先在 `packages/authorization/src/permissions.ts` 登记语义和允许范围，再检查 `roles.yaml` 中的显式映射及通配符覆盖。业务代码按操作判定，角色键只用于绑定、初始化和最后管理员等身份约束。
+新增模块、接口或运行时入口时，按[成员与授权](../arch/authorization.md)检查以下规则。
 
-从会话或工作台绑定解析主体。组织操作调用 `requireOrg` 传入具体动作，本人操作从服务端查询归属。使用资源还要在资源查询中应用 `grantedTo`，并核验当前状态和固定依赖。敏感写入在同一事务内复核，保持授权修订和审计一致。控制台使用服务端能力，避免为不可见功能发起查询。
+1. **登记动作。** 优先复用语义一致的权限点。新增动作在 [permissions.ts](../../packages/authorization/src/permissions.ts) 登记允许的数据范围和 ACL 要求。角色及权限映射只在 [roles.yaml](../../packages/authorization/config/roles.yaml) 维护，随部署同步。检查 `*` 和模块通配符是否会让已有角色自动获得新动作。
+2. **服务端鉴权。** 从会话或工作台绑定解析主体。组织操作调用 `requireOrg` 并传入具体动作，其他操作通过 `@mothership/authorization` 的 `can`、`canMany` 等接口判定。本人操作从服务端查询归属。禁止用 `platformAdmin` 或角色键代替权限检查。角色绑定、初始化和最后管理员保护仍可识别特定角色。
+3. **资源使用。** 管理权与使用权分开检查。工作台使用资源时，除对应的 `*.use` 权限外，还须通过资源包的可见性查询核验 ACL、版本状态和固定依赖。实现查询时通过 `@mothership/authorization/acl` 的 `grantedTo` 在分页、计数前筛选。列表、详情、下载和运行时遵循同一规则。敏感写入在事务内复核，保持授权修订和审计一致。
+4. **控制台适配。** 使用服务端返回的能力和可分配角色，避免为不可见功能发起查询。切换账号或组织时刷新能力，禁止在前端另维护角色权限映射。
 
 模块测试放在包内 `__tests__/`，跨包测试使用专用 PostgreSQL 和 `MOTHERSHIP_TEST_DATABASE_URL`。至少覆盖拒绝、跨组织、同一账号切换角色、独立撤权和旧修订请求。
 
