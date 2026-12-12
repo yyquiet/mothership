@@ -12,13 +12,14 @@ mothership/
 │   │   └── workbench/              # DSH HTTP / WebSocket 接入和连接管理，测试放在其 __tests__/
 │   └── web/                        # Vite 入口、路由树、后台布局、登录后分流
 ├── packages/                       # 功能包平铺：@mothership/<name>
-│   ├── identity/                   # 登录、邀请、组织、成员、组织角色
+│   ├── identity/                   # 登录、邀请、组织与成员关系
+│   ├── authorization/              # 角色配置、权限判定与资源授权
 │   ├── ui/                         # 共享主题、品牌、页面组件与基础样式
 │   ├── sandboxes/                  # 云端沙盒分配、生命周期、归属检查
 │   ├── workbenches/                # 本地工作台登记、设备身份、在线状态
 │   ├── local-workbench-launcher/   # 独立发布的原生启动器及三端引导
 │   ├── publications/              # 资源版本、发布范围和发布记录
-│   ├── models/                     # 系统模型网关、组织授权、账号预算和聚合用量
+│   ├── models/                     # 系统模型网关、资源授权、账号预算和聚合用量
 │   ├── knowledge/                  # 可选知识库、上游关联、资料管理与受控检索
 │   ├── oss/                        # 服务端私有 S3 字节存储适配
 │   ├── plugins/                   # 企业 DSH 插件中心、制品、投稿与安装数据
@@ -57,6 +58,7 @@ mothership/
 
 | 包 | 业务归属 | 外部依赖 |
 | --- | --- | --- |
+| `authorization` | [角色配置与授权](authorization.md)、角色绑定、数据范围及资源 ACL | PostgreSQL |
 | `identity` | 拥有账号、姓名与密码修改、邀请、组织和成员关系；提供当前组织与角色的可信查询。平台用户管理、组织管理和成员管理都属于此包 | Better Auth、PostgreSQL |
 | `ui` | 浏览器主题、品牌和页面组件；`theme`、`brand` 子入口提供不依赖组件的共享数据，供 DSH 外观构建复用；根 Provider 统一控制控制层页面及浮层，遵循[界面规范](../developer/ui-guidelines.md) | React、Ant Design、Ant Design Icons |
 | `sandboxes` | 拥有云端成员工作台、目录与挂载适配、数据清理意图和回执、工作台与工具沙盒的用途隔离和内置资源策略；判断成员可访问哪个实例，区分计算资源状态与 DSH 就绪 | opensandbox-cluster，通过包内 HTTP 客户端 |

@@ -29,6 +29,8 @@ MOTHERSHIP_TEST_DATABASE_URL='<test-postgres-url>' bun run test
 
 安装 `agent-browser` 和其 Chromium 后，可运行 `bun app/web/src/__tests__/account-api.browser.mjs`，使用独立浏览器与临时 HTTP 服务检查普通请求并发、续期响应与账号切换的先后顺序，以及取消请求后的账号一致性；不连接业务服务。
 
+运行 `bun run --cwd app build:web` 后，可用 `bun app/web/src/__tests__/permissions.browser.mjs` 检查只读角色、账号切换、六类授权请求与桌面和手机确认弹窗。该脚本使用本地模拟接口。
+
 模型网关真实适配测试还需专用的 LiteLLM 1.93.0 实例（连接独立空白数据库），设置 `MOTHERSHIP_TEST_LITELLM_URL` 和 `MOTHERSHIP_TEST_LITELLM_KEY` 后执行同一个测试命令。用例会创建模型、账号和虚拟 Key，并启动受控的本地上游，不使用付费供应商。不要指向业务网关。设置 `MOTHERSHIP_TEST_LITELLM_CONTAINER` 为该专用容器名，还会通过其项目 venv 运行全局兼容回调的真实 SDK 测试，所有上游请求由 MockTransport 截获，不产生供应商费用。资源管理测试会启动独立 Cluster，首次运行前执行 `bun install --frozen-lockfile --cwd packages/opensandbox-cluster`。
 
 OpenSandbox Cluster 使用独立的依赖、锁文件和检查命令，见[上游维护说明](../../packages/opensandbox-cluster/UPSTREAM.md)。DSH 镜像的真实运行时测试见[镜像说明](../../packages/dsh-integration/README.md)。
@@ -75,6 +77,14 @@ OpenSandbox Cluster 是可独立使用的基础服务，不能依赖 Mothership 
 | `db/schema.ts` | 声明本包拥有的数据库表；迁移由 `app/drizzle/` 统一管理。 |
 
 依赖方向是 `routes → services → repositories / adapters`，入口负责装配。按职责建立目录；没有自有数据库读写的包不建空仓储。例如 Skill 的校验在 `skills/src/services/`，通用发布接口和数据读写由 `publications` 提供，Skill 不重复实现。独立的 OpenSandbox Cluster fork 沿用其上游目录约定。
+
+### 角色与授权
+
+调整角色优先参考[成员与授权](../arch/authorization.md)。新增操作先在 `packages/authorization/src/permissions.ts` 登记语义和允许范围，再检查 `roles.yaml` 中的显式映射及通配符覆盖。业务代码按操作判定，角色键只用于绑定、初始化和最后管理员等身份约束。
+
+从会话或工作台绑定解析主体。组织操作调用 `requireOrg` 传入具体动作，本人操作从服务端查询归属。使用资源还要在资源查询中应用 `grantedTo`，并核验当前状态和固定依赖。敏感写入在同一事务内复核，保持授权修订和审计一致。控制台使用服务端能力，避免为不可见功能发起查询。
+
+模块测试放在包内 `__tests__/`，跨包测试使用专用 PostgreSQL 和 `MOTHERSHIP_TEST_DATABASE_URL`。至少覆盖拒绝、跨组织、同一账号切换角色、独立撤权和旧修订请求。
 
 <a id="resource-ids"></a>
 
