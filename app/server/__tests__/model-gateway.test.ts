@@ -17,7 +17,7 @@ test.skipIf(!database)("system model management requires a platform administrato
   if (!database) return;
   const fixture = await enterpriseFixture(database.db);
   const models = createModelsModule({ db: database.db, identity: fixture.identity, access: async () => null,
-    gateway: { baseURL: new URL("http://127.0.0.1:1/v1/"), key: "sk-test-management", aliases: new Set() },
+    gateway: { baseURL: new URL("http://127.0.0.1:1/v1/"), key: "sk-test-management" },
     management: { secret: "test-configuration-encryption-secret", directory: fixture.identity.directory,
       runtimeReference: () => null, runtimeScope: async () => null },
   });
@@ -36,7 +36,7 @@ test.skipIf(!database)("system model creation encrypts write-only credentials an
   if (!database) return;
   const fixture = await enterpriseFixture(database.db);
   const models = createModelsModule({ db: database.db, identity: fixture.identity, access: async () => null,
-    gateway: { baseURL: new URL("http://127.0.0.1:1/v1/"), key: "sk-test-management", aliases: new Set() },
+    gateway: { baseURL: new URL("http://127.0.0.1:1/v1/"), key: "sk-test-management" },
     management: { secret: "test-configuration-encryption-secret", directory: fixture.identity.directory,
       runtimeReference: () => null, runtimeScope: async () => null },
   });
@@ -84,7 +84,7 @@ test.skipIf(!database)("enabled models with no grants reject valid workspace cre
   } });
   try {
     const models = createModelsModule({ db: isolated.db, identity: fixture.identity, access: async () => null,
-      gateway: { baseURL: new URL("/v1/", proxy.url), key: "sk-test-management", aliases: new Set() },
+      gateway: { baseURL: new URL("/v1/", proxy.url), key: "sk-test-management" },
       management: { secret: "test-configuration-encryption-secret", directory: fixture.identity.directory,
         runtimeReference: (request) => request.headers.get("X-Test-Workspace"),
         runtimeScope: async (reference) => reference === workspace ? fixture.scope : null },
@@ -188,7 +188,7 @@ test.skipIf(!database)("aggregate reporting validates dates and forbids personal
   if (!database) return;
   const fixture = await enterpriseFixture(database.db);
   const models = createModelsModule({ db: database.db, identity: fixture.identity, access: async () => null,
-    gateway: { baseURL: new URL("http://127.0.0.1:1/v1/"), key: "sk-test-management", aliases: new Set() },
+    gateway: { baseURL: new URL("http://127.0.0.1:1/v1/"), key: "sk-test-management" },
     management: { secret: "test-configuration-encryption-secret", directory: fixture.identity.directory,
       runtimeReference: () => null, runtimeScope: async () => null },
   });
@@ -213,7 +213,7 @@ test.skipIf(!database)("aggregate reports keep incomplete settlement out of fees
   } });
   try {
     const models = createModelsModule({ db: database.db, identity: fixture.identity, access: async () => null,
-      gateway: { baseURL: new URL("/v1/", proxy.url), key: "sk-fixture", aliases: new Set() },
+      gateway: { baseURL: new URL("/v1/", proxy.url), key: "sk-fixture" },
       management: { secret: "settlement-fixture-secret", directory: fixture.identity.directory,
         runtimeReference: () => null, runtimeScope: async () => null },
     });

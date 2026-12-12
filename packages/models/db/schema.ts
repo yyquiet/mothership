@@ -3,12 +3,6 @@ import { boolean, integer, jsonb, numeric, pgTable, text, timestamp, unique, uni
 import { organization } from "@mothership/identity/db";
 import type { GatewayModelConfig, ModelTestResult } from "../contracts";
 
-export const modelGrant = pgTable("model_grants", {
-  id: uuid().primaryKey().defaultRandom(),
-  organizationId: uuid("organization_id").notNull().references(() => organization.id),
-  alias: text().notNull(),
-}, (table) => [unique().on(table.organizationId, table.alias)]);
-
 /** Platform model candidates never overwrite the last enabled provider configuration. */
 export const gatewayModel = pgTable("gateway_models", {
   id: uuid().primaryKey().defaultRandom(), name: text().notNull(), alias: text().notNull(),

@@ -1,9 +1,9 @@
 import { replaceGrants } from "@mothership/authorization/acl";
 import { afterAll, expect, test } from "bun:test";
-import { createModelsModule, type ModelDefinition } from "@mothership/models";
-import { createPublications } from "@mothership/publications";
+import { createModelsModule } from "@mothership/models";
+import { createApp } from "../app";
 import { eq } from "drizzle-orm";
-import { gatewayModel, gatewaySettings, modelGrant } from "../../../packages/models/db/schema";
+import { gatewayModel, gatewaySettings } from "../../../packages/models/db/schema";
 import { openDatabase } from "../db/database";
 import { enterpriseFixture } from "./enterprise-fixture";
 import { temporaryDatabase } from "./temporary-database";
@@ -55,20 +55,36 @@ test.skipIf(!database)("workspace models expose serving capabilities, retain zer
   expect((await models.workspaceCatalog(fixture.scope)).length).toBe(1);
 });
 
-test.skipIf(!database)("legacy workspace models retain their real publication version identifiers", async () => {
+test.skipIf(!database)("organization model lists and pinned IDs only resolve authorized gateway records", async () => {
   if (!database || !url) return;
   await using isolated = await temporaryDatabase(url, database.client);
-  const { identity, actor, scope } = await enterpriseFixture(isolated.db);
-  const options = { db: isolated.db, identity };
-  const store = createPublications<ModelDefinition>({ ...options, kind: "model" });
-  const alias = "legacy";
-  await isolated.db.insert(modelGrant).values({ alias, organizationId: scope.organizationId });
-  const resource = await store.create(actor, scope.organizationId, { key: alias, name: "Legacy", audience: null, definition: { alias, contextWindow: 4096 } });
-  const latest = await store.publish(actor, scope.organizationId, resource.id, { alias, contextWindow: 8192 });
-  const models = createModelsModule({ ...options, access: async () => null,
-    gateway: { baseURL: new URL("https://unused.example.test"), key: "unused", aliases: new Set([alias]) } });
-  expect(await models.workspaceCatalog(scope)).toEqual([{ id: resource.id, versionId: latest.id, revision: 2,
-    name: "Legacy", alias, contextWindow: 8192 }]);
+  const { identity, scope, cookie, signInMember, request } = await enterpriseFixture(isolated.db);
+  const config = { protocol: "openai" as const, baseURL: "https://provider.test/v1", model: "private",
+    contextWindow: 8192, supportsImages: false, supportsTools: true, inputCostPerMillion: 1, outputCostPerMillion: 2 };
+  const [model] = await isolated.db.insert(gatewayModel).values({
+    name: "Managed", alias: "managed", config, activeConfig: config, apiKey: "private", enabled: true,
+  }).returning();
+  const id = model!.id;
+  const models = createModelsModule({ db: isolated.db, identity, access: async () => null, gateway: null,
+    management: { secret: "dsh-resource-test-secret", directory: identity.directory, runtimeReference: () => null, runtimeScope: async () => null } });
+  const app = createApp(identity.plugin, models.plugin);
+  const org = "/api/organizations/" + scope.organizationId;
+  const list = (session: string) => request(app, org + "/models", { cookie: session });
+  expect((await list(await signInMember())).status).toBe(403);
+  expect(await (await list(cookie)).json()).toEqual([]);
+  await replaceGrants(isolated.db, "model", id, { organizationIds: [scope.organizationId], userIds: [] });
+  expect(await (await list(cookie)).json()).toMatchObject([{ id, versions: [{ id }] }]);
+  expect((await models.published(scope.organizationId, id))?.version.id).toBe(id);
+  expect((await models.visible(scope, id))?.resource.id).toBe(id);
+  const unknown = crypto.randomUUID();
+  expect(await models.visible(scope, unknown)).toBeNull();
+  expect(await models.published(scope.organizationId, unknown)).toBeNull();
+  await replaceGrants(isolated.db, "model", id, { organizationIds: [], userIds: [] });
+  expect(await models.visible(scope, id)).toBeNull();
+  expect(await models.published(scope.organizationId, id)).toBeNull();
+  expect(await (await list(cookie)).json()).toEqual([]);
+  expect((await request(app, org, { cookie, method: "PATCH", body: { active: false } })).status).toBe(200);
+  expect((await list(cookie)).status).toBe(409);
 });
 
 test.skipIf(!database)("an unavailable spend log preserves the actual shared allowance from user accounting", async () => {
@@ -87,7 +103,7 @@ test.skipIf(!database)("an unavailable spend log preserves the actual shared all
   } });
   try {
     const models = createModelsModule({ db: isolated.db, identity: fixture.identity, access: async () => null,
-      gateway: { baseURL: new URL("/v1/", upstream.url), key: "fixture-only", aliases: new Set() },
+      gateway: { baseURL: new URL("/v1/", upstream.url), key: "fixture-only" },
       management: { secret: "dsh-resource-test-secret", directory: fixture.identity.directory, runtimeReference: () => null, runtimeScope: async () => null } });
     const result = await models.personalUsage({ userId: member.userId, email: "member@example.test", platformAdmin: false });
     expect(result.quota).toMatchObject({ budget: 200, used: 10, remaining: 190 });

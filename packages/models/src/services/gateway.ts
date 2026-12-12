@@ -1,7 +1,7 @@
 import { can } from "@mothership/authorization";
 import { createHash } from "node:crypto";
-import { createPublications, type PublicationDependencies, type ResourceScope } from "@mothership/publications";
-import type { ModelDefinition } from "../definition";
+import type { PublicationDependencies, ResourceScope } from "@mothership/publications";
+import type { ModelDefinition, ModelGateway } from "../definition";
 import { createLiteLlmClient, type LiteLlmClient } from "../adapters/gateway";
 import { GatewayError, type GatewayManagement } from "../gateway-types";
 import { createGatewayRepository, type ModelRecord } from "../repositories/gateway";
@@ -12,13 +12,12 @@ import { createGatewayRuntime } from "./runtime";
 import { createGatewayUsage } from "./usage";
 import { createPersonalModelUsage } from "./personal";
 import type { WorkspaceModel } from "../../contracts";
-import type { ModelGateway } from "../definition";
 
 /** Resolves a platform model through the existing publication interface without duplicating its ownership. */
 function asPublication(row: ModelRecord, organizationId: string) {
   const definition: ModelDefinition = { alias: row.alias, contextWindow: row.activeConfig!.contextWindow,
     supportsImages: row.activeConfig!.supportsImages };
-  return { resource: { id: row.id, organizationId, kind: "model" as const, key: row.alias, name: row.name, audience: null, updatedAt: row.updatedAt },
+  return { resource: { id: row.id, organizationId, kind: "model" as const, key: row.alias, name: row.name, updatedAt: row.updatedAt },
     version: { id: row.id, resourceId: row.id, number: row.activeRevision ?? 1, definition, publishedAt: row.updatedAt, withdrawnAt: null } };
 }
 
@@ -31,7 +30,7 @@ function workspaceVersionId(id: string, revision: number) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/** Assembles the managed catalog and keeps legacy pinned versions readable through explicit alias mapping. */
+/** Resolves pinned models by gateway ID under the same grants as the workspace catalog. */
 export function createManagedModelService(deps: PublicationDependencies & { gateway: ModelGateway | null; management: GatewayManagement }) {
   const { identity, management } = deps, repository = createGatewayRepository(deps.db), secrets = modelSecrets(management.secret);
   const unavailable = async (): Promise<never> => { throw new GatewayError(503, "尚未配置 LiteLLM 服务，请联系部署管理员。"); };
@@ -39,25 +38,16 @@ export function createManagedModelService(deps: PublicationDependencies & { gate
     upsertModel: unavailable, deleteModel: unavailable, testModel: unavailable, setUser: unavailable, userSpend: unavailable,
     createKey: unavailable, updateKey: unavailable, deleteKey: unavailable, usage: unavailable, complete: unavailable,
   };
-  const legacy = createPublications<ModelDefinition>({ ...deps, kind: "model" });
   const lookup = async (organizationId: string, id: string, scope?: ResourceScope) => {
     const member = scope && await identity.activeMember(scope.organizationId, scope.memberId);
     if (scope && (!member || !can(member, "model.use"))) return null;
-    const [row] = await repository.allowedModels(organizationId, member?.userId, { id });
-    if (row) return { item: asPublication(row, organizationId), model: row };
-    // A revoked native ID must never resolve through a legacy publication.
-    if (await repository.hasModel(id)) return null;
-    const item = scope ? await legacy.visible(scope, id) : await legacy.published(organizationId, id);
-    if (!item) return null;
-    const [mapped] = await repository.allowedModels(organizationId, member?.userId, { alias: item.version.definition.alias });
-    return mapped ? { item, model: mapped } : null;
+    const [row] = await repository.allowedModels(organizationId, member?.userId, id);
+    return row ?? null;
   };
   let runtime: ReturnType<typeof createGatewayRuntime>;
   const quotas = createGatewayQuotas(repository, client, management.directory, accountId => runtime.refresh(accountId));
-  runtime = createGatewayRuntime(repository, client, management, secrets, quotas, async (scope, id) => {
-    const found = await lookup(scope.organizationId, id, scope);
-    return found ? { model: found.model, key: found.item.resource.key } : null;
-  });
+  runtime = createGatewayRuntime(repository, client, management, secrets, quotas,
+    (scope, id) => lookup(scope.organizationId, id, scope));
   const catalog = createGatewayCatalog(repository, client, management.directory, secrets, () => runtime.refresh());
   const usage = createGatewayUsage(repository, client, management.directory);
   return {
@@ -81,15 +71,23 @@ export function createManagedModelService(deps: PublicationDependencies & { gate
       if (!member || !can(member, "model.use")) return [];
       return (await repository.allowedModels(scope.organizationId, member.userId)).map(row => asPublication(row, scope.organizationId));
     },
-    async visible(scope: ResourceScope, id: string) { return (await lookup(scope.organizationId, id, scope))?.item ?? null; },
-    async published(organizationId: string, id: string) { return (await lookup(organizationId, id))?.item ?? null; },
+    async visible(scope: ResourceScope, id: string) {
+      const row = await lookup(scope.organizationId, id, scope);
+      return row && asPublication(row, scope.organizationId);
+    },
+    async published(organizationId: string, id: string) {
+      const row = await lookup(organizationId, id);
+      return row && asPublication(row, organizationId);
+    },
     async listForOrganization(actor: import("@mothership/identity").Actor, organizationId: string) {
-      await identity.requireOrg(actor, organizationId, "model.catalog");
-      const rows = (await repository.allowedModels(organizationId));
-      const active = rows.map(row => { const item = asPublication(row, organizationId); return { ...item.resource, versions: [item.version] }; });
-      const history = (await legacy.list(actor, organizationId)).filter(resource =>
-        resource.versions.some(version => rows.some(row => row.alias === version.definition.alias)));
-      return [...active, ...history];
+      const org = await identity.requireOrg(actor, organizationId, "model.catalog");
+      if (!org.active) throw new GatewayError(409, "Organization is suspended");
+      const rows = await repository.allowedModels(organizationId);
+      return rows.map(row => {
+        const { resource, version } = asPublication(row, organizationId);
+        // Preserve the organization list response shape. Only resource grants decide visibility.
+        return { ...resource, audience: null, versions: [version] };
+      });
     },
     async organizationCatalog(actor: import("@mothership/identity").Actor, organizationId: string) {
       await identity.requireOrg(actor, organizationId, "model.catalog");

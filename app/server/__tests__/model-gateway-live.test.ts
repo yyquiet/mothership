@@ -40,7 +40,7 @@ test.skipIf(!database || !gatewayURL || !gatewayKey)("real LiteLLM keys share ac
   const scopeTwo = { organizationId: secondOrg.id, memberId: secondMember.id };
   const scopes = new Map([["workspace-one", fixture.scope], ["workspace-two", scopeTwo]]);
   const access = async (request: Request) => scopes.get(request.headers.get("Authorization")?.replace("Bearer ", "") ?? "") ?? null;
-  const connection = { baseURL: new URL(gatewayURL), key: gatewayKey, aliases: new Set<string>() };
+  const connection = { baseURL: new URL(gatewayURL), key: gatewayKey };
   const native = createLiteLlmClient(connection);
   const models = createModelsModule({ db: database.db, identity: fixture.identity, access, gateway: connection,
     management: { secret: "gateway-live-test-configuration-secret", directory: fixture.identity.directory,

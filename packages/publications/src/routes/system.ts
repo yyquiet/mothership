@@ -4,7 +4,9 @@ import { IdentityError, type Actor } from "@mothership/identity";
 import { systemResourceKeyPattern, type SystemResourceEntry, type SystemResourceKind, type SystemVersion } from "../../contracts";
 import { createSystemPublicationService } from "../services/system";
 import { PublicationError, type PublicationDependencies } from "../types";
-import { uuid } from "./publications";
+
+/** Shared resource identifier schema for HTTP routes. */
+export const uuid = t.String({ format: "uuid" });
 
 const params = t.Object({ id: uuid });
 const versionParams = t.Object({ id: uuid, versionId: uuid });
