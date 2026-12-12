@@ -1,1 +1,0 @@
-ALTER TABLE "workspaces" ADD CONSTRAINT "workspaces_instance_id_unique" UNIQUE("instance_id");
