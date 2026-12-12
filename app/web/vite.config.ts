@@ -15,7 +15,17 @@ export default defineConfig({
       "^/api/local-workbenches/v1/(control$|data/)": { target: workbenchTarget.origin, ws: true },
       "/downloads/local-workbench/": apiTarget,
       "/downloads/cloud-dsh/": apiTarget,
-      "/api": apiTarget,
+      "/api": {
+        target: apiTarget,
+        configure(proxy) {
+          // Better Auth reads the first address. Never append to a browser-supplied chain.
+          proxy.on("start", request => {
+            const ip = request.socket.remoteAddress;
+            request.headers["x-forwarded-for"] = ip;
+            request.headers["x-real-ip"] = ip;
+          });
+        },
+      },
       "/health": apiTarget,
     },
   },

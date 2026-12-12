@@ -23,6 +23,19 @@
 
 两个入口都保留原始 `Host`、支持 WebSocket Upgrade，并覆盖客户端传入的转发 IP 头。工作台入口关闭响应缓冲，控制台入口允许至少 256 MiB 的请求体。数据库、节点和管理端口保持回环监听。沙盒也需要能解析控制台域名并通过 HTTPS 访问它，才能获取企业资源和调用模型。
 
+### 登录限流与外层代理
+
+内置 Nginx 将 `$remote_addr` 写入 `X-Forwarded-For` 和 `X-Real-IP`。前面还有 HTTPS 代理时，这个地址默认是上一跳，多个用户可能共用登录限额。保持控制台和 API 端口仅对受控网络开放。
+
+如果外层代理能可靠识别客户端，请让它用实际客户端地址**覆盖**传入的 `X-Real-IP`。在 `web` 容器中将以下配置只读挂载到 `/etc/nginx/conf.d/real-ip.conf`，将示例地址替换为容器实际看到的、仅属于可信代理的来源地址。
+
+```nginx
+set_real_ip_from 192.0.2.10;
+real_ip_header X-Real-IP;
+```
+
+不要信任所有地址。如果容器看到的是共享网关，需先确保只有可信代理能通过该入口访问。重新加载后从两个不同客户端验证来源地址和限流相互独立。详见 [Nginx 真实地址模块](https://nginx.org/en/docs/http/ngx_http_realip_module.html)。
+
 ## 2. 生成生产配置
 
 ```sh
