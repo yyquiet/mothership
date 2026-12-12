@@ -72,4 +72,4 @@ export async function wrapApiResponse(request: Request, response: Response, rout
 }
 
 export { responseDocumentation } from "./openapi";
-export { allowedMethods, classify, contractIssue, nativeProtocol } from "./routes";
+export { classify, contractIssue, matchErrorRoute, nativeProtocol } from "./routes";

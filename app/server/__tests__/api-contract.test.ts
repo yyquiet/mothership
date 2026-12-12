@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { Elysia, t } from "elysia";
 import { createApp } from "../app";
 
@@ -105,5 +105,31 @@ test("document writes and gateway model creation use their documented status", a
     expect(result.status).toBe(status);
     expect((await result.json()).data).toBeTruthy();
     expect(paths[path.replace(/:(\w+)/g, "{$1}")].post.responses[status]).toBeTruthy();
+  }
+});
+
+test("early failures log the registered route and trace ID without recording input", async () => {
+  const previous = process.env.MOTHERSHIP_API_LOG;
+  using log = spyOn(console, "info").mockImplementation(() => {});
+  process.env.MOTHERSHIP_API_LOG = "1";
+  try {
+    const api = createApp(new Elysia().post("/api/users/:id", ({ body }) => body, {
+      body: t.Object({ name: t.String() }),
+    }));
+    for (const [method, status] of [["POST", 400], ["PUT", 405]] as const) {
+      const response = await api.handle(new Request("http://localhost/api/users/private-id?query=private-query", {
+        method, headers: { "Content-Type": "application/json" }, body: '{"name":"private-body"',
+      }));
+      expect(response.status).toBe(status);
+      const result = await response.json();
+      const line = String(log.mock.calls.at(-1)?.[0]);
+      expect(line).not.toContain("private-");
+      expect(JSON.parse(line)).toMatchObject({
+        requestId: result.requestId, route: "/api/users/:id", method, status, code: result.error.code,
+      });
+    }
+  } finally {
+    if (previous === undefined) delete process.env.MOTHERSHIP_API_LOG;
+    else process.env.MOTHERSHIP_API_LOG = previous;
   }
 });

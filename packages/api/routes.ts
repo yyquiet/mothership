@@ -60,20 +60,23 @@ export function isCreation(method: string, path: string) {
   return method === "POST" && creationPaths.some(pattern => pattern.test(path.replace(/\/$/, "")));
 }
 
-/** Check only unmatched requests. Business 404s and protocol handlers must keep their own semantics. */
-export function allowedMethods(routes: readonly { method: string; path: string }[], request: Request) {
+/** Recover only registered templates for errors raised before the framework's transform hook. */
+export function matchErrorRoute(routes: readonly { method: string; path: string }[], request: Request) {
   const pathname = new URL(request.url).pathname;
   if (classify(pathname, request.method) === "native") return;
   const segments = pathname.replace(/\/$/, "").split("/");
   const methods = new Set<string>();
+  let route: string | undefined;
   for (const { method, path } of routes) {
     const parts = path.split("/");
     if (parts.length !== segments.length || !parts.every((part, i) =>
       part.startsWith(":") ? !!segments[i] : part === segments[i])) continue;
-    if (method === request.method || nativeProtocol(path)) return;
+    if (nativeProtocol(path)) return;
+    if (method === request.method) return { route: path };
+    if (!route || path === pathname) route = path;
     methods.add(method);
   }
-  return methods.size ? [...methods].join(", ") : undefined;
+  return route ? { route, allow: [...methods].join(", ") } : undefined;
 }
 
 /** Document operations may return a view before indexing or deletion has finished. */

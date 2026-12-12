@@ -1,7 +1,7 @@
 import { openapi } from "@elysiajs/openapi";
 import { Elysia, ElysiaCustomStatusResponse, t, type AnyElysia } from "elysia";
 import { IdentityError } from "@mothership/identity";
-import { allowedMethods, apiResult, classify, responseDocumentation, wrapApiResponse } from "@mothership/api/server";
+import { apiResult, classify, matchErrorRoute, responseDocumentation, wrapApiResponse } from "@mothership/api/server";
 import { version as releaseVersion } from "../../package.json";
 
 /** Creates the HTTP application without opening a socket. */
@@ -15,11 +15,13 @@ export function createApp(...plugins: AnyElysia[]) {
       const response: unknown = await handle(request);
       if (!(response instanceof Response)) throw new TypeError("Expected an HTTP response");
       const context = routes.get(request);
-      if (!context && response.status === 404) {
-        const allow = allowedMethods(app.routes, request);
-        if (allow) return wrapApiResponse(request, new Response(null, { status: 405, headers: { Allow: allow } }), undefined, started);
+      const fallback = !context && (response.status === 400 || response.status === 404)
+        ? matchErrorRoute(app.routes, request) : undefined;
+      if (response.status === 404 && fallback?.allow) {
+        const denied = new Response(null, { status: 405, headers: { Allow: fallback.allow } });
+        return wrapApiResponse(request, denied, fallback.route, started);
       }
-      return wrapApiResponse(request, response, context?.route, started, context?.preparedId);
+      return wrapApiResponse(request, response, context?.route ?? fallback?.route, started, context?.preparedId);
     })
     .onTransform(({ request, route }) => { routes.set(request, { route }); })
     .onAfterHandle(({ request, responseValue, set, route }) => {
