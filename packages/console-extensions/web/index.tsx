@@ -355,7 +355,7 @@ export function ConsoleExtensionsPage({ api, userId }: { api: BrowserApi; userId
               <Empty description={q ? "没有匹配的扩展" : archived ? "暂无卸载记录" : "尚未安装扩展"} />
             )}
           </div>
-          <Typography.Text type="secondary">宿主 SDK {data.sdkVersion}　·　企业扩展安装包为 ZIP，最大 4 MiB</Typography.Text>
+          <Typography.Text type="secondary">宿主 SDK {data.sdkVersion}　·　企业扩展安装包为 ZIP，最大 64 MiB</Typography.Text>
         </>
       )}
       {selected && <ExtensionDetails item={selected} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}

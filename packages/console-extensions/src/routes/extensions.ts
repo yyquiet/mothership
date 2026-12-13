@@ -58,7 +58,8 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
           revision?: string;
           configRevision?: string;
         };
-        if (!(file instanceof File) || file.size > maxBytes) throw new ExtensionError(422, "需要 4 MiB 以内的 SDK 扩展包");
+        if (!(file instanceof File) || file.size > maxBytes)
+          throw new ExtensionError(422, `需要 ${maxBytes / 1024 / 1024} MiB 以内的 SDK 扩展包`);
         const bytes = new Uint8Array(await file.arrayBuffer());
         const archive = inspect(bytes);
         const candidate = { manifest: archive.manifest, digest: archive.digest };

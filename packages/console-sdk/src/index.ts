@@ -110,8 +110,9 @@ const schema = z.strictObject({
 });
 /** Normalized declarations shared by the packer and host. */
 export type Manifest = z.infer<typeof schema>;
-/** Archives are deliberately small, single-file bundles per runtime. */
-export const maxBytes = 4 * 1024 * 1024;
+/** Maximum size of the complete console extension ZIP, including headers. */
+export const maxBytes = 64 * 1024 * 1024;
+const sizeError = `扩展包超过 ${maxBytes / 1024 / 1024} MiB`;
 
 /** Check the complete desired set so a shared group never depends on installation order. */
 export function validateGroupSet(manifests: readonly Manifest[]) {
@@ -178,13 +179,13 @@ export function pack(input: unknown, server?: string, web?: string) {
     files[name] = strToU8(code);
   }
   const bytes = zipSync(files, { level: 0, mtime: new Date(2000, 0, 1) });
-  if (bytes.length > maxBytes) throw Error("扩展包超过 4 MiB");
+  if (bytes.length > maxBytes) throw Error(sizeError);
   return bytes;
 }
 
 /** Require byte-for-byte canonical layout including local headers, CRCs, attributes and paths. */
 export function unpack(bytes: Uint8Array) {
-  if (bytes.length > maxBytes) throw Error("扩展包过大");
+  if (bytes.length > maxBytes) throw Error(sizeError);
   let size = 0;
   const seen = new Set<string>();
   const files = unzipSync(bytes, {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { zipSync } from "fflate";
-import { pack, unpack } from "../index";
+import { maxBytes, pack, unpack } from "../index";
 
 const manifest = { format: 1, key: "brand", version: "1.0.0", sdk: "^1", appearance: { name: "ACME" } };
 test("canonical, data-only archives reject other files and incompatible contracts", () => {
@@ -11,6 +11,14 @@ test("canonical, data-only archives reject other files and incompatible contract
   expect(() => unpack(zipSync({ "../server.mjs": bytes }))).toThrow();
   bytes[50] ^= 1;
   expect(() => unpack(bytes)).toThrow();
+});
+
+test("console packages allow 64 MiB including ZIP headers and retain large inline web assets", () => {
+  expect(maxBytes).toBe(64 * 1024 * 1024);
+  const page = { ...manifest, pages: [{ key: "settings", title: "Sample" }] };
+  const web = 'export function register(){return "' + "a".repeat(4 * 1024 * 1024) + '"}';
+  expect(unpack(pack(page, undefined, web)).web).toBe(web);
+  expect(() => unpack(new Uint8Array(maxBytes + 1))).toThrow("64 MiB");
 });
 
 test("single-file bundles must export the correct entrypoints without external runtimes", () => {

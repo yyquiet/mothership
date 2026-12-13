@@ -170,6 +170,7 @@ try {
   actor.permissions["extension.restart"] = "all";
   await open("/console-extensions");
   await waitText("重启控制台");
+  await waitText("企业扩展安装包为 ZIP，最大 64 MiB");
   await browser("find", "text", "重启控制台", "click", "--exact");
   await waitText("确认重启");
   await browser("find", "text", "确认重启", "click", "--exact");
