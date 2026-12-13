@@ -29,6 +29,12 @@ Developers package business interfaces, tools, and workflows as plugins and subm
 
 ## Features
 
+### Customize the console with the same plugin framework as DSH
+
+**One Mothership release can serve teams with different requirements.** Both the console and DeepSeek Harness use Cordis to manage plugins. Enterprises can ship their customizations as separate packages and choose which to install in each deployment.
+
+When the platform changes, teams can test and adapt the affected extensions independently. This reduces the work of maintaining a separate fork for every customer. [Explore console plugins and upgrades](docs/arch/console-extensions.md).
+
 ### Turn plugins into shared team applications
 
 Applications follow a complete delivery path: from a developer's workspace, through the enterprise plugin catalog, to teammates' workspaces.
@@ -125,6 +131,7 @@ The linked guides below are currently in Chinese.
 | --- | --- |
 | [Local development setup](docs/developer/local-deployment.md) | Run dependencies in Docker and develop with Bun and Vite |
 | [Production deployment](docs/operations/deployment.md) | Single-host HTTPS deployment, verification, upgrades, and backups |
+| [Console plugins](docs/arch/console-extensions.md) | Enterprise extensions, development, and release management |
 | [System resources](docs/arch/system-resources.md) | Plugin submissions, reviews, resource publication, versions, and authorization |
 | [Model gateway](docs/arch/model-gateway.md) | Model connections, account budgets, costs, and usage boundaries |
 | [Knowledge base deployment](docs/operations/knowledge.md) | Connecting and operating the optional WeKnora service |

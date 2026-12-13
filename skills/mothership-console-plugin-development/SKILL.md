@@ -1,0 +1,35 @@
+---
+name: mothership-console-plugin-development
+description: 在独立企业仓库开发、审查、打包或升级 Mothership 控制台扩展，处理控制台页面、企业目录与知识库策略、只读资源和共享品牌。原生 DSH 应用、工作台插件投稿与 Bundle 审核使用 mothership-plugin-development。
+---
+
+# 开发 Mothership 控制台扩展
+
+先看目标安装入口。「管理 → 资源管理 → 控制台扩展」接受本 Skill 的 ZIP。成员在 DSH 安装的应用走原生插件流程。若任务是平台新增扩展点，先说明现有契约缺什么，不在企业包里引用平台源码或访问内部表。
+
+## 从交付物开始
+
+1. 从管理页确认宿主 SDK 版本。从目标版本的交付物取得 `@mothership/console-sdk`。以下约定对应 1.0.0，使用 Bun。项目已有 SDK 时检查版本与锁文件，不假定公共 npm 已发布。
+2. 空目录中放好 SDK 压缩包，执行 `bun init -y`、`bun add ./mothership-console-sdk-1.0.0.tgz`。只交付所需的 `manifest.json`、`server.mjs`、`web.mjs`。后两项按需提供，各自预构建成单文件 ESM，不含裸导入、动态依赖、远程脚本或自带 React。纯品牌或目录包只写清单。
+3. 从可用的最小清单开始，包键保持稳定，内容变更要增加版本号。包键、页面键和操作键均使用小写字母开头的短横线名称。
+
+```json
+{"format":1,"key":"acme-brand","version":"1.0.0","sdk":"^1.0.0","appearance":{"name":"青屿协作","preset":"ocean"}}
+```
+
+## 按需求添加贡献
+
+- **品牌**。`appearance` 可用 `name`、`title`、`loginHeading`、`loginCopy`、`logo`、`favicon` 和 `loginBackground`。图片只用 PNG data URL。`preset` 选 forest、ocean 或 plum，也可只填 `primary` 六位十六进制色。品牌全实例公开，保留明暗偏好。
+- **页面与页签**。`pages` 是 `{key,title,requires?}` 数组。`slots` 每项再加 `at:"knowledge.detail.tabs"`。`web.mjs` 命名导出 `register({React,ui,api})`，返回 `{pages:{键:组件},slots:{键:组件}}`。用宿主 React.createElement 和 ui 的 Button、Input、Alert、Space、Card、Typography、Form。页签仅接收 knowledgeId。根据 `api.canCall(key)` 显示写入口，调用 `api.call(key,input?,signal?)`。后台仍须验证权限，不信任页面传入的账号、组织和资源归属。
+- **API**。`operations` 每项形如 `{"key":"status","method":"GET","output":{"ready":"boolean"}}`。GET 不传输入，PUT 的 `input` 和所有 `output` 都是字段到 string、number 或 boolean 的映射，字段须完整且无额外项。`server.mjs` 命名导出 `activate({installationId})`，返回 `{handlers:{键:函数},resources:{键:函数},dispose?}`，只保留用到的项。激活期不写业务数据。使用 SDK 的 `/server` 与 `/web` 类型入口核对签名。
+- **配置**。清单 `config` 用 string 或 secret 标注字段。handler 接收 `{actor,input,config,secrets,signal}`。`config.read()` 返回 revision、values、configured。PUT 调用 `await config.update(input.revision, patch)`。秘密只在服务端通过 `secrets.get(key)` 使用，不放进清单、日志、响应或工具参数。读需 extension.read，写另需 extension.configure。requires 只能加严已登记的平台动作。
+- **目录与范围**。声明 `"directory":true`，需要约束知识库再加 `"knowledgePolicy":true`。此包不声明 config。管理员导入完整快照，显式映射用户、组织、部门与组，使用递增 revision 和 expiresAt。在知识库授权与引用中预览并确认策略。策略只能收窄已有 ACL。组织关系与角色由平台管理。
+- **只读资源**。例如 `"resources":[{"key":"report","title":"报表","protocol":1,"fields":{"title":"标题"},"inputs":{"period":"周期"},"tool":"report","description":"生成报表"}]`。在 `resources.report({definition,input,signal})` 中用冻结的 definition 和本次 input 返回文本。限制为每类一个只读工具、每张表单最多 16 个必填字符串、10 秒、65536 字符。工具语义变化要更新 protocol。验证直接调用与 Agent 分别使用当前和固定版本。
+
+## 验证和交付
+
+执行 `bun run ms-console-pack` 得到 `extension.zip` 与 SHA-256，包最大 4 MiB。可用 `import { unpack } from "@mothership/console-sdk"` 复读字节。检查清单、角色要求和实际入口一致，测试超时、非法输入、卸载清理及密钥不回传。宿主还会校验品牌、工具和权限。
+
+在获授权的测试部署确认来源、摘要与权限后上传，重启控制层，分别用有权和无权账号核对菜单与直调。服务端代码与宿主同权限，页面同源。没有安装权限时交付包、摘要和验证步骤，说明未执行的环境测试。
+
+升级时用旧页面提交应得到 409，刷新后重试。停用并重启后原 API 应返回 404。检查目录过期、冻结和撤权会拒绝使用。遇到版本不兼容，核对 sdk 范围、requires 和入口，适配后递增版本。激活失败可选择前一摘要后重启。无法正常启动时由运维设置 `MOTHERSHIP_EXTENSIONS_SAFE_MODE=true` 跳过外部代码。交付时说明版本、信任边界、实际验证和回退方法。

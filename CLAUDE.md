@@ -2,13 +2,14 @@
 
 Mothership 是基于原生 DeepSeek Harness 的企业 Agent 控制层。改动前先读 [目录架构](docs/arch/architecture.md)，找到该能力归属的包。
 
-- `app/` 负责应用启动、基础设施初始化、公共布局和显式装配。功能包自己组装内部服务，导出 Elysia 插件和所需的业务接口；`app` 用 `.use()` 挂路由，以参数传递跨包依赖。
+- `app/` 负责启动、基础设施、公共布局和显式装配。内置业务在 [business-plugins.ts](app/server/business-plugins.ts) 用 Cordis 登记依赖、Elysia 路由、任务与清理。功能包自组装，跨包走参数和公开入口。页面及权限元数据分别登记到 [business-pages.tsx](app/web/src/business-pages.tsx) 和 [business-navigation.ts](app/web/src/business-navigation.ts)。
+- 企业定制先查[控制台扩展](docs/arch/console-extensions.md)，优先使用 [SDK 与开发指南](docs/developer/console-plugin-development.md) 和 [控制台开发 Skill](skills/mothership-console-plugin-development/SKILL.md)。原生 DSH 应用继续走工作台插件投稿。新增扩展点须验证权限拒绝、停用、代次切换和兼容性，能力状态只在专题维护。
 - 功能包的 `src/index.ts` 只装配和导出。HTTP 放 `routes/`，业务规则放 `services/`，自有数据的读写放 `repositories/`；按实际职责建目录。详见[服务端分层](docs/developer/development.md#server-layers)。
 - 跨包只通过公开入口调用，禁止引用别包内部路径或直接读写别包表。前端不能导入服务端模块。优先复用现有组件和维护良好的依赖，避免为未来产品版本预建框架。
-- 控制层所有页面遵循[界面规范](docs/developer/ui-guidelines.md)：统一使用 `@mothership/ui` 的深绿、暖白主题、品牌与页面组件；颜色只在 `packages/ui/src/theme.ts` 定义，CSS 用 `--ms-*`，组件用语义状态。不在功能页创建私有主题。界面改动运行 `bun run check:ui` 并检查桌面、手机和浮层；DSH 仅由 `dsh-integration` 的外观插件映射共享主题与品牌，保留上游结构、交互和折叠按钮。独立 Cluster 运维页保持上游样式。
+- 控制层所有页面遵循[界面规范](docs/developer/ui-guidelines.md)，统一使用 `@mothership/ui` 的共享主题（默认深绿、暖白，支持部署级品牌）、品牌与页面组件。颜色只在 `packages/ui/src/theme.ts` 定义，CSS 用 `--ms-*`，组件用语义状态。不在功能页创建私有主题。界面改动运行 `bun run check:ui` 并检查桌面、手机和浮层。DSH 仅由 `dsh-integration` 的外观插件映射共享主题与品牌，保留上游结构、交互和折叠按钮。独立 Cluster 运维页保持上游样式。
 - 控制台二次确认统一垂直居中。业务弹窗继承共享 `ThemeProvider` 的居中默认值。
 - Mothership 的资源表统一以 `id` 为主键，API 用同一个 `id` 定位和返回资源。业务唯一字段和外部系统 ID 单独保存。详见[资源 ID 规范](docs/developer/development.md#resource-ids)。
-- 新增或修改 HTTP 接口及调用方时，必须遵循 [HTTP API 契约](docs/developer/development.md#http-api)。自有接口采用 REST 风格，控制台用 `/api/...`，独立升级的 DSH 和本地启动器用 `/api/v1/...`，第三方预留 `/api/open/v1/...`。普通 JSON 通过 `@mothership/api` 统一处理成功、分页、字符串错误码和请求追踪，禁止自行包装。协议例外须明确范围、理由并补测试。
+- 新增或修改 HTTP 接口及调用方时，必须遵循 [HTTP API 契约](docs/developer/development.md#http-api)。自有接口采用 REST 风格，控制台用 `/api/...`，独立升级的控制台扩展、DSH 和本地启动器用 `/api/v1/...`，第三方预留 `/api/open/v1/...`。普通 JSON 通过 `@mothership/api` 统一处理成功、分页、字符串错误码和请求追踪，禁止自行包装。协议例外须明确范围、理由并补测试。
 - 接口变更须同步更新调用方和契约测试，提交前运行 `bun run check:api`（已纳入 `bun run typecheck`）及受影响的业务测试。新增模块或独立网关路由时，确认 [接口清单测试](app/server/__tests__/api-inventory.test.ts) 已覆盖。
 - 使用 TypeScript strict 和 ESM。外部输入在 HTTP、配置或外部服务边界校验。注释解释原因和约束，导出接口清楚说明调用约定。
 - 测试文件统一放在对应模块的 `__tests__/` 目录，禁止与业务 TS 文件混放，也不使用 `tests/` 等其他测试目录名。测试专用夹具和辅助代码一并放入 `__tests__/`；跨包集成测试放在应用侧的 `__tests__/`。

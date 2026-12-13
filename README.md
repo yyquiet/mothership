@@ -29,6 +29,12 @@
 
 ## 能力说明
 
+### 用 DSH 同款插件机制定制企业控制台
+
+**一套 Mothership 主线，每家企业独立维护自己的定制。** 控制台和 DeepSeek Harness 都使用 Cordis 管理插件。企业可以把专属业务做成独立发布的扩展包，部署时按需安装，让不同客户共享平台更新，减少长期维护客户分支的成本。
+
+平台升级时，团队可以单独验证和适配受影响的扩展。了解[控制台插件如何交付与升级](docs/arch/console-extensions.md)。
+
 ### 让插件成为团队共享的应用
 
 从开发者的工作台，到企业插件目录，再到同事的工作台，应用有完整的交付路径。
@@ -123,6 +129,7 @@ cd mothership
 | --- | --- |
 | [本地源码开发部署](docs/developer/local-deployment.md) | 用 Docker 启动依赖，用 Bun 和 Vite 运行源码 |
 | [生产部署](docs/operations/deployment.md) | 单机 HTTPS 部署、上线验收、升级与备份 |
+| [控制台插件化](docs/arch/console-extensions.md) | 企业扩展、开发指引与版本管理 |
 | [系统资源](docs/arch/system-resources.md) | 插件投稿、审核、资源发布、版本与授权 |
 | [模型网关](docs/arch/model-gateway.md) | 模型接入、账号预算、费用与用量边界 |
 | [知识库部署](docs/operations/knowledge.md) | 可选 WeKnora 服务的接入与运维 |

@@ -4,6 +4,8 @@
 
 控制层镜像随源码构建当前云端扩展包。云端启动器从固定制品路由按完整 SHA-256 下载并校验，再生成临时启动配置。用户可以在「我的工作台」或 DSH 的重启确认框发起更新。只有 DSH 子进程重启，原容器与其文件均保留。使用旧底座的工作台继续加载镜像内置扩展。要升级原生 DSH、系统和启动器，需要发布新的底座。
 
+[控制台扩展](../../docs/arch/console-extensions.md)由控制层安装，工作台通过 `/api/v1/workbench/appearance` 读取公开品牌。受管资源浏览器和清单用 `X-Mothership-Extension-Resources: 1` 声明兼容只读扩展资源。对话使用原生 MCP，Agent 携带固定版本身份。未升级的客户端只收到可识别的资源和 Agent。原生插件投稿依旧使用 [DSH 开发 Skill](image/skills/mothership-plugin-development/SKILL.md)。
+
 源码开发时如需使用新底座，构建输出到一个新的目录，然后以绝对路径配置控制层的本地制品目录。生产控制层镜像自动包含同一构建阶段的制品。
 
 ```sh

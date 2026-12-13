@@ -2,6 +2,12 @@
 
 `packages/knowledge` 是独立功能包，提供管理页面、平台资源授权、WeKnora 适配和只读 MCP。重型知识引擎及其 PostgreSQL、Redis、文档解析和原生前端通过 `deploy/knowledge/compose.yaml` 单独部署，不属于 Mothership 默认依赖栈。部署配置见[知识库运维](../operations/knowledge.md)。
 
+## 企业扩展
+
+知识库详情可在「授权与引用」之后追加只接收 knowledgeId 的页签，入口需要 knowledge.read 和 extension.read。附加组策略在「授权与引用」中管理，按来源选择一个部门或组。先预览新增和失去访问的成员及依赖引用，再用同一选择、修订和预览 ID 提交。绑定失效时保留限制。列表、版本读取、工作台、MCP 与 Agent 固定依赖复用[统一授权条件](authorization.md)。快照格式见[企业开发指南](../developer/console-plugin-development.md)。
+
+## 服务可用性
+
 未配置知识服务时主平台可正常启动，不请求上游、不运行知识任务对账；管理导航不显示知识库，直接访问页面显示未启用。已有知识依赖无法用于 Agent，但没有知识依赖的模型、Skill、MCP 和 Agent 不受影响。
 
 ## 模块与数据边界

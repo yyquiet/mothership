@@ -1,6 +1,8 @@
 # @mothership/ui
 
-浏览器专用的共享主题、品牌和页面组件。应用根节点挂载 `ThemeProvider`，功能包使用 `PageHeader` 和 Ant Design，CSS 使用 `--ms-*` 变量。配色只在 `src/theme.ts` 定义，统一影响登录、后台、邀请、成员入口及浮层。
+共享主题、品牌和浏览器页面组件。应用根节点挂载 `ThemeProvider`，功能包使用 `PageHeader` 和 Ant Design，CSS 使用 `--ms-*` 变量。配色只在 `src/theme.ts` 定义，统一影响登录、后台、邀请、成员入口及浮层。
+
+纯数据入口 `@mothership/ui/brand` 可供服务端和 DSH 适配器使用。parseBrand 只接受[部署级品牌](../../docs/developer/ui-guidelines.md)的公开字段。控制台组件使用 useBrand，保留用户配色模式。品牌扩展不注入 CSS 或脚本。
 
 ```tsx
 import { PageHeader } from "@mothership/ui";
