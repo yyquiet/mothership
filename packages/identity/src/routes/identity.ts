@@ -20,7 +20,7 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
     return current;
   };
   const expectedActor = async (request: Request) => { if (request.headers.has("X-Mothership-Account")) await actor(request); };
-  return new Elysia({ name: "mothership.identity" })
+  const core = new Elysia({ name: "mothership.identity" })
     .onError(({ error, status }) => {
       if (error instanceof IdentityError) return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
     })
@@ -49,6 +49,10 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
     .get("/api/me", async ({ request }) => service.me(await actor(request)))
     .patch("/api/me", async ({ request, body }) => service.updateProfile(await actor(request), body), {
       body: t.Object({ name }),
+    });
+  const administration = new Elysia({ name: "mothership.identity.administration" })
+    .onError(({ error, status }) => {
+      if (error instanceof IdentityError) return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
     })
     .get("/api/grant-subjects", async ({ request }) => service.grantSubjects(await actor(request)))
     .get("/api/users", async ({ request }) => service.listUsers(await actor(request)))
@@ -107,4 +111,5 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
         password: t.Optional(t.String({ minLength: 8, maxLength: 128 })),
       }),
     });
+  return { core, administration };
 }

@@ -1,9 +1,9 @@
 import type { OrganizationIds } from "@mothership/publications/contracts";
-import { selectionsFromVersionIds, type AgentDefinition, type AgentDraft, type AgentPins } from "../contracts";
+import { agentPins, dependencyKinds, dependencyLabels, type DependencyKind, selectionsFromVersionIds, type AgentDefinition, type AgentDraft, type AgentPins } from "../contracts";
 
 export type DependencyVersion = {
   id: string; number: number; withdrawnAt: string | null;
-  definition?: { format?: number; description?: string; transport?: string; url?: string; command?: string; files?: unknown[]; tools?: unknown[] };
+  definition?: { type?: string; available?: boolean; format?: number; description?: string; transport?: string; url?: string; command?: string; files?: unknown[]; tools?: unknown[] };
 };
 
 /** Administrative resource information needed by the Agent editor. */
@@ -13,10 +13,8 @@ export type DependencyResource = {
   upstreamStatus?: "ready" | "missing" | "unavailable";
   maintenance?: boolean;
 };
-export type AgentDependencyCatalog = { skills?: DependencyResource[]; mcp?: DependencyResource[]; knowledge?: DependencyResource[] };
-export const dependencyLabels = { skills: "Skill", mcp: "MCP", knowledge: "知识库" } as const;
-export type DependencyKind = keyof typeof dependencyLabels;
-export const dependencyKinds = Object.keys(dependencyLabels) as DependencyKind[];
+export type AgentDependencyCatalog = Partial<Record<DependencyKind, DependencyResource[]>>;
+export { dependencyLabels, dependencyKinds, type DependencyKind };
 
 /** Uses the current publication unless the user explicitly asks for a draft or historical version. */
 export function preferredAgentVersion(entry: { currentVersionId: string | null; draft: object | null }, selection?: string) {
@@ -34,6 +32,7 @@ export function findVersion(resources: DependencyResource[], versionId: string) 
 /** Reports why a pinned version would fail the Agent's publication or authorization check. */
 export function dependencyProblem(resource: DependencyResource, version: DependencyVersion, grants: OrganizationIds) {
   if (version.withdrawnAt) return "已撤回";
+  if (version.definition?.available === false) return "扩展未启用或版本不兼容";
   if (!resource.enabled) return "已停用";
   if (resource.upstreamStatus === "missing") return "上游库不存在";
   if (resource.upstreamStatus === "unavailable") return "知识服务不可用";
@@ -73,11 +72,12 @@ export function findUnavailableDependencies(refs: Pick<AgentDefinition, Dependen
 /** Converts a published snapshot to form selections while retaining every known historical pin. */
 export function toAgentDraft(definition: AgentDefinition, catalog: AgentDependencyCatalog): AgentDraft {
   const reverse = (kind: DependencyKind) => selectionsFromVersionIds(definition[kind] ?? [], catalog[kind] ?? []);
-  const skills = reverse("skills"), mcp = reverse("mcp"), knowledge = reverse("knowledge");
+  const pins = agentPins(dependencyKinds.map(reverse));
+  const { skills, mcp, knowledge, extensionResources } = pins;
   return { description: definition.description, instructions: definition.instructions,
     skills: Object.keys(skills), mcp: Object.keys(mcp),
-    ...(Object.keys(knowledge).length ? { knowledge: Object.keys(knowledge) } : {}),
-    pins: { skills, mcp, ...(Object.keys(knowledge).length ? { knowledge } : {}) } };
+    ...(knowledge && { knowledge: Object.keys(knowledge) }),
+    ...(extensionResources && { extensionResources: Object.keys(extensionResources) }), pins };
 }
 
 /** Looks up the explicitly published current version, including a withdrawn current version. */
@@ -108,6 +108,5 @@ export function selectedAgentPins(definition: Pick<AgentDraft, DependencyKind>, 
     const versionId = existing?.[kind]?.[id] ?? resource?.currentVersionId;
     return versionId ? [[id, versionId]] : [];
   }));
-  const knowledge = pin("knowledge");
-  return { skills: pin("skills"), mcp: pin("mcp"), ...(Object.keys(knowledge).length ? { knowledge } : {}) };
+  return agentPins(dependencyKinds.map(pin));
 }

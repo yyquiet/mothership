@@ -10,6 +10,7 @@ import { DocumentPreview } from "./document-preview";
 import { DocumentEditor } from "./document-editor";
 import { DocumentList, DocumentOperationDialog, type DocumentOperation } from "./documents";
 import { KnowledgeHistory } from "./history";
+import { GroupPolicy } from "./group-policy";
 import { LibraryBasicDrawer } from "./library-editor";
 import { AccessStatus, ConfigurationSummary, DocumentCounts, type NativeAction } from "./presentation";
 import { KnowledgeSearch } from "./search";
@@ -20,14 +21,17 @@ type Child = { kind: "basic"; entry: KnowledgeEntry } | { kind: "add" } | { kind
   | { kind: "replace"; document: KnowledgeDocument } | ({ kind: "editText" } & KnowledgeTextDraft);
 
 /** Uses the shared resource details shell and keeps underlying work intact while a child drawer is open. */
-export function KnowledgeWorkspace({ api, resourceId, initialTab, hidden, serviceReady, serviceConfigured, nativeDisabled, onClose, onGrant, onAction, onNative }: {
+export function KnowledgeWorkspace({ detailTabs, api, resourceId, initialTab, hidden, serviceReady, serviceConfigured, nativeDisabled, onClose, onGrant, onAction, onNative }: {
+  detailTabs?: (id: string) => { key:string; label:string; children:React.ReactNode }[];
   api: BrowserApi; resourceId: string; initialTab: KnowledgeTab; hidden: boolean; serviceReady: boolean; serviceConfigured: boolean; nativeDisabled: boolean;
   onClose: () => void; onGrant: (entry: KnowledgeEntry) => void;
   onAction: (entry: KnowledgeEntry, action: KnowledgeAction) => void; onNative: NativeAction;
 }) {
   const permissions = usePermissions();
   const client = useQueryClient();
-  const [tab, setTab] = useState<KnowledgeTab>(initialTab);
+  const [tab, setTab] = useState<string>(initialTab);
+  const extras = detailTabs?.(resourceId) ?? [];
+  const selected = tab.startsWith("extension:") && !extras.some(t => t.key === tab) ? "details" : tab;
   const [child, setChild] = useState<Child>();
   const [history, setHistory] = useState(false);
   const [query, setQuery] = useState("");
@@ -70,7 +74,7 @@ export function KnowledgeWorkspace({ api, resourceId, initialTab, hidden, servic
         {entry.maintenance && <Alert type="warning" showIcon title="资料维护中，整库暂不可检索"
           description="存在未完成资料操作，暂不能解除关联。仍可停用或收窄授权；未知或中断的操作请先核实原生结果。"
           action={<Button onClick={() => setHistory(true)}>查看操作与恢复</Button>}/>}
-        <Tabs activeKey={tab} onChange={value => setTab(value as KnowledgeTab)} items={[
+        <Tabs activeKey={selected} onChange={setTab} items={[
           { key: "details", label: "知识库详情", children: <Space orientation="vertical" size={20} className="ms-full-width">
             <Descriptions bordered size="small" column={1} items={[
               { key: "name", label: "知识库名称", children: entry.source?.name ?? "无法读取" },
@@ -95,10 +99,12 @@ export function KnowledgeWorkspace({ api, resourceId, initialTab, hidden, servic
               { key: "status", label: "资源状态", children: <><AccessStatus entry={entry}/>启停与使用授权分别管理。</> },
               { key: "impact", label: "撤权影响", children: "收窄授权前列出受影响的组织、用户与受影响的引用，再由管理员确认。" },
             ]}/>
+            {permissions["knowledge.grant"] && permissions["extension.bindPolicy"] && <GroupPolicy api={api} entry={entry}/>}
             <Typography.Title level={5}>当前引用</Typography.Title>
             {references.isPending ? <Spin/> : references.error ? <Alert type="error" title={references.error.message} action={<Button onClick={() => void references.refetch()}>重试</Button>}/>
               : <ResourceReferenceList api={api} references={references.data ?? []}/>}
           </Space> },
+          ...extras,
         ]}/>
       </Space>}
     </SystemResourceDrawer>

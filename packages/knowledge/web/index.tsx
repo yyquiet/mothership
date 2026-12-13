@@ -13,7 +13,7 @@ import { KnowledgeWorkspace, type KnowledgeTab } from "./workspace";
 import "./knowledge.css";
 
 /** Manages system libraries; organization filtering only selects authorization audiences. */
-export function KnowledgePage({ api }: { api: BrowserApi }) {
+export function KnowledgePage({ api, detailTabs }: { api: BrowserApi; detailTabs?: (id: string) => { key:string; label:string; children:React.ReactNode }[] }) {
   const permissions = usePermissions();
   const client = useQueryClient();
   const [messages, messageHolder] = message.useMessage();
@@ -108,7 +108,7 @@ export function KnowledgePage({ api }: { api: BrowserApi }) {
             onClick={() => setPending({ entry, action: entry.enabled ? "disable" : "enable" })}>{entry.enabled ? "停用" : "启用"}</Button>}
         </Space> },
       ]}/>
-    {workspace && <KnowledgeWorkspace key={workspace.id} api={api} resourceId={workspace.id} initialTab={workspace.tab}
+    {workspace && <KnowledgeWorkspace detailTabs={detailTabs} key={workspace.id} api={api} resourceId={workspace.id} initialTab={workspace.tab}
       hidden={!!grant || !!creating} serviceConfigured={serviceConfigured} serviceReady={serviceReady} nativeDisabled={nativeDisabled}
       onClose={() => setWorkspace(undefined)} onGrant={entry => setGrant({ ...entry, name: knowledgeName(entry) })}
       onAction={(entry, action) => setPending({ entry, action })} onNative={id => void openNative(id)}/>}

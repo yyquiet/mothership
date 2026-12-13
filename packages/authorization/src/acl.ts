@@ -1,6 +1,8 @@
 import { and, eq, inArray, or, sql, type SQLWrapper } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { resourceGrant as grant } from "../db/grants";
+import { directoryRelation as relation, directorySource as source, resourcePolicy as binding } from "../db/directory";
+import { availableSnapshot } from "./repositories/directory";
 
 /** null covers current and future active organizations. Direct users are independent. */
 export interface GrantScope {
@@ -14,14 +16,30 @@ export function grantScope(): GrantScope {
 }
 
 /** Correlated predicate for use before ordering, counting or paginating a resource query. */
-export function grantedTo(kind: string | SQLWrapper, id: SQLWrapper, organizationId: string, userId?: string) {
+export function grantedTo(kind: string | SQLWrapper, id: SQLWrapper, organizationId: string, userId?: string,
+  member?: { id: string; generation: string }) {
   const subject = or(
     eq(grant.subjectType, "all_organizations"),
     and(eq(grant.subjectType, "organization"), eq(grant.subjectId, organizationId)),
     userId ? and(eq(grant.subjectType, "user"), eq(grant.subjectId, userId)) : undefined,
   );
-  return sql<boolean>`exists (select 1 from ${grant} where ${grant.kind} = ${kind}
+  const acl = sql<boolean>`exists (select 1 from ${grant} where ${grant.kind} = ${kind}
     and ${grant.resourceId} = ${id} and ${grant.action} = 'use' and ${subject})`;
+  if (typeof kind === "string" && kind !== "knowledge") return acl;
+  // A binding without a live provider or matching member must deny. Start from the binding
+  // so deleting or disabling its provider can never turn the condition into "unbound".
+  const matches = member?.id && member.generation && userId ? sql`exists (
+    select 1 from ${source} join ${relation} on ${relation.sourceId} = ${source.id}
+    where ${source.id}::text = ${binding.policy}->>'sourceId' and ${availableSnapshot} and ${source.knowledgePolicy}
+      and ${source.digest} = ${binding.policy}->>'digest' and ${source.configRevision} = ${binding.policy}->>'configRevision'
+      and ${relation.kind} = ${binding.policy}->>'kind' and ${relation.externalId} = ${binding.policy}->>'externalId'
+      and ${relation.organizationId} = ${organizationId} and ${relation.userId} = ${userId}
+      and ${relation.memberId} = ${member.id} and ${relation.generation} = ${member.generation}
+  )` : sql`false`;
+  return sql<boolean>`(${acl} and not exists (
+    select 1 from ${binding} where ${binding.kind} = ${kind} and ${binding.resourceId} = ${id}
+    and ${binding.action} = 'use' and ${binding.policy} is not null and not ${matches}
+  ))`;
 }
 
 /** Reads an administration snapshot without materializing users from organization membership. */

@@ -13,7 +13,7 @@ export const emptyManifest = { format: 1, defaultModel: null, models: [], direct
 /** Reads and fingerprints the member-specific manifest. */
 export async function readManifest(origin, credential, signal, local = false) {
   const response = await fetch(new URL("/api/v1/runtime/manifest", origin), {
-    headers: { Authorization: "Bearer " + credential }, redirect: "error",
+    headers: { Authorization: "Bearer " + credential, "X-Mothership-Extension-Resources": "1" }, redirect: "error",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
   });
   if (response.status === 403 || local && response.status === 401) {
@@ -35,7 +35,7 @@ export async function readManifest(origin, credential, signal, local = false) {
   };
   for (const rows of [manifest.models, manifest.skills, manifest.mcp, manifest.agents]) check(rows);
   const checkRemotes = rows => {
-    if (rows.some(row => row.kind !== undefined && row.kind !== "mcp" && row.kind !== "knowledge")) {
+    if (rows.some(row => row.kind !== undefined && row.kind !== "mcp" && row.kind !== "knowledge" && row.kind !== "extensionResource")) {
       throw new Error("Invalid MCP proxy kind");
     }
   };
@@ -55,16 +55,19 @@ export async function readManifest(origin, credential, signal, local = false) {
   for (const agent of manifest.agents) {
     check(agent.mcp);
     checkRemotes(agent.mcp);
-    const { description, instructions, skills = [], mcp = [], knowledge = [] } = agent.definition ?? {};
-    const tools = new Set(agent.mcp.filter(row => row.kind !== "knowledge").map(({ id }) => id));
+    const { description, instructions, skills = [], mcp = [], knowledge = [], extensionResources = [] } = agent.definition ?? {};
+    const tools = new Set(agent.mcp.filter(row => !row.kind || row.kind === "mcp").map(({ id }) => id));
+    const extensions = new Set(agent.mcp.filter(row => row.kind === "extensionResource").map(({ id }) => id));
     const libraries = new Set(agent.mcp.filter(row => row.kind === "knowledge").map(({ id }) => id));
     if (typeof description !== "string" || typeof instructions !== "string" ||
       typeof agent.current !== "boolean" || !matchesRoster(skills, skillIds) ||
       !matchesRoster(mcp, tools) || mcp.length !== tools.size ||
+      !matchesRoster(extensionResources, extensions) || extensionResources.length !== extensions.size ||
       !matchesRoster(knowledge, libraries) || knowledge.length !== libraries.size) {
       throw new Error("Invalid Agent definition");
     }
-    agent.definition = { description, instructions, skills, mcp, ...(knowledge.length ? { knowledge } : {}) };
+    agent.definition = { description, instructions, skills, mcp, ...(knowledge.length ? { knowledge } : {}),
+      ...(extensionResources.length ? { extensionResources } : {}) };
   }
   if (manifest.defaultModel !== null && !manifest.models.some(({ id }) => id === manifest.defaultModel)) {
     throw new Error("Invalid default model");

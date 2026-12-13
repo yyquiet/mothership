@@ -6,8 +6,10 @@ button, input, textarea, select { font: inherit; }
 .ms-appearance-switcher { flex: none; }
 @media (max-width: 760px) { .ms-appearance-label { display: none; } }
 
-.ms-brand { display: inline-flex; align-items: center; gap: 11px; color: inherit; font-size: 24px; font-weight: 600; letter-spacing: -1px; white-space: nowrap; }
-.ms-brand-mark { display: flex; width: 32px; color: var(--ms-accent); }
+.ms-brand { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; gap: 11px; color: inherit; font-size: 24px; font-weight: 600; letter-spacing: -1px; white-space: nowrap; }
+.ms-brand-name { overflow: hidden; text-overflow: ellipsis; }
+.ms-brand-mark { display: flex; flex: none; width: 32px; color: var(--ms-accent); }
+.ms-brand-image { width: 100%; aspect-ratio: 1; object-fit: contain; }
 .ms-brand-mark svg { width: 100%; }
 .ms-page { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
 .ms-page-heading { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: 16px; padding-bottom: 22px; border-bottom: 1px solid var(--ms-divider); }

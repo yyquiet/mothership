@@ -1,9 +1,11 @@
 import { WorkDrawer, usePermissions } from "@mothership/ui";
 import { Alert, Avatar, Button, Descriptions, Empty, Space, Table, Tag, Typography } from "antd";
-import type { PlatformUser } from "./user-management-types";
+import type { IdentityApi, PlatformUser } from "./user-management-types";
+import { EnterpriseGroups } from "./enterprise-directories";
 
 /** Displays an account's profile and memberships without changing organization administration. */
-export function UserDetailsDrawer({ user, onClose, onInvite, onStatusChange, open = true }: {
+export function UserDetailsDrawer({ api, user, onClose, onInvite, onStatusChange, open = true }: {
+  api: IdentityApi;
   user: PlatformUser;
   open?: boolean;
   onClose: () => void;
@@ -38,6 +40,7 @@ export function UserDetailsDrawer({ user, onClose, onInvite, onStatusChange, ope
           { title: "成员状态", dataIndex: "memberActive", render: (active: boolean) => <Tag color={active ? "success" : "warning"}>{active ? "启用" : "停用"}</Tag> },
         ]}/> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚未加入任何组织"/>}
       </div>
+      {permissions["user.read"] && <EnterpriseGroups api={api} userId={user.id}/>}
       {!user.active && <Alert type="warning" title="账号已停用，全部组织的访问已暂停。组织成员与模型预算仍保留各自状态。"/>}
       {permissions["user.update"] && user.active && !user.canSuspend && <Typography.Text type="secondary">不能停用当前登录账号。</Typography.Text>}
       <Typography.Paragraph type="secondary">组织角色和成员启用状态在各组织的「成员管理」中维护。</Typography.Paragraph>

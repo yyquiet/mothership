@@ -1,0 +1,54 @@
+import { useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { extensionPath, useCatalog } from "@mothership/console-extensions/web";
+import type { ResourceType } from "@mothership/extension-resources/contracts";
+import type { BrowserApi, Permissions } from "@mothership/ui";
+import { basePage, contributions, type Page } from "./console-navigation";
+
+/** Keep catalogs independent so reading a resource never requires access to installation management. */
+export function useExtensionNavigation(api: BrowserApi, permissions: Permissions, organizationId: string | undefined, page: Page) {
+  const read = !!permissions["extension.read"];
+  const manage = !!permissions["extension.manage"];
+  const resources = !!permissions["extensionResource.read"];
+  const catalog = useCatalog(api, read, organizationId);
+  const types = useQuery({
+    queryKey: ["/api/extension-resource-types", organizationId], enabled: resources, gcTime: 0, refetchInterval: 60_000,
+    queryFn: ({ signal }) => api<ResourceType[]>("/api/extension-resource-types", "GET", undefined, signal),
+  });
+  const status = useQuery({
+    queryKey: ["/api/console-extensions/directory-status", organizationId], enabled: manage, gcTime: 0, refetchInterval: 60_000,
+    queryFn: ({ signal }) => api<{ hasDirectory: boolean }>("/api/console-extensions/directory-status", "GET", undefined, signal),
+  });
+  useEffect(() => {
+    const refresh = () => {
+      if (resources) void types.refetch();
+      if (manage) void status.refetch();
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [manage, resources, status.refetch, types.refetch]);
+
+  const available = resources && types.isSuccess ? types.data : [];
+  const hasDirectory = manage && (status.isSuccess ? status.data.hasDirectory : catalog.items.some(item => item.directory));
+  const access = { hasDirectory, ...contributions(permissions, catalog.items, available) };
+  // A bound page must wait for both projections before deciding whether to redirect a bookmark.
+  const base = basePage(page);
+  const directory = page === "/enterprise-directories" && manage && !hasDirectory;
+  const extension = base === "/extensions" && read;
+  const resource = base === "/extension-resources" && resources;
+  const needsTypes = resource || extension && resources && catalog.items.some(item =>
+    item.pages.some(entry => entry.resourceType && page === extensionPath(item.id, entry.key)));
+  const needsPages = extension || resource && available.some(type => type.pageKey &&
+    (base === page || page === `/extension-resources/${type.type}`));
+  const resolving = (needsTypes || needsPages) && (catalog.fetching || resources && types.isFetching);
+  const missing = !access.dynamic.has(page) && !access.aliases.has(page);
+  const loading = (needsTypes && types.isPending) || (needsPages && catalog.loading) || (directory && status.isPending) ||
+    (resolving && page !== base && missing);
+  const error = needsTypes && types.error || needsPages && catalog.error || directory && status.error;
+  const retry = () => {
+    if (needsTypes) void types.refetch();
+    if (needsPages) void catalog.refetch();
+    if (directory) void status.refetch();
+  };
+  return { access, catalog, loading, error, retry };
+}

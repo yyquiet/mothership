@@ -29,10 +29,11 @@ export async function mountScopedMcp(ctx, versionId, agentVersionId, kind = "mcp
   const credentials = createRuntimeCredential();
   const { token } = await credentials.read();
   const { origin } = credentials;
+  const path = kind === "extensionResource" ? "extension-resources" : kind === "knowledge" ? "knowledge" : "mcp";
   const handle = ctx.plugin(nativeMcp, {
     serverName: "ent_" + versionId.replaceAll("-", "").slice(0, 27),
     transport: "streamable-http",
-    url: new URL("/api/v1/runtime/" + (kind === "knowledge" ? "knowledge" : "mcp") + "/" + versionId, origin).href,
+    url: new URL("/api/v1/runtime/" + path + "/" + versionId, origin).href,
     headers: { Authorization: "Bearer " + token, ...(agentVersionId ? { "X-Mothership-Agent-Version": agentVersionId } : {}) },
     // The platform can spend 65 seconds starting and negotiating a tool sandbox.
     startupTimeoutMs: 75_000,
@@ -93,6 +94,7 @@ export async function apply(ctx, { agentVersionId }) {
       const started = await Promise.allSettled([
         ...config.mcp.map((id) => mountScopedMcp(scope.ctx, id, agentVersionId)),
         ...(config.knowledge ?? []).map((id) => mountScopedMcp(scope.ctx, id, agentVersionId, "knowledge")),
+        ...(config.extensionResources ?? []).map((id) => mountScopedMcp(scope.ctx, id, agentVersionId, "extensionResource")),
       ]);
       if (started.some(({ status }) => status === "rejected")) throw new Error("Managed Agent MCP connection unavailable");
       current = signature;

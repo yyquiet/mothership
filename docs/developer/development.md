@@ -46,7 +46,7 @@ OpenSandbox Cluster 使用独立的依赖、锁文件和检查命令，见[上�
 | 调用方 | 路径 |
 | --- | --- |
 | 同步发布的控制台 | `/api/...`，不加版本。工作台资源用 `/api/workspace-resources`，工具沙盒资源用 `/api/sandbox-resources` |
-| 独立升级的组件 | 控制台域的 `/api/v1/runtime/...`、`/api/v1/local-workbenches/...`，工作台域的 `/api/v1/workbench/...` |
+| 独立升级的组件 | 控制台域的 `/api/v1/extensions/...`、`/api/v1/runtime/...`、`/api/v1/local-workbenches/...`，工作台域的 `/api/v1/workbench/...` |
 | 第三方系统 | 预留 `/api/open/v1/...`，当前没有开放业务接口 |
 
 普通 JSON 使用 HTTP 状态表达结果。成功返回 `{ data, requestId }`，新建用 201，异步受理用 202，其余用 200。无返回值时 data 为 null。非分页集合直接放在 data 中。页码列表另加同级 `pagination: { page, pageSize, total }`。页码从 1 开始，每页默认 20、最大 100，超出末页仍返回总数。预览续读游标由业务层维护。
@@ -70,11 +70,30 @@ Better Auth、原生知识库跳转和鉴权、模型推理、MCP、SSE、WebSoc
 
 先在目录架构中确认能力归属；复用已有功能包，不为未来版本预建框架。新增包使用 TypeScript strict 和 ESM，在 `app` 显式装配，完成后同步更新架构、开发和运维文档中受影响的部分。外部输入在 HTTP、配置或外部服务边界校验。
 
+### 控制台内置业务与企业定制
+
+先判断交付边界。跨部署共享的主线业务在功能包中实现。单个企业维护的功能先查[公开扩展点](../arch/console-extensions.md)，按[独立插件开发指南](console-plugin-development.md)交付。原生 DSH 插件仍由工作台投稿。
+
+- 内置业务在 [business-plugins.ts](../../app/server/business-plugins.ts) 中调用 `host.install(name, requires, create, configure)`。按构造顺序列出必需依赖，create 同步返回业务接口，configure 中用 life.mount、life.every、life.close 登记路由、任务和清理。不要在 main.ts 追加业务计时器。异步初始化前先登记清理。新增路由同步更新 API 清单测试。
+- 反向权限和引用检查用请求时回调，调用者已开启发布事务时传递同一连接。必需处理器缺失时拒绝操作，不能把未知影响当成无影响。
+- 页面从功能包的 web 入口导出。在 [business-pages.tsx](../../app/web/src/business-pages.tsx) 登记渲染，在 [business-navigation.ts](../../app/web/src/business-navigation.ts) 登记路径、描述、图标、分组和入口权限。控制台壳负责身份、范围、深链、切换保护及缓存。企业包用目录和统一动态路由，不逐包写页面分支。新增内置业务要同步内置清单的中文说明和部署条件。修改 SDK 导航时验证缺省分组、显式 null、跨包同名分组、旧地址与可见权限。版本化资源由资源包按类型校验归属，单独提供业务页面的插件自行处理数据与授权。
+- 需要新扩展点时，先写一个最小消费样例和拒绝用例。更新 SDK 清单和类型，在业务所属包增加受控接口，然后在宿主接入。同步更新版本、专题、指南、示例与 Skill。破坏性调整提升 SDK 主版本，列出需迁移的字段、接口和旧包停用表现。
+- 设置专用的 `MOTHERSHIP_TEST_DATABASE_URL` 后运行以下用例。另跑 `bun run typecheck`、`bun run --cwd app build:web` 和受影响的浏览器检查。
+
+```sh
+bun test packages/console-sdk app/server/__tests__/business-plugins.test.ts app/server/__tests__/console-extensions.test.ts
+bun test app/server/__tests__/enterprise-directory.test.ts app/server/__tests__/extension-resources.test.ts
+bun test app/server/__tests__/console-uninstall.test.ts app/server/__tests__/extension-restart.test.ts
+bun test app/web packages/console-extensions/web packages/extension-resources/web
+bun run --cwd app build:web
+bun app/web/src/__tests__/extension-navigation.browser.mjs
+```
+
 ## 组装和依赖规则
 
-前端业务请求使用应用壳注入的 `BrowserApi`：JSON 调用 `api()`，multipart、图片、文件和下载调用 `api.raw()`，统一保留账号上下文和错误码。受保护资源不直接使用裸 `fetch`、图片 `src` 或下载 `href`；先经绑定传输获取内容，再以 Blob URL 展示或下载，使用完及时释放。
+前端业务请求使用应用壳注入的 `BrowserApi`，JSON 调用 `api()`，multipart、图片、文件和下载调用 `api.raw()`，统一保留账号上下文和错误码。控制台扩展代码入口由宿主按已授权目录和摘要同源加载，入口中不得嵌入业务数据或秘密。其他受保护资源不直接使用裸 `fetch`、图片 `src` 或下载 `href`。先经绑定传输获取内容，再以 Blob URL 展示或下载，使用完及时释放。
 
-1. **功能包创建内部实现，`app` 显式挂载。** 只有 HTTP 入口的功能包导出 Elysia 插件工厂；需要对其他包提供业务能力时，导出返回 `plugin` 和窄业务接口的工厂。`app/server` 注入数据库、认证等共享依赖，显式连接跨包接口，再通过 `.use()` 挂载插件。跨包依赖走普通参数，无需从 Elysia 上下文查找业务服务，也无需 manifest、生成注册表或路由槽位。比如打开工作台：`identity` 核验身份，`sandboxes` 确认归属和就绪，`app/server/workbench` 负责浏览器接入和连接撤销。
+1. **功能包创建内部实现，`app` 显式挂载。** 只有 HTTP 入口的功能包导出 Elysia 插件工厂。需要对其他包提供业务能力时，导出返回 `plugin` 和窄业务接口的工厂。`app/server` 注入数据库、认证等共享依赖，显式连接跨包接口，再通过 `.use()` 挂载插件。跨包依赖走普通参数，无需从 Elysia 上下文查找业务服务，内置业务不需要企业包清单。比如打开工作台，`identity` 核验身份，`sandboxes` 确认归属和就绪，`app/server/workbench` 负责浏览器接入和连接撤销。
 2. **一个功能包可同时拥有服务、数据和专属页面。** 从 `src/index.ts` 装配并公开服务与路由；同一包中的实现按下文分层。需要表时加 `db/schema.ts`，需要管理页面时加 `web/index.tsx`。测试文件及测试专用夹具、辅助代码统一放在对应模块的 `__tests__/` 目录，不与业务 TS 文件混放，也不使用 `tests/` 等其他测试目录名；跨包行为在 `app/server/__tests__/` 做集成验证。`app/web` 负责路由、壳和通用组件，直接挂载各包页面。组织页和成员页由同一个 `identity` 包维护。
 3. **通过公开入口跨包调用，保持无环。** 例如，`agents` 向资源包查询版本和权限；资源包不会反向依赖 `agents`。需要展示「哪些 Agent 引用了这项资源」时，由应用装配 Agent 的查询和资源页面。浏览器只导入 `@mothership/<name>/web` 或明确可在浏览器使用的入口。外部适配优先放在消费它的包；实际需要替换时才提炼接口。
 4. **一张表只有一个 owner。** 功能包维护自己的业务表，`app` 汇总 Drizzle schema 并统一管理迁移。跨包业务读取走公开服务。每个数据访问和外部资源调用都要在服务端核验当前组织和权限。

@@ -5,16 +5,17 @@ const protocols: [RegExp, string][] = [
   [/^\/downloads\/(?:cloud-dsh|local-workbench)\//, "release artifacts and bootstrap scripts"],
   [/^\/api\/auth(?:\/|$)/, "Better Auth and OIDC"],
   [/^\/api\/knowledge-native\/(?:authorize|open\/[^/]+)\/?$/, "native knowledge gateway"],
-  [/^\/api\/v1\/runtime\/(?:mcp|knowledge)\/[^/]+\/?$/, "MCP Streamable HTTP"],
+  [/^\/api\/v1\/runtime\/(?:mcp|knowledge|extension-resources)\/[^/]+\/?$/, "MCP Streamable HTTP"],
   [/^\/api\/v1\/runtime\/models\/[^/]+\/chat\/completions\/?$/, "Chat Completions and SSE"],
   [/^\/api\/v1\/local-workbenches\/(?:control|data\/[^/]+)\/?$/, "device WebSocket upgrade"],
 ];
 
 const internal = new Set([
+  "console-extensions", "extension-resources", "extension-resource-types", "enterprise-directories",
   "account-sessions", "agents", "grant-subjects", "invitations", "knowledge", "mcp", "me", "model-gateway",
   "organizations", "plugins", "sandbox-resources", "skills", "users", "workspace-resources",
 ]);
-const components = new Set(["runtime", "local-workbenches", "workbench"]);
+const components = new Set(["extensions", "runtime", "local-workbenches", "workbench"]);
 
 /** Resolve a declared exception for both actual requests and parameterized route descriptions. */
 export function nativeProtocol(path: string) {
@@ -40,6 +41,7 @@ export function contractIssue(method: string, path: string): string | undefined 
 export function classify(path: string, method: string) {
   if (!path.startsWith("/api/") || nativeProtocol(path)) return "native";
   if (method === "GET") {
+    if (/^\/api\/v1\/extensions\/[^/]+\/assets\/[^/]+\/?$/.test(path)) return "binary";
     if (/^\/api\/knowledge\/[^/]+\/documents\/?$/.test(path)) return "page";
     if (/^\/api\/(v1\/runtime\/)?skills\/.*\/(file|archive)\/?$/.test(path) ||
         /^\/api\/v1\/runtime\/plugins\/catalog\/[^/]+\/versions\/[^/]+\/download\/?$/.test(path)) return "binary";
@@ -50,7 +52,7 @@ export function classify(path: string, method: string) {
 
 const creationPaths = [
   /^\/api\/knowledge\/[^/]+\/documents\/(files|text|url)$/,
-  /^\/api\/(users|organizations|invitations|model-gateway\/models|knowledge|mcp|agents|skills)$/,
+  /^\/api\/(users|organizations|invitations|model-gateway\/models|knowledge|mcp|agents|skills|extension-resources)$/,
   /^\/api\/organizations\/[^/]+\/(invitations|sandboxes)$/,
   /^\/api\/(workspace|sandbox)-resources\/(nodes|pools)$/,
 ];

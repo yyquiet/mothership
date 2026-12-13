@@ -1,3 +1,5 @@
+import { createConsoleExtensions } from "@mothership/console-extensions";
+import { createExtensionResourcesModule } from "@mothership/extension-resources";
 import { checkErrorCodes } from "@mothership/api/contracts";
 import { updateErrorCodes } from "../workbench/cloud-update";
 import { expect, test } from "bun:test";
@@ -13,7 +15,7 @@ import { createCluster, createSandboxesModule, workspaceErrorCodes } from "@moth
 import { createSkillsModule } from "@mothership/skills";
 import { createWorkbenchesModule, workbenchErrorCodes } from "@mothership/workbenches";
 import { contractIssue, classify, nativeProtocol } from "@mothership/api/server";
-import { dshResourceViewerPath, dshWorkbenchConnectionPath, dshWorkbenchRestartPath,
+import { dshWorkbenchAppearancePath, dshResourceViewerPath, dshWorkbenchConnectionPath, dshWorkbenchRestartPath,
   dshWorkbenchUpdatePath, isWorkbenchApiPath } from "@mothership/dsh-integration/contracts";
 import { pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createApp } from "../app";
@@ -34,6 +36,7 @@ function report(method: string, path: string) {
 
 test("independent gateway and device upgrades use component paths", () => {
   for (const [method, path] of [
+    ["GET", dshWorkbenchAppearancePath], ["POST", dshResourceViewerPath + "/items/:id/run"],
     ["GET", dshWorkbenchConnectionPath], ["POST", dshWorkbenchRestartPath],
     ["GET", dshWorkbenchUpdatePath], ["POST", dshWorkbenchUpdatePath],
     ...["catalog", "usage", "account", "items/:id", "items/:id/file"].map(p => ["GET", dshResourceViewerPath + "/" + p] as const),
@@ -66,6 +69,8 @@ test("assembled feature routes have a documented transport and version", async (
   const identity = createIdentityModule({ db, baseURL, secret });
   const access = async () => null;
   const deps = { db, identity, access };
+  const extensions = createConsoleExtensions({ db, identity, secret, origin: baseURL, objectStore: null });
+  const types = createExtensionResourcesModule({ ...deps, registry: extensions.registry, authorizeAgent: async () => false });
   const models = createModelsModule({ ...deps, gateway: null, management: {
     secret, directory: identity.directory, runtimeReference: () => null, runtimeScope: access,
   } });
@@ -85,7 +90,7 @@ test("assembled feature routes have a documented transport and version", async (
   const gateway = createWorkbench({ identity, cluster, workspaces: sandboxes.service,
     domain: "test.local", port: 0, secure: false, relaySecret: secret });
   try {
-    const app = createApp(identity.plugin, models.plugin, skills.plugin, mcp.plugin, agents.plugin,
+    const app = createApp(extensions.plugin, types.plugin, identity.plugin, models.plugin, skills.plugin, mcp.plugin, agents.plugin,
       knowledge.plugin, native, manifest, plugins.plugin, local.plugin, sandboxes.plugin, gateway.plugin);
     const spec = await (await app.handle(new Request(baseURL + "/openapi/json"))).json();
     const seen = new Set<string>();

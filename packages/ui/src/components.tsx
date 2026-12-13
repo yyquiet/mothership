@@ -1,9 +1,12 @@
 import { Typography } from "antd";
 import type { ReactNode } from "react";
 import { brandMarkPaths } from "./brand";
+import { useBrand } from "./provider";
 
 /** Mothership's decorative brand glyph; the enclosing wordmark provides its accessible name. */
 export function BrandMark() {
+  const { logo } = useBrand();
+  if (logo) return <img src={logo} alt="" className="ms-brand-image"/>;
   return <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
     {brandMarkPaths.map(path => <path key={path} d={path} stroke="currentColor" strokeWidth="3" strokeLinejoin="round"/>)}
   </svg>;
@@ -11,7 +14,10 @@ export function BrandMark() {
 
 /** Shared wordmark for the login, sidebar, invitation, and member entry. */
 export function Brand() {
-  return <span className="ms-brand"><span className="ms-brand-mark"><BrandMark/></span><span>mothership</span></span>;
+  const { name } = useBrand();
+  return <span className="ms-brand" title={name}>
+    <span className="ms-brand-mark"><BrandMark/></span><span className="ms-brand-name">{name}</span>
+  </span>;
 }
 
 /** Consistent heading, supporting description, and optional actions for a feature page. */

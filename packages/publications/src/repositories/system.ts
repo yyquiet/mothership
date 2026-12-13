@@ -63,14 +63,14 @@ export function createSystemPublicationRepository<Draft, Definition>(db: Postgre
         .where(and(matches(undefined, true), eq(version.id, versionId)));
       return row?.resourceId;
     },
-    async published({ resourceId, versionId, current, organizationId, userId, includeWithdrawn }: {
-      resourceId?: string; versionId?: string; current?: boolean; organizationId?: string; userId?: string; includeWithdrawn?: boolean;
+    async published({ resourceId, versionId, current, organizationId, userId, member, includeWithdrawn }: {
+      resourceId?: string; versionId?: string; current?: boolean; organizationId?: string; userId?: string; member?: { id: string; generation: string }; includeWithdrawn?: boolean;
     }): Promise<SystemPublication<Definition, Date>[]> {
       const rows = await db.select({ resource, version }).from(resource).innerJoin(version, eq(resource.id, version.resourceId))
         .where(and(matches(resourceId, true), includeWithdrawn ? enabledResource : availableVersion,
           versionId === undefined ? undefined : eq(version.id, versionId),
           current ? eq(version.id, resource.currentVersionId) : undefined,
-          organizationId === undefined ? undefined : grantedTo(kind, resource.id, organizationId, userId)))
+          organizationId === undefined ? undefined : grantedTo(kind, resource.id, organizationId, userId, member)))
         .orderBy(asc(resource.key), asc(resource.id), desc(version.number));
       // Member projections deliberately omit recipient lists, even for a grant to that member.
       const grants = organizationId === undefined
@@ -81,10 +81,10 @@ export function createSystemPublicationRepository<Draft, Definition>(db: Postgre
 }
 
 /** Reads authorization metadata for a mixed set of system versions in one database snapshot. */
-export async function readAuthorizedSystemVersions(db: PostgresJsDatabase, organizationId: string, userId: string, versionIds: readonly string[]) {
+export async function readAuthorizedSystemVersions(db: PostgresJsDatabase, organizationId: string, userId: string, versionIds: readonly string[], member: { id: string; generation: string }) {
   return db.select({ versionId: version.id, resourceId: resource.id, kind: resource.kind, currentVersionId: resource.currentVersionId })
     .from(version).innerJoin(resource, eq(version.resourceId, resource.id))
-    .where(and(inArray(version.id, versionIds), availableVersion, grantedTo(resource.kind, resource.id, organizationId, userId)));
+    .where(and(inArray(version.id, versionIds), availableVersion, grantedTo(resource.kind, resource.id, organizationId, userId, member)));
 }
 
 /** Serializes policy checks and mutations across all system kinds, including dependency changes. */

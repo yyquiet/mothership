@@ -14,6 +14,9 @@ export function isWorkbenchApiPath(pathname: string): boolean {
 /** Binds browser mutations to the exact account, membership, workspace and running instance. */
 export const dshResourceBindingHeader = "X-Mothership-Resource-Binding";
 
+/** Opt in to generic MCP rows and the extension form; older clients cannot validate these shapes. */
+export const dshExtensionResourcesHeader = "X-Mothership-Extension-Resources";
+
 /** Personal ordinary-preset loading preference; an absent record means enabled at revision zero. */
 export type DshResourcePreference = { enabled: boolean; revision: number };
 
@@ -30,7 +33,7 @@ export type DshResourceVersion = { versionId: string; number: number; name: stri
 /** One authorized resource, with its current version or latest available historical version selected. */
 export type DshResourceSummary = DshResourceVersion & {
   id: string;
-  kind: "model" | "skill" | "mcp" | "knowledge" | "agent";
+  kind: "model" | "skill" | "mcp" | "knowledge" | "extensionResource" | "agent";
   key: string;
   description: string;
   access: "direct" | "agent";
@@ -42,6 +45,8 @@ export type DshResourceSummary = DshResourceVersion & {
   skillCount?: number;
   mcpCount?: number;
   knowledgeCount?: number;
+  extensionResourceCount?: number;
+  extensionTitle?: string;
   preference?: DshResourcePreference;
   usedByAgents?: { id: string; versionId: string; name: string; number: number }[];
 };
@@ -52,7 +57,7 @@ export type DshResourceCatalog = {
   leaseMs: 30000;
   updatedAt: string;
   resources: DshResourceSummary[];
-  unavailableKinds?: ("knowledge" | "agent")[];
+  unavailableKinds?: ("knowledge" | "agent" | "extensionResource")[];
 };
 
 /** Read-only resource content projected from the selected, currently authorized version. */
@@ -69,8 +74,9 @@ export type DshResourceDetail = {
   };
   files?: { path: string; size: number }[];
   tools?: { name: string; description?: string; inputSchema: Record<string, unknown> }[];
+  extensionInputs?: Record<string, string>;
   instructions?: string;
-  dependencies?: { id: string; kind: "skill" | "mcp" | "knowledge"; name: string; versionId: string; number: number }[];
+  dependencies?: { id: string; kind: "skill" | "mcp" | "knowledge" | "extensionResource"; name: string; versionId: string; number: number }[];
 };
 
 /** Plain text decoded from the original Skill bytes, or a reason the file cannot be previewed. */
@@ -114,6 +120,8 @@ export const dshPluginInstallMethod = "mothershipPluginInstall/invoke";
 
 /** Browser-only identity probe; no runtime or upstream credentials are returned. */
 export const dshWorkbenchConnectionPath = "/api/v1/workbench/connection";
+/** The selected public brand is read from the browser gateway, never from sandbox credentials. */
+export const dshWorkbenchAppearancePath = "/api/v1/workbench/appearance";
 /** Restarts only the native DSH process in the member's current sandbox. */
 export const dshWorkbenchRestartPath = "/api/v1/workbench/restart";
 /** Requests an explicit control-plane handoff from independently mounted DSH panels. */

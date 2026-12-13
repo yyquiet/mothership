@@ -1,5 +1,11 @@
 # Mothership 文档
 
+## 控制台插件
+
+[能力与架构](arch/console-extensions.md) · [企业开发指南](developer/console-plugin-development.md) · [安装与恢复](operations/console-extensions.md) · [示例](../examples/console-extensions/) · [开发 Skill](../skills/mothership-console-plugin-development/SKILL.md)
+
+成员在 DSH 中开发、投稿和安装应用请看[原生插件投稿](arch/system-resources.md#dsh-插件投稿)。
+
 ## 目录与入口
 
 | 目录 | 内容与使用规则 | 当前文档 |

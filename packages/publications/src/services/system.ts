@@ -32,6 +32,8 @@ export type SystemPublicationAfterDeleteContext<Draft, Definition = Draft> = Omi
 
 /** Domain rules for storage and authorization; incompatible published definitions require a conversion. */
 export type SystemPublicationHooks<Draft, Definition = Draft> = {
+  /** Check domain ownership on the same transaction and revision as any existing-resource mutation. */
+  authorizeWrite?: (actor: Actor, entry: Entry<Draft, Definition>, connection: PostgresJsDatabase) => Promise<void>;
   prepareDraft?: (draft: Draft, context: SystemPublicationContext<Draft, Definition>) => Draft | Promise<Draft>;
   copyVersionToDraft?: (context: SystemPublicationContext<Draft, Definition>, source: Version<Definition>) => Draft | Promise<Draft>;
   /** Dependency gaps are advisory. Invalid versions and bindings still throw. */
@@ -68,7 +70,10 @@ function validName(value: string) {
 /** Owns platform publication policy and binds changes to an observed resource revision. */
 export function createSystemPublicationService<Draft, Definition = Draft>({ db, identity, kind, ...hooks }:
   SystemPublicationDependencies & { kind: SystemResourceKind } & SystemPublicationHooks<Draft, Definition>) {
-  const repository = (connection = db) => createSystemPublicationRepository<Draft, Definition>(connection, kind);
+  const repository = (connection = db, writer?: Actor) => ({
+    ...createSystemPublicationRepository<Draft, Definition>(connection, kind),
+    authorizeWrite: writer && hooks.authorizeWrite ? (entry: Entry<Draft, Definition>) => hooks.authorizeWrite!(writer, entry, connection) : undefined,
+  });
   type Repository = ReturnType<typeof repository>;
   const write = <Output>(actor: Actor, action: "write" | "grant" | "publish" | "enable", run: (store: Repository, connection: PostgresJsDatabase) => Promise<Output>) => {
     const permission = kind + "." + action;
@@ -76,7 +81,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     return systemPublicationTransaction(db, async (connection) => {
       if (!await identity.activePlatformPermission(connection, actor.userId, permission))
         throw new PublicationError(403, "Permission denied");
-      return run(repository(connection), connection);
+      return run(repository(connection, actor), connection);
     });
   };
   // Reviewed plugins stage the approved bytes in the same transaction as publication.
@@ -84,6 +89,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
   const find = async (store: Repository, id: string, revision?: number) => {
     const [entry] = await store.entries(id);
     if (!entry) throw new PublicationError(404, "Resource not found");
+    await store.authorizeWrite?.(entry);
     if (revision !== undefined && revision !== entry.revision) throw new PublicationError(409, "Resource revision changed; reload and retry");
     return entry;
   };
@@ -99,6 +105,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     const state = await store.deletionState(id);
     const [entry] = state ? await store.entries(id, true) : [];
     if (!state || !entry) throw new PublicationError(404, "Resource not found");
+    await store.authorizeWrite?.(entry);
     if (!state.deletedAt && revision !== entry.revision) throw new PublicationError(409, "Resource revision changed; reload and retry");
     return { entry, deleted: state.deletedAt !== null };
   };
@@ -314,18 +321,18 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     },
     publishedForResource: (resourceId: string, connection?: PostgresJsDatabase) => repository(connection).published({ resourceId }),
     async visible(scope: ResourceScope, versionId: string): Promise<SystemPublication<Definition, Date> | null> {
-      return (await authorized(scope, userId => repository().published({ userId, organizationId: scope.organizationId, versionId })))[0] ?? null;
+      return (await authorized(scope, (userId, member) => repository().published({ userId, member, organizationId: scope.organizationId, versionId })))[0] ?? null;
     },
     /** Confirms enabled, granted, unwithdrawn versions across system kinds without returning domain definitions. */
     async authorizedVersions(scope: ResourceScope, versionIds: readonly string[]) {
       return versionIds.length ? authorized(scope, async (userId, member) =>
-        (await readAuthorizedSystemVersions(db, scope.organizationId, userId, versionIds)).filter(row => can(member, row.kind + ".use"))) : [];
+        (await readAuthorizedSystemVersions(db, scope.organizationId, userId, versionIds, member)).filter(row => can(member, row.kind + ".use"))) : [];
     },
     /** Returns history only for enabled resources granted to the active member. Callers project withdrawn metadata. */
-    visibleHistory: (scope: ResourceScope, resourceId: string) => authorized(scope, userId => repository().published({ userId, resourceId, organizationId: scope.organizationId, includeWithdrawn: true })),
+    visibleHistory: (scope: ResourceScope, resourceId: string) => authorized(scope, (userId, member) => repository().published({ userId, member, resourceId, organizationId: scope.organizationId, includeWithdrawn: true })),
     /** Internal binding check also covers withdrawn versions. */
     versionOwner: (versionId: string) => repository().versionOwner(versionId),
-    current: (scope: ResourceScope) => authorized(scope, userId => repository().published({ userId, organizationId: scope.organizationId, current: true })),
-    publishedTo: (scope: ResourceScope) => authorized(scope, userId => repository().published({ userId, organizationId: scope.organizationId })),
+    current: (scope: ResourceScope) => authorized(scope, (userId, member) => repository().published({ userId, member, organizationId: scope.organizationId, current: true })),
+    publishedTo: (scope: ResourceScope) => authorized(scope, (userId, member) => repository().published({ userId, member, organizationId: scope.organizationId })),
   };
 }

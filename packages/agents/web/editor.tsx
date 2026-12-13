@@ -77,14 +77,14 @@ function ResourceChoices({ api, kind, value = [], onChange, resources, grants, p
   </section>;
 }
 
-const emptyPins = (): AgentPins => ({ skills: {}, mcp: {}, knowledge: {} });
+const emptyPins = (): AgentPins => ({ skills: {}, mcp: {}, knowledge: {}, extensionResources: {} });
 
 /** Gets the candidate used by the editor and retains existing pins on re-selection. */
 function editorFields(entry: AgentEntry | undefined, catalog: AgentDependencyCatalog): Fields {
   const current = entry?.versions.find(({ id }) => id === entry.currentVersionId);
   const published = current && toAgentDraft(current.definition, catalog);
   const draft = entry?.draft?.definition;
-  const base = draft ?? published ?? { instructions: "", description: "", skills: [], mcp: [], knowledge: [] };
+  const base = draft ?? published ?? { instructions: "", description: "", skills: [], mcp: [], knowledge: [], extensionResources: [] };
   const pins = emptyPins();
   for (const kind of dependencyKinds) pins[kind] = { ...published?.pins?.[kind], ...draft?.pins?.[kind] };
   return { key: entry?.key, name: entry?.draft?.name ?? current?.name ?? "", definition: { ...base, pins } };
@@ -134,8 +134,10 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
   const grants = baseEntry ? baseEntry.organizationIds : [];
   const baseline = baseEntry === entry ? initial : editorFields(baseEntry, catalog);
   const existing = baseline.definition.pins ?? emptyPins();
-  const pins = { skills: { ...existing.skills }, mcp: { ...existing.mcp }, knowledge: { ...existing.knowledge } };
-  const previousPins = { skills: { ...baseline.definition.previousPins?.skills }, mcp: { ...baseline.definition.previousPins?.mcp }, knowledge: { ...baseline.definition.previousPins?.knowledge } };
+  const pins = { skills: { ...existing.skills }, mcp: { ...existing.mcp }, knowledge: { ...existing.knowledge },
+    extensionResources: { ...existing.extensionResources } };
+  const previousPins = { skills: { ...baseline.definition.previousPins?.skills }, mcp: { ...baseline.definition.previousPins?.mcp }, knowledge: { ...baseline.definition.previousPins?.knowledge },
+    extensionResources: { ...baseline.definition.previousPins?.extensionResources } };
   const updating = refreshDependencies || !!baseline.definition.previousPins;
   for (const { kind, resourceId, versionId } of refreshDependencies ? dependencyUpdates(existing, catalog) : []) {
     previousPins[kind][resourceId] ??= existing[kind]?.[resourceId]!;
@@ -153,7 +155,8 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
     mutationFn: async ({ values, check }: { values: Fields; check: boolean }) => {
       const { name, key, definition } = values;
       const input = { description: definition.description, instructions: definition.instructions,
-        skills: definition.skills ?? [], mcp: definition.mcp ?? [], knowledge: definition.knowledge ?? [], pins: selectedAgentPins(definition, pins, catalog),
+        skills: definition.skills ?? [], mcp: definition.mcp ?? [], knowledge: definition.knowledge ?? [],
+        extensionResources: definition.extensionResources ?? [], pins: selectedAgentPins(definition, pins, catalog),
         ...(refreshDependencies && { refreshDependencies: true }) };
       const updated = baseEntry
         ? await api<AgentEntry>(`${path}/${baseEntry.id}/draft`, "PUT", { name, definition: input, revision: baseEntry.revision })
@@ -209,7 +212,7 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
   return <WorkDrawer open dirty={false} navigationDirty={navigationDirty} navigationConfirming={closing} submitting={pending} className="agent-editor" title={baseEntry ? `${updating ? "更新依赖" : "配置 Agent"} · ${baseEntry.name}` : "新建 Agent"}
     size={820} onClose={close} closable={!pending}
     footer={<div className="agent-editor-footer">
-      <Typography.Text type="secondary">Skill、MCP 和知识库均为可选项。</Typography.Text>
+      <Typography.Text type="secondary">所有资源均为可选项。</Typography.Text>
       <Space wrap>
         <Button disabled={pending} onClick={close}>取消</Button>
         <Button disabled={blocked} onClick={() => void submit()}>{updating ? "保存更新草稿" : "保存草稿"}</Button>

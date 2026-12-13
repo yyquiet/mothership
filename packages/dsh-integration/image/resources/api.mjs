@@ -1,24 +1,25 @@
-import { dshResourceBindingHeader, dshResourceViewerPath } from "../../contracts.ts";
+import { dshExtensionResourcesHeader, dshResourceBindingHeader, dshResourceViewerPath } from "../../contracts.ts";
 import { apiData } from "../api.mjs";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const textFields = (value, keys) => isRecord(value) && keys.every(key => typeof value[key] === "string");
 const numberFields = (value, keys) => isRecord(value) && keys.every(key => Number.isFinite(value[key]));
 const listOf = (value, validate) => Array.isArray(value) && value.every(validate);
-const optionalCounts = value => ["toolCount", "skillCount", "mcpCount", "knowledgeCount"].every(key => value[key] === undefined ||
+const optionalCounts = value => ["toolCount", "skillCount", "mcpCount", "knowledgeCount", "extensionResourceCount"].every(key => value[key] === undefined ||
   Number.isSafeInteger(value[key]) && value[key] >= 0);
 
 const isVersion = value => textFields(value, ["versionId", "name"]) && numberFields(value, ["number"]) && typeof value.current === "boolean";
 const isPreference = value => isRecord(value) && typeof value.enabled === "boolean" && Number.isSafeInteger(value.revision) && value.revision >= 0;
 const isResource = value => isVersion(value) && textFields(value, ["id", "key", "description"]) &&
-  ["model", "skill", "mcp", "knowledge", "agent"].includes(value.kind) && ["direct", "agent"].includes(value.access) &&
+  ["model", "skill", "mcp", "knowledge", "extensionResource", "agent"].includes(value.kind) && ["direct", "agent"].includes(value.access) &&
   listOf(value.versions, isVersion) && value.versions.some(version => version.versionId === value.versionId) && optionalCounts(value) &&
   ["supportsTools", "supportsImages"].every(key => value[key] === undefined || typeof value[key] === "boolean") &&
+  (value.kind !== "extensionResource" || typeof value.extensionTitle === "string") &&
   (value.preference === undefined || isPreference(value.preference)) && (value.usedByAgents === undefined ||
     listOf(value.usedByAgents, ref => textFields(ref, ["id", "versionId", "name"]) && numberFields(ref, ["number"])));
 const isCatalog = value => textFields(value, ["updatedAt"]) && numberFields(value, ["leaseMs"]) && value.leaseMs > 0 &&
   textFields(value.context, ["workspaceId", "organizationId", "organizationName", "accountName"]) && listOf(value.resources, isResource) &&
-  (value.unavailableKinds === undefined || listOf(value.unavailableKinds, kind => ["knowledge", "agent"].includes(kind)));
+  (value.unavailableKinds === undefined || listOf(value.unavailableKinds, kind => ["knowledge", "extensionResource", "agent"].includes(kind)));
 const isTotals = value => numberFields(value, ["spend", "inputTokens", "outputTokens", "requests", "pending"]);
 const isBucket = value => textFields(value, ["id", "name"]) && isTotals(value);
 const isQuota = value => numberFields(value, ["budget", "used", "remaining", "resetCount"]) && textFields(value, ["nextResetAt"]) &&
@@ -38,8 +39,9 @@ function isDetail(value, { id, versionId }) {
     case "mcp": return listOf(value.tools, tool => textFields(tool, ["name"]) && isRecord(tool.inputSchema) &&
       (tool.description === undefined || typeof tool.description === "string"));
     case "knowledge": return true;
+    case "extensionResource": return isRecord(value.extensionInputs) && Object.values(value.extensionInputs).every(label => typeof label === "string");
     case "agent": return typeof value.instructions === "string" && listOf(value.dependencies, dep =>
-      textFields(dep, ["id", "versionId", "name"]) && ["skill", "mcp", "knowledge"].includes(dep.kind) && numberFields(dep, ["number"]));
+      textFields(dep, ["id", "versionId", "name"]) && ["skill", "mcp", "knowledge", "extensionResource"].includes(dep.kind) && numberFields(dep, ["number"]));
   }
 }
 
@@ -55,7 +57,7 @@ export function createResourceViewerApi(fetcher = fetch) {
     let response;
     try {
       response = await fetcher(dshResourceViewerPath + path, { method: "GET", credentials: "same-origin",
-        cache: "no-store", redirect: "error", signal, ...init, headers: { Accept: "application/json", ...init.headers } });
+        cache: "no-store", redirect: "error", signal, ...init, headers: { Accept: "application/json", [dshExtensionResourcesHeader]: "1", ...init.headers } });
     } catch {
       throw { transport: true };
     }
@@ -77,6 +79,9 @@ export function createResourceViewerApi(fetcher = fetch) {
   return {
     catalog: (_, signal) => read("/catalog", signal, isCatalog),
     usage: (_, signal) => read("/usage", signal, isUsage),
+    run: (item, signal) => read(`/items/${encodeURIComponent(item.id)}/run?${new URLSearchParams({ versionId: item.versionId })}`,
+      signal, data => textFields(data, ["text"]), { method: "POST", binding: item.binding,
+        headers: { "Content-Type": "application/json", [dshResourceBindingHeader]: item.binding ?? "" }, body: JSON.stringify({ input: item.input }) }),
     preference: (item, signal) => read(`/items/${encodeURIComponent(item.id)}/preference`, signal,
       data => data.id === item.id && isPreference(data.preference) && data.preference.enabled === item.enabled && data.preference.revision === item.revision + 1,
       { method: "PATCH", binding: item.binding, headers: { "Content-Type": "application/json", [dshResourceBindingHeader]: item.binding ?? "" },

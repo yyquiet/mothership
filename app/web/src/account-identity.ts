@@ -12,7 +12,7 @@ import { createIdentitySynchronizer } from "./identity-sync";
 export type AccountActor = { userId: string; email: string; name: string; permissions: Permissions; platformRoles: { key: string; name: string }[] };
 
 /** Holds an old tab's unsaved view until it can accept the browser's newly authenticated identity. */
-export function useAccountIdentity() {
+export function useAccountIdentity(recoverOnStartup = false) {
   const client = useQueryClient(), navigate = useNavigate();
   const { message } = App.useApp();
   const { requestLeave } = usePageLeaveGuard();
@@ -20,7 +20,14 @@ export function useAccountIdentity() {
     try { return await request<AccountActor>("/api/me", "GET", undefined, signal); }
     catch (error) { if (error instanceof ApiError && error.status === 401) return null; throw error; }
   }));
-  const query = useQuery({ ...synchronizer.query, refetchInterval: 60_000 });
+  // A reload during a process restart can reach the static shell before the identity endpoint.
+  const query = useQuery({
+    ...synchronizer.query,
+    refetchInterval: 60_000,
+    retry: (count, error) => recoverOnStartup && count < 15 && client.getQueryData(synchronizer.query.queryKey) === undefined &&
+      (!(error instanceof ApiError) || error.status >= 500),
+    retryDelay: 2_000,
+  });
   const observed = query.data;
   const [accepted, setAccepted] = useState<AccountActor | null>();
   const [blocked, setBlocked] = useState(false);

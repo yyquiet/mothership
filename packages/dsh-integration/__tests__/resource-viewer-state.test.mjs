@@ -26,7 +26,7 @@ function fixture({ truncateDelay = false } = {}) {
   const queue = [];
   const read = type => (args, signal) => new Promise((resolve, reject) => queue.push({ type, args, signal, resolve, reject }));
   const viewer = createResourceViewerState({
-    api: { catalog: read("catalog"), usage: read("usage"), detail: read("detail"), file: read("file"), preference: read("preference") },
+    api: { run: read("run"), catalog: read("catalog"), usage: read("usage"), detail: read("detail"), file: read("file"), preference: read("preference") },
     now: () => now,
     setTimer(callback, delay) {
       const id = ++nextTimer;
@@ -62,6 +62,25 @@ function fixture({ truncateDelay = false } = {}) {
     },
   };
 }
+
+test("an in-flight extension form result is discarded after the selected version stops being current", async () => {
+  const f = fixture();
+  const resource = { ...skill, kind: "extensionResource", extensionTitle: "报表" };
+  f.viewer.setActive(true);
+  await f.publish("catalog", { ...catalog, resources: [resource] });
+  await f.publish("usage", { quota, report, period, errors: {} });
+  f.viewer.open(resource.id, resource.versionId);
+  await f.publish("detail", { resource, version: resource.versions[0], extensionInputs: { title: "标题" } });
+  f.viewer.run({ title: "测试" });
+  const pending = f.readNext("run");
+  expect(pending.args).toMatchObject({ id: skill.id, versionId: skill.versionId, input: { title: "测试" } });
+  f.viewer.refresh();
+  await f.publish("catalog", { ...catalog, resources: [{ ...resource, current: false, access: "agent" }] });
+  expect(pending.signal.aborted).toBe(true);
+  pending.resolve({ text: "stale" });
+  await Promise.resolve();
+  expect(f.viewer.getSnapshot()).toMatchObject({ result: null, detail: null, notice: "revoked" });
+});
 
 test("a saved ordinary preference survives an older catalog response without renewing its display lease", async () => {
   const f = fixture();

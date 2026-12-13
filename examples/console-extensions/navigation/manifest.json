@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "key": "acme-observability",
+  "version": "1.0.0",
+  "sdk": "^1.1.0",
+  "requires": ["pages"],
+  "groups": [
+    { "key": "observability", "title": "可观测性", "icon": "LineChartOutlined", "order": 300 }
+  ],
+  "pages": [
+    { "key": "overview", "title": "运行概览", "group": "observability", "order": 10 },
+    { "key": "audit", "title": "审计日志", "group": null, "order": 350 },
+    { "key": "sources", "title": "数据源", "group": "resources" }
+  ]
+}

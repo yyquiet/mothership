@@ -1,7 +1,7 @@
 import { Alert, Button, Card, Form, Input, Spin, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Brand, type BrowserApi } from "@mothership/ui";
+import { Brand, useBrand, type BrowserApi } from "@mothership/ui";
 
 type Api = BrowserApi;
 type Actor = { userId: string; email: string };
@@ -17,6 +17,7 @@ type JoinInput = { name?: string; password?: string };
 
 /** Validates one invitation and keeps its form and mutation state isolated from other links. */
 function InvitationContent({ api, token }: { api: Api; token: string }) {
+  const brand = useBrand();
   const client = useQueryClient();
   const [accepted, setAccepted] = useState<"created" | "joined">();
   const actor = useQuery({ queryKey: ["me"], queryFn: async () => {
@@ -75,7 +76,7 @@ function InvitationContent({ api, token }: { api: Api; token: string }) {
   else if (actor.error) content = <Alert type="error" title="无法确认登录状态" description={actor.error.message}
     action={<Button onClick={() => void actor.refetch()}>重试</Button>}/>;
   else if (info) content = <>
-    <Typography.Title level={4}>{organization ? `加入 ${organization.name}` : "创建 Mothership 账号"}</Typography.Title>
+    <Typography.Title level={4} style={{ overflowWrap: "anywhere" }}>{organization ? `加入 ${organization.name}` : `创建 ${brand.name} 账号`}</Typography.Title>
     <Typography.Paragraph type="secondary">受邀邮箱：{info.email}
       {organization && <><br/>组织内角色：{info.roleName ?? info.role}</>}
     </Typography.Paragraph>

@@ -1,0 +1,216 @@
+import { can } from "@mothership/authorization";
+import { isDeepStrictEqual } from "node:util";
+import { Context } from "@deepseek-ai/cordis";
+import type { Activate, Contribution } from "@mothership/console-sdk/server";
+import type { Actor } from "@mothership/identity";
+import type { ResourceRegistry } from "@mothership/extension-resources";
+import type { CatalogItem } from "../../contracts";
+import { installations, type Row } from "../repositories/installations";
+import { ExtensionError, type Dependencies } from "../types";
+import { readArchive } from "./archive";
+import { configuration, permitted, invoke } from "./operations";
+
+type Archive = Awaited<ReturnType<typeof readArchive>>;
+type Live = Archive & { generation: string; id: string; contribution: Contribution };
+function matches(keys: { key: string }[], handlers: Record<string, unknown> = {}) {
+  return (
+    keys.length === Object.keys(handlers).length &&
+    keys.every((k) => Object.hasOwn(handlers, k.key) && typeof handlers[k.key] === "function")
+  );
+}
+
+/** Each package owns one Cordis fiber. Failed activations never publish partial contributions. */
+async function activate(context: Context, row: Row, archive: Archive, generation: string) {
+  let contribution: Contribution | undefined;
+  async function load(): Promise<Contribution> {
+    const module: { activate: Activate } | undefined = archive.server
+      ? await import("data:text/javascript;base64," + Buffer.from(archive.server + "\n// " + generation).toString("base64"))
+      : undefined;
+    return module ? module.activate({ installationId: row.id }) : {};
+  }
+  const fiber = await context.plugin({
+    name: row.key,
+    async apply(ctx) {
+      // A pending asynchronous initializer must not block login and the recovery UI.
+      const pending = load();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const api = await Promise.race([
+          pending,
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), 10_000);
+          }),
+        ]);
+        if (api === null) {
+          void pending.then((late) => late?.dispose?.()).catch(() => {});
+          return;
+        }
+        ctx.effect(() => async () => {
+          try {
+            await api?.dispose?.();
+          } catch {
+            console.warn("Extension cleanup failed: %s", row.key);
+          }
+        });
+        if (api && matches(archive.manifest.operations, api.handlers) && matches(archive.manifest.resources, api.resources))
+          contribution = api;
+      } catch {
+        /* Third-party errors can include secrets. Only report the stage. */
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  });
+  if (!contribution) {
+    await fiber.dispose();
+    throw new ExtensionError(422, "激活失败，请检查服务端入口和处理器声明");
+  }
+  return { ...archive, generation, id: row.id, contribution };
+}
+
+/** Stage on boot, atomically switch durable generations and policy sources, then publish. */
+export function createRuntime(deps: Dependencies) {
+  const repo = installations(deps.db, deps);
+  const context = new Context();
+  const live = new Map<string, Live>();
+  async function start() {
+    const rows = await repo.all();
+    const failures = new Map<string, string>();
+    // Validate all selected groups before importing modules. A conflict disables both owners.
+    const archives = new Map<string, Archive>();
+    for (const row of rows) {
+      if (!row.desired) continue;
+      if (deps.safe) {
+        failures.set(row.id, "安全模式，已跳过外部代码");
+        continue;
+      }
+      try {
+        const archive = await readArchive(deps.objectStore, row.desired);
+        if (row.key !== archive.manifest.key) throw new ExtensionError(422, "包键不符");
+        archives.set(row.id, archive);
+      } catch (error) {
+        failures.set(row.id, error instanceof ExtensionError ? error.message : "归档读取失败");
+      }
+    }
+    type Group = NonNullable<Archive["manifest"]["groups"]>[number];
+    const owners = new Map<string, { id: string; group: Group }[]>();
+    for (const [id, archive] of archives)
+      for (const group of archive.manifest.groups ?? []) {
+        const entries = owners.get(group.key) ?? [];
+        entries.push({ id, group });
+        owners.set(group.key, entries);
+      }
+    for (const entries of owners.values()) {
+      const definition = entries[0]!.group;
+      if (entries.some(({ group }) => !isDeepStrictEqual(group, definition))) {
+        for (const { id } of entries) failures.set(id, "导航分组冲突 " + definition.key + "，请调整扩展版本");
+      }
+    }
+    for (const row of rows) {
+      const archive = archives.get(row.id);
+      if (!archive || failures.has(row.id)) continue;
+      try {
+        if (archive.manifest.appearance && [...live.values()].some((v) => v.manifest.appearance))
+          throw new ExtensionError(409, "已有生效的品牌扩展");
+        configuration(deps.secret, row, archive.manifest);
+        live.set(row.id, await activate(context, row, archive, crypto.randomUUID()));
+      } catch (error) {
+        failures.set(row.id, error instanceof ExtensionError ? error.message : "归档读取或配置解密失败");
+      }
+    }
+    await repo.publish(
+      rows,
+      [...live.values()].map(({ id, digest, generation, manifest }) => ({
+        id,
+        digest,
+        generation,
+        directory: manifest.directory,
+        knowledgePolicy: manifest.knowledgePolicy,
+        name: manifest.key,
+        configRevision: rows.find((r) => r.id === id)!.configRevision,
+      })),
+      failures,
+    );
+  }
+  async function current(db = deps.db) {
+    if (!live.size) return [];
+    return (await installations(db).all()).flatMap((row) => {
+      const item = live.get(row.id);
+      return item && row.running === item.digest && row.generation === item.generation ? [{ row, item }] : [];
+    });
+  }
+  async function find(id: string) {
+    const match = (await current()).find((v) => v.row.id === id);
+    if (!match) throw new ExtensionError(404, "扩展未生效");
+    return match;
+  }
+  const registry: ResourceRegistry = async (db, actor) =>
+    (await current(db)).flatMap(({ item }) =>
+      item.manifest.resources
+        .filter((r) => !actor || !r.pageKey || item.manifest.pages.some((p) => p.key === r.pageKey && permitted(actor, p)))
+        .map((r) => ({
+          ...r,
+          groups: item.manifest.groups?.filter((group) => group.key === r.group),
+          installationId: item.id,
+          generation: item.generation,
+          packageKey: item.manifest.key,
+          run: item.contribution.resources![r.key],
+        })),
+    );
+  function project(actor: Actor, item: Live): CatalogItem {
+    const { id, digest, generation, manifest } = item;
+    const allow = (entry: { requires: string[] }) => permitted(actor, entry);
+    const pages = manifest.pages.filter(allow).flatMap((page) => {
+      const type = manifest.resources.find((r) => r.pageKey === page.key);
+      if (!type) return [page];
+      return can(actor, "extensionResource.read") ? [{ ...page, resourceType: manifest.key + "." + type.key }] : [];
+    });
+    return {
+      id,
+      digest,
+      generation,
+      key: manifest.key,
+      directory: manifest.directory && can(actor, "extension.manage"),
+      groups: manifest.groups?.filter((group) => pages.some((page) => page.group === group.key)),
+      pages,
+      slots: manifest.slots.filter(allow),
+      operations: manifest.operations.filter(allow),
+    };
+  }
+  return {
+    start,
+    repo,
+    registry,
+    async close() {
+      live.clear();
+      await context.fiber.dispose();
+    },
+    async hasDirectory() {
+      return (await current()).some(({ item }) => item.manifest.directory);
+    },
+    async appearance() {
+      return (await current()).find((v) => v.item.manifest.appearance)?.item.manifest.appearance ?? null;
+    },
+    async catalog(actor: Actor) {
+      return (await current()).map(({ item }) => project(actor, item)).filter((c) => c.pages.length || c.slots.length);
+    },
+    async asset(actor: Actor, id: string, digest: string) {
+      const { item } = await find(id);
+      const view = project(actor, item);
+      if (digest !== item.digest || !item.web) throw new ExtensionError(404, "入口不存在");
+      if (!(view.pages.length || view.slots.length)) throw new ExtensionError(403, "无页面权限");
+      return new Response(item.web, {
+        headers: {
+          "Content-Type": "text/javascript; charset=utf-8",
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    },
+    async call(actor: Actor, request: Request, id: string, operation: string, input: unknown) {
+      const { row, item } = await find(id);
+      if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面");
+      return invoke(repo, deps.secret, row, item.manifest, item.contribution, actor, request, operation, input);
+    },
+  };
+}

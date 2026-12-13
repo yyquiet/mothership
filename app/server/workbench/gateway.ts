@@ -1,4 +1,5 @@
 import { wrapApiResponse } from "@mothership/api/server";
+import { parseBrand, type Brand } from "@mothership/ui/brand";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { PluginWorkspaceIdentity } from "@mothership/plugins/contracts";
 import type { ServerWebSocket } from "bun";
@@ -14,7 +15,7 @@ import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugi
 import { createWorkbenchSessions } from "./sessions";
 import type { LocalBinding } from "@mothership/workbenches";
 import { createLocalTransport, RelayError, sameLocalBinding, type DeviceSocketState, type LocalDeviceTransportOptions } from "./local-transport";
-import { dshWorkbenchUpdatePath, type DshReleaseDescriptor } from "@mothership/dsh-integration/contracts";
+import { dshWorkbenchAppearancePath, dshWorkbenchUpdatePath, type DshReleaseDescriptor } from "@mothership/dsh-integration/contracts";
 import { dshUpdateError, readDshUpdateRequest, serveDshUpdate } from "./cloud-update";
 
 type Identity = Pick<ReturnType<typeof createIdentityModule>, "actor"> & Partial<Pick<ReturnType<typeof createIdentityModule>, "actorSession" | "lockWorkbenchMemberSession">>;
@@ -62,6 +63,7 @@ export function createWorkbench(options: {
   domain: string; port: number; secure: boolean; relaySecret: string;
   cloudRelease?: { descriptor: DshReleaseDescriptor; consoleOrigin: string };
   viewer?: WorkbenchResourceViewer;
+  appearance?: () => Brand | null | Promise<Brand | null>;
   plugins?: {
     browser: PluginBrowserHandler;
     actorSession: ReturnType<typeof createIdentityModule>["actorSession"];
@@ -407,12 +409,15 @@ export function createWorkbench(options: {
           const isViewer = url.pathname.startsWith(dshResourceViewerPath + "/") && !!options.viewer;
           const isRestart = url.pathname === dshWorkbenchRestartPath;
           const isUpdate = url.pathname === dshWorkbenchUpdatePath;
-          if (!isPlugin && !isViewer && !isRestart && !isUpdate) return viewerError(404, "找不到工作台接口。");
+          const isAppearance = url.pathname === dshWorkbenchAppearancePath;
+          if (!isPlugin && !isViewer && !isRestart && !isUpdate && !isAppearance) return viewerError(404, "找不到工作台接口。");
+          if (isAppearance && request.method !== "GET") return viewerError(405, "外观请求方法无效。");
           if (isRestart && request.method !== "POST") return viewerError(405, "重启 DSH 需要 POST 请求。");
           if (isUpdate && request.method !== "GET" && request.method !== "POST")
             return viewerError(405, "DSH 更新请求方法无效。");
           if (isViewer && request.method !== "GET" && !(request.method === "PATCH" &&
-              /^\/items\/[\da-f-]+\/preference$/i.test(url.pathname.slice(dshResourceViewerPath.length))))
+              /^\/items\/[\da-f-]+\/preference$/i.test(url.pathname.slice(dshResourceViewerPath.length))) &&
+              !(request.method === "POST" && /^\/items\/[\da-f-]+\/run$/i.test(url.pathname.slice(dshResourceViewerPath.length))))
             return viewerError(405, "资源请求方法无效。");
           if (request.method !== "GET" && origin !== external(hostLabel).origin)
             return viewerError(403, "无效的工作台来源。");
@@ -446,7 +451,8 @@ export function createWorkbench(options: {
               response.headers.set(bindingHeader, scopeTag);
               return response;
             }
-            const response = isPlugin ? await options.plugins!.browser(request, {
+            const response = isAppearance ? Response.json(parseBrand(await options.appearance?.())) :
+              isPlugin ? await options.plugins!.browser(request, {
               identity: binding,
               verify: connection => verifyBinding(binding, () => sessions.read(key, hostLabel), connection),
               issueProof: uploadId => sessions.issueProof(key, hostLabel, uploadId),

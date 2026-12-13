@@ -192,7 +192,8 @@ export function createResourceRuntime(ctx, { root, origin, credentials }) {
           continue;
         }
         try {
-          await setAgentResources(ctx, row.id, { parents: skillParents, mcp: row.definition.mcp, knowledge: row.definition.knowledge ?? [], credentialRevision });
+          await setAgentResources(ctx, row.id, { parents: skillParents, mcp: row.definition.mcp, knowledge: row.definition.knowledge ?? [],
+            extensionResources: row.definition.extensionResources ?? [], credentialRevision });
           desired.push(row);
         } catch { report("agent resources", row.id); result.push(false); }
       }

@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "key": "acme-langfuse",
+  "author": "Mothership examples",
+  "version": "1.0.0",
+  "sdk": "^1.0.0",
+  "requires": ["knowledge.detail.tabs"],
+  "config": { "project": "string", "secretKey": "secret" },
+  "operations": [
+    { "key": "status", "method": "GET", "output": { "project": "string", "configured": "boolean", "revision": "number" } },
+    { "key": "settings", "method": "PUT", "input": { "project": "string", "secretKey": "string", "revision": "number" }, "output": { "revision": "number" } }
+  ],
+  "pages": [{ "key": "settings", "title": "Langfuse" }],
+  "slots": [{ "at": "knowledge.detail.tabs", "key": "observability", "title": "观测" }]
+}

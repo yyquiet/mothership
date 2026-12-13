@@ -87,7 +87,7 @@ export function UserManagementPage({ api, organizations, platformRoles }: { api:
       ...(canReadInvitations ? [{ key: "invitations", label: `邀请记录（${invitations.data?.length ?? 0}）`, children:
         <PlatformInvitationsTable api={api} records={invitations.data ?? []} loading={invitations.isPending} onInvite={invite}/> }] : []),
     ]}/>
-    {selected && <UserDetailsDrawer open={!inviting} user={selected} onClose={() => setSelectedId(undefined)} onInvite={(email) => invite({ email })}
+    {selected && <UserDetailsDrawer api={api} open={!inviting} user={selected} onClose={() => setSelectedId(undefined)} onInvite={(email) => invite({ email })}
       onStatusChange={() => setChangingStatus(selected)}/>}
     {inviting && <InviteUserDrawer api={api} users={users.data ?? []} organizations={organizations} preset={inviting}
       onClose={() => setInviting(undefined)} onShowInvitations={() => { setInviting(undefined); setSelectedId(undefined); setTab("invitations"); }}/>}

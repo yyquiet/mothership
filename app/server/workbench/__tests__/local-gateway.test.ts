@@ -29,6 +29,7 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
     identity: { actor: async headers => headers.get("cookie") === "member=fixture" ? actor : null,
       actorSession: async headers => headers.get("cookie") === "member=fixture" ? login : null },
     viewer: async (_request, context) => Response.json({ workbench: context.workbench }),
+    appearance: () => ({ name: "示例", preset: "ocean" }),
     localPlatformOrigin: platform, secure: false, domain: "localhost", port, relaySecret: "fixture",
     local: {
       authorizeControl: async request => {
@@ -109,6 +110,9 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
     });
     const headers = { Host: url.host, Origin: url.origin, Cookie: session.headers.get("Set-Cookie")!.split(";")[0]! };
     const account = await fetch(new URL("/api/v1/workbench/resources/account", address), { headers });
+    const appearance = new URL("/api/v1/workbench/appearance", address);
+    expect((await (await fetch(appearance, { headers })).json()).data).toEqual({ name: "示例", preset: "ocean" });
+    expect((await fetch(appearance, { headers: { Host: url.host } })).status).toBe(401);
     expect(account.status).toBe(200);
     expect((await account.json()).data).toEqual({ workbench: { source: "local", name: "ly-mac" } });
     const anonymous = await fetch(new URL("/api/v1/workbench/resources/account", address), { headers: { Host: url.host } });

@@ -1,16 +1,16 @@
 import { createRoot } from "react-dom/client";
 import { App } from "antd";
-import { ThemeProvider, brandIconUrl } from "@mothership/ui";
+import { readApiData } from "@mothership/api/client";
+import { ThemeProvider } from "@mothership/ui";
+import { brandIcon, createBrandStore } from "@mothership/ui/brand";
 import zhCN from "antd/locale/zh_CN";
 import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useRouterState } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { InvitationPage } from "@mothership/identity/web";
 import { Console } from "./console";
-import { pageLabels, type Page } from "./console-navigation";
+import { isPage, paths, type Page } from "./console-navigation";
 import { request } from "./api";
 import "./style.css";
-
-document.querySelector<HTMLLinkElement>('link[rel="icon"]')!.href = brandIconUrl;
 
 function Invitation() { return <InvitationPage api={request}/>; }
 
@@ -18,16 +18,35 @@ function Invitation() { return <InvitationPage api={request}/>; }
 function RootView() {
   const pathname = useRouterState({ select: state => state.location.pathname });
   const path = pathname === "/" ? pathname : pathname.replace(/\/+$/, "");
-  return Object.hasOwn(pageLabels, path) ? <Console page={path as Page}/> : <Outlet/>;
+  // Malformed extension bookmarks still enter the shell for the unavailable-page fallback.
+  if (/^\/(extensions|extension-resources)\//.test(path)) return <Console page={path as Page}/>;
+  return isPage(path) ? <Console page={path}/> : <Outlet/>;
 }
 
 const rootRoute = createRootRoute({ component: RootView });
 const inviteRoute = createRoute({ getParentRoute: () => rootRoute, path: "/invite", component: Invitation });
-const pages = (Object.keys(pageLabels) as Page[]).map(path => createRoute({
+const extensionRoute = createRoute({ getParentRoute: () => rootRoute, path: "/extensions/$id/$pageKey", component: () => null });
+const resourceRoute = createRoute({ getParentRoute: () => rootRoute, path: "/extension-resources/$type", component: () => null });
+const pages = paths.map(path => createRoute({
   getParentRoute: () => rootRoute, path, component: () => null,
 }));
-const router = createRouter({ routeTree: rootRoute.addChildren([inviteRoute, ...pages]) });
+const router = createRouter({ routeTree: rootRoute.addChildren([inviteRoute, extensionRoute, resourceRoute, ...pages]) });
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-createRoot(document.getElementById("root")!).render(
-  <ThemeProvider locale={zhCN}><App><QueryClientProvider client={client}><RouterProvider router={router}/></QueryClientProvider></App></ThemeProvider>,
-);
+const root = createRoot(document.getElementById("root")!);
+const appearance = createBrandStore(async signal => readApiData(await request.raw("/api/console-extensions/appearance", {
+  signal, cache: "no-store", redirect: "error",
+})));
+const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')!;
+let previousTitle: string | undefined;
+appearance.subscribe(() => {
+  const brand = appearance.getSnapshot();
+  const title = brand.title ?? brand.name;
+  // Replacing just the palette must leave an active account's title suffix intact.
+  if (previousTitle !== title) document.title = previousTitle = title;
+  icon.type = brand.favicon || brand.logo ? "image/png" : "image/svg+xml";
+  icon.href = brandIcon(brand);
+  root.render(<ThemeProvider locale={zhCN} brand={brand}>
+    <App><QueryClientProvider client={client}><RouterProvider router={router}/></QueryClientProvider></App>
+  </ThemeProvider>);
+});
+appearance.start();

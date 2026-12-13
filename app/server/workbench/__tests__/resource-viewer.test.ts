@@ -3,13 +3,14 @@ import type { Actor } from "@mothership/identity";
 import { createDshResourceViewer } from "@mothership/dsh-integration";
 import type { ResourceScope } from "@mothership/publications";
 import { createWorkbench } from "../gateway";
-import { dshResourceBindingHeader, dshWorkbenchRestartPath, dshWorkbenchUpdatePath } from "@mothership/dsh-integration/contracts";
+import { dshResourceBindingHeader, dshWorkbenchAppearancePath, dshWorkbenchRestartPath, dshWorkbenchUpdatePath } from "@mothership/dsh-integration/contracts";
 
 type Context = { actor: Actor; scope: ResourceScope; workspaceId: string };
 
 /** Uses real HTTP handoff cookies while keeping the external Cluster behind a local fixture. */
 async function fixture(viewer?: (request: Request, context: Context) => Promise<Response>, restartDsh?: () => Promise<Response>,
-  cloudRelease?: NonNullable<Parameters<typeof createWorkbench>[0]["cloudRelease"]>) {
+  cloudRelease?: NonNullable<Parameters<typeof createWorkbench>[0]["cloudRelease"]>,
+  appearance?: Parameters<typeof createWorkbench>[0]["appearance"]) {
   const workspaceId = crypto.randomUUID(), organizationId = crypto.randomUUID(), memberId = crypto.randomUUID();
   let revoked = false, identityDown = false, restarting = false, instanceId = crypto.randomUUID();
   const cluster = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
@@ -41,7 +42,7 @@ async function fixture(viewer?: (request: Request, context: Context) => Promise<
       adminTarget: async () => { throw new Error("Not used"); },
     },
     cluster: { url: cluster.url, key: "cluster-private" }, port, domain: "localhost", secure: false,
-    relaySecret: "resource-viewer-browser-test", viewer, cloudRelease,
+    relaySecret: "resource-viewer-browser-test", viewer, cloudRelease, appearance,
   });
   const server = workbench.start({ hostname: "127.0.0.1", port });
   const connect = await workbench.plugin.handle(new Request(`http://localhost/api/organizations/${organizationId}/sandboxes/${workspaceId}/connect`, {
@@ -64,6 +65,21 @@ async function fixture(viewer?: (request: Request, context: Context) => Promise<
     async [Symbol.asyncDispose]() { await server.stop(); await cluster.stop(true); },
   };
 }
+
+test("cloud appearance uses handoff ownership and only publishes the selected brand", async () => {
+  let selected = { name: "示例" };
+  await using app = await fixture(undefined, undefined, undefined, () => selected);
+  const read = (extra?: RequestInit) => app.request(dshWorkbenchAppearancePath, extra);
+  expect((await read({ method: "POST" })).status).toBe(405);
+  expect((await read({ headers: { Cookie: "" } })).status).toBe(401);
+  const response = await read();
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(await response.json()).toEqual({ requestId: response.headers.get("X-Request-Id"), data: selected });
+  selected = Object.assign({ name: "示例" }, { secret: "private" });
+  expect((await (await read()).json()).data).toBeNull();
+  app.revoke();
+  expect((await read()).status).toBe(401);
+});
 
 test("resource queries use the handoff identity and do not require DSH relay authentication", async () => {
   await using app = await fixture(async (_, context) => Response.json(context));

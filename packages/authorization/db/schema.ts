@@ -42,3 +42,4 @@ export const memberRole = pgTable("member_roles", {
   memberId: uuid("member_id").notNull().references(() => member.id),
   roleId: uuid("role_id").notNull().references(() => role.id),
 }, (t) => [unique().on(t.memberId, t.roleId)]);
+export * from "./directory";

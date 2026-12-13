@@ -1,16 +1,16 @@
 import { createElement as h, useEffect, useState, useSyncExternalStore } from "react";
-import { brandMarkPaths, brandIconUrl } from "@mothership/ui/brand";
-import { appearanceCss, bootMarker, packageId, tokens } from "./palette.mjs";
+import { brandMarkPaths, brandIcon, createBrandStore, defaultBrand } from "@mothership/ui/brand";
+import { nativeAppearance, bootMarker, packageId } from "./palette.mjs";
 import { createWorkbenchAccount, decorateDocumentTitle } from "./account.mjs";
 import { installWorkbenchConnection } from "./connection.mjs";
 import { apiData } from "../api.mjs";
 import { AccountMenu, glyph } from "./account-menu.mjs";
-import { dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchReconnectEvent, readWorkbenchContext, workbenchReconnectUrl } from "../../contracts.ts";
+import { dshWorkbenchAppearancePath, dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchReconnectEvent, readWorkbenchContext, workbenchReconnectUrl } from "../../contracts.ts";
 
 export const inject = ["slots", "theme", "connection"];
 
 /** Uses the native sidebar geometry for both collapsed and expanded recovery actions. */
-function RecoveryAction({ recovery, wide, reconnect, hasTarget }) {
+function RecoveryAction({ recovery, wide, reconnect, hasTarget, name = defaultBrand.name }) {
   const snapshot = useSyncExternalStore(recovery.subscribe, recovery.getSnapshot);
   const [opening, setOpening] = useState(false);
   useEffect(() => {
@@ -20,7 +20,7 @@ function RecoveryAction({ recovery, wide, reconnect, hasTarget }) {
     return () => window.removeEventListener("pageshow", restored);
   }, []);
   const targetKnown = hasTarget();
-  const action = targetKnown ? "重新连接工作台" : "返回 Mothership 控制台";
+  const action = targetKnown ? "重新连接工作台" : `返回 ${name} 控制台`;
   const showReconnect = ["denied", "exhausted", "error"].includes(snapshot.status);
   const message = { undefined: "正在连接工作台…", denied: "工作台访问已失效", exhausted: "自动重连失败", paused: "等待联网或返回页面", error: "工作台连接不可用" }[snapshot.status]
     ?? (snapshot.status === "connecting" ? `正在重新连接${snapshot.attempt ? `（第 ${snapshot.attempt} 次）` : ""}…` : "");
@@ -35,7 +35,8 @@ function RecoveryAction({ recovery, wide, reconnect, hasTarget }) {
 }
 
 /** Uses the shared vector while retaining DSH's requested mark geometry. */
-function BrandMark({ size, className }) {
+function BrandMark({ size, className, logo }) {
+  if (logo) return h("img", { src: logo, width: size, height: size, className, style: { objectFit: "contain" }, alt: "" });
   return h("svg", { viewBox: "0 0 32 32", width: size, height: size, className, fill: "none", "aria-hidden": true },
     ...brandMarkPaths.map(d => h("path", { key: d, d, stroke: "currentColor", strokeWidth: 3, strokeLinejoin: "round" })));
 }
@@ -43,6 +44,11 @@ function BrandMark({ size, className }) {
 /** Decorates the original Web client; all native navigation and session behavior stay owned by DSH. */
 export function apply(ctx) {
   const account = createWorkbenchAccount();
+  const appearance = createBrandStore(async signal => {
+    const response = await fetch(dshWorkbenchAppearancePath, { credentials: "same-origin", cache: "no-store", redirect: "error", signal });
+    return apiData(await response.json(), response);
+  });
+  const useBrand = () => useSyncExternalStore(appearance.subscribe, appearance.getSnapshot);
   let consoleUrl;
   const configuredUrl = window.__MOTHERSHIP_APPEARANCE__?.consoleUrl;
   if (configuredUrl) {
@@ -88,6 +94,12 @@ export function apply(ctx) {
   }
   ctx.effect(() => {
     const title = decorateDocumentTitle();
+    const updateTitle = () => {
+      const brand = appearance.getSnapshot();
+      title.setBrand(brand.title ?? brand.name);
+    };
+    const stopTitle = appearance.subscribe(updateTitle);
+    updateTitle();
     const unsubscribe = account.subscribe(() => {
       const identity = account.getSnapshot();
       title.setName(identity && (identity.name || identity.email), identity?.workbench?.name);
@@ -100,18 +112,17 @@ export function apply(ctx) {
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
       unsubscribe();
+      stopTitle();
       title.dispose();
       account.dispose();
     };
   });
-  ctx.effect(() => ctx.theme.overrideTokens(packageId, tokens));
   ctx.effect(() => {
     const root = document.documentElement;
     const previous = root.getAttribute("data-mothership-appearance");
     root.setAttribute("data-mothership-appearance", packageId);
     const style = document.createElement("style");
     style.dataset.plugin = packageId;
-    style.textContent = appearanceCss;
     document.head.append(style);
     // Bootstrap is a first-paint bridge, not a second persistent theme layer.
     for (const node of document.head.querySelectorAll("style")) {
@@ -119,9 +130,23 @@ export function apply(ctx) {
     }
     const favicon = document.createElement("link");
     favicon.rel = "icon";
-    favicon.href = brandIconUrl;
     document.head.append(favicon);
+    let release;
+    function render() {
+      const brand = appearance.getSnapshot();
+      const { tokens, css } = nativeAppearance(brand);
+      release?.();
+      release = ctx.theme.overrideTokens(packageId, tokens);
+      style.textContent = css;
+      favicon.href = brandIcon(brand);
+    }
+    render();
+    const unsubscribe = appearance.subscribe(render);
+    const stop = appearance.start();
     return () => {
+      stop();
+      unsubscribe();
+      release?.();
       style.remove();
       favicon.remove();
       if (root.getAttribute("data-mothership-appearance") === packageId) {
@@ -131,15 +156,22 @@ export function apply(ctx) {
     };
   });
   for (const name of ["sidebar.brand.mark", "conversation.hero.brand.mark"]) {
-    ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -100 }, BrandMark));
+    ctx.slots.inject(name, () => ctx.slots.register({ name, priority: -100 },
+      props => h(BrandMark, { ...props, logo: useBrand().logo })));
   }
   ctx.slots.inject("sidebar.brand.name", () => ctx.slots.register({ name: "sidebar.brand.name", priority: -100 },
-    () => h("span", { className: "ms-dsh-brand-name" }, "Mothership")));
+    () => {
+      const { name } = useBrand();
+      return h("span", { className: "ms-dsh-brand-name", title: name }, name);
+    }));
   // Shadow the official decorative layer through its HOC cell; retain every native child.
   ctx.slots.inject("conversation.hero.frame", () => ctx.slots.register({ name: "conversation.hero.frame", id: "pixel-whale", priority: -100 },
     ({ children }) => children));
 
   ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register({ name: "sidebar.footer.action", id: packageId },
-    ({ wide }) => h("div", { className: "ms-dsh-footer" },
-      recoveryProps && h(RecoveryAction, { ...recoveryProps, wide }), h(AccountMenu, { account, wide, consoleUrl, connection: ctx.connection.state }))));
+    ({ wide }) => {
+      const { name } = useBrand();
+      return h("div", { className: "ms-dsh-footer" },
+        recoveryProps && h(RecoveryAction, { ...recoveryProps, wide, name }), h(AccountMenu, { account, wide, consoleUrl, connection: ctx.connection.state }));
+    }));
 }

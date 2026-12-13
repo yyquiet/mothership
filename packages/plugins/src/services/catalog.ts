@@ -2,11 +2,10 @@ import type { SystemPublication } from "@mothership/publications/contracts";
 import type {
   PluginCatalogVersion,
   PluginDefinition,
-  PluginDependency,
   PluginPolicyReply,
   PluginWorkspaceIdentity,
 } from "../../contracts";
-import type { PluginDependencies } from "./dependencies";
+import type { PluginDependencies, PolicyReference } from "./dependencies";
 import type { publicationStore } from "./publication-store";
 import type { submissionRepository } from "../repositories/submissions";
 import { SubmissionError } from "./submission-types";
@@ -57,7 +56,7 @@ export function catalogService(
     const artifact = await repo.artifact(def.artifactId);
     if (artifact?.status !== "ready" || artifact.sha256 !== def.sha256 || artifact.size !== def.size)
       return { reason: "unavailable" };
-    const indirect: PluginDependency[] = [];
+    const indirect: PolicyReference[] = [];
     for (const dep of def.dependencies) {
       if (!sources) throw new SubmissionError(503, "dependency-service-unavailable");
       const ref = await sources[dep.kind].visible(scope, dep.versionId);

@@ -1,18 +1,33 @@
+import type { CatalogItem } from "@mothership/console-extensions/contracts";
+import type { ResourceType } from "@mothership/extension-resources/contracts";
 import type { Permissions } from "@mothership/ui";
+import { entries } from "./business-navigation";
 
-export const pageLabels = {
-  "/users": "用户管理", "/runtime": "工作台资源", "/sandbox-resources": "沙盒资源",
-  "/": "成员工作台", "/organizations": "组织管理", "/members": "成员管理",
-  "/models": "模型网关", "/knowledge": "知识库", "/skills": "Skill", "/mcp": "MCP", "/agents": "定制 Agent", "/plugins": "插件中心",
-  "/workbench": "我的工作台", "/model-usage": "我的用量",
-} as const;
-
-export type Page = keyof typeof pageLabels;
+/** Registered routes also serve as the renderers for their dynamic children. */
+export type BasePage = keyof typeof entries;
+type DynamicPage = `/extensions/${string}/${string}` | `/extension-resources/${string}`;
+/** Includes account-filtered URLs that can be restored from browser preferences. */
+export type Page = BasePage | DynamicPage;
+/** Built-in routes installed by the browser router. */
+export const paths = Object.keys(entries) as BasePage[];
+/** The working area and administration have independent destinations. */
 export type ConsoleMode = "work" | "manage";
-export type NavigationGroup = "organization" | "resources";
+const groups = {
+  organization: { key: "organization", title: "组织与访问", icon: "ApartmentOutlined", order: 100 },
+  resources: { key: "resources", title: "资源管理", icon: "FolderOutlined", order: 200 },
+  extensions: { key: "extensions", title: "控制台扩展", icon: "AppstoreOutlined", order: 400 },
+};
+/** Prefixing external group keys keeps legacy preferences unambiguous. */
+export type NavigationGroup = keyof typeof groups | `custom:${string}`;
+type Group = { key: string; title: string; icon?: string; order?: number };
+type Contribution = { key: string; label: string; icon: string; order?: number; group: NavigationGroup | null;
+  resource?: ResourceType; view?: DynamicPage };
 type WorkPage = "/workbench" | "/model-usage";
 type ManagementPage = Exclude<Page, WorkPage>;
-export type ConsoleAccess = { permissions: Permissions; knowledgeEnabled?: boolean };
+/** Capabilities and catalog snapshots must belong to the same account and organization. */
+export type ConsoleAccess = { permissions: Permissions; knowledgeEnabled?: boolean; hasDirectory?: boolean;
+  dynamic?: Map<Page, Contribution>; custom?: Map<NavigationGroup, Group>; aliases?: Map<Page, DynamicPage> };
+/** Layout and navigation choices are scoped to the authenticated account. */
 export type NavigationPreferences = {
   workPage: WorkPage;
   managementPage: ManagementPage;
@@ -22,22 +37,65 @@ export type NavigationPreferences = {
   lastPage?: Page;
 };
 
-export const pageDescriptions: Record<Page, string> = {
-  "/runtime": "管理成员工作台的资源池、节点与实例。",
-  "/sandbox-resources": "管理 Agent 执行工具所用的独立沙盒资源。",
-  "/users": "了解每个账号，以及他们所属的组织。",
-  "/": "为每位成员准备独立的 Agent 工作空间。", "/organizations": "管理团队组织与访问权限。",
-  "/members": "查看当前组织的成员和访问权限。",
-  "/models": "统一接入企业模型、配置个人额度与查看平台用量。",
-  "/knowledge": "管理企业知识库、资料和组织访问；高级配置由独立知识服务提供。",
-  "/skills": "沉淀团队知识，让经验成为可复用的能力。", "/mcp": "连接企业工具与服务。",
-  "/agents": "组合指令、Skill 与 MCP，使用工作台当前模型运行专属助手。",
-  "/plugins": "审核原生 DSH 插件，管理发布版本和使用授权。",
-  "/workbench": "连接你的专属 Agent 工作空间。", "/model-usage": "查看你的企业模型额度与跨组织用量。",
-};
+function groupKey(key: string | null): NavigationGroup | null {
+  return key === null ? null : Object.hasOwn(groups, key) ? key as keyof typeof groups : `custom:${key}`;
+}
 
-const organizationPages: ManagementPage[] = ["/organizations", "/members", "/"];
-const resourcePages: ManagementPage[] = ["/models", "/knowledge", "/skills", "/mcp", "/agents", "/plugins", "/runtime", "/sandbox-resources"];
+/** Join only active, permission-filtered declarations. A replacement must match both catalogs. */
+export function contributions(permissions: Permissions, items: CatalogItem[], types: ResourceType[]) {
+  const dynamic = new Map<Page, Contribution>();
+  const custom = new Map<NavigationGroup, Group>();
+  const aliases = new Map<Page, DynamicPage>();
+  const visible = permissions["extension.read"] ? items : [];
+  const installations = new Map(visible.map(item => [item.id, item]));
+  const replacements = new Set(types.filter(type => type.pageKey).map(type => `/extensions/${type.installationId}/${type.pageKey}`));
+  function registerGroups(definitions: Group[] = []) {
+    for (const definition of definitions) custom.set(`custom:${definition.key}`, definition);
+  }
+  for (const item of visible) {
+    registerGroups(item.groups);
+    for (const page of item.pages) {
+      const view = `/extensions/${item.id}/${page.key}` as const;
+      if (page.resourceType || replacements.has(view)) continue;
+      dynamic.set(view, { view, key: item.key + "." + page.key, label: page.title, icon: page.icon ?? "ApiOutlined",
+        group: groupKey(page.group === undefined ? "extensions" : page.group), order: page.order });
+    }
+  }
+  for (const resource of permissions["extensionResource.read"] ? types : []) {
+    const path = `/extension-resources/${resource.type}` as const;
+    let view: DynamicPage | undefined;
+    const item = installations.get(resource.installationId);
+    // During a restart the two responses can arrive in either order. Never mix them.
+    if (item && item.generation !== resource.generation) continue;
+    const bound = item?.pages.find(page => page.resourceType === resource.type);
+    if (bound?.key !== resource.pageKey) continue;
+    if (bound) {
+      view = `/extensions/${resource.installationId}/${bound.key}`;
+      aliases.set(view, path);
+    }
+    registerGroups(resource.groups);
+    dynamic.set(path, { view, resource, key: resource.type, label: resource.title, icon: resource.icon ?? "ReadOutlined",
+      group: groupKey(resource.group === undefined ? "resources" : resource.group), order: resource.order });
+  }
+  return { dynamic, custom, aliases };
+}
+
+/** Resolve router families independently of the current permission-filtered menu. */
+export function basePage(page: Page): BasePage {
+  if (page.startsWith("/extensions/")) return "/extensions";
+  if (page.startsWith("/extension-resources/")) return "/extension-resources";
+  return page as BasePage;
+}
+
+/** Return display metadata only from the built-ins or the current catalog. */
+export function pageInfo(page: Page, access: ConsoleAccess) {
+  return access.dynamic?.get(page) ?? entries[basePage(page)];
+}
+
+/** A custom group uses a separate key namespace for stored preferences. */
+export function groupInfo(key: NavigationGroup, access: ConsoleAccess) {
+  return access.custom?.get(key) ?? groups[key as keyof typeof groups];
+}
 
 /** Returns whether the current account can manage the selected organization's context. */
 export function canManage(access: ConsoleAccess) {
@@ -49,51 +107,91 @@ export function pageMode(page: Page): ConsoleMode {
   return page === "/workbench" || page === "/model-usage" ? "work" : "manage";
 }
 
-/** Distinguishes platform-wide organization management from an organization administrator's own view. */
+/** Group placement cannot change the permission scope of a page. */
 export function pageScope(page: Page, access: ConsoleAccess): "platform" | "organization" | "personal" {
   if (page === "/model-usage") return "personal";
-  if (page === "/users" || resourcePages.includes(page as ManagementPage) || page === "/organizations" && access.permissions["organization.read"] === "all") return "platform";
-  return "organization";
+  if (page === "/workbench" || page === "/" || page === "/members" ||
+    page === "/organizations" && access.permissions["organization.read"] !== "all") return "organization";
+  return "platform";
 }
 
-/** Resolves denied management deep links without trusting a saved area or client preference. */
+/** Resolve deep links and old collection URLs only after the relevant catalogs have settled. */
 export function resolveConsolePage(page: Page, access: ConsoleAccess): Page {
-  const p = access.permissions;
-  switch (page) {
-    case "/workbench": case "/model-usage": return page;
-    case "/": return p["workspace.read"] && p["workspace.read"] !== "self" ? page : "/workbench";
-    case "/members": return p["member.read"] || p["invitation.read"] || p["invitation.create"] ? page : "/workbench";
-    case "/organizations": return p["organization.read"] ? page : "/workbench";
-    case "/users": return p["user.read"] ? page : "/workbench";
-    case "/runtime": case "/sandbox-resources": return p["pool.read"] ? page : "/workbench";
-    case "/models": return p["model.read"] || p["budget.read"] || p["usage.read"] ? page : "/workbench";
-    case "/knowledge": return p["knowledge.read"] ? page : "/workbench";
-    case "/skills": return p["skill.read"] ? page : "/workbench";
-    case "/agents": return p["agent.read"] ? page : "/workbench";
-    case "/plugins": return p["plugin.read"] ? page : "/workbench";
-    case "/mcp": return p["mcp.read"] ? page : "/workbench";
+  const base = basePage(page);
+  const { actions } = entries[base];
+  if (actions.length && !actions.some(key => !!access.permissions[key])) return "/workbench";
+  if (page === "/" && access.permissions["workspace.read"] === "self") return "/workbench";
+  if (page === "/enterprise-directories" && !access.hasDirectory) return "/workbench";
+  if (page === "/extension-resources") {
+    const types = [...access.dynamic ?? []].filter(([, entry]) => entry.resource);
+    return types.length === 1 ? types[0][0] : page;
   }
+  if (page === base) return page;
+  const target = access.aliases?.get(page) ?? page;
+  return access.dynamic?.has(target) ? target : "/workbench";
 }
 
-/** Describes only permitted management navigation; single pages remain direct entries. */
-export function navigationGroups(access: ConsoleAccess): { key: "users" | NavigationGroup; pages: Page[] }[] {
-  const permitted = (page: Page) => resolveConsolePage(page, access) === page;
-  const groups = [
-    { key: "users" as const, pages: (["/users"] as const).filter(permitted) },
-    { key: "organization" as const, pages: organizationPages.filter(permitted) },
-    { key: "resources" as const, pages: resourcePages.filter(page => permitted(page) && (page !== "/knowledge" || access.knowledgeEnabled !== false)) },
-  ];
-  return groups.filter(group => group.pages.length > 0);
+type Sortable = { key: string; order?: number; builtIn: boolean };
+
+function compare(a: Sortable, b: Sortable) {
+  if (a.order !== b.order) return (a.order ?? Infinity) - (b.order ?? Infinity);
+  if (a.builtIn !== b.builtIn) return a.builtIn ? -1 : 1;
+  // Compare package keys first: the dot in "acme.z" would otherwise sort after "acme-tools.a".
+  const [ownerA, keyA = ""] = a.key.split(".");
+  const [ownerB, keyB = ""] = b.key.split(".");
+  if (ownerA !== ownerB) return ownerA < ownerB ? -1 : 1;
+  return keyA === keyB ? 0 : keyA < keyB ? -1 : 1;
 }
 
-function isPage(value: unknown): value is Page {
-  return typeof value === "string" && Object.hasOwn(pageLabels, value);
+/** Empty groups are never created. The fixed runtime section always follows business resources. */
+export function navigationGroups(access: ConsoleAccess) {
+  type Row = Sortable & { page: Page };
+  const top: (Sortable & { id: NavigationGroup | Page; rows: Row[] })[] = [];
+  const grouped = new Map<NavigationGroup, Row[]>();
+  function add(row: Row, group: NavigationGroup | null) {
+    if (group === null) {
+      top.push({ ...row, id: row.page, rows: [row] });
+      return;
+    }
+    const definition = groupInfo(group, access);
+    if (!definition) return;
+    if (!grouped.has(group)) {
+      const rows: Row[] = [];
+      grouped.set(group, rows);
+      top.push({ ...definition, builtIn: Object.hasOwn(groups, group), id: group, rows });
+    }
+    grouped.get(group)!.push(row);
+  }
+  for (const page of paths) {
+    const entry = entries[page];
+    if (!("order" in entry) || resolveConsolePage(page, access) !== page) continue;
+    if (page === "/knowledge" && access.knowledgeEnabled === false) continue;
+    add({ page, key: page, order: entry.order, builtIn: true }, entry.group);
+  }
+  for (const [page, entry] of access.dynamic ?? []) {
+    add({ page, key: entry.key, order: entry.order, builtIn: false }, entry.group);
+  }
+  const runtime = (row: Row) => Number(row.page === "/runtime" || row.page === "/sandbox-resources");
+  return top.sort(compare).map(({ id, rows }) => ({
+    key: id, pages: rows.sort((a, b) => runtime(a) - runtime(b) || compare(a, b)).map(row => row.page),
+  }));
+}
+
+/** Keep storage and router recognition limited to host-defined internal URLs. */
+export function isPage(value: unknown): value is Page {
+  return typeof value === "string" && (Object.hasOwn(entries, value) ||
+    /^\/extensions\/[a-zA-Z0-9_-]+\/[a-z][a-z0-9-]{0,63}$/.test(value) ||
+    /^\/extension-resources\/[a-z][a-z0-9-]{0,63}\.[a-z][a-z0-9-]{0,63}$/.test(value));
+}
+
+function isGroup(value: unknown): value is NavigationGroup {
+  return typeof value === "string" && (Object.hasOwn(groups, value) || /^custom:[a-z][a-z0-9-]{0,63}$/.test(value));
 }
 
 /** Reads untrusted browser preferences with safe defaults and a strict whitelist of destinations. */
 export function restoreNavigationPreferences(raw: string | null): NavigationPreferences {
   const defaults: NavigationPreferences = { workPage: "/workbench", managementPage: "/models",
-    openGroups: ["organization", "resources"], sidebarHidden: false };
+    openGroups: ["organization", "resources", "extensions"], sidebarHidden: false };
   try {
     const data: unknown = raw ? JSON.parse(raw) : null;
     if (!data || typeof data !== "object" || Array.isArray(data)) return defaults;
@@ -101,7 +199,7 @@ export function restoreNavigationPreferences(raw: string | null): NavigationPref
     return {
       workPage: isPage(value.workPage) && pageMode(value.workPage) === "work" ? value.workPage as WorkPage : defaults.workPage,
       managementPage: isPage(value.managementPage) && pageMode(value.managementPage) === "manage" ? value.managementPage as ManagementPage : defaults.managementPage,
-      openGroups: Array.isArray(value.openGroups) ? [...new Set(value.openGroups.filter((key): key is NavigationGroup => key === "organization" || key === "resources"))] : defaults.openGroups,
+      openGroups: Array.isArray(value.openGroups) ? [...new Set(value.openGroups.filter(isGroup))] : defaults.openGroups,
       sidebarHidden: value.sidebarHidden === true,
       organizationId: typeof value.organizationId === "string" && value.organizationId.trim() ? value.organizationId : undefined,
       lastPage: isPage(value.lastPage) ? value.lastPage : undefined,
@@ -117,12 +215,11 @@ export function modeDestination(mode: ConsoleMode, preferences: NavigationPrefer
 }
 
 /** Records only a reached page; a cancelled navigation must never update its destination. */
-export function rememberConsolePage(preferences: NavigationPreferences, page: Page): NavigationPreferences {
+export function rememberConsolePage(preferences: NavigationPreferences, page: Page, access: ConsoleAccess = { permissions: {} }): NavigationPreferences {
   if (pageMode(page) === "work") return { ...preferences, workPage: page as WorkPage, lastPage: page };
-  const group: NavigationGroup | undefined = organizationPages.includes(page as ManagementPage) ? "organization"
-    : resourcePages.includes(page as ManagementPage) ? "resources" : undefined;
+  const group = pageInfo(page, access).group;
   return { ...preferences, managementPage: page as ManagementPage, lastPage: page,
-    openGroups: group && preferences.managementPage !== page && !preferences.openGroups.includes(group)
+    openGroups: group && group !== "work" && (preferences.managementPage !== page || page !== basePage(page)) && !preferences.openGroups.includes(group)
       ? [...preferences.openGroups, group] : preferences.openGroups };
 }
 

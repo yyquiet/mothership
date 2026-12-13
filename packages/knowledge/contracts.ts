@@ -90,3 +90,22 @@ export type KnowledgeServiceStatus = {
 
 /** Search results contain verified excerpts without a generated answer. */
 export type KnowledgeSearchResult = { results: KnowledgeSearchHit[] };
+
+/** A condition narrows existing use grants to one subject in one installed source. */
+export type KnowledgeGroupCondition = { sourceId: string; kind: "group" | "department"; externalId: string };
+/** The host resolves the current provider version and configuration during preview. */
+export type KnowledgeGroupChoice = KnowledgeGroupCondition & { name: string; sourceName: string; digest: string; configRevision: string };
+/** An unavailable binding is retained and distinguishable from an unbound library. */
+export type KnowledgeGroupState = {
+  revision: number;
+  policy: KnowledgeGroupChoice | null;
+  available: boolean;
+  options: KnowledgeGroupChoice[];
+};
+/** Members are identified within their organization, even when personally granted in multiple organizations. */
+export type KnowledgePolicyMember = { userId: string; memberId: string; name: string; organizationId: string; organization: string };
+/** One-use preview bound to the actor, resource, membership scope, candidate and revisions. */
+export type KnowledgePolicyPreview = {
+  previewId: string; choice: KnowledgeGroupChoice | null; lost: KnowledgePolicyMember[]; gained: KnowledgePolicyMember[];
+  references: import("@mothership/publications/contracts").ResourceReference[];
+};

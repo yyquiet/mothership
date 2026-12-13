@@ -1,25 +1,20 @@
-import { AgentsPage } from "@mothership/agents/web";
-import { McpPage } from "@mothership/mcp/web";
-import { SkillsPage } from "@mothership/skills/web";
-import { PluginsPage } from "@mothership/plugins/web";
-import { ModelsPage, MyModelUsagePage } from "@mothership/models/web";
-import { KnowledgePage } from "@mothership/knowledge/web";
+import { businessPages, memberPages } from "./business-pages";
+import { useExtensionNavigation } from "./extension-navigation";
 import type { KnowledgeServiceStatus } from "@mothership/knowledge/contracts";
 import { Alert, App, Button, Drawer, Layout, Space, Spin } from "antd";
 import { PermissionContext, Brand, ApartmentOutlined, AppearanceSwitcher, MenuOutlined, UserOutlined,
-  MenuUnfoldOutlined, usePageLeaveGuard } from "@mothership/ui";
+  MenuUnfoldOutlined, useBrand, usePageLeaveGuard } from "@mothership/ui";
 import { useBlocker, useNavigate, useRouterState } from "@tanstack/react-router";
 import { readWorkbenchReconnect, type WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
 import { QueryClientProvider, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChangeNameDrawer, ChangePasswordDrawer, LoginPage, MembersPage, OrganizationsPage, UserManagementPage,
+import { ChangeNameDrawer, ChangePasswordDrawer, LoginPage, OrganizationsPage,
   type Organization } from "@mothership/identity/web";
-import { SandboxesPage, RuntimePage, workspaceStatus, type Workspace } from "@mothership/sandboxes/web";
-import { Workbench } from "./workbench";
+import { workspaceStatus, type Workspace } from "@mothership/sandboxes/web";
 import { forAccount, request } from "./api";
 import { createAccountQueryClient } from "./account-query-client";
 import { prepareOrganizationSelection } from "./organization-selection";
-import { canManage, modeDestination, pageDescriptions, pageLabels, pageMode, pageScope, readNavigationPreferences,
+import { basePage, canManage, modeDestination, pageInfo, pageMode, pageScope, readNavigationPreferences,
   rememberConsolePage, resolveConsolePage, restoreNavigationPreferences, saveNavigationPreferences,
   type ConsoleMode, type NavigationPreferences, type Page } from "./console-navigation";
 import { ConsoleSidebar } from "./console-sidebar";
@@ -51,7 +46,7 @@ function initialPreferences(userId: string) {
 
 /** Authenticates before loading account-scoped layout preferences. */
 export function Console({ page }: { page: Page }) {
-  const identity = useAccountIdentity();
+  const identity = useAccountIdentity(page === "/console-extensions");
   const search = useRouterState({ select: state => state.location.searchStr });
   const reconnect = page === "/workbench" ? readWorkbenchReconnect(search) : null;
   if (identity.actor === undefined) return identity.error ? <Alert type="error" title="无法读取登录信息，请刷新重试。"/> : <Spin fullscreen/>;
@@ -64,10 +59,12 @@ export function Console({ page }: { page: Page }) {
 function AccountConsole({ actor, page, onChanged, notice, reconnect }: { actor: Actor; page: Page; onChanged: () => Promise<void>; notice?: AccountNotice; reconnect: WorkbenchReconnect | null }) {
   const authentication = useQueryClient();
   const [client] = useState(() => createAccountQueryClient(authentication));
+  const brand = useBrand();
+  const title = brand.title ?? brand.name;
   useEffect(() => {
-    document.title = `Mothership(${actor.name || actor.email})`;
-    return () => { document.title = "Mothership"; };
-  }, [actor.name, actor.email]);
+    document.title = `${title}(${actor.name || actor.email})`;
+    return () => { document.title = title; };
+  }, [title, actor.name, actor.email]);
   useEffect(() => () => { void client.cancelQueries(); client.clear(); }, [client]);
   return <QueryClientProvider client={client}><ConsoleLayout actor={actor} page={page} authentication={authentication} onChanged={onChanged} notice={notice} reconnect={reconnect}/></QueryClientProvider>;
 }
@@ -97,12 +94,13 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
   const org = organizations.data?.find(item => item.id === (reconnect?.organizationId ?? preferences.organizationId))
     ?? (!reconnect && organizations.data?.length === 1 ? organizations.data[0] : undefined);
   const permissions = { ...actor.permissions, ...org?.permissions };
-  const access = { permissions, knowledgeEnabled: knowledge.data?.configured === true };
+  const extensions = useExtensionNavigation(api, actor.permissions, org?.id, page);
+  const access = { permissions, ...extensions.access, knowledgeEnabled: knowledge.data?.configured === true };
   const admin = canManage(access);
-  const resolved = resolveConsolePage(page, access);
-  const current = resolved;
+  const current = extensions.loading || extensions.error ? page : resolveConsolePage(page, access);
+  const info = pageInfo(current, access);
   const scope = pageScope(current, access), mode = pageMode(current);
-  const systemResourcePage = current === "/skills" || current === "/mcp" || current === "/agents";
+  const render = businessPages[basePage(current) as keyof typeof businessPages];
   const memberWorkspaces = useQuery({ queryKey: ["sandboxes", org?.id], enabled: !!org && !!permissions["member.read"] && !!permissions["workspace.read"] && permissions["workspace.read"] !== "self" && current === "/members",
     queryFn: () => api<Workspace[]>("/api/organizations/" + org!.id + "/sandboxes"), refetchInterval: current === "/members" ? 10000 : false });
   const updatePreferences = useCallback((update: (previous: NavigationPreferences) => NavigationPreferences) => {
@@ -128,19 +126,19 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
     return () => media.removeEventListener("change", change);
   }, []);
   useEffect(() => {
-    if (organizations.isPending) return;
+    if (organizations.isPending || extensions.loading || extensions.error) return;
     if (page !== current) {
-      if (resolved !== page) void message.info("当前组织没有此页面的管理权限，已进入工作区。");
+      if (current === "/workbench") void message.info("页面已停用或无权访问，已进入工作区。");
       // A revoked permission cannot leave a forbidden route active behind a discard prompt.
       void navigate({ to: current, replace: true, ignoreBlocker: true });
       return;
     }
-    updatePreferences(previous => rememberConsolePage(previous, current));
+    updatePreferences(previous => rememberConsolePage(previous, current, access));
     setMenuOpen(false);
-  }, [page, current, organizations.isPending, resolved, message, navigate, updatePreferences]);
+  }, [page, current, info.group, organizations.isPending, extensions.loading, extensions.error, message, navigate, updatePreferences]);
 
   function goTo(target: Page) {
-    if (target === current) { setMenuOpen(false); return; }
+    if (target === page) { setMenuOpen(false); return; }
     void navigate({ to: target });
   }
   function changeMode(next: ConsoleMode) { goTo(modeDestination(next, preferences, access)); }
@@ -183,7 +181,7 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
     return result;
   }, api), [api, authentication, actor.userId]);
 
-  if (organizations.isPending && scope === "organization") return <Spin fullscreen/>;
+  if (extensions.loading || page !== current || organizations.isPending && scope === "organization") return <Spin fullscreen/>;
   const sidebarProps = { access, current, preferences, onPage: goTo, onMode: changeMode, onToggle: toggleSidebar,
     onGroups: (openGroups: NavigationPreferences["openGroups"]) => updatePreferences(previous => ({ ...previous, openGroups })) };
   const toggleLabel = mobile ? "打开导航" : preferences.sidebarHidden ? "显示侧边栏" : "隐藏侧边栏";
@@ -202,7 +200,7 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
           disabled={switching || organizations.isPending || organizations.isError} onChange={changeOrganization}/>
           : <span className="header-scope">{scope === "personal" ? <UserOutlined/> : <ApartmentOutlined/>}
             {scope === "personal" ? "个人范围 · 本人" : "平台范围 · 全部组织"}</span>}
-        <span className="header-breadcrumb"><span>/</span><strong>{pageLabels[current]}</strong></span>
+        <span className="header-breadcrumb"><span>/</span><strong title={info.label}>{info.label}</strong></span>
       </div><div className="header-actions">
         <AppearanceSwitcher/>
         <AccountMenu actor={actor} api={accountApi} mobile={mobile} onChanged={onChanged} onPrepare={() => {
@@ -214,20 +212,17 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
         action={<Button onClick={() => void notice.accept()}>继续切换</Button>}/>}
       {passwordOpen && <ChangePasswordDrawer api={accountApi} onClose={() => setPasswordOpen(false)}/>}
       {nameOpen && <ChangeNameDrawer api={accountApi} name={actor.name} onClose={() => setNameOpen(false)}/>}
-      <div className="shell-intro"><span className="shell-eyebrow">{mode === "manage" ? "管理控制台" : "工作区"} · {scope === "platform" ? "平台范围" : scope === "personal" ? "个人范围" : org?.name ?? "团队与组织"}</span><p>{pageDescriptions[current]}</p></div>
+      <div className="shell-intro"><span className="shell-eyebrow">{mode === "manage" ? "管理控制台" : "工作区"} · {scope === "platform" ? "平台范围" : scope === "personal" ? "个人范围" : org?.name ?? "团队与组织"}</span><p>{"description" in info ? info.description : info.resource?.description ?? info.label}</p></div>
       <PermissionContext.Provider value={scope === "organization" ? permissions : actor.permissions ?? {}}>
       <Layout.Content className="content" key={JSON.stringify([scope, scope === "organization" && [org?.id, org?.memberId, org?.permissions, org?.inviteRoles, org?.assignableRoles], contentEpoch])}>
         {scope === "organization" && current !== "/organizations" && organizations.error && <Alert type="error" title={organizations.error.message}
           action={<Button onClick={() => void organizations.refetch()} loading={organizations.isFetching}>重试</Button>}/>}
         {reconnect && actor.userId !== reconnect.userId ? <Alert type="warning" title="请切换回原工作台账号"
           description="当前登录账号与这个工作台不一致，请在右上角切换账号后重新连接。" action={<Button href="/workbench">返回工作区</Button>}/> :
-          current === "/model-usage" ? <MyModelUsagePage api={accountApi}/> :
-          current === "/plugins" ? <PluginsPage api={accountApi}/> :
-          systemResourcePage ? current === "/skills" ? <SkillsPage api={accountApi}/> : current === "/mcp" ? <McpPage api={accountApi}/> : <AgentsPage api={accountApi}/> :
-          current === "/models" ? <ModelsPage api={accountApi}/> :
-          current === "/knowledge" ? <KnowledgePage api={accountApi}/> :
-          current === "/runtime" || current === "/sandbox-resources" ? <RuntimePage api={accountApi} kind={current === "/runtime" ? "workspace" : "tool"}/> :
-          current === "/users" ? <UserManagementPage api={accountApi} platformRoles={actor.platformRoles ?? []} organizations={organizations.data ?? []}/> :
+          extensions.error ? <Alert type="error" title="无法加载扩展导航" description={extensions.error.message}
+            action={<Space wrap><Button onClick={extensions.retry}>重试</Button><Button onClick={() => goTo("/workbench")}>返回工作区</Button></Space>}/> :
+          render ? render({ api:accountApi, actor, organizations:organizations.data ?? [], path:current, catalog:extensions.catalog,
+            dynamic:extensions.access.dynamic, onPage:goTo }) :
           current === "/organizations" ? organizations.isPending ? <Spin/> : organizations.error ? <Alert type="error" title={organizations.error.message}
             action={<Button onClick={() => void organizations.refetch()} loading={organizations.isFetching}>重试</Button>}/>
             : <OrganizationsPage api={accountApi} organizations={scope === "platform" ? organizations.data ?? [] : org ? [org] : []}/> :
@@ -236,10 +231,9 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
           !org ? organizations.error ? null : <Alert type="info" title={organizations.data?.length ? "请选择组织" : "暂未加入组织"}
             description={organizations.data?.length ? "请选择一个组织，进入对应工作空间。" : "联系组织管理员获取加入邀请后，即可使用工作台；姓名和密码可在右上角账号设置中修改。"}/> :
           !org.active && current !== "/members" ? <Alert type="warning" title="当前组织已停用"/> :
-          current === "/members" ? <MembersPage key={org.id} api={accountApi} organization={org} workspaces={memberWorkspaces.isSuccess ? memberWorkspaces.data.map(w => ({ memberId: w.memberId, status: workspaceStatus(w), persistent: w.persistent })) : undefined}/> :
-          current === "/" ? <SandboxesPage key={org.id} memberId={org.memberId} api={accountApi} organizationId={org.id}/> :
-          org.memberId === null ? <Alert type="warning" title="需要组织成员身份" description="请切换到已加入的组织。"/> :
-          <Workbench key={org.id} organizationId={org.id} enterAfterStart={!admin && !!permissions["workspace.open"]} api={accountApi} reconnect={reconnect}/>}
+          current === "/workbench" && org.memberId === null ? <Alert type="warning" title="需要组织成员身份" description="请切换到已加入的组织。"/> :
+          memberPages[current as keyof typeof memberPages]({ org, api:accountApi, reconnect, enterAfterStart:!admin && !!permissions["workspace.open"],
+            workspaces:memberWorkspaces.isSuccess ? memberWorkspaces.data.map(w => ({ memberId:w.memberId, status:workspaceStatus(w), persistent:w.persistent })) : undefined })}
       </Layout.Content>
       </PermissionContext.Provider>
     </Layout>
