@@ -33,7 +33,9 @@ Developers package business interfaces, tools, and workflows as plugins and subm
 
 **One Mothership release can serve teams with different requirements.** Both the console and DeepSeek Harness use Cordis to manage plugins. Enterprises can ship their customizations as separate packages and choose which to install in each deployment.
 
-When the platform changes, teams can test and adapt the affected extensions independently. This reduces the work of maintaining a separate fork for every customer. [Explore console plugins and upgrades](docs/arch/console-extensions.md).
+Teams can bring their own workflows into the console and release them on their own schedule. When the platform changes, they can test and adapt the affected extensions independently.
+
+[Explore console plugins](docs/arch/console-extensions.md) · [Build your first plugin](docs/developer/console-plugin-development.md) · [Install, upgrade and recover](docs/operations/console-extensions.md)
 
 ### Turn plugins into shared team applications
 

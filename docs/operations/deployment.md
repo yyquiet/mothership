@@ -2,7 +2,7 @@
 
 在一台 Linux 服务器上运行完整的 Mothership。Docker Compose 启动控制台、API、模型网关、数据库和两个沙盒节点。下面假设 HTTPS 反向代理也运行在这台服务器上。控制层运行单实例，MCP 会话保存在进程内。
 
-部署企业包前阅读[控制台扩展的安装与恢复](console-extensions.md)。升级须同时核对 SDK、权限展开、归档和配置密钥，保留可恢复的成套备份。新基线之后的增量迁移包括 [0001_console_extensions.sql](../../app/drizzle/0001_console_extensions.sql)。
+部署企业包前阅读[控制台扩展的安装与恢复](console-extensions.md)。升级须同时核对 SDK、权限展开、归档和配置密钥，保留可恢复的成套备份。新基线之后的增量迁移包括 [0001_console_extensions.sql](../../app/drizzle/0001_console_extensions.sql) 和 [0002_console_uninstall.sql](../../app/drizzle/0002_console_uninstall.sql)。控制台按钮触发的重启默认关闭。确认单实例能由外部监督进程自动拉起后，再按[重启说明](console-extensions.md#restart)启用。
 
 ## 权限配置与初始化
 

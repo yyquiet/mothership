@@ -4,6 +4,7 @@ Mothership 是基于原生 DeepSeek Harness 的企业 Agent 控制层。改动�
 
 - `app/` 负责启动、基础设施、公共布局和显式装配。内置业务在 [business-plugins.ts](app/server/business-plugins.ts) 用 Cordis 登记依赖、Elysia 路由、任务与清理。功能包自组装，跨包走参数和公开入口。页面及权限元数据分别登记到 [business-pages.tsx](app/web/src/business-pages.tsx) 和 [business-navigation.ts](app/web/src/business-navigation.ts)。
 - 企业定制先查[控制台扩展](docs/arch/console-extensions.md)，优先使用 [SDK 与开发指南](docs/developer/console-plugin-development.md) 和 [控制台开发 Skill](skills/mothership-console-plugin-development/SKILL.md)。原生 DSH 应用继续走工作台插件投稿。新增扩展点须验证权限拒绝、停用、代次切换和兼容性，能力状态只在专题维护。
+- 扩展管理在「控制台扩展」下。由 SDK 清单声明分组，按账号可见贡献生成导航。新资源按类型提供独立页面，保存即生效的业务可用普通页面连接自有服务。手动重启是默认路径。卸载须先停用并重启，保留数据和授权。改动相关行为时验证旧包、直达链接、清理失败重试及重装。
 - 功能包的 `src/index.ts` 只装配和导出。HTTP 放 `routes/`，业务规则放 `services/`，自有数据的读写放 `repositories/`；按实际职责建目录。详见[服务端分层](docs/developer/development.md#server-layers)。
 - 跨包只通过公开入口调用，禁止引用别包内部路径或直接读写别包表。前端不能导入服务端模块。优先复用现有组件和维护良好的依赖，避免为未来产品版本预建框架。
 - 控制层所有页面遵循[界面规范](docs/developer/ui-guidelines.md)，统一使用 `@mothership/ui` 的共享主题（默认深绿、暖白，支持部署级品牌）、品牌与页面组件。颜色只在 `packages/ui/src/theme.ts` 定义，CSS 用 `--ms-*`，组件用语义状态。不在功能页创建私有主题。界面改动运行 `bun run check:ui` 并检查桌面、手机和浮层。DSH 仅由 `dsh-integration` 的外观插件映射共享主题与品牌，保留上游结构、交互和折叠按钮。独立 Cluster 运维页保持上游样式。

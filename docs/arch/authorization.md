@@ -17,7 +17,9 @@
 
 ## 控制台扩展与企业目录
 
-安装管理、目录快照与版本选择使用 extension.manage。extension.read 允许查看扩展页面并调用读操作，写操作另需 extension.configure。两者按平台分配，覆盖所有包。企业包仅可附加已登记的平台动作，不能在线创建角色或改变通配符语义。扩展资源使用 extensionResource 的 read、write、publish、enable、grant 和 use，使用仍需 ACL。
+安装管理、目录快照与版本选择使用 `extension.manage`。卸载还要 `extension.uninstall`，受控重启还要 `extension.restart`。两个动作都按平台授权，默认平台管理员通过角色通配符获得。菜单分组不参与鉴权。
+
+extension.read 允许查看扩展页面并调用读操作，写操作另需 extension.configure。两者按平台分配，覆盖所有包。企业包仅可附加已登记的平台动作，不能在线创建角色或改变通配符语义。扩展资源使用 extensionResource 的 read、write、publish、enable、grant 和 use，使用仍需 ACL。管理自定义资源页时同时检查资源读取、页面读取和页面声明的额外动作。相同约束覆盖按 ID 操作和旧集合接口。页面隐藏不改变既有工作台调用授权。
 
 identity 在 `identity_enterprise_directories` 保存确认的外部映射。authorization 的 `directory_sources` 记录来源和快照有效性，`directory_relations` 关联实际成员及其加入代次。`resource_policies` 保存知识库附加条件，`directory_policy_events` 记录预览和确认。操作要求 knowledge.read、knowledge.grant 和 extension.bindPolicy。账号停用、移出后再加入均不能沿用旧映射。
 

@@ -33,7 +33,9 @@
 
 **一套 Mothership 主线，每家企业独立维护自己的定制。** 控制台和 DeepSeek Harness 都使用 Cordis 管理插件。企业可以把专属业务做成独立发布的扩展包，部署时按需安装，让不同客户共享平台更新，减少长期维护客户分支的成本。
 
-平台升级时，团队可以单独验证和适配受影响的扩展。了解[控制台插件如何交付与升级](docs/arch/console-extensions.md)。
+企业团队可以按自己的节奏交付业务，让定制功能融入控制台原有的操作流程。平台升级时，团队可以单独验证和适配受影响的扩展。
+
+[了解控制台插件机制与适用场景](docs/arch/console-extensions.md) · [开发第一个插件](docs/developer/console-plugin-development.md) · [安装、升级与恢复](docs/operations/console-extensions.md)
 
 ### 让插件成为团队共享的应用
 
