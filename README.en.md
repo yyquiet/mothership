@@ -54,6 +54,8 @@ Applications follow a complete delivery path: from a developer's workspace, thro
 
 Plugins can declare dependencies on specific versions of enterprise resources. The platform checks access to both the plugin and its dependencies when publishing and during use. After access is revoked, the workspace disables the managed plugin on its next successful synchronization.
 
+Browse DSH workspace plugins, source code, and installation instructions in [mothership-dsh-plugins](https://github.com/yyquiet/mothership-dsh-plugins).
+
 ### A dedicated DSH workspace for every member
 
 - **Access through a browser**: The enterprise deploys and maintains the environment. Members use DSH's native chat interface and execution engine.
