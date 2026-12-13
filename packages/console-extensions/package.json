@@ -1,0 +1,28 @@
+{
+  "name": "@mothership/console-extensions",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts",
+    "./contracts": "./contracts.ts",
+    "./web": "./web/index.tsx"
+  },
+  "dependencies": {
+    "@mothership/console-sdk": "workspace:*",
+    "zod": "4.6.7",
+    "@mothership/api": "workspace:*",
+    "@mothership/authorization": "workspace:*",
+    "@mothership/identity": "workspace:*",
+    "@mothership/oss": "workspace:*",
+    "drizzle-orm": "0.45.2",
+    "elysia": "1.4.28",
+    "@mothership/ui": "workspace:*",
+    "@mothership/extension-resources": "workspace:*",
+    "@deepseek-ai/cordis": "4.1.0"
+  },
+  "peerDependencies": {
+    "react": "^19",
+    "antd": "^6",
+    "@tanstack/react-query": "^5"
+  }
+}

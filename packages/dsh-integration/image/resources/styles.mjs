@@ -158,6 +158,9 @@ export const resourceStyles = `
 .ms-dsh-resource-dialog :where(.msr-tree,.msr-tool) summary { cursor: pointer; overflow-wrap: anywhere; }
 .ms-dsh-resource-dialog .msr-file { margin-block-start: 12px; }
 .ms-dsh-resource-dialog .msr-file-path { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; margin-block-end: 8px; overflow-wrap: anywhere; }
+.ms-dsh-resource-dialog .msr-extension-form, .ms-dsh-resource-dialog .msr-extension-form label { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.ms-dsh-resource-dialog .msr-extension-form input { min-width: 0; padding: 9px; color: inherit; border-radius: 7px; border: 1px solid var(--ms-border, var(--dsw-alias-border-l3)); background: var(--ms-field, var(--dsw-alias-bg-layer-1)); }
+.ms-dsh-resource-dialog .msr-extension-form button { justify-self: start; }
 .ms-dsh-resource-dialog .msr-code { max-height: 55vh; overflow: auto; overscroll-behavior: contain; padding: 14px; border: 1px solid var(--ms-divider, var(--dsw-alias-border-l1)); border-radius: 8px; background: var(--ms-paper, var(--dsw-alias-bg-base)); font: 12px/1.9 var(--dsh-font-family-mono,ui-monospace,monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ms-dsh-resource-dialog .msr-tool { border-block-end: 1px solid var(--ms-divider, var(--dsw-alias-border-l1)); padding-block: 12px; font-size: 12px; }
 .ms-dsh-resource-dialog .msr-tool summary { font-family: var(--dsh-font-family-mono,ui-monospace,monospace); }

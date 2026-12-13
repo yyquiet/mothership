@@ -19,7 +19,7 @@ export function DependencyMeta({ api, kind, resource, version, grants }: {
   api: ResourcePageProps["api"]; kind: DependencyKind; resource: DependencyResource; version?: DependencyVersion; grants: OrganizationIds;
 }) {
   const definition = version?.definition;
-  const metadata = kind === "knowledge" ? "配置与资料由上游提供" : !definition ? undefined : kind === "skills"
+  const metadata = kind === "extensionResources" ? definition?.type : kind === "knowledge" ? "配置与资料由上游提供" : !definition ? undefined : kind === "skills"
     ? `${(definition.files?.length ?? 0) + (definition.format === 1 ? 0 : 1)} 个文件`
     : definition.transport === "http" ? `HTTP · ${definition.tools?.length ?? 0} 个工具`
       : definition.transport === "stdio" ? `stdio · ${definition.tools?.length ?? 0} 个工具` : undefined;

@@ -314,18 +314,18 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     },
     publishedForResource: (resourceId: string, connection?: PostgresJsDatabase) => repository(connection).published({ resourceId }),
     async visible(scope: ResourceScope, versionId: string): Promise<SystemPublication<Definition, Date> | null> {
-      return (await authorized(scope, userId => repository().published({ userId, organizationId: scope.organizationId, versionId })))[0] ?? null;
+      return (await authorized(scope, (userId, member) => repository().published({ userId, member, organizationId: scope.organizationId, versionId })))[0] ?? null;
     },
     /** Confirms enabled, granted, unwithdrawn versions across system kinds without returning domain definitions. */
     async authorizedVersions(scope: ResourceScope, versionIds: readonly string[]) {
       return versionIds.length ? authorized(scope, async (userId, member) =>
-        (await readAuthorizedSystemVersions(db, scope.organizationId, userId, versionIds)).filter(row => can(member, row.kind + ".use"))) : [];
+        (await readAuthorizedSystemVersions(db, scope.organizationId, userId, versionIds, member)).filter(row => can(member, row.kind + ".use"))) : [];
     },
     /** Returns history only for enabled resources granted to the active member. Callers project withdrawn metadata. */
-    visibleHistory: (scope: ResourceScope, resourceId: string) => authorized(scope, userId => repository().published({ userId, resourceId, organizationId: scope.organizationId, includeWithdrawn: true })),
+    visibleHistory: (scope: ResourceScope, resourceId: string) => authorized(scope, (userId, member) => repository().published({ userId, member, resourceId, organizationId: scope.organizationId, includeWithdrawn: true })),
     /** Internal binding check also covers withdrawn versions. */
     versionOwner: (versionId: string) => repository().versionOwner(versionId),
-    current: (scope: ResourceScope) => authorized(scope, userId => repository().published({ userId, organizationId: scope.organizationId, current: true })),
-    publishedTo: (scope: ResourceScope) => authorized(scope, userId => repository().published({ userId, organizationId: scope.organizationId })),
+    current: (scope: ResourceScope) => authorized(scope, (userId, member) => repository().published({ userId, member, organizationId: scope.organizationId, current: true })),
+    publishedTo: (scope: ResourceScope) => authorized(scope, (userId, member) => repository().published({ userId, member, organizationId: scope.organizationId })),
   };
 }

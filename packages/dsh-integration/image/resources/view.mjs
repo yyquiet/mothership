@@ -7,9 +7,10 @@ const categories = [
   { id: "skill", label: "Skills", title: "可访问的 Skills" },
   { id: "mcp", label: "MCP", title: "可访问的 MCP" },
   { id: "knowledge", label: "知识库", title: "可访问的知识库" },
+  { id: "extensionResource", label: "扩展资源", title: "可使用的扩展资源" },
   { id: "agent", label: "Agents", title: "可访问的 Agents" },
 ];
-const kindLabel = { model: "模型", skill: "Skill", mcp: "MCP", knowledge: "知识库", agent: "Agent" };
+const kindLabel = { model: "模型", skill: "Skill", mcp: "MCP", knowledge: "知识库", extensionResource: "扩展资源", agent: "Agent" };
 const currency = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const unitPrice = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", maximumFractionDigits: 8 });
 const count = new Intl.NumberFormat("zh-CN");
@@ -29,6 +30,7 @@ const icons = {
   model: "M8 8h8v8H8zM9 3v5m6-5v5m-6 8v5m6-5v5M3 9h5m-5 6h5m8-6h5m-5 6h5",
   skill: "M8 3h6l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h2Zm6 0v6h5M8 13h8m-8 4h8",
   mcp: "M9 3v5m6-5v5M7 8h10v4a5 5 0 0 1-5 5v4m0-4a5 5 0 0 1-5-5V8Z",
+  extensionResource: "M4 3h11l5 5v13H4ZM14 3v6h6M8 13h8M8 17h6",
   knowledge: "M4 4h5a4 4 0 0 1 3 1 4 4 0 0 1 3-1h5v15h-5a4 4 0 0 0-3 1 4 4 0 0 0-3-1H4ZM12 5v15M7 8h2m6 0h2M7 12h2m6 0h2",
   agent: "M12 5V3m-6 6h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Zm2 5h1m6 0h1M2 14h2m16 0h2",
   search: "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-2 4 6 6",
@@ -44,6 +46,21 @@ const icons = {
 export function ResourceIcon({ name, size = 18 }) {
   return h("svg", { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.65,
     strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, h("path", { d: icons[name] }));
+}
+
+function ExtensionDetail({ snapshot, run }) {
+  const { detail, result, runStatus } = snapshot;
+  const pending = runStatus === "loading";
+  return h("section", { className: "msr-detail-section" }, h("h3", null, detail.resource.extensionTitle),
+    detail.version.current ? h("form", { className: "msr-extension-form", onSubmit: event => {
+      event.preventDefault();
+      run(Object.fromEntries(new FormData(event.currentTarget)));
+    } }, Object.entries(detail.extensionInputs).map(([name, label]) =>
+      h("label", { key: name }, label, h("input", { name, required: true, maxLength: 2048, readOnly: pending }))),
+    h(Button, { type: "submit", disabled: pending }, pending ? "正在执行…" : "运行"),
+    runStatus === "error" && h(Notice, { tone: "error" }, "无法执行，请核对输入和资源授权。"),
+    runStatus === "ready" && h("pre", { className: "msr-code", role: "status" }, result))
+      : h("p", { className: "msr-muted" }, "该历史版本仅供固定此版本的 Agent 使用。"));
 }
 
 function Button({ children, icon, className = "", ...props }) {
@@ -182,7 +199,7 @@ function ResourceList({ category, snapshot, query, setQuery, open, refresh, chan
   const [filter, setFilter] = useState("all");
   const items = catalog.resources.filter(item => item.kind === category.id);
   const unavailable = catalog.unavailableKinds?.includes(category.id);
-  const ordinary = ["skill", "mcp", "knowledge"].includes(category.id);
+  const ordinary = ["skill", "mcp", "knowledge", "extensionResource"].includes(category.id);
   const controllable = items.filter(item => item.preference);
   const allowance = category.id === "model" && status === "ready" ? allowanceStatus(snapshot.usage?.quota) : null;
   const term = query.trim().toLocaleLowerCase();
@@ -213,7 +230,8 @@ function ResourceList({ category, snapshot, query, setQuery, open, refresh, chan
             [["工具调用", item.supportsTools], ["图片输入", item.supportsImages]].filter(([, enabled]) => enabled).map(([name]) => `支持${name}`).join(" · "))),
           h("span", { className: "msr-resource-meta" }, item.kind === "mcp" && Number.isFinite(item.toolCount)
             ? `${quantity(item.toolCount)} 个已发布工具` : item.kind === "agent" && Number.isFinite(item.skillCount) && Number.isFinite(item.mcpCount)
-              ? `${quantity(item.skillCount)} 个 Skill · ${quantity(item.mcpCount)} 个 MCP${item.knowledgeCount ? ` · ${quantity(item.knowledgeCount)} 个知识库` : ""}`
+              ? `${quantity(item.skillCount)} 个 Skill · ${quantity(item.mcpCount)} 个 MCP${item.knowledgeCount ? ` · ${quantity(item.knowledgeCount)} 个知识库` : ""}${item.extensionResourceCount ? ` · ${quantity(item.extensionResourceCount)} 个扩展资源` : ""}`
+              : item.kind === "extensionResource" ? item.extensionTitle
               : item.kind === "knowledge" ? "只读检索 · 资料随知识库更新"
               : `${item.key}${Number.isFinite(item.contextWindow) ? ` · ${compactQuantity(item.contextWindow)} 上下文` : ""}`)),
         !item.preference && h("span", { className: "msr-row-state", id: restrictionId }, h(Status, { tone: allowance ? "error" : status === "ready" ? "success" : "warning" },
@@ -368,6 +386,7 @@ function DetailDialog({ snapshot, viewer, launcher, fallback }) {
     skill: () => h(SkillDetail, { key: version.versionId, files: detail.files, snapshot, select: viewer.openFile }),
     mcp: () => h(McpDetail, { tools: detail.tools }),
     knowledge: () => h(KnowledgeDetail),
+    extensionResource: () => h(ExtensionDetail, { key: version.versionId, snapshot, run: viewer.run }),
     agent: () => h(AgentDetail, { detail, catalog: snapshot.catalog, openDependency: viewer.openDependency }),
   };
   return h("dialog", { ref: dialog, className: "ms-dsh-resource-dialog", role: open ? "dialog" : undefined,
@@ -399,7 +418,7 @@ function DetailDialog({ snapshot, viewer, launcher, fallback }) {
       resource.kind !== "model" && h("section", { className: "msr-detail-section" }, h("h3", null, "基本信息"),
         h(DetailFields, { fields: [["资源标识", resource.key], ["资源来源", `Mothership · ${snapshot.catalog.context.organizationName}`],
           ["查看版本", `v${version.number} · ${version.current ? "当前发布" : "历史版本"}`],
-          ["使用范围", ["skill", "mcp", "knowledge"].includes(resource.kind) && !version.current ? "Agent 固定依赖" : "组织授权目录"]] })),
+          ["使用范围", ["skill", "mcp", "knowledge", "extensionResource"].includes(resource.kind) && !version.current ? "Agent 固定依赖" : "组织授权目录"]] })),
       snapshot.detailStatus === "loading" && h(Placeholder, { title: "正在读取详情…" }),
       snapshot.detailStatus === "error" && h(Placeholder, { title: "详情暂时无法读取", action: "重试详情", onAction: viewer.retryDetail }),
       detail && bodies[detail.resource.kind](),

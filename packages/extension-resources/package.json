@@ -1,0 +1,15 @@
+{
+  "name": "@mothership/extension-resources",
+  "private": true,
+  "type": "module",
+  "description": "控制台扩展的资源发布、工作台调用与 Agent 工具",
+  "dependencies": {
+    "@mothership/publications": "workspace:*",
+    "@mothership/ui": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "elysia": "1.4.28",
+    "zod": "4.6.7"
+  },
+  "exports": { ".": "./src/index.ts", "./contracts": "./contracts.ts", "./web": "./web/index.tsx" },
+  "peerDependencies": { "react": "^19", "antd": "^6", "@tanstack/react-query": "^5" }
+}

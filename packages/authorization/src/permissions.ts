@@ -33,6 +33,7 @@ function register(module: string, operations: string, scopes = platform, require
     actions.set(key, { key, scopes, requiresGrant });
   }
 }
+register("extension", "manage read configure bindPolicy");
 register("user", "read update assign");
 register("organization", "read", organization);
 register("organization", "create update");
@@ -47,14 +48,14 @@ register("workspace", "read start open", personal);
 register("workbench", "manage", personal);
 register("model", "read create update test enable grant delete");
 register("model", "catalog", organization);
-for (const module of ["skill", "agent", "mcp", "knowledge", "plugin"]) {
+for (const module of ["skill", "agent", "mcp", "knowledge", "plugin", "extensionResource"]) {
   register(module, "read write grant enable publish");
 }
 register("mcp", "test");
 register("knowledge", "native");
 register("plugin", "review");
 register("plugin", "submit", organization);
-for (const module of ["model", "skill", "agent", "mcp", "knowledge", "plugin"]) {
+for (const module of ["model", "skill", "agent", "mcp", "knowledge", "plugin", "extensionResource"]) {
   register(module, "use", organization, true);
 }
 

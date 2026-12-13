@@ -1,5 +1,5 @@
 import { PublicationError } from "@mothership/publications";
-import { dshResourceViewerPath } from "../../contracts";
+import { dshExtensionResourcesHeader, dshResourceViewerPath } from "../../contracts";
 import type { createResourceViewerService, DshViewerContext } from "../services/resource-viewer";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -27,8 +27,8 @@ function validQuery(query: URLSearchParams, names: string[]) {
   return query.size === names.length && names.every(name => query.getAll(name).length === 1);
 }
 
-/** Bounds the only writable viewer envelope before any storage or authorization work. */
-async function preferenceBody(request: Request) {
+/** Bound browser JSON before invoking handlers or writing a preference. */
+async function readObject(request: Request, maxBytes: number) {
   if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return failure(415);
   const reader = request.body?.getReader();
   if (!reader) return failure(400);
@@ -39,14 +39,12 @@ async function preferenceBody(request: Request) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > 256) { await reader.cancel(); return failure(413); }
+      if (size > maxBytes) { await reader.cancel(); return failure(413); }
       chunks.push(value);
     }
     const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-    const row = value as Record<string, unknown>;
-    if (Object.keys(row).length !== 2 || typeof row.enabled !== "boolean" || !Number.isSafeInteger(row.revision) || (row.revision as number) < 0) return null;
-    return { enabled: row.enabled, revision: row.revision as number };
+    return value as Record<string, unknown>;
   } catch { return failure(400); }
   finally { reader.releaseLock(); }
 }
@@ -62,30 +60,39 @@ export function createResourceViewerRoutes(viewer: ReturnType<typeof createResou
     const catalog = path === "/catalog";
     const usage = path === "/usage";
     const account = path === "/account";
+    const supportsExtensions = request.headers.get(dshExtensionResourcesHeader) === "1";
+    const run = supportsExtensions && section === "items" && !!id && uuid.test(id) && file === "run" && extra === undefined;
     const preference = section === "items" && !!id && uuid.test(id) && file === "preference" && extra === undefined;
     const item = section === "items" && !!id && uuid.test(id) && extra === undefined && (file === undefined || file === "file");
-    if (!catalog && !usage && !account && !item && !preference) return failure(404);
-    const method = preference ? "PATCH" : "GET";
+    if (!catalog && !usage && !account && !item && !preference && !run) return failure(404);
+    const method = run ? "POST" : preference ? "PATCH" : "GET";
     if (request.method !== method) return Response.json({ error: "资源请求方法无效" }, { status: 405, headers: { ...headers, Allow: method } });
-    const names = !item ? [] : file ? ["versionId", "path"] : ["versionId"];
+    const names = run ? ["versionId"] : !item ? [] : file ? ["versionId", "path"] : ["versionId"];
     if (!validQuery(searchParams, names)) return failure(422);
     const versionId = searchParams.get("versionId");
     const filePath = searchParams.get("path");
-    if (item && (!uuid.test(versionId ?? "") || file && !filePath)) return failure(422);
+    if ((item || run) && (!uuid.test(versionId ?? "") || file === "file" && !filePath)) return failure(422);
     try {
-      if (preference) {
-        const body = await preferenceBody(request);
+      if (preference || run) {
+        const body = await readObject(request, run ? 128 * 1024 : 256);
         if (body instanceof Response) return body;
         if (!body || request.signal.aborted) return failure(422);
         await viewer.authorize(context);
-        return Response.json(await viewer.setPreference(context, id!.toLowerCase(), body.enabled, body.revision), { headers });
+        if (run) {
+          if (Object.keys(body).length !== 1 || !Object.hasOwn(body, "input")) return failure(422);
+          const result = await viewer.run(context.scope, id!.toLowerCase(), versionId!.toLowerCase(), body.input, request.signal);
+          return Response.json(result, { headers });
+        }
+        if (Object.keys(body).length !== 2 || typeof body.enabled !== "boolean" || typeof body.revision !== "number" ||
+          !Number.isSafeInteger(body.revision) || body.revision < 0) return failure(422);
+        return Response.json(await viewer.setPreference(context, id!.toLowerCase(), body.enabled, body.revision, supportsExtensions), { headers });
       }
       await viewer.authorize(context);
-      const response = catalog ? await viewer.catalog(context, startedAt)
+      const response = catalog ? await viewer.catalog(context, startedAt, supportsExtensions)
         : usage ? await viewer.usage(context.actor)
         : account ? await viewer.account(context)
         : file ? await viewer.preview(context.scope, id!.toLowerCase(), versionId!.toLowerCase(), filePath!)
-        : await viewer.detail(context.scope, id!.toLowerCase(), versionId!.toLowerCase());
+        : await viewer.detail(context.scope, id!.toLowerCase(), versionId!.toLowerCase(), supportsExtensions);
       return Response.json(response, { headers });
     } catch (error) {
       return failure(error instanceof PublicationError && Object.hasOwn(failures, error.status) ? error.status : 503);

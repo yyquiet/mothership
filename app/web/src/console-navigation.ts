@@ -1,18 +1,17 @@
 import type { Permissions } from "@mothership/ui";
+import { entries } from "./business-navigation";
 
-export const pageLabels = {
-  "/users": "用户管理", "/runtime": "工作台资源", "/sandbox-resources": "沙盒资源",
-  "/": "成员工作台", "/organizations": "组织管理", "/members": "成员管理",
-  "/models": "模型网关", "/knowledge": "知识库", "/skills": "Skill", "/mcp": "MCP", "/agents": "定制 Agent", "/plugins": "插件中心",
-  "/workbench": "我的工作台", "/model-usage": "我的用量",
-} as const;
+/** Only the built-in route and the dynamic landing route are persisted as preferences. */
+export type Page = keyof typeof entries;
+const paths = Object.keys(entries) as Page[];
+export const pageLabels = Object.fromEntries(paths.map(p => [p, entries[p].label])) as Record<Page, string>;
+export const pageDescriptions = Object.fromEntries(paths.map(p => [p, entries[p].description])) as Record<Page, string>;
 
-export type Page = keyof typeof pageLabels;
 export type ConsoleMode = "work" | "manage";
 export type NavigationGroup = "organization" | "resources";
 type WorkPage = "/workbench" | "/model-usage";
 type ManagementPage = Exclude<Page, WorkPage>;
-export type ConsoleAccess = { permissions: Permissions; knowledgeEnabled?: boolean };
+export type ConsoleAccess = { permissions: Permissions; knowledgeEnabled?: boolean; hasExtensions?: boolean };
 export type NavigationPreferences = {
   workPage: WorkPage;
   managementPage: ManagementPage;
@@ -22,22 +21,8 @@ export type NavigationPreferences = {
   lastPage?: Page;
 };
 
-export const pageDescriptions: Record<Page, string> = {
-  "/runtime": "管理成员工作台的资源池、节点与实例。",
-  "/sandbox-resources": "管理 Agent 执行工具所用的独立沙盒资源。",
-  "/users": "了解每个账号，以及他们所属的组织。",
-  "/": "为每位成员准备独立的 Agent 工作空间。", "/organizations": "管理团队组织与访问权限。",
-  "/members": "查看当前组织的成员和访问权限。",
-  "/models": "统一接入企业模型、配置个人额度与查看平台用量。",
-  "/knowledge": "管理企业知识库、资料和组织访问；高级配置由独立知识服务提供。",
-  "/skills": "沉淀团队知识，让经验成为可复用的能力。", "/mcp": "连接企业工具与服务。",
-  "/agents": "组合指令、Skill 与 MCP，使用工作台当前模型运行专属助手。",
-  "/plugins": "审核原生 DSH 插件，管理发布版本和使用授权。",
-  "/workbench": "连接你的专属 Agent 工作空间。", "/model-usage": "查看你的企业模型额度与跨组织用量。",
-};
-
-const organizationPages: ManagementPage[] = ["/organizations", "/members", "/"];
-const resourcePages: ManagementPage[] = ["/models", "/knowledge", "/skills", "/mcp", "/agents", "/plugins", "/runtime", "/sandbox-resources"];
+const organizationPages = paths.filter(p => entries[p].group === "organization");
+const resourcePages = paths.filter(p => entries[p].group === "resources");
 
 /** Returns whether the current account can manage the selected organization's context. */
 export function canManage(access: ConsoleAccess) {
@@ -58,21 +43,9 @@ export function pageScope(page: Page, access: ConsoleAccess): "platform" | "orga
 
 /** Resolves denied management deep links without trusting a saved area or client preference. */
 export function resolveConsolePage(page: Page, access: ConsoleAccess): Page {
-  const p = access.permissions;
-  switch (page) {
-    case "/workbench": case "/model-usage": return page;
-    case "/": return p["workspace.read"] && p["workspace.read"] !== "self" ? page : "/workbench";
-    case "/members": return p["member.read"] || p["invitation.read"] || p["invitation.create"] ? page : "/workbench";
-    case "/organizations": return p["organization.read"] ? page : "/workbench";
-    case "/users": return p["user.read"] ? page : "/workbench";
-    case "/runtime": case "/sandbox-resources": return p["pool.read"] ? page : "/workbench";
-    case "/models": return p["model.read"] || p["budget.read"] || p["usage.read"] ? page : "/workbench";
-    case "/knowledge": return p["knowledge.read"] ? page : "/workbench";
-    case "/skills": return p["skill.read"] ? page : "/workbench";
-    case "/agents": return p["agent.read"] ? page : "/workbench";
-    case "/plugins": return p["plugin.read"] ? page : "/workbench";
-    case "/mcp": return p["mcp.read"] ? page : "/workbench";
-  }
+  const { actions } = entries[page];
+  if (page === "/" && access.permissions["workspace.read"] === "self") return "/workbench";
+  return !actions.length || actions.some(key => !!access.permissions[key]) ? page : "/workbench";
 }
 
 /** Describes only permitted management navigation; single pages remain direct entries. */
@@ -81,7 +54,8 @@ export function navigationGroups(access: ConsoleAccess): { key: "users" | Naviga
   const groups = [
     { key: "users" as const, pages: (["/users"] as const).filter(permitted) },
     { key: "organization" as const, pages: organizationPages.filter(permitted) },
-    { key: "resources" as const, pages: resourcePages.filter(page => permitted(page) && (page !== "/knowledge" || access.knowledgeEnabled !== false)) },
+    { key: "resources" as const, pages: resourcePages.filter(page => permitted(page) && (page !== "/knowledge" || access.knowledgeEnabled !== false) &&
+      (page !== "/extensions" || access.hasExtensions !== false)) },
   ];
   return groups.filter(group => group.pages.length > 0);
 }

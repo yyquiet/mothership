@@ -3,8 +3,22 @@ import type { AgentReferenceFields, ResourceDependencyImpact } from "@mothership
 /** Text shown and applied by a published Agent. */
 export type AgentInstructions = { description: string; instructions: string };
 
-/** Resource IDs mapped to their exact Skill and MCP version IDs. */
-export type AgentPins = { skills: Record<string, string>; mcp: Record<string, string>; knowledge?: Record<string, string> };
+/** Resource IDs mapped to their exact dependency version IDs. */
+export type AgentPins = { skills: Record<string, string>; mcp: Record<string, string>; knowledge?: Record<string, string>; extensionResources?: Record<string, string> };
+
+/** Stable order shared by the draft editor and validation of immutable dependency sets. */
+export const dependencyLabels = { skills: "Skill", mcp: "MCP", knowledge: "知识库", extensionResources: "扩展资源" } as const;
+/** Names of Agent dependency collections. */
+export type DependencyKind = keyof typeof dependencyLabels;
+/** Index order for all parallel lookups of Agent dependencies. */
+export const dependencyKinds = Object.keys(dependencyLabels) as DependencyKind[];
+
+/** Keeps optional pin sets absent on older Agent definitions. */
+export function agentPins([skills, mcp, knowledge, extensionResources]: Record<string, string>[]): AgentPins {
+  return { skills, mcp,
+    ...(Object.keys(knowledge).length ? { knowledge } : {}),
+    ...(Object.keys(extensionResources).length ? { extensionResources } : {}) };
+}
 
 /** Resource selections and the version pins maintained by the server. */
 export type AgentDraft = AgentInstructions & {
@@ -12,6 +26,8 @@ export type AgentDraft = AgentInstructions & {
   mcp?: string[];
   /** Knowledge selections pin platform bindings, while upstream documents and settings remain live. */
   knowledge?: string[];
+  /** The dependency version binds its owning installation, resource ID and tool protocol. */
+  extensionResources?: string[];
   pins?: AgentPins;
   /** Original versions shown when reviewing an explicitly upgraded candidate. */
   previousPins?: AgentPins;
@@ -19,7 +35,7 @@ export type AgentDraft = AgentInstructions & {
 };
 
 /** The published snapshot stores exact version IDs; migrated definitions may omit empty arrays. */
-export type AgentDefinition = AgentInstructions & { skills?: string[]; mcp?: string[]; knowledge?: string[] };
+export type AgentDefinition = AgentInstructions & { skills?: string[]; mcp?: string[]; knowledge?: string[]; extensionResources?: string[] };
 
 /** A draft or active publication that pins a given dependency version. */
 export type AgentDependencyReference = Omit<AgentDependencyImpact, "reason">;

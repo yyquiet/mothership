@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { directoryRepository } from "@mothership/authorization";
 import type { Actor } from "@mothership/identity";
 import { createSystemPublications, PublicationError, requirePublicationPermission, type ResourceScope } from "@mothership/publications";
 import type { OrganizationIds, SystemResourceEntry, SystemPublication } from "@mothership/publications/contracts";
@@ -7,6 +8,7 @@ import type { KnowledgeBinding, KnowledgeEntry, KnowledgeServiceStatus, Knowledg
 import { KnowledgeError, type KnowledgeDependencies, type KnowledgeEngine } from "../types";
 import type { createKnowledgeRepository, KnowledgeOperation } from "../repositories/knowledge";
 import { createKnowledgeReader } from "./reads";
+import { createKnowledgeGroupPolicy } from "./group-policy";
 
 type Entry = SystemResourceEntry<KnowledgeBinding, KnowledgeBinding, Date>;
 type AdminEntry = Entry & Pick<KnowledgeEntry, "source" | "upstreamStatus" | "upstreamMessage" | "maintenance">;
@@ -23,10 +25,15 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     const value = entry.versions.find(v => v.id === entry.currentVersionId)?.definition ?? entry.draft?.definition;
     if (!value) throw new KnowledgeError(409, "Knowledge association is incomplete"); return value;
   };
-  const store = createSystemPublications<KnowledgeBinding>({ ...deps, kind: "knowledge", initiallyDisabled: true, prepareDraft(value) {
-    if (!deps.config || value.instanceId !== deps.config.instanceId || !value.knowledgeBaseId) throw new KnowledgeError(422, "Invalid knowledge binding");
-    return { instanceId: value.instanceId, knowledgeBaseId: value.knowledgeBaseId };
-  } });
+  const store = createSystemPublications<KnowledgeBinding>({ ...deps, kind: "knowledge", initiallyDisabled: true,
+    prepareDraft(value) {
+      if (!deps.config || value.instanceId !== deps.config.instanceId || !value.knowledgeBaseId) throw new KnowledgeError(422, "Invalid knowledge binding");
+      return { instanceId: value.instanceId, knowledgeBaseId: value.knowledgeBaseId };
+    },
+    async deleteResource({ connection, resourceId }) {
+      await directoryRepository(connection).retire(resourceId);
+    },
+  });
   const get = async (actor: Actor, id: string, revision?: number) => {
     const entry = await store.get(actor, id);
     if (!entry) throw new PublicationError(404, "Knowledge association not found");
@@ -230,6 +237,7 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
   const reader = engine ? createKnowledgeReader(engine) : null;
   return {
     store, reconcile, resolveOperation,
+    groupPolicy: createKnowledgeGroupPolicy(deps, store.get),
     async operations(actor: Actor, id: string) { await get(actor, id); return { items: (await repo.forResource(id)).sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()).slice(0, 100).map(presentOperation) }; },
     async status(): Promise<KnowledgeServiceStatus> {
       if (!engine) return { configured: false, state: "unconfigured", version: "v0.9.1", sso: "disabled", message: "Knowledge service is not configured" };

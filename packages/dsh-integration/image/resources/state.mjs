@@ -2,7 +2,7 @@ import { dshUsageRequestTimeoutMs } from "../../contracts.ts";
 
 const pollInterval = 15_000;
 const leaseLimit = 30_000;
-const emptyDetail = { stack: [], restoringDetail: false, detail: null, detailStatus: "idle", filePath: null, file: null, fileStatus: "idle" };
+const emptyDetail = { runStatus: "idle", result: null, stack: [], restoringDetail: false, detail: null, detailStatus: "idle", filePath: null, file: null, fileStatus: "idle" };
 const emptyUsage = { usage: null, usageStatus: "idle" };
 const emptyPreferences = { preferencePending: null, preferenceError: null, preferenceNotice: null };
 const emptyData = { catalog: null, ...emptyUsage, ...emptyDetail, ...emptyPreferences };
@@ -77,6 +77,7 @@ export function createResourceViewerState({
 
   function clearDetails() {
     cancel("detail");
+    cancel("run");
     cancel("file");
     return emptyDetail;
   }
@@ -198,7 +199,9 @@ export function createResourceViewerState({
     let updates = {};
     if (changed || previousLeaseExpired) {
       updates = { ...purge(), notice: null };
-    } else if (snapshot.stack.some(target => !hasVersion(catalog, target))) {
+    } else if (snapshot.stack.some(target => !hasVersion(catalog, target)) ||
+      snapshot.detail?.resource.kind === "extensionResource" && snapshot.detail.version.current &&
+      !catalog.resources.some(item => item.id === current().id && item.current && item.versionId === current().versionId)) {
       updates = { ...clearDetails(), notice: "revoked" };
     }
     if (newPeriod) {
@@ -280,6 +283,19 @@ export function createResourceViewerState({
     });
   }
 
+  function run(input) {
+    const target = current();
+    if (!canOpen() || !target || snapshot.runStatus === "loading" ||
+      snapshot.detail?.resource.kind !== "extensionResource" || !snapshot.detail.version.current) return;
+    publish({ runStatus: "loading", result: null });
+    request("run", { ...target, input, binding: snapshot.catalog.context.binding }, result => {
+      if (canOpen() && hasVersion(snapshot.catalog, target)) publish({ runStatus: "ready", result: result.text });
+    }, error => {
+      if (error.status === 404) revokeDetail();
+      else publish({ runStatus: "error", result: null });
+    });
+  }
+
   function setPreference(id, enabled) {
     const item = snapshot.catalog?.resources.find(resource => resource.id === id);
     if (!canOpen() || snapshot.preferencePending || !item?.preference || typeof enabled !== "boolean" || item.preference.enabled === enabled) return;
@@ -348,6 +364,7 @@ export function createResourceViewerState({
     refresh: () => readCatalog(true),
     refreshUsage: () => readUsage(),
     setPreference,
+    run,
     open(id, versionId) { moveTo([{ id, versionId }]); },
     openVersion(versionId) {
       const target = current();

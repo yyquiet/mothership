@@ -1,7 +1,17 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { discardManagedOverlay as discardManaged, prepareManagedOverlay } from "../image/managed-overlay.mjs";
-import { tokens } from "../image/appearance/palette.mjs";
+import { nativeAppearance, tokens } from "../image/appearance/palette.mjs";
+import { brandPalettes } from "@mothership/ui/theme";
+
+test("workbench tokens and shared CSS track both brand palettes", () => {
+  const brand = { name: "测试", preset: "plum" };
+  const { light, dark } = brandPalettes(brand);
+  const mapping = nativeAppearance(brand);
+  expect(mapping.tokens["--dsw-alias-brand-primary"]).toEqual({ light: light.brand, dark: dark.brand });
+  expect(mapping.css).toContain(`--ms-brand:light-dark(${light.brand},${dark.brand})`);
+  expect(mapping.css).not.toContain(brand.name);
+});
 
 const prepareManaged = (origin, credential, consoleUrl, appearance = true) =>
   prepareManagedOverlay({ origin, credential, consoleUrl, appearance });

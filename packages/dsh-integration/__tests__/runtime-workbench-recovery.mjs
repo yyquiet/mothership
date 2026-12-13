@@ -20,8 +20,12 @@ const actor = { userId, email: "recovery@example.test", name: "恢复测试成�
 const target = { instanceId: crypto.randomUUID(), providerId: "native", memberId, expiresAt: new Date(Date.now() + 3600000) };
 const workspace = { id: workspaceId, organizationId, memberId, state: "ready", operation: null, retained: false, expiresAt: target.expiresAt.toISOString() };
 let workbench, gateway, workspaceOrigin, down = false;
+const logo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const enterprise = { name: "协作工作台".repeat(8), title: "协作中心", preset: "ocean", logo };
+let brand = enterprise;
 const consoleServer = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const url = new URL(request.url), path = url.pathname;
+  if (path === "/api/console-extensions/appearance") return workbenchReply(brand);
   if (path === "/api/me") return workbenchReply(actor);
   if (path === "/api/account-sessions") return workbenchReply([]);
   if (path === "/api/organizations") return workbenchReply([{ id: organizationId, name: "恢复测试组织", active: true, role: "member",
@@ -61,6 +65,7 @@ try {
   await until(async () => (await fetch(new URL("/__probe/control", clusterUrl)).catch(() => null))?.ok, "native DSH readiness");
   const initialize = () => {
     workbench = createWorkbench({ identity: { actor: async headers => headers.get("cookie")?.includes("identity=fixture") ? actor : null },
+      appearance: () => brand,
       workspaces: { ownedTarget: async (current, org, id) => current.userId === userId && org === organizationId && id === workspaceId ? target : null,
         adminTarget: async () => { throw Error("Not used"); } },
       cluster: { url: clusterUrl, key: "fixture" }, relaySecret: "fixture-relay", domain: "localhost", port, secure: false,
@@ -83,6 +88,27 @@ try {
   await browser("wait", "--text", "预览版说明");
   await until(nativeReady, "native recovery contribution and initial readiness");
   await until(() => evaluate('document.querySelector(".ms-dsh-account-name")?.textContent === "恢复测试成员"'), "bound account");
+  const brandState = () => evaluate(`({
+    name: document.querySelector(".ms-dsh-brand-name")?.textContent,
+    title: document.title,
+    icon: [...document.querySelectorAll('link[rel="icon"]')].at(-1)?.href,
+    token: getComputedStyle(document.documentElement).getPropertyValue("--ms-brand")
+  })`);
+  const selected = await brandState();
+  assert.equal(selected.name, enterprise.name);
+  assert(selected.title.includes(enterprise.title + "(" + actor.name + ")"));
+  assert.equal(selected.icon, logo);
+  brand = null;
+  await evaluate('window.dispatchEvent(new Event("focus"))');
+  await until(async () => (await brandState()).name === "Mothership", "built-in brand restored");
+  const restored = await brandState();
+  assert.notEqual(restored.icon, logo);
+  assert.notEqual(selected.token, restored.token);
+  assert(restored.title.includes("Mothership(" + actor.name + ")"));
+  brand = enterprise;
+  await evaluate('window.dispatchEvent(new Event("focus"))');
+  await until(async () => (await brandState()).name === enterprise.name, "selected brand restored");
+  console.log("PASS native brand refresh, title, favicon, palette and fallback without reloading");
   assert.equal(await evaluate("window.opener === null"), true);
   await browser("tab", "t1");
   assert.equal((await browser("get", "url")).stdout.trim(), consoleServer.url.origin + "/workbench");

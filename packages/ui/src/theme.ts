@@ -1,4 +1,5 @@
 import type { ThemeConfig } from "antd";
+import type { Brand } from "./brand";
 
 /** The control plane's color values; CSS variables and Ant Design derive from this table. */
 export const colors = {
@@ -30,9 +31,61 @@ export const darkColors: Palette = {
 /** System font stack shared with browser extensions without loading UI components. */
 export const fontFamily = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
 
+const presets = { forest: colors.brand, ocean: "#215d8e", plum: "#77426e" };
+
+function channels(hex: string) {
+  return [1, 3, 5].map(offset => parseInt(hex.slice(offset, offset + 2), 16));
+}
+
+function mix(base: string, target: string, amount: number) {
+  const to = channels(target);
+  return "#" + channels(base).map((value, i) => Math.round(value + (to[i]! - value) * amount).toString(16).padStart(2, "0")).join("");
+}
+
+/** Bound relative luminance for white labels and links on pale surfaces, including bright custom colors. */
+function readablePrimary(primary: string) {
+  const weights = [0.2126, 0.7152, 0.0722];
+  let color = primary;
+  while (channels(color).reduce((sum, value, i) => {
+    const v = value / 255;
+    return sum + weights[i]! * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  }, 0) > 0.15) color = mix(color, "#000000", 0.08);
+  return color;
+}
+
+/** Map one validated brand to the same semantic roles in the console and native workbench. */
+export function brandPalettes(brand: Brand): { light: Palette; dark: Palette } {
+  const primary = brand.primary ?? presets[brand.preset ?? "forest"];
+  if (primary === colors.brand) return { light: colors, dark: darkColors };
+  const base = readablePrimary(primary);
+  const tint = (amount: number) => mix(base, colors.surface, amount);
+  const shade = (amount: number) => mix(base, "#000000", amount);
+  const navigation = {
+    forest: shade(.4), "forest-raised": mix(shade(.4), colors.surface, .06),
+    "forest-selected": mix(shade(.4), colors.surface, .15),
+    accent: tint(.82), "on-accent": shade(.4), "on-forest": tint(.97), "muted-on-forest": tint(.8),
+    "orbit-line": tint(.5), "orbit-dot": tint(.38), "switch-track": base, "switch-track-hover": tint(.08),
+  };
+  const light = {
+    ...colors, ...navigation, brand: base, "brand-hover": readablePrimary(tint(.08)), "brand-active": shade(.15),
+    ink: shade(.48), paper: tint(.96), subtle: tint(.92), border: tint(.79), divider: tint(.88),
+    muted: "#60646b", placeholder: "#666b72", info: base, "info-bg": tint(.93),
+  };
+  const dark = {
+    ...darkColors, ...navigation, brand: navigation.accent, "brand-hover": tint(.9), "brand-active": tint(.7),
+    "on-brand": navigation.forest, ink: tint(.93), subtle: mix(darkColors.surface, base, .25),
+    info: tint(.74), "info-bg": mix(darkColors.surface, base, .32),
+  };
+  return { light, dark };
+}
+
+function variables(light: Palette, dark: Palette) {
+  const tokens = (p: Palette) => Object.entries(p).map(([name, value]) => `--ms-${name}:${value}`).join(";");
+  return `:root{--ms-font:${fontFamily};${tokens(light)}}:root[data-ms-theme="dark"]{${tokens(dark)}}`;
+}
+
 /** Global variables also reach Modal, Drawer, and Select portals mounted under body. */
-export const themeVariables = `:root{--ms-font:${fontFamily};${Object.entries(colors).map(([name, value]) => `--ms-${name}:${value}`).join(";")}}`
-  + `:root[data-ms-theme="dark"]{${Object.entries(darkColors).map(([name, value]) => `--ms-${name}:${value}`).join(";")}}`;
+export const themeVariables = variables(colors, darkColors);
 
 /** Derives both Ant Design palettes from the same semantic roles as global CSS. */
 function createTheme(p: Palette, dark = false): ThemeConfig {
@@ -82,3 +135,9 @@ function createTheme(p: Palette, dark = false): ThemeConfig {
 export const mothershipTheme = createTheme(colors);
 /** Shared dark token configuration; the UI provider supplies Ant Design's runtime algorithm. */
 export const mothershipDarkTheme = createTheme(darkColors, true);
+
+/** Keep Ant Design components and portal CSS on the same pair of palettes. */
+export function themeForBrand(brand: Brand) {
+  const { light, dark } = brandPalettes(brand);
+  return { light: createTheme(light), dark: createTheme(dark, true), variables: variables(light, dark) };
+}

@@ -1,5 +1,7 @@
 import { hasGrantGap, type PublicationScope, PublicationError, type SystemPublicationContext, type ResourceScope } from "@mothership/publications";
 import type { PluginDefinition, PluginDependency } from "../../contracts";
+/** Agent pins also include control-plane tools that native plugin manifests cannot select directly. */
+export type PolicyReference = PluginDependency | { kind: "extensionResource"; resourceId: string; versionId: string };
 type Context = SystemPublicationContext<PluginDefinition>;
 type Pin = { resource: PublicationScope & { id: string }; version: { id: string }; dependencyWarnings?: string[] };
 type GrantContext = Pick<Context, "actor" | "connection" | "organizationIds" | "userIds">;
@@ -17,7 +19,7 @@ type DependencySource = {
 export type PluginDependencies = Record<Exclude<PluginDependency["kind"], "agent">, DependencySource> & {
   agent: Omit<DependencySource, "visible"> & {
     publishedForGrant(versionId: string, context: GrantContext): Promise<Pin | null>;
-    visible(scope: ResourceScope, versionId: string): Promise<(Pin & { policyReferences: PluginDependency[] }) | null>;
+    visible(scope: ResourceScope, versionId: string): Promise<(Pin & { policyReferences: PolicyReference[] }) | null>;
   };
 };
 

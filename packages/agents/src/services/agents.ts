@@ -2,12 +2,12 @@ import { can } from "@mothership/authorization";
 import { organizationImpact, type PublicationScope } from "@mothership/publications";
 import type { createSystemPublications, ResourceScope, SystemPublicationContext, SystemPublicationDependencies } from "@mothership/publications";
 import type { ResourceImpactProposal, ResourceReference, SystemResourceKind } from "@mothership/publications/contracts";
-import type { AgentDefinition, AgentDraft, AgentDependencyImpact, AgentDependencyReference } from "../../contracts";
+import { dependencyKinds, type AgentDefinition, type AgentDraft, type AgentDependencyImpact, type AgentDependencyReference, type DependencyKind } from "../../contracts";
 import { presentAgentDefinition, resolveVisibleDependencies, type createAgentDependencyRules, type AgentResources } from "./dependencies";
 
 export type AgentStore = ReturnType<typeof createSystemPublications<AgentDraft, AgentDefinition>>;
 type Context = SystemPublicationContext<AgentDraft, AgentDefinition>;
-type Kind = "skill" | "mcp" | "knowledge";
+type Kind = "skill" | "mcp" | "knowledge" | "extensionResource";
 
 const versionReference = <Kind extends Exclude<SystemResourceKind, "plugin">>(kind: Kind, { resource, version }: { resource: { id: string }; version: { id: string } }) =>
   ({ kind, resourceId: resource.id, versionId: version.id });
@@ -25,7 +25,8 @@ export function createAgentRuntime(resources: AgentResources, store: Pick<AgentS
     if (!resolved.length) return [];
     const checks = resolved.map(row => ({ row, references: [versionReference("agent", row),
       ...row.skills.map(item => versionReference("skill", item)), ...row.mcp.map(item => versionReference("mcp", item)),
-      ...row.knowledge.map(item => versionReference("knowledge", item))] }));
+      ...row.knowledge.map(item => versionReference("knowledge", item)),
+      ...row.extensionResources.map(item => versionReference("extensionResource", item))] }));
     // All immutable pins and their Agents must still be granted in the same final publication snapshot.
     const ids = [...new Set(checks.flatMap(({ references }) => references.map(({ versionId }) => versionId)))];
     const snapshot = new Map((await store.authorizedVersions(scope, ids)).map(item => [item.versionId, item]));
@@ -38,15 +39,16 @@ export function createAgentRuntime(resources: AgentResources, store: Pick<AgentS
       return [{ ...row, policyReferences: references, resource: { ...row.resource, currentVersionId } }];
     });
   }
-  const permits = async (scope: ResourceScope, kind: "skills" | "mcp" | "knowledge", agentVersionId: string, versionId: string) => {
+  const permits = async (scope: ResourceScope, kind: DependencyKind, agentVersionId: string, versionId: string) => {
     const entry = await store.visible(scope, agentVersionId);
     return !!entry?.version.definition[kind]?.includes(versionId) && (await authorizedCandidates(scope, [entry], kind === "knowledge")).length > 0;
   };
   async function roster(scope: ResourceScope) {
     const rows = await authorizedCandidates(scope, await store.publishedTo(scope));
-    return rows.map(({ resource, version, skills, mcp, knowledge }) => ({ resource,
+    return rows.map(({ resource, version, skills, mcp, knowledge, extensionResources }) => ({ resource,
       version: { ...version, definition: presentAgentDefinition(version.definition) },
-      current: resource.currentVersionId === version.id, skills, mcp, knowledge }));
+      current: resource.currentVersionId === version.id, skills, mcp, knowledge,
+      ...(extensionResources.length ? { extensionResources } : {}) }));
   }
 
   return {
@@ -60,6 +62,8 @@ export function createAgentRuntime(resources: AgentResources, store: Pick<AgentS
     canUseMcp: (scope: ResourceScope, agentVersionId: string, mcpVersionId: string) => permits(scope, "mcp", agentVersionId, mcpVersionId),
     /** Only the selected binding can be invoked by this Agent; current library policy still applies. */
     canUseKnowledge: (scope: ResourceScope, agentVersionId: string, versionId: string) => permits(scope, "knowledge", agentVersionId, versionId),
+    /** Checks the exact extension pin together with all other dependencies. */
+    canUseExtensionResource: (scope: ResourceScope, agentVersionId: string, versionId: string) => permits(scope, "extensionResources", agentVersionId, versionId),
     /** Intended for artifact access identifying a specific Agent version. */
     canUseSkill: (scope: ResourceScope, agentVersionId: string, skillVersionId: string) => permits(scope, "skills", agentVersionId, skillVersionId),
     /** The runtime downloads an artifact once for all usable presets that pin its version. */
@@ -82,7 +86,7 @@ export function createAgentGrantReader(store: AgentStore, rules: ReturnType<type
 
 /** Reports which Agent drafts and available versions refer to the proposed dependency changes. */
 export function createAgentImpact(resources: AgentResources & Pick<SystemPublicationDependencies, "identity">, store: AgentStore) {
-  async function references(actor: Context["actor"], keys: ("skills" | "mcp" | "knowledge")[], versionIds: readonly string[],
+  async function references(actor: Context["actor"], keys: DependencyKind[], versionIds: readonly string[],
     includeWithdrawn: boolean, connection?: Context["connection"]) {
     const targets = new Set(versionIds);
     const refs: AgentDependencyReference[] = [];
@@ -104,18 +108,18 @@ export function createAgentImpact(resources: AgentResources & Pick<SystemPublica
   return {
     /** Lists every persisted reference without applying the proposal's impact or policy filters. */
     async dependencyReferences(actor: Context["actor"], versionIds: readonly string[], connection?: Context["connection"]): Promise<ResourceReference[]> {
-      const refs = await references(actor, ["skills", "mcp", "knowledge"], versionIds, true, connection);
-      return refs;
+      return references(actor, dependencyKinds, versionIds, true, connection);
     },
     async dependencyImpact(actor: Context["actor"], kind: Kind, versionIds: readonly string[], proposed: ResourceImpactProposal,
       connection?: Context["connection"]): Promise<AgentDependencyImpact[]> {
       const versions = proposed.withdrawnVersionId ? versionIds.filter((id) => id === proposed.withdrawnVersionId) : versionIds;
-      const refs = await references(actor, [kind === "skill" ? "skills" : kind], versions, false, connection);
+      const key = kind === "skill" ? "skills" : kind === "extensionResource" ? "extensionResources" : kind;
+      const refs = await references(actor, [key], versions, false, connection);
       if (proposed.withdrawnVersionId) return refs.map((ref) => ({ ...ref, reason: "withdrawn" }));
       if (proposed.enabled === false) return refs.map((ref) => ({ ...ref, reason: "disabled" }));
       const allowed = proposed.organizationIds;
       if (!allowed || refs.length === 0) return [];
-      const dependencies = resources[kind === "skill" ? "skills" : kind];
+      const dependencies = resources[key];
       if (!dependencies) return [];
       const ids = [...new Set(refs.flatMap(({ dependencyVersionIds }) => dependencyVersionIds))];
       const previous = new Map<string, PublicationScope>(await Promise.all(ids.map(async (id) => {

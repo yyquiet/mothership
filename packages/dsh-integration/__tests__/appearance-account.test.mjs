@@ -28,6 +28,14 @@ test("HTML title whitespace normalization cannot be mistaken for a new native ti
     title.setName("新姓名", "云端工作台");
     notify();
     expect(document.title).toBe("项目计划 — DeepSeek Harness(新姓名@云端工作台)");
+    title.setBrand("测试  平台");
+    notify();
+    expect(document.title).toBe("项目计划 — 测试 平台(新姓名@云端工作台)");
+    document.title = "原生会话";
+    notify();
+    expect(document.title).toBe("原生会话 — 测试 平台(新姓名@云端工作台)");
+    document.title = "项目计划 — DeepSeek Harness";
+    title.setBrand(null);
     title.setName(null);
     expect(document.title).toBe("项目计划 — DeepSeek Harness");
     title.setName("成员");

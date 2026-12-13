@@ -27,6 +27,17 @@ function render(snapshot, navigation = {}) {
   }));
 }
 
+test("extension resources display only projected inputs and escape text results", () => {
+  const resource = { ...model, kind: "extensionResource", extensionTitle: "项目报表" };
+  const html = render({ catalog: { ...catalog, resources: [resource] }, stack: [{ id: resource.id, versionId: resource.versionId }],
+    detailStatus: "ready", detail: { resource, version, extensionInputs: { title: "报表标题" } },
+    runStatus: "ready", result: "<i>输出</i>" }, { category: "extensionResource" });
+  expect(html).toContain("项目报表");
+  expect(html).toContain("报表标题");
+  expect(html).toContain("name=\"title\"");
+  expect(html).toContain("&lt;i&gt;输出&lt;/i&gt;");
+});
+
 test("knowledge rows expose only the ordinary switch and retain Agent usage when turned off", () => {
   const knowledge = { ...model, kind: "knowledge", preference: { enabled: false, revision: 1 },
     usedByAgents: [{ id: "agent-id", versionId: "agent-version", name: "产品助理", number: 2 }] };

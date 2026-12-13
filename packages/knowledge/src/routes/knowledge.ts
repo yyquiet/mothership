@@ -9,6 +9,9 @@ import type { createKnowledgeRuntime } from "../services/runtime";
 const root = "/api/knowledge", params = t.Object({ id: uuid }), documentParams = t.Object({ id: uuid, documentId: t.String({ minLength: 1, maxLength: 160, pattern: "^[a-zA-Z0-9_-]+$" }) });
 const nativeId = z.string().min(1).max(160).regex(/^[a-zA-Z0-9_-]+$/), requestId = z.uuid(), revision = z.number().int().min(1);
 const textInput = { title: z.string().trim().min(1).max(500), content: z.string().min(1).max(2_000_000), requestId };
+const groupPolicy = z.strictObject({ revision, policy: z.strictObject({
+  sourceId: z.uuid(), kind: z.enum(["group", "department"]), externalId: z.string().min(1).max(160),
+}).nullable() });
 const schemas = {
   create: z.strictObject({ name: z.string().trim().min(1).max(120), description: z.string().max(4000).optional(), templateId: nativeId.optional(), requestId }),
   associate: z.strictObject({ knowledgeBaseId: nativeId, requestId }),
@@ -65,6 +68,11 @@ export function createKnowledgeRoutes(deps: KnowledgeDependencies, service: Retu
     .post(root + "/associate", async ({ request }) => service.associate(await actor(request), await input(request, schemas.associate)), { parse: "none" })
     .post(root + "/native", async ({ request }) => service.native(await actor(request)), { parse: "none" })
     .get(root + "/:id", async ({ request, params: { id } }) => service.entry(await actor(request), id), { params })
+    .get(root + "/:id/group-policy", async ({ request, params: { id } }) => service.groupPolicy(await actor(request), id), { params })
+    .post(root + "/:id/group-policy/preview", async ({ request, params: { id } }) =>
+      service.groupPolicy(await actor(request), id, await input(request, groupPolicy)), { params, parse: "none" })
+    .put(root + "/:id/group-policy", async ({ request, params: { id } }) =>
+      service.groupPolicy(await actor(request), id, await input(request, groupPolicy.extend({ previewId: z.uuid() }))), { params, parse: "none" })
     .patch(root + "/:id", async ({ request, params: { id } }) => service.patch(await actor(request), id, await input(request, schemas.patch)), { params, parse: "none" })
     .patch(root + "/:id/organizations", async ({ request, params: { id } }) => { const admin = await actor(request), body = await input(request, schemas.organizations); return service.setOrganizations(admin, id, body.organizationIds, body.revision, body.userIds); }, { params, parse: "none" })
     .patch(root + "/:id/enabled", async ({ request, params: { id } }) => { const admin = await actor(request), body = await input(request, schemas.enabled); return service.setEnabled(admin, id, body.enabled, body.revision); }, { params, parse: "none" })

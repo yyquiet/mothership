@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, check, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
+import { boolean, check, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).defaultNow().notNull();
 const updatedAt = () => timestamp("updated_at", { withTimezone: true }).defaultNow().notNull();
@@ -104,4 +104,12 @@ export const oauthConsent = pgTable("identity_oidc_consents", {
 export const jwks = pgTable("identity_oidc_jwks", {
   id: text().primaryKey(), publicKey: text("public_key").notNull(), privateKey: text("private_key").notNull(),
   createdAt: createdAt(), expiresAt: timestamp("expires_at", { withTimezone: true }),
+});
+
+/** Confirmed external mappings stay with identity. Authorization only sees validated membership projections. */
+export const enterpriseDirectory = pgTable("identity_enterprise_directories", {
+  id: uuid().primaryKey().defaultRandom(),
+  sourceId: uuid("source_id").notNull().unique(),
+  snapshot: jsonb().notNull(),
+  importedBy: text("imported_by").notNull(),
 });

@@ -14,6 +14,7 @@ export { ChangePasswordDrawer } from "./change-password";
 export { ChangeNameDrawer } from "./change-name";
 export { InvitationPage } from "./invitation";
 export { UserManagementPage } from "./user-management";
+export { EnterpriseDirectories } from "./enterprise-directories";
 
 type Api = <T>(path: string, method?: string, value?: unknown) => Promise<T>;
 /** Selected organization and the server-authorized actions and role choices for it. */

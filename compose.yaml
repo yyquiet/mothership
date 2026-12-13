@@ -29,6 +29,7 @@ services:
       DATABASE_URL: postgres://mothership:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mothership}
       CLUSTER_URL: http://sandbox-cluster:8080
       LITELLM_URL: http://model-gateway:4000/v1/
+      MOTHERSHIP_EXTENSIONS_SAFE_MODE: ${MOTHERSHIP_EXTENSIONS_SAFE_MODE:-false}
       MOTHERSHIP_S3_ENDPOINT: http://rustfs:9000
       MOTHERSHIP_SKILL_ARTIFACT_DIR: /data/skills
       MOTHERSHIP_MCP_RUNNER_IMAGE: ${MOTHERSHIP_MCP_RUNNER_IMAGE:-mothership-mcp-runner:1.0.0}

@@ -1,6 +1,6 @@
 import { hasGrantGap, type PublicationScope, PublicationError, type SystemPublicationContext, type ResourceScope } from "@mothership/publications";
 import type { OrganizationIds } from "@mothership/publications/contracts";
-import { selectionsFromVersionIds, type AgentDefinition, type AgentDraft } from "../../contracts";
+import { agentPins, dependencyKinds as kinds, dependencyLabels as labels, type DependencyKind as Kind, selectionsFromVersionIds, type AgentDefinition, type AgentDraft } from "../../contracts";
 
 type Context = SystemPublicationContext<AgentDraft, AgentDefinition>;
 type Connection = Context["connection"];
@@ -21,14 +21,14 @@ type DependencySource = {
 };
 
 /** Reads of Agent dependencies delegated by the application. */
-export type AgentResources = { skills: DependencySource; mcp: DependencySource; knowledge?: DependencySource & {
+export type AgentResources = { skills: DependencySource; mcp: DependencySource; extensionResources?: DependencySource; knowledge?: DependencySource & {
   /** Current platform policy only; final delivery must not introduce another upstream wait. */
   policyVisible?: DependencySource["visible"];
   /** Administrative scope reads remain independent of live content availability. */
   grantScope?: (actor: Context["actor"], versionId: string, connection?: Connection) => Promise<PublicationScope | undefined>;
 } };
 
-const unavailableKnowledge: DependencySource = {
+const unavailableSource: DependencySource = {
   currentVersion: async () => null, publishedVersion: async () => null, visible: async () => null, list: async () => [],
 };
 
@@ -38,18 +38,16 @@ function skillName({ resource: { key }, version: { definition, number } }: Depen
     ? definition.name : `enterprise-${key}-v${number}`;
 }
 
-const labels = { skills: "Skill", mcp: "MCP", knowledge: "知识库" } as const;
-type Kind = keyof typeof labels;
-const kinds = Object.keys(labels) as Kind[];
-
 /** Selects the browser and runtime fields, omitting the retired model pin on migrated versions. */
-export function presentAgentDefinition({ description, instructions, skills = [], mcp = [], knowledge = [] }: AgentDefinition) {
-  return { description, instructions, skills, mcp, ...(knowledge.length ? { knowledge } : {}) };
+export function presentAgentDefinition({ description, instructions, skills = [], mcp = [], knowledge = [], extensionResources = [] }: AgentDefinition) {
+  return { description, instructions, skills, mcp, ...(knowledge.length ? { knowledge } : {}),
+    ...(extensionResources.length ? { extensionResources } : {}) };
 }
 
 /** Validates pinned dependencies and authorization against the same publication connection. */
 export function createAgentDependencyRules(resources: AgentResources) {
-  const sources = { ...resources, knowledge: resources.knowledge ?? unavailableKnowledge };
+  const sources = { ...resources, knowledge: resources.knowledge ?? unavailableSource,
+    extensionResources: resources.extensionResources ?? unavailableSource };
   async function publishedPins(kind: Kind, definition: AgentDefinition | undefined, { actor, connection }: Context) {
     const ids = definition?.[kind] ?? [];
     // The administrative catalog includes withdrawn versions and their resource IDs.
@@ -126,7 +124,7 @@ export function createAgentDependencyRules(resources: AgentResources) {
   }
 
   async function preparePublish(definition: AgentDraft, context: DependencyRead) {
-    const [skillRefs, mcpRefs, knowledgeRefs] = await Promise.all(kinds.map(kind => resolveDraft(kind, definition, context)));
+    const [skillRefs, mcpRefs, knowledgeRefs, extensionRefs] = await Promise.all(kinds.map(kind => resolveDraft(kind, definition, context)));
     assertUniqueSkills(skillRefs);
     return {
       description: definition.description,
@@ -134,6 +132,7 @@ export function createAgentDependencyRules(resources: AgentResources) {
       skills: skillRefs.map(({ version }) => version.id),
       mcp: mcpRefs.map(({ version }) => version.id),
       ...(knowledgeRefs.length ? { knowledge: knowledgeRefs.map(({ version }) => version.id) } : {}),
+      ...(extensionRefs.length ? { extensionResources: extensionRefs.map(({ version }) => version.id) } : {}),
     };
   }
 
@@ -155,22 +154,22 @@ export function createAgentDependencyRules(resources: AgentResources) {
         throw new PublicationError(422, "请填写用途与系统指令");
       }
       const definition = { description, instructions, skills: input.skills ?? [], mcp: input.mcp ?? [],
-        ...(input.knowledge?.length ? { knowledge: input.knowledge } : {}) };
+        ...(input.knowledge?.length ? { knowledge: input.knowledge } : {}),
+        ...(input.extensionResources?.length ? { extensionResources: input.extensionResources } : {}) };
       if (context.operation === "copyDraft") return { ...definition, pins: input.pins };
-      const [skills, mcp, knowledge] = await Promise.all(kinds.map(kind => pin(kind, input, context)));
-      const previousPins = Object.keys(skills.previousPins).length || Object.keys(mcp.previousPins).length || Object.keys(knowledge.previousPins).length
-        ? { skills: skills.previousPins, mcp: mcp.previousPins,
-          ...(Object.keys(knowledge.previousPins).length ? { knowledge: knowledge.previousPins } : {}) } : undefined;
-      return { ...definition, pins: { skills: skills.pins, mcp: mcp.pins,
-        ...(Object.keys(knowledge.pins).length ? { knowledge: knowledge.pins } : {}) }, ...(previousPins && { previousPins }) };
+      const rows = await Promise.all(kinds.map(kind => pin(kind, input, context)));
+      const pins = agentPins(rows.map(row => row.pins));
+      const hasUpgrades = rows.some(row => Object.keys(row.previousPins).length);
+      return { ...definition, pins, ...(hasUpgrades && { previousPins: agentPins(rows.map(row => row.previousPins)) }) };
     },
     preparePublish,
     async copyVersionToDraft(context: Context, source: Context["versions"][number]) {
       const { description, instructions } = source.definition;
-      const [skills, mcp, knowledge] = await Promise.all(kinds.map(kind => publishedPins(kind, source.definition, context)));
+      const pins = agentPins(await Promise.all(kinds.map(kind => publishedPins(kind, source.definition, context))));
+      const { skills, mcp, knowledge, extensionResources } = pins;
       return { description, instructions, skills: Object.keys(skills), mcp: Object.keys(mcp),
-        ...(Object.keys(knowledge).length ? { knowledge: Object.keys(knowledge) } : {}),
-        pins: { skills, mcp, ...(Object.keys(knowledge).length ? { knowledge } : {}) } };
+        ...(knowledge && { knowledge: Object.keys(knowledge) }),
+        ...(extensionResources && { extensionResources: Object.keys(extensionResources) }), pins };
     },
     async validateOrganizations(context: Context) {
       const { operation, organizationIds, versionId } = context;
@@ -198,17 +197,18 @@ export function createAgentDependencyRules(resources: AgentResources) {
 
 /** Returns dependency sets only while every exact pinned version is accessible. */
 export function resolveVisibleDependencies(resources: AgentResources, localKnowledgePolicy = false) {
-  const sources = { ...resources, knowledge: resources.knowledge ?? unavailableKnowledge };
+  const sources = { ...resources, knowledge: resources.knowledge ?? unavailableSource,
+    extensionResources: resources.extensionResources ?? unavailableSource };
   return async (scope: ResourceScope, definition: AgentDefinition) => {
     const refs = await Promise.all(kinds.map(kind =>
       Promise.all((definition[kind] ?? []).map(id => kind === "knowledge" && localKnowledgePolicy && resources.knowledge?.policyVisible
         ? resources.knowledge.policyVisible(scope, id) : sources[kind].visible(scope, id)))));
     if (refs.some((rows, kindIndex) => rows.some((row, index) => row?.version.id !== definition[kinds[kindIndex]!]![index]))) return null;
-    const [skillRefs, mcpRefs, knowledgeRefs] = refs;
+    const [skillRefs, mcpRefs, knowledgeRefs, extensionRefs] = refs;
     const skills = skillRefs.filter((item) => item !== null);
     const mcp = mcpRefs.filter((item) => item !== null);
     const knowledge = knowledgeRefs.filter((item) => item !== null);
     if (new Set(skills.map(skillName)).size !== skills.length) return null;
-    return { skills, mcp, knowledge };
+    return { skills, mcp, knowledge, extensionResources: extensionRefs.filter(item => item !== null) };
   };
 }

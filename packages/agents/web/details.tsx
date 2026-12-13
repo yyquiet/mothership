@@ -2,7 +2,7 @@ import { Alert, Button, Descriptions, Dropdown, Space, Table, Tabs, Tag, Typogra
 import { OrganizationScope, SystemResourceDrawer, type ResourcePageProps } from "@mothership/publications/web";
 import { usePermissions, TableDateTime } from "@mothership/ui";
 import type { OrganizationIds, SystemVersion } from "@mothership/publications/contracts";
-import type { AgentDefinition } from "../contracts";
+import type { AgentDefinition, DependencyKind } from "../contracts";
 import type { AgentEntry } from "./editor";
 import type { AgentAction } from "./actions";
 import { dependencyKinds, dependencyLabels, dependencyProblem, dependencySuccessor, findUnavailableDependencies, findVersion, hasUnverifiedDependencies,
@@ -64,7 +64,7 @@ function AgentVersions({ entry, onView, onAction }: {
 
 function AgentOverview({ api, entry, catalog, definition, isDraft, refs, onAction, onView }: {
   api: Api; entry: AgentEntry; catalog: AgentDependencyCatalog; definition?: AgentDefinition; isDraft: boolean;
-  refs: Pick<AgentDefinition, "skills" | "mcp" | "knowledge">; onAction: (action: AgentAction) => void; onView: (id: string) => void;
+  refs: Pick<AgentDefinition, DependencyKind>; onAction: (action: AgentAction) => void; onView: (id: string) => void;
 }) {
   const permissions = usePermissions();
   const latest = currentAgentVersion(entry);
@@ -155,6 +155,7 @@ export function AgentDetails({ api, entry, catalog, selectedId, tab, onView, onT
     skills: Object.values(entry.draft?.definition.pins?.skills ?? {}),
     mcp: Object.values(entry.draft?.definition.pins?.mcp ?? {}),
     knowledge: Object.values(entry.draft?.definition.pins?.knowledge ?? {}),
+    extensionResources: Object.values(entry.draft?.definition.pins?.extensionResources ?? {}),
   } : version?.definition ?? {};
   const active = entry.versions.filter(({ withdrawnAt }) => !withdrawnAt);
   const publishedIssues = active.flatMap(({ definition }) => findUnavailableDependencies(definition, catalog, entry.organizationIds));

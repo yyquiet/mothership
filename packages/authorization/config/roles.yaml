@@ -19,6 +19,7 @@ roles:
       - { key: agent.use, scope: organization }
       - { key: mcp.use, scope: organization }
       - { key: knowledge.use, scope: organization }
+      - { key: extensionResource.use, scope: organization }
       - { key: plugin.use, scope: organization }
       - { key: plugin.submit, scope: organization }
   - key: member
@@ -34,5 +35,6 @@ roles:
       - { key: agent.use, scope: organization }
       - { key: mcp.use, scope: organization }
       - { key: knowledge.use, scope: organization }
+      - { key: extensionResource.use, scope: organization }
       - { key: plugin.use, scope: organization }
       - { key: plugin.submit, scope: organization }

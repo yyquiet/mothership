@@ -1,5 +1,5 @@
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import { can, capabilities, mergePermissions, resolveRoles, type Principal } from "@mothership/authorization";
+import { can, capabilities, mergePermissions, resolveRoles, revokeDirectoryUser, type Principal } from "@mothership/authorization";
 import type { createAuthFactory } from "../adapters/better-auth";
 import { workbenchLoginAnchor, type createIdentityRepository, type createIdentityTransaction } from "../repositories/identity";
 import { IdentityError, type Actor, type Role, type MemberLifecycle, type OrganizationLifecycle } from "../types";
@@ -171,6 +171,7 @@ export function createIdentityService(authFor: ReturnType<typeof createAuthFacto
           return { id, active, updatedAt: existing.updatedAt };
         }
         if (!active) {
+          await revokeDirectoryUser(connection, id);
           // Membership generation and workspace assignment also hold the organization lock.
           for (const membership of await tx.accountMemberships(id)) {
             await tx.organization(membership.organizationId, true);

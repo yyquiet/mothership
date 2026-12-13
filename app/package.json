@@ -29,9 +29,13 @@
     "@mothership/knowledge": "workspace:*",
     "@mothership/dsh-integration": "workspace:*",
     "@mothership/ui": "workspace:*",
-    "@mothership/workbenches": "workspace:*"
+    "@mothership/workbenches": "workspace:*",
+    "@mothership/console-extensions": "workspace:*",
+    "@mothership/extension-resources": "workspace:*",
+    "@deepseek-ai/cordis": "4.1.0"
   },
   "devDependencies": {
+    "@mothership/console-sdk": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

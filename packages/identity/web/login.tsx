@@ -1,5 +1,5 @@
 import { Alert, Button, Form, Input } from "antd";
-import { Brand, BrandMark } from "@mothership/ui";
+import { Brand, BrandMark, useBrand } from "@mothership/ui";
 import { useMutation } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import "./login.css";
@@ -34,6 +34,7 @@ export function LoginPage({ api, onSignedIn, accountOptions, busy = false }: {
   onSignedIn: () => Promise<unknown>;
   accountOptions?: ReactNode; busy?: boolean;
 }) {
+  const brand = useBrand();
   const signIn = useMutation({
     mutationFn: (input: Credentials) => api("/api/auth/sign-in/email", "POST", input),
     onSuccess: onSignedIn,
@@ -44,11 +45,12 @@ export function LoginPage({ api, onSignedIn, accountOptions, busy = false }: {
     : failure && "status" in failure && failure.status === 429
       ? "登录尝试过于频繁，请稍后再试。" : failure?.message;
   return <main className="login-page">
-      <section className="login-story" aria-label="Mothership 企业 Agent 平台">
+      <section className="login-story" aria-label={`${brand.name} 企业 Agent 平台`}>
+        {brand.loginBackground && <img className="login-background" src={brand.loginBackground} alt=""/>}
         <header className="login-brand"><Brand/></header>
         <div className="login-story-content">
           <p className="login-eyebrow"><span/>为团队而生的 Agent 平台</p>
-          <h1>连接每一份能力，<br/>开启更多<span className="login-title-accent">可能。</span></h1>
+          <h1>{brand.loginHeading ?? <>连接每一份能力，<br/>开启更多<span className="login-title-accent">可能。</span></>}</h1>
           <p className="login-story-description">让模型、知识与工具协同，<br/>在专属工作空间里，把想法变成行动。</p>
           <ResourceOrbits/>
         </div>
@@ -59,7 +61,7 @@ export function LoginPage({ api, onSignedIn, accountOptions, busy = false }: {
         <div className="login-form-wrap">
           <span className="login-section-label">YOUR WORKSPACE AWAITS</span>
           <h2 id="login-title">欢迎回来</h2>
-          <p className="login-description">登录 Mothership，继续你的下一步。</p>
+          <p className="login-description">{brand.loginCopy ?? `登录 ${brand.name}，继续你的下一步。`}</p>
           {accountOptions && <div className="login-account-options">{accountOptions}</div>}
           <Form<Credentials> name="login" layout="vertical" requiredMark={false} size="large" disabled={signIn.isPending || busy}
             onFinish={(values) => signIn.mutate(values)}>

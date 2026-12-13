@@ -1,15 +1,15 @@
-import { colors as c, darkColors as d, fontFamily } from "@mothership/ui/theme";
+import { brandPalettes, colors as c, darkColors as d, fontFamily } from "@mothership/ui/theme";
 
 export const packageId = "@mothership/dsh-appearance";
 export const bootMarker = "/* mothership-appearance-bootstrap */";
 const pair = (light, dark = light) => ({ light, dark });
 
 // DSH owns color-scheme; shared CSS variables must follow it without a second preference store.
-const themeVariables = `:root{--ms-font:${fontFamily};${Object.entries(c)
+const themeVariables = (c, d) => `:root{--ms-font:${fontFamily};${Object.entries(c)
   .map(([name, value]) => `--ms-${name}:light-dark(${value},${d[name]})`).join(";")}}`;
 
 /** Native theme layers retain DSH's durable light/dark/system preference. */
-export const tokens = {
+const mapTokens = (c, d) => ({
   "--dsw-alias-bg-base": pair(c.paper, d.paper),
   "--dsw-alias-bg-layer-1": pair(c.surface, d.surface),
   "--dsw-alias-bg-layer-2": pair(c.surface, d.surface),
@@ -65,10 +65,19 @@ export const tokens = {
   "--dsw-radius-md": pair("12px"),
   "--dsw-radius-lg": pair("16px"),
   "--dsh-font-family-text-default": pair(fontFamily),
-};
+});
+
+/** Default native mappings remain available before a gateway reply. */
+export const tokens = mapTokens(c, d);
+
+/** Brand strings are never interpolated into native styles or token tables. */
+export function nativeAppearance(brand) {
+  const { light, dark } = brandPalettes(brand);
+  return { tokens: mapTokens(light, dark), css: themeVariables(light, dark) + appearanceCss };
+}
 
 /** Only stable slot anchors are styled; CSS Modules implementation names are deliberately excluded. */
-export const appearanceCss = `${themeVariables}
+const appearanceCss = `
 html[data-mothership-appearance] [data-slot="sidebar"] {
   --dsw-alias-label-primary: var(--ms-on-forest);
   --dsw-alias-label-primary-dimmed: var(--ms-on-forest);
@@ -88,8 +97,8 @@ html[data-mothership-appearance] [data-slot="sidebar"] {
   --dsw-focus-ring-color: var(--ms-accent);
 }
 html[data-mothership-appearance] [data-slot="sidebar.brand.mark"] { color: var(--ms-accent); }
-html[data-mothership-appearance] [data-slot="sidebar.brand.name"] { color: var(--ms-on-forest); }
-.ms-dsh-brand-name { font-family: ${fontFamily}; font-size: 16px; font-weight: 600; letter-spacing: -.3px; }
+html[data-mothership-appearance] [data-slot="sidebar.brand.name"] { color: var(--ms-on-forest); min-width: 0; }
+.ms-dsh-brand-name { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ${fontFamily}; font-size: 16px; font-weight: 600; letter-spacing: -.3px; }
 .ms-dsh-console-link { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; padding: 8px; border-radius: 8px; text-decoration: none; color: var(--ms-muted-on-forest); font-size: 12px; }
 .ms-dsh-console-link > svg { flex: none; }
 .ms-dsh-account-lines { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; gap: 3px; text-align: left; }
@@ -126,4 +135,4 @@ html[data-mothership-appearance] [data-slot="sidebar.brand.name"] { color: var(-
 `;
 
 /** Native index injection supplies matching canvas colors before browser modules arrive. */
-export const bootstrapCss = `${bootMarker}\n${themeVariables}\nhtml,body{background:light-dark(${c.paper},${d.paper});--dsw-alias-bg-base:light-dark(${c.paper},${d.paper});--dsh-boot-bg:light-dark(${c.paper},${d.paper});font-family:${fontFamily}}`;
+export const bootstrapCss = `${bootMarker}\n${themeVariables(c, d)}\nhtml,body{background:light-dark(${c.paper},${d.paper});--dsw-alias-bg-base:light-dark(${c.paper},${d.paper});--dsh-boot-bg:light-dark(${c.paper},${d.paper});font-family:${fontFamily}}`;

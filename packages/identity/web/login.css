@@ -14,6 +14,8 @@
 .login-page p, .login-page h1, .login-page h2 { margin: 0; }
 
 .login-story {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -27,6 +29,8 @@
   overflow: hidden;
 }
 
+.login-background { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -1; opacity: .22; }
+.login-story h1, .login-description { overflow-wrap: anywhere; }
 .login-story-content { margin-top: 56px; }
 .login-eyebrow { display: flex; align-items: center; gap: 9px; color: var(--ms-muted-on-forest); font-size: 12px; letter-spacing: 2px; }
 .login-eyebrow > span { width: 5px; height: 5px; border-radius: 50%; background: var(--ms-accent); }
@@ -37,7 +41,7 @@
 .login-orbits { position: relative; width: calc(100% + 32px); max-width: 620px; aspect-ratio: 560 / 310; margin: 28px -16px 40px; }
 .login-orbit-lines { width: 100%; height: 100%; stroke: var(--ms-orbit-line); stroke-opacity: .28; stroke-width: 1; }
 .login-orbit-core { position: absolute; inset: 50% auto auto 50%; display: grid; place-items: center; width: 75px; height: 75px; transform: translate(-50%, -50%); border: 1px solid var(--ms-accent); border-radius: 22px; background: var(--ms-accent); color: var(--ms-on-accent); box-shadow: 0 0 0 13px color-mix(in srgb, var(--ms-accent) 3%, transparent), 0 0 0 27px color-mix(in srgb, var(--ms-accent) 2%, transparent); }
-.login-orbit-core svg { width: 45px; }
+.login-orbit-core :is(svg, img) { width: 45px; }
 .login-orbit-label { position: absolute; display: flex; align-items: center; gap: 9px; min-width: 94px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--ms-orbit-line) 40%, transparent); border-radius: 7px; background: var(--ms-forest-raised); color: var(--ms-on-forest); font-size: 13px; box-shadow: 0 5px 20px color-mix(in srgb, var(--ms-forest) 13%, transparent); }
 .login-orbit-label > span { color: var(--ms-muted-on-forest); font-size: 9px; font-family: monospace; }
 .login-orbit-model { top: 15%; left: 11%; transform: rotate(-6deg); }
@@ -89,7 +93,7 @@
   .login-orbits { width: 100%; max-width: 380px; margin: 12px auto 26px; }
   .login-orbit-label { min-width: 80px; padding: 8px 10px; font-size: 12px; }
   .login-orbit-core { width: 62px; height: 62px; border-radius: 18px; }
-  .login-orbit-core svg { width: 38px; }
+  .login-orbit-core :is(svg, img) { width: 38px; }
   .login-panel { padding-top: 44px; padding-bottom: 68px; }
   .login-panel .ant-form { margin-top: 30px; }
 }
@@ -100,7 +104,7 @@
   .login-panel { padding-right: 30px; padding-left: 30px; }
   .login-orbit-label { min-width: 78px; padding: 8px 10px; font-size: 12px; }
   .login-orbit-core { width: 60px; height: 60px; border-radius: 17px; }
-  .login-orbit-core svg { width: 37px; }
+  .login-orbit-core :is(svg, img) { width: 37px; }
   .login-footer-coordinate { display: none; }
 }
 

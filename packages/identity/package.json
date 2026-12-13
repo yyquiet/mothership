@@ -7,6 +7,7 @@
     "@mothership/authorization": "workspace:*",
     "better-auth": "1.6.11",
     "drizzle-orm": "0.45.2",
+    "zod": "4.6.7",
     "elysia": "1.4.28",
     "@mothership/ui": "workspace:*"
   },
