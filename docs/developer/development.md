@@ -16,7 +16,7 @@ bun run typecheck
 bun run --cwd app build:web
 ```
 
-`typecheck` 包含 `check:ui`。修改界面时还需检查桌面、手机、下拉框、抽屉和弹窗；详细尺寸和检查范围见界面规范。
+`typecheck` 包含 `check:ui` 和 `check:api`。接口变更须完成 [HTTP API 契约](#http-api) 中的验收。修改界面时还需检查桌面、手机、下拉框、抽屉和弹窗；详细尺寸和检查范围见界面规范。
 
 数据库集成测试需要单独的空白 PostgreSQL 测试库；测试会写入账号、组织和资源，禁止指向开发或生产业务库。先迁移测试库，再运行：
 
@@ -37,9 +37,11 @@ OpenSandbox Cluster 使用独立的依赖、锁文件和检查命令，见[上�
 
 默认测试包含身份与 OIDC、Skill ZIP/目录和原始文件、MCP HTTP 及本地 stdio 子进程、可选知识库的假 HTTP 上游、Agent 固定依赖和工具沙盒适配。知识库测试不调用付费 Embedding，也不依赖已部署的 WeKnora；真实适配验收只使用新建 QA 空库，结束后清理自建资料。本地 stdio 用例需要可执行的 `node`。真实工具节点测试另外设置 `MOTHERSHIP_MCP_LIVE_CLUSTER_URL`、`MOTHERSHIP_MCP_LIVE_CLUSTER_KEY`、`MOTHERSHIP_MCP_LIVE_POOL`、`MOTHERSHIP_MCP_LIVE_IMAGE`，然后运行 `bun run test`。只使用专用的 `usage:tool` 池，事先将匹配源码的 runner 镜像导入该节点；用例会创建和回收真实沙盒。资源数据与运行边界见[系统资源](../arch/system-resources.md)。
 
+<a id="http-api"></a>
+
 ## HTTP API 契约
 
-按调用方的发布周期选择路径。普通资源用小写短横线和复数名词，路径参数与 JSON 字段用 camelCase。GET 查询、POST 创建、PUT 整体替换、PATCH 局部更新、DELETE 删除。发布、审查、重启等操作使用 `POST /资源/:id/动作`。保留资源修订号与业务幂等键。
+新增或修改自有 HTTP 接口时必须遵循 REST 约定，按调用方的发布周期选择路径。普通资源用小写短横线和复数名词，路径参数与 JSON 字段用 camelCase。GET 查询、POST 创建、PUT 整体替换、PATCH 局部更新、DELETE 删除。发布、审查、重启等操作使用 `POST /资源/:id/动作`。保留资源修订号与业务幂等键。
 
 | 调用方 | 路径 |
 | --- | --- |
@@ -51,9 +53,18 @@ OpenSandbox Cluster 使用独立的依赖、锁文件和检查命令，见[上�
 
 失败返回 `{ error: { code, message, details? }, requestId }`，使用 4xx 或 5xx。无法解析用 400，参数校验失败用 422，冲突用 409。客户端按状态和大写下划线字符串码处理。通用码在 `@mothership/api/contracts` 声明，业务码在所属模块声明并通过公开入口接入 `api-inventory.test.ts`。仅公开已投影的诊断信息。每次请求独立生成 requestId，并写入 `X-Request-Id`。业务操作的 requestId 保留在 data 内。
 
-功能路由返回业务值或带状态的响应，在 `createApp` 和工作台网关经 `@mothership/api/server` 统一输出。新增路由时核对 `packages/api/routes.ts` 中的分类、创建状态与协议例外，并核对 `/openapi/json`。控制台通过 BrowserApi 读取普通数据和分页，原始通道用于文件或协议响应。multipart 上传的 JSON 回执仍要解包。Better Auth、原生知识库跳转和鉴权、模型推理、MCP、SSE、WebSocket、DSH 原生代理、探针、OpenAPI 和发行引导遵循各自协议。文件成功时直接传字节，传输前的业务失败走统一错误。
+功能路由返回业务值或带状态的响应，由 `createApp` 和工作台网关经 `@mothership/api/server` 统一输出。禁止在业务路由重复包装或自行生成追踪 ID。控制台通过 `BrowserApi` 读取普通数据和分页，原始通道用于文件或协议响应。multipart 上传的 JSON 回执仍要解包。
 
-`bun run check:api` 装配实际功能路由，检查路径、版本、错误码冲突、OpenAPI 和客户端契约。运行 `MOTHERSHIP_API_INVENTORY=1 bun run check:api` 可按行查看方法、路径、调用方、协议和例外原因。清单包含可选模块及独立网关入口。`bun run typecheck` 已包含这项检查。修改网关或设备通道时还应运行工作台和启动器测试。前端构建后可执行 `bun app/web/src/__tests__/knowledge-documents.browser.mjs` 验证模拟接口下的分页和上传重试。
+Better Auth、原生知识库跳转和鉴权、模型推理、MCP、SSE、WebSocket、DSH 原生代理、探针、OpenAPI 和发行引导遵循各自协议。文件成功时直接传字节，传输前的业务失败走统一错误。
+
+### 接口变更验收
+
+1. **核对路由和状态码。** 在 [路由分类](../../packages/api/routes.ts) 中核对路径、分页、文件和创建状态。新增协议例外须限定到必要的路径，注明协议原因，并测试普通业务接口仍走统一契约。控制层接口还须核对 `/openapi/json` 与实际响应是否一致。
+2. **核对接口清单。** [接口清单测试](../../app/server/__tests__/api-inventory.test.ts) 会遍历已装配插件的路由。新增提供 HTTP 接口的功能包时，须在测试中装配其插件。独立网关和设备 WebSocket 握手入口须显式列出方法和路径。运行 `MOTHERSHIP_API_INVENTORY=1 bun run check:api` 可查看调用方、协议和例外原因。
+3. **验证实际调用。** 同步修改受影响的客户端和代理配置。测试普通 JSON 接口的成功和失败响应，核对状态码、包装体、字符串错误码，以及响应体的 `requestId` 与响应头 `X-Request-Id` 是否一致。涉及授权时覆盖拒绝访问。修改网关或设备通道时还须验证对应的工作台和启动器流程。
+4. **提交前运行检查。** 运行 `bun run check:api` 或包含它的 `bun run typecheck`，再运行受影响的业务测试。跨包变更验证端到端行为。PR 中说明检查结果、受影响的调用方及兼容性影响，破坏性变更同步更新升级和回退说明。
+
+前端构建后可执行 `bun app/web/src/__tests__/knowledge-documents.browser.mjs` 验证模拟接口下的分页和上传重试。
 
 ## 创建或修改模块
 

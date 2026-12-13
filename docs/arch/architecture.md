@@ -41,7 +41,9 @@ mothership/
 └── AGENTS.md → CLAUDE.md
 ```
 
-自有接口分为控制台内部接口、独立升级的组件接口和预留的第三方开放接口。控制层在 Elysia 装配处统一处理业务返回值，工作台浏览器接口在独立网关复用同一契约。DSH 原生请求、供应商协议及流式传输保留原格式。见 [HTTP API 契约](../developer/development.md#http-api-契约)。
+自有 HTTP 接口按调用方的发布周期划分。控制台与控制层同步发布，使用无版本号的 `/api/...`。DSH 运行时、工作台浏览器扩展和本地启动器可独立升级，使用 `/api/v1/...`。第三方开放接口预留 `/api/open/v1/...`。
+
+控制层在 Elysia 装配处统一处理业务返回值，独立工作台网关复用 `@mothership/api` 的响应契约。DSH 原生请求、供应商协议及流式传输保留原格式。具体路径、响应格式和变更验收见 [HTTP API 契约](../developer/development.md#http-api)。
 
 控制层 API 和独立的成员工作台入口由应用进程启动。TLS 和域名由部署入口代理；Cluster 独立运行。
 

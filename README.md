@@ -128,6 +128,7 @@ cd mothership
 | [知识库部署](docs/operations/knowledge.md) | 可选 WeKnora 服务的接入与运维 |
 | [当前架构](docs/arch/architecture.md) | 包职责、模块边界与运行结构 |
 | [开发规范](docs/developer/development.md) | 本地开发、测试与模块创建 |
+| [HTTP API 契约](docs/developer/development.md#http-api) | REST 路径、版本、响应格式、协议例外与变更验收 |
 | [界面规范](docs/developer/ui-guidelines.md) | 品牌、共享主题与页面组件 |
 
 更多内容见[完整文档目录](docs/README.md)。
@@ -137,6 +138,8 @@ cd mothership
 欢迎通过 [Issue](https://github.com/yyquiet/mothership/issues) 分享使用场景、反馈问题，或提交 [Pull Request](https://github.com/yyquiet/mothership/pulls) 改进代码和文档。
 
 开始前请阅读[协作说明](AGENTS.md)和[开发规范](docs/developer/development.md)。每次改动围绕一个明确问题，补充必要的验证，并在 Pull Request 中说明改动内容与结果。
+
+涉及接口变更时，请按 [HTTP API 契约](docs/developer/development.md#http-api) 检查服务端和调用方，在 Pull Request 中说明兼容性影响和 `bun run check:api` 的结果。
 
 ## 许可证
 
