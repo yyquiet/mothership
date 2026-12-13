@@ -38,7 +38,7 @@ bun -e 'import {unpack} from "@mothership/console-sdk"; console.log(unpack(await
 ## 稳定键、入口与信任
 
 - `format:1` 表示清单格式，`key` 是稳定包键，`version` 是包版本，`sdk` 是宿主必须满足的 semver 范围。`requires` 可声明 pages、operations、knowledge.detail.tabs、directory、knowledge.policy、appearance、resources。声明键使用小写字母开头的小写字母、数字与短横线，最长 64 字符。相同类别不允许重名。换包键会产生不同安装 ID。
-- 只打包 `manifest.json` 和所需的 `server.mjs`、`web.mjs`。每个入口预先构建为独立 ESM 文件，不引入其他模块、自带 React 或依赖安装脚本。打包器生成确定性、无压缩 ZIP，最大 4 MiB。宿主重新校验字节、权限、图片和资源约束。请勿用其他工具重压。
+- 只打包 `manifest.json` 和所需的 `server.mjs`、`web.mjs`。每个入口预先构建为独立 ESM 文件，不引入其他模块、自带 React 或依赖安装脚本。打包器生成确定性、无压缩 ZIP，整个文件（含 ZIP 头）最大 64 MiB。打包超过 4 MiB 的扩展时，打包端 SDK 和控制台都需更新到支持 64 MiB 的构建。宿主重新校验字节、权限、图片和资源约束。请勿用其他工具重压。
 - `activate({installationId})` 只登记服务端处理器，返回 `{handlers,resources,dispose}` 中需要的部分。名称与声明一一对应。初始化不要写业务数据，清理函数应能重复调用。异步初始化和操作设有 10 秒期限，调用外部服务要传递 signal，限制目标与返回体。同步死循环不受异步超时保护。
 - 服务端代码具有宿主进程权限，页面具有登录用户的同源访问能力。SDK 提供调用约定，不能隔离恶意包。禁止在清单、浏览器、工具参数、日志或成员沙盒中放密钥。敏感字段通过管理操作写入。先在独立测试实例审查代码和依赖。
 

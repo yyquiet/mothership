@@ -35,7 +35,7 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 
 ## 验证和交付
 
-执行 `bun run ms-console-pack` 得到 `extension.zip` 与 SHA-256，包最大 4 MiB。可用 `import { unpack } from "@mothership/console-sdk"` 复读字节。检查清单、角色要求和实际入口一致，测试超时、非法输入、卸载清理及密钥不回传。宿主还会校验品牌、工具和权限。
+执行 `bun run ms-console-pack` 得到 `extension.zip` 与 SHA-256，完整 ZIP 最大 64 MiB。使用大包时确认打包端 SDK 和目标控制台均支持该上限。可用 `import { unpack } from "@mothership/console-sdk"` 复读字节。检查清单、角色要求和实际入口一致，测试超时、非法输入、卸载清理及密钥不回传。宿主还会校验品牌、工具和权限。
 
 在获授权的测试部署确认来源、摘要与权限后上传，重启控制层，分别用有权和无权账号核对菜单与直调。服务端代码与宿主同权限，页面同源。没有安装权限时交付包、摘要和验证步骤，说明未执行的环境测试。
 
