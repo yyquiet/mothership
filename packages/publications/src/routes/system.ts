@@ -23,6 +23,8 @@ export type SystemPublicationPresentation<Draft, Definition> = {
   presentVersion?: (definition: Definition) => unknown;
 };
 
+type PublicationStore<Draft, Definition> = ReturnType<typeof createSystemPublicationService<Draft, Definition>>;
+
 /** Exposes the shared administration protocol for one platform resource kind. */
 export function createSystemPublicationRoutes<Schema extends TSchema, Definition = Static<Schema>>(options:
   Pick<PublicationDependencies, "identity"> & SystemPublicationPresentation<Static<Schema>, Definition> & {
@@ -30,9 +32,11 @@ export function createSystemPublicationRoutes<Schema extends TSchema, Definition
     draftWrites?: boolean;
     /** Review-owned resources only expose grant, availability and version lifecycle writes. */
     reviewedOnly?: boolean;
-    store: ReturnType<typeof createSystemPublicationService<Static<Schema>, Definition>>;
+    /** A request-scoped store may bind domain filters to every read and write. */
+    store: PublicationStore<Static<Schema>, Definition> | ((request: Request) => PublicationStore<Static<Schema>, Definition>);
   }) {
   const { identity, kind, path, schema, store, presentDraft, presentVersion } = options;
+  const storeFor = (request: Request) => typeof store === "function" ? store(request) : store;
   const actor = async (request: Request) => {
     const current = await identity.actor(request.headers);
     if (!current) throw new PublicationError(401, "Sign in required");
@@ -51,7 +55,7 @@ export function createSystemPublicationRoutes<Schema extends TSchema, Definition
     return { id: result.id, ...("revision" in result && { revision: result.revision }) };
   };
   const get = async (request: Request, id: string) => {
-    const entry = await store.get(await actor(request), id);
+    const entry = await storeFor(request).get(await actor(request), id);
     if (!entry) throw new PublicationError(404, "Resource not found");
     return entry;
   };
@@ -61,34 +65,34 @@ export function createSystemPublicationRoutes<Schema extends TSchema, Definition
       if (options.reviewedOnly && code === "UNKNOWN") return status(503, { error: "Publication service unavailable" });
     });
   if (!options.reviewedOnly && options.draftWrites !== false) plugin
-    .post(path, async ({ request, body }) => mutate(request, current => store.create(current,
+    .post(path, async ({ request, body }) => mutate(request, current => storeFor(request).create(current,
       body as { key: string; name: string; definition: Static<Schema> }), show), { body: t.Object({ key, name, definition: schema }) })
-    .put(path + "/:id/draft", async ({ request, params: { id }, body }) => mutate(request, current => store.saveDraft(current, id,
+    .put(path + "/:id/draft", async ({ request, params: { id }, body }) => mutate(request, current => storeFor(request).saveDraft(current, id,
       body as { name: string; definition: Static<Schema>; revision: number }), show), { params, body: t.Object({ name, definition: schema, revision }) });
   plugin
-    .get(path, async ({ request }) => (await store.list(await actor(request))).map(show))
+    .get(path, async ({ request }) => (await storeFor(request).list(await actor(request))).map(show))
     .get(path + "/:id", async ({ request, params: { id } }) => show(await get(request, id)), { params });
   if (!options.reviewedOnly) plugin
-    .delete(path + "/:id", async ({ request, params: { id }, body }) => store.remove(await actor(request), id, body.revision), { params, body: revisionBody })
-    .delete(path + "/:id/draft", async ({ request, params: { id }, body }) => store.removeDraft(await actor(request), id, body.revision), { params, body: revisionBody })
-    .post(path + "/:id/publish", async ({ request, params: { id }, body }) => mutate(request, current => store.publishDraft(current, id, body.revision, body.notes), showVersion),
+    .delete(path + "/:id", async ({ request, params: { id }, body }) => storeFor(request).remove(await actor(request), id, body.revision), { params, body: revisionBody })
+    .delete(path + "/:id/draft", async ({ request, params: { id }, body }) => storeFor(request).removeDraft(await actor(request), id, body.revision), { params, body: revisionBody })
+    .post(path + "/:id/publish", async ({ request, params: { id }, body }) => mutate(request, current => storeFor(request).publishDraft(current, id, body.revision, body.notes), showVersion),
       { params, body: t.Object({ revision, notes: t.Optional(t.String({ maxLength: 2000 })) }) })
     .post(path + "/:id/versions/:versionId/copy-draft", async ({ request, params: { id, versionId }, body }) =>
-      mutate(request, current => store.copyVersionToDraft(current, id, versionId, body.revision), show), { params: versionParams, body: revisionBody });
+      mutate(request, current => storeFor(request).copyVersionToDraft(current, id, versionId, body.revision), show), { params: versionParams, body: revisionBody });
   if (kind === "agent" || kind === "plugin") plugin
     .post(path + "/:id/grant-check", async ({ request, params: { id }, body }) =>
-      store.grantCheck(await actor(request), id, body),
+      storeFor(request).grantCheck(await actor(request), id, body),
     { params, body: t.Object({ revision, organizationIds: t.Optional(organizationIds), userIds, restoredVersionId: t.Optional(uuid) }) });
   return plugin
     .patch(path + "/:id/organizations", async ({ request, params: { id }, body }) =>
-      mutate(request, current => store.setOrganizations(current, id, body.organizationIds, body.revision, body.userIds), show),
+      mutate(request, current => storeFor(request).setOrganizations(current, id, body.organizationIds, body.revision, body.userIds), show),
     { params, body: t.Object({ organizationIds, userIds, revision }) })
-    .patch(path + "/:id/enabled", async ({ request, params: { id }, body }) => mutate(request, current => store.setEnabled(current, id, body.enabled, body.revision), show),
+    .patch(path + "/:id/enabled", async ({ request, params: { id }, body }) => mutate(request, current => storeFor(request).setEnabled(current, id, body.enabled, body.revision), show),
       { params, body: t.Object({ enabled: t.Boolean(), revision }) })
     .get(path + "/:id/versions", async ({ request, params: { id } }) => (await get(request, id)).versions.map(showVersion), { params })
-    .get(path + "/:id/history", async ({ request, params: { id } }) => store.history(await actor(request), id), { params })
+    .get(path + "/:id/history", async ({ request, params: { id } }) => storeFor(request).history(await actor(request), id), { params })
     .delete(path + "/:id/versions/:versionId", async ({ request, params: { id, versionId }, body }) =>
-      mutate(request, current => store.withdraw(current, id, versionId, body.revision), showVersion), { params: versionParams, body: revisionBody })
+      mutate(request, current => storeFor(request).withdraw(current, id, versionId, body.revision), showVersion), { params: versionParams, body: revisionBody })
     .post(path + "/:id/versions/:versionId/restore", async ({ request, params: { id, versionId }, body }) =>
-      mutate(request, current => store.restore(current, id, versionId, body.revision), showVersion), { params: versionParams, body: revisionBody });
+      mutate(request, current => storeFor(request).restore(current, id, versionId, body.revision), showVersion), { params: versionParams, body: revisionBody });
 }

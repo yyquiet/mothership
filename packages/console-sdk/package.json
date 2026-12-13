@@ -1,6 +1,6 @@
 {
   "name": "@mothership/console-sdk",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "exports": { ".": "./src/index.ts", "./server": "./src/server.ts", "./web": "./src/web.ts" },
   "bin": { "ms-console-pack": "./src/pack.ts" },

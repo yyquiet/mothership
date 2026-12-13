@@ -24,6 +24,11 @@ export function configuration(secret: string, row: Row, manifest: Manifest) {
   }
   const visible = Object.entries(values).filter(([name]) => Object.hasOwn(manifest.config, name));
   return {
+    // Reinstallation must account for every retained field, including empty secrets.
+    validateRetained() {
+      if (Object.keys(values).some((name) => !Object.hasOwn(manifest.config, name)))
+        throw new ExtensionError(409, "保留配置与新版本不兼容，请提供包含原配置字段的版本");
+    },
     read: () => ({
       revision: row.configRevision,
       values: Object.fromEntries(visible.filter(([, v]) => v.kind === "string").map(([k, v]) => [k, v.value])),

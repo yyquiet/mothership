@@ -48,6 +48,7 @@ export async function assembleBusiness(
   objectStore: ObjectStore | null,
   BETTER_AUTH_SECRET: string,
   MOTHERSHIP_URL: string,
+  restart?: () => void,
 ) {
   const knowledgeSettings = knowledgeConfig();
   const knowledgeOidc = knowledgeOidcConfig(process.env, knowledgeSettings);
@@ -323,7 +324,7 @@ export async function assembleBusiness(
       if (knowledgeSettings) life.every(10_000, () => value.reconcile());
     },
   );
-  const extensions = await host.install(
+  const extensions: ReturnType<typeof createConsoleExtensions> = await host.install(
     "console-extensions",
     ["identity"],
     () =>
@@ -334,6 +335,16 @@ export async function assembleBusiness(
         origin: platformOrigin.origin,
         objectStore,
         safe: process.env.MOTHERSHIP_EXTENSIONS_SAFE_MODE === "true",
+        restart,
+        builtins: () => {
+          const modules = host.modules();
+          if (!modules.has("local")) modules.set("local", false);
+          return Array.from(modules, ([key, configured]) => ({
+            key, configured, conditional: ["local", "cloud", "knowledge-native"].includes(key),
+          }));
+        },
+        protocols: (id, connection) => extensionResources.protocols(id, connection),
+        impact: (actor, id) => extensionResources.impact(actor, id),
       }),
     async (value, life) => {
       life.close(value.close);
@@ -341,7 +352,7 @@ export async function assembleBusiness(
       life.mount(value.plugin);
     },
   );
-  const extensionResources = await host.install(
+  const extensionResources: ReturnType<typeof createExtensionResourcesModule> = await host.install(
     "extension-resources",
     ["console-extensions"],
     () =>
@@ -350,6 +361,10 @@ export async function assembleBusiness(
         identity,
         access,
         registry: extensions.registry,
+        dependencyReferences: (actor, ids, connection): Promise<ResourceReference[]> =>
+          agents.dependencyReferences(actor, ids, connection),
+        dependencyImpact: (actor, kind, ids, proposal): Promise<ResourceDependencyImpact[]> =>
+          agents.dependencyImpact(actor, kind, ids, proposal),
         authorizeAgent: (scope, agentVersionId, versionId): Promise<boolean> =>
           agents.canUseExtensionResource(scope, agentVersionId, versionId),
       }),

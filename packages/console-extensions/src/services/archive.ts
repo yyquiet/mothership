@@ -2,7 +2,7 @@ import { maxBytes, unpack } from "@mothership/console-sdk";
 import { permissionCatalog } from "@mothership/authorization";
 import { parseBrand } from "@mothership/ui/brand";
 import { resourceDeclarationSchema } from "@mothership/extension-resources";
-import type { ObjectStore } from "@mothership/oss";
+import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import { ExtensionError } from "../types";
 
 const path = (digest: string) => "console-extensions/" + digest + ".zip";
@@ -14,7 +14,9 @@ export function inspect(bytes: Uint8Array) {
     archive = unpack(bytes);
   } catch (error) {
     const message =
-      error instanceof Error && /^(SDK |缺少扩展点 |入口必须)/.test(error.message) ? error.message : "无效扩展包，请用对应 SDK 打包";
+      error instanceof Error && /^(SDK |缺少扩展点 |入口必须|导航)/.test(error.message)
+        ? error.message
+        : "无效扩展包，请用对应 SDK 打包";
     throw invalid(message);
   }
   const { manifest: m } = archive;
@@ -40,21 +42,46 @@ export async function readArchive(store: ObjectStore | null, digest: string) {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (offset + value.length > bytes.length) throw invalid("归档摘要不符");
       bytes.set(value, offset);
       offset += value.length;
     }
   } finally {
     await reader.cancel();
   }
-  if (offset !== metadata.size || new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== digest) throw invalid("归档摘要不符");
+  if (offset !== metadata.size || new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== digest)
+    throw invalid("归档摘要不符");
   return inspect(bytes);
 }
 
 /** A confirmation names the exact bytes previously inspected by the administrator. */
 export async function saveArchive(store: ObjectStore | null, bytes: Uint8Array, digest: string) {
   if (!store) throw new ExtensionError(503, "未配置对象存储");
-  if (inspect(bytes).digest !== digest) throw invalid("确认摘要不匹配");
+  if (new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== digest) throw invalid("确认摘要不匹配");
   await store.put(path(digest), bytes, { size: bytes.length, contentType: "application/zip" });
-  const { manifest } = await readArchive(store, digest);
-  return { manifest, digest };
+  await readArchive(store, digest);
+}
+
+/** Only a confirmed missing or corrupt ZIP may be replaced. Leave existing archives alone on storage outages. */
+export async function verifyOrRepairArchive(store: ObjectStore | null, bytes: Uint8Array, digest: string) {
+  try {
+    await readArchive(store, digest);
+  } catch (error) {
+    if (
+      (error instanceof ObjectStoreError && error.code === "missing") ||
+      (error instanceof ExtensionError && error.status === 422)
+    ) {
+      await saveArchive(store, bytes, digest).catch(() => {
+        throw new ExtensionError(503, "恢复扩展包失败，请检查对象存储");
+      });
+      return;
+    }
+    throw new ExtensionError(503, "验证已有扩展包失败，请检查对象存储");
+  }
+}
+
+/** ObjectStore deletion is idempotent, including a retry after an interrupted cleanup. */
+export async function removeArchive(store: ObjectStore | null, digest: string) {
+  if (!store) throw new ExtensionError(503, "未配置对象存储");
+  await store.delete(path(digest));
 }

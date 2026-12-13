@@ -3,7 +3,7 @@ import { valid, satisfies } from "semver";
 import { strToU8, zipSync, unzipSync } from "fflate";
 
 /** Version tested by the runtime before importing code. */
-export const sdkVersion = "1.0.0";
+export const sdkVersion = "1.1.0";
 /** Named optional extension points, independent of the distribution version. */
 export const points = [
   "knowledge.detail.tabs",
@@ -29,6 +29,26 @@ const permissions = z
   .default([]);
 const view = z.strictObject({ key, title: label, requires: permissions });
 const fields = z.record(field, z.enum(["string", "number", "boolean"]));
+const icon = z.enum([
+  "TeamOutlined",
+  "ApartmentOutlined",
+  "CloudServerOutlined",
+  "ApiOutlined",
+  "ReadOutlined",
+  "LinkOutlined",
+  "RobotOutlined",
+  "FolderOutlined",
+  "ArrowUpOutlined",
+  "UserOutlined",
+  "LineChartOutlined",
+  "FileTextOutlined",
+  "AppstoreOutlined",
+  "BlockOutlined",
+  "SettingOutlined",
+  "SafetyOutlined",
+]);
+const ordering = { order: z.int().optional(), icon: icon.optional() };
+const navigation = { ...ordering, group: key.nullable().optional() };
 const schema = z.strictObject({
   format: z.literal(1),
   key,
@@ -41,10 +61,17 @@ const schema = z.strictObject({
   requires: z.array(label).max(32).default([]),
   config: z.record(field, z.enum(["string", "secret"])).default({}),
   operations: z
-    .array(z.strictObject({ key, method: z.enum(["GET", "PUT"]), requires: permissions, input: fields.default({}), output: fields }))
+    .array(
+      z.strictObject({ key, method: z.enum(["GET", "PUT"]), requires: permissions, input: fields.default({}), output: fields }),
+    )
     .max(64)
     .default([]),
-  pages: z.array(view).max(32).default([]),
+  // Omit absent fields entirely: re-encoding an older archive must preserve its digest.
+  groups: z
+    .array(z.strictObject({ key, title: label, ...ordering }))
+    .max(32)
+    .optional(),
+  pages: z.array(view.extend(navigation)).max(32).default([]),
   slots: z
     .array(view.extend({ at: z.literal("knowledge.detail.tabs") }))
     .max(16)
@@ -69,6 +96,8 @@ const schema = z.strictObject({
       z.strictObject({
         key,
         title: label,
+        ...navigation,
+        pageKey: key.optional(),
         protocol: z.int().positive(),
         fields: z.record(field, label),
         inputs: z.record(field, label),
@@ -84,10 +113,46 @@ export type Manifest = z.infer<typeof schema>;
 /** Archives are deliberately small, single-file bundles per runtime. */
 export const maxBytes = 4 * 1024 * 1024;
 
+/** Check the complete desired set so a shared group never depends on installation order. */
+export function validateGroupSet(manifests: readonly Manifest[]) {
+  const shared = new Map<string, { owner: string; group: NonNullable<Manifest["groups"]>[number] }>();
+  for (const m of manifests) {
+    const local = new Set(["organization", "resources", "extensions"]);
+    for (const group of m.groups ?? []) {
+      if (local.has(group.key)) throw Error("导航分组重复或使用内置标识 " + group.key);
+      local.add(group.key);
+      const other = shared.get(group.key);
+      for (const field of ["title", "order", "icon"] as const) {
+        if (other && other.group[field] !== group[field])
+          throw Error(
+            `导航分组 ${group.key} 的 ${field} 冲突（${other.owner} = ${other.group[field] ?? "未指定"}，${m.key} = ${group[field] ?? "未指定"}）`,
+          );
+      }
+      shared.set(group.key, { owner: m.key, group });
+    }
+    const bound = new Set<string>();
+    for (const entry of [...m.pages, ...m.resources]) {
+      if (entry.group != null && !local.has(entry.group)) throw Error("导航分组未声明 " + entry.group);
+    }
+    for (const { pageKey } of m.resources) {
+      if (!pageKey) continue;
+      if (bound.has(pageKey) || !m.pages.some((p) => p.key === pageKey)) throw Error("导航资源页面未声明或被重复绑定 " + pageKey);
+      bound.add(pageKey);
+    }
+  }
+}
+
 /** Build deterministic stored ZIPs, with no dependency installation or extraction step. */
 export function pack(input: unknown, server?: string, web?: string) {
   const m = schema.parse(input);
-  if (!satisfies(sdkVersion, m.sdk)) throw Error(`SDK ` + m.sdk + " 与当前 " + sdkVersion + " 不兼容");
+  validateGroupSet([m]);
+  const usesNavigation =
+    m.groups !== undefined ||
+    [...m.pages, ...m.resources].some(
+      (e) => e.group !== undefined || e.order !== undefined || e.icon !== undefined || "pageKey" in e,
+    );
+  if (!satisfies(sdkVersion, m.sdk) && (usesNavigation || !satisfies("1.0.0", m.sdk)))
+    throw Error(`SDK ` + m.sdk + " 与当前 " + sdkVersion + " 不兼容");
   for (const point of m.requires) if (!points.some((p) => p === point)) throw Error("缺少扩展点 " + point);
   for (const group of [m.pages, m.slots, m.operations, m.resources]) {
     if (new Set(group.map((item) => item.key)).size !== group.length) throw Error("声明键重复");

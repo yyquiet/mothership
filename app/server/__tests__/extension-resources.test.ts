@@ -1,4 +1,5 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { syncAuthorization } from "@mothership/authorization";
 import { createAgentsModule } from "@mothership/agents";
 import { createDshIntegration, createDshResourceViewer } from "@mothership/dsh-integration";
 import { dshExtensionResourcesHeader, dshResourceViewerPath } from "@mothership/dsh-integration/contracts";
@@ -9,11 +10,17 @@ import { catalogFixture } from "./plugin-catalog-fixture";
 import { createSystemPublications } from "@mothership/publications";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
+import { temporaryDatabase } from "./temporary-database";
 import { enterpriseFixture } from "./enterprise-fixture";
 
 const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;
-const database = url && openDatabase(url);
-afterAll(() => database ? database.client.end() : undefined);
+const admin = url && openDatabase(url);
+let database: Awaited<ReturnType<typeof temporaryDatabase>> | undefined;
+beforeAll(async () => { if (url && admin) database = await temporaryDatabase(url, admin.client); });
+afterAll(async () => {
+  await database?.[Symbol.asyncDispose]();
+  if (admin) await admin.client.end();
+});
 
 const headers = { [dshExtensionResourcesHeader]: "1" };
 const root = "/api/extension-resources";
@@ -21,7 +28,7 @@ const root = "/api/extension-resources";
 async function setup(catalog?: Awaited<ReturnType<typeof catalogFixture>>) {
   if (!database) throw new Error("Test database required");
   const { db } = catalog ?? database;
-  const { identity, scope, request, cookie, signInMember } = catalog ?? await enterpriseFixture(db);
+  const { identity, scope, request, cookie, signInMember, actor: publisher } = catalog ?? await enterpriseFixture(db);
   const member = await signInMember();
   const actor = (await identity.actor(new Headers({ cookie: member })))!;
   const installationId = crypto.randomUUID();
@@ -34,7 +41,10 @@ async function setup(catalog?: Awaited<ReturnType<typeof catalogFixture>>) {
   const skills = createSystemPublications<object>({ db, identity, kind: "skill" });
   const mcp = createSystemPublications<object>({ db, identity, kind: "mcp" });
   let agents: ReturnType<typeof createAgentsModule>;
-  const extensionResources = createExtensionResourcesModule({ db, identity, access, registry: async () => registered,
+  const extensionResources = createExtensionResourcesModule({ db, identity, access,
+    registry: async (_, viewer) => registered.filter(row => !viewer || row.pageKey !== "private"),
+    dependencyReferences: (...args) => agents.dependencyReferences(...args),
+    dependencyImpact: (...args) => agents.dependencyImpact(...args),
     authorizeAgent: (...args) => agents.canUseExtensionResource(...args) });
   agents = createAgentsModule({ db, identity, skills, mcp, extensionResources });
   const choices = new Map<string, { enabled: boolean; revision: number }>();
@@ -75,10 +85,12 @@ async function setup(catalog?: Awaited<ReturnType<typeof catalogFixture>>) {
     return version;
   }
   return { api, grant, create, publish, manifest, view, rpc, choices, agent, agents, registered, report, definition,
+    publisher, extensionResources, actor,
+    asMember: (path: string, body?: object, method?: string) => request(app, path, { cookie: member, body, method }),
     memberRead: () => request(app, "/api/extension-resource-types", { cookie: member }) };
 }
 
-test.skipIf(!database)("extension resources pin the exact template per Agent and gate discovery, direct forms and legacy clients", async () => {
+test.skipIf(!url)("extension resources pin the exact template per Agent and gate discovery, direct forms and legacy clients", async () => {
   const f = await setup();
   expect((await f.memberRead()).status).toBe(403);
   expect((await f.api("/api/extension-resource-types")).map((row: { type: string }) => row.type)).toEqual(["acme.report", "acme.summary"]);
@@ -138,7 +150,7 @@ test.skipIf(!database)("extension resources pin the exact template per Agent and
   expect(JSON.stringify(await f.manifest())).not.toContain(agent.id);
 });
 
-test.skipIf(!database)("the final DSH plugin snapshot includes indirectly selected extension resources", async () => {
+test.skipIf(!url)("the final DSH plugin snapshot includes indirectly selected extension resources", async () => {
   await using catalog = await catalogFixture();
   const f = await setup(catalog);
   const { id } = await f.create();
@@ -175,7 +187,7 @@ test.skipIf(!database)("the final DSH plugin snapshot includes indirectly select
   expect(await read()).toEqual([]);
 }, 30000);
 
-test.skipIf(!database)("ownership, protocol changes, disabled registrations, revocations and late results fail closed", async () => {
+test.skipIf(!url)("ownership, protocol changes, disabled registrations, revocations and late results fail closed", async () => {
   const f = await setup();
   const { id } = await f.create();
   const path = root + "/" + id;
@@ -199,8 +211,10 @@ test.skipIf(!database)("ownership, protocol changes, disabled registrations, rev
     expect((await f.rpc(version.id, agent.id)).status).toBe(403);
     expect((await f.api(path)).versions[0].definition.available).toBe(false);
   }
+  const revision = (await f.api(path)).revision;
   f.registered.shift();
-  await f.api(path + "/publish", { revision: (await f.api(path)).revision }, "POST", 409);
+  await f.api(path, undefined, "GET", 404);
+  await f.api(path + "/publish", { revision }, "POST", 409);
   expect((await f.view(detail)).status).toBe(404);
   expect((await f.rpc(version.id)).status).toBe(403);
   f.registered.unshift(f.report);
@@ -217,4 +231,113 @@ test.skipIf(!database)("ownership, protocol changes, disabled registrations, rev
   expect(result).toHaveProperty("error");
   expect(JSON.stringify(result)).not.toContain("must-not-leak");
   expect((await f.rpc(version.id)).status).toBe(403);
+});
+
+test.skipIf(!url)("type pages bind reads and all mutations to the authorized installation and observed generation", async () => {
+  const f = await setup();
+  Object.assign(f.report, { group: null, icon: "FileOutlined", order: 40 });
+  const { installationId } = f.report;
+  const query = "?type=acme.report&installationId=" + installationId + "&generation=one";
+  const entry = await f.api(root + query, { name: "报表", key: crypto.randomUUID(), definition: f.definition("private") }, "POST", 201);
+  expect(entry).toMatchObject({ organizationIds: [], draft: { definition: { type: "acme.report" } } });
+  expect(entry.draft.definition).not.toHaveProperty("group");
+  const type = (await f.api("/api/extension-resource-types"))[0];
+  expect(type).toMatchObject({ group: null, icon: "FileOutlined", order: 40 });
+  expect(type).not.toHaveProperty("run");
+  const path = root + "/" + entry.id;
+  const version = await f.publish(path);
+  const other = await f.create("acme.summary");
+  const wrong = root + "/" + other.id;
+  const revision = (await f.api(path + query)).revision;
+  expect((await f.api(root + query)).map((row: { id: string }) => row.id)).toEqual([entry.id]);
+  expect((await f.api(root + "?type=acme.summary")).map((row: { id: string }) => row.id)).toEqual([other.id]);
+  await f.api(root + "?type=acme.report&type=acme.summary", undefined, "GET", 422);
+  await f.api(root + "?type=undefined", undefined, "GET", 422);
+  await f.api(root + query.replace(installationId, crypto.randomUUID()), undefined, "GET", 404);
+  await f.api(root + query, { name: "摘要", key: crypto.randomUUID(), definition: f.definition("wrong", "acme.summary") }, "POST", 422);
+  for (const suffix of ["", "/versions", "/history", "/references"]) await f.api(wrong + suffix + query, undefined, "GET", 404);
+  await f.api(wrong + "/publish" + query, { revision: other.revision }, "POST", 404);
+  await f.api(wrong + "/organizations" + query, { revision: other.revision, organizationIds: null }, "PATCH", 404);
+  await f.api(wrong + "/enabled" + query, { revision: other.revision, enabled: false }, "PATCH", 404);
+  await f.api(wrong + "/draft" + query, { revision: other.revision }, "DELETE", 404);
+  await f.api(wrong + query, { revision: other.revision }, "DELETE", 404);
+  await f.api(path + "/versions/" + version.id + "?type=acme.summary", { revision }, "DELETE", 404);
+  expect((await f.api(wrong)).revision).toBe(other.revision);
+  f.report.generation = "two";
+  await f.api(root + query, undefined, "GET", 409);
+  await f.api(path + "/enabled" + query, { revision, enabled: false }, "PATCH", 409);
+  f.report.pageKey = "private";
+  expect((await f.api("/api/extension-resource-types")).map((row: { type: string }) => row.type)).toEqual(["acme.summary"]);
+  expect(JSON.stringify(await f.api(root))).not.toContain(entry.id);
+  for (const suffix of ["", "/versions", "/history", "/references"]) await f.api(path + suffix, undefined, "GET", 404);
+  await f.api(path + "/enabled", { revision, enabled: false }, "PATCH", 409);
+  await f.api(path + "/organizations", { revision, organizationIds: null }, "PATCH", 409);
+  await f.api(path + "/versions/" + version.id, { revision }, "DELETE", 409);
+  await f.api(path + "/enabled?type=acme.report", { revision, enabled: false }, "PATCH", 404);
+  f.report.pageKey = undefined;
+  expect((await f.api(path)).revision).toBe(revision);
+});
+
+test.skipIf(!url)("installation impact and exact Agent pins survive deactivation without reading template contents", async () => {
+  const f = await setup();
+  const { id } = await f.create();
+  const path = root + "/" + id;
+  const version = await f.publish(path);
+  expect((await f.api(path)).organizationIds).toEqual([]);
+  const agent = await f.agent([id]);
+  await f.grant(path);
+  const { revision } = await f.api(path);
+  const refs = await f.api(path + "/references?type=acme.report");
+  expect(refs).toMatchObject([{ agentVersionId: agent.id, dependencyVersionIds: [version.id] }]);
+  expect(await f.api(path + "/impact?type=acme.report", { revision, userIds: [], organizationIds: [] }))
+    .toMatchObject([{ agentVersionId: agent.id, dependencyVersionIds: [version.id], reason: "organization" }]);
+  await f.api(path + "/impact?type=acme.report", { revision: revision - 1 }, "POST", 409);
+  await f.api(path + "/impact?type=acme.report", { revision, withdrawnVersionId: crypto.randomUUID() }, "POST", 404);
+  await f.api(path + "/versions/" + version.id, { revision }, "DELETE");
+  f.report.protocol = 2;
+  await f.api(path + "/draft", { name: "新版", revision: (await f.api(path)).revision, definition: f.definition("secret") }, "PUT");
+  f.registered.length = 0;
+  const { installationId } = f.report;
+  const impact = await f.extensionResources.impact(f.publisher, installationId);
+  expect(impact).toMatchObject({ resources: 1, versions: 1, grants: 1, references: 1, referenceLabels: ["报表 Agent · v1"] });
+  expect(JSON.stringify(impact)).not.toMatch(/private|secret/);
+  expect(await f.extensionResources.impact(f.actor, installationId)).toMatchObject({ resources: null, references: null });
+  expect(await f.extensionResources.impact({ ...f.publisher, permissions: { "extensionResource.read": "all" } }, installationId))
+    .toMatchObject({ resources: 1, references: null });
+  const protocols = await f.extensionResources.protocols(installationId);
+  expect(protocols.map(row => row.protocol).sort()).toEqual([1, 2]);
+  expect(JSON.stringify(protocols)).not.toMatch(/private|secret/);
+  expect(await f.extensionResources.protocols(crypto.randomUUID())).toEqual([]);
+});
+
+test.skipIf(!url)("grant-only operators may look up recipients and adjust policy without seeing template contents", async () => {
+  await using catalog = await catalogFixture();
+  const f = await setup(catalog);
+  const { id, revision } = await f.create();
+  const path = root + "/" + id;
+  const query = "?type=acme.report";
+  const roles = [
+    { key: "platform_admin", name: "系统管理员", scope: "platform", permissions: [{ key: "*", scope: "all" }] },
+    ...["member", "admin"].map(key => ({ key, name: key, scope: "organization", permissions: [{ key: "workspace.read", scope: "organization" }] })),
+    { key: "grant", name: "资源授权", scope: "platform", permissions: [{ key: "extensionResource.grant", scope: "all" }] },
+  ];
+  await syncAuthorization(catalog.db, { roles });
+  const lookup = () => f.asMember("/api/grant-subjects");
+  expect((await lookup()).status).toBe(403);
+  const assign = (role: string | null) => f.api("/api/users/" + f.actor.userId, { role }, "PATCH");
+  await assign("grant");
+  const subjects = (await (await lookup()).json()).data;
+  expect(Object.keys(subjects.users[0]).sort()).toEqual(["active", "email", "id", "name"]);
+  for (const target of ["/api/users", "/api/extension-resource-types", root + query, path + query, path + "/references" + query])
+    expect((await f.asMember(target)).status).toBe(403);
+  const grant = (revision: number) => f.asMember(path + "/organizations" + query, {
+    revision, organizationIds: [], userIds: [f.actor.userId],
+  }, "PATCH");
+  const response = await grant(revision);
+  expect((await response.json()).data).toEqual({ id, revision: revision + 1 });
+  expect((await f.api(path)).currentVersionId).toBeNull();
+  expect((await f.asMember(path + "/publish" + query, { revision: revision + 1 })).status).toBe(403);
+  await assign(null);
+  expect((await lookup()).status).toBe(403);
+  expect((await grant(revision + 1)).status).toBe(403);
 });

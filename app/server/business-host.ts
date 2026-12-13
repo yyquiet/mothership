@@ -16,6 +16,7 @@ export function businessHost() {
   const workers: (() => Stop)[] = [];
   const fibers = new Map<string, Stop>();
   const failures: unknown[] = [];
+  const loaded = new Map<string, boolean>();
   let stopped: Promise<void> | undefined;
   let started = false;
   const service = (key: string) => "mothership." + key;
@@ -86,6 +87,7 @@ export function businessHost() {
     }
     routes.push(...pending);
     workers.push(...jobs);
+    loaded.set(name, ready.value != null);
     fibers.set(name, () => fiber.dispose());
     return ready.value;
   }
@@ -98,6 +100,7 @@ export function businessHost() {
   }
   return {
     routes,
+    modules: () => new Map(loaded),
     install,
     start() {
       if (started || stopped) throw Error("Host already started or closed");

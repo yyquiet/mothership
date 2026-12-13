@@ -1,157 +1,178 @@
-import { useState } from "react";
-import { Alert, Button, Descriptions, Empty, Form, Input, Modal, Select, Space, Table, Tabs, Tag, Typography } from "antd";
+import { useEffect, useState } from "react";
+import { Alert, Button, Empty, Form, Input, Modal, Space, Spin, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PageHeader, WorkDrawer, usePermissions, type BrowserApi } from "@mothership/ui";
-import { OrganizationGrantDrawer, OrganizationScope, PublicationSummary, ResourceHistory, SystemResourceDrawer } from "@mothership/publications/web";
-import { systemResourceKeyPattern, type SystemResourceEntry } from "@mothership/publications/contracts";
-import type { ResourceDefinition, ResourceType } from "../contracts";
+import { DependencyImpactList, OrganizationGrantDrawer, OrganizationScope, PublicationSummary } from "@mothership/publications/web";
+import { systemResourceKeyPattern, type ResourceImpactProposal } from "@mothership/publications/contracts";
+import type { ResourceType } from "../contracts";
+import { ResourceDetails } from "./detail";
+import { current, path, readImpact, resourceApi, typePath, type Entry } from "./resource";
 
-const path = "/api/extension-resources";
-const typePath = "/api/extension-resource-types";
-type Entry = SystemResourceEntry<ResourceDefinition, ResourceDefinition & { available: boolean }>;
-type Editor = { entry?: Entry; types: ResourceType[] };
-type Confirmation = { entry: Entry; action: string; method: string; target: string; enabled?: boolean; warning?: string };
+type Confirmation = {
+  entry: Entry; action: string; method: "POST" | "DELETE" | "PATCH"; target: string;
+  enabled?: boolean; warning?: string; proposal?: ResourceImpactProposal;
+};
 
-function current(entry: Entry) {
-  return entry.versions.find(version => version.id === entry.currentVersionId);
-}
-
-function definition(entry: Entry) {
-  return entry.draft?.definition ?? current(entry)!.definition;
-}
-
-function Details({ value }: { value: ResourceDefinition }) {
-  return <Descriptions size="small" column={1} items={[
-    { key: "type", label: "资源类型", children: value.title + " · " + value.type },
-    { key: "tool", label: "只读工具", children: value.tool + " · 协议 " + value.protocol },
-    { key: "description", label: "用途", children: value.description },
-    ...Object.entries(value.fields).map(([key, label]) => ({ key: "field." + key, label,
-      children: <pre className="ms-version">{value.values[key]}</pre> })),
-  ]}/>;
-}
-
-function EditorDrawer({ entry, types, api, onClose, onSaved }: Editor & { api: BrowserApi; onClose(): void; onSaved(entry: Entry): void }) {
-  type Fields = { name: string; key: string; type: string; values: Record<string, string> };
+function EditorDrawer({ entry, type, api, onClose, onSaved }: {
+  entry?: Entry; type: ResourceType; api: BrowserApi; onClose(): void; onSaved(entry: Entry): void;
+}) {
+  type Fields = { name: string; key: string; values: Record<string, string> };
   const [form] = Form.useForm<Fields>();
-  const initial = entry && definition(entry);
-  const selected = Form.useWatch("type", form) ?? initial?.type ?? types[0]?.type;
-  const type = types.find(row => row.type === selected && (!initial || row.installationId === initial.installationId));
+  const initial = entry && (entry.draft ?? current(entry));
   const save = useMutation({
-    mutationFn: async ({ name, key, values }: Fields) => {
-      if (!type) throw new Error("未找到启用的扩展类型");
+    mutationFn: ({ name, key, values }: Fields) => {
       const definition = { type: type.type, installationId: type.installationId, generation: type.generation, values: values ?? {} };
       return entry ? api<Entry>(path + "/" + entry.id + "/draft", "PUT", { name, revision: entry.revision, definition })
         : api<Entry>(path, "POST", { key, name, definition });
     },
     onSuccess: onSaved,
   });
-  return <WorkDrawer open title={entry ? "编辑扩展资源" : "新建扩展资源"} onClose={onClose}
-    onSubmit={() => form.submit()} submitting={save.isPending} submitButtonProps={{ disabled: !type }} submitText="保存草稿">
+  return <WorkDrawer open title={(entry ? "编辑" : "新建") + type.title} onClose={onClose}
+    onSubmit={() => form.submit()} submitting={save.isPending} submitText="保存草稿">
     {save.error && <Alert type="error" showIcon title={save.error.message}/>}
     <Form<Fields> layout="vertical" form={form} disabled={save.isPending} onFinish={values => save.mutate(values)}
-      initialValues={{ name: entry?.draft?.name ?? entry?.name, key: entry?.key, type: initial?.type ?? types[0]?.type, values: initial?.values }}>
-      <Form.Item name="type" label="资源类型" rules={[{ required: true }]}>
-        <Select disabled={!!entry} options={types.map(row => ({ value: row.type, label: row.title + " · " + row.type }))}/>
-      </Form.Item>
+      initialValues={{ name: initial?.name, key: entry?.key, values: initial?.definition.values }}>
       <Form.Item name="name" label="名称" rules={[{ required: true, whitespace: true, max: 120 }]}><Input/></Form.Item>
       <Form.Item name="key" label="资源标识" extra="创建后固定" rules={[{ required: true, pattern: new RegExp(systemResourceKeyPattern),
         message: "输入 1–64 位小写字母、数字、下划线或连字符，首位为字母或数字" }]}><Input readOnly={!!entry}/></Form.Item>
-      {type && <Typography.Paragraph type="secondary">{type.description}</Typography.Paragraph>}
-      {Object.entries(type?.fields ?? {}).map(([field, label]) =>
-        <Form.Item key={selected + "." + field} name={["values", field]} label={label} preserve={false}
-          rules={[{ required: true, whitespace: true, max: 8192 }]}><Input.TextArea autoSize={{ minRows: 3, maxRows: 10 }}/></Form.Item>)}
+      {Object.entries(type.fields).map(([field, label]) =>
+        <Form.Item key={field} name={["values", field]} label={label} rules={[{ required: true, whitespace: true, max: 8192 }]}>
+          <Input.TextArea autoSize={{ minRows: 3, maxRows: 10 }}/>
+        </Form.Item>)}
+      <Typography.Text type="secondary">{entry?.currentVersionId ? "保存草稿不会更改当前发布版。" : "发布后仍需单独授予使用权限。"}</Typography.Text>
     </Form>
   </WorkDrawer>;
 }
 
-/** Manages registered resources using platform-owned drafts, immutable versions and grants. */
-export function ExtensionResourcesPage({ api }: { api: BrowserApi }) {
+function ConfirmAction({ api, type, request, onClose, refresh }: {
+  api: BrowserApi; type: ResourceType; request: Confirmation; onClose(): void; refresh(): Promise<void>;
+}) {
+  const { entry, action, method, target, enabled, warning, proposal } = request;
+  const canRead = !!usePermissions()["agent.read"];
+  const impact = useQuery({
+    queryKey: [path, entry.id, "impact", entry.revision, proposal], enabled: canRead && !!proposal, staleTime: 0,
+    queryFn: () => readImpact(api, entry, proposal!),
+  });
+  const write = useMutation({
+    mutationFn: () => api(path + "/" + entry.id + target, method, { revision: entry.revision, enabled }),
+    onSuccess: () => { onClose(); return refresh(); },
+    onError: refresh,
+  });
+  return <Modal open title={action + " · " + (target === "/publish" ? entry.draft?.name : entry.name)}
+    confirmLoading={write.isPending} okText={action} cancelText="取消" cancelButtonProps={{ disabled: write.isPending }}
+    okButtonProps={{ danger: !!proposal, disabled: impact.isFetching || impact.isError }}
+    onOk={() => write.mutate()} onCancel={() => { if (!write.isPending) onClose(); }}>
+    <Space orientation="vertical" className="ms-full-width">
+      {warning ?? <PublicationSummary api={api} organizationIds={entry.organizationIds}
+        userIds={entry.userIds} enabled={entry.enabled} checks={type.title}/>}
+      {proposal && !canRead && <Typography.Text type="secondary">没有 Agent 读取权限，无法列出受影响的引用。</Typography.Text>}
+      {impact.isFetching && <Spin/>}
+      {impact.error && <Alert type="error" showIcon title={impact.error.message}
+        action={<Button onClick={() => void impact.refetch()}>重试</Button>}/>}
+      {impact.data && <DependencyImpactList api={api} impacts={impact.data}/>}
+      {write.error && <Alert type="error" showIcon title={write.error.message}/>}
+    </Space>
+  </Modal>;
+}
+
+function TypePage({ api, type }: { api: BrowserApi; type: ResourceType }) {
   const client = useQueryClient();
   const permissions = usePermissions();
-  const entries = useQuery({ queryKey: [path], queryFn: ({ signal }) => api<Entry[]>(path, "GET", undefined, signal) });
-  const catalog = useQuery({ queryKey: [typePath], queryFn: ({ signal }) => api<ResourceType[]>(typePath, "GET", undefined, signal) });
-  const types = catalog.data ?? [];
+  const entries = useQuery({ queryKey: [path, type.type, type.installationId, type.generation], retry: false,
+    queryFn: ({ signal }) => api<Entry[]>(path, "GET", undefined, signal) });
+  const [search, setSearch] = useState("");
   const [view, setView] = useState<string>();
-  const [editing, setEditing] = useState<Editor>();
+  const [editing, setEditing] = useState<true | Entry>();
   const [grant, setGrant] = useState<Entry>();
   const [confirm, setConfirm] = useState<Confirmation>();
-  const selected = entries.data?.find(row => row.id === view);
+  const rows = entries.error ? [] : entries.data ?? [];
+  const selected = rows.find(row => row.id === view);
+  const filter = search.trim().toLocaleLowerCase();
+  const visible = rows.filter(row => [row.name, row.key, row.draft?.name].some(value => value?.toLocaleLowerCase().includes(filter)));
   const refresh = () => client.invalidateQueries({ queryKey: [path] });
-  const write = useMutation({
-    mutationFn: ({ entry, target, method, enabled }: Confirmation) =>
-      api(path + "/" + entry.id + target, method, { revision: entry.revision, enabled }),
-    onSuccess: () => { setConfirm(undefined); return refresh(); },
-    onError: () => refresh(),
-  });
-  const registered = (entry: Entry) => types.some(type =>
-    type.type === definition(entry).type && type.installationId === definition(entry).installationId);
   function actions(entry: Entry) {
     return <>
-      {permissions["extensionResource.write"] && <Button type="link" disabled={!registered(entry)}
-        onClick={() => setEditing({ entry, types })}>编辑</Button>}
-      {permissions["extensionResource.publish"] && entry.draft && <Button type="link" disabled={!registered(entry)}
-        onClick={() => setConfirm({ entry, target: "/publish", method: "POST", action: "发布草稿" })}>发布</Button>}
+      {permissions["extensionResource.write"] && <Button type="link" onClick={() => setEditing(entry)}>编辑</Button>}
       {permissions["extensionResource.grant"] && <Button type="link" onClick={() => setGrant(entry)}>授权</Button>}
       {permissions["extensionResource.enable"] && <Button type="link" danger={entry.enabled}
         onClick={() => setConfirm({ entry, target: "/enabled", method: "PATCH", enabled: !entry.enabled,
-          action: entry.enabled ? "停用" : "启用", warning: entry.enabled ? "所有版本及引用它们的 Agent 将不可用。" : "原授权范围内的成员将恢复访问。" })}>
+          proposal: entry.enabled ? { enabled: false } : undefined, action: entry.enabled ? "停用" : "启用",
+          warning: entry.enabled ? "所有版本及引用它们的 Agent 将暂停使用。" : "启用后仍需有效版本和使用授权。" })}>
         {entry.enabled ? "停用" : "启用"}</Button>}
     </>;
   }
-  const error = entries.error ?? catalog.error;
   return <section className="ms-page">
-    <PageHeader title="扩展资源" description="发布扩展提供的只读工具。授权后，成员可以在工作台直接使用，也可以通过 Agent 调用。"
-      extra={permissions["extensionResource.write"] && <Button type="primary" disabled={!types.length} onClick={() => setEditing({ types })}>新建扩展资源</Button>}/>
-    {error ? <Alert type="error" showIcon title={error.message} action={<Button onClick={() => {
-      void entries.refetch(); void catalog.refetch();
-    }}>重试</Button>}/> : catalog.isSuccess && !types.length &&
-      <Alert type="info" showIcon title="暂无可用的扩展类型" description="请启用提供资源类型的控制台扩展。已保存的资源和授权将保留。"/>}
-    <Table<Entry> rowKey="id" loading={entries.isPending} scroll={{ x: 940 }} dataSource={entries.data}
-      locale={{ emptyText: <Empty description="暂无扩展资源"/> }} columns={[
-        { title: "名称 / 标识", render: (_, entry) => <><Button type="link" onClick={() => setView(entry.id)}>{entry.name}</Button>
-          <div className="ms-cell-note">{entry.key}</div></> },
-        { title: "类型", render: (_, entry) => definition(entry).title },
-        { title: "使用授权", render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
-        { title: "版本与状态", render: (_, entry) => <Space wrap>
-          {entry.draft && <Tag color="warning">草稿</Tag>}
-          {entry.currentVersionId && <Tag>v{current(entry)?.number}</Tag>}
-          {current(entry)?.withdrawnAt && <Tag color="warning">已撤回</Tag>}
-          {!entry.enabled && <Tag color="warning">已停用</Tag>}
-          {(!registered(entry) || current(entry)?.definition.available === false) && <Tag color="error">扩展不可用或不兼容</Tag>}
+    <PageHeader title={type.title} description="工作台使用当前发布版，Agent 保留固定版本。"
+      extra={permissions["extensionResource.write"] && <Button type="primary" disabled={!entries.isSuccess} onClick={() => setEditing(true)}>新建{type.title}</Button>}/>
+    <div className="ms-toolbar">
+      <Input aria-label={"搜索" + type.title} placeholder="搜索名称、标识" allowClear value={search} style={{ maxWidth: 340 }}
+        onChange={event => setSearch(event.target.value)}/>
+      <Typography.Text type="secondary">新资源默认无授权，发布和授权分别管理。</Typography.Text>
+    </div>
+    {entries.error && <Alert type="error" showIcon title={entries.error.message} action={<Button onClick={() => {
+      void client.invalidateQueries({ queryKey: [typePath] });
+      void entries.refetch();
+    }}>重试</Button>}/>}
+    <Table<Entry> rowKey="id" loading={entries.isPending} scroll={{ x: 820 }} dataSource={visible} pagination={{ hideOnSinglePage: true }}
+      locale={{ emptyText: entries.error ? "列表读取失败" : filter ? "没有匹配的" + type.title : "暂无" + type.title }} columns={[
+        { title: "名称 / 标识", render: (_, entry) => <>
+          <Button type="link" style={{ whiteSpace: "normal", overflowWrap: "anywhere", height: "auto" }}
+            onClick={() => setView(entry.id)}>{entry.name}</Button>
+          <div className="ms-cell-note" style={{ overflowWrap: "anywhere" }}>{entry.key}</div>
+        </> },
+        { title: "当前版本", width: 100, render: (_, entry) => current(entry) ? "v" + current(entry)?.number : "—" },
+        { title: "使用授权", width: 148, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
+        { title: "发布状态", width: 164, render: (_, entry) => <Space wrap size={4}>
+          {entry.currentVersionId ? current(entry)?.withdrawnAt ? <Tag color="error">当前版本已撤回</Tag> : <Tag color="success">已发布</Tag>
+            : <Tag color="warning">待发布</Tag>}
+          {!!entry.currentVersionId && entry.draft && <Tag color="warning">有待发布草稿</Tag>}
+          {!entry.enabled && <Tag>已停用</Tag>}
+          {current(entry)?.definition.available === false && <Tag color="error">协议不兼容</Tag>}
         </Space> },
-        { title: "操作", fixed: "right", width: 172, render: (_, entry) => <Space size={8} wrap>
+        { title: "操作", fixed: "right", width: 194, render: (_, entry) => <Space size={8} wrap>
           <Button type="link" onClick={() => setView(entry.id)}>查看</Button>{actions(entry)}
         </Space> },
       ]}/>
-    {selected && <SystemResourceDrawer key={selected.id} title={selected.name} subtitle={selected.key} open={!editing && !grant}
-      onClose={() => setView(undefined)} actions={actions(selected)}>
-      <Tabs items={[
-        ...(selected.draft ? [{ key: "draft", label: "草稿", children: <Details value={selected.draft.definition}/> }] : []),
-        { key: "versions", label: "发布版本", children: <Table rowKey="id" scroll={{ x: 620 }} dataSource={selected.versions}
-          expandable={{ expandedRowRender: row => <Details value={row.definition}/> }} columns={[
-            { title: "版本", render: (_, row) => "v" + row.number },
-            { title: "名称", dataIndex: "name" },
-            { title: "状态", render: (_, row) => !row.definition.available ? "扩展不兼容或不可用" : row.withdrawnAt ? "已撤回" :
-              selected.currentVersionId === row.id ? "当前版本" : "历史版本" },
-            { title: "操作", fixed: "right", width: 100, render: (_, row) => permissions["extensionResource.publish"] &&
-              <Button type="link" danger={!row.withdrawnAt} onClick={() => setConfirm({ entry: selected, action: (row.withdrawnAt ? "恢复" : "撤回") + " v" + row.number,
-                target: "/versions/" + row.id + (row.withdrawnAt ? "/restore" : ""), method: row.withdrawnAt ? "POST" : "DELETE",
-                warning: row.withdrawnAt ? "引用该版本的 Agent 将按原授权范围恢复访问。" : "引用该版本的 Agent 将暂停使用，不会自动切换版本。" })}>
-                {row.withdrawnAt ? "恢复" : "撤回"}</Button> },
-          ]}/> },
-        { key: "history", label: "操作记录", children: <ResourceHistory api={api} path={path} resourceId={selected.id}/> },
-      ]}/>
-    </SystemResourceDrawer>}
-    {editing && <EditorDrawer {...editing} api={api} onClose={() => setEditing(undefined)} onSaved={entry => {
+    {selected && <ResourceDetails key={selected.id} api={api} entry={selected} open={!editing && !grant}
+      onClose={() => setView(undefined)} actions={<>
+        {permissions["extensionResource.publish"] && selected.draft && <Button type="primary"
+          onClick={() => setConfirm({ entry: selected, target: "/publish", method: "POST", action: "发布草稿" })}>发布草稿</Button>}
+        {actions(selected)}
+      </>} onVersion={row => setConfirm({ entry: selected, action: (row.withdrawnAt ? "恢复" : "撤回") + " v" + row.number,
+        target: "/versions/" + row.id + (row.withdrawnAt ? "/restore" : ""), method: row.withdrawnAt ? "POST" : "DELETE",
+        proposal: row.withdrawnAt ? undefined : { withdrawnVersionId: row.id },
+        warning: row.withdrawnAt ? "恢复后仍需验证启用状态、使用授权和固定依赖。" : "引用该版本的 Agent 将暂停使用，不会自动切换版本。" })}/>}
+    {editing && <EditorDrawer type={type} entry={editing === true ? undefined : editing} api={api} onClose={() => setEditing(undefined)} onSaved={entry => {
       setEditing(undefined); setView(entry.id); void refresh();
     }}/>}
-    <OrganizationGrantDrawer api={api} path={path} entry={grant} open={!!grant} onClose={() => setGrant(undefined)} onSaved={refresh}/>
-    {confirm && <Modal open title={confirm.action + " · " + confirm.entry.name} confirmLoading={write.isPending}
-      okText={confirm.action} cancelText="取消" okButtonProps={{ danger: confirm.enabled === false || confirm.method === "DELETE" }}
-      onOk={() => write.mutate(confirm)} onCancel={() => { if (!write.isPending) { write.reset(); setConfirm(undefined); } }}>
-      {confirm.warning ?? <PublicationSummary api={api} organizationIds={confirm.entry.organizationIds}
-        userIds={confirm.entry.userIds} enabled={confirm.entry.enabled} checks={definition(confirm.entry).title}/>}
-      {write.error && <Alert type="error" showIcon title={write.error.message}/>}
-    </Modal>}
+    <OrganizationGrantDrawer api={api} path={path} entry={grant} open={!!grant} onClose={() => setGrant(undefined)} onSaved={refresh}
+      checkImpact={permissions["agent.read"] ? (entry, organizationIds, userIds) => readImpact(api, entry, { organizationIds, userIds }) : undefined}/>
+    {confirm && <ConfirmAction api={api} type={type} request={confirm} onClose={() => setConfirm(undefined)} refresh={refresh}/>}
   </section>;
+}
+
+/** The shell supplies its authorized catalog. Standalone callers may still resolve the old collection URL. */
+export function ExtensionResourcesPage({ api, type, types, onSelectType }: {
+  api: BrowserApi; type?: string; types?: readonly ResourceType[]; onSelectType?(type: string): void;
+}) {
+  const catalog = useQuery({ queryKey: [typePath], enabled: !types,
+    queryFn: ({ signal }) => api<ResourceType[]>(typePath, "GET", undefined, signal) });
+  const [choice, setChoice] = useState<string>();
+  const entries = types ?? catalog.data ?? [];
+  const key = type ?? choice;
+  const active = key ? entries.find(row => row.type === key) : entries.length === 1 ? entries[0] : undefined;
+  useEffect(() => {
+    if (!type && active && onSelectType) onSelectType(active.type);
+  }, [type, active, onSelectType]);
+  if (!types && catalog.isPending) return <Spin/>;
+  if (!types && catalog.error) return <Alert type="error" showIcon title={catalog.error.message}
+    action={<Button onClick={() => void catalog.refetch()}>重试</Button>}/>;
+  if (!key && entries.length > 1) return <section className="ms-page">
+    <PageHeader title="选择资源类型"/>
+    <Space wrap>{entries.map(row => <Button key={row.type} onClick={() => (onSelectType ?? setChoice)(row.type)}>
+      {row.title} · {row.type}
+    </Button>)}</Space>
+  </section>;
+  if (!active || active.pageKey) return <Empty description={!entries.length ? "暂无可用资源类型" : "此入口不可用"}/>;
+  return <TypePage key={active.type + ":" + active.installationId + ":" + active.generation} api={resourceApi(api, active)} type={active}/>;
 }

@@ -1,3 +1,5 @@
+import { can } from "@mothership/authorization";
+import { isDeepStrictEqual } from "node:util";
 import { Context } from "@deepseek-ai/cordis";
 import type { Activate, Contribution } from "@mothership/console-sdk/server";
 import type { Actor } from "@mothership/identity";
@@ -68,12 +70,14 @@ async function activate(context: Context, row: Row, archive: Archive, generation
 
 /** Stage on boot, atomically switch durable generations and policy sources, then publish. */
 export function createRuntime(deps: Dependencies) {
-  const repo = installations(deps.db);
+  const repo = installations(deps.db, deps);
   const context = new Context();
   const live = new Map<string, Live>();
   async function start() {
     const rows = await repo.all();
     const failures = new Map<string, string>();
+    // Validate all selected groups before importing modules. A conflict disables both owners.
+    const archives = new Map<string, Archive>();
     for (const row of rows) {
       if (!row.desired) continue;
       if (deps.safe) {
@@ -83,6 +87,29 @@ export function createRuntime(deps: Dependencies) {
       try {
         const archive = await readArchive(deps.objectStore, row.desired);
         if (row.key !== archive.manifest.key) throw new ExtensionError(422, "包键不符");
+        archives.set(row.id, archive);
+      } catch (error) {
+        failures.set(row.id, error instanceof ExtensionError ? error.message : "归档读取失败");
+      }
+    }
+    type Group = NonNullable<Archive["manifest"]["groups"]>[number];
+    const owners = new Map<string, { id: string; group: Group }[]>();
+    for (const [id, archive] of archives)
+      for (const group of archive.manifest.groups ?? []) {
+        const entries = owners.get(group.key) ?? [];
+        entries.push({ id, group });
+        owners.set(group.key, entries);
+      }
+    for (const entries of owners.values()) {
+      const definition = entries[0]!.group;
+      if (entries.some(({ group }) => !isDeepStrictEqual(group, definition))) {
+        for (const { id } of entries) failures.set(id, "导航分组冲突 " + definition.key + "，请调整扩展版本");
+      }
+    }
+    for (const row of rows) {
+      const archive = archives.get(row.id);
+      if (!archive || failures.has(row.id)) continue;
+      try {
         if (archive.manifest.appearance && [...live.values()].some((v) => v.manifest.appearance))
           throw new ExtensionError(409, "已有生效的品牌扩展");
         configuration(deps.secret, row, archive.manifest);
@@ -117,25 +144,35 @@ export function createRuntime(deps: Dependencies) {
     if (!match) throw new ExtensionError(404, "扩展未生效");
     return match;
   }
-  const registry: ResourceRegistry = async (db) =>
+  const registry: ResourceRegistry = async (db, actor) =>
     (await current(db)).flatMap(({ item }) =>
-      item.manifest.resources.map((r) => ({
-        ...r,
-        installationId: item.id,
-        generation: item.generation,
-        packageKey: item.manifest.key,
-        run: item.contribution.resources![r.key],
-      })),
+      item.manifest.resources
+        .filter((r) => !actor || !r.pageKey || item.manifest.pages.some((p) => p.key === r.pageKey && permitted(actor, p)))
+        .map((r) => ({
+          ...r,
+          groups: item.manifest.groups?.filter((group) => group.key === r.group),
+          installationId: item.id,
+          generation: item.generation,
+          packageKey: item.manifest.key,
+          run: item.contribution.resources![r.key],
+        })),
     );
   function project(actor: Actor, item: Live): CatalogItem {
     const { id, digest, generation, manifest } = item;
     const allow = (entry: { requires: string[] }) => permitted(actor, entry);
+    const pages = manifest.pages.filter(allow).flatMap((page) => {
+      const type = manifest.resources.find((r) => r.pageKey === page.key);
+      if (!type) return [page];
+      return can(actor, "extensionResource.read") ? [{ ...page, resourceType: manifest.key + "." + type.key }] : [];
+    });
     return {
       id,
       digest,
       generation,
       key: manifest.key,
-      pages: manifest.pages.filter(allow),
+      directory: manifest.directory && can(actor, "extension.manage"),
+      groups: manifest.groups?.filter((group) => pages.some((page) => page.group === group.key)),
+      pages,
       slots: manifest.slots.filter(allow),
       operations: manifest.operations.filter(allow),
     };
@@ -147,6 +184,9 @@ export function createRuntime(deps: Dependencies) {
     async close() {
       live.clear();
       await context.fiber.dispose();
+    },
+    async hasDirectory() {
+      return (await current()).some(({ item }) => item.manifest.directory);
     },
     async appearance() {
       return (await current()).find((v) => v.item.manifest.appearance)?.item.manifest.appearance ?? null;

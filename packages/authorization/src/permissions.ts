@@ -33,7 +33,7 @@ function register(module: string, operations: string, scopes = platform, require
     actions.set(key, { key, scopes, requiresGrant });
   }
 }
-register("extension", "manage read configure bindPolicy");
+register("extension", "manage read configure bindPolicy restart uninstall");
 register("user", "read update assign");
 register("organization", "read", organization);
 register("organization", "create update");

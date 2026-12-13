@@ -8,7 +8,7 @@ import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider, use
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { InvitationPage } from "@mothership/identity/web";
 import { Console } from "./console";
-import { pageLabels, type Page } from "./console-navigation";
+import { isPage, paths, type Page } from "./console-navigation";
 import { request } from "./api";
 import "./style.css";
 
@@ -18,17 +18,19 @@ function Invitation() { return <InvitationPage api={request}/>; }
 function RootView() {
   const pathname = useRouterState({ select: state => state.location.pathname });
   const path = pathname === "/" ? pathname : pathname.replace(/\/+$/, "");
-  if (/^\/extensions\/[^/]+\/[^/]+$/.test(path)) return <Console page="/extensions"/>;
-  return Object.hasOwn(pageLabels, path) ? <Console page={path as Page}/> : <Outlet/>;
+  // Malformed extension bookmarks still enter the shell for the unavailable-page fallback.
+  if (/^\/(extensions|extension-resources)\//.test(path)) return <Console page={path as Page}/>;
+  return isPage(path) ? <Console page={path}/> : <Outlet/>;
 }
 
 const rootRoute = createRootRoute({ component: RootView });
 const inviteRoute = createRoute({ getParentRoute: () => rootRoute, path: "/invite", component: Invitation });
 const extensionRoute = createRoute({ getParentRoute: () => rootRoute, path: "/extensions/$id/$pageKey", component: () => null });
-const pages = (Object.keys(pageLabels) as Page[]).map(path => createRoute({
+const resourceRoute = createRoute({ getParentRoute: () => rootRoute, path: "/extension-resources/$type", component: () => null });
+const pages = paths.map(path => createRoute({
   getParentRoute: () => rootRoute, path, component: () => null,
 }));
-const router = createRouter({ routeTree: rootRoute.addChildren([inviteRoute, extensionRoute, ...pages]) });
+const router = createRouter({ routeTree: rootRoute.addChildren([inviteRoute, extensionRoute, resourceRoute, ...pages]) });
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 const root = createRoot(document.getElementById("root")!);
 const appearance = createBrandStore(async signal => readApiData(await request.raw("/api/console-extensions/appearance", {

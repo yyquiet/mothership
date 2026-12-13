@@ -169,6 +169,35 @@ test.skipIf(!url)(
     expect((await host.call(asset)).status).toBe(404);
     expect((await read(restored.generation)).status).toBe(404);
     await host.close();
+    const enterprise = (file: string) => Bun.file(new URL("enterprise/" + file, examples));
+    const manifest = await enterprise("manifest.json").json();
+    const groups = [{ key: "analytics", title: "数据分析", order: 300 }];
+    const custom = pack(
+      {
+        ...manifest, sdk: "^1.1.0", version: "1.1.0", groups,
+        pages: [{ key: "templates", title: "自定义模板", requires: ["extension.configure"] }],
+        resources: [{ ...manifest.resources[0], pageKey: "templates", group: "analytics" }],
+      },
+      await enterprise("server.mjs").text(),
+      "export function register(){}",
+    );
+    host = await boot();
+    expect((await upload(custom, 1)).status).toBe(200);
+    await host.close();
+    host = await boot();
+    expect((await catalog()).data).toEqual([]);
+    permissions["extensionResource.read"] = "all";
+    const [bound] = (await catalog()).data;
+    expect(bound.pages[0].resourceType).toBe("acme-enterprise.report");
+    const actor = (await identity.actor())!;
+    const [registered] = await host.registry(undefined, actor);
+    expect(registered?.groups).toEqual(groups);
+    expect(registered?.pageKey).toBe("templates");
+    delete permissions["extension.configure"];
+    expect(await host.registry(undefined, actor)).toEqual([]);
+    expect((await catalog()).data).toEqual([]);
+    expect((await host.call("/api/v1/extensions/" + bound.id + "/assets/" + bound.digest)).status).toBe(403);
+    await host.close();
     host = await boot(true);
     expect(await host.registry()).toEqual([]);
     expect(await host.appearance()).toBeNull();

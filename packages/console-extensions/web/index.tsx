@@ -1,192 +1,394 @@
 import { useRef, useState } from "react";
-import { Alert, App, Button, Card, Empty, Modal, Space, Tag, Typography } from "antd";
+import { Alert, App, Badge, Button, Empty, Input, Modal, Select, Space, Spin, Switch, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { PageHeader, type BrowserApi } from "@mothership/ui";
-import { EnterpriseDirectories } from "@mothership/identity/web";
-import type { Candidate, Installation } from "../contracts";
-
+import {
+  ApiOutlined,
+  ApartmentOutlined,
+  LineChartOutlined,
+  PageHeader,
+  PlusOutlined,
+  SearchOutlined,
+  usePermissions,
+  type BrowserApi,
+} from "@mothership/ui";
+import type { Candidate, Installation, Summary } from "../contracts";
+import { BuiltinRow, builtinName } from "./builtins";
+import { ExtensionDetails, Impact, Review, type Change } from "./details";
+import { intent, manifestOf, path, version } from "./management";
+import { useRestart } from "./restart";
+import "./style.css";
 export { ExtensionView, useCatalog, extensionPath, extensionTabs } from "./loader";
-type Summary = { items: Installation[]; storage: boolean; safe: boolean; sdkVersion: string };
-type Change = { current?: Installation; candidate?: Candidate; file?: File };
-const path = "/api/console-extensions";
-function version(item: Installation, digest: string | null) {
-  return item.history.find((v) => v.digest === digest)?.manifest.version ?? "停用";
-}
 
-function Review({ current, candidate }: Change) {
-  const previous = current?.history.find((v) => v.digest === current.running)?.manifest;
-  const manifest = candidate?.manifest;
-  function details(m: NonNullable<typeof manifest>) {
-    const actions = new Set([...m.pages, ...m.operations, ...m.slots].flatMap((v) => v.requires));
-    if (m.operations.length || m.pages.length || m.slots.length) actions.add("extension.read");
-    if (m.operations.some((op) => op.method === "PUT")) actions.add("extension.configure");
-    if (m.slots.length) actions.add("knowledge.read");
-    return (
-      <div>
-        <strong>
-          {m.key} · {m.version}
-        </strong>
-        　作者自述 {m.author ?? "未提供"}
-        <div>权限要求　{[...actions].join("、") || "无"}</div>
-        <div>
-          配置字段　
-          {Object.entries(m.config)
-            .map(([k, v]) => k + " (" + v + ")")
-            .join("、") || "无"}
-        </div>
-        <div>
-          贡献　
-          {[
-            m.directory && "企业目录",
-            m.knowledgePolicy && "组策略",
-            m.appearance && "实例品牌",
-            ...m.resources.map((v) => v.title),
-            ...m.pages.map((v) => v.title),
-            ...m.slots.map((v) => v.title),
-          ]
-            .filter(Boolean)
-            .join("、") || "API"}
-        </div>
-      </div>
-    );
-  }
+function Contributions({ item }: { item: Installation }) {
+  const m = manifestOf(item);
+  if (!m) return null;
+  const names = [
+    m.directory && "企业目录",
+    m.knowledgePolicy && "知识库权限",
+    m.appearance && "控制台与 DSH 外观",
+    ...m.resources.map((r) => r.title),
+    ...m.pages.filter((p) => !m.resources.some((r) => r.pageKey === p.key)).map((p) => p.title),
+    ...m.slots.map((s) => "知识库 · " + s.title),
+  ].filter(Boolean);
   return (
-    <Space orientation="vertical" className="ms-full-width">
-      {previous && (
-        <Card size="small" title="当前生效">
-          {details(previous)}
-        </Card>
-      )}
-      {manifest && (
-        <Card size="small" title="重启后生效">
-          {details(manifest)}
-          <Typography.Paragraph copyable>SHA-256 {candidate!.digest}</Typography.Paragraph>
-        </Card>
-      )}
-      {!!current?.bindings && <Alert type="warning" title={`影响 ${current.bindings} 个知识库，来源失效后将拒绝受限访问。`} />}
-      {previous && manifest && previous.author !== manifest.author && (
-        <Alert type="warning" title="作者信息发生变化，请重新核实来源。" />
-      )}
-      <Alert
-        type="warning"
-        showIcon
-        title={manifest ? "仅安装已独立核实来源和摘要的包" : "重启后停止提供此扩展的所有能力"}
-        description={
-          manifest
-            ? "服务端代码拥有控制层进程权限。同源页面可访问当前登录账号的数据。摘要无法证明作者身份。"
-            : "保留配置和历史版本，可重新选择。"
-        }
-      />
-    </Space>
+    <div className="console-ext-tags">
+      {names.map((name, i) => (
+        <Tag key={i} variant="filled">
+          {name}
+        </Tag>
+      ))}
+    </div>
   );
 }
 
-/** Administrative intent is confirmed against an inspected digest and a specific installation revision. */
-export function ConsoleExtensionsPage({ api }: { api: BrowserApi }) {
-  const { message } = App.useApp();
+/** Only a verified disabled installation can be removed. Failed cleanup has its own retry action. */
+function Uninstall({
+  item,
+  api,
+  close,
+  saved,
+}: {
+  item: Installation;
+  api: BrowserApi;
+  close: () => void;
+  saved: (pending: boolean) => void;
+}) {
+  const remove = useMutation({
+    mutationFn: () => api<{ cleanupPending: boolean }>(path + "/" + item.id + "/uninstall", "POST", { revision: item.revision }),
+    onSuccess: (response) => saved(response.cleanupPending),
+  });
+  return (
+    <Modal
+      open
+      title={(item.cleanupPending ? "重试清理 " : "卸载 ") + item.key + "？"}
+      okText={item.cleanupPending ? "重试清理" : "卸载并保留数据"}
+      okButtonProps={{ danger: true }}
+      confirmLoading={remove.isPending}
+      onCancel={() => {
+        if (!remove.isPending) close();
+      }}
+      onOk={() => remove.mutate()}
+    >
+      <Space orientation="vertical">
+        <p>将移除各版本安装包，不能再直接启用或回退。配置、资源版本、授权和审计记录会保留。恢复时需重新上传可信安装包。</p>
+        <Impact item={item} />
+        {remove.error && <Alert type="error" showIcon title={remove.error.message} />}
+      </Space>
+    </Modal>
+  );
+}
+
+/** Review an immutable upload or a specific historical digest against the state the admin saw. */
+export function ConsoleExtensionsPage({ api, userId }: { api: BrowserApi; userId: string }) {
+  const permissions = usePermissions(),
+    { message } = App.useApp();
   const input = useRef<HTMLInputElement>(null);
   const [change, setChange] = useState<Change>();
-  const summary = useQuery({ queryKey: [path], queryFn: ({ signal }) => api<Summary>(path, "GET", undefined, signal), staleTime: 0 });
+  const [uninstall, remove] = useState<Installation>();
+  const [detail, view] = useState<string>();
+  const [archived, archive] = useState(false),
+    [tab, chooseTab] = useState("enterprise"),
+    [query, search] = useState("");
+  const [installKey, target] = useState<string>();
+  const summary = useQuery({
+    queryKey: [path],
+    queryFn: ({ signal }) => api<Summary>(path, "GET", undefined, signal),
+    staleTime: 0,
+    retry: false,
+  });
+  const data = summary.data;
+  const restart = useRestart(api, userId, data);
   const review = useMutation({
     mutationFn: async (file: File) => {
       const form = new FormData();
       form.set("file", file);
-      const candidate = await api<Candidate>(path + "/packages", "POST", form);
-      setChange({ file, candidate, current: summary.data?.items.find((i) => i.key === candidate.manifest.key) });
+      const candidate = await api<Candidate & { revision: number; configRevision: number }>(path + "/packages", "POST", form);
+      if (installKey && candidate.manifest.key !== installKey) throw Error("安装包标识与当前扩展不一致");
+      const current = data?.items.find((i) => i.key === candidate.manifest.key);
+      if ((current?.revision ?? 0) !== candidate.revision || (current?.configRevision ?? 0) !== candidate.configRevision)
+        throw Error("安装记录已变化，请刷新后重新选择安装包");
+      return { file, candidate, current };
+    },
+    onSuccess: (c) => {
+      save.reset();
+      setChange(c);
     },
   });
   const save = useMutation({
     mutationFn: async ({ current, candidate, file }: Change) => {
-      const revision = current?.revision ?? 0;
+      const revision = current?.revision ?? 0,
+        configRevision = current?.configRevision ?? 0;
       if (file && candidate) {
         const form = new FormData();
         form.set("file", file);
         form.set("digest", candidate.digest);
         form.set("revision", String(revision));
+        form.set("configRevision", String(configRevision));
         await api(path + "/packages", "POST", form);
-      } else if (current) await api(path + "/" + current.key + "/selection", "PUT", { digest: candidate?.digest ?? null, revision });
+      } else if (current)
+        await api(path + "/" + current.key + "/selection", "PUT", {
+          digest: candidate?.digest ?? null,
+          revision,
+          configRevision,
+        });
     },
-    onSuccess: async () => {
+    onSuccess: async (_, c) => {
       setChange(undefined);
-      void message.success("已保存，请重启控制层使变更生效。");
+      archive(false);
+      chooseTab("enterprise");
+      search("");
+      void message.success(c.undo ? "已撤销待生效变更" : "已保存，请重启控制台使变更生效。");
       await summary.refetch();
     },
   });
-  const data = summary.data;
+  function choose(c: Change) {
+    view(undefined);
+    save.reset();
+    setChange(c);
+  }
+  function upload(key?: string) {
+    review.reset();
+    target(key);
+    input.current?.click();
+  }
+  function setTab(key: string) {
+    search("");
+    chooseTab(key);
+    archive(false);
+  }
+  const disabled = restart.pending || save.isPending || review.isPending || !!summary.error;
+  const built = tab === "builtin";
+  const q = query.trim().toLowerCase();
+  const installed = data?.items.filter((i) => !i.uninstalled) ?? [];
+  const pending = installed.filter((i) => i.desired !== i.running && !i.failure);
+  const rows =
+    data?.items.filter(
+      (i) =>
+        i.uninstalled === archived &&
+        [
+          i.key,
+          manifestOf(i)?.author,
+          ...(manifestOf(i)?.pages.map((p) => p.title) ?? []),
+          ...(manifestOf(i)?.resources.map((r) => r.title) ?? []),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(q),
+    ) ?? [];
+  const modules = data?.builtins.filter((i) => (i.key + builtinName(i.key)).toLowerCase().includes(q)) ?? [];
+  const selected = data?.items.find((i) => i.id === detail);
   return (
-    <Space orientation="vertical" size={16} className="ms-full-width">
+    <section className="ms-page">
       <PageHeader
-        title="控制台扩展"
-        description="安装可信的企业扩展。变更在控制层下次启动时生效。"
+        title="扩展管理"
+        description="管理企业扩展和内置功能。安装、切换版本及启停在重启后生效。"
         extra={
-          <Button type="primary" disabled={!data?.storage} loading={review.isPending} onClick={() => input.current?.click()}>
-            上传扩展包
-          </Button>
+          <Space wrap>
+            {restart.button}
+            <Button
+              type={pending.length ? "default" : "primary"}
+              icon={<PlusOutlined />}
+              disabled={!data?.storage || disabled}
+              onClick={() => upload()}
+            >
+              安装扩展
+            </Button>
+          </Space>
         }
       />
       <input
         hidden
         type="file"
-        accept=".zip"
         ref={input}
+        accept=".zip"
         onChange={(e) => {
           const file = e.currentTarget.files?.[0];
           if (file) review.mutate(file);
           e.currentTarget.value = "";
         }}
       />
-      {data && <Typography.Text type="secondary">宿主 SDK {data.sdkVersion} · 接受 4 MiB 以内的 SDK ZIP 包</Typography.Text>}
-      {data?.safe && <Alert type="warning" title="安全模式下所有外部扩展均未加载" />}
+      {restart.panel}
+      {summary.isPending && <Spin />}
+      {data?.safe && <Alert type="warning" showIcon title="安全模式下未加载企业扩展，请修正版本后退出安全模式并重启。" />}
       {data && !data.storage && <Alert type="warning" title="配置对象存储后可安装扩展" />}
-      {(summary.error || review.error) && <Alert type="error" title={(summary.error ?? review.error)?.message} />}
-      {data && !data.items.length && <Empty description="尚未安装控制台扩展" />}
-      {data?.items.map((item) => (
-        <Card key={item.id} size="small">
-          <Space orientation="vertical" className="ms-full-width">
+      {(summary.error || review.error) && (
+        <Alert
+          type="error"
+          showIcon
+          title={(summary.error ?? review.error)?.message}
+          action={
+            <Button
+              onClick={() => {
+                review.reset();
+                void summary.refetch();
+              }}
+            >
+              刷新
+            </Button>
+          }
+        />
+      )}
+      {pending.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          title={pending.length + " 项变更待重启"}
+          description={pending.map((i) => intent(i) + " · " + i.key).join("，")}
+        />
+      )}
+      {data && (
+        <>
+          <div className="console-ext-toolbar">
+            <Tabs
+              activeKey={tab}
+              onChange={setTab}
+              items={[
+                { key: "enterprise", label: "企业扩展 " + installed.length },
+                { key: "builtin", label: "内置扩展 " + data.builtins.length },
+              ]}
+            />
             <Space wrap>
-              <strong>{item.key}</strong>
-              <Tag>当前 {version(item, item.running)}</Tag>
-              {item.desired !== item.running && (
-                <Tag color="warning">
-                  期望 {version(item, item.desired)} · {item.failure ? "未生效" : "待重启"}
-                </Tag>
+              {!built && (
+                <Select
+                  aria-label="安装状态"
+                  value={archived ? "removed" : "installed"}
+                  options={[
+                    { label: "已安装", value: "installed" },
+                    { label: "已卸载", value: "removed" },
+                  ]}
+                  onChange={(v) => {
+                    archive(v === "removed");
+                    search("");
+                  }}
+                />
               )}
+              <Input
+                className="console-ext-search"
+                prefix={<SearchOutlined />}
+                placeholder="搜索名称或标识"
+                allowClear
+                value={query}
+                onChange={(e) => search(e.target.value)}
+              />
             </Space>
-            {item.failure && <Alert type="error" title={item.failure} />}
-            <Space wrap>
-              {item.history
-                .filter((v) => v.digest !== item.desired)
-                .map((candidate) => (
-                  <Button key={candidate.digest} onClick={() => setChange({ current: item, candidate })}>
-                    选择 {candidate.manifest.version}
-                  </Button>
-                ))}
-              {item.desired && (
-                <Button danger onClick={() => setChange({ current: item })}>
-                  停用
-                </Button>
-              )}
-            </Space>
-          </Space>
-        </Card>
-      ))}
-      <EnterpriseDirectories api={api} />
+          </div>
+          {built && <Alert type="info" showIcon title="内置模块随控制台更新。由部署配置控制的模块，请在部署环境中调整。" />}
+          {archived && (
+            <Alert type="info" showIcon title="已卸载扩展保留配置和企业数据。重新安装时需上传可信安装包并校验兼容性。" />
+          )}
+          <div>
+            {built
+              ? modules.map((item) => <BuiltinRow key={item.key} item={item} />)
+              : rows.map((i) => {
+                  const m = manifestOf(i);
+                  const waiting = i.running !== i.desired && !i.failure;
+                  const active = i.history.find((h) => h.digest === i.running);
+                  const reusable = i.history.filter((h) => h.available);
+                  const failed = !!i.failure;
+                  return (
+                    <article className="console-ext-row" key={i.id}>
+                      <div className="console-ext-icon">
+                        {m?.directory ? <ApartmentOutlined /> : m?.slots.length ? <LineChartOutlined /> : <ApiOutlined />}
+                      </div>
+                      <div className="console-ext-copy">
+                        <strong>{i.key}</strong>　{active ? "v" + active.manifest.version : ""}
+                        <small>
+                          {m?.author ?? "未提供作者"}
+                          {i.desired !== i.running && "　·　目标 " + version(i, i.desired)}
+                        </small>
+                        <Contributions item={i} />
+                        {failed && <Typography.Text type="danger">{i.failure}</Typography.Text>}
+                      </div>
+                      <div className="console-ext-ops">
+                        <Badge
+                          status={failed || i.cleanupPending ? "error" : waiting ? "warning" : i.running ? "success" : "default"}
+                          text={intent(i)}
+                        />
+                        {i.uninstalled ? (
+                          i.cleanupPending ? (
+                            permissions["extension.uninstall"] && (
+                              <Button disabled={disabled} onClick={() => remove(i)}>
+                                重试清理
+                              </Button>
+                            )
+                          ) : (
+                            <Button disabled={disabled || !data.storage} onClick={() => upload(i.key)}>
+                              重新安装
+                            </Button>
+                          )
+                        ) : waiting ? (
+                          <Button
+                            type="link"
+                            disabled={disabled}
+                            onClick={() => choose({ current: i, candidate: active, undo: true })}
+                          >
+                            撤销
+                          </Button>
+                        ) : failed ? (
+                          <Button type="link" disabled={disabled} onClick={() => choose({ current: i })}>
+                            停用
+                          </Button>
+                        ) : (
+                          <Switch
+                            aria-label={"启停 " + i.key}
+                            checked={!!i.running}
+                            disabled={disabled || (!i.running && !reusable.length)}
+                            onChange={(on) => {
+                              if (on && reusable.length > 1) view(i.id);
+                              else choose({ current: i, candidate: on ? reusable[0] : undefined });
+                            }}
+                          />
+                        )}
+                        {!i.uninstalled && !i.running && !i.desired && !data.safe && permissions["extension.uninstall"] && (
+                          <Button type="link" danger disabled={disabled} onClick={() => remove(i)}>
+                            卸载
+                          </Button>
+                        )}
+                        <Button type="link" onClick={() => view(i.id)}>
+                          {failed ? "查看诊断" : "详情"}
+                        </Button>
+                      </div>
+                    </article>
+                  );
+                })}
+            {!(built ? modules : rows).length && (
+              <Empty description={q ? "没有匹配的扩展" : archived ? "暂无卸载记录" : "尚未安装扩展"} />
+            )}
+          </div>
+          <Typography.Text type="secondary">宿主 SDK {data.sdkVersion}　·　企业扩展安装包为 ZIP，最大 4 MiB</Typography.Text>
+        </>
+      )}
+      {selected && <ExtensionDetails item={selected} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}
+      {uninstall && (
+        <Uninstall
+          item={uninstall}
+          api={api}
+          close={() => remove(undefined)}
+          saved={(incomplete) => {
+            remove(undefined);
+            archive(true);
+            void summary.refetch();
+            if (incomplete) void message.warning("已停用加载，安装包清理未完成，请重试清理。");
+            else void message.success("已卸载，配置和资源数据已保留。");
+          }}
+        />
+      )}
       {change && (
         <Modal
           open
-          title={change.candidate ? "确认扩展来源与变更" : "确认停用 " + change.current?.key}
-          okText={change.candidate ? "信任此包并应用" : "确认停用"}
+          title={change.undo ? "撤销待生效变更？" : change.candidate ? "确认扩展来源与变更" : "确认停用 " + change.current?.key}
+          okText={change.undo ? "确认撤销" : change.candidate ? "信任此包并应用" : "确认停用"}
           confirmLoading={save.isPending}
+          okButtonProps={{ disabled: restart.pending }}
           onCancel={() => {
-            setChange(undefined);
-            save.reset();
+            if (!save.isPending) setChange(undefined);
           }}
           onOk={() => save.mutate(change)}
         >
-          <Review {...change} />
-          {save.error && <Alert type="error" title={save.error.message} />}
+          {change.undo ? <p>撤销后保持当前运行状态，不移除已上传的安装包。</p> : <Review {...change} />}
+          {save.error && <Alert type="error" showIcon title={save.error.message} />}
         </Modal>
       )}
-    </Space>
+    </section>
   );
 }

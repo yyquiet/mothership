@@ -8,7 +8,7 @@ import type { createSessionReader } from "../adapters/session-reader";
 
 type Repository = ReturnType<typeof createIdentityRepository>;
 
-const grantActions = ["model", "skill", "agent", "knowledge", "mcp", "plugin"].map(kind => kind + ".grant");
+const grantActions = ["model", "skill", "agent", "knowledge", "mcp", "plugin", "extensionResource"].map(kind => kind + ".grant");
 const canGrant = (current: Actor) => grantActions.some(action => can(current, action));
 
 function requireAction(current: Principal, action: string) {

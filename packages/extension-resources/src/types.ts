@@ -1,14 +1,20 @@
-import type { ResourceAccess, ResourceScope, SystemPublicationDependencies } from "@mothership/publications";
+import type { ResourceAccess, ResourceScope, SystemPublicationContext, SystemPublicationDependencies } from "@mothership/publications";
+import type { ResourceDependencyImpact, ResourceReference, ResourceImpactProposal } from "@mothership/publications/contracts";
 import { z } from "zod";
-import type { ResourceDeclaration } from "../contracts";
+import type { ResourceDeclaration, ResourceNavigation } from "../contracts";
 
 const text = (length: number) => z.string().trim().min(1).max(length).regex(/^[^\u0000-\u001f]+$/);
 const identifier = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/).refine(key => !Object.hasOwn(Object.prototype, key) && key !== "prototype");
+const key = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const fields = z.record(identifier, text(120)).refine(values => Object.keys(values).length <= 16);
 
 /** Parse the declaration at installation, before importing any enterprise module. */
 export const resourceDeclarationSchema = z.strictObject({
-  key: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/),
+  key,
+  group: key.nullable().optional(),
+  icon: identifier.optional(),
+  order: z.int().optional(),
+  pageKey: key.optional(),
   title: text(120),
   protocol: z.int().positive(),
   fields, inputs: fields,
@@ -17,19 +23,24 @@ export const resourceDeclarationSchema = z.strictObject({
 }) satisfies z.ZodType<ResourceDeclaration>;
 
 /** Server-only handler. The host derives all form values from the authorized version. */
-export type ResourceRegistration = ResourceDeclaration & {
+export type ResourceRegistration = ResourceDeclaration & ResourceNavigation & {
   installationId: string;
   packageKey: string;
   generation: string;
   run(args: { definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal }): string | Promise<string>;
 };
 
-/** Only registrations active in this process and in durable installation state are returned. */
-export type ResourceRegistry = (connection?: SystemPublicationDependencies["db"]) => Promise<readonly ResourceRegistration[]>;
+type Actor = SystemPublicationContext<unknown>["actor"];
+type Connection = SystemPublicationDependencies["db"];
+
+/** Administrative callers pass an actor to enforce any custom page visibility requirements. */
+export type ResourceRegistry = (connection?: Connection, actor?: Actor) => Promise<readonly ResourceRegistration[]>;
 
 /** Trusted control-plane readers for the runtime and publication hooks. */
 export type ExtensionResourceDependencies = SystemPublicationDependencies & {
   registry: ResourceRegistry;
   access: ResourceAccess;
+  dependencyReferences?(actor: Actor, versionIds: readonly string[], connection?: Connection): Promise<ResourceReference[]>;
+  dependencyImpact?(actor: Actor, kind: "extensionResource", versionIds: readonly string[], proposal: ResourceImpactProposal): Promise<ResourceDependencyImpact[]>;
   authorizeAgent(scope: ResourceScope, agentVersionId: string, versionId: string): Promise<boolean>;
 };

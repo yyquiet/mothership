@@ -19,11 +19,40 @@ const objectStore = storage ? createS3ObjectStore(storage) : null;
 const hostname = process.env.HOST ?? "127.0.0.1";
 const tasks: (() => void | Promise<unknown>)[] = [host.close];
 let shutdown: Promise<void> | undefined;
-const stop = () => shutdown ??= finishAppShutdown(tasks, () => objectStore?.close(), () => client.end());
+const stop = () =>
+  (shutdown ??= finishAppShutdown(
+    tasks,
+    () => objectStore?.close(),
+    () => client.end(),
+  ));
+// Enabled only for a supervised single-instance deployment. The browser never controls a shell.
+const restart =
+  process.env.MOTHERSHIP_MANAGED_RESTART === "true"
+    ? () => {
+        const timeout = setTimeout(() => process.exit(1), 30000);
+        void stop().then(
+          () => {
+            clearTimeout(timeout);
+            process.exit(0);
+          },
+          () => process.exit(1),
+        );
+      }
+    : undefined;
 try {
-  const { workbench, webPort, resources } = await assembleBusiness(host, db, objectStore, BETTER_AUTH_SECRET, MOTHERSHIP_URL);
-  const app = createApp(...host.routes, ...(workbench ? [workbench.plugin] : []))
-    .listen({ hostname, port, maxRequestBodySize: resources.maxRequestBodySize });
+  const { workbench, webPort, resources } = await assembleBusiness(
+    host,
+    db,
+    objectStore,
+    BETTER_AUTH_SECRET,
+    MOTHERSHIP_URL,
+    restart,
+  );
+  const app = createApp(...host.routes, ...(workbench ? [workbench.plugin] : [])).listen({
+    hostname,
+    port,
+    maxRequestBodySize: resources.maxRequestBodySize,
+  });
   tasks.push(() => app.stop());
   const server = workbench?.start({ hostname, port: webPort });
   tasks.push(() => server?.stop());

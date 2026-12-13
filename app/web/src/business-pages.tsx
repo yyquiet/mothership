@@ -4,20 +4,23 @@ import { SkillsPage } from "@mothership/skills/web";
 import { PluginsPage } from "@mothership/plugins/web";
 import { ModelsPage, MyModelUsagePage } from "@mothership/models/web";
 import { KnowledgePage } from "@mothership/knowledge/web";
-import { MembersPage, UserManagementPage, type Organization } from "@mothership/identity/web";
+import { Alert, Button, Empty, Space } from "antd";
+import { EnterpriseDirectories, MembersPage, UserManagementPage, type Organization } from "@mothership/identity/web";
 import { RuntimePage, SandboxesPage } from "@mothership/sandboxes/web";
 import { ConsoleExtensionsPage, ExtensionView, extensionTabs, type useCatalog } from "@mothership/console-extensions/web";
 import { ExtensionResourcesPage } from "@mothership/extension-resources/web";
 import type { BrowserApi } from "@mothership/ui";
 import type { AccountActor } from "./account-identity";
 import { Workbench } from "./workbench";
-import type { Page } from "./console-navigation";
+import { basePage, type BasePage, type ConsoleAccess, type Page } from "./console-navigation";
 
 interface PlatformProps {
   api: BrowserApi;
   actor: AccountActor;
   organizations: Organization[];
-  path: string;
+  path: Page;
+  dynamic: NonNullable<ConsoleAccess["dynamic"]>;
+  onPage: (page: Page) => void;
   catalog: ReturnType<typeof useCatalog>;
 }
 interface MemberProps {
@@ -42,10 +45,11 @@ export const businessPages = {
   "/agents": ({ api }) => <AgentsPage api={api} />,
   "/plugins": ({ api }) => <PluginsPage api={api} />,
   "/knowledge": ({ api, catalog }) => <KnowledgePage api={api} detailTabs={(id) => extensionTabs(api, catalog.items, id)} />,
-  "/extension-resources": ({ api }) => <ExtensionResourcesPage api={api} />,
-  "/console-extensions": ({ api }) => <ConsoleExtensionsPage api={api} />,
-  "/extensions": ({ api, catalog, path }) => <ExtensionView api={api} path={path} {...catalog} />,
-} satisfies Record<Exclude<Page, "/organizations" | "/" | "/members" | "/workbench">, (props: PlatformProps) => React.ReactNode>;
+  "/enterprise-directories": ({ api }) => <EnterpriseDirectories api={api} />,
+  "/extension-resources": extensionPage,
+  "/console-extensions": ({ api, actor }) => <ConsoleExtensionsPage api={api} userId={actor.userId} />,
+  "/extensions": extensionPage,
+} satisfies Record<Exclude<BasePage, "/organizations" | "/" | "/members" | "/workbench">, (props: PlatformProps) => React.ReactNode>;
 
 /** These entries only mount after the selected organization has been resolved. */
 export const memberPages = {
@@ -55,3 +59,25 @@ export const memberPages = {
     <Workbench key={org.id} api={api} organizationId={org.id} reconnect={reconnect} enterAfterStart={enterAfterStart} />
   ),
 } satisfies Record<"/" | "/members" | "/workbench", (props: MemberProps) => React.ReactNode>;
+
+/** Old collection URLs offer only the currently admitted destinations, never an unrestricted resource view. */
+function extensionPage({ api, path, catalog, dynamic, onPage }: PlatformProps) {
+  const base = basePage(path);
+  if (path === base) {
+    const choices = [...dynamic].filter(([url]) => basePage(url) === base);
+    const types = choices.flatMap(([, entry]) => entry.resource ? [entry.resource] : []);
+    return <Space orientation="vertical" className="extension-choices ms-full-width">
+      {base === "/extension-resources" ? <ExtensionResourcesPage api={api} types={types}
+        onSelectType={type => onPage(`/extension-resources/${type}`)}/> : choices.length ? <>
+        <strong>选择企业页面</strong>
+        {choices.map(([url, entry]) => <Button key={url} onClick={() => onPage(url)}>{entry.label} · {entry.key}</Button>)}
+      </> : <Empty description="暂无可用页面"/>}
+      <Button onClick={() => onPage("/workbench")}>返回工作区</Button>
+    </Space>;
+  }
+  const entry = dynamic.get(path);
+  if (entry?.view) return <ExtensionView api={api} path={entry.view} resourceType={entry.resource?.type} {...catalog}/>;
+  if (!entry?.resource || entry.resource.pageKey) return <Alert type="warning" title="入口未启用或无权查看"/>;
+  const resource = entry.resource;
+  return <ExtensionResourcesPage api={api} type={resource.type} types={[resource]}/>;
+}

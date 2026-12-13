@@ -10,7 +10,8 @@ export function useCatalog(api: BrowserApi, enabled: boolean, organizationId?: s
   const query = useQuery({
     queryKey: ["extension-catalog", organizationId],
     enabled,
-    staleTime: 0,
+    gcTime: 0,
+    refetchInterval: 60_000,
     refetchOnWindowFocus: "always",
     queryFn: ({ signal }) => api<CatalogItem[]>("/api/console-extensions/catalog", "GET", undefined, signal),
   });
@@ -22,7 +23,8 @@ export function useCatalog(api: BrowserApi, enabled: boolean, organizationId?: s
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
   }, [enabled, query.refetch]);
-  return { items: enabled && !query.error ? (query.data ?? []) : [], loading: enabled && query.isPending };
+  return { items: enabled && !query.error ? (query.data ?? []) : [], loading: enabled && query.isPending,
+    fetching: enabled && query.isFetching, error: enabled ? query.error : null, refetch: query.refetch };
 }
 
 /** Stable deep links use installation IDs and declared page keys only. */
@@ -85,28 +87,18 @@ export function ExtensionView({
   items,
   path,
   loading,
+  resourceType,
 }: {
   api: BrowserApi;
   items: CatalogItem[];
   path: string;
   loading: boolean;
+  resourceType?: string;
 }) {
-  const pages = items.flatMap((item) => item.pages.map((page) => ({ item, page, url: extensionPath(item.id, page.key) })));
+  const pages = items.flatMap((item) => item.pages.filter(page => page.resourceType === resourceType).map((page) => ({ item, page, url: extensionPath(item.id, page.key) })));
   const match = pages.find((p) => p.url === path);
   if (loading) return <Spin />;
-  if (!match)
-    return (
-      <Space orientation="vertical">
-        {path !== "/extensions" && <Alert type="warning" title="扩展页面未启用或无权查看" />}
-        {pages.length
-          ? pages.map((p) => (
-              <Button key={p.url} href={p.url}>
-                {p.page.title}
-              </Button>
-            ))
-          : "暂无可用页面"}
-      </Space>
-    );
+  if (!match) return <Alert type="warning" title="扩展页面未启用或无权查看"/>;
   return <Entry key={path + match.item.generation} api={api} item={match.item} name={match.page.key} />;
 }
 

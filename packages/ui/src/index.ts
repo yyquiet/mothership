@@ -6,7 +6,7 @@ export { brandIconUrl } from "./brand";
 export { TableDateTime } from "./table-date-time";
 export { WorkDrawer } from "./work-drawer";
 export { usePageLeaveGuard, usePageLeaveRegistration } from "./page-leave-guard";
-export { ApartmentOutlined, TeamOutlined, CloudServerOutlined, ApiOutlined, ReadOutlined,
+export { LineChartOutlined, FileTextOutlined, AppstoreOutlined, BlockOutlined, ReloadOutlined, SearchOutlined, PlusOutlined, ApartmentOutlined, TeamOutlined, CloudServerOutlined, ApiOutlined, ReadOutlined,
   ExportOutlined, LinkOutlined, RobotOutlined, ArrowUpOutlined, LogoutOutlined, MenuOutlined, UserOutlined, SettingOutlined, LockOutlined,
   SafetyOutlined, FolderOutlined, MenuFoldOutlined, MenuUnfoldOutlined, CheckOutlined, LeftOutlined, RightOutlined } from "@ant-design/icons";
 export { PermissionContext, usePermissions, type Permissions } from "./permissions";

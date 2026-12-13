@@ -129,3 +129,12 @@
   .shell-intro p { font-size: 14px; line-height: 1.7; }
   .shell .content { margin: 0 12px 20px; padding: 20px 16px; border-radius: 12px; }
 }
+.sidebar-group-label > span:first-child, .header-breadcrumb strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.header-breadcrumb { min-width: 0; }
+.shell-intro p, .extension-choices .ant-btn { overflow-wrap: anywhere; }
+.extension-choices .ant-btn { white-space: normal; height: auto; min-height: 38px; }
