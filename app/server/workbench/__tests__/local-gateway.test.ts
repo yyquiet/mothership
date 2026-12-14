@@ -18,7 +18,18 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
   const platform = new URL("https://console.example.test");
   const actor = { userId: binding.userId, email: "local@example.test", name: "Local", platformAdmin: false };
   const login = { actor, anchor: { id: crypto.randomUUID(), tokenDigest: "fixture" } };
+  const runtimeRelease = { format: 1, bootstrapApi: 1, dshVersion: "1.0", bytes: 22, sha256: "a".repeat(64),
+    keyId: "b".repeat(64), baseSha256: "c".repeat(64), url: "/downloads/local-workbench/releases/1/runtime.json.gz",
+    sequence: 2, signature: "A".repeat(86) } as const;
+  const runtime = { api: 1, bootstrapApi: 1, dshVersion: "1.0", keyId: runtimeRelease.keyId, baseSha256: runtimeRelease.baseSha256,
+    highestSequence: 1, highestSha256: "d".repeat(64),
+    runningSha256: "d".repeat(64), selectedSha256: "d".repeat(64), operation: null };
   let active: ActiveDevice | null = null;
+  const commands: unknown[] = [];
+  const states: string[] = [];
+  let restartStatus = 202;
+  let diagnosticHook = () => {};
+  let verifyHook = () => {};
   const controller = new AbortController();
   let allowed = true, controlTicket = true;
   const controlReady = Promise.withResolvers<void>();
@@ -32,6 +43,7 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
     appearance: () => ({ name: "示例", preset: "ocean" }),
     localPlatformOrigin: platform, secure: false, domain: "localhost", port, relaySecret: "fixture",
     local: {
+      runtimeRelease,
       authorizeControl: async request => {
         if (!controlTicket || request.headers.get("authorization") !== "Bearer fixture") return null;
         controlTicket = false;
@@ -46,7 +58,13 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
         detach: () => { active = null; controller.abort(); },
         heartbeat: async (device, state) => { device.dshState = state; controlReady.resolve(); return true; },
       },
-      catalog: { bindingCurrent: async () => allowed, lockLocalTarget: async () => allowed },
+      catalog: { bindingCurrent: async () => allowed, lockLocalTarget: async () => allowed,
+        async authorizeRuntime(target, anchor, dispatch) {
+          if (!allowed || anchor.tokenDigest !== login.anchor.tokenDigest || target.credentialEpoch !== binding.credentialEpoch) return false;
+          if (!dispatch) verifyHook();
+          dispatch?.();
+          return true;
+        } },
     },
   });
   const gateway = workbench.start({ hostname: "127.0.0.1", port });
@@ -62,6 +80,15 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
       const input = JSON.parse(String(data));
       if (input.type === "welcome") device.send(JSON.stringify({ v: 1, type: "heartbeat", connectionId: input.connectionId,
         dshState: "ready", launcherVersion: "fixture", dshVersion: "fixture" }));
+      if (input.type === "runtime") {
+        expect(input.bindingGeneration).toBe(binding.bindingGeneration);
+        if (input.action === "diagnostic") diagnosticHook();
+        else commands.push(input.body ?? input.action);
+        const body = input.action === "diagnostic" ? { dsh: states.shift() ?? "ready", runtimeUpdate: runtime } :
+          input.action === "update" ? { requestId: input.body.requestId, targetSha256: runtimeRelease.sha256, secret: "hidden" } : {};
+        device.send(JSON.stringify({ v: 1, type: "runtime-result", connectionId: input.connectionId, nonce: input.nonce,
+          status: input.action === "diagnostic" ? 200 : input.action === "update" ? 202 : restartStatus, body }));
+      }
       if (input.type !== "open") return;
       const channel = new Client(toSocketURL(address, "/api/v1/local-workbenches/data/" + input.channelId), {
         headers: { Host: platform.host, Authorization: "Bearer " + input.ticket },
@@ -115,6 +142,63 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
     expect((await fetch(appearance, { headers: { Host: url.host } })).status).toBe(401);
     expect(account.status).toBe(200);
     expect((await account.json()).data).toEqual({ workbench: { source: "local", name: "ly-mac" } });
+    const bound = { ...headers, "Content-Type": "application/json",
+      "X-Mothership-Resource-Binding": account.headers.get("X-Mothership-Resource-Binding")! };
+    const update = (body?: unknown, overrides = {}) => fetch(new URL("/api/v1/workbench/dsh-update", address), {
+      headers: { ...bound, ...overrides }, method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined });
+    const confirm = { requestId: crypto.randomUUID(), expectedInstanceId: binding.originId,
+      expectedRunningSha256: runtime.runningSha256, expectedRecommendedSha256: runtimeRelease.sha256 };
+    const restart = () => fetch(new URL("/api/v1/workbench/restart", address), { method: "POST", headers: bound });
+    expect((await restart()).status).toBe(409);
+    expect((await (await update()).json()).data).toBeNull();
+    expect((await update(confirm)).status).toBe(404);
+    const current = (): ActiveDevice => active!;
+    current().runtimeApi = 1;
+    expect((await (await update()).json()).data).toMatchObject({ workspaceId: binding.workspaceId, instanceId: binding.originId, compatible: true });
+    expect((await update(confirm, { Origin: platform.origin })).status).toBe(403);
+    expect((await update(confirm, { "X-Mothership-Resource-Binding": "stale" })).status).toBe(401);
+    expect((await update({ ...confirm, release: runtimeRelease })).status).toBe(422);
+    expect((await update({ ...confirm, expectedInstanceId: crypto.randomUUID() })).status).toBe(409);
+    for (const sequence of [2, 3]) {
+      runtime.highestSequence = sequence;
+      expect((await (await update()).json()).data).toMatchObject({ compatible: false, lastError: "RELEASE_CHANGED" });
+      const stale = await update(confirm);
+      expect(stale.status).toBe(409);
+      expect(await stale.json()).toMatchObject({ error: { code: "RELEASE_CHANGED" } });
+    }
+    runtime.highestSequence = 1;
+    for (const key of ["keyId", "baseSha256"] as const) {
+      runtime[key] = "0".repeat(64);
+      expect((await (await update()).json()).data.compatible).toBe(false);
+      const denied = await update(confirm);
+      expect(denied.status).toBe(409);
+      expect(await denied.json()).toMatchObject({ error: { code: "INCOMPATIBLE_BASE" }, requestId: denied.headers.get("X-Request-Id") });
+      runtime[key] = runtimeRelease[key];
+    }
+    diagnosticHook = () => { allowed = false; };
+    expect((await update(confirm)).status).toBe(401);
+    allowed = true;
+    const previous = current();
+    diagnosticHook = () => {};
+    verifyHook = () => { active = { ...previous, connectionId: crypto.randomUUID() }; };
+    expect((await update(confirm)).status).toBeGreaterThanOrEqual(400);
+    active = previous;
+    verifyHook = () => {};
+    expect(commands).toEqual([]);
+    const accepted = await update(confirm);
+    expect(accepted.status).toBe(202);
+    expect((await accepted.json()).data).toEqual({ requestId: confirm.requestId, targetSha256: runtimeRelease.sha256 });
+    expect(commands).toEqual([{ ...confirm, release: runtimeRelease }]);
+    current().runtimeSigned = false;
+    expect((await (await update()).json()).data).toBeNull();
+    restartStatus = 409;
+    expect((await restart()).status).toBe(409);
+    restartStatus = 202;
+    states.push("failed", "starting", "ready");
+    expect((await restart()).status).toBe(503);
+    expect((await restart()).ok).toBe(true);
+    expect(states).toEqual([]);
+    expect(commands.at(-1)).toBe("restart");
     const anonymous = await fetch(new URL("/api/v1/workbench/resources/account", address), { headers: { Host: url.host } });
     expect(anonymous.status).toBe(401);
     for (const path of ["/_mothership/resources/account", "/api/v1/workbench/unknown", "/api/v1/%77orkbench/unknown"]) {

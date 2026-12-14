@@ -6,6 +6,8 @@
 
 [控制台扩展](../../docs/arch/console-extensions.md)由控制层安装，工作台通过 `/api/v1/workbench/appearance` 读取公开品牌。受管资源浏览器和清单用 `X-Mothership-Extension-Resources: 1` 声明兼容只读扩展资源。对话使用原生 MCP，Agent 携带固定版本身份。未升级的客户端只收到可识别的资源和 Agent。原生插件投稿依旧使用 [DSH 开发 Skill](image/skills/mothership-plugin-development/SKILL.md)。
 
+云端和本地启动器复用 `@mothership/dsh-integration/runtime-update`，由各自安装器负责制品校验、缓存和持久化。云端镜像和签名启动器都将该模块放在固定底座中。本地发行和旧设备迁移见[本地原生工作台接入](../../docs/operations/deployment.md#本地原生工作台接入)。
+
 源码开发时如需使用新底座，构建输出到一个新的目录，然后以绝对路径配置控制层的本地制品目录。生产控制层镜像自动包含同一构建阶段的制品。
 
 ```sh

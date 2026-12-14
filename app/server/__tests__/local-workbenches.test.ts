@@ -13,7 +13,7 @@ afterAll(() => db?.client.end());
 
 test.skipIf(!url)("member can enroll two native workbenches and a repeated request issues no second code", async () => {
   await using catalog = await temporaryDatabase(url!, db!.client);
-  const { identity, request, signInMember, scope } = await enterpriseFixture(catalog.db, workbenches.planLocalMemberWorkbenches);
+  const { identity, request, signInMember, scope, cookie: adminCookie } = await enterpriseFixture(catalog.db, workbenches.planLocalMemberWorkbenches);
   const module = workbenches.createWorkbenchesModule({ db: catalog.db, identity, platformOrigin: "http://localhost" });
   const app = createApp(identity.plugin, module.plugin);
   const cookie = await signInMember();
@@ -56,6 +56,43 @@ test.skipIf(!url)("member can enroll two native workbenches and a repeated reque
   const recovered = await request(app, device + "/pairings/recover", { body: await proof("recover") });
   expect(recovered.status).toBe(200);
   expect((await recovered.json()).data).toEqual(binding);
+  const update = base + "/" + first.workbench.id + "/dsh-update";
+  expect((await request(app, update)).status).toBe(401);
+  expect((await request(app, update, { cookie: adminCookie })).status).toBe(403);
+  expect((await request(app, update, { cookie, body: {}, headers: { Origin: "http://invalid.test" } })).status).toBe(403);
+  expect((await request(app, update, { cookie, headers: { "X-Mothership-Account": "switched" } })).status).toBe(409);
+  expect((await request(app, update, { cookie, headers: { Origin: "http://invalid.test" } })).status).toBe(403);
+  const unavailable = await request(app, update, { cookie });
+  expect(unavailable.status).toBe(200);
+  expect(await unavailable.json()).toMatchObject({ data: null, requestId: unavailable.headers.get("x-request-id") });
+  expect((await request(app, update, { cookie, body: {} })).status).toBe(404);
+  const session = (await identity.actorSession(new Headers({ cookie })))!;
+  const target = (await module.catalog.resolveLocal(session.actor, scope.organizationId, first.workbench.id))!;
+  let sent = 0;
+  const send = () => { sent++; };
+  const authorize = module.catalog.authorizeRuntime;
+  expect(await authorize(target, { ...session.anchor, tokenDigest: "stale" }, send)).toBe(false);
+  for (const key of ["workspaceId", "originId", "credentialEpoch", "userId", "memberId", "organizationId", "membershipGeneration"] as const)
+    expect(await authorize({ ...target, [key]: crypto.randomUUID() }, session.anchor, send)).toBe(false);
+  expect(await authorize({ ...target, bindingGeneration: 2 }, session.anchor, send)).toBe(false);
+  expect(sent).toBe(0);
+  expect(await authorize(target, session.anchor, send)).toBe(true);
+  expect(sent).toBe(1);
+
+  const enabled = workbenches.createWorkbenchesModule({ db: catalog.db, identity, platformOrigin: "http://localhost",
+    runtimeRelease: { format: 1, bootstrapApi: 1, dshVersion: "1.0", bytes: 3, sha256: "a".repeat(64), keyId: "b".repeat(64),
+      baseSha256: "c".repeat(64), sequence: 1, signature: "A".repeat(86), url: "/downloads/local-workbench/releases/1/runtime.json.gz" },
+    updateLocal: async () => Response.json(null) });
+  const deviceConnection = enabled.connections.attach(target, { send, close() {} });
+  const actions = async () => (await enabled.catalog.list(session.actor, scope.organizationId)).items[0]!.allowedActions;
+  expect(await enabled.connections.heartbeat(deviceConnection, "ready")).toBe(true);
+  expect(await actions()).not.toContain("update");
+  expect(await enabled.connections.heartbeat(deviceConnection, "ready", 1, false)).toBe(true);
+  expect(await actions()).not.toContain("update");
+  expect(await enabled.connections.heartbeat(deviceConnection, "failed", 1, true)).toBe(true);
+  expect(await actions()).toContain("update");
+  enabled.close();
+  expect(await actions()).not.toContain("update");
   const listed = await request(app, base, { cookie });
   expect((await listed.json()).data).toMatchObject([{ source: "local", connectionState: "offline" }, { source: "local", connectionState: "pending" }]);
 });

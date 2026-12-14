@@ -14,32 +14,36 @@ const account = { userId: crypto.randomUUID(), name: "云端测试成员", email
 const organizationId = crypto.randomUUID(), instanceId = crypto.randomUUID(), workspaceId = crypto.randomUUID();
 const base = "/api/organizations/" + organizationId;
 const updatePath = base + "/sandboxes/" + workspaceId + "/dsh-update";
+const device = { id: crypto.randomUUID(), source: "local", name: "测试电脑", targetOS: "linux",
+  bindingGeneration: 1, connectionState: "online", dshState: "ready", allowedActions: ["open"] };
+const localPath = base + "/workbenches/" + device.id + "/dsh-update";
 const oldHash = "f123f1" + "0".repeat(58), nextHash = "f1a3e1" + "0".repeat(58);
 const workspace = { id: workspaceId, memberId: account.userId, state: "ready", operation: null, error: null,
   retained: false, persistent: true, updatedAt: new Date().toISOString(), expiresAt: null };
 const status = { workspaceId, instanceId, dsh: "ready", runningSha256: oldHash,
   selectedSha256: oldHash, recommendedSha256: nextHash, compatible: true, operation: null, recoveryAllowed: false };
 const posts = [];
-async function checkConfirmation() {
+async function checkConfirmation(source = "云端") {
   await wait("更新并重启 DSH？");
-  await wait("云端工作台运行包");
+  await wait(source + "工作台运行包");
   await wait("连接会短暂断开");
   await browser("wait", "--fn", `(() => {
     const bounds = document.querySelector('.ant-modal')?.getBoundingClientRect();
-    return bounds?.width > 300 && bounds.left >= 0 && bounds.right <= innerWidth && Math.abs(bounds.top + bounds.bottom - innerHeight) < 5;
+    return bounds?.width > 260 && bounds.left >= 0 && bounds.right <= innerWidth && Math.abs(bounds.top + bounds.bottom - innerHeight) < 5;
   })()`);
 }
-let localEnabled = true, relayAvailable = true, finishAfter = 0;
+let localEnabled = true, relayAvailable = true, finishAfter = 0, localOnly = false, localReads = 0, interrupted = false;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const { pathname } = new URL(request.url);
   if (pathname === "/api/me") return success(account);
   if (pathname === "/api/account-sessions") return success([{ ...account, id: account.userId }]);
   if (pathname === "/api/organizations") return success([{ id: organizationId, name: "更新测试", active: true, role: "member", permissions: { "workspace.read": "self", "workspace.start": "self", "workspace.open": "self", "workbench.manage": "self" } }]);
-  if (pathname === base + "/sandboxes/mine") return success(workspace);
+  if (pathname === base + "/sandboxes/mine") return success(localOnly ? null : workspace);
+  if (localOnly && pathname === base + "/workbenches") return success([device]);
   if (pathname === base + "/workbenches") return localEnabled
     ? success([{ id: workspaceId, name: "云端工作台", source: "cloud", cloud: workspace, allowedActions: ["open"] }])
     : failure(404, "NOT_FOUND", "Local workbenches disabled");
-  if (pathname === updatePath) {
+  if (pathname === (localOnly ? localPath : updatePath)) {
     assert.equal(request.headers.get("X-Mothership-Account"), account.userId);
     if (!relayAvailable) return failure(503, "RELAY_UNREACHABLE", "Relay unavailable");
     if (request.method === "POST") {
@@ -51,6 +55,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
       posts.push(body);
       status.operation = { requestId: body.requestId, targetSha256: nextHash, phase: "restarting", errorCode: null };
       status.dsh = "starting";
+      interrupted = localOnly;
       finishAfter = Date.now() + 1600;
       if (posts.length === 1) {
         // Polling observes this accepted update before the POST response fails.
@@ -58,6 +63,11 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
         return failure(503, "RELAY_UNREACHABLE", "Lost receipt");
       }
       return success({ requestId: body.requestId, targetSha256: nextHash }, { status: 202 });
+    }
+    if (localOnly) localReads++;
+    if (interrupted) {
+      interrupted = false;
+      return failure(503, "RELAY_UNREACHABLE", "Device temporarily unavailable");
     }
     if (finishAfter > 0 && Date.now() >= finishAfter) {
       finishAfter = 0;
@@ -134,13 +144,58 @@ try {
   await wait("运行包回退失败");
   await click("重新检查并启动");
   await wait("正在重启 DSH");
-  await wait("打开 DSH 工作台");
+  await browser("wait", "--fn", "[...document.querySelectorAll('button')].some(b => b.textContent === '打开 DSH 工作台' && !b.disabled)");
   assert.equal(posts.length, 2);
   relayAvailable = false;
   await browser("reload");
   await wait("暂时无法检查 DSH 状态，请检查工作台连接。");
   assert.equal(posts.length, 2);
   console.log("PASS desktop/mobile update confirmation, same-container recovery and confirmation-only POST");
+
+  localOnly = true;
+  relayAvailable = true;
+  Object.assign(status, { workspaceId: device.id, dsh: "ready", runningSha256: oldHash, selectedSha256: oldHash,
+    operation: null, lastError: null, compatible: false, recoveryAllowed: false });
+  await browser("reload");
+  await wait("测试电脑");
+  assert.equal(localReads, 0);
+  device.allowedActions.push("update");
+  await browser("reload");
+  await wait("原电脑");
+  await check("!document.body.innerText.includes('更新并重启')");
+  status.compatible = true;
+  await browser("set", "viewport", "320", "640");
+  await browser("reload");
+  await wait("f123f1 → f1a3e1");
+  await check("document.documentElement.scrollWidth === innerWidth");
+  await click("更新并重启");
+  await checkConfirmation("本地");
+  await check("document.querySelector('.ant-modal').innerText.includes('测试电脑')");
+  await click("取消");
+  assert.equal(posts.length, 2);
+  await browser("set", "viewport", "1440", "900");
+  await click("更新并重启");
+  await checkConfirmation("本地");
+  await browser("click", ".ant-modal-footer button:last-child");
+  await wait("正在确认操作结果");
+  await check("![...document.querySelectorAll('button')].some(b => b.textContent === '打开 DSH 工作台' && !b.disabled)");
+  await wait("正在重启 DSH");
+  await browser("wait", "--fn", "!document.body.innerText.includes('正在重启') && !document.body.innerText.includes('有新版本')");
+  assert.equal(posts.length, 3);
+  device.allowedActions = ["update", "restart"];
+  device.dshState = status.dsh = "failed";
+  status.operation = null;
+  status.runningSha256 = null;
+  status.recoveryAllowed = true;
+  status.lastError = "START_FAILED";
+  await browser("reload");
+  await wait("重新检查并启动");
+  await check("![...document.querySelectorAll('button')].some(b => b.textContent === '重启 DSH' && !b.disabled)");
+  await click("重新检查并启动");
+  await wait("正在重启 DSH");
+  await check("![...document.querySelectorAll('button')].some(b => b.textContent === '重启 DSH' && !b.disabled)");
+  assert.equal(posts.length, 4);
+  console.log("PASS local devices require permission, compatible runtime and mutually exclusive recovery");
 } catch (error) {
   console.error((await browser("snapshot").catch(() => ({ stdout: "" }))).stdout);
   throw error;

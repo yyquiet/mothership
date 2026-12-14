@@ -10,6 +10,7 @@ import { createOperations } from "./services/operations";
 
 export { planLocalMemberWorkbenches, planLocalStop } from "./services/binding";
 export { releaseRoutes } from "./routes/releases";
+export type { LocalRuntimeRelease } from "./services/releases";
 export { WorkbenchError } from "./services/types";
 export type { WorkspaceDeleted } from "./services/binding";
 export type { ActiveDevice, LocalBinding } from "./services/types";
@@ -18,7 +19,7 @@ export type { ActiveDevice, LocalBinding } from "./services/types";
 export function createWorkbenchesModule(deps: WorkbenchesDependencies) {
   const connections = createConnections(async (device, at, persist): Promise<boolean> =>
     await catalog.bindingCurrent(device) && (!persist || await repository(deps.db).touch(device, at)));
-  const binding = createBindingService(deps.db, deps.identity, connections, deps.onWorkspaceDeleted);
+  const binding = createBindingService(deps.db, deps.identity, connections, deps.onWorkspaceDeleted, !!deps.runtimeRelease && !!deps.updateLocal);
   const catalog = createCatalog(deps, binding, connections);
   const auth = createDeviceAuth(deps.db, deps.platformOrigin, binding);
   const operations = createOperations(deps.db, binding, connections);
@@ -26,7 +27,7 @@ export function createWorkbenchesModule(deps: WorkbenchesDependencies) {
     .use(memberRoutes(deps, binding, catalog, operations))
     .use(deviceRoutes(auth));
   return {
-    plugin, catalog, connections, runtime: auth, authorizeControl: auth.authorizeControl,
+    plugin, catalog, connections, runtimeRelease: deps.runtimeRelease, runtime: auth, authorizeControl: auth.authorizeControl,
     acknowledgeRestart: operations.acknowledge,
     async planStop(tx: WorkbenchesDependencies["db"], org: string, member?: string, permanent = false) {
       const affected = await planLocalStop(tx, org, member, permanent, deps.onWorkspaceDeleted);

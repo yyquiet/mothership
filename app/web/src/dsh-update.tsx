@@ -1,15 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Modal } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { dshUpdateInProgress, dshUpdateOutcome, dshUpdateWarning, type DshUpdateStatus, type DshUpdateRequest } from "@mothership/dsh-integration/contracts";
+import { dshUpdateAvailable, dshUpdateInProgress, dshUpdateOutcome, dshUpdateWarning, type DshUpdateStatus, type DshUpdateRequest } from "@mothership/dsh-integration/contracts";
 import { ApiError, type RequestApi } from "./api";
 import { newWorkbenchRequestId } from "./local-workbench-api";
-
-/** Checks the full artifact identity and only exposes actions for an operable instance. */
-function available(status: DshUpdateStatus | undefined): status is DshUpdateStatus & { runningSha256: string } {
-  return !!status && status.compatible && status.dsh === "ready" &&
-    !!status.runningSha256 && status.runningSha256 !== status.recommendedSha256 && !inProgress(status);
-}
 
 function inProgress(status: DshUpdateStatus | undefined) {
   return dshUpdateInProgress(status?.operation?.phase);
@@ -23,7 +17,8 @@ export function DshUpdateDigest({ from, to }: { from: string; to: string }) {
 }
 
 /** Owns the member-facing update request and observes its outcome through the same instance. */
-export function useCloudDshUpdate(api: RequestApi, url: string | undefined, workspaceRevision: string | undefined) {
+export function useDshUpdate(api: RequestApi, url: string | undefined, workspaceRevision: string | number | undefined, localName?: string) {
+  const local = localName !== undefined;
   const [confirmation, setConfirmation] = useState<DshUpdateStatus>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
@@ -38,7 +33,7 @@ export function useCloudDshUpdate(api: RequestApi, url: string | undefined, work
   }, [url, workspaceRevision]);
 
   const query = useQuery({
-    queryKey: ["cloud-dsh-update", url, workspaceRevision],
+    queryKey: ["dsh-update", url, workspaceRevision],
     enabled: !!url,
     queryFn: ({ signal }) => api<DshUpdateStatus | null>(url!, "GET", undefined, AbortSignal.any([signal, AbortSignal.timeout(8_000)])),
     retry: false,
@@ -46,19 +41,20 @@ export function useCloudDshUpdate(api: RequestApi, url: string | undefined, work
       state.data?.dsh === "starting" ? 2500 : 10000,
     refetchOnWindowFocus: "always",
   });
-  // Stale data never authorizes a second control-plane request after losing access.
-  const status = url && !query.isError ? query.data ?? undefined : undefined;
+  // Retain only in-flight progress across a temporary disconnect, never stale actions.
+  const unreachable = query.error instanceof ApiError && query.error.code === "RELAY_UNREACHABLE";
+  const status = url && (!query.isError || (unreachable && inProgress(query.data ?? undefined))) ? query.data ?? undefined : undefined;
   const progress = inProgress(status);
   const preparing = status?.operation?.phase === "preparing";
   const starting = status?.dsh === "starting";
   const rollingBack = status?.operation?.phase === "rollingBack";
   const restarting = rollingBack || status?.operation?.phase === "restarting";
   const failed = status?.dsh === "failed" && !progress;
-  const canRecover = failed && status.recoveryAllowed;
-  const hasUpdate = available(status);
+  const canRecover = failed && status.compatible && status.recoveryAllowed;
+  const hasUpdate = dshUpdateAvailable(status);
   const sameConfirmation = hasUpdate && !!confirmation && status.instanceId === confirmation.instanceId &&
     status.runningSha256 === confirmation.runningSha256 && status.recommendedSha256 === confirmation.recommendedSha256;
-  const outcome = status && dshUpdateOutcome(status);
+  const outcome = status && dshUpdateOutcome(status, local ? "local" : "cloud");
   useEffect(() => {
     // A status poll may finish before the POST times out. Keep its ID until the POST has settled.
     if (pending || !checkingOperation) return;
@@ -67,7 +63,10 @@ export function useCloudDshUpdate(api: RequestApi, url: string | undefined, work
       setError(undefined);
       return;
     }
-    const timer = setTimeout(() => setCheckingOperation(undefined), 5000);
+    const timer = setTimeout(() => {
+      setCheckingOperation(undefined);
+      setError("暂时无法确认操作结果，请检查工作台状态。");
+    }, 5000);
     return () => clearTimeout(timer);
   }, [pending, checkingOperation, status?.operation?.requestId]);
 
@@ -82,7 +81,7 @@ export function useCloudDshUpdate(api: RequestApi, url: string | undefined, work
       const target = expected === "recovery" ? (await query.refetch({ throwOnError: true })).data : expected;
       if (controller.signal.aborted) return;
       if (!target || (expected === "recovery"
-        ? target.dsh !== "failed" || !target.recoveryAllowed || target.instanceId !== status?.instanceId ||
+        ? target.dsh !== "failed" || !target.compatible || !target.recoveryAllowed || inProgress(target) || target.instanceId !== status?.instanceId ||
           target.recommendedSha256 !== status.recommendedSha256 || target.runningSha256 !== status.runningSha256
         : !sameConfirmation)) {
         setError("工作台状态已变化，请检查后重新确认。");
@@ -123,11 +122,11 @@ export function useCloudDshUpdate(api: RequestApi, url: string | undefined, work
     {!pending && checkingOperation && !progress && !outcome && <p role="status">正在确认操作结果…</p>}
     {!progress && (error || outcome) && <Alert type={failed ? "error" : "warning"} title={error ?? outcome}
       description={canRecover ? "工作台文件和开发工具已保留。可重新检查并启动当前推荐的运行包。" : undefined}/>}
-    {url && query.error instanceof ApiError && query.error.code === "RELAY_UNREACHABLE" &&
+    {url && unreachable && !checkingOperation && !progress &&
       <Alert type="warning" title="暂时无法检查 DSH 状态，请检查工作台连接。"/>}
   </>;
   return {
-    hasUpdate, canRecover, starting, restarting, failed, pending: pending || !!checkingOperation,
+    hasUpdate, canRecover, starting, restarting, failed, progress, dsh: status?.dsh, pending: pending || !!checkingOperation,
     feedback,
     confirm: () => { if (hasUpdate && !pending && !checkingOperation) setConfirmation(status); },
     recover: () => { if (canRecover && !checkingOperation) void submit("recovery"); },
@@ -135,7 +134,7 @@ export function useCloudDshUpdate(api: RequestApi, url: string | undefined, work
       okText="更新并重启" cancelText="取消" closable={false}
       cancelButtonProps={{ autoInsertSpace: false }}
       onCancel={() => setConfirmation(undefined)} onOk={() => void submit(confirmation)} okButtonProps={{ disabled: !sameConfirmation || pending }}>
-      <p className="workbench-card-detail">云端工作台运行包</p>
+      <p className="workbench-card-detail">{local ? `本地工作台运行包 · ${localName}` : "云端工作台运行包"}</p>
       <p><DshUpdateDigest from={confirmation.runningSha256} to={confirmation.recommendedSha256}/></p>
       <p>{dshUpdateWarning}</p>
       {!sameConfirmation && <p role="alert">工作台状态已变化，请关闭后重新检查。</p>}

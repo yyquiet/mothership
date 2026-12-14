@@ -11,7 +11,7 @@ import { useWorkbenchCatalog } from "./local-workbench-api";
 import { LocalWorkbenchList } from "./local-workbenches";
 import { WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
 import type { SetupIntent } from "./local-workbench-setup";
-import { useCloudDshUpdate } from "./cloud-dsh-update";
+import { useDshUpdate } from "./dsh-update";
 
 function cloudCardStatus(item: Workspace | null | undefined, loading: boolean, unavailable: boolean): WorkbenchCardStatus {
   if (loading) return { tone: "info", label: "正在加载", detail: "正在获取云端工作台状态。" };
@@ -135,7 +135,7 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     } });
   }
   const item = !canRead || denied || membershipRequired ? null : workspace.data;
-  const update = useCloudDshUpdate(api, canOpen && item?.state === "ready" && !item.operation && !item.retained && !item.error && !expired(item)
+  const update = useDshUpdate(api, canOpen && item?.state === "ready" && !item.operation && !item.retained && !item.error && !expired(item)
     ? base + "/" + item.id + "/dsh-update" : undefined, item?.updatedAt);
   useEffect(() => {
     if (!canOpen || !reconnect || localReconnect || membershipRequired || reconnectAttempted.current || !workspace.isSuccess || denied) return;

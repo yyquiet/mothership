@@ -46,7 +46,7 @@ export const planLocalMemberWorkbenches: MemberLifecycle = async (tx, org, membe
 
 /** Holds membership locks ahead of enrollment locks, including before redeem or removal. */
 export function createBindingService(db: PostgresJsDatabase, identity: Identity, connections: ReturnType<typeof createConnections>,
-  onWorkspaceDeleted?: WorkspaceDeleted) {
+  onWorkspaceDeleted?: WorkspaceDeleted, runtimeEnabled = false) {
   const repo = repository(db);
   async function member(actor: Actor, organizationId: string): Promise<Owner> {
     const current = await identity.membership(organizationId, actor.userId);
@@ -67,6 +67,7 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
       connectionState: pending ? "pending" : device ? "online" : "offline", dshState: state,
       lastSeenAt: row.lastSeenAt?.toISOString() ?? null, pairing: challenger ? pairingView(challenger) : null,
       allowedActions: ["remove", pending ? "pair" : "rebind", ...(!pending && !device ? ["resume" as const] : []),
+        ...(runtimeEnabled && device?.runtimeApi === 1 && device.runtimeSigned !== false ? ["update" as const] : []),
         ...(state === "ready" ? ["open" as const] : state === "failed" ? ["restart" as const] : [])],
     };
   }
@@ -135,6 +136,11 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
     if (result.replaced) connections.revoke(result.replaced);
     return result.receipt;
   }
+  async function lockBinding(tx: PostgresJsDatabase, binding: LocalBinding) {
+    const row = await repository(tx).find(binding.workspaceId, binding, true);
+    if (!row || row.credentialEpoch !== binding.credentialEpoch || row.bindingGeneration !== binding.bindingGeneration) return false;
+    return !row.revokedAt && (await repository(tx).activeOrigin(row.id, row.bindingGeneration))?.id === binding.originId;
+  }
   return {
     member, lockMember, getOwned, view, redeem, activeBinding,
     async bindingCurrent(binding: LocalBinding) {
@@ -144,9 +150,16 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
     },
     async lockLocalTarget(tx: PostgresJsDatabase, binding: LocalBinding) {
       if (!await identity.lockActiveWorkbenchMember(tx, binding, "workbench.manage")) return false;
-      const row = await repository(tx).find(binding.workspaceId, binding, true);
-      if (!row || row.credentialEpoch !== binding.credentialEpoch || row.bindingGeneration !== binding.bindingGeneration) return false;
-      return !row.revokedAt && (await repository(tx).activeOrigin(row.id, row.bindingGeneration))?.id === binding.originId;
+      return lockBinding(tx, binding);
+    },
+    /** Hold the exact login and enrollment through the synchronous socket send, never through a device round trip. */
+    async authorizeRuntime(binding: LocalBinding, anchor: WorkbenchLoginAnchor, dispatch?: () => void) {
+      return db.transaction(async tx => {
+        const expiresAt = await identity.lockWorkbenchMemberSession(tx, anchor, binding, "workbench.manage");
+        if (!expiresAt || !await lockBinding(tx, binding) || expiresAt <= new Date()) return false;
+        dispatch?.();
+        return true;
+      });
     },
     async create(session: MemberSession, key: string, name: string, targetOS: TargetOS): Promise<{ item: PairingIssuance; created: boolean }> {
       return db.transaction(async tx => {

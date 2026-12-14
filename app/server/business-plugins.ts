@@ -179,10 +179,12 @@ export async function assembleBusiness(
                 },
               }
             : undefined,
+          runtimeRelease: releases.runtime,
+          updateLocal: (request, binding, anchor) => workbench!.updateLocal(request, binding, anchor),
           connectLocal: (request, binding, returnTo) => workbench!.connectLocal(request, binding, returnTo),
         }),
       (value, life) => {
-        life.mount(value.plugin, releases);
+        life.mount(value.plugin, releases.plugin);
         life.close(() => value.close());
         life.every(5000, () => value.sweep());
       },

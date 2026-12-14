@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { build } from "esbuild";
 import { workbenchReply } from "./workbench-reply.mjs";
+import { nativeAppearance } from "../image/appearance/palette.mjs";
 
 const run = promisify(execFile);
 const session = "cloud-dsh-menu-" + crypto.randomUUID();
@@ -14,7 +15,7 @@ const oldHash = "f123f1" + "0".repeat(58), nextHash = "f1a3e1" + "0".repeat(58);
 const status = { workspaceId: crypto.randomUUID(), instanceId: crypto.randomUUID(), dsh: "ready",
   runningSha256: oldHash, selectedSha256: oldHash, recommendedSha256: nextHash, compatible: true, operation: null };
 const requests = [];
-let restarts = 0, rollingBack = false;
+let restarts = 0, rollingBack = false, unavailable = false, interrupted = false;
 const entry = await build({
   stdin: { resolveDir: resolve("app"), contents: `
     import { createElement as h } from "react";
@@ -32,6 +33,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   if (pathname === "/menu.js") return new Response(entry.outputFiles[0].contents, { headers: { "Content-Type": "text/javascript" } });
   if (pathname === "/api/v1/workbench/dsh-update") {
     assert.equal(request.headers.get("X-Mothership-Resource-Binding"), binding);
+    if (unavailable) return workbenchReply(null, { headers });
     if (request.method === "POST") {
       const body = await request.json();
       requests.push(body);
@@ -40,6 +42,12 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
       assert.equal(body.expectedRecommendedSha256, nextHash);
       if (requests.length === 1)
         return workbenchReply({ requestId: crypto.randomUUID(), targetSha256: nextHash }, { status: 202, headers });
+      if (requests.length === 5) {
+        status.operation = { requestId: body.requestId, targetSha256: nextHash, phase: "ready", errorCode: null };
+        status.runningSha256 = nextHash;
+        interrupted = true;
+        return new Response(null, { status: 503 });
+      }
       rollingBack = requests.length === 2;
       status.operation = { requestId: body.requestId, targetSha256: nextHash, phase: rollingBack ? "rollingBack" : "failed",
         errorCode: rollingBack ? "START_FAILED" : "ROLLBACK_FAILED" };
@@ -50,6 +58,10 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
         status.lastError = "START_FAILED";
       }
       return workbenchReply({ requestId: body.requestId, targetSha256: nextHash }, { status: 202, headers });
+    }
+    if (interrupted) {
+      interrupted = false;
+      return new Response(null, { status: 503 });
     }
     if (rollingBack) {
       rollingBack = false;
@@ -66,7 +78,9 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     if (restarts === 1) return new Response(null, { status: 204 });
     return workbenchReply(null, { headers });
   }
-  if (pathname === "/") return new Response('<meta charset="utf-8"><title>原生工作台测试</title><div class="ms-dsh-footer"></div><script src="/menu.js"></script>', {
+  if (pathname === "/") return new Response(`<meta charset="utf-8"><title>原生工作台测试</title><style>${nativeAppearance({}).css}
+    .ms-dsh-footer { width: 240px; background: var(--ms-forest); position: fixed; bottom: 0; }
+    </style><div class="ms-dsh-footer"></div><script src="/menu.js"></script>`, {
     headers: { "Content-Type": "text/html; charset=utf-8" },
   });
   return new Response(null, { status: 404 });
@@ -135,7 +149,38 @@ try {
   await browser("wait", "--fn", "!document.querySelector('dialog')");
   assert.equal(restarts, 2);
   assert.equal(requests.length, 4);
-  console.log("PASS DSH update receipt matching, failure guidance and bound restart response");
+  unavailable = true;
+  await menu();
+  await browser("wait", "--text", "原电脑");
+  await browser("wait", "--text", "确认重启");
+  await browser("find", "role", "button", "click", "--name", "取消", "--exact");
+  unavailable = false;
+  status.runningSha256 = oldHash;
+  status.compatible = false;
+  await menu();
+  await browser("wait", "--text", "原电脑");
+  await browser("wait", "--text", "确认重启");
+  assert(!(await browser("snapshot")).stdout.includes('button "更新并重启"'));
+  await browser("find", "role", "button", "click", "--name", "取消", "--exact");
+  status.lastError = "RELEASE_CHANGED";
+  await menu();
+  await browser("wait", "--text", "发布序号重复");
+  await browser("wait", "--text", "确认重启");
+  assert(!(await browser("snapshot")).stdout.includes('button "更新并重启"'));
+  status.lastError = null;
+  status.compatible = true;
+  await browser("set", "viewport", "320", "640");
+  await browser("reload");
+  await menu();
+  await browser("wait", "--text", "本地工作台运行包");
+  await browser("wait", "--text", "f123f1 → f1a3e1");
+  await browser("wait", "--fn", "document.querySelector('dialog').getBoundingClientRect().right <= innerWidth");
+  await browser("find", "role", "button", "click", "--name", "更新并重启", "--exact");
+  await browser("wait", "--fn", "!document.querySelector('dialog')");
+  assert.equal(requests.length, 5);
+  assert.equal(restarts, 2);
+  assert.equal(interrupted, false);
+  console.log("PASS cloud/local DSH updates, lost receipt, compatibility guidance and bound restart");
 } catch (error) {
   console.error((await browser("snapshot").catch(() => ({ stdout: "" }))).stdout);
   throw error;

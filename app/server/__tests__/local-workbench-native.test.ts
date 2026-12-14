@@ -1,12 +1,14 @@
 import { afterAll, expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
 import { createServer as createHttpsServer } from "node:https";
 import { createServer as createHttpServer } from "node:http";
 import { connect } from "node:net";
-import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createWorkbenchesModule } from "@mothership/workbenches";
+import { createWorkbenchesModule, releaseRoutes } from "@mothership/workbenches";
+import { dshUpdateInProgress, type DshUpdateStatus } from "@mothership/dsh-integration/contracts";
 import { openDatabase } from "../db/database";
 import { createApp } from "../app";
 import { createWorkbench } from "../workbench/gateway";
@@ -16,14 +18,40 @@ import { temporaryDatabase } from "./temporary-database";
 const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;
 const node = process.env.MOTHERSHIP_LOCAL_WORKBENCH_TEST_NODE;
 const database = url && node ? openDatabase(url) : undefined;
-const launcher = fileURLToPath(new URL("../../../packages/local-workbench-launcher/src/cli.mjs", import.meta.url));
+const source = fileURLToPath(new URL("../../../packages/local-workbench-launcher", import.meta.url));
 afterAll(() => database?.client.end());
 
-for (const scheme of ["https", "http"] as const) test.skipIf(!database)(`a real native launcher pairs, opens DSH and reconnects over ${scheme}`, async () => {
+/** Install a signed base offline and publish only the next release to the test gateway. */
+async function signedReleases(directory: string, broken: boolean) {
+  const key = join(directory, "signing.pem");
+  await writeFile(key, generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  const installed = join(directory, "initial");
+  const managed = join(directory, "managed");
+  await mkdir(installed);
+  const builder = fileURLToPath(new URL("../../../packages/dsh-integration/image/build/local.mjs", import.meta.url));
+  const result = Bun.spawnSync([node!, builder, managed, join(source, "node_modules")]);
+  if (result.exitCode !== 0) throw Error(result.stderr.toString());
+  for (const [index, id] of ["first", "next"].entries()) {
+    if (index && broken) await writeFile(join(managed, "runtime-sync.mjs"), "throw new Error('invalid candidate');");
+    const build = Bun.spawnSync([node!, join(source, "src/install/build-release.mjs"), join(directory, id), id, managed], {
+      env: { ...process.env, MOTHERSHIP_LOCAL_RUNTIME_SIGNING_KEY_FILE: key, MOTHERSHIP_LOCAL_RUNTIME_SEQUENCE: String(index + 1) },
+    });
+    if (build.exitCode !== 0) throw Error(build.stderr.toString());
+  }
+  const archive = join(directory, "first/releases/first/launcher.tar.gz");
+  expect(Bun.spawnSync(["tar", "-xzf", archive, "-C", installed]).exitCode).toBe(0);
+  await symlink(join(source, "node_modules"), join(installed, "node_modules"), "junction");
+  return installed;
+}
+
+for (const [scheme, mode] of [["https", "unsigned"], ["http", "unsigned"], ["http", "update"], ["https", "rollback"]] as const)
+test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${scheme} (${mode})`, async () => {
   await using isolated = await temporaryDatabase(url!, database!.client);
   const { identity, signInMember, scope } = await enterpriseFixture(isolated.db);
   const memberCookie = await signInMember();
   const directory = await mkdtemp(join(tmpdir(), "mothership-native-wt-"));
+  const root = mode === "unsigned" ? source : await signedReleases(directory, mode === "rollback");
+  let launcher = join(root, "src/cli.mjs");
   const project = join(directory, "本地 项目");
   const data = join(directory, "测试 工作台资料");
   const childDirectory = join(project, "子目录");
@@ -46,14 +74,17 @@ for (const scheme of ["https", "http"] as const) test.skipIf(!database)(`a real 
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No device-facing listener");
   const platform = `${scheme}://127.0.0.1:${address.port}`;
+  const releases = mode === "unsigned" ? null : await releaseRoutes(join(directory, "next"), platform);
   const local = createWorkbenchesModule({ db: isolated.db, identity, platformOrigin: platform,
+    runtimeRelease: releases?.runtime,
+    updateLocal: (request, binding, anchor) => gateway.updateLocal(request, binding, anchor),
     connectLocal: (request, binding, returnTo) => gateway.connectLocal(request, binding, returnTo),
   });
   const gateway = createWorkbench({ identity, local, localPlatformOrigin: new URL(platform),
     domain: "localhost", secure: false, relaySecret: "isolated-integration-secret", port: 0 });
   const listener = gateway.start({ hostname: "127.0.0.1", port: 0 });
   const transport = `http://127.0.0.1:${listener.port}`;
-  const app = createApp(local.plugin);
+  const app = createApp(local.plugin, ...(releases ? [releases.plugin] : []));
   server.on("upgrade", (request, socket, head) => {
     const upstream = connect(listener.port!, "127.0.0.1");
     const close = () => { upstream.destroy(); socket.destroy(); };
@@ -84,6 +115,11 @@ for (const scheme of ["https", "http"] as const) test.skipIf(!database)(`a real 
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   }));
   let id: string | undefined;
+  async function diagnostic(): Promise<DshUpdateStatus> {
+    const response = await member(base + "/" + id + "/dsh-update", "GET");
+    expect(response.status).toBe(200);
+    return (await response.json()).data;
+  }
   const run = async (command: string, args: string[] = [], input?: string) => {
     const child = Bun.spawn([node!, launcher, command, "--platform", platform, "--workbench", id!, ...args], {
       cwd: project,
@@ -130,11 +166,46 @@ for (const scheme of ["https", "http"] as const) test.skipIf(!database)(`a real 
     id = first.workbench.id;
     expect(await run("pair", ["--pairing", first.pairing.id, "--project", project], first.code + "\n")).toContain("已连接");
     const original = await open();
+    let expected: string | null = null;
+    if (releases) {
+      const before = await diagnostic();
+      expect(before.compatible).toBe(true);
+      expect(before.runningSha256).not.toBe(before.recommendedSha256);
+      const requestId = crypto.randomUUID();
+      const connection = local.connections.current(id);
+      const confirm = () => member(base + "/" + id + "/dsh-update", "POST", {
+        requestId, expectedInstanceId: before.instanceId, expectedRunningSha256: before.runningSha256,
+        expectedRecommendedSha256: before.recommendedSha256,
+      });
+      expect((await confirm()).status).toBe(202);
+      const deadline = Date.now() + 60_000;
+      const phase = mode === "update" ? "ready" : "rolledBack";
+      let status = await diagnostic();
+      while (dshUpdateInProgress(status.operation?.phase) && Date.now() < deadline) {
+        await Bun.sleep(250);
+        status = await diagnostic();
+      }
+      expected = mode === "update" ? before.recommendedSha256 : before.runningSha256;
+      expect(status).toMatchObject({ dsh: "ready", runningSha256: expected, operation: { requestId, phase } });
+      expect(local.connections.current(id)).toBe(connection);
+      expect((await confirm()).status).toBe(200);
+      expect(await open()).toBe(original);
+    }
     await run("stop");
     for (let i = 0; i < 100 && local.connections.current(id); i++) await Bun.sleep(50);
     expect(local.connections.current(id)).toBeNull();
+    if (mode === "rollback") {
+      // The console's resume command installs the latest launcher. Its embedded runtime failed earlier.
+      const latest = join(directory, "latest");
+      await mkdir(latest);
+      const archive = join(directory, "next/releases/next/launcher.tar.gz");
+      expect(Bun.spawnSync(["tar", "-xzf", archive, "-C", latest]).exitCode).toBe(0);
+      await symlink(join(source, "node_modules"), join(latest, "node_modules"), "junction");
+      launcher = join(latest, "src/cli.mjs");
+    }
     expect(await run("resume")).toContain("已连接");
     expect(await open()).toBe(original);
+    if (releases) expect((await diagnostic()).runningSha256).toBe(expected);
   } finally {
     if (id) await run("stop").catch(() => undefined);
     local.close();

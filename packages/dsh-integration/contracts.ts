@@ -231,8 +231,18 @@ export type DshUpdateStatus = {
 /** Both confirmation surfaces describe the interruption before sending the same command. */
 export const dshUpdateWarning = "切换运行包时连接会短暂断开，正在运行的任务可能中断。工作台文件和已安装的开发工具会保留。";
 
+/** Both clients compare full digests and wait for any previous operation to finish. */
+export function dshUpdateAvailable(status: DshUpdateStatus | null | undefined): status is DshUpdateStatus & { runningSha256: string } {
+  return !!status && status.compatible && status.dsh === "ready" && !!status.runningSha256 &&
+    status.runningSha256 !== status.recommendedSha256 && !dshUpdateInProgress(status.operation?.phase);
+}
+
 /** Describe the observed result, including a successful fallback after an unsuccessful update. */
-export function dshUpdateOutcome(status: DshUpdateStatus): string | undefined {
+export function dshUpdateOutcome(status: DshUpdateStatus, source: "cloud" | "local" = "cloud"): string | undefined {
+  if (source === "local" && !status.compatible && status.lastError === "RELEASE_CHANGED")
+    return "平台提供的运行包版本过旧或发布序号重复，请联系管理员重新发布。";
+  if (source === "local" && (!status.compatible || (status.dsh === "failed" && status.lastError === "INCOMPATIBLE_BASE")))
+    return "当前工作台底座与运行包不兼容。请在「我的工作台」打开「管理」，在原电脑依次执行停止和启动命令，升级启动器。";
   if (!status.compatible) return "当前工作台底座与运行包不兼容，请联系管理员检查底座。";
   const { phase, errorCode } = status.operation ?? {};
   if (dshUpdateInProgress(phase)) return;

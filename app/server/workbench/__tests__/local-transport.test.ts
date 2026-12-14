@@ -146,3 +146,39 @@ test.each(["binding", "epoch"])("a stale control cannot attach after rotation of
   expect(attachOrder).toEqual([replacement.credentialEpoch]);
   relay.stop();
 });
+
+test("runtime responses are bound to one active control and expire on timeout or disconnect", async () => {
+  const controller = new AbortController();
+  let nonce = "";
+  const active: ActiveDevice = {
+    workspaceId: crypto.randomUUID(), organizationId: crypto.randomUUID(), memberId: crypto.randomUUID(), userId: crypto.randomUUID(),
+    workbenchName: "ly-mac", membershipGeneration: crypto.randomUUID(), bindingGeneration: 1, credentialEpoch: crypto.randomUUID(),
+    originId: crypto.randomUUID(), connectionId: crypto.randomUUID(), signal: controller.signal, dshState: "ready",
+    send(frame) { nonce = JSON.parse(frame).nonce; },
+  };
+  const local = createLocalTransport({
+    authorizeControl: async () => null, verifyControl: async () => true, connections: { current: () => active },
+  }, new URL("https://example.test"));
+  const data: DeviceSocketState = { kind: "device-control", binding: active, active };
+  const socket = { data, readyState: WebSocket.OPEN as 1, sendText: () => 1, sendBinary: () => 1, close() {} };
+  const send = () => local.runtime(active, "diagnostic", 50, new AbortController().signal);
+  const respond = (id: string, body: string) => local.message(socket, JSON.stringify({ v: 1, type: "runtime-result",
+    connectionId: active.connectionId, nonce: id, status: 200, body: { value: body } }));
+  try {
+    await expect(send()).rejects.toThrow();
+    expect(nonce).toBe("");
+    active.runtimeApi = 1;
+    const late = send();
+    const stale = nonce;
+    await expect(late).rejects.toThrow();
+    const fresh = send();
+    expect(nonce).not.toBe(stale);
+    respond(stale, "stale");
+    respond(nonce, "fresh");
+    respond(nonce, "replay");
+    expect(await (await fresh).json()).toEqual({ value: "fresh" });
+    const last = send();
+    controller.abort();
+    await expect(last).rejects.toThrow();
+  } finally { local.stop(); }
+});
