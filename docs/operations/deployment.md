@@ -58,8 +58,8 @@ ADMIN_EMAIL='admin@example.com'
 MOTHERSHIP_URL='https://console.example.com'
 MOTHERSHIP_RESOURCE_ORIGIN='https://console.example.com'
 MOTHERSHIP_INTERNAL_HTTP='false'
+MOTHERSHIP_INTERNAL_HTTP_ORIGINS=''
 WORKBENCH_DOMAIN='workbench.example.com'
-WORKBENCH_HTTP='false'
 WORKBENCH_PUBLIC_PORT='443'
 WORKBENCH_PORT='3001'
 APP_BIND='127.0.0.1'
@@ -67,6 +67,34 @@ SANDBOX_VERIFIED_PERSISTENCE='false'
 ```
 
 `WORKBENCH_DOMAIN` 填基础域名，不带 `*.`。浏览器访问 443，反向代理转到本机 3001。以后修改这份私有文件，再运行 `./scripts/stack configure` 生成应用和节点配置。直接改生成的 `deploy/app.env` 会在下次配置时被覆盖。
+
+<a id="internal-http"></a>
+### 受信内网的 HTTP 例外
+
+生产环境推荐 HTTPS。内网暂时没有 TLS 时，先限制网络访问范围，再把 `MOTHERSHIP_INTERNAL_HTTP` 设为 `true` 并在 `MOTHERSHIP_INTERNAL_HTTP_ORIGINS` 中用逗号列出允许的 HTTP 来源。HTTP 本身不加密，链路上的第三方可能读取或篡改会话、令牌和下载内容。示例仅适用于受控网络。
+
+```dotenv
+MOTHERSHIP_URL='http://100.64.0.10:5173'
+WORKBENCH_DOMAIN='wb.internal'
+WORKBENCH_PUBLIC_PORT='3001'
+MOTHERSHIP_RESOURCE_ORIGIN='http://host.docker.internal:3000'
+MOTHERSHIP_INTERNAL_HTTP='true'
+MOTHERSHIP_INTERNAL_HTTP_ORIGINS='http://100.64.0.10:5173,http://*.wb.internal:3001,http://host.docker.internal:3000'
+```
+
+| 规则 | 匹配范围 |
+| --- | --- |
+| `http://100.64.0.10:5173` | 单个 IP 和端口，省略端口时只匹配 80 |
+| `http://100.64.0.10:*` | 同一台主机的所有端口，域名也可用 |
+| `http://*.wb.internal:3001` | 仅一级子域和指定端口，基础域名及多级子域不匹配 |
+| `http://*.wb.internal:*` | 一级子域的所有端口 |
+| `*` | 只能单独使用，允许所有已配置的 HTTP 地址，启用时输出警告 |
+
+通配域名的固定部分至少两段。不接受 CIDR、局部 IP 通配、用户信息、业务路径、查询串或片段。具体入口仍填写实际地址。工作台需要泛域名解析，HTTP 时须覆盖动态一级子域和对外端口。本地与云端工作台的协议、WebSocket 和安全 Cookie 跟随控制台。浏览器本地开发保留 `localhost`、`127.0.0.1`、`[::1]`、`.local` 例外，默认的 `*.localhost` 工作台可直接使用。
+
+主栈初始化只列出默认的沙盒回连地址。单独配置 HTTP 运行包地址时也要登记。规则不改变网络监听、代理、请求来源校验或资源授权。数据库、Cluster、WeKnora 服务 API 等内部连接单独配置。[WeKnora 单点登录示例](knowledge.md#internal-http)
+
+**升级**前备份私有配置。运行 `./scripts/stack configure` 会清除旧的 `WORKBENCH_HTTP`。缺少列表时，脚本从已有 HTTP 回连和下载地址生成规则，旧工作台已开启 HTTP 且控制台使用 HTTP 时还会迁移控制台与工作台地址。检查列表并显式添加所需的浏览器集成地址。直接运行服务的部署应自行补齐列表，未定义列表时仅沙盒回连和下载延续旧开关行为，显式空列表关闭该兼容行为。原来两端协议不同的部署须统一协议、证书及代理端口。回退到旧版本时恢复备份并用旧脚本重新生成配置。
 
 ## 3. 启动依赖，验证工作台存储
 

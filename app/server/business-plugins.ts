@@ -28,10 +28,8 @@ import {
 import type { SystemPublicationContext } from "@mothership/publications";
 import type { ResourceReference, ResourceDependencyImpact, ResourceImpactProposal } from "@mothership/publications/contracts";
 import {
-  knowledgeConfig,
-  knowledgeOidcConfig,
+  deploymentConfig,
   modelGatewayConfig,
-  runtimeOrigin,
   cloudRuntimeDirectory,
   sandboxConfig,
   systemResourceConfig,
@@ -53,22 +51,11 @@ export async function assembleBusiness(
   MOTHERSHIP_URL: string,
   restart?: () => void,
 ) {
-  const knowledgeSettings = knowledgeConfig();
-  const knowledgeOidc = knowledgeOidcConfig(process.env, knowledgeSettings);
-  const platformOrigin = new URL(MOTHERSHIP_URL);
-  const domain = process.env.WORKBENCH_DOMAIN;
+  const { platformOrigin, workbench: workbenchConfig, resourceOrigin, releaseOrigin, knowledgeSettings, knowledgeOidc } =
+    deploymentConfig({ ...process.env, MOTHERSHIP_URL });
   const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
-  if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("Invalid WORKBENCH_DOMAIN");
-  const workbenchHttp = process.env.WORKBENCH_HTTP === "true";
   const releaseDir = process.env.MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR;
-  if (
-    releaseDir &&
-    (!domain ||
-      platformOrigin.protocol !== (workbenchHttp ? "http:" : "https:") ||
-      platformOrigin.href !== platformOrigin.origin + "/")
-  ) {
-    throw new Error("Local workbenches require WORKBENCH_DOMAIN and a bare MOTHERSHIP_URL origin matching WORKBENCH_HTTP");
-  }
+  if (releaseDir && !workbenchConfig) throw new Error("Local workbenches require WORKBENCH_DOMAIN");
   const releases = releaseDir ? await releaseRoutes(releaseDir, platformOrigin.origin) : null;
   let local: ReturnType<typeof createWorkbenchesModule> | null = null;
   let workbench: ReturnType<typeof createWorkbench> | null = null;
@@ -83,7 +70,7 @@ export async function assembleBusiness(
       createIdentityModule({
         db,
         secret: BETTER_AUTH_SECRET,
-        baseURL: MOTHERSHIP_URL,
+        baseURL: platformOrigin.origin,
         oidc: knowledgeOidc,
         async memberLifecycle(tx, org, member, action) {
           await planMemberWorkspaces(tx, org, member, action);
@@ -107,14 +94,13 @@ export async function assembleBusiness(
   );
   const settings = sandboxConfig();
   const resources = systemResourceConfig();
-  const resourceOrigin = runtimeOrigin();
   const cloudReleaseDir = settings && cloudRuntimeDirectory(settings.persistent);
   const cloudRelease = cloudReleaseDir ? await createCloudDshRelease(cloudReleaseDir, {
     key: id => relayKey(BETTER_AUTH_SECRET, id),
     // The first download can race the return of the Cluster create request.
     active: async (id): Promise<boolean> => Boolean(await sandboxes?.service.runtimeScope(id)),
   }) : undefined;
-  const cloudReleaseOrigin = cloudRelease ? (runtimeOrigin("MOTHERSHIP_DSH_RELEASE_ORIGIN") ?? resourceOrigin) : undefined;
+  const cloudReleaseOrigin = cloudRelease ? (releaseOrigin ?? resourceOrigin) : undefined;
   if (cloudRelease && !cloudReleaseOrigin) {
     throw new Error(
       "Cloud DSH releases require MOTHERSHIP_DSH_RELEASE_ORIGIN or MOTHERSHIP_RESOURCE_ORIGIN reachable from cloud workbenches",
@@ -315,7 +301,7 @@ export async function assembleBusiness(
         identity,
         access,
         config: knowledgeSettings,
-        consoleOrigin: new URL(MOTHERSHIP_URL).origin,
+        consoleOrigin: platformOrigin.origin,
         authorizeAgent: (scope, agentVersionId, versionId): Promise<boolean> =>
           agents.canUseKnowledge(scope, agentVersionId, versionId),
         dependencyReferences,
@@ -410,7 +396,7 @@ export async function assembleBusiness(
         ? createKnowledgeNativeGateway({
             identity,
             serviceKey: knowledgeSettings.key,
-            consoleOrigin: new URL(MOTHERSHIP_URL).origin,
+            consoleOrigin: platformOrigin.origin,
             nativeOrigin: knowledgeSettings.frontendURL.origin,
             oidcEnabled: !!knowledgeOidc,
           })
@@ -480,16 +466,14 @@ export async function assembleBusiness(
     },
   );
   workbench =
-    domain && (local || (sandboxes && settings))
+    workbenchConfig && (local || (sandboxes && settings))
       ? createWorkbench({
           identity,
           workspaces: sandboxes?.service,
           cluster: settings ?? undefined,
-          domain,
+          ...workbenchConfig,
           local: local ?? undefined,
           localPlatformOrigin: local ? platformOrigin : undefined,
-          port: Number(process.env.WORKBENCH_PUBLIC_PORT ?? 0),
-          secure: !workbenchHttp,
           relaySecret: BETTER_AUTH_SECRET,
           cloudRelease: cloudRelease && { descriptor: cloudRelease.descriptor, consoleOrigin: platformOrigin.origin },
           viewer: integration.viewer,

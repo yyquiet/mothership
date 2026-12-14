@@ -80,6 +80,38 @@ Compose 固定启用 S256 PKCE，映射 `name`/`email`，只注册与 `WEKNORA_F
 
 OIDC 仅决定认证，原生会话和权限独立存在。上节的受保护入口会拒绝已降权、停用或退出平台的浏览器后续请求；WeKnora 内部权限仍应按需要移除或撤销，不能把一次 OIDC 授权视为永久管理权限。
 
+<a id="internal-http"></a>
+### 受信内网 HTTP 单点登录
+
+仅在受控网络临时使用。OIDC 标准要求 TLS，HTTP 无法保护会话 Cookie、授权码、客户端密钥和令牌，PKCE 也无法防止链路篡改。只开放受保护的浏览器入口，确保同一主机上其他端口的服务可信，因为 Cookie 不按端口隔离。
+
+保留上面的服务、客户端和密钥配置。主栈 `deploy/private/compose.env` 中的示例沿用默认沙盒地址和本地工作台域名。使用独立工作台域名时，另加[工作台子域规则](deployment.md#internal-http)。
+
+```dotenv
+MOTHERSHIP_URL='http://100.64.0.10:5173'
+WEKNORA_FRONTEND_URL='http://100.64.0.10:39980'
+MOTHERSHIP_INTERNAL_HTTP='true'
+MOTHERSHIP_INTERNAL_HTTP_ORIGINS='http://100.64.0.10:5173,http://100.64.0.10:39980,http://host.docker.internal:3000'
+```
+
+如果同一台机器的全部端口都可信，前两条可合并为 `http://100.64.0.10:*`。也可以把两端 IP 都换成同一个内网域名。浏览器和 WeKnora app 容器须能按公开地址访问控制台。默认回环监听不能直接从其他设备访问，建议仅通过绑定私网地址的代理转发控制台和知识库 gateway，保留 Host 和端口。保持 `MOTHERSHIP_AUTH_ORIGIN`、`WEKNORA_URL` 为各自容器可达的服务地址。
+
+独立栈 `deploy/private/knowledge.env` 同步配置以下值。
+
+```dotenv
+WEKNORA_FRONTEND_URL=http://100.64.0.10:39980
+OIDC_AUTH_ENABLE=true
+OIDC_AUTH_ISSUER_URL=http://100.64.0.10:5173/api/auth
+OIDC_AUTH_DISCOVERY_URL=http://100.64.0.10:5173/api/auth/.well-known/openid-configuration
+SSRF_WHITELIST_EXTRA=100.64.0.10
+```
+
+WeKnora v0.9.1 支持此 HTTP 流程。原生出站白名单按主机生效，范围不限于 OIDC，只加受控的控制台 IP 或域名，不带协议、端口或网段。Mothership 只登记 `http://100.64.0.10:39980/api/v1/auth/oidc/callback`，授权与换码均精确比较，通配符不会进入回调地址。
+
+运行 `./scripts/stack configure`，按原部署方式重新加载主栈，再用本文开头的 Compose 命令更新独立栈。使用无原生登录态的浏览器登录平台管理员，确认知识库服务状态显示“已启用单点登录”，从“新建知识库”点击“去 WeKnora 创建”，应直接进入原生库列表。若失败，先检查控制台发现文档的 `issuer` 与独立栈配置是否一致，并确认 app 容器可以访问发现、令牌和 JWKS 地址。
+
+**切回 HTTPS** 时，先配好两端证书与代理，再同步修改控制台、两份前端地址、issuer 和发现地址，检查工作台的 HTTPS 域名与对外端口。删除对应的 HTTP 规则。沙盒回连和运行包也切换至 HTTPS 后，将总开关设为 `false` 并清空列表。重新生成配置、加载两端、重新登录并复测，撤除旧的 HTTP 入口。仍需访问私网 IdP 时保留必要的主机白名单。
+
 ## 任务、备份与升级
 
 资料接收、建立索引、就绪分别展示。删除 202 和替换处理中会保留操作标识、目标文档和维护状态，后台每十秒对账；不要直接清空任务表解除维护，否则旧内容可能重新被交付。创建响应未知时应先在原生后台核实是否已建库，再用已有库关联，不重复点击创建新对象。

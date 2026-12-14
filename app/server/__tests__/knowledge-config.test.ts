@@ -21,13 +21,14 @@ test("OIDC is optional and binds its only callback to the configured native fron
   expect(knowledgeOidcConfig({}, config)).toBeUndefined();
   expect(() => knowledgeOidcConfig({ WEKNORA_OIDC_CLIENT_ID: "native" }, config)).toThrow();
   expect(knowledgeOidcConfig({ WEKNORA_OIDC_CLIENT_ID: "native", WEKNORA_OIDC_CLIENT_SECRET: "test-client-secret" }, config))
-    .toEqual({ clientId: "native", clientSecret: "test-client-secret", redirectURI: "http://localhost:39880/api/v1/auth/oidc/callback" });
+    .toEqual({ clientId: "native", trustedHttpOrigin: "http://localhost:39880", clientSecret: "test-client-secret", redirectURI: "http://localhost:39880/api/v1/auth/oidc/callback" });
 });
 
 test("the protected native console shares the platform cookie hostname", () => {
   const values = { KNOWLEDGE_PROVIDER: "weknora", WEKNORA_URL: "http://localhost:39980", WEKNORA_FRONTEND_URL: "http://localhost:39980", WEKNORA_API_KEY: "private-key", MOTHERSHIP_URL: "http://localhost:3000" };
   expect(knowledgeConfig(values)?.frontendURL.hostname).toBe("localhost");
-  expect(() => knowledgeConfig({ ...values, WEKNORA_FRONTEND_URL: "http://other.localhost:39980" })).toThrow("hostname");
+  expect(() => knowledgeConfig({ ...values, WEKNORA_FRONTEND_URL: "http://other.localhost:39980" })).toThrow("WEKNORA_FRONTEND_URL");
+  expect(() => knowledgeConfig({ ...values, WEKNORA_FRONTEND_URL: "http://other.local:39980" })).toThrow("hostname");
 });
 
 test("official knowledge MCP credentials are optional, server-only and configured together", () => {
@@ -39,4 +40,24 @@ test("official knowledge MCP credentials are optional, server-only and configure
   expect(knowledgeConfig(configured)?.mcp).toEqual({ endpointId: "endpoint", token: "private-endpoint-token" });
   expect(() => knowledgeConfig({ ...configured, WEKNORA_MCP_ENDPOINT_ID: "../other" })).toThrow();
   expect(() => knowledgeConfig({ ...configured, WEKNORA_MCP_TOKEN: "secret\r\nheader" })).toThrow();
+});
+
+test("internal OIDC pins the configured callback even with a wildcard, rejecting unsafe origins", () => {
+  const env = { MOTHERSHIP_URL: "http://100.64.0.10:5173", WEKNORA_FRONTEND_URL: "http://100.64.0.10:39980",
+    WEKNORA_URL: "http://gateway:80", WEKNORA_API_KEY: "private-key", WEKNORA_OIDC_CLIENT_ID: "native",
+    WEKNORA_OIDC_CLIENT_SECRET: "test-client-secret-for-oidc-netbird", MOTHERSHIP_INTERNAL_HTTP: "true" };
+  const read = (extra: Record<string, string>) => {
+    const input = { ...env, ...extra };
+    return knowledgeOidcConfig(input, knowledgeConfig(input));
+  };
+  expect(() => read({})).toThrow();
+  expect(() => read({ MOTHERSHIP_INTERNAL_HTTP_ORIGINS: env.MOTHERSHIP_URL })).toThrow("WEKNORA_FRONTEND_URL");
+  for (const rule of ["*", "http://100.64.0.10:*", env.MOTHERSHIP_URL + "," + env.WEKNORA_FRONTEND_URL]) {
+    expect(read({ MOTHERSHIP_INTERNAL_HTTP_ORIGINS: rule })).toMatchObject({
+      trustedHttpOrigin: env.WEKNORA_FRONTEND_URL, redirectURI: env.WEKNORA_FRONTEND_URL + "/api/v1/auth/oidc/callback",
+    });
+  }
+  for (const value of ["http://other:39980", "http://@100.64.0.10:39980", env.WEKNORA_FRONTEND_URL + "?",
+    env.WEKNORA_FRONTEND_URL + "#", env.WEKNORA_FRONTEND_URL + "/a/..", "https://100.64.0.10:39980"])
+    expect(() => read({ MOTHERSHIP_INTERNAL_HTTP_ORIGINS: "*", WEKNORA_FRONTEND_URL: value })).toThrow();
 });

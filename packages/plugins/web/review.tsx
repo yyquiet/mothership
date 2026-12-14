@@ -1,3 +1,4 @@
+import { newRequestId } from "@mothership/api/client";
 import { DependencyWarnings } from "@mothership/publications/web";
 import { usePermissions } from "@mothership/ui";
 import { pluginComponentCount } from "../components";
@@ -180,7 +181,7 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
     if (!decision || !review || !permitted || submitting.current) return;
     const normalizedReason = rejectionReason.trim();
     if (attempt.current?.action !== decision || attempt.current.reason !== normalizedReason) {
-      attempt.current = { action: decision, reason: normalizedReason, operationId: crypto.randomUUID() };
+      attempt.current = { action: decision, reason: normalizedReason, operationId: newRequestId() };
     }
     submitting.current = true;
     void mutation.mutateAsync({ input: attempt.current, reviewed: review }).catch(() => undefined)

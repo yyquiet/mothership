@@ -1,5 +1,14 @@
 import { resolve } from "node:path";
 import type { S3Config } from "@mothership/oss";
+import { bareOrigin, deploymentOrigins, internalHttpPolicy } from "./internal-http";
+
+/** Use identical origin checks when generating the deployment and starting the server. */
+export function deploymentConfig(input: Record<string, string | undefined>) {
+  const policy = internalHttpPolicy(input);
+  const origins = deploymentOrigins(input, policy);
+  const knowledgeSettings = knowledgeConfig(input, policy);
+  return { ...origins, knowledgeSettings, knowledgeOidc: knowledgeOidcConfig(input, knowledgeSettings) };
+}
 
 /** Reads the optional server-only object store connection before startup. */
 export function storageConfig(input: Record<string, string | undefined> = process.env): S3Config | null {
@@ -81,16 +90,6 @@ export function sandboxConfig() {
   };
 }
 
-/** Validates an explicitly configured runtime origin reachable from sandboxes. */
-export function runtimeOrigin(key: "MOTHERSHIP_RESOURCE_ORIGIN" | "MOTHERSHIP_DSH_RELEASE_ORIGIN" = "MOTHERSHIP_RESOURCE_ORIGIN") {
-  const raw = process.env[key];
-  if (!raw) return undefined;
-  const url = new URL(raw);
-  if ((url.protocol !== "https:" && !(url.protocol === "http:" && process.env.MOTHERSHIP_INTERNAL_HTTP === "true")) ||
-    url.username || url.password || url.pathname !== "/" || url.search || url.hash) throw new Error("Invalid " + key);
-  return url;
-}
-
 /** Reads the private LiteLLM management connection; the system catalog is persisted by models. */
 export function modelGatewayConfig() {
   const { LITELLM_URL, LITELLM_API_KEY } = process.env;
@@ -103,7 +102,7 @@ export function modelGatewayConfig() {
 }
 
 /** Reads the optional external knowledge service without contacting it during platform startup. */
-export function knowledgeConfig(input: Record<string, string | undefined> = process.env) {
+export function knowledgeConfig(input: Record<string, string | undefined> = process.env, policy = internalHttpPolicy(input)) {
   const provider = input.KNOWLEDGE_PROVIDER ?? (input.WEKNORA_URL ? "weknora" : "disabled");
   if (provider === "disabled") return null;
   if (provider !== "weknora") throw new Error("Unsupported KNOWLEDGE_PROVIDER");
@@ -111,13 +110,7 @@ export function knowledgeConfig(input: Record<string, string | undefined> = proc
   if (!WEKNORA_URL || !WEKNORA_API_KEY?.trim() || !WEKNORA_FRONTEND_URL || /[\r\n\0]/.test(WEKNORA_API_KEY)) {
     throw new Error("WEKNORA_URL, WEKNORA_API_KEY and WEKNORA_FRONTEND_URL must be configured together");
   }
-  const checkedURL = (value: string, field: string) => {
-    const url = new URL(value);
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
-      throw new Error(`Invalid ${field}`);
-    }
-    return url;
-  };
+
   const instanceId = input.WEKNORA_INSTANCE_ID ?? "weknora";
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(instanceId)) throw new Error("Invalid WEKNORA_INSTANCE_ID");
   const workspaceId = input.WEKNORA_WORKSPACE_ID;
@@ -127,12 +120,14 @@ export function knowledgeConfig(input: Record<string, string | undefined> = proc
     if (!endpointId || !/^[a-zA-Z0-9_-]{1,160}$/.test(endpointId) || !mcpToken || mcpToken.length < 16 || /[\r\n\0]/.test(mcpToken))
       throw new Error("WEKNORA_MCP_ENDPOINT_ID and WEKNORA_MCP_TOKEN must be configured together");
   }
-  const frontendURL = checkedURL(WEKNORA_FRONTEND_URL, "WEKNORA_FRONTEND_URL");
+  const frontendURL = policy.origin("WEKNORA_FRONTEND_URL", WEKNORA_FRONTEND_URL);
   // The native gateway checks the existing host-only platform cookie on every browser request.
-  if (input.MOTHERSHIP_URL && frontendURL.hostname !== new URL(input.MOTHERSHIP_URL).hostname) {
+  const platform = input.MOTHERSHIP_URL && policy.origin("MOTHERSHIP_URL", input.MOTHERSHIP_URL);
+  if (platform && frontendURL.hostname !== platform.hostname) {
     throw new Error("WEKNORA_FRONTEND_URL must share the MOTHERSHIP_URL hostname for protected console access");
   }
-  return { baseURL: checkedURL(WEKNORA_URL, "WEKNORA_URL"), key: WEKNORA_API_KEY,
+  if (platform && frontendURL.protocol !== platform.protocol) throw new Error("WEKNORA_FRONTEND_URL must share the MOTHERSHIP_URL protocol");
+  return { baseURL: bareOrigin(WEKNORA_URL, "WEKNORA_URL"), key: WEKNORA_API_KEY,
     frontendURL, instanceId, ...(workspaceId && { workspaceId }), ...(endpointId && mcpToken ? { mcp: { endpointId, token: mcpToken } } : {}) };
 }
 
@@ -143,5 +138,7 @@ export function knowledgeOidcConfig(input: Record<string, string | undefined>, k
   if (!clientId?.trim() || !clientSecret?.trim() || /[\r\n\0]/.test(clientId + clientSecret)) {
     throw new Error("WeKnora OIDC client ID and secret must be configured together");
   }
-  return { clientId, clientSecret, redirectURI: new URL("/api/v1/auth/oidc/callback", knowledge.frontendURL).href };
+  return { clientId, clientSecret,
+    ...(knowledge.frontendURL.protocol === "http:" && { trustedHttpOrigin: knowledge.frontendURL.origin }),
+    redirectURI: new URL("/api/v1/auth/oidc/callback", knowledge.frontendURL).href };
 }

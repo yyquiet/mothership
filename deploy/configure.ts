@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { storageConfig } from "../app/server/config";
+import { deploymentConfig, storageConfig } from "../app/server/config";
+import { bareOrigin } from "../app/server/internal-http";
 
 /** Writes operator-owned secrets and derives host/container configuration from one input. */
 export async function configure(input: Record<string, string> = {}) {
@@ -21,7 +22,7 @@ export async function configure(input: Record<string, string> = {}) {
     RUSTFS_ROOT_ACCESS_KEY: secret().slice(0, 20), RUSTFS_ROOT_SECRET_KEY: secret().slice(0, 40),
     S3_ACCESS_KEY: secret().slice(0, 20), S3_SECRET_KEY: secret().slice(0, 40),
     S3_BUCKET: "mothership", S3_REGION: "us-east-1",
-    WORKBENCH_DOMAIN: "localhost", WORKBENCH_HTTP: "true", MOTHERSHIP_INTERNAL_HTTP: "true",
+    WORKBENCH_DOMAIN: "localhost", MOTHERSHIP_INTERNAL_HTTP: "true",
     SANDBOX_VERIFIED_PERSISTENCE: "false",
     MOTHERSHIP_SKILL_ARTIFACT_DIR: "data/skills", MOTHERSHIP_MCP_RUNNER_IMAGE: "mothership-mcp-runner:1.0.0",
     ...input,
@@ -84,6 +85,20 @@ export async function configure(input: Record<string, string> = {}) {
   }
   const consoleOrigin = values.MOTHERSHIP_URL ?? `http://localhost:${values.WEB_PORT}`;
   const resourceOrigin = values.MOTHERSHIP_RESOURCE_ORIGIN ?? `http://host.docker.internal:${values.API_PORT}`;
+  if (values.MOTHERSHIP_INTERNAL_HTTP_ORIGINS === undefined) {
+    // Preserve existing deployment addresses without implicitly trusting a new browser callback.
+    const origins = new Set<string>();
+    for (const value of [resourceOrigin, values.MOTHERSHIP_DSH_RELEASE_ORIGIN]) {
+      if (value && /^http:/i.test(value)) origins.add(bareOrigin(value, "runtime origin").origin);
+    }
+    if (values.WORKBENCH_HTTP === "true" && /^http:/i.test(consoleOrigin)) {
+      origins.add(bareOrigin(consoleOrigin, "MOTHERSHIP_URL").origin);
+      if (values.WORKBENCH_DOMAIN && values.WORKBENCH_DOMAIN !== "localhost")
+        origins.add(`http://*.${values.WORKBENCH_DOMAIN}:${values.WORKBENCH_PUBLIC_PORT}`);
+    }
+    values.MOTHERSHIP_INTERNAL_HTTP_ORIGINS = [...origins].join(",");
+  }
+  delete values.WORKBENCH_HTTP;
   const app: Record<string, string> = {
     HOST: "0.0.0.0", PORT: values.API_PORT!, WEB_PORT: values.WEB_PORT!, WEB_HOST: "127.0.0.1",
     VITE_API_TARGET: `http://127.0.0.1:${values.API_PORT}`,
@@ -91,8 +106,9 @@ export async function configure(input: Record<string, string> = {}) {
     BETTER_AUTH_SECRET: values.BETTER_AUTH_SECRET!, MOTHERSHIP_URL: consoleOrigin,
     CLUSTER_URL: `http://127.0.0.1:${values.CLUSTER_PORT}`, CLUSTER_KEY: values.CLUSTER_KEY!, CLUSTER_POOL: values.CLUSTER_POOL!, CLUSTER_NODE: values.NODE_ID!,
     TOOL_CLUSTER_POOL: values.TOOL_CLUSTER_POOL!, TOOL_CLUSTER_NODE: values.TOOL_NODE_ID!, DSH_IMAGE: values.DSH_IMAGE!,
-    WORKBENCH_DOMAIN: values.WORKBENCH_DOMAIN!, WORKBENCH_PORT: values.WORKBENCH_PORT!, WORKBENCH_PUBLIC_PORT: values.WORKBENCH_PUBLIC_PORT!, WORKBENCH_HTTP: values.WORKBENCH_HTTP!,
+    WORKBENCH_DOMAIN: values.WORKBENCH_DOMAIN!, WORKBENCH_PORT: values.WORKBENCH_PORT!, WORKBENCH_PUBLIC_PORT: values.WORKBENCH_PUBLIC_PORT!,
     MOTHERSHIP_RESOURCE_ORIGIN: resourceOrigin, MOTHERSHIP_INTERNAL_HTTP: values.MOTHERSHIP_INTERNAL_HTTP!,
+    MOTHERSHIP_INTERNAL_HTTP_ORIGINS: values.MOTHERSHIP_INTERNAL_HTTP_ORIGINS,
     LITELLM_URL: `http://127.0.0.1:${values.GATEWAY_PORT}/v1/`, LITELLM_API_KEY: values.LITELLM_API_KEY!,
     MOTHERSHIP_S3_ENDPOINT: `http://127.0.0.1:${Number(values.RUSTFS_PORT)}`,
     MOTHERSHIP_S3_REGION: values.S3_REGION!, MOTHERSHIP_S3_BUCKET: values.S3_BUCKET!,
@@ -114,6 +130,7 @@ export async function configure(input: Record<string, string> = {}) {
     "WEKNORA_WORKSPACE_ID", "WEKNORA_OIDC_CLIENT_ID", "WEKNORA_OIDC_CLIENT_SECRET", "WEKNORA_MCP_ENDPOINT_ID", "WEKNORA_MCP_TOKEN"]) {
     if (values[key] !== undefined) app[key] = values[key]!;
   }
+  deploymentConfig(app);
   const encode = (record: Record<string, string>) => Object.entries(record).map(([key, value]) => {
     if (!/^[A-Z][A-Z0-9_]*$/.test(key) || /[\n\r\0']/.test(value)) throw new Error(`Unsupported characters in ${key}`);
     return `${key}='${value}'`;
