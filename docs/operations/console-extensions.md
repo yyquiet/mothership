@@ -4,7 +4,7 @@
 
 ## 上线前
 
-- 依照[部署说明](deployment.md)确认数据库基线。停旧后运行 `bun run db:migrate`，依次应用基线之后尚未执行的 `0001_console_extensions` 和 `0002_console_uninstall`。第二项保留已有安装、版本与授权，将旧记录视为已安装，原已停用记录仍可再次启用。合并基线之前的旧迁移历史不能直接套用。先在副本验证恢复。
+- 升级控制层前先在副本上验证备份可恢复，再按[部署说明](deployment.md)停止旧实例并执行数据库迁移。
 - 配置私有 S3 或 RustFS。对象键为 `console-extensions/<sha256>.zip`。未配置时控制台还能登录，但不能安装包。妥善保存 `BETTER_AUTH_SECRET`，它参与安装配置的 AES-256-GCM 密钥派生。切换此值前另行制定密文迁移方案。
 - 用 `extension.manage` 控制安装、版本选择和目录导入。卸载和受控重启分别额外需要 `extension.uninstall`、`extension.restart`。有资源或 Agent 引用时还需能读取对应影响，影响无法核实时先检查权限及服务。`extension.read`、`extension.configure` 对所有控制台包生效，后者还需要前者才能写。`extension.bindPolicy` 单独控制知识库策略。核对[角色配置](../../packages/authorization/config/roles.yaml)的通配符展开，尤其是现有自定义角色。
 - 成套备份 PostgreSQL、对象存储和部署密钥，同一恢复点保留平台版本及对应 SDK。只回滚数据库会使安装记录与对象、目录快照或授权状态不一致。禁止把密钥放入包、截图、备份清单或工作台。
