@@ -13,7 +13,7 @@ const bundledManifest = {
 };
 
 /** Produces the process-specific DSH patch from a verified release manifest. */
-export async function prepareManagedOverlay({ origin, credential, consoleUrl, appearance, bundle, manifest }) {
+export async function prepareManagedOverlay({ origin, credential, consoleUrl, appearance, bundle, manifest, scratch }) {
   const resources = Boolean(origin || credential);
   if (resources && (!origin || !credential)) throw new Error("Incomplete Mothership runtime configuration");
   let consoleOrigin;
@@ -24,7 +24,7 @@ export async function prepareManagedOverlay({ origin, credential, consoleUrl, ap
     consoleOrigin = url.origin;
   }
   const { entries, disabledNativeIds } = manifest ?? bundledManifest;
-  const root = await mkdtemp(join(tmpdir(), "mothership-dsh-"));
+  const root = await mkdtemp(join(scratch ?? tmpdir(), "mothership-dsh-"));
   const overlay = join(root, "managed.patch.yml");
   const enabled = { appearance, resources };
   const configurations = { consoleOrigin: consoleOrigin ? { consoleUrl: consoleOrigin } : {}, runtimeRoot: { root } };

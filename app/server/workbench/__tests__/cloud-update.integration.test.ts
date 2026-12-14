@@ -32,20 +32,21 @@ async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean) {
   throw new Error("DSH did not reach expected state: " + JSON.stringify(value));
 }
 
-test.skipIf(!image || !releaseDir)("real DSH loads current extensions and recovers in the same sandbox", async () => {
-  const published = await createCloudDshRelease(releaseDir!);
+test.skipIf(!image || !releaseDir)("real DSH updates Relay and DSH, rolls back offline and recovers in the same sandbox", async () => {
+  const published = await createCloudDshRelease(releaseDir!, { key: id => relayKey("isolated-cloud-test", id), active: async id => id === instanceId });
   const initial = published.descriptor;
   const sourceArchive = new Bun.Archive(await Bun.file(join(releaseDir!, "managed.tar.gz")).bytes());
   const source = await sourceArchive.files();
   const appearance = await source.get("appearance/host.mjs")!.text();
   const marker = "cloud-dsh-update-test";
-  async function repack(host: string) {
+  const relay = await source.get("relay.mjs")!.text();
+  async function repack(host: string, runtime = relay) {
     const stage = await mkdtemp(join(tmpdir(), "mothership-cloud-update-"));
     try {
       await Promise.all(Array.from(source, async ([path, blob]) => {
         const output = join(stage, path);
         await mkdir(dirname(output), { recursive: true });
-        await Bun.write(output, path === "appearance/host.mjs" ? host : blob);
+        await Bun.write(output, path === "appearance/host.mjs" ? host : path === "relay.mjs" ? runtime : blob);
       }));
       const bytes = await archiveManagedDirectory(stage);
       return { bytes, descriptor: { ...initial, bytes: bytes.byteLength, sha256: createHash("sha256").update(bytes).digest("hex") } };
@@ -54,13 +55,20 @@ test.skipIf(!image || !releaseDir)("real DSH loads current extensions and recove
   function withMarker(value: number) {
     const host = appearance.replace("text: bootstrapCss", `text: bootstrapCss + ":root { --${marker}: ${value}; }"`);
     if (host === appearance) throw Error("Unable to mark the fixture Host");
-    return repack(host);
+    // Independently observe Relay HTTP behavior and a startup side effect inside the unchanged container.
+    const runtime = relay.replace("await launch(overlay);",
+      'await (await import("node:fs/promises")).writeFile("/tmp/qa-launch", "' + value + '"); await launch(overlay);')
+      .replace("res.writeHead(response.status);", 'res.setHeader("X-QA-Relay", "' + value + '"); res.writeHead(response.status);');
+    return repack(host, runtime);
   }
   const newer = await withMarker(1);
   const fixed = await withMarker(2);
   const broken = await repack("export function apply() { process.exit(1); }\n");
-  const updates = new Map([newer, fixed, broken].map(release => [release.descriptor.sha256, release]));
-  let current = initial.sha256;
+  const brokenRelay = await repack(appearance, relay.replace("await launch(overlay);", "process.exit(1);"));
+  const interrupted = await repack(appearance, relay.replace("await launch(overlay);",
+    'await (await import("node:fs/promises")).writeFile("/tmp/qa-cutover", "ready"); await sleep(45_000);'));
+  const updates = new Map([newer, fixed, broken, brokenRelay, interrupted].map(release => [release.descriptor.sha256, release]));
+  let current = "initial-download-unavailable";
   const downloads = Bun.serve({ hostname: "0.0.0.0", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === "/api/v1/runtime/manifest")
@@ -87,12 +95,16 @@ test.skipIf(!image || !releaseDir)("real DSH loads current extensions and recove
       "-e", "MOTHERSHIP_RESOURCE_TOKEN=fixture-runtime",
       "-e", "MOTHERSHIP_DSH_INITIAL_RELEASE=" + JSON.stringify(initial), image!);
     started = true;
-    const address = "http://" + await docker("port", cont, "3080/tcp");
+    let address = "http://" + await docker("port", cont, "3080/tcp");
     const inspect = () => docker("inspect", "--format", "{{.Id}} {{.Image}} {{.State.StartedAt}} {{json .Mounts}}", cont);
     const originalContainer = await inspect();
     const internal = (path: string) => fetch(address + path, { headers: { "X-Mothership-Relay-Key": key } });
-    await waitFor(() => internal("/__mothership/ready").then(r => r.status).catch(() => 0), status => status === 204);
-    await waitFor(() => internal("/__mothership/diagnostic").then(r => r.json()), value => value.sync === "current");
+    const diagnostic = () => internal("/__mothership/diagnostic").then(r => r.json());
+    await waitFor(() => diagnostic().catch(() => null), value => value?.dsh === "failed");
+    expect((await diagnostic()).runtimeUpdate).toMatchObject({ selectedSha256: null, lastError: "RELEASE_CHANGED" });
+    expect((await fetch(address + "/__mothership/diagnostic")).status).toBe(403);
+    expect(await docker("exec", "-u", "1000", cont, "sh", "-c",
+      "test ! -w /opt/mothership/releases && test ! -w /opt/mothership/bootstrap.mjs && echo protected")).toBe("protected");
     await docker("exec", "-u", "0", cont, "sh", "-c",
       "printf '#!/bin/sh\\necho retained\\n' >/usr/local/bin/qa-retained && chmod +x /usr/local/bin/qa-retained");
     await docker("exec", "-u", "1000", cont, "sh", "-c", "printf existing >/data/workspace/test.txt");
@@ -127,28 +139,66 @@ test.skipIf(!image || !releaseDir)("real DSH loads current extensions and recove
       }) }));
       if (response.status !== 202) throw Error("Apply rejected: " + await response.text());
       return waitFor(read, status => status.operation?.requestId === requestId &&
-        (status.operation.phase === "ready" || status.operation.phase === "failed"));
+        (status.operation.phase === "ready" || status.operation.phase === "failed" || status.operation.phase === "rolledBack"));
     };
 
-    async function nativePage() {
+    async function nativePage(version: number) {
       const response = await fetch(address + "/__mothership/session", { method: "POST", headers: { "X-Mothership-Relay-Key": key } });
       expect(response.status).toBe(200);
       const { cookie } = await response.json();
       const page = await fetch(address + "/", { headers: { "X-Mothership-Relay-Key": key, "X-Mothership-Dsh-Cookie": cookie } });
+      expect(page.headers.get("X-QA-Relay")).toBe(String(version));
+      expect(await docker("exec", cont, "cat", "/tmp/qa-launch")).toBe(String(version));
+      await new Promise<void>((resolve, reject) => {
+        const Client = WebSocket as typeof WebSocket & (new (url: string, options: { headers: Record<string, string> }) => WebSocket);
+        const ws = new Client(address.replace("http:", "ws:") + "/api/remote.mux", {
+          headers: { "X-Mothership-Relay-Key": key, "X-Mothership-Dsh-Cookie": cookie },
+        });
+        const timeout = setTimeout(() => { ws.close(); reject(new Error("WS timeout")); }, 5000);
+        ws.onopen = () => { clearTimeout(timeout); ws.close(); resolve(); };
+        ws.onerror = () => { clearTimeout(timeout); reject(new Error("WS refused")); };
+      });
       return page.text();
     }
+    expect((await chosen(initial, null)).runningSha256).toBe(initial.sha256);
+    await waitFor(diagnostic, value => value.sync === "current");
     expect((await chosen(newer.descriptor, initial.sha256)).runningSha256).toBe(newer.descriptor.sha256);
-    expect(await nativePage()).toContain("--" + marker + ": 1");
+    expect(await nativePage(1)).toContain("--" + marker + ": 1");
     const unavailable = { ...initial, sha256: "0".repeat(64) };
     expect(await chosen(unavailable, newer.descriptor.sha256)).toMatchObject({
       dsh: "ready", runningSha256: newer.descriptor.sha256, operation: { errorCode: "RELEASE_CHANGED" },
     });
-    expect(await chosen(broken.descriptor, newer.descriptor.sha256)).toMatchObject({
-      dsh: "failed", recoveryAllowed: true, operation: { errorCode: "START_FAILED" },
-    });
-    expect((await chosen(fixed.descriptor, null)).runningSha256).toBe(fixed.descriptor.sha256);
-    expect(await nativePage()).toContain("--" + marker + ": 2");
+    for (const candidate of [brokenRelay, broken]) {
+      expect(await chosen(candidate.descriptor, newer.descriptor.sha256)).toMatchObject({
+        dsh: "ready", runningSha256: newer.descriptor.sha256, selectedSha256: newer.descriptor.sha256,
+        operation: { phase: "rolledBack", errorCode: "START_FAILED" },
+      });
+      expect(await nativePage(1)).toContain("--" + marker + ": 1");
+    }
+    expect((await chosen(fixed.descriptor, newer.descriptor.sha256)).runningSha256).toBe(fixed.descriptor.sha256);
+    expect(await nativePage(2)).toContain("--" + marker + ": 2");
+    await waitFor(() => internal("/__mothership/diagnostic").then(r => r.json()), value => value.sync === "current");
     expect(await inspect()).toBe(originalContainer);
+    // Interrupt the supervisor after old processes exit and before the candidate can become ready.
+    current = interrupted.descriptor.sha256;
+    const requestId = crypto.randomUUID();
+    const command = { requestId, expectedInstanceId: instanceId, expectedRunningSha256: fixed.descriptor.sha256,
+      expectedRecommendedSha256: current, release: interrupted.descriptor };
+    const submit = () => fetch(address + "/__mothership/dsh-update", { method: "POST",
+      headers: { "X-Mothership-Relay-Key": key }, body: JSON.stringify(command) });
+    expect((await submit()).status).toBe(202);
+    await waitFor(() => docker("exec", cont, "cat", "/tmp/qa-cutover").catch(() => ""), text => text === "ready");
+    expect((await submit()).status).toBe(202);
+    expect((await fetch(address + "/__mothership/restart", { method: "POST",
+      headers: { "X-Mothership-Relay-Key": key } })).status).toBe(409);
+    expect((await diagnostic()).runtimeUpdate.selectedSha256).toBe(fixed.descriptor.sha256);
+    current = "unavailable";
+    await docker("kill", cont);
+    await docker("restart", cont);
+    address = "http://" + await docker("port", cont, "3080/tcp");
+    await waitFor(() => internal("/__mothership/ready").then(r => r.status).catch(() => 0), status => status === 204);
+    expect(await nativePage(2)).toContain("--" + marker + ": 2");
+    expect(await (await submit()).json()).toMatchObject({ requestId, phase: "failed", errorCode: "INTERRUPTED" });
     expect(await docker("exec", "-u", "1000", cont, "qa-retained")).toContain("retained");
     expect(await docker("exec", "-u", "1000", cont, "cat", "/data/workspace/test.txt")).toBe("existing");
   } catch (error) {
@@ -162,4 +212,4 @@ test.skipIf(!image || !releaseDir)("real DSH loads current extensions and recove
     await cluster?.stop(true);
     await downloads.stop(true);
   }
-}, 150_000);
+}, 240_000);

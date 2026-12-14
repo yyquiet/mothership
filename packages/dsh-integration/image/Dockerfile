@@ -41,7 +41,8 @@ USER root
 EXPOSE 3080
 ENTRYPOINT ["node", "/opt/mothership/bootstrap.mjs"]
 
-FROM native AS legacy
+# Test probes run a local staged bundle without a control plane.
+FROM native AS probes
 # The released adapter exposes PiAiAdapter; compile its shipped profile resolver
 # against the same installed DSH packages rather than duplicating its model defaults.
 RUN modules="$(npm root -g)/@deepseek-ai/dsh/node_modules" \
@@ -49,6 +50,8 @@ RUN modules="$(npm root -g)/@deepseek-ai/dsh/node_modules" \
       "$modules/@deepseek-ai/dsh-llm-pi-ai/src/config.ts" --bundle --packages=external \
       --platform=node --format=esm --outfile=/opt/mothership/pi-ai-config.mjs
 COPY packages/dsh-integration/image/*.mjs /opt/mothership/
+COPY packages/dsh-integration/image/relay.mjs /opt/mothership/probe-runtime.mjs
+COPY packages/dsh-integration/__tests__/probe-relay.mjs /opt/mothership/relay.mjs
 COPY packages/dsh-integration/image/skills /opt/mothership/skills
 COPY --from=appearance /opt/mothership/appearance /opt/mothership/appearance
 COPY --from=appearance /opt/mothership/resources /opt/mothership/resources
@@ -56,7 +59,4 @@ COPY --from=appearance /opt/mothership/plugins /opt/mothership/plugins
 
 FROM native AS cloud-base
 LABEL io.mothership.dsh.bootstrap-api="1"
-COPY packages/dsh-integration/image/bootstrap.mjs packages/dsh-integration/image/relay.mjs \
-  packages/dsh-integration/image/managed-overlay.mjs packages/dsh-integration/image/plugin-query.mjs \
-  packages/dsh-integration/image/web-session.mjs /opt/mothership/
-COPY packages/dsh-integration/image/cloud-*.mjs /opt/mothership/
+COPY packages/dsh-integration/image/bootstrap.mjs packages/dsh-integration/image/cloud-*.mjs /opt/mothership/

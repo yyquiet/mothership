@@ -1,77 +1,174 @@
-import { join } from "node:path";
-import { bootstrapApi, checkRelease, releaseDigest, releaseInstance, releaseRoot } from "./cloud-release-install.mjs";
+import { bootstrapApi, checkRelease, releaseDigest, releaseInstance } from "./cloud-release-install.mjs";
 
-const failures = new Set(["DOWNLOAD_FAILED", "INTEGRITY_FAILED", "START_FAILED", "RELEASE_CHANGED", "INCOMPATIBLE_BASE"]);
+const failures = new Set(["DOWNLOAD_FAILED", "INTEGRITY_FAILED", "START_FAILED", "RELEASE_CHANGED", "INCOMPATIBLE_BASE", "STOP_FAILED", "ROLLBACK_FAILED"]);
 const digestOrEmpty = value => value === null || typeof value === "string" && releaseDigest.test(value);
+const pending = operation => ["preparing", "restarting", "rollingBack"].includes(operation?.phase);
+const rejected = (code, status = 409) => ({ status, body: { code, error: code } });
+const errorCode = error => failures.has(error?.code) ? error.code : "START_FAILED";
 
-/** Manages cloud release state while leaving native process and relay transport ownership with the relay. */
-export function createReleaseUpdate(config, { prepareOverlay, discardOverlay, stop, start, ready, report }) {
-  const { instanceId, dshVersion, installer, initial } = config;
-  let selectedSha256 = null;
-  let operation = null;
+/** The boot record is the single commit point. A candidate never becomes routable before that write. */
+export function createReleaseUpdate({ instanceId, dshVersion, installer, initial }, { prepare, report }) {
+  let state = { selectedSha256: null, previousSha256: null, operation: null, history: [] };
+  let current;
   let active = false;
-  let confirmed;
+  let closed = false;
+  let lastError = null;
 
+  const serving = () => current?.live() ? current : null;
   function status() {
+    const { selectedSha256, operation } = state;
     return {
       api: 1, dshVersion, bootstrapApi, selectedSha256, operation,
-      runningSha256: ready() ? selectedSha256 : null,
+      runningSha256: serving() ? selectedSha256 : null, lastError,
     };
   }
 
-  async function activate(target, manifest) {
-    const overlay = await prepareOverlay(join(releaseRoot, target), manifest);
-    let started = false;
+  async function save(next) {
+    await installer("save", next);
+    state = next;
+  }
+
+  function publish(runtime) {
+    current = runtime;
+    runtime.exited?.then(() => {
+      if (current === runtime && !closed) failed(new Error("Runtime exited"));
+    });
+  }
+
+  async function stopCurrent() {
+    if (!current) return;
+    const previous = current;
+    current = undefined;
+    try { await previous.stop(); }
+    catch (error) { current = previous; throw error; }
+  }
+
+  async function start(candidate) {
+    if (closed) throw new Error("Shutting down");
+    await candidate.start();
+    if (closed || !candidate.live()) throw new Error("Runtime exited");
+  }
+
+  // Offline recovery only opens an already verified directory. No fallback to a newer download.
+  async function restore(digest) {
+    const candidate = await prepare(digest, await installer("local", digest));
     try {
-      if (operation) operation.phase = "restarting";
-      await stop();
-      if (selectedSha256 !== target) {
-        await installer("activate", target);
-        selectedSha256 = target;
-      }
-      started = true;
-      await start(overlay);
-      if (operation) operation.phase = "ready";
-    } finally {
-      if (!started) await discardOverlay(overlay.root);
+      await start(candidate);
+      return candidate;
+    } catch (error) {
+      await candidate.stop();
+      throw error;
     }
   }
 
-  function schedule(task) {
-    active = true;
-    void (async () => {
-      try {
-        await task();
-      } catch (error) {
-        const code = failures.has(error.code) ? error.code : "START_FAILED";
-        if (operation) Object.assign(operation, { phase: "failed", errorCode: code });
-        report(code, operation);
-      } finally {
-        active = false;
-        await installer("cleanup", selectedSha256).catch(() => report("CLEANUP_FAILED", operation));
-      }
-    })();
+  async function cleanup() {
+    const keep = [state.selectedSha256, state.previousSha256].filter(Boolean);
+    await installer("cleanup", keep).catch(() => report("CLEANUP_FAILED", state.operation));
   }
 
-  function startSelected(fromBoot = false) {
-    if (active || !fromBoot && selectedSha256 === null) return false;
-    operation = null;
-    confirmed = undefined;
-    schedule(async () => {
-      const selected = await installer("selected");
-      if (selected) {
-        selectedSha256 = selected.sha256;
-        await activate(selected.sha256, selected.manifest);
-      } else if (fromBoot) {
+  function failed(error) {
+    lastError = errorCode(error);
+    report(lastError, state.operation);
+  }
+
+  async function boot() {
+    active = true;
+    try {
+      Object.assign(state, await installer("read"));
+      const interrupted = pending(state.operation);
+      if (!state.selectedSha256 && !interrupted && !state.operation) {
         const release = checkRelease(JSON.parse(initial ?? "null"), dshVersion);
-        await activate(release.sha256, await installer("prepare", release));
+        await install(release);
+        return;
       }
+      if (interrupted) {
+        await save({ ...state, operation: { ...state.operation, phase: "failed", errorCode: "INTERRUPTED" } });
+      }
+      if (!state.selectedSha256) return;
+      try {
+        publish(await restore(state.selectedSha256));
+      } catch (error) {
+        if (!state.previousSha256 || error.code === "STOP_FAILED") throw error;
+        failed(error);
+        const fallback = await restore(state.previousSha256).catch(() => {
+          throw Object.assign(new Error("Cold recovery failed"), { code: "ROLLBACK_FAILED" });
+        });
+        try {
+          await save({ ...state, selectedSha256: state.previousSha256, previousSha256: null,
+            operation: state.operation && { ...state.operation, phase: "rolledBack", errorCode: lastError } });
+          publish(fallback);
+        } catch (cause) {
+          await fallback.stop();
+          throw cause;
+        }
+      }
+    } catch (error) {
+      failed(error);
+    } finally {
+      if (current) await cleanup();
+      active = false;
+    }
+  }
+
+  async function install(release) {
+    let candidate;
+    let switching = false;
+    const target = release.sha256;
+    const original = state.selectedSha256;
+    const result = (phase, code = null) => state.operation && { ...state.operation, phase, errorCode: code };
+    try {
+      const manifest = await installer("prepare", release);
+      candidate = await prepare(target, manifest);
+      if (closed) throw new Error("Shutting down");
+      state.operation = result("restarting");
+      await stopCurrent();
+      switching = true;
+      await start(candidate);
+      await save({ ...state, selectedSha256: target, previousSha256: original === target ? state.previousSha256 : original,
+        operation: result("ready") });
+      publish(candidate);
+      lastError = null;
+    } catch (error) {
+      failed(error);
+      let code = lastError;
+      let phase = "failed";
+      try {
+        await candidate?.stop();
+        if (switching && original && original !== target && !closed) {
+          state.operation = result("rollingBack", code);
+          publish(await restore(original));
+          phase = "rolledBack";
+        }
+      } catch (cause) {
+        code = cause.code === "STOP_FAILED" ? "STOP_FAILED" : "ROLLBACK_FAILED";
+        lastError = code;
+        report(code, state.operation);
+      }
+      state.operation = result(phase, code);
+      await save(state);
+    }
+  }
+
+  async function run(task) {
+    try {
+      await task();
+      await cleanup();
+    } catch (error) { failed(error); }
+    finally { active = false; }
+  }
+
+  function restart() {
+    if (active || closed || !state.selectedSha256) return false;
+    active = true;
+    void run(async () => {
+      await stopCurrent();
+      publish(await restore(state.selectedSha256));
+      lastError = null;
     });
     return true;
   }
 
-  function apply(value) {
-    const rejected = (code, status = 409) => ({ status, body: { code, error: code } });
+  async function apply(value) {
     if (!value || typeof value !== "object" || Object.keys(value).length !== 5 ||
         typeof value.requestId !== "string" || !releaseInstance.test(value.requestId) ||
         typeof value.expectedInstanceId !== "string" || !releaseInstance.test(value.expectedInstanceId) ||
@@ -84,19 +181,29 @@ export function createReleaseUpdate(config, { prepareOverlay, discardOverlay, st
     catch (error) { return rejected(error.code, error.code === "INCOMPATIBLE_BASE" ? 409 : 400); }
     if (release.sha256 !== value.expectedRecommendedSha256) return rejected("RELEASE_CHANGED");
     const accepted = { requestId: value.requestId, targetSha256: release.sha256 };
-    if (operation?.requestId === value.requestId) {
-      if (operation.targetSha256 !== release.sha256 || confirmed?.running !== value.expectedRunningSha256 ||
-          confirmed?.bytes !== release.bytes) return rejected("STATE_CHANGED");
-      return active && ["preparing", "restarting"].includes(operation.phase) ?
-        { status: 202, body: accepted } : { status: 200, body: operation };
+    const receipt = { operation: state.operation, confirmed: state.confirmed };
+    const prior = [receipt, ...state.history].find(item => item.operation?.requestId === value.requestId);
+    if (prior) {
+      if (prior.operation.targetSha256 !== release.sha256 || prior.confirmed?.running !== value.expectedRunningSha256 ||
+          prior.confirmed?.bytes !== release.bytes) return rejected("STATE_CHANGED");
+      return pending(prior.operation) ? { status: 202, body: accepted } : { status: 200, body: prior.operation };
     }
-    if (active) return rejected("BUSY");
+    if (active || closed) return rejected("BUSY");
     if (value.expectedRunningSha256 !== status().runningSha256) return rejected("STATE_CHANGED");
-    confirmed = { running: value.expectedRunningSha256, bytes: release.bytes };
-    operation = { ...accepted, phase: "preparing", errorCode: null };
-    schedule(async () => await activate(release.sha256, await installer("prepare", release)));
+    active = true;
+    try {
+      await save({ ...state, confirmed: { running: value.expectedRunningSha256, bytes: release.bytes },
+        operation: { ...accepted, phase: "preparing", errorCode: null },
+        history: receipt.operation ? [receipt, ...state.history].slice(0, 32) : state.history });
+    } catch (error) {
+      failed(error);
+      active = false;
+      return rejected("INTEGRITY_FAILED");
+    }
+    void run(() => install(release));
     return { status: 202, body: accepted };
   }
 
-  return { startSelected, apply, status, active: () => active };
+  return { boot, restart, apply, status, serving, active: () => active,
+    async close() { closed = true; await stopCurrent(); } };
 }
