@@ -82,7 +82,7 @@ const period = () => {
 const totals = { spend: 68.90, inputTokens: 1820000, outputTokens: 670000, requests: 128, pending: 2 };
 // This isolated visual fixture stores sample choices in memory; persistence is covered against real PostgreSQL separately.
 const choices = new Map<string, { enabled: boolean; revision: number }>();
-const preferences: DshResourcePreferences = {
+const preferences: Pick<DshResourcePreferences, "list" | "set"> = {
   list: async () => new Map(choices),
   async set(_scope, id, enabled, revision) {
     if ((choices.get(id)?.revision ?? 0) !== revision) throw new PublicationError(409, "Preview revision changed");
@@ -192,10 +192,11 @@ try {
   const nativePortProbe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   const nativeBindPort = nativePortProbe.port!;
   await nativePortProbe.stop(true);
-  docker(["run", "-d", "--name", container, ...(process.platform === "linux" ? ["--add-host", "host.docker.internal:host-gateway"] : []), "-p", `127.0.0.1:${nativeBindPort}:3080`,
+  docker(["run", "-d", "--name", container, "--entrypoint", "node", ...(process.platform === "linux" ? ["--add-host", "host.docker.internal:host-gateway"] : []), "-p", `127.0.0.1:${nativeBindPort}:3080`,
     "-e", `MOTHERSHIP_RELAY_KEY=${relay}`, "-e", `MOTHERSHIP_RESOURCE_ORIGIN=http://host.docker.internal:${fixture.port}`,
     "-e", `MOTHERSHIP_DSH_APPEARANCE=${process.env.DSH_RESOURCE_PREVIEW_APPEARANCE !== "false"}`,
-    "-e", "MOTHERSHIP_RESOURCE_TOKEN=fixture-runtime", process.env.DSH_RESOURCE_PREVIEW_IMAGE ?? "mothership-dsh:resources-dev"]);
+    "-e", "MOTHERSHIP_RESOURCE_TOKEN=fixture-runtime", process.env.DSH_RESOURCE_PREVIEW_IMAGE ?? "mothership-dsh:resources-dev",
+    "--disable-sigusr1", "/opt/mothership/relay.mjs"]);
   const nativePort = docker(["port", container, "3080/tcp"]).split(":").at(-1)!;
   nativeOrigin = "http://127.0.0.1:" + nativePort;
   console.log(`Native DSH fixture preview: http://127.0.0.1:${fixture.port}/open`);

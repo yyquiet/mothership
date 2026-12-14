@@ -60,7 +60,7 @@ async function fixture(db: PostgresJsDatabase) {
   const viewer = createDshResourceViewer({ identity, models: { workspaceCatalog: async () => [],
     personalUsage: async () => { throw new Error("Unused"); } }, skills, agents, mcp: dependency });
   const member = (await identity.directory.member(scope))!;
-  const context = { scope, workspaceId: crypto.randomUUID(), actor: { ...actor, userId: member.userId, platformAdmin: false } };
+  const context = { scope, workbench: { source: "cloud" as const, name: "云端工作台" }, workspaceId: crypto.randomUUID(), actor: { ...actor, userId: member.userId, platformAdmin: false } };
   const show = (kind: "agent" | "skill" | "mcp" | "file", reads: number) => {
     withdrawOnRead = dependencyReads + reads;
     const resource = kind === "agent" ? agent : kind === "mcp" ? mcp : skill;

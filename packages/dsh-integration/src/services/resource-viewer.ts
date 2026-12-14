@@ -9,8 +9,12 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DshResourcePreferences } from "./resource-preferences";
 
 /** The gateway supplies a session-bound actor and the workspace's verified membership and instance. */
-export type DshViewerContext = { actor: Actor; scope: ResourceScope; workspaceId: string; binding?: string; workbench?: DshWorkbenchLabel;
+export type DshViewerContext = { actor: Actor; scope: ResourceScope; workspaceId: string; binding?: string; workbench: DshWorkbenchLabel;
   verify?(connection: PostgresJsDatabase): Promise<boolean> };
+
+function preferenceScope({ scope, workspaceId, workbench }: DshViewerContext) {
+  return { ...scope, workspaceId, workspaceSource: workbench.source };
+}
 
 type Publication<Definition = unknown> = {
   resource: { id: string; key: string; name: string };
@@ -218,18 +222,19 @@ export function createResourceViewerService({ identity, models, skills, mcp, kno
   }
 
   return {
-    async authorize({ actor, scope }: DshViewerContext) {
-      if ((await identity.directory.member(scope))?.userId !== actor.userId)
+    async authorize({ actor, scope, workspaceId, workbench }: DshViewerContext) {
+      if (!workspaceId || !workbench?.source || (await identity.directory.member(scope))?.userId !== actor.userId)
         throw new PublicationError(403, "当前工作台身份已失效");
     },
     async account({ actor, scope, workbench }: DshViewerContext): Promise<DshWorkbenchAccount> {
       const account = await identity.directory.account(actor.userId);
       const org = organization(account, scope);
       if (!account || !org) throw new PublicationError(403, "当前工作台身份已失效");
-      return { name: account.name, email: account.email, organizationName: org.name, ...(workbench && { workbench }) };
+      return { name: account.name, email: account.email, organizationName: org.name, workbench };
     },
-    async catalog({ actor, scope, workspaceId, binding }: DshViewerContext, startedAt: number, supportsExtensions = false): Promise<DshResourceCatalog> {
-      const [account, { catalog, unavailableKinds }, choices] = await Promise.all([identity.directory.account(actor.userId), inventory(scope, supportsExtensions), preferences?.list(scope) ?? new Map()]);
+    async catalog(context: DshViewerContext, startedAt: number, supportsExtensions = false): Promise<DshResourceCatalog> {
+      const { actor, scope, workspaceId, binding } = context;
+      const [account, { catalog, unavailableKinds }, choices] = await Promise.all([identity.directory.account(actor.userId), inventory(scope, supportsExtensions), preferences?.list(preferenceScope(context)) ?? new Map()]);
       const org = organization(account, scope);
       if (!account || !org) throw new PublicationError(403, "当前工作台身份已失效");
       const leaseMs = 30_000;
@@ -241,8 +246,9 @@ export function createResourceViewerService({ identity, models, skills, mcp, kno
         leaseMs, updatedAt: new Date(startedAt).toISOString(), resources, ...(unavailableKinds.length > 0 && { unavailableKinds }) };
     },
     async usage(actor: Actor) { return usageDto(await models.personalUsage(actor)); },
-    async detail(scope: ResourceScope, id: string, versionId: string, supportsExtensions = false) {
-      const [{ catalog, unavailableKinds }, choices] = await Promise.all([inventory(scope, supportsExtensions), preferences?.list(scope) ?? new Map()]);
+    async detail(context: DshViewerContext, id: string, versionId: string, supportsExtensions = false) {
+      const { scope } = context;
+      const [{ catalog, unavailableKinds }, choices] = await Promise.all([inventory(scope, supportsExtensions), preferences?.list(preferenceScope(context)) ?? new Map()]);
       const match = catalog.get(id)?.find(release => release.item.version.id === versionId);
       const missing = () => new PublicationError(404, "找不到当前可查看的资源版本");
       if (!match) throw unavailableKinds.length ? new PublicationError(503, "资源暂时无法复核") : missing();
@@ -265,7 +271,7 @@ export function createResourceViewerService({ identity, models, skills, mcp, kno
         (supportsExtensions && extensionResources && (await limited(() => extensionResources.current(scope))).some(row => row.resource.id === id)) ||
         (knowledge && (await limited(() => knowledge.current(scope))).some(row => row.resource.id === id));
       if (!direct) throw new PublicationError(404, "资源未直接授权");
-      return { id, preference: await preferences.set(scope, id, enabled, revision, verify) };
+      return { id, preference: await preferences.set(preferenceScope(context), id, enabled, revision, verify) };
     },
     async run(scope: ResourceScope, id: string, versionId: string, input: unknown, signal: AbortSignal) {
       if (!extensionResources) throw new PublicationError(404, "资源不可用");

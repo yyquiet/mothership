@@ -24,11 +24,19 @@ function pairingView(row: PairingRow): WorkbenchPairing {
     expiresAt: row.expiresAt.toISOString(), status: row.redeemedAt ? "redeemed" : row.supersededAt ? "superseded" : row.expiresAt.getTime() <= Date.now() ? "expired" : "issued" };
 }
 
+/** Called inside the enrollment transaction only for a permanent revocation. */
+export type WorkspaceDeleted = (tx: PostgresJsDatabase,
+  target: { organizationId: string; memberId: string; workspaceId: string }) => Promise<void>;
+
 /** Records a revocation transaction and returns the previous epochs for post-commit disconnection. */
-export async function planLocalStop(tx: PostgresJsDatabase, org: string, member: string | undefined, permanent: boolean) {
+export async function planLocalStop(tx: PostgresJsDatabase, org: string, member: string | undefined, permanent: boolean,
+  onWorkspaceDeleted?: WorkspaceDeleted) {
   const repo = repository(tx);
   const affected = await repo.lockEnrollments(org, member);
-  for (const { id } of affected) await repo.revoke(id, new Date(), permanent);
+  for (const { id, memberId } of affected) {
+    await repo.revoke(id, new Date(), permanent);
+    if (permanent) await onWorkspaceDeleted?.(tx, { organizationId: org, memberId, workspaceId: id });
+  }
   return affected.map(row => ({ workspaceId: row.id, credentialEpoch: row.credentialEpoch }));
 }
 
@@ -37,7 +45,8 @@ export const planLocalMemberWorkbenches: MemberLifecycle = async (tx, org, membe
 };
 
 /** Holds membership locks ahead of enrollment locks, including before redeem or removal. */
-export function createBindingService(db: PostgresJsDatabase, identity: Identity, connections: ReturnType<typeof createConnections>) {
+export function createBindingService(db: PostgresJsDatabase, identity: Identity, connections: ReturnType<typeof createConnections>,
+  onWorkspaceDeleted?: WorkspaceDeleted) {
   const repo = repository(db);
   async function member(actor: Actor, organizationId: string): Promise<Owner> {
     const current = await identity.membership(organizationId, actor.userId);
@@ -175,7 +184,10 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
       const previous = await db.transaction(async tx => {
         await lockMember(tx, session);
         const row = await getOwned(tx, session.owner, id, true, true);
-        if (!row.revokedAt) await repository(tx).revoke(row.id, new Date(), true);
+        if (!row.revokedAt) {
+          await repository(tx).revoke(row.id, new Date(), true);
+          await onWorkspaceDeleted?.(tx, { organizationId: row.organizationId, memberId: row.memberId, workspaceId: id });
+        }
         return { workspaceId: row.id, credentialEpoch: row.credentialEpoch };
       });
       connections.revoke(previous);

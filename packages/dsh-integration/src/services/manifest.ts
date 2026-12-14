@@ -2,6 +2,7 @@ import type { createAgentsModule } from "@mothership/agents";
 import type { createModelsModule } from "@mothership/models";
 import type { ResourceScope } from "@mothership/publications";
 import { dshExtensionResourcesHeader } from "../../contracts";
+import type { DshPreferenceScope } from "../repositories/resource-preferences";
 import type { DshResourcePreferences } from "./resource-preferences";
 
 type Published<D = unknown> = {
@@ -32,11 +33,12 @@ function unique<T extends { id: string }>(rows: T[]) {
 
 /** Compiles the workspace's direct grants and immutable Agent configurations. */
 export function createManifestService({ models, skills, mcp, knowledge, extensionResources, agents, preferences }: ManifestSources) {
-  return async (scope: ResourceScope, request?: Request) => {
+  return async (workspace: DshPreferenceScope, request?: Request) => {
+    const scope = { organizationId: workspace.organizationId, memberId: workspace.memberId };
     const supportsExtensions = request?.headers.get(dshExtensionResourcesHeader) === "1" && !!extensionResources;
     const [modelList, skillList, mcpList, available, knowledgeList, choices, extensionList] = await Promise.all([
       models.current(scope), skills.current(scope), mcp.current(scope), agents.roster(scope), knowledge?.current(scope) ?? [],
-      preferences?.list(scope) ?? new Map(), supportsExtensions ? extensionResources.current(scope) : [],
+      preferences?.list(workspace) ?? new Map(), supportsExtensions ? extensionResources.current(scope) : [],
     ]);
     const roster = available.filter(item => supportsExtensions ||
       !(item.version.definition.extensionResources?.length || item.extensionResources?.length));

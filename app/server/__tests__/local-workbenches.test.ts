@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { createDshResourcePreferences } from "@mothership/dsh-integration";
 import { openDatabase } from "../db/database";
 import { enterpriseFixture } from "./enterprise-fixture";
 import { temporaryDatabase } from "./temporary-database";
@@ -57,4 +58,36 @@ test.skipIf(!url)("member can enroll two native workbenches and a repeated reque
   expect((await recovered.json()).data).toEqual(binding);
   const listed = await request(app, base, { cookie });
   expect((await listed.json()).data).toMatchObject([{ source: "local", connectionState: "offline" }, { source: "local", connectionState: "pending" }]);
+});
+
+test.skipIf(!url)("permanent batch revocation cleans only local preferences and rolls back as a unit without a launcher", async () => {
+  await using catalog = await temporaryDatabase(url!, db!.client);
+  const { identity, request, signInMember, scope } = await enterpriseFixture(catalog.db);
+  const module = workbenches.createWorkbenchesModule({ db: catalog.db, identity, platformOrigin: "http://localhost" });
+  const preferences = createDshResourcePreferences({ db: catalog.db });
+  const cookie = await signInMember();
+  const resourceId = crypto.randomUUID();
+  const enroll = async (name: string) => {
+    const result = await request(createApp(module.plugin), `/api/organizations/${scope.organizationId}/workbenches/local`, {
+      cookie, headers: { "Idempotency-Key": crypto.randomUUID() }, body: { name, targetOS: "linux" },
+    });
+    expect(result.status).toBe(201);
+    return { ...scope, workspaceSource: "local" as const, workspaceId: (await result.json()).data.workbench.id as string };
+  };
+  const first = await enroll("第一台"), second = await enroll("第二台");
+  const cloud = { ...first, workspaceSource: "cloud" as const };
+  for (const target of [first, second, cloud]) await preferences.set(target, resourceId, false, 0, async () => true);
+  module.close();
+
+  const remove = (fail: boolean) => catalog.db.transaction(tx =>
+    workbenches.planLocalStop(tx, scope.organizationId, scope.memberId, true, async (connection, target) => {
+      await preferences.clear(connection, { ...target, workspaceSource: "local" });
+      if (fail) throw new Error("interrupted");
+    }));
+  await expect(remove(true)).rejects.toThrow("interrupted");
+  for (const target of [first, second]) expect((await preferences.list(target)).size).toBe(1);
+  expect(await remove(false)).toHaveLength(2);
+  expect(await remove(false)).toHaveLength(0);
+  for (const target of [first, second]) expect((await preferences.list(target)).size).toBe(0);
+  expect((await preferences.list(cloud)).get(resourceId)).toEqual({ enabled: false, revision: 1 });
 });

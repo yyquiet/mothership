@@ -18,7 +18,7 @@ test("ordinary resource preferences do not remove Agent pins, models, or the aut
     agents: { roster: async () => [agent] },
     preferences: { list: async () => new Map(["skill", "mcp", "knowledge"].map(id => [id, { enabled: false, revision: 1 }])) },
   });
-  const result = await manifest(scope);
+  const result = await manifest({ ...scope, workspaceSource: "cloud", workspaceId: "workspace" });
   expect(result.models).toHaveLength(1);
   expect(result.directSkillIds).toEqual([]);
   expect(result.mcp).toEqual([]);

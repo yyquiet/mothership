@@ -16,7 +16,7 @@ export { initializeBuiltinPool, initializeBuiltinResources } from "./adapters/bu
 
 /** Assembles the durable lifecycle worker and its organization and platform APIs. */
 export function createSandboxesModule({ db, ...deps }: SandboxDependencies) {
-  const repo = createWorkspaceRepository(db);
+  const repo = createWorkspaceRepository(db, deps.onWorkspaceDeleted);
   const exclusive = createRuntimeLock(db);
   const runtime = createRuntimeService(deps, repo, exclusive);
   const toolRuntime = createRuntimeService(deps, repo, exclusive, "tool");

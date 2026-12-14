@@ -22,6 +22,13 @@
       "when": 1797138580083,
       "tag": "0002_console_uninstall",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797232205449,
+      "tag": "0003_workspace_preferences",
+      "breakpoints": true
     }
   ]
 }

@@ -3,7 +3,7 @@ import type { Workspace } from "@mothership/sandboxes/web";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { CloudWorkbench, WorkbenchItem } from "../../contracts";
 import { repository, type Owner } from "../repositories/workbenches";
-import type { createBindingService, Identity } from "./binding";
+import type { createBindingService, Identity, WorkspaceDeleted } from "./binding";
 import type { createConnections } from "./connections";
 import { WorkbenchError, type LocalBinding } from "./types";
 
@@ -12,6 +12,7 @@ export interface WorkbenchesDependencies {
   db: PostgresJsDatabase;
   identity: Identity;
   platformOrigin: string;
+  onWorkspaceDeleted?: WorkspaceDeleted;
   cloud?: {
     get(actor: Actor, organizationId: string): Promise<Workspace | null>;
     connect(request: Request, organizationId: string, id: string, returnTo?: string): Promise<Response>;

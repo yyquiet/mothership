@@ -45,6 +45,10 @@ test("knowledge rows expose only the ordinary switch and retain Agent usage when
   expect(html).toContain('role="switch"');
   expect(html).toContain('aria-checked="false"');
   expect(html).toContain("普通对话已关闭");
+  expect(html).toContain("仅影响当前工作台的普通对话");
+  const detail = render({ catalog: { ...catalog, resources: [knowledge] }, stack: [{ id: knowledge.id, versionId: knowledge.versionId }],
+    detailStatus: "ready", detail: { resource: knowledge, version } }, { category: "knowledge" });
+  expect(detail).toContain("开关仅影响当前工作台的普通对话");
   expect(html).toContain("产品助理");
   expect(html).toContain("Agent");
   const agentOnly = render({ catalog: { ...catalog, resources: [{ ...knowledge, access: "agent", preference: undefined }] } }, { category: "knowledge" });

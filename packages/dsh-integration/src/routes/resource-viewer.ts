@@ -92,7 +92,7 @@ export function createResourceViewerRoutes(viewer: ReturnType<typeof createResou
         : usage ? await viewer.usage(context.actor)
         : account ? await viewer.account(context)
         : file ? await viewer.preview(context.scope, id!.toLowerCase(), versionId!.toLowerCase(), filePath!)
-        : await viewer.detail(context.scope, id!.toLowerCase(), versionId!.toLowerCase(), supportsExtensions);
+        : await viewer.detail(context, id!.toLowerCase(), versionId!.toLowerCase(), supportsExtensions);
       return Response.json(response, { headers });
     } catch (error) {
       return failure(error instanceof PublicationError && Object.hasOwn(failures, error.status) ? error.status : 503);
