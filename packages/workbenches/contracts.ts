@@ -10,7 +10,7 @@ export type PairingPurpose = z.infer<typeof pairingPurpose>;
 export const generation = z.number().int().min(0).max(2147483647);
 export const dshState = z.enum(["starting", "ready", "failed"]);
 export type DshState = z.infer<typeof dshState>;
-export type WorkbenchAction = "open" | "start" | "pair" | "resume" | "rebind" | "restart" | "remove";
+export type WorkbenchAction = "open" | "start" | "pair" | "resume" | "rebind" | "restart" | "update" | "remove";
 
 /** Safe enrollment view. The raw code is only returned once in PairingIssuance. */
 export type WorkbenchPairing = {

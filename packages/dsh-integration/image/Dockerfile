@@ -35,6 +35,7 @@ RUN version="$(node -p "require('/tmp/plugin-image-catalog.json').dshVersion")" 
  && modules="$(npm root -g)/@deepseek-ai/dsh/node_modules" \
  && ln -s "$modules/@deepseek-ai" /opt/mothership/node_modules/@deepseek-ai \
  && ln -s "$modules/@earendil-works" /opt/mothership/node_modules/@earendil-works
+COPY packages/dsh-integration/runtime-update.mjs /opt/runtime-update.mjs
 ENV DSH_HOME=/data/home DSH_AGENTS_HOME=/data/agents
 WORKDIR /opt/mothership
 USER root

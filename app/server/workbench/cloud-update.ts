@@ -1,3 +1,4 @@
+import type { LocalRuntimeRelease } from "@mothership/workbenches";
 import { dshUpdateInProgress, type DshReleaseDescriptor, type DshUpdateOperation, type DshUpdateRequest, type DshUpdateStatus } from "@mothership/dsh-integration/contracts";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -14,7 +15,7 @@ const relayErrors: Record<string, string> = {
   INSTANCE_CHANGED: "工作台实例已变化，请刷新后重试。",
   STATE_CHANGED: "工作台状态已变化，请重新确认。",
   INCOMPATIBLE_BASE: "当前底座不兼容此更新，请联系管理员。",
-  WORKSPACE_UNAVAILABLE: "当前没有可更新的云端工作台实例。",
+  WORKSPACE_UNAVAILABLE: "当前没有可更新的工作台实例。",
   RELAY_UNREACHABLE: "暂时无法获取 DSH 状态，请检查工作台连接。",
   INVALID_REQUEST: "请求格式无效，请刷新后重试。",
   DOWNLOAD_FAILED: "无法下载 DSH 更新。",
@@ -80,8 +81,8 @@ type RelayRequest = (path: string, method: string, timeout: number, body?: unkno
 export async function serveDshUpdate({
   workspaceId, instanceId, release, confirm, relay, verify, invalidateSessions,
 }: {
-  workspaceId: string; instanceId: string; release: DshReleaseDescriptor; confirm?: DshUpdateRequest;
-  relay: RelayRequest; verify: () => Promise<boolean>; invalidateSessions: (completion?: string) => void;
+  workspaceId: string; instanceId: string; release: DshReleaseDescriptor | LocalRuntimeRelease; confirm?: DshUpdateRequest;
+  relay: RelayRequest; verify: () => Promise<boolean>; invalidateSessions?: (completion?: string) => void;
 }) {
   try {
     if (confirm?.expectedInstanceId !== undefined && confirm.expectedInstanceId !== instanceId)
@@ -89,38 +90,54 @@ export async function serveDshUpdate({
     if (confirm && confirm.expectedRecommendedSha256 !== release.sha256) return dshUpdateError(409, "RELEASE_CHANGED");
 
     const response = await relay("/__mothership/diagnostic", "GET", 4000);
-    if (!response.ok) return dshUpdateError(503, "RELAY_UNREACHABLE");
+    if (response.status === 401 && "baseSha256" in release) return dshUpdateError(401, "WORKSPACE_UNAVAILABLE");
+    if (response.status !== 200) return dshUpdateError(503, "RELAY_UNREACHABLE");
     const diagnostic: unknown = await response.json();
     if (!isRecord(diagnostic) || (diagnostic.dsh !== "ready" && diagnostic.dsh !== "starting" && diagnostic.dsh !== "failed"))
       return dshUpdateError(503, "RELAY_UNREACHABLE");
 
     const runtime = diagnostic.runtimeUpdate;
+    if (runtime === null && "baseSha256" in release) {
+      if (!await verify()) return dshUpdateError(401, "WORKSPACE_UNAVAILABLE");
+      return confirm ? dshUpdateError(404, "WORKSPACE_UNAVAILABLE") :
+        Response.json(null, { headers: { "Cache-Control": "no-store" } });
+    }
     if (!isRecord(runtime) || !Number.isSafeInteger(runtime.api) || !Number.isSafeInteger(runtime.bootstrapApi) ||
         typeof runtime.dshVersion !== "string" || !optionalDigest(runtime.runningSha256) || !optionalDigest(runtime.selectedSha256) ||
         (diagnostic.dsh === "ready" && !runtime.runningSha256)) return dshUpdateError(503, "RELAY_UNREACHABLE");
 
     const { runningSha256, selectedSha256, lastError = null } = runtime;
     if (!validError(lastError)) return dshUpdateError(503, "RELAY_UNREACHABLE");
-    const compatible = runtime.api === 1 && runtime.bootstrapApi === release.bootstrapApi && runtime.dshVersion === release.dshVersion;
+    const sameBase = runtime.api === 1 && runtime.bootstrapApi === release.bootstrapApi && runtime.dshVersion === release.dshVersion &&
+      (!("baseSha256" in release) || (runtime.baseSha256 === release.baseSha256 && runtime.keyId === release.keyId));
+    let stale = false;
+    if (sameBase && "baseSha256" in release) {
+      const { highestSequence, highestSha256 } = runtime;
+      if (typeof highestSequence !== "number" || !Number.isSafeInteger(highestSequence) || highestSequence < 1 || !isDigest(highestSha256))
+        return dshUpdateError(503, "RELAY_UNREACHABLE");
+      stale = release.sequence < highestSequence || release.sequence === highestSequence && release.sha256 !== highestSha256;
+    }
+    const compatible = sameBase && !stale;
     const active = operation(runtime.operation);
     if (runtime.operation !== null && !active) return dshUpdateError(503, "RELAY_UNREACHABLE");
     if (!await verify()) return dshUpdateError(401, "WORKSPACE_UNAVAILABLE");
-    if (active && !dshUpdateInProgress(active.phase)) invalidateSessions(`${active.requestId}:${active.phase}`);
+    if (active && !dshUpdateInProgress(active.phase)) invalidateSessions?.(`${active.requestId}:${active.phase}`);
 
     if (!confirm) {
       const status: DshUpdateStatus = {
         workspaceId, instanceId, dsh: diagnostic.dsh,
-        compatible, runningSha256, selectedSha256, recommendedSha256: release.sha256, operation: active, lastError,
+        compatible, runningSha256, selectedSha256, recommendedSha256: release.sha256, operation: active,
+        lastError: stale ? "RELEASE_CHANGED" : lastError,
         recoveryAllowed: compatible && diagnostic.dsh === "failed" && !dshUpdateInProgress(active?.phase),
       };
       return Response.json(status, { headers: { "Cache-Control": "no-store" } });
     }
 
-    if (!compatible) return dshUpdateError(409, "INCOMPATIBLE_BASE");
+    if (!compatible) return dshUpdateError(409, stale ? "RELEASE_CHANGED" : "INCOMPATIBLE_BASE");
     // Only Bootstrap has the receipt history needed to distinguish a retry from a stale running digest.
     const submitted = await relay("/__mothership/dsh-update", "POST", 5000, { ...confirm, release });
     const result: unknown = await submitted.json().catch(() => null);
-    if (submitted.status === 202) invalidateSessions();
+    if (submitted.status === 202) invalidateSessions?.();
     if (!await verify()) return dshUpdateError(401, "WORKSPACE_UNAVAILABLE");
     if (submitted.status === 202 && isRecord(result) && result.requestId === confirm.requestId && result.targetSha256 === release.sha256) {
       return Response.json({ requestId: confirm.requestId, targetSha256: release.sha256 }, { status: 202, headers: { "Cache-Control": "no-store" } });

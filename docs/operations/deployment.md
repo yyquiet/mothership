@@ -187,6 +187,17 @@ curl -fsS https://console.example.com/health
 
 仅在需要让成员用自己的电脑运行 DSH 时准备启动器。在独立发布目录使用 Node 24.24.0，将下面的 `RELEASE_ID` 替换为本次发行标识。
 
+要支持远程更新，在受信任的构建机上准备专用的 Ed25519 PEM 私钥。第一次可用下面命令在仓库外生成，已有密钥时直接复用。私钥只供构建使用，保存在受限目录，不放入制品、控制层或工作台。每次发布递增序号，包括用旧代码重新发布。省略这两个环境变量会构建不支持远程更新的启动器。
+
+```sh
+key_dir=$(mktemp -d "$HOME/mothership-signing.XXXXXXXX")
+openssl genpkey -algorithm ED25519 -out "$key_dir/local-runtime.pem"
+export MOTHERSHIP_LOCAL_RUNTIME_SIGNING_KEY_FILE="$key_dir/local-runtime.pem"
+export MOTHERSHIP_LOCAL_RUNTIME_SEQUENCE=1
+```
+
+构建启动器和同版运行包。
+
 ```sh
 bun install --frozen-lockfile
 npm ci --prefix packages/local-workbench-launcher
@@ -197,8 +208,14 @@ node packages/local-workbench-launcher/src/install/build-release.mjs "$release_s
 
 在独立环境验证配对和打开工作台后，通过 Compose 覆盖文件把 `downloads/` 只读挂载到 `mothership` 容器，并为该服务设置 `MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR` 指向容器内的绝对路径。每次发布使用新标识，保留旧的 `releases/<发行标识>/` 和清单，供正在安装的设备继续下载。
 
+发布时重新加载控制层，使其读取 `v1/release.json`，并确保代理原样传输 `releases/<发行标识>/runtime.json.gz`。首次安装或更换底座时需要信任安装脚本和启动器的传输渠道，建议使用 HTTPS。设备固定安装包内的公钥，后续运行包由设备独立验签。
+
+- **已有设备首次接入**时，在原电脑停止旧启动器，再执行「我的工作台」提供的恢复命令。更换签名密钥、Bootstrap 协议、Node、原生 DSH 或锁定的依赖版本时也需要这一步。关机或启动器离线时，控制台无法远程唤醒。
+- **日常发布**后，在线成员可在「我的工作台」或 DSH 用户菜单确认「更新并重启」。切换会中断正在运行的任务，请先保存工作。运行包包含中继、DSH 启停与配置装配、受管插件。工作台登记、项目和会话目录保持不变。兼容底座上执行恢复命令仍沿用该工作台已选版本。
+- **更新失败**时，下载或验签失败不停止原进程。候选启动失败时自动尝试恢复上个版本，控制台可查看结果。设备在线但 DSH 不可用时，在「我的工作台」选择「重新检查并启动」。需要全量回退时，用更高序号重新签发已验证代码，设备会拒绝降级或复用同一序号替换内容。
+
 Windows 引导脚本仅在需要时更新本地安装目录的访问权限（DACL），不修改审计规则。请用原绑定账号执行启停命令，无需授予 `SeSecurityPrivilege`。如果旧脚本在 `Set-Acl` 处报错，发布新版 `v1/bootstrap.ps1` 后重新执行控制台命令即可，无需重新绑定。
 
-本地工作台统一在网页中选择工作区目录。即使从手机或另一台电脑访问，浏览和新建目录也发生在运行 DSH 的电脑上，范围由启动器运行账号的文件系统权限决定。旧版启动器仍可能在原机弹出系统窗口。发布新版后，在原机停止旧启动器，再执行控制台提供的恢复命令即可切换到新版。
+本地工作台统一在网页中选择工作区目录。即使从手机或另一台电脑访问，浏览和新建目录也发生在运行 DSH 的电脑上，范围由启动器运行账号的文件系统权限决定。旧版启动器仍可能在原机弹出系统窗口，按上面的首次接入步骤升级。
 
 设备通过控制台域建立 WSS 连接。代理保留 `Authorization` 和原始 `Host`，控制、数据通道到达同一实例。第 1 步的控制台代理转到 5173 后，内置 Nginx 会分流这些请求。移除发行目录环境变量并重新加载服务可关闭本地入口。

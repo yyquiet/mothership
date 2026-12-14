@@ -34,6 +34,12 @@ export function memberRoutes(deps: WorkbenchesDependencies, binding: ReturnType<
     await catalog.assertLocal(current.owner, current.actor, id);
     return { current, id };
   }
+  async function update(request: Request, organizationId: string, rawId: string) {
+    if (request.headers.has("Origin") && request.headers.get("Origin") !== deps.platformOrigin)
+      throw new WorkbenchError(403, "INVALID_ORIGIN", "请从控制台发起此操作");
+    const { current, id } = await localOnly(request, organizationId, rawId);
+    return await catalog.updateLocal(request, current, id) ?? json(null);
+  }
   return new Elysia({ name: "mothership.local-workbench.members" })
     .get(base, ({ request, params }) => api(async () => {
       const { owner, actor } = await session(request, params.organizationId);
@@ -60,6 +66,8 @@ export function memberRoutes(deps: WorkbenchesDependencies, binding: ReturnType<
       const input = await body(request, connect, true);
       return catalog.connect(request, actor, owner, id, input);
     }), raw)
+    .get(`${base}/:id/dsh-update` as const, ({ request, params }) => api(() => update(request, params.organizationId, params.id)))
+    .post(`${base}/:id/dsh-update` as const, ({ request, params }) => api(() => update(request, params.organizationId, params.id)), raw)
     .post(`${base}/:id/restart` as const, ({ request, params }) => api(async () => {
       const { current, id } = await localOnly(request, params.organizationId, params.id);
       const input = await body(request, restart);

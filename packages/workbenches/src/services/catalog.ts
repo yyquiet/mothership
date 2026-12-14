@@ -1,10 +1,11 @@
-import type { Actor } from "@mothership/identity";
+import type { Actor, WorkbenchLoginAnchor } from "@mothership/identity";
 import type { Workspace } from "@mothership/sandboxes/web";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { CloudWorkbench, WorkbenchItem } from "../../contracts";
 import { repository, type Owner } from "../repositories/workbenches";
-import type { createBindingService, Identity, WorkspaceDeleted } from "./binding";
+import type { createBindingService, Identity, MemberSession, WorkspaceDeleted } from "./binding";
 import type { createConnections } from "./connections";
+import type { LocalRuntimeRelease } from "./releases";
 import { WorkbenchError, type LocalBinding } from "./types";
 
 /** Application-owned providers keep the package independent of the gateway and Cluster transport. */
@@ -17,6 +18,8 @@ export interface WorkbenchesDependencies {
     get(actor: Actor, organizationId: string): Promise<Workspace | null>;
     connect(request: Request, organizationId: string, id: string, returnTo?: string): Promise<Response>;
   };
+  runtimeRelease?: LocalRuntimeRelease;
+  updateLocal?: (request: Request, target: LocalBinding, anchor: WorkbenchLoginAnchor) => Promise<Response>;
   connectLocal?: (request: Request, target: LocalBinding, returnTo?: string) => Promise<Response>;
 }
 
@@ -48,6 +51,15 @@ export function createCatalog(deps: WorkbenchesDependencies, binding: ReturnType
       if (cloud?.id === id) return cloudView(cloud);
       throw new WorkbenchError(404, "NOT_FOUND");
     },
+    async updateLocal(request: Request, session: MemberSession, id: string) {
+      const target = await binding.activeBinding(await binding.getOwned(deps.db, session.owner, id));
+      if (!target || target.userId !== session.actor.userId) throw new WorkbenchError(404, "NOT_FOUND");
+      if (!deps.runtimeRelease || !deps.updateLocal) {
+        if (request.method === "GET") return null;
+        throw new WorkbenchError(404, "NOT_FOUND", "未配置本地工作台运行包");
+      }
+      return deps.updateLocal(request, target, session.anchor);
+    },
     async resolveLocal(actor: Actor, organizationId: string, id: string) {
       const row = await repo.find(id, await binding.member(actor, organizationId));
       return row ? binding.activeBinding(row) : null;
@@ -61,6 +73,7 @@ export function createCatalog(deps: WorkbenchesDependencies, binding: ReturnType
     },
     bindingCurrent: binding.bindingCurrent,
     lockLocalTarget: binding.lockLocalTarget,
+    authorizeRuntime: binding.authorizeRuntime,
     async connect(request: Request, actor: Actor, owner: Owner, id: string, input: { expectedOriginId?: string; returnTo?: string }) {
       const row = await repo.find(id, owner);
       if (!row) {

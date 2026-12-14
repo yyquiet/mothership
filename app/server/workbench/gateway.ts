@@ -6,14 +6,15 @@ import type { ServerWebSocket } from "bun";
 import { Elysia, t } from "elysia";
 import { dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceBindingHeader, dshResourceViewerPath, dshUsageRequestTimeoutMs, dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchRestartPath, isWorkbenchApiPath, workbenchReturnPath } from "@mothership/dsh-integration/contracts";
 import type { DshViewerContext } from "@mothership/dsh-integration";
-import { IdentityError, type Actor, type createIdentityModule } from "@mothership/identity";
+import { IdentityError, type Actor, type createIdentityModule, type WorkbenchLoginAnchor } from "@mothership/identity";
 import type { ResourceScope } from "@mothership/publications";
 import { relayKey, WorkspaceError, type createSandboxesModule } from "@mothership/sandboxes";
 import type { PluginBrowserHandler, PluginUploadProof } from "@mothership/plugins";
 import { pluginBinding, readPluginEnvelope } from "./plugin-author";
 import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createWorkbenchSessions } from "./sessions";
-import type { LocalBinding } from "@mothership/workbenches";
+import { serveLocalRuntime } from "./local-update";
+import type { LocalBinding, LocalRuntimeRelease, createWorkbenchesModule } from "@mothership/workbenches";
 import { createLocalTransport, RelayError, sameLocalBinding, type DeviceSocketState, type LocalDeviceTransportOptions } from "./local-transport";
 import { dshWorkbenchAppearancePath, dshWorkbenchUpdatePath, type DshReleaseDescriptor } from "@mothership/dsh-integration/contracts";
 import { dshUpdateError, readDshUpdateRequest, serveDshUpdate } from "./cloud-update";
@@ -56,10 +57,8 @@ const viewerError = (status: number, error: string) => viewerResponse(Response.j
 /** Creates the authenticated browser handoff and a separately hosted DSH gateway. */
 export function createWorkbench(options: {
   identity: Identity; workspaces?: Workspaces; cluster?: { url: URL; key: string };
-  local?: Omit<LocalDeviceTransportOptions, "verifyControl"> & { catalog: {
-    bindingCurrent(binding: LocalBinding): Promise<boolean>;
-    lockLocalTarget(connection: PostgresJsDatabase, binding: LocalBinding): Promise<boolean>;
-  } };
+  local?: Omit<LocalDeviceTransportOptions, "verifyControl"> & { runtimeRelease?: LocalRuntimeRelease;
+    catalog: Pick<ReturnType<typeof createWorkbenchesModule>["catalog"], "bindingCurrent" | "lockLocalTarget" | "authorizeRuntime"> };
   localPlatformOrigin?: URL;
   domain: string; port: number; secure: boolean; relaySecret: string;
   cloudRelease?: { descriptor: DshReleaseDescriptor; consoleOrigin: string };
@@ -112,6 +111,15 @@ export function createWorkbench(options: {
       if (returnTo) url.searchParams.set("returnTo", workbenchReturnPath(returnTo));
       return Response.json({ url: url.href }, { headers: { "Cache-Control": "no-store" } });
     } catch { return fail(503, "UNAVAILABLE", "Workbench lookup is temporarily unavailable"); }
+  }
+
+  function updateLocal(request: Request, binding: LocalBinding, anchor: WorkbenchLoginAnchor, restart = false, live = () => true) {
+    if (!local || !transport) return Promise.resolve(dshUpdateError(404, "WORKSPACE_UNAVAILABLE"));
+    const device = activeDevice(binding);
+    return serveLocalRuntime({
+      request, binding, anchor, device, restart, release: local.runtimeRelease, authorize: local.catalog.authorizeRuntime,
+      runtime: transport.runtime, current: () => !request.signal.aborted && live() && activeDevice(binding) === device,
+    });
   }
 
   const workspacePath = "/api/organizations/:organizationId/sandboxes/:id";
@@ -444,19 +452,21 @@ export function createWorkbench(options: {
             const expected = request.headers.get(bindingHeader);
             if ((expected !== null || isRestart || isUpdate || isViewer && request.method !== "GET") && expected !== scopeTag)
               return viewerError(401, "工作台身份已变化，请重新打开页面。");
-            if (isUpdate) {
-              if ("localBinding" in context.target) return dshUpdateError(404, "WORKSPACE_UNAVAILABLE");
-              const response = viewerResponse(await updateDsh(request, context.workspaceId, context.target,
-                () => verifyBinding(binding, () => sessions.read(key, hostLabel))));
-              response.headers.set(bindingHeader, scopeTag);
-              return response;
-            }
-            if (isRestart) {
-              if ("localBinding" in context.target) return viewerError(409, "请返回我的工作台，重启该本地实例的 DSH。");
-              server.timeout(request, 60);
-              const result = await restartDsh(context.target);
-              if (!await verifyBinding(binding, () => sessions.read(key, hostLabel)))
-                return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
+            if (isUpdate || isRestart) {
+              if (isRestart) server.timeout(request, 60);
+              const read = () => sessions.read(key, hostLabel);
+              let result: Response;
+              if ("localBinding" in context.target) {
+                const session = read();
+                if (!session?.login || session.localBinding !== context.target.localBinding) return viewerError(401, "工作台访问已失效。");
+                result = await updateLocal(request, context.target.localBinding, session.login, isRestart, () => read() === session);
+              } else if (isUpdate) {
+                result = await updateDsh(request, context.workspaceId, context.target, () => verifyBinding(binding, read));
+              } else {
+                result = await restartDsh(context.target);
+                if (!await verifyBinding(binding, read))
+                  return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
+              }
               const response = viewerResponse(result);
               response.headers.set(bindingHeader, scopeTag);
               return response;
@@ -637,7 +647,7 @@ export function createWorkbench(options: {
     timer.unref();
     return { port: host.port, async stop() { clearInterval(timer); transport?.stop(); await host.stop(true); } };
   }
-  return { plugin, start, connectLocal, verifyPluginProof };
+  return { plugin, start, connectLocal, updateLocal, verifyPluginProof };
 }
 
 function copyRequestHeaders(from: Headers, to: Headers) {

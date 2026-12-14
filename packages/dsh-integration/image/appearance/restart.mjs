@@ -1,5 +1,5 @@
 import { createElement as h, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { dshResourceBindingHeader, dshUpdateInProgress, dshUpdateOutcome, dshUpdateWarning, dshWorkbenchRestartPath, dshWorkbenchUpdatePath } from "../../contracts.ts";
+import { dshResourceBindingHeader, dshUpdateAvailable, dshUpdateInProgress, dshUpdateOutcome, dshUpdateWarning, dshWorkbenchRestartPath, dshWorkbenchUpdatePath } from "../../contracts.ts";
 import { apiData, apiError } from "../api.mjs";
 
 const unknownOutcome = "无法确认重启结果，请重新连接工作台查看。";
@@ -30,13 +30,14 @@ async function boundResult(response, binding) {
   catch { throw new Error("无法读取工作台响应，请重新打开菜单。"); }
 }
 
-async function readUpdateStatus(binding, signal) {
+async function readUpdateStatus(binding, signal, local) {
   const response = await boundRequest(dshWorkbenchUpdatePath, binding, signal);
   if (!response.ok) {
     throw Object.assign(new Error([401, 403].includes(response.status)
       ? "工作台访问已失效，请返回 Mothership 重新进入。" : "暂时无法检查 DSH 更新，请重新打开菜单。"), { status: response.status });
   }
   const status = await boundResult(response, binding);
+  if (local && status === null) return null;
   if (!status?.instanceId || !status.recommendedSha256 || typeof status.compatible !== "boolean")
     throw Object.assign(new Error("无法读取 DSH 更新状态，请重新打开菜单。"), { status: 409 });
   return status;
@@ -46,8 +47,9 @@ async function readUpdateStatus(binding, signal) {
 export function RestartDialog({ target, consoleUrl, onClose }) {
   const dialog = useRef(null), observation = useRef(null), submitting = useRef(false);
   const heading = useId();
-  const local = target.workbench?.source === "local";
-  const [status, setStatus] = useState(null);
+  const source = target.workbench?.source;
+  const local = source === "local";
+  const [status, setStatus] = useState();
   const [phase, setPhase] = useState(null);
   const [error, setError] = useState("");
   const [recover, setRecover] = useState(false);
@@ -57,31 +59,34 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
     observation.current = controller;
     async function check() {
       try {
-        if (local) return;
-        const state = await readUpdateStatus(target.binding, controller.signal);
+        const state = await readUpdateStatus(target.binding, controller.signal, local);
         if (controller.signal.aborted) return;
-        if (!state.compatible) {
-          setError(dshUpdateOutcome(state));
-        } else if (dshUpdateInProgress(state.operation?.phase) || state.dsh === "starting") {
+        setStatus(state);
+        // Older launchers and deployments without a release have no update metadata.
+        if (state === null) return;
+        if (dshUpdateInProgress(state.operation?.phase) || state.dsh === "starting") {
           setError(state.operation?.phase === "rollingBack" ? "正在回退到上一个运行包，请稍候。" : "DSH 正在准备或重启，请稍候。");
+        } else if (!state.compatible && !(local && state.dsh === "ready")) {
+          // A local launcher can still restart its current package without switching the base.
+          setError(dshUpdateOutcome(state, source));
         } else if (state.dsh === "failed") {
           setRecover(true);
-          setError(dshUpdateOutcome(state) + recoveryGuide);
+          setError(dshUpdateOutcome(state, source) + recoveryGuide);
         }
-        setStatus(state);
       } catch (reason) {
         if (!controller.signal.aborted) setError(reason.message || "暂时无法检查 DSH 更新，请重新打开菜单。");
       }
     }
     void check();
     return () => controller.abort();
-  }, [target, local]);
+  }, [target, local, source]);
 
   const busy = !!phase;
-  const ready = local || !!status;
-  const outcome = status && dshUpdateOutcome(status);
-  const update = status && status.compatible && status.runningSha256 &&
-    status.runningSha256 !== status.recommendedSha256;
+  const ready = status !== undefined;
+  const outcome = status === null ? "暂无可用的远程更新。如使用旧版启动器，请在原电脑升级启动器。"
+    : status && dshUpdateOutcome(status, source);
+  const update = dshUpdateAvailable(status);
+  const packageLabel = local ? "本地工作台运行包" : "云端工作台运行包";
   const submit = async () => {
     if (submitting.current || !ready || !target.binding) return;
     submitting.current = true;
@@ -112,7 +117,7 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
       // Allow a full download, preflight and both candidate and fallback startup windows.
       const deadline = Date.now() + 240_000;
       while (!signal.aborted && Date.now() < deadline) {
-        const state = await readUpdateStatus(target.binding, signal).catch(reason => {
+        const state = await readUpdateStatus(target.binding, signal, local).catch(reason => {
           if (!reason.status || reason.status >= 500) return null;
           throw reason;
         });
@@ -126,11 +131,11 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
           }
           if (state.dsh === "failed" && !dshUpdateInProgress(operation.phase)) {
             setRecover(true);
-            throw new Error(dshUpdateOutcome(state) + recoveryGuide);
+            throw new Error(dshUpdateOutcome(state, source) + recoveryGuide);
           }
           if (operation.phase === "failed" || operation.phase === "rolledBack") {
             if (operation.errorCode === "RELEASE_CHANGED") throw new Error("平台的更新包已变化，请重新打开菜单并确认。");
-            throw new Error(dshUpdateOutcome(state) || unknownOutcome);
+            throw new Error(dshUpdateOutcome(state, source) || unknownOutcome);
           }
           if (dshUpdateInProgress(operation.phase)) setPhase(operation.phase);
         }
@@ -150,7 +155,7 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
   return h("dialog", { ref: dialog, onClose, className: "ms-dsh-restart-dialog", "aria-labelledby": heading,
       onCancel: event => { if (busy) event.preventDefault(); } },
     h("strong", { id: heading }, phase === "restarting" ? "正在重启 DSH" : update ? "更新并重启 DSH？" : "重启 DSH"),
-    h("p", null, update ? "云端工作台运行包" : `${target.organizationName} · ${target.name || target.email}`),
+    h("p", null, update ? packageLabel : `${target.organizationName} · ${target.name || target.email}`),
     update && h("p", null, h("code", { dir: "ltr", title: status.runningSha256 + " → " + status.recommendedSha256,
       "aria-label": `当前 ${current}，更新到 ${next}` }, current + " → " + next)),
     !busy && !error && outcome && h("p", { role: "status" }, outcome),

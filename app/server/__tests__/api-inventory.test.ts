@@ -117,6 +117,8 @@ test("assembled feature routes have a documented transport and version", async (
     ]);
     expect(seen).toContain("GET /api/v1/runtime/manifest");
     expect(seen).toContain("POST /api/v1/local-workbenches/challenges");
+    expect(seen).toContain("GET /api/organizations/:organizationId/workbenches/:id/dsh-update");
+    expect(seen).toContain("POST /api/organizations/:organizationId/workbenches/:id/dsh-update");
     expect(seen).toContain("GET /api/workspace-resources/pools");
     expect(seen).toContain("GET /api/sandbox-resources/pools");
     expect(seen).toContain("PATCH /api/knowledge/:id/enabled");

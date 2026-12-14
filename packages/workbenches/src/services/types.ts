@@ -26,6 +26,8 @@ export const workbenchErrorCodes = [
 export interface ActiveDevice extends LocalBinding {
   connectionId: string;
   dshState: DshState | "unknown";
+  runtimeApi?: 1;
+  runtimeSigned?: boolean;
   signal: AbortSignal;
   send(frame: string): void;
 }

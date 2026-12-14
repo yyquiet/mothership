@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { openChannel } from "./channel.mjs";
 import { devicePath, encoded, PlatformError, platformSocketUrl, proof, uuid } from "./platform.mjs";
 
 const controlLimit = 16 * 1024;
@@ -36,8 +35,6 @@ function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, 
   return new Promise((resolve) => {
     const url = platformSocketUrl(platform, devicePath + "/control");
     const ws = new WebSocket(url, { headers: { Authorization: "Bearer " + ticket }, handshakeTimeout: 5000, maxPayload: controlLimit });
-    const channels = new Map();
-    const budget = { used: 0, max: 200 * 1024 * 1024 };
     let connectionId;
     let heartbeatTimer;
     let pingTimer;
@@ -66,7 +63,7 @@ function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, 
       if (lastState === dshState && Date.now() - lastTick < heartbeatSeconds * 1000 - 100) return;
       lastState = dshState;
       lastTick = Date.now();
-      send("heartbeat", { dshState, launcherVersion, dshVersion }, () => {
+      send("heartbeat", { dshState, launcherVersion, dshVersion, runtimeApi: 1, runtimeSigned: !!dsh.signed }, () => {
         if (ws.readyState === 1) changed({ connected: true, dshState });
       });
     }
@@ -84,7 +81,7 @@ function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, 
       clearTimeout(pongTimer);
       unsubscribe?.();
       signal.removeEventListener("abort", stop);
-      for (const peer of channels.values()) peer.terminate();
+      dsh.reset?.();
       changed({ connected: false });
       resolve({ code, reason: reason.toString("utf8"), ready: !!connectionId });
     });
@@ -107,17 +104,19 @@ function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, 
           return;
         }
         if (message.type === "cancel" && uuid(message.channelId)) {
-          channels.get(message.channelId)?.terminate();
+          dsh.cancel(message.channelId);
           return;
         }
         if (message.connectionId !== connectionId) throw new Error("Control source mismatch.");
         if (message.type === "open" && uuid(message.channelId) && encoded(message.ticket, 32) &&
             ["http", "native-ws"].includes(message.kind) && Date.parse(message.expiresAt) > Date.now()) {
-          const target = dsh.target();
-          if (!target || channels.size >= 64 || channels.has(message.channelId)) return;
-          const peer = openChannel({ WebSocket, platform, devicePath, channel: message, target, budget });
-          channels.set(message.channelId, peer);
-          peer.once("close", () => channels.delete(message.channelId));
+          dsh.open(message);
+          return;
+        }
+        if (message.type === "runtime" && uuid(message.nonce) && message.bindingGeneration === identity.bindingGeneration &&
+            ["diagnostic", "update", "restart"].includes(message.action) && !signal.aborted) {
+          const reply = ({ status, body }) => send("runtime-result", { nonce: message.nonce, status, body });
+          void dsh.command(message.action, message.body).then(reply, () => reply({ status: 503, body: { code: "START_FAILED" } }));
           return;
         }
         if (message.type === "restart" && uuid(message.operationId) && message.bindingGeneration === identity.bindingGeneration) {
