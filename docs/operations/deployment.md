@@ -123,11 +123,13 @@ curl -fsS https://console.example.com/health
 
 普通业务请求可用响应头 `X-Request-Id` 查询进程日志。日志按请求记录路径模板、方法、状态、耗时和错误码，重试会产生新 ID。进程环境变量 `MOTHERSHIP_API_LOG=0` 可关闭该日志。
 
-### 发布云端 DSH 扩展
+### 发布云端 DSH 运行包
 
-控制层镜像内置由同一次源码构建生成的当前扩展包。只更新外观、企业资源同步或受管面板时，用 `./scripts/stack up all` 更新控制层即可。默认复用宿主机上已准备好的 DSH 底座。支持扩展更新的工作台会在「我的工作台」提示短哈希；成员也可从 DSH 用户名菜单进入相同的确认流程。确认后只重启 DSH 子进程，容器可写层、用户工具和工作台挂载保留。下载使用工作台能访问的 `MOTHERSHIP_RESOURCE_ORIGIN`，也可以单独设置 `MOTHERSHIP_DSH_RELEASE_ORIGIN`。如果入口使用反向代理，保持 `/downloads/cloud-dsh/` 路径可达并原样传输归档字节。
+**首次切换**沿用 `mothership-dsh:cloud-base-1` 标签和 v1 路径，旧扩展包与旧底座无法继续使用。在维护窗口备份工作台目录，另行导出容器可写层内的文件与工具。完整 Compose 部署执行 `DSH_BUILD=true ./scripts/stack up all`，使用预构建镜像时先加载新底座。镜像验证会启动真实 Bootstrap，检查无运行包时仍能诊断。核对远程节点也已拿到新镜像。管理员在「成员工作台」重启运行中的工作台，已停止的下次启动即可。此操作更换容器，保留工作台 ID 和原节点的持久化 `/data`。**不要点「移除」**，它会清理工作台数据。
 
-新部署默认底座为 `mothership-dsh:cloud-base-1`。已有部署的 `DSH_IMAGE` 配置会保留。先验证新版底座，再为新分配的工作台选择新底座。旧工作台可继续运行，只支持原来的进程重启。升级原生 DSH、Node、系统或中继时，显式构建并发布新的底座标签，安排实例更换窗口。更换实例前应检查成员的容器可写层内容。
+**日常更新**执行 `./scripts/stack up all` 发布控制层内置的当前运行包。Relay、DSH 启停逻辑、受管扩展都随包交付。工作台通过 `MOTHERSHIP_DSH_RELEASE_ORIGIN` 下载，未设置时使用 `MOTHERSHIP_RESOURCE_ORIGIN`。反向代理须透传 `/downloads/cloud-dsh/` 的 Authorization 头及原始归档字节，禁止缓存或记录凭据。节点与控制层的时钟偏差应小于 60 秒。升级原生 DSH、Node.js、系统、Bootstrap 或安装器仍需更换底座。
+
+成员在「我的工作台」或 DSH 用户菜单核对版本并确认。准备期间工作台可用，切换会短暂断连并可能中断任务，原容器、文件和工具保留。提交后断连可在控制台查看结果。准备失败先核查下载地址、时钟、实例权限和制品完整性。启动失败会在本地恢复原版本一次。首装失败或回退失败时，修复原因后从「我的工作台」重新检查并启动。底座不匹配时核对镜像与原生 DSH 版本。
 
 ### 私有对象存储
 
@@ -138,7 +140,7 @@ curl -fsS https://console.example.com/health
 ## 按需启用
 
 - **知识库**使用独立部署的 WeKnora，主平台可先上线。[知识库部署](knowledge.md)
-- **预构建镜像**须先在宿主机 pull 或 load。默认仅在宿主机没有选定 DSH 镜像时构建。可通过 `DSH_BUILD=true` 显式构建，已有自定义镜像名称如需构建新版底座，可同时指定 `DSH_BUILD_TARGET=cloud-base`。对 `./scripts/stack up` 设置 `DSH_BUILD=false` 或 `MCP_RUNNER_BUILD=false` 可要求对应镜像预先就绪。全部镜像就绪后可用 `STACK_BUILD=false ./scripts/stack up all`，脚本仍会验证 DSH 并将镜像导入节点。[DSH 镜像说明](../../packages/dsh-integration/README.md)
+- **预构建镜像**须先在宿主机 pull 或 load。默认仅在宿主机没有选定 DSH 镜像时构建。可通过 `DSH_BUILD=true` 显式构建，自定义镜像也使用同一云端构建目标。对 `./scripts/stack up` 设置 `DSH_BUILD=false` 或 `MCP_RUNNER_BUILD=false` 可要求对应镜像预先就绪。全部镜像就绪后可用 `STACK_BUILD=false ./scripts/stack up all`，脚本仍会验证 DSH 并将镜像导入节点。[DSH 镜像说明](../../packages/dsh-integration/README.md)
 
 <details>
 <summary>使用远程节点、外部卷或自定义插件上限</summary>
