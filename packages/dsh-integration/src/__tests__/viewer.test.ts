@@ -8,6 +8,7 @@ const id = (number: number) => `00000000-0000-4000-8000-${String(number).padStar
 const scope = { organizationId: id(1), memberId: id(2) };
 const actor = { userId: id(3), platformAdmin: false, email: "member@example.test" };
 const workspaceId = id(4);
+const workbench = { source: "cloud" as const, name: "云端工作台" };
 const origin = "https://workspace.example.test";
 const model = { id: id(10), versionId: id(11), revision: 4, name: "分析模型", alias: "analysis", contextWindow: 16384, supportsTools: false,
   inputCostPerMillion: 0, baseURL: "https://provider.internal.test", apiKey: "model-secret" };
@@ -55,7 +56,7 @@ test("knowledge is a separate public category with exact Agent pins and no upstr
     preferences: { list: async () => new Map([[id(50), { enabled: false, revision: 3 }]]) },
   };
   const handle = createDshResourceViewer(source);
-  const send = (path: string) => handle(new Request(origin + dshResourceViewerPath + path), { actor, scope, workspaceId });
+  const send = (path: string) => handle(new Request(origin + dshResourceViewerPath + path), { actor, scope, workbench, workspaceId });
   const catalog = await (await send("/catalog")).json() as DshResourceCatalog;
   expect(catalog.resources.find(row => row.id === id(50))).toMatchObject({ kind: "knowledge", preference: { enabled: false, revision: 3 },
     versions: [{ versionId: id(51) }, { versionId: id(52) }], usedByAgents: [{ id: id(40), versionId: id(42), name: "旧版助理" }] });
@@ -83,7 +84,7 @@ test("a blocked preference read cannot deliver Agent instructions after that ver
   const handle = createDshResourceViewer({ ...f.build, preferences: { list: async () => {
     started(); await gate; return new Map();
   } } });
-  const response = handle(new Request(`${origin}${dshResourceViewerPath}/items/${id(40)}?versionId=${id(42)}`), { actor, scope, workspaceId });
+  const response = handle(new Request(`${origin}${dshResourceViewerPath}/items/${id(40)}?versionId=${id(42)}`), { actor, scope, workbench, workspaceId });
   await reading;
   f.revokeOldAgent();
   release();
@@ -93,7 +94,7 @@ test("a blocked preference read cannot deliver Agent instructions after that ver
 test("optional knowledge failure preserves other resource categories and reports its unavailable scope", async () => {
   const f = fixture();
   const handle = createDshResourceViewer({ ...f.build, knowledge: { current: async () => { throw new Error("upstream is down"); } } });
-  const response = await handle(new Request(`${origin}${dshResourceViewerPath}/catalog`), { actor, scope, workspaceId });
+  const response = await handle(new Request(`${origin}${dshResourceViewerPath}/catalog`), { actor, scope, workbench, workspaceId });
   expect(response.status).toBe(200);
   const result = await response.json() as DshResourceCatalog;
   expect(result.unavailableKinds).toEqual(["knowledge"]);
@@ -106,7 +107,7 @@ test("hung optional sources are bounded within the catalog lease", async () => {
   const f = fixture();
   const handle = createDshResourceViewer({ ...f.build, knowledge: { current: () => new Promise(() => {}) },
     agents: { roster: () => new Promise(() => {}) } });
-  const response = await handle(new Request(`${origin}${dshResourceViewerPath}/catalog`), { actor, scope, workspaceId });
+  const response = await handle(new Request(`${origin}${dshResourceViewerPath}/catalog`), { actor, scope, workbench, workspaceId });
   expect(response.status).toBe(200);
   const result = await response.json() as DshResourceCatalog;
   expect(result.unavailableKinds).toEqual(["knowledge", "agent"]);
@@ -120,7 +121,7 @@ test("ordinary Skill writes do not wait for optional knowledge or Agent inventor
       set: async (_scope, _id, enabled, revision) => ({ enabled, revision: revision + 1 }) } });
   const response = await handle(new Request(`${origin}${dshResourceViewerPath}/items/${id(20)}/preference`, {
     method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: false, revision: 0 }),
-  }), { actor, scope, workspaceId, verify: async () => true });
+  }), { actor, scope, workbench, workspaceId, verify: async () => true });
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ preference: { enabled: false, revision: 1 } });
 }, 2_000);
@@ -156,7 +157,7 @@ function fixture({ currentMcp = mcpCurrent, pinnedMcp = mcp } = {}) {
   };
   const handle = createDshResourceViewer(build);
   const send = (path: string, options?: RequestInit, user = actor) =>
-    handle(new Request(origin + dshResourceViewerPath + path, options), { actor: user, scope, workspaceId });
+    handle(new Request(origin + dshResourceViewerPath + path, options), { actor: user, scope, workbench, workspaceId });
   return { send, build, revokeOldAgent: () => { roster = [agentCurrent]; }, removeCurrentMcp: () => { mcpRows = []; } };
 }
 
@@ -166,7 +167,7 @@ test("account identity remains available when enterprise resource sources are un
   const response = await send("/account");
   expect(response.status).toBe(200);
   expect(response.headers.get("Cache-Control")).toContain("no-store");
-  expect(await response.json()).toEqual({ name: "成员", email: "member@example.test", organizationName: "研究组" });
+  expect(await response.json()).toEqual({ name: "成员", email: "member@example.test", organizationName: "研究组", workbench });
 });
 
 test("account identity rejects a different member, missing account, or inactive organization", async () => {
@@ -380,6 +381,6 @@ test.each([
   const request = new Request(`${origin}${dshResourceViewerPath}/items/${id(20)}/preference`, {
     method: "PATCH", headers: { "Content-Type": type }, body,
   });
-  const result = await handle(request, { actor, scope, workspaceId, verify: async () => true });
+  const result = await handle(request, { actor, scope, workbench, workspaceId, verify: async () => true });
   expect(result.status).toBe(status);
 });

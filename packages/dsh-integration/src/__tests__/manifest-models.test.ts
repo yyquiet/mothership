@@ -15,7 +15,7 @@ test("model manifests preserve declared image capability without exposing privat
     })) },
     skills: { current: async () => [] }, mcp: { current: async () => [] }, agents: { roster: async () => [] },
   });
-  const result = await manifest({ organizationId: "org", memberId: "member" });
+  const result = await manifest({ workspaceSource: "cloud", workspaceId: "workspace", organizationId: "org", memberId: "member" });
   expect(result.models).toEqual([
     { id: "model-0", key: "gateway-0", name: "Model 0", number: 2, contextWindow: 65536, supportsImages: true },
     { id: "model-1", key: "gateway-1", name: "Model 1", number: 2, contextWindow: 65536, supportsImages: false },

@@ -51,13 +51,14 @@ async function setup(catalog?: Awaited<ReturnType<typeof catalogFixture>>) {
   const sources = { skills, mcp, extensionResources, agents, preferences: { list: async () => choices } };
   const viewer = createDshResourceViewer({ ...sources, identity, models: { workspaceCatalog: async () => [], personalUsage: async () => { throw new Error(); } },
     skills: { ...skills, previewVersion: async () => { throw new Error(); } } });
-  const context = { actor, scope, workspaceId: crypto.randomUUID() };
+  const context = { actor, scope, workbench: { source: "cloud" as const, name: "云端工作台" }, workspaceId: crypto.randomUUID() };
   const view = (path: string, body?: object, legacy = false) => viewer(new Request("https://workspace.test" + dshResourceViewerPath + path, {
     method: body ? "POST" : "GET", headers: { "Content-Type": "application/json", ...(!legacy && headers) },
     body: body ? JSON.stringify(body) : undefined,
   }), context);
   const app = createApp(identity.plugin, agents.plugin, extensionResources.plugin,
-    createDshIntegration({ ...sources, access, models: { current: async () => [] } }));
+    createDshIntegration({ ...sources, models: { current: async () => [] },
+      access: async request => await access(request) ? { ...scope, workspaceId: context.workspaceId, workspaceSource: "cloud" } : null }));
   const api = async (path: string, body?: object, method?: string, status?: number) => {
     const response = await request(app, path, { body, method, cookie });
     if (status) expect(response.status, await response.clone().text()).toBe(status);

@@ -4,6 +4,7 @@ import { createApp } from "../app";
 import { readManifest } from "../../../packages/dsh-integration/image/managed.mjs";
 
 const scope = { organizationId: crypto.randomUUID(), memberId: crypto.randomUUID() };
+const workspace = { ...scope, workspaceSource: "cloud", workspaceId: crypto.randomUUID() };
 const workspaceToken = "workspace-test-token";
 const virtualKey = "sk-workspace-test-key";
 
@@ -25,7 +26,7 @@ function modelPublication(key) {
 
 function createManifestApp(models, roster = async () => []) {
   return createApp(createDshIntegration({
-    access: async (request) => request.headers.get("authorization") === `Bearer ${workspaceToken}` ? scope : null,
+    access: async (request) => request.headers.get("authorization") === `Bearer ${workspaceToken}` ? workspace : null,
     models, agents: { roster }, skills: { current: async () => [] }, mcp: { current: async () => [] },
   }));
 }
@@ -53,7 +54,7 @@ test("authenticated manifests issue one virtual key only for current models", as
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(calls).toHaveLength(1);
-  expect(calls[0][0]).toBe(scope);
+  expect(calls[0][0]).toEqual(scope);
   expect(calls[0][1]).toBe(request);
   const { data: manifest, requestId } = await response.json();
   expect(requestId).toBe(response.headers.get("X-Request-Id"));

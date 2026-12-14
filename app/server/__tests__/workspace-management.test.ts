@@ -1,4 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
+import { createDshResourcePreferences } from "@mothership/dsh-integration";
+import { manifestAccess } from "../workbench/manifest-access";
+import { workspaceManifest } from "./workspace-manifest";
 import { pluginRuntimeIdentity } from "../workbench/plugin-runtime";
 import { createCluster, createSandboxesModule, planMemberWorkspaces, resourceKey } from "@mothership/sandboxes";
 import { enterpriseFixture } from "./enterprise-fixture";
@@ -224,7 +227,9 @@ async function fixture(lifecycle = planMemberWorkspaces) {
     diskGb: 5,
     relaySecret: "fixture",
   });
+  const preferences = createDshResourcePreferences({ db });
   const module = createSandboxesModule({
+    onWorkspaceDeleted: (tx, target) => preferences.clear(tx, { ...target, workspaceSource: "cloud" }),
     db,
     identity: f.identity,
     cluster,
@@ -239,6 +244,7 @@ async function fixture(lifecycle = planMemberWorkspaces) {
     f.request(module.plugin, path, { method, body, cookie });
   return {
     ...f,
+    preferences,
     db,
     async generation() {
       const members = await (await f.request(f.identity.plugin, root + "/members", { cookie: f.cookie })).json();
@@ -963,6 +969,8 @@ test.skipIf(!database)("final review: durable released history survives a lost D
   const { sandbox } = await import("@mothership/sandboxes/db"), { eq } = await import("drizzle-orm");
   try {
     const w = await (await f.call(f.paths, "POST", { memberId: f.scope.memberId, poolId: "budget", startNow: true })).json(), path = f.paths + "/" + w.id;
+    const target = { ...f.scope, workspaceSource: "cloud" as const, workspaceId: w.id };
+    await f.preferences.set(target, crypto.randomUUID(), false, 0, async () => true);
     const binding = [...f.instances.values()][0]!;
     const saved = async () => (await f.db.select().from(sandbox).where(eq(sandbox.id, w.id)))[0];
     await f.db.update(sandbox).set({ state: "stopped" }).where(eq(sandbox.id, w.id));
@@ -986,7 +994,9 @@ test.skipIf(!database)("final review: durable released history survives a lost D
     expect(f.instances.has(binding.sandbox_id)).toBe(false);
     expect((await saved())?.releasedHistory?.instanceId).toBe(binding.sandbox_id);
     f.controls.lostHistoryResponse = false;
+    expect((await f.preferences.list(target)).size).toBe(1);
     expect((await f.call(path + "/retry", "POST")).status).toBe(204);
+    expect((await f.preferences.list(target)).size).toBe(0);
     expect(f.controls.cleanupCalls).toBe(1);
     expect((await f.call("/api/workspace-resources/nodes/" + w.nodeId, "DELETE")).status).toBe(204);
   } finally { await f.stop(); }
@@ -1256,9 +1266,14 @@ test.skipIf(!database)(
         .update(sandbox)
         .set({ nativeExpiresAt: new Date(Date.now() - 1000) })
         .where(eq(sandbox.id, w.id));
+      const resource = crypto.randomUUID();
+      const manifest = workspaceManifest(manifestAccess("fixture", f.module.service), f.preferences, resource);
+      await f.preferences.set({ ...f.scope, workspaceSource: "cloud", workspaceId: w.id }, resource, false, 0, async () => true);
       const observed: { scope?: typeof f.scope | null; oldScope?: typeof f.scope | null; candidate?: unknown } = {};
       f.controls.beforeCreate = async (id) => {
         observed.scope = await f.module.service.runtimeScope(id);
+        expect((await (await manifest(resourceKey("fixture", id))).json()).data.mcp).toEqual([]);
+        expect((await manifest(resourceKey("fixture", old))).status).toBe(403);
         observed.oldScope = await f.module.service.runtimeScope(old);
         observed.candidate = (await (await f.call(path)).json()).pendingConfig;
         return undefined;

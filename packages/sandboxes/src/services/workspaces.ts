@@ -229,6 +229,26 @@ export function createWorkspaceService(
       return repo.update(w, { nativeExpiresAt: a.expiresAt });
     return w;
   }
+  /** Manifest access includes the registered replacement during bootstrap, before liveTarget is ready. */
+  async function runtimeWorkspace(id: string) {
+    const w = await repo.byInstance(id);
+    if (!w) return null;
+    const bootstrapping =
+      w.state === "starting" && w.createPending && (w.operation === "start" || w.operation === "restart");
+    const until = bootstrapping && w.pendingConfig?.renewLease ? launchDeadline(w) : expiry(w);
+    // The new instance may request its manifest during bootstrap; a previous instance is never authorized after intent changes.
+    if (
+      w.retained ||
+      (w.operation && !bootstrapping) ||
+      !["ready", "starting"].includes(w.state) ||
+      (until && until <= new Date()) ||
+      (w.state === "ready" && !until) ||
+      !can(await identity.activeMember(w.organizationId, w.memberId), "workspace.open", { ownerMemberId: w.memberId })
+    )
+      return null;
+    return { organizationId: w.organizationId, memberId: w.memberId, workspaceId: w.id };
+  }
+
   const active = (w: Workspace) => identity.activeMember(w.organizationId, w.memberId);
   async function resolveCreate(w: Workspace, allocation: Allocation | null) {
     if (!allocation) conflict("尚未查到原创建请求，已保留原实例标识和节点，请重试对账。");
@@ -541,23 +561,10 @@ export function createWorkspaceService(
       if (!latest || latest.id !== row.id || latest.revision !== row.revision || !liveTarget(latest)) return null;
       return { userId: current.userId, organizationId, memberId, workspaceId: row.id, instanceId };
     },
+    runtimeWorkspace,
     async runtimeScope(id: string) {
-      const w = await repo.byInstance(id);
-      if (!w) return null;
-      const bootstrapping =
-        w.state === "starting" && w.createPending && (w.operation === "start" || w.operation === "restart");
-      const until = bootstrapping && w.pendingConfig?.renewLease ? launchDeadline(w) : expiry(w);
-      // The new instance may request its manifest during bootstrap; a previous instance is never authorized after intent changes.
-      if (
-        w.retained ||
-        (w.operation && !bootstrapping) ||
-        !["ready", "starting"].includes(w.state) ||
-        (until && until <= new Date()) ||
-        (w.state === "ready" && !until) ||
-        !can(await identity.activeMember(w.organizationId, w.memberId), "workspace.open", { ownerMemberId: w.memberId })
-      )
-        return null;
-      return { organizationId: w.organizationId, memberId: w.memberId };
+      const workspace = await runtimeWorkspace(id);
+      return workspace && { organizationId: workspace.organizationId, memberId: workspace.memberId };
     },
     async reconcileSuspensions(after?: string) {
       const rows = await repo.candidates(after);

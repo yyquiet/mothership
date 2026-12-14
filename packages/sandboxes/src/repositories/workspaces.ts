@@ -52,7 +52,7 @@ export function createRuntimeLock(db: SandboxDependencies["db"]) {
 }
 
 /** Reads logical ownership and uses a durable revision for every lifecycle transition. */
-export function createWorkspaceRepository(db: PostgresJsDatabase) {
+export function createWorkspaceRepository(db: PostgresJsDatabase, onWorkspaceDeleted?: SandboxDependencies["onWorkspaceDeleted"]) {
   const byMember = async (org: string, id: string) =>
     (
       await db
@@ -124,11 +124,14 @@ export function createWorkspaceRepository(db: PostgresJsDatabase) {
       return (await db.select().from(sandbox).where(eq(sandbox.id, row.id)))[0] ?? null;
     },
     async erase(row: Workspace) {
-      const [removed] = await db
-        .delete(sandbox)
-        .where(and(eq(sandbox.id, row.id), eq(sandbox.revision, row.revision), eq(sandbox.operation, "delete")))
-        .returning({ id: sandbox.id });
-      if (!removed) throw new WorkspaceError(409, "工作台状态已变更，请刷新后再试。");
+      await db.transaction(async tx => {
+        const [removed] = await tx
+          .delete(sandbox)
+          .where(and(eq(sandbox.id, row.id), eq(sandbox.revision, row.revision), eq(sandbox.operation, "delete")))
+          .returning({ id: sandbox.id });
+        if (!removed) throw new WorkspaceError(409, "工作台状态已变更，请刷新后再试。");
+        await onWorkspaceDeleted?.(tx, { organizationId: row.organizationId, memberId: row.memberId, workspaceId: row.id });
+      });
     },
     candidates(after?: string) {
       return db

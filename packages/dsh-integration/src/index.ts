@@ -1,7 +1,6 @@
-import type { ResourceAccess } from "@mothership/publications";
 import { createCloudDshReleaseRoutes, type CloudReleaseAccess } from "./routes/cloud-release";
 import { readCloudDshRelease } from "./services/cloud-release";
-import { createManifestRoutes } from "./routes/manifest";
+import { createManifestRoutes, type ManifestAccess } from "./routes/manifest";
 import { createResourceViewerRoutes } from "./routes/resource-viewer";
 import { createManifestService, type ManifestSources } from "./services/manifest";
 import { createResourceViewerService, type DshViewerSources } from "./services/resource-viewer";
@@ -10,6 +9,7 @@ import { createResourcePreferenceRepository } from "./repositories/resource-pref
 import { createResourcePreferenceService } from "./services/resource-preferences";
 
 export type { DshViewerContext, DshViewerSources } from "./services/resource-viewer";
+export type { DshPreferenceScope } from "./repositories/resource-preferences";
 export type { DshResourcePreferences } from "./services/resource-preferences";
 
 /** Assembles persistent member loading choices without coupling runtime consumers to storage. */
@@ -18,7 +18,7 @@ export function createDshResourcePreferences({ db }: { db: PostgresJsDatabase })
 }
 
 /** Assembles the runtime manifest service and its HTTP endpoint. */
-export function createDshIntegration({ access, ...sources }: ManifestSources & { access: ResourceAccess }) {
+export function createDshIntegration({ access, ...sources }: ManifestSources & { access: ManifestAccess }) {
   return createManifestRoutes(access, createManifestService(sources));
 }
 

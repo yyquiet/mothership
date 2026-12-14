@@ -1,14 +1,10 @@
 import { expect, test } from "bun:test";
-import type { Actor } from "@mothership/identity";
-import { createDshResourceViewer } from "@mothership/dsh-integration";
-import type { ResourceScope } from "@mothership/publications";
+import { createDshResourceViewer, type DshViewerContext } from "@mothership/dsh-integration";
 import { createWorkbench } from "../gateway";
 import { dshResourceBindingHeader, dshWorkbenchAppearancePath, dshWorkbenchRestartPath, dshWorkbenchUpdatePath } from "@mothership/dsh-integration/contracts";
 
-type Context = { actor: Actor; scope: ResourceScope; workspaceId: string };
-
 /** Uses real HTTP handoff cookies while keeping the external Cluster behind a local fixture. */
-async function fixture(viewer?: (request: Request, context: Context) => Promise<Response>, restartDsh?: () => Promise<Response>,
+async function fixture(viewer?: (request: Request, context: DshViewerContext) => Promise<Response>, restartDsh?: () => Promise<Response>,
   cloudRelease?: NonNullable<Parameters<typeof createWorkbench>[0]["cloudRelease"]>,
   appearance?: Parameters<typeof createWorkbench>[0]["appearance"],
   runtime?: { operation: unknown; handle: (request: Request) => Response }) {

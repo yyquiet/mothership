@@ -1,12 +1,13 @@
-import { PublicationError, type ResourceScope } from "@mothership/publications";
+import { PublicationError } from "@mothership/publications";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import type { createResourcePreferenceRepository } from "../repositories/resource-preferences";
+import type { DshPreferenceScope, createResourcePreferenceRepository } from "../repositories/resource-preferences";
 
 /** Loading preferences narrow ordinary-preset composition without changing resource authorization. */
 export function createResourcePreferenceService(db: PostgresJsDatabase, repository: ReturnType<typeof createResourcePreferenceRepository>) {
   return {
     list: repository.list,
-    async set(scope: ResourceScope, id: string, enabled: boolean, revision: number,
+    clear: repository.clear,
+    async set(scope: DshPreferenceScope, id: string, enabled: boolean, revision: number,
       verify: (connection: PostgresJsDatabase) => Promise<boolean>) {
       return db.transaction(async transaction => {
         const connection = transaction as unknown as PostgresJsDatabase;

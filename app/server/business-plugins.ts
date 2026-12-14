@@ -12,7 +12,8 @@ import { createModelsModule } from "@mothership/models";
 import { createKnowledgeModule, createKnowledgeNativeGateway } from "@mothership/knowledge";
 import { createPluginsModule, readDeploymentLimits, type PluginUploadProof } from "@mothership/plugins";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
-import { createWorkbenchesModule, planLocalMemberWorkbenches, planLocalStop, releaseRoutes } from "@mothership/workbenches";
+import { createWorkbenchesModule, planLocalStop, releaseRoutes, type WorkspaceDeleted } from "@mothership/workbenches";
+import { manifestAccess } from "./workbench/manifest-access";
 import { localPluginRuntime } from "./workbench/local-runtime";
 import { pluginRuntimeAccess } from "./workbench/plugin-runtime";
 import { createWorkbench } from "./workbench/gateway";
@@ -71,6 +72,9 @@ export async function assembleBusiness(
   const releases = releaseDir ? await releaseRoutes(releaseDir, platformOrigin.origin) : null;
   let local: ReturnType<typeof createWorkbenchesModule> | null = null;
   let workbench: ReturnType<typeof createWorkbench> | null = null;
+  const preferences = createDshResourcePreferences({ db });
+  const clearLocalPreferences: WorkspaceDeleted = (tx, target) =>
+    preferences.clear(tx, { ...target, workspaceSource: "local" });
   await syncAuthorization(db);
   const identity = await host.install(
     "identity",
@@ -83,7 +87,8 @@ export async function assembleBusiness(
         oidc: knowledgeOidc,
         async memberLifecycle(tx, org, member, action) {
           await planMemberWorkspaces(tx, org, member, action);
-          return local ? local.planStop(tx, org, member, action !== "stop") : planLocalMemberWorkbenches(tx, org, member, action);
+          if (local) return local.planStop(tx, org, member, action !== "stop");
+          await planLocalStop(tx, org, member, action !== "stop", clearLocalPreferences);
         },
         async organizationLifecycle(tx, org) {
           if (local) return local.planStop(tx, org);
@@ -124,6 +129,7 @@ export async function assembleBusiness(
             db,
             identity,
             ...settings,
+            onWorkspaceDeleted: (tx, target) => preferences.clear(tx, { ...target, workspaceSource: "cloud" }),
             runtimeAvailable: Boolean(cloudRelease),
             cluster: createCluster({
               ...settings,
@@ -153,6 +159,7 @@ export async function assembleBusiness(
       ["identity", "cloud"],
       () =>
         createWorkbenchesModule({
+          onWorkspaceDeleted: clearLocalPreferences,
           db,
           identity,
           platformOrigin: platformOrigin.origin,
@@ -423,9 +430,10 @@ export async function assembleBusiness(
         knowledge,
         agents,
         extensionResources,
-        preferences: createDshResourcePreferences({ db }),
+        preferences,
       };
-      return { routes: createDshIntegration({ access, ...sources }), viewer: createDshResourceViewer({ identity, ...sources }) };
+      const workspaceAccess = manifestAccess(BETTER_AUTH_SECRET, resourceOrigin ? sandboxes?.service : null, local?.runtime);
+      return { routes: createDshIntegration({ access: workspaceAccess, ...sources }), viewer: createDshResourceViewer({ identity, ...sources }) };
     },
     (value, life) => {
       life.mount(value.routes);
