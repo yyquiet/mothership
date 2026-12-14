@@ -1,0 +1,26 @@
+name: Windows launcher permissions
+
+on:
+  pull_request:
+    paths:
+      - packages/local-workbench-launcher/bootstrap/bootstrap.ps1
+      - packages/local-workbench-launcher/src/__tests__/windows-bootstrap.ps1
+      - .github/workflows/windows-bootstrap.yml
+
+permissions:
+  contents: read
+
+jobs:
+  permissions:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Windows PowerShell 5.1
+        shell: powershell
+        run: ./packages/local-workbench-launcher/src/__tests__/windows-bootstrap.ps1
+      - name: PowerShell 7
+        shell: pwsh
+        run: ./packages/local-workbench-launcher/src/__tests__/windows-bootstrap.ps1

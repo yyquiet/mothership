@@ -23,14 +23,23 @@ if ($env:MOTHERSHIP_LOCAL_WORKBENCH_ROOT) {
   if (![IO.Path]::IsPathRooted($env:MOTHERSHIP_LOCAL_WORKBENCH_ROOT)) { throw "The data root must be an absolute path." }
   $root = $env:MOTHERSHIP_LOCAL_WORKBENCH_ROOT
 }
-New-Item -Force -ItemType Directory $root | Out-Null
-$directorySecurity = Get-Acl -LiteralPath $root
+$directory = [IO.Directory]::CreateDirectory($root)
+# Set-Acl can also write audit settings and require SeSecurityPrivilege on later runs.
+$access = [Security.AccessControl.AccessControlSections]::Access
+$directorySecurity = [Security.AccessControl.DirectorySecurity]::new($directory.FullName, $access)
+$previousAccess = $directorySecurity.GetSecurityDescriptorSddlForm($access)
 $directorySecurity.SetAccessRuleProtection($true, $false)
 foreach ($identity in @([Security.Principal.WindowsIdentity]::GetCurrent().User, (New-Object Security.Principal.SecurityIdentifier "S-1-5-18"))) {
   $rule = New-Object Security.AccessControl.FileSystemAccessRule($identity, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")
   $directorySecurity.SetAccessRule($rule)
 }
-Set-Acl -LiteralPath $root -AclObject $directorySecurity
+if ($directorySecurity.GetSecurityDescriptorSddlForm($access) -cne $previousAccess) {
+  if ($PSVersionTable.PSEdition -eq "Desktop") {
+    $directory.SetAccessControl($directorySecurity)
+  } else {
+    [IO.FileSystemAclExtensions]::SetAccessControl($directory, $directorySecurity)
+  }
+}
 
 $version = '@NODE_VERSION@'
 $runtimePath = $null
