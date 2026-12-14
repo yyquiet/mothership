@@ -74,7 +74,7 @@ export function repository(db: PostgresJsDatabase) {
       if (permanent) await db.update(origins).set({ retiredAt: at }).where(and(eq(origins.workbenchId, id), isNull(origins.retiredAt)));
       await db.update(ops).set({ status: "failed", errorCode: "ACCESS_REVOKED", finishedAt: at }).where(and(eq(ops.workbenchId, id), activeOperation));
     },
-    lockEnrollments: (organizationId: string, memberId?: string) => db.select({ id: rows.id, credentialEpoch: rows.credentialEpoch }).from(rows).where(and(
+    lockEnrollments: (organizationId: string, memberId?: string) => db.select({ id: rows.id, memberId: rows.memberId, credentialEpoch: rows.credentialEpoch }).from(rows).where(and(
       eq(rows.organizationId, organizationId), memberId ? eq(rows.memberId, memberId) : undefined, isNull(rows.revokedAt),
     )).orderBy(asc(rows.id)).for("update"),
   };

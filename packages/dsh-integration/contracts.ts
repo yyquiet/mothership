@@ -183,7 +183,7 @@ export function workbenchReconnectUrl(consoleUrl: string, context: Omit<Workbenc
 /** Member update command on the authenticated DSH browser origin. */
 export const dshWorkbenchUpdatePath = "/api/v1/workbench/dsh-update";
 
-/** Byte identity and compatibility checks for the deployment's complete extension bundle. */
+/** Byte identity and compatibility checks for the deployment's complete cloud runtime bundle. */
 export type DshReleaseDescriptor = {
   format: 1;
   sha256: string;
@@ -200,24 +200,66 @@ export type DshUpdateRequest = {
   expectedRecommendedSha256: string;
 };
 
-/** Most recent operation reported by the container relay. */
+/** Most recent operation reported by Bootstrap. A successful rollback retains the original failure code. */
 export type DshUpdateOperation = {
   requestId: string;
   targetSha256: string;
-  phase: "preparing" | "restarting" | "ready" | "failed";
+  phase: "preparing" | "restarting" | "rollingBack" | "ready" | "rolledBack" | "failed";
   errorCode: string | null;
 };
+
+/** Recovery and subsequent updates must wait for a running rollback to finish. */
+export function dshUpdateInProgress(phase: DshUpdateOperation["phase"] | undefined) {
+  return phase === "preparing" || phase === "restarting" || phase === "rollingBack";
+}
 
 /** Member-visible DSH state, independent of the sandbox lifecycle. */
 export type DshUpdateStatus = {
   workspaceId: string;
   instanceId: string;
-  capability: "supported" | "legacy";
   dsh: "ready" | "starting" | "failed";
   runningSha256: string | null;
   selectedSha256: string | null;
   recommendedSha256: string;
   compatible: boolean;
   operation: DshUpdateOperation | null;
+  /** The current runtime may fail independently of its most recent update receipt. */
+  lastError: string | null;
   recoveryAllowed: boolean;
 };
+
+/** Both confirmation surfaces describe the interruption before sending the same command. */
+export const dshUpdateWarning = "切换运行包时连接会短暂断开，正在运行的任务可能中断。工作台文件和已安装的开发工具会保留。";
+
+/** Both clients compare full digests and wait for any previous operation to finish. */
+export function dshUpdateAvailable(status: DshUpdateStatus | null | undefined): status is DshUpdateStatus & { runningSha256: string } {
+  return !!status && status.compatible && status.dsh === "ready" && !!status.runningSha256 &&
+    status.runningSha256 !== status.recommendedSha256 && !dshUpdateInProgress(status.operation?.phase);
+}
+
+/** Describe the observed result, including a successful fallback after an unsuccessful update. */
+export function dshUpdateOutcome(status: DshUpdateStatus, source: "cloud" | "local" = "cloud"): string | undefined {
+  if (source === "local" && !status.compatible && status.lastError === "RELEASE_CHANGED")
+    return "平台提供的运行包版本过旧或发布序号重复，请联系管理员重新发布。";
+  if (source === "local" && (!status.compatible || (status.dsh === "failed" && status.lastError === "INCOMPATIBLE_BASE")))
+    return "当前工作台底座与运行包不兼容。请在「我的工作台」打开「管理」，在原电脑依次执行停止和启动命令，升级启动器。";
+  if (!status.compatible) return "当前工作台底座与运行包不兼容，请联系管理员检查底座。";
+  const { phase, errorCode } = status.operation ?? {};
+  if (dshUpdateInProgress(phase)) return;
+  if (status.dsh === "failed") {
+    switch (status.lastError ?? errorCode) {
+      case "DOWNLOAD_FAILED": return "运行包下载失败";
+      case "INTEGRITY_FAILED": return "运行包校验失败";
+      case "ROLLBACK_FAILED": return "运行包回退失败";
+      case "STOP_FAILED": return "无法停止原工作台进程";
+      case "INTERRUPTED": return "更新已中断，工作台未恢复";
+      case "RELEASE_CHANGED": return "推荐运行包已变化，请重新检查";
+      case "INCOMPATIBLE_BASE": return "工作台底座与运行包不兼容，请联系管理员检查底座";
+      default: return "DSH 启动失败";
+    }
+  }
+  if (status.dsh !== "ready") return;
+  if (phase === "rolledBack") return "更新未完成，已回退到上一个运行包。当前工作台仍可使用。";
+  if (phase === "failed") return errorCode === "INTERRUPTED"
+    ? "更新已中断，当前工作台仍可使用。" : "更新未完成，当前工作台仍可使用。";
+}

@@ -1,5 +1,5 @@
 {
-  "id": "da33d9b7-4fc5-410d-bb40-463355189bb2",
+  "id": "c54b73c9-7d92-449f-abeb-ab19322aebed",
   "prevId": "f541cd37-f8a3-4a26-be25-1845b63075a2",
   "version": "7",
   "dialect": "postgresql",
@@ -220,7 +220,7 @@
       "checkConstraints": {
         "resource_grants_subject_valid": {
           "name": "resource_grants_subject_valid",
-          "value": "\n    (\"resource_grants\".\"subject_type\" = 'all_organizations' and \"resource_grants\".\"subject_id\" is null)\n    or (\"resource_grants\".\"subject_type\" in ('organization', 'user', 'member', 'role') and \"resource_grants\".\"subject_id\" is not null and \"resource_grants\".\"subject_id\" <> '')\n    or (\"resource_grants\".\"subject_type\" = 'extension' and \"resource_grants\".\"kind\" = 'model' and \"resource_grants\".\"action\" = 'use'\n      and \"resource_grants\".\"subject_id\" is not null and \"resource_grants\".\"subject_id\" <> '')"
+          "value": "\n    (\"resource_grants\".\"subject_type\" = 'all_organizations' and \"resource_grants\".\"subject_id\" is null)\n    or (\"resource_grants\".\"subject_type\" in ('organization', 'user', 'member', 'role') and \"resource_grants\".\"subject_id\" is not null and \"resource_grants\".\"subject_id\" <> '')"
         }
       },
       "isRLSEnabled": false
@@ -1049,6 +1049,18 @@
           "primaryKey": false,
           "notNull": true
         },
+        "workspace_source": {
+          "name": "workspace_source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
         "resource_id": {
           "name": "resource_id",
           "type": "uuid",
@@ -1114,12 +1126,19 @@
           "columns": [
             "organization_id",
             "member_id",
+            "workspace_source",
+            "workspace_id",
             "resource_id"
           ]
         }
       },
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "dsh_resource_preferences_source_check": {
+          "name": "dsh_resource_preferences_source_check",
+          "value": "\"dsh_resource_preferences\".\"workspace_source\" in ('cloud', 'local')"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.accounts": {
@@ -2367,67 +2386,6 @@
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.gateway_extension_budgets": {
-      "name": "gateway_extension_budgets",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "installation_id": {
-          "name": "installation_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "budget": {
-          "name": "budget",
-          "type": "numeric(20, 8)",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'0'"
-        },
-        "paused": {
-          "name": "paused",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "period_start": {
-          "name": "period_start",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "spend_baseline": {
-          "name": "spend_baseline",
-          "type": "numeric(20, 8)",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'0'"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "gateway_extension_budgets_installation_id_unique": {
-          "name": "gateway_extension_budgets_installation_id_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "installation_id"
-          ]
-        }
-      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false

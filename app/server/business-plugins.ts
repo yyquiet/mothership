@@ -12,12 +12,14 @@ import { createModelsModule } from "@mothership/models";
 import { createKnowledgeModule, createKnowledgeNativeGateway } from "@mothership/knowledge";
 import { createPluginsModule, readDeploymentLimits, type PluginUploadProof } from "@mothership/plugins";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
-import { createWorkbenchesModule, planLocalMemberWorkbenches, planLocalStop, releaseRoutes } from "@mothership/workbenches";
+import { createWorkbenchesModule, planLocalStop, releaseRoutes, type WorkspaceDeleted } from "@mothership/workbenches";
+import { manifestAccess } from "./workbench/manifest-access";
 import { localPluginRuntime } from "./workbench/local-runtime";
 import { pluginRuntimeAccess } from "./workbench/plugin-runtime";
 import { createWorkbench } from "./workbench/gateway";
 import {
   credentialInstance,
+  relayKey,
   planMemberWorkspaces,
   createCluster,
   createSandboxesModule,
@@ -26,10 +28,9 @@ import {
 import type { SystemPublicationContext } from "@mothership/publications";
 import type { ResourceReference, ResourceDependencyImpact, ResourceImpactProposal } from "@mothership/publications/contracts";
 import {
-  knowledgeConfig,
-  knowledgeOidcConfig,
+  deploymentConfig,
   modelGatewayConfig,
-  runtimeOrigin,
+  cloudRuntimeDirectory,
   sandboxConfig,
   systemResourceConfig,
 } from "./config";
@@ -51,25 +52,17 @@ export async function assembleBusiness(
   MOTHERSHIP_URL: string,
   restart?: () => void,
 ) {
-  const knowledgeSettings = knowledgeConfig();
-  const knowledgeOidc = knowledgeOidcConfig(process.env, knowledgeSettings);
-  const platformOrigin = new URL(MOTHERSHIP_URL);
-  const domain = process.env.WORKBENCH_DOMAIN;
+  const { platformOrigin, workbench: workbenchConfig, resourceOrigin, releaseOrigin, knowledgeSettings, knowledgeOidc } =
+    deploymentConfig({ ...process.env, MOTHERSHIP_URL });
   const webPort = Number(process.env.WORKBENCH_PORT ?? "3001");
-  if (domain && !/^[a-z0-9]+(?:[.\-][a-z0-9]+)*$/i.test(domain)) throw new Error("Invalid WORKBENCH_DOMAIN");
-  const workbenchHttp = process.env.WORKBENCH_HTTP === "true";
   const releaseDir = process.env.MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR;
-  if (
-    releaseDir &&
-    (!domain ||
-      platformOrigin.protocol !== (workbenchHttp ? "http:" : "https:") ||
-      platformOrigin.href !== platformOrigin.origin + "/")
-  ) {
-    throw new Error("Local workbenches require WORKBENCH_DOMAIN and a bare MOTHERSHIP_URL origin matching WORKBENCH_HTTP");
-  }
+  if (releaseDir && !workbenchConfig) throw new Error("Local workbenches require WORKBENCH_DOMAIN");
   const releases = releaseDir ? await releaseRoutes(releaseDir, platformOrigin.origin) : null;
   let local: ReturnType<typeof createWorkbenchesModule> | null = null;
   let workbench: ReturnType<typeof createWorkbench> | null = null;
+  const preferences = createDshResourcePreferences({ db });
+  const clearLocalPreferences: WorkspaceDeleted = (tx, target) =>
+    preferences.clear(tx, { ...target, workspaceSource: "local" });
   await syncAuthorization(db);
   const identity = await host.install(
     "identity",
@@ -78,11 +71,12 @@ export async function assembleBusiness(
       createIdentityModule({
         db,
         secret: BETTER_AUTH_SECRET,
-        baseURL: MOTHERSHIP_URL,
+        baseURL: platformOrigin.origin,
         oidc: knowledgeOidc,
         async memberLifecycle(tx, org, member, action) {
           await planMemberWorkspaces(tx, org, member, action);
-          return local ? local.planStop(tx, org, member, action !== "stop") : planLocalMemberWorkbenches(tx, org, member, action);
+          if (local) return local.planStop(tx, org, member, action !== "stop");
+          await planLocalStop(tx, org, member, action !== "stop", clearLocalPreferences);
         },
         async organizationLifecycle(tx, org) {
           if (local) return local.planStop(tx, org);
@@ -101,11 +95,13 @@ export async function assembleBusiness(
   );
   const settings = sandboxConfig();
   const resources = systemResourceConfig();
-  const resourceOrigin = runtimeOrigin();
-  const cloudReleaseDir =
-    process.env.MOTHERSHIP_DSH_RELEASE_DIR ?? (process.env.NODE_ENV === "production" ? "/app/releases/cloud-dsh/current" : undefined);
-  const cloudRelease = settings && domain && cloudReleaseDir ? await createCloudDshRelease(cloudReleaseDir) : undefined;
-  const cloudReleaseOrigin = cloudRelease ? (runtimeOrigin("MOTHERSHIP_DSH_RELEASE_ORIGIN") ?? resourceOrigin) : undefined;
+  const cloudReleaseDir = settings && cloudRuntimeDirectory(settings.persistent);
+  const cloudRelease = cloudReleaseDir ? await createCloudDshRelease(cloudReleaseDir, {
+    key: id => relayKey(BETTER_AUTH_SECRET, id),
+    // The first download can race the return of the Cluster create request.
+    active: async (id): Promise<boolean> => Boolean(await sandboxes?.service.runtimeScope(id)),
+  }) : undefined;
+  const cloudReleaseOrigin = cloudRelease ? (releaseOrigin ?? resourceOrigin) : undefined;
   if (cloudRelease && !cloudReleaseOrigin) {
     throw new Error(
       "Cloud DSH releases require MOTHERSHIP_DSH_RELEASE_ORIGIN or MOTHERSHIP_RESOURCE_ORIGIN reachable from cloud workbenches",
@@ -120,6 +116,8 @@ export async function assembleBusiness(
             db,
             identity,
             ...settings,
+            onWorkspaceDeleted: (tx, target) => preferences.clear(tx, { ...target, workspaceSource: "cloud" }),
+            runtimeAvailable: Boolean(cloudRelease),
             cluster: createCluster({
               ...settings,
               relaySecret: BETTER_AUTH_SECRET,
@@ -148,6 +146,7 @@ export async function assembleBusiness(
       ["identity", "cloud"],
       () =>
         createWorkbenchesModule({
+          onWorkspaceDeleted: clearLocalPreferences,
           db,
           identity,
           platformOrigin: platformOrigin.origin,
@@ -181,10 +180,12 @@ export async function assembleBusiness(
                 },
               }
             : undefined,
+          runtimeRelease: releases.runtime,
+          updateLocal: (request, binding, anchor) => workbench!.updateLocal(request, binding, anchor),
           connectLocal: (request, binding, returnTo) => workbench!.connectLocal(request, binding, returnTo),
         }),
       (value, life) => {
-        life.mount(value.plugin, releases);
+        life.mount(value.plugin, releases.plugin);
         life.close(() => value.close());
         life.every(5000, () => value.sweep());
       },
@@ -304,7 +305,7 @@ export async function assembleBusiness(
         identity,
         access,
         config: knowledgeSettings,
-        consoleOrigin: new URL(MOTHERSHIP_URL).origin,
+        consoleOrigin: platformOrigin.origin,
         authorizeAgent: (scope, agentVersionId, versionId): Promise<boolean> =>
           agents.canUseKnowledge(scope, agentVersionId, versionId),
         dependencyReferences,
@@ -415,7 +416,7 @@ export async function assembleBusiness(
         ? createKnowledgeNativeGateway({
             identity,
             serviceKey: knowledgeSettings.key,
-            consoleOrigin: new URL(MOTHERSHIP_URL).origin,
+            consoleOrigin: platformOrigin.origin,
             nativeOrigin: knowledgeSettings.frontendURL.origin,
             oidcEnabled: !!knowledgeOidc,
           })
@@ -435,9 +436,10 @@ export async function assembleBusiness(
         knowledge,
         agents,
         extensionResources,
-        preferences: createDshResourcePreferences({ db }),
+        preferences,
       };
-      return { routes: createDshIntegration({ access, ...sources }), viewer: createDshResourceViewer({ identity, ...sources }) };
+      const workspaceAccess = manifestAccess(BETTER_AUTH_SECRET, resourceOrigin ? sandboxes?.service : null, local?.runtime);
+      return { routes: createDshIntegration({ access: workspaceAccess, ...sources }), viewer: createDshResourceViewer({ identity, ...sources }) };
     },
     (value, life) => {
       life.mount(value.routes);
@@ -484,16 +486,14 @@ export async function assembleBusiness(
     },
   );
   workbench =
-    domain && (local || (sandboxes && settings))
+    workbenchConfig && (local || (sandboxes && settings))
       ? createWorkbench({
           identity,
           workspaces: sandboxes?.service,
           cluster: settings ?? undefined,
-          domain,
+          ...workbenchConfig,
           local: local ?? undefined,
           localPlatformOrigin: local ? platformOrigin : undefined,
-          port: Number(process.env.WORKBENCH_PUBLIC_PORT ?? 0),
-          secure: !workbenchHttp,
           relaySecret: BETTER_AUTH_SECRET,
           cloudRelease: cloudRelease && { descriptor: cloudRelease.descriptor, consoleOrigin: platformOrigin.origin },
           viewer: integration.viewer,

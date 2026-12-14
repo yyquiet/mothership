@@ -1,0 +1,118 @@
+import { fork } from "node:child_process";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { readRecord } from "../instance/storage.mjs";
+import { createRuntimeStore } from "../install/runtime-package.mjs";
+import { sha256 } from "../install/runtime-format.mjs";
+import { localUpdates } from "./updates.mjs";
+
+const launcher = fileURLToPath(new URL("../../", import.meta.url));
+
+/** Run each candidate in a separate process. A module-load failure cannot take down the update channel. */
+function runtimeProcess(directory, configuration, signal, changed) {
+  const exited = Promise.withResolvers();
+  let child;
+  let ready = false;
+  let stopping;
+  function send(message) {
+    if (child?.connected) child.send(message, error => { if (error) child?.kill(); });
+  }
+  async function stop() {
+    if (!child) return;
+    ready = false;
+    send({ type: "stop" });
+    const done = async ms => Promise.race([exited.promise.then(() => true), sleep(ms, false, { ref: false })]);
+    if (!await done(6000)) {
+      child?.kill("SIGKILL");
+      if (!await done(1500)) throw Object.assign(new Error("Runtime did not exit"), { code: "STOP_FAILED" });
+    }
+  }
+  const close = () => stopping ??= stop();
+  async function start() {
+    signal.throwIfAborted();
+    const startup = Promise.withResolvers();
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(40_000)]);
+    const fail = () => startup.reject(new Error("Runtime startup failed"));
+    child = fork(join(directory, "src/supervisor/runtime.mjs"), [], {
+      cwd: directory, windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"], execArgv: [],
+    });
+    const finished = () => {
+      ready = false;
+      child = undefined;
+      exited.resolve();
+      fail();
+      changed();
+    };
+    child.once("exit", finished);
+    child.on("error", () => {
+      if (!child?.pid) finished();
+      else fail();
+    });
+    child.on("message", message => {
+      if (stopping || !child) return;
+      ready = message?.state === "ready";
+      if (ready) startup.resolve();
+      if (message?.state === "failed") fail();
+      changed();
+    });
+    deadline.addEventListener("abort", fail, { once: true });
+    try {
+      send({ type: "start", ...configuration });
+      await startup.promise;
+      signal.throwIfAborted();
+    } finally { deadline.removeEventListener("abort", fail); }
+  }
+  return { directory, start, stop: close, exited: exited.promise, live: () => ready,
+    open: message => { if (ready) send(message); },
+    cancel: channelId => send({ type: "cancel", channelId }), reset: () => send({ type: "reset" }),
+  };
+}
+
+/** Unsigned installations retain ordinary restart support without installing remote code. */
+function fixedRuntime(prepare, changed) {
+  let active;
+  let starting = true;
+  let closed = false;
+  const state = () => starting ? "starting" : active?.live() ? "ready" : "failed";
+  async function start() {
+    starting = true;
+    changed();
+    try {
+      await active?.stop();
+      if (closed) return;
+      active = prepare({ directory: launcher });
+      await active.start();
+    } catch (error) {
+      await active?.stop();
+      throw error;
+    } finally { starting = false; changed(); }
+  }
+  return {
+    start, state, restart: start, async stop() { closed = true; await active?.stop(); },
+    open: message => active?.open(message), cancel: id => active?.cancel(id), reset: () => active?.reset(),
+    async command(action) {
+      if (action === "diagnostic") return { status: 200, body: { dsh: state(), runtimeUpdate: null } };
+      if (action !== "restart") return { status: 409, body: { code: "INCOMPATIBLE_BASE" } };
+      if (starting || closed) return { status: 409, body: { code: "BUSY" } };
+      void start().catch(() => {});
+      return { status: 202, body: {} };
+    },
+  };
+}
+
+/** Keep private device keys and the long-lived control socket in the fixed supervisor. */
+export async function createSupervisorRuntime({ path, identity, entry, signal, credentialFile, changed }) {
+  const { instanceId, workbenchId, platformOrigin, projectDirectory } = identity;
+  const config = { path, entry, credentialFile, projectDirectory, identity: { instanceId, workbenchId, platformOrigin } };
+  const prepare = ({ directory }) => runtimeProcess(directory, config, signal, changed);
+  const base = await readRecord(join(launcher, "runtime-base.json"));
+  if (!base) return fixedRuntime(prepare, changed);
+
+  // The release builder copies the same engine used in the cloud into the immutable launcher.
+  const { createRuntimeUpdate } = await import("../../runtime-update.mjs");
+  const namespace = sha256([instanceId, base.release.keyId, base.release.baseSha256].join(":"));
+  const root = join(path, "runtime", namespace);
+  const store = createRuntimeStore({ base, platformOrigin, root, signal });
+  return localUpdates({ createRuntimeUpdate, path: root, instanceId, base, store, prepare, changed });
+}

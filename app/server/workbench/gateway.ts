@@ -6,14 +6,15 @@ import type { ServerWebSocket } from "bun";
 import { Elysia, t } from "elysia";
 import { dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceBindingHeader, dshResourceViewerPath, dshUsageRequestTimeoutMs, dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchRestartPath, isWorkbenchApiPath, workbenchReturnPath } from "@mothership/dsh-integration/contracts";
 import type { DshViewerContext } from "@mothership/dsh-integration";
-import { IdentityError, type Actor, type createIdentityModule } from "@mothership/identity";
+import { IdentityError, type Actor, type createIdentityModule, type WorkbenchLoginAnchor } from "@mothership/identity";
 import type { ResourceScope } from "@mothership/publications";
 import { relayKey, WorkspaceError, type createSandboxesModule } from "@mothership/sandboxes";
 import type { PluginBrowserHandler, PluginUploadProof } from "@mothership/plugins";
 import { pluginBinding, readPluginEnvelope } from "./plugin-author";
 import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createWorkbenchSessions } from "./sessions";
-import type { LocalBinding } from "@mothership/workbenches";
+import { serveLocalRuntime } from "./local-update";
+import type { LocalBinding, LocalRuntimeRelease, createWorkbenchesModule } from "@mothership/workbenches";
 import { createLocalTransport, RelayError, sameLocalBinding, type DeviceSocketState, type LocalDeviceTransportOptions } from "./local-transport";
 import { dshWorkbenchAppearancePath, dshWorkbenchUpdatePath, type DshReleaseDescriptor } from "@mothership/dsh-integration/contracts";
 import { dshUpdateError, readDshUpdateRequest, serveDshUpdate } from "./cloud-update";
@@ -22,6 +23,7 @@ type Identity = Pick<ReturnType<typeof createIdentityModule>, "actor"> & Partial
 type Workspaces = Pick<ReturnType<typeof createSandboxesModule>["service"], "ownedTarget" | "adminTarget"> &
   Partial<Pick<ReturnType<typeof createSandboxesModule>["service"], "lockWorkbenchTarget" | "ownedConnection">>;
 type Target = NonNullable<Awaited<ReturnType<Workspaces["ownedTarget"]>>>;
+type DshSessionCookie = { instance: string; cookie?: string; expires: number; completion?: string };
 type LocalTarget = { instanceId: string; memberId: string; localBinding: LocalBinding };
 type BrowserSocket = {
   kind: "browser";
@@ -55,10 +57,8 @@ const viewerError = (status: number, error: string) => viewerResponse(Response.j
 /** Creates the authenticated browser handoff and a separately hosted DSH gateway. */
 export function createWorkbench(options: {
   identity: Identity; workspaces?: Workspaces; cluster?: { url: URL; key: string };
-  local?: Omit<LocalDeviceTransportOptions, "verifyControl"> & { catalog: {
-    bindingCurrent(binding: LocalBinding): Promise<boolean>;
-    lockLocalTarget(connection: PostgresJsDatabase, binding: LocalBinding): Promise<boolean>;
-  } };
+  local?: Omit<LocalDeviceTransportOptions, "verifyControl"> & { runtimeRelease?: LocalRuntimeRelease;
+    catalog: Pick<ReturnType<typeof createWorkbenchesModule>["catalog"], "bindingCurrent" | "lockLocalTarget" | "authorizeRuntime"> };
   localPlatformOrigin?: URL;
   domain: string; port: number; secure: boolean; relaySecret: string;
   cloudRelease?: { descriptor: DshReleaseDescriptor; consoleOrigin: string };
@@ -80,7 +80,7 @@ export function createWorkbench(options: {
   const sessions = createWorkbenchSessions();
   const opened = new Set<BrowserSocket>();
   const restarting = new Set<string>();
-  const dshCookies = new Map<string, { instance: string; cookie: string; expires: number }>();
+  const dshCookies = new Map<string, DshSessionCookie>();
   const external = (workspaceId: string) => new URL(`${secure ? "https" : "http"}://${workspaceId}.${domain}${port ? ":" + port : ""}`);
   const activeDevice = (binding: LocalBinding) => {
     const current = local?.connections.current(binding.workspaceId);
@@ -113,6 +113,15 @@ export function createWorkbench(options: {
     } catch { return fail(503, "UNAVAILABLE", "Workbench lookup is temporarily unavailable"); }
   }
 
+  function updateLocal(request: Request, binding: LocalBinding, anchor: WorkbenchLoginAnchor, restart = false, live = () => true) {
+    if (!local || !transport) return Promise.resolve(dshUpdateError(404, "WORKSPACE_UNAVAILABLE"));
+    const device = activeDevice(binding);
+    return serveLocalRuntime({
+      request, binding, anchor, device, restart, release: local.runtimeRelease, authorize: local.catalog.authorizeRuntime,
+      runtime: transport.runtime, current: () => !request.signal.aborted && live() && activeDevice(binding) === device,
+    });
+  }
+
   const workspacePath = "/api/organizations/:organizationId/sandboxes/:id";
   const params = t.Object({ organizationId: id, id });
   const requireActor = async (request: Request) => {
@@ -126,8 +135,12 @@ export function createWorkbench(options: {
     return fetch(upstreamUrl(target, path), { headers, method, body: body === undefined ? undefined : JSON.stringify(body),
       redirect: "error", signal: AbortSignal.timeout(timeout) });
   };
-  const clearDshCookies = (instanceId: string) => {
-    for (const [ticket, entry] of dshCookies) if (entry.instance === instanceId) dshCookies.delete(ticket);
+  const clearDshCookies = (instanceId: string, completion?: string) => {
+    // Preparation can still issue old cookies. Invalidate each ticket once more when the operation settles.
+    for (const [ticket, entry] of dshCookies) {
+      if (entry.instance !== instanceId || (completion && completion === entry.completion)) continue;
+      dshCookies.set(ticket, { instance: instanceId, expires: entry.expires, completion });
+    }
   };
   async function updateDsh(request: Request, workspaceId: string, target: Target, verify: () => Promise<boolean>) {
     if (!options.cloudRelease) return dshUpdateError(404, "WORKSPACE_UNAVAILABLE");
@@ -135,7 +148,7 @@ export function createWorkbench(options: {
     if (confirm instanceof Response) return confirm;
     return serveDshUpdate({ workspaceId, instanceId: target.instanceId, release: options.cloudRelease.descriptor, confirm,
       relay: (path, method, timeout, body) => sendRelay(target, path, method, timeout, body),
-      verify, onAccepted: () => clearDshCookies(target.instanceId) });
+      verify, invalidateSessions: completion => clearDshCookies(target.instanceId, completion) });
   }
   async function consoleUpdate(request: Request, organizationId: string, workspaceId: string) {
     if (!options.cloudRelease || !workspaces) return dshUpdateError(404, "WORKSPACE_UNAVAILABLE");
@@ -166,13 +179,14 @@ export function createWorkbench(options: {
     const busy = () => viewerError(409, "DSH 正在重启，请稍候。");
     if (restarting.has(target.instanceId)) return busy();
     restarting.add(target.instanceId);
+    // Include the stop grace period and 45-second startup budget within the browser's 60-second timeout.
+    const deadline = Date.now() + 55_000;
     try {
       const response = await sendRelay(target, "/__mothership/restart", "POST", 15_000);
       if (response.status === 409) return busy();
       if (response.status !== 202) return viewerError(503, "无法重启 DSH，请检查工作台连接。");
       // The sandbox id survives a process restart, but the old native Web login may no longer work.
       clearDshCookies(target.instanceId);
-      const deadline = Date.now() + 30_000;
       do {
         const ready = await sendRelay(target, "/__mothership/ready", "GET", 3000).catch(() => null);
         if (ready?.status === 204) return new Response(null, { status: 204 });
@@ -245,7 +259,12 @@ export function createWorkbench(options: {
   );
   const dshCookie = async (ticket: string, target: Target) => {
     const cached = dshCookies.get(ticket);
-    if (cached?.instance === target.instanceId && cached.expires > Date.now()) return cached.cookie;
+    if (cached?.instance === target.instanceId && cached.cookie && cached.expires > Date.now()) return cached.cookie;
+    for (const [key, value] of dshCookies) if (value.expires <= Date.now()) dshCookies.delete(key);
+    // Replace the entry before awaiting so a late response cannot repopulate an invalidated ticket.
+    const entry: DshSessionCookie = { instance: target.instanceId, expires: target.expiresAt.getTime(),
+      completion: cached?.instance === target.instanceId ? cached.completion : undefined };
+    dshCookies.set(ticket, entry);
     const response = await fetch(upstreamUrl(target, "/__mothership/session"), {
       headers: clusterHeaders(target), method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
     });
@@ -253,8 +272,7 @@ export function createWorkbench(options: {
     const result: unknown = await response.json();
     if (!result || typeof result !== "object" || !("cookie" in result) || typeof result.cookie !== "string" ||
       !/^dsh-auth-[\w-]+=[\w.\-=]+$/.test(result.cookie)) return null;
-    for (const [key, value] of dshCookies) if (value.expires <= Date.now()) dshCookies.delete(key);
-    dshCookies.set(ticket, { instance: target.instanceId, cookie: result.cookie, expires: target.expiresAt.getTime() });
+    entry.cookie = result.cookie;
     return result.cookie;
   };
 
@@ -434,19 +452,21 @@ export function createWorkbench(options: {
             const expected = request.headers.get(bindingHeader);
             if ((expected !== null || isRestart || isUpdate || isViewer && request.method !== "GET") && expected !== scopeTag)
               return viewerError(401, "工作台身份已变化，请重新打开页面。");
-            if (isUpdate) {
-              if ("localBinding" in context.target) return dshUpdateError(404, "WORKSPACE_UNAVAILABLE");
-              const response = viewerResponse(await updateDsh(request, context.workspaceId, context.target,
-                () => verifyBinding(binding, () => sessions.read(key, hostLabel))));
-              response.headers.set(bindingHeader, scopeTag);
-              return response;
-            }
-            if (isRestart) {
-              if ("localBinding" in context.target) return viewerError(409, "请返回我的工作台，重启该本地实例的 DSH。");
-              server.timeout(request, 60);
-              const result = await restartDsh(context.target);
-              if (!await verifyBinding(binding, () => sessions.read(key, hostLabel)))
-                return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
+            if (isUpdate || isRestart) {
+              if (isRestart) server.timeout(request, 60);
+              const read = () => sessions.read(key, hostLabel);
+              let result: Response;
+              if ("localBinding" in context.target) {
+                const session = read();
+                if (!session?.login || session.localBinding !== context.target.localBinding) return viewerError(401, "工作台访问已失效。");
+                result = await updateLocal(request, context.target.localBinding, session.login, isRestart, () => read() === session);
+              } else if (isUpdate) {
+                result = await updateDsh(request, context.workspaceId, context.target, () => verifyBinding(binding, read));
+              } else {
+                result = await restartDsh(context.target);
+                if (!await verifyBinding(binding, read))
+                  return viewerError(401, "工作台访问已失效，请返回 Mothership 重新进入。");
+              }
               const response = viewerResponse(result);
               response.headers.set(bindingHeader, scopeTag);
               return response;
@@ -570,8 +590,9 @@ export function createWorkbench(options: {
             await response.body?.cancel();
             return viewerError(401, "工作台访问已失效。");
           }
+          // Another replica may have applied the update. Discard rejected cookies but never replay a write.
+          if (response.status === 401 && dshCookies.get(key)?.cookie === cookie) dshCookies.delete(key);
           if (request.method === "GET" && response.status === 401) {
-            dshCookies.delete(key);
             cookie = await dshCookie(key, target);
             if (cookie) {
               await response.body?.cancel();
@@ -626,7 +647,7 @@ export function createWorkbench(options: {
     timer.unref();
     return { port: host.port, async stop() { clearInterval(timer); transport?.stop(); await host.stop(true); } };
   }
-  return { plugin, start, connectLocal, verifyPluginProof };
+  return { plugin, start, connectLocal, updateLocal, verifyPluginProof };
 }
 
 function copyRequestHeaders(from: Headers, to: Headers) {

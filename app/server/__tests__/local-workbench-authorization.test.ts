@@ -1,5 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createDshResourcePreferences } from "@mothership/dsh-integration";
+import { manifestAccess } from "../workbench/manifest-access";
+import { workspaceManifest } from "./workspace-manifest";
 import { createIdentityModule } from "@mothership/identity";
 import { createWorkbenchesModule } from "@mothership/workbenches";
 import { openDatabase } from "../db/database";
@@ -19,7 +22,10 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
     memberLifecycle: (tx, org, member, action) => local!.planStop(tx, org, member, action !== "stop"),
     organizationLifecycle: (tx, org) => local!.planStop(tx, org),
   });
-  const module = local = createWorkbenchesModule({ db: isolated.db, identity, platformOrigin: "http://localhost" });
+  const preferences = createDshResourcePreferences({ db: isolated.db });
+  const module = local = createWorkbenchesModule({
+    onWorkspaceDeleted: (tx, target) => preferences.clear(tx, { ...target, workspaceSource: "local" }),
+    db: isolated.db, identity, platformOrigin: "http://localhost" });
   const app = createApp(identity.plugin, module.plugin);
   const cookie = await signInMember();
   const organization = `/api/organizations/${scope.organizationId}`;
@@ -72,6 +78,15 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
     return module.connections.attach(binding!, { send, close() {} });
   }
   const current = await redeem(first);
+  const target = { ...scope, workspaceSource: "local" as const, workspaceId: id };
+  const resource = crypto.randomUUID();
+  const manifest = workspaceManifest(manifestAccess("fixture", null, module.runtime), preferences, resource);
+  const firstToken = (await (await request(app, path + "/runtime-tokens", {
+    body: await proof("runtime", { bindingGeneration: current.bindingGeneration }),
+  })).json()).data.accessToken;
+  expect((await (await manifest(firstToken)).json()).data.mcp).toHaveLength(1);
+  await preferences.set(target, resource, false, 0, async () => true);
+  expect((await (await manifest(firstToken)).json()).data.mcp).toEqual([]);
   const device = await connect(current.bindingGeneration);
   expect(await module.connections.heartbeat(device, "ready")).toBe(true);
   const replacement = await request(app, memberPath + "/pairings", {
@@ -82,6 +97,7 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
   expect(device.signal.aborted).toBe(false);
   const next = await redeem((await replacement.json()).data as typeof first);
   expect(next.instanceId).not.toBe(current.instanceId);
+  expect((await manifest(firstToken)).status).toBe(403);
   expect(device.signal.aborted).toBe(true);
   expect(await module.catalog.resolveOrigin(current.instanceId)).toBeNull();
   const frames: Array<{ operationId: string }> = [];
@@ -115,6 +131,7 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
   const issued = await request(app, path + "/runtime-tokens", { body: await proof("runtime", { bindingGeneration: next.bindingGeneration }) });
   expect(issued.status).toBe(200);
   const { accessToken } = (await issued.json()).data as { accessToken: string };
+  expect((await (await manifest(accessToken)).json()).data.mcp).toEqual([]);
   const runtimeRequest = new Request("http://localhost/api/v1/runtime/manifest", { headers: { Authorization: "Bearer " + accessToken } });
   const reference = module.runtime.reference(runtimeRequest);
   expect(reference).toBeString();
@@ -125,13 +142,22 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
   expect(await module.runtime.scope(reference!)).toBeNull();
   expect((await update(true)).status).toBe(200);
   expect(await module.runtime.scope(reference!)).toBeNull();
-  expect((await connect(next.bindingGeneration)).signal.aborted).toBe(false);
+  const resumed = await connect(next.bindingGeneration);
+  expect(resumed.signal.aborted).toBe(false);
+  expect((await manifest(accessToken)).status).toBe(403);
+  expect((await preferences.list(target)).size).toBe(1);
   const deletion = () => request(app, memberPath, { method: "DELETE", cookie });
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const result = await deletion();
+  const write = () => preferences.set(target, resource, true, 1, tx => module.catalog.lockLocalTarget(tx, resumed));
+  const [concurrent, removed] = await Promise.all([write().catch(error => error.status), deletion()]);
+  // Either ordering is valid. After deletion commits, the old binding cannot recreate a preference.
+  if (typeof concurrent === "number") expect(concurrent).toBe(403);
+  else expect(concurrent).toEqual({ enabled: true, revision: 2 });
+  for (const result of [removed, await deletion()]) {
     expect(result.status).toBe(200);
     expect(await result.json()).toEqual({ data: null, requestId: result.headers.get("X-Request-Id") });
   }
   expect(await module.catalog.resolveOrigin(next.instanceId)).toBeNull();
+  await expect(write()).rejects.toMatchObject({ status: 403 });
+  expect((await preferences.list(target)).size).toBe(0);
   module.close();
 });

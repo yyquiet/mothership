@@ -33,7 +33,7 @@ test("readiness reaches the control socket immediately and local status follows 
   let notify;
   const lifecycle = new AbortController();
   const run = runControl({ WebSocket: ControlSocket, identity, signal: lifecycle.signal,
-    launcherVersion: "1.0.0", dshVersion: "0.2.2-rc.5", dsh: { state: () => state },
+    launcherVersion: "1.0.0", dshVersion: "0.2.2-rc.5", dsh: { state: () => state, command: async action => ({ status: 200, body: { action } }) },
     call: async (path) => path === "/challenges" ?
       { challengeId: "24416e24-c324-4676-bf39-4575155f4b85", nonce: "n".repeat(42) + "A", expiresAt } :
       { ticket: "t".repeat(42) + "A", expiresAt },
@@ -45,7 +45,7 @@ test("readiness reaches the control socket immediately and local status follows 
     expect(socket.url.href).toBe("wss://platform.example/api/v1/local-workbenches/control");
     const welcome = { v: 1, type: "welcome", connectionId, workbenchId, bindingGeneration: 1, heartbeatSeconds: 15 };
     socket.emit("message", Buffer.from(JSON.stringify(welcome)), false);
-    expect(socket.frames[0].message).toMatchObject({ type: "heartbeat", dshState: "starting" });
+    expect(socket.frames[0].message).toMatchObject({ type: "heartbeat", dshState: "starting", runtimeApi: 1 });
     socket.frames[0].flushed();
     state = "ready";
     notify();
@@ -53,6 +53,16 @@ test("readiness reaches the control socket immediately and local status follows 
     expect(changes.at(-1)).toEqual({ connected: true, dshState: "starting" });
     socket.frames[1].flushed();
     expect(changes.at(-1)).toEqual({ connected: true, dshState: "ready" });
+    const nonce = crypto.randomUUID();
+    socket.emit("message", Buffer.from(JSON.stringify({ v: 1, type: "runtime", nonce,
+      bindingGeneration: 1, connectionId, action: "diagnostic" })), false);
+    await Bun.sleep(0);
+    expect(socket.frames[2].message).toEqual({ v: 1, connectionId, type: "runtime-result", nonce,
+      status: 200, body: { action: "diagnostic" } });
+    socket.emit("message", Buffer.from(JSON.stringify({ v: 1, type: "runtime", nonce,
+      bindingGeneration: 2, connectionId, action: "restart" })), false);
+    await Bun.sleep(0);
+    expect(socket.frames).toHaveLength(3);
   } finally {
     lifecycle.abort();
     await run;

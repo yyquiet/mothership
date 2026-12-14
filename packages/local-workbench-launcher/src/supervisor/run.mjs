@@ -1,4 +1,4 @@
-import { rm, stat, unlink } from "node:fs/promises";
+import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -7,11 +7,10 @@ import { acquireLock, readRecord, writePrivate } from "../instance/storage.mjs";
 import { encoded, PlatformError, platformClient, proof } from "../transport/platform.mjs";
 import { runControl } from "../transport/control.mjs";
 import { startLocalControl } from "./local-control.mjs";
-import { runDsh } from "./dsh.mjs";
+import { createSupervisorRuntime } from "./runtime-process.mjs";
 
 const dshEntry = fileURLToPath(new URL("../../node_modules/@deepseek-ai/dsh/lib/bin.js", import.meta.url));
 const launcherPackage = fileURLToPath(new URL("../../package.json", import.meta.url));
-const managedRoot = fileURLToPath(new URL("../../managed", import.meta.url));
 
 async function credential({ identity, call, path, signal, issued, revoked }) {
   let retry = 1000;
@@ -39,31 +38,6 @@ async function credential({ identity, call, path, signal, issued, revoked }) {
       retry = Math.min(30_000, retry * 2);
     }
   }
-}
-
-/** Prepares an instance-local patch, using the release's native plugin artifacts when supplied. */
-async function managedPatch(path, identity) {
-  const plugins = [];
-  const runtime = join(path, "run", "managed");
-  // Previous DSH has fully stopped under the instance lock before rebuilding its ephemeral Skill root.
-  await rm(runtime, { recursive: true, force: true });
-  for (const [id, relative, config] of [
-    ["mothership-appearance", "appearance/host.mjs", { consoleUrl: identity.platformOrigin }],
-    ["mothership-managed-resources", "runtime-sync.mjs", { root: runtime }],
-    ["mothership-resource-viewer", "resources/host.mjs"],
-    ["mothership-plugin-market", "plugins/host.mjs"],
-  ]) {
-    const name = join(managedRoot, relative);
-    if ((await stat(name).catch(() => null))?.isFile()) plugins.push({ id, name, ...(config ? { config } : {}) });
-  }
-  if (!plugins.length) return undefined;
-  const overlay = join(path, "run", "managed.patch.json");
-  await writePrivate(overlay, [
-    { insert: plugins },
-    { id: "ui-settings-account", disabled: true },
-    { id: "ui-account-notifications", disabled: true },
-  ]);
-  return overlay;
 }
 
 /** Runs one exclusive, detachable workbench supervisor and owns its cleanup. */
@@ -96,16 +70,9 @@ export async function supervise(path, identity) {
     const revoked = () => { status = { ...status, revoked: true, connected: false }; shutdown(); };
     const metadata = await readRecord(launcherPackage);
     let notifyControl;
-    dsh = runDsh({ path, projectDirectory: identity.projectDirectory, entry: dshEntry, overlay: () => managedPatch(path, identity),
-      environment: {
-        MOTHERSHIP_RESOURCE_ORIGIN: identity.platformOrigin,
-        MOTHERSHIP_CONSOLE_URL: identity.platformOrigin,
-        MOTHERSHIP_RESOURCE_TOKEN_FILE: credentialFile,
-        MOTHERSHIP_WORKSPACE_ID: identity.workbenchId,
-        MOTHERSHIP_RESOURCE_INSTANCE_ID: identity.instanceId,
-      },
-      notification: (_dshState, diagnosticCode) => {
-        status = { ...status, diagnosticCode };
+    dsh = await createSupervisorRuntime({ path, identity, entry: dshEntry, signal, credentialFile,
+      changed: () => {
+        if (dsh) status = { ...status, dshState: dsh.state() };
         notifyControl?.();
       },
     });

@@ -68,9 +68,13 @@ test("OpenSandbox receives the native DSH entrypoint and an instance-scoped cred
       url: upstream.url, key: "mock-key", poolId: "pool", cpu: 1, memoryMb: 1024, diskGb: 5, relaySecret: "platform-secret",
       resourceOrigin: new URL("https://runtime.example.test"),
       consoleOrigin: new URL("https://console.example.test/workbench"),
+      cloudRelease: { origin: new URL("https://runtime.example.test"),
+        descriptor: { format: 1, bootstrapApi: 1, dshVersion: "1.0.0", sha256: "a".repeat(64), bytes: 1024 } },
     });
     await client.create({ instanceId: id, workspaceId: crypto.randomUUID(), image: "mothership-dsh:fixture", persistent: false });
-    expect(body?.sandbox).toEqual({ image: { uri: "mothership-dsh:fixture" }, entrypoint: ["node", "/opt/mothership/bootstrap.mjs"] });
+    expect(body?.sandbox).toEqual({ image: { uri: "mothership-dsh:fixture" }, entrypoint: ["node", "--disable-sigusr1", "/opt/mothership/bootstrap.mjs"] });
+    expect(body?.resources.environment.MOTHERSHIP_DSH_INSTANCE_ID).toBe(id);
+    expect(JSON.parse(body!.resources.environment.MOTHERSHIP_DSH_INITIAL_RELEASE!)).toMatchObject({ sha256: "a".repeat(64) });
     expect(body?.resources.environment.MOTHERSHIP_RESOURCE_TOKEN).toStartWith(id + ".");
     expect(body?.resources.environment.MOTHERSHIP_CONSOLE_URL).toBe("https://console.example.test");
     expect(JSON.stringify(body)).not.toContain("platform-secret");

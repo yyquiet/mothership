@@ -207,7 +207,7 @@ function ResourceList({ category, snapshot, query, setQuery, open, refresh, chan
     (filter === "all" || item.preference && item.preference.enabled === (filter === "on")));
   return h("section", { className: "msr-list-area", "aria-label": category.title },
     ordinary && h("div", { className: "msr-preference-explanation" }, h(ResourceIcon, { name: "info", size: 16 }),
-      h("div", null, h("strong", null, "开关仅影响普通对话"), h("p", null, "新授权默认开启，关闭选择会保留。定制 Agent 继续使用管理员配置的资源。"))),
+      h("div", null, h("strong", null, "仅影响当前工作台的普通对话"), h("p", null, "首次授权默认开启。更改在下次同步成功后生效，不影响其他工作台或定制 Agent。"))),
     h("div", { className: "msr-list-heading" }, h("div", null, h("h2", null, category.title),
       h("p", { className: "msr-muted" }, `${catalog.context.organizationName} · Mothership 提供${category.id === "model" ? "；个人额度跨组织共享"
         : unavailable ? " · 暂时无法复核" : ordinary ? ` · 已开启 ${controllable.filter(item => item.preference.enabled).length} / ${controllable.length}` : ""}`)),
@@ -249,7 +249,7 @@ function ResourceList({ category, snapshot, query, setQuery, open, refresh, chan
         message: unavailable ? "连接恢复后可重试，其他资源和个人用量可继续查看。" : term ? "尝试其他名称、标识或用途。" : filter !== "all" ? "可以切换到全部查看。" : "当前组织尚未向你开放此类资源。",
         action: term ? "清空搜索" : filter !== "all" ? "查看全部" : !refreshing && "重试", onAction: term ? () => setQuery("") : filter !== "all" ? () => setFilter("all") : refresh }),
     h("div", { className: "msr-list-count" }, h("span", { "aria-live": "polite" }, unavailable ? "此分类暂时无法复核" : `${term ? `${results.length} / ` : ""}${items.length} 个可访问资源`),
-      h("span", null, "当前工作台组织 · 设置仅影响本人")));
+      h("span", null, catalog.context.organizationName)));
 }
 
 function DetailFields({ fields }) {
@@ -427,7 +427,7 @@ function DetailDialog({ snapshot, viewer, launcher, fallback }) {
         ...resource.usedByAgents.map(agent => h(Button, { key: agent.versionId, className: "msr-dependency", icon: "agent",
           disabled: snapshot.status !== "ready", onClick: () => viewer.openDependency(agent.id, agent.versionId) },
           h("span", { className: "msr-dependency-name" }, agent.name), h(Tag, { className: "msr-dependency-version" }, `v${agent.number}`)))),
-      h("p", { className: "msr-detail-footer" }, h(ResourceIcon, { name: "shield", size: 14 }), "资源配置由 Mothership 管理；开关仅保存本人的普通对话偏好。"))));
+      h("p", { className: "msr-detail-footer" }, h(ResourceIcon, { name: "shield", size: 14 }), "资源配置由 Mothership 管理。"))));
 }
 
 /** Renders authorized resources, personal loading choices and usage within the native DSH main slot. */

@@ -20,7 +20,7 @@ const modalAccept = async () => {
   await browser("click", selector);
 };
 const accountId = crypto.randomUUID(), organizationId = crypto.randomUUID(), originId = crypto.randomUUID();
-const account = { userId: accountId, email: "local-browser@example.test", name: "测试成员", platformAdmin: false };
+const account = { userId: accountId, email: "local-browser@example.test", name: "测试成员", platformAdmin: false, permissions: {} };
 const item = (name, targetOS, state) => ({
   id: crypto.randomUUID(), source: "local", name, targetOS, lastSeenAt: new Date().toISOString(),
   bindingGeneration: 1, pairing: null, connectionState: state === "unknown" ? "offline" : "online", dshState: state,
@@ -161,6 +161,31 @@ try {
   assert.match(command, /bootstrap\.ps1/);
   assert(command.includes(server.url.origin + "/downloads/local-workbench/"));
   assert(command.includes(issuedCode));
+  // Loopback HTTP exposes the Clipboard API, unlike an intranet IP. Keep test data off the OS clipboard.
+  await browser("eval", `(() => {
+    const field = document.querySelector('textarea[aria-label="终端命令"]');
+    const clipboard = ${http} ? undefined : { writeText: async text => { window.copiedCommand = text; } };
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
+    document.execCommand = action => {
+      if (clipboard || action !== "copy" || document.activeElement !== field) return false;
+      window.copiedCommand = field.value.slice(field.selectionStart, field.selectionEnd);
+      return true;
+    };
+  })()`);
+  await click("复制命令");
+  assert.equal((await browser("eval", `window.copiedCommand === document.querySelector('textarea[aria-label="终端命令"]').value`)).stdout.trim(), "true");
+  await wait("已复制");
+  await browser("eval", `(() => {
+    if (navigator.clipboard) navigator.clipboard.writeText = async () => { throw new DOMException("Denied", "NotAllowedError"); };
+    document.execCommand = () => false;
+  })()`);
+  await click("复制命令");
+  await wait("手动复制");
+  assert.equal((await browser("eval", `(() => {
+    const field = document.activeElement;
+    return field.tagName === "TEXTAREA" && field.selectionStart === 0 && field.selectionEnd === field.value.length;
+  })()`)).stdout.trim(), "true");
+  await browser("eval", "delete window.copiedCommand; delete navigator.clipboard; delete document.execCommand");
   await click("返回工作台");
   await drawerClosed();
   await wait("新本地工作台");

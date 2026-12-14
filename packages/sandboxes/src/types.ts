@@ -9,6 +9,9 @@ export interface SandboxDependencies {
     ReturnType<typeof createIdentityModule>,
     "membership" | "activeMember" | "directory" | "workspaceMember" | "withActiveAssignee" | "requireOrg" | "actor"
   >;
+  /** Runs in the final deletion transaction, after external cleanup has succeeded. */
+  onWorkspaceDeleted?: (tx: import("drizzle-orm/postgres-js").PostgresJsDatabase,
+    target: { organizationId: string; memberId: string; workspaceId: string }) => Promise<void>;
   cluster: Cluster;
   image: string;
   poolId?: string;
@@ -19,6 +22,8 @@ export interface SandboxDependencies {
   cpu?: number;
   memoryMb?: number;
   diskGb?: number;
+  /** Disable allocation and replacement while the deployment lacks its cloud runtime. */
+  runtimeAvailable?: boolean;
   persistent: boolean;
 }
 export class WorkspaceError extends Error {

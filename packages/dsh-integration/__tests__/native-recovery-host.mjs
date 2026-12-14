@@ -28,9 +28,18 @@ const server = createServer(async (request, response) => {
   if (down) { response.writeHead(503).end(); return; }
   const path = request.url.split("/proxy/3080")[1];
   if (!path) { response.writeHead(404).end(); return; }
+  // This probe only tests native restart and reconnection, with no update to install.
+  if (path === "/__mothership/diagnostic") {
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify({ dsh: "ready", runtimeUpdate: { api: 1, bootstrapApi: 1, dshVersion: "1.0.0",
+      runningSha256: "a".repeat(64), selectedSha256: "a".repeat(64), operation: null } }));
+    return;
+  }
   try {
     const headers = { ...request.headers, "x-mothership-relay-key": key };
     for (const name of ["host", "connection", "transfer-encoding", "content-length"]) delete headers[name];
+    // Unlike Bootstrap, the stand-alone probe replaces its listener. Avoid pooling sessions on the old Relay.
+    if (path.startsWith("/__mothership/")) headers.connection = "close";
     const upstream = await fetch(relay + path, { method: request.method, headers,
       ...(!["GET", "HEAD"].includes(request.method) && { body: request, duplex: "half" }) });
     if (upstream.status >= 400) console.error("Native HTTP", request.method, path, upstream.status);

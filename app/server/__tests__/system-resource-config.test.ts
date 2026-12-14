@@ -25,3 +25,11 @@ test("resource configuration rejects empty paths and invalid image references be
   for (const image of ["", "http://registry/image", "image\nother", " ".repeat(4)])
     expect(() => configure({ MOTHERSHIP_MCP_RUNNER_IMAGE: image })).toThrow();
 });
+
+test("verified cloud workspaces require a reachable workbench and a complete deployment release", () => {
+  expect(config.cloudRuntimeDirectory(false, {})).toBeUndefined();
+  expect(() => config.cloudRuntimeDirectory(true, { WORKBENCH_DOMAIN: "localhost" })).toThrow("build-dsh-release");
+  expect(() => config.cloudRuntimeDirectory(true, { MOTHERSHIP_DSH_RELEASE_DIR: "/release" })).toThrow("WORKBENCH_DOMAIN");
+  expect(config.cloudRuntimeDirectory(true, { WORKBENCH_DOMAIN: "localhost", NODE_ENV: "production" }))
+    .toBe("/app/releases/cloud-dsh/current");
+});

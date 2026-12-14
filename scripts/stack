@@ -36,14 +36,6 @@ case "$action" in
     # Read a single non-secret value without evaluating operator-owned env as shell code.
     dsh_image=$(sed -n "s/^DSH_IMAGE='\([^']*\)'$/\1/p" "$STACK_ENV")
     test -n "$dsh_image"
-    case "$dsh_image" in
-      mothership-dsh:cloud-base-*) dsh_target=cloud-base ;;
-      *) dsh_target=legacy ;;
-    esac
-    case "${DSH_BUILD_TARGET:-$dsh_target}" in
-      cloud-base|legacy) dsh_target=${DSH_BUILD_TARGET:-$dsh_target} ;;
-      *) echo 'DSH_BUILD_TARGET must be cloud-base or legacy' >&2; exit 1 ;;
-    esac
     dsh_build=${DSH_BUILD:-auto}
     if [ "$dsh_build" = auto ] && [ "${STACK_BUILD:-true}" = false ]; then dsh_build=false; fi
     case "$dsh_build" in
@@ -52,7 +44,7 @@ case "$action" in
       *) echo 'DSH_BUILD must be auto, true or false' >&2; exit 1 ;;
     esac
     if [ "$dsh_build" = true ]; then
-      docker build --target "$dsh_target" -t "$dsh_image" -f packages/dsh-integration/image/Dockerfile .
+      docker build --target cloud-base -t "$dsh_image" -f packages/dsh-integration/image/Dockerfile .
     fi
     verified_dsh=$(docker image inspect --format "{{.Id}}" "$dsh_image")
     scripts/verify-dsh-image "$verified_dsh"

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ComponentRef, useEffect, useRef, useState } from "react";
 import { Alert, Button, Form, Input, Modal, Radio, Space, Typography } from "antd";
 import { WorkDrawer } from "@mothership/ui";
 import type { LocalWorkbench, PairingIssuance, TargetOS } from "@mothership/workbenches/contracts";
@@ -16,16 +16,28 @@ export function WorkbenchCommandText({ command, label = "终端命令", copyLabe
   command: string; label?: string; copyLabel?: string;
 }) {
   const [copied, setCopied] = useState<string>();
+  const field = useRef<ComponentRef<typeof Input.TextArea>>(null);
+  async function copyCommand() {
+    let success = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(command);
+        success = true;
+      } else {
+        // Intranet HTTP lacks the Clipboard API. Copy the visible field during the click.
+        field.current?.focus({ cursor: "all" });
+        success = document.execCommand("copy");
+      }
+    } catch {
+      field.current?.focus({ cursor: "all" });
+    }
+    setCopied(success ? "已复制" : "请手动复制已选中的命令。");
+  }
   return <Space orientation="vertical" style={{ width: "100%" }}>
-    <Input.TextArea readOnly aria-label={label} value={command} autoSize={{ minRows: 3, maxRows: 7 }}
+    <Input.TextArea ref={field} readOnly aria-label={label} value={command} autoSize={{ minRows: 3, maxRows: 7 }}
       style={{ fontFamily: "monospace", overflowWrap: "anywhere" }} onFocus={event => event.currentTarget.select()}/>
     <Space wrap>
-      <Button onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(command);
-          setCopied("已复制");
-        } catch { setCopied("无法访问剪贴板，请选中命令手动复制。"); }
-      }}>{copyLabel}</Button>
+      <Button onClick={copyCommand}>{copyLabel}</Button>
       <Typography.Text type="secondary" role="status">{copied}</Typography.Text>
     </Space>
   </Space>;

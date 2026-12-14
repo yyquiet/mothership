@@ -23,7 +23,7 @@ cd mothership
 | Cluster、工作台节点、工具节点 | `19228`、`19229`、`19429` |
 | RustFS API、管理控制台 | `19000`、`19001` |
 
-修改工作台监听端口时，同步设置 `WORKBENCH_PORT` 和 `WORKBENCH_PUBLIC_PORT`。Docker Desktop / OrbStack 默认通过 `http://host.docker.internal:<API_PORT>` 让沙盒回连 API。在 Linux 或远程节点上，把 `MOTHERSHIP_RESOURCE_ORIGIN` 设为沙盒内可解析、可访问的 API 地址。开发 API 监听所有网卡，请使用受控网络。
+修改工作台监听端口时，同步设置 `WORKBENCH_PORT` 和 `WORKBENCH_PUBLIC_PORT`。Docker Desktop / OrbStack 默认通过 `http://host.docker.internal:<API_PORT>` 让沙盒回连 API。在 Linux 或远程节点上，把 `MOTHERSHIP_RESOURCE_ORIGIN` 设为沙盒内可解析、可访问的 API 地址。修改 HTTP 地址或端口时，同步更新 [MOTHERSHIP_INTERNAL_HTTP_ORIGINS](../operations/deployment.md#internal-http)。开发 API 监听所有网卡，请使用受控网络。
 
 从控制台端口登录时，Vite 用连接来源覆盖 `X-Forwarded-For` 与 `X-Real-IP`。Better Auth 按来源地址和接口限流。同机多个浏览器通过回环地址访问时会共用登录额度。收到 429 后按 `Retry-After` 等待再试。不要把开发 API 端口直接暴露到公网。
 
@@ -47,11 +47,11 @@ bun run dev:stack
 
 `dev:stack` 会加载生成的 `deploy/app.env`，先运行数据库迁移和管理员初始化，再启动 API watcher 和 Vite。打开 `http://localhost:5173`（改过端口就用自己的 `WEB_PORT`），用私有配置中的 `ADMIN_EMAIL` 和 `ADMIN_PASSWORD` 登录。
 
-使用默认的 `mothership-dsh:cloud-base-1` 底座调试工作台时，先生成扩展包，再将其绝对路径传给开发进程。修改扩展代码后输出到新目录，并用新的路径重新启动控制层。
+启用持久化后，`dev:stack` 默认复用 `data/cloud-dsh-release`，目录不存在时自动构建完整运行包。也可指定其他路径。首次从同名旧底座切换需执行 `DSH_BUILD=true ./scripts/stack up deps`，备份后按[运行包发布](../operations/deployment.md#发布云端-dsh-运行包)更换实例。之后修改 Relay、启动逻辑或扩展时输出到新目录，使用新路径重启控制层，成员确认后在原容器内更新。
 
 ```sh
-./scripts/stack build-dsh-release data/cloud-dsh-release
-MOTHERSHIP_DSH_RELEASE_DIR="$PWD/data/cloud-dsh-release" bun run dev:stack
+./scripts/stack build-dsh-release data/cloud-dsh-release-new
+MOTHERSHIP_DSH_RELEASE_DIR="$PWD/data/cloud-dsh-release-new" bun run dev:stack
 ```
 
 要测试 DSH 模型对话，先创建组织，在「模型网关」添加模型、测试、启用并授权组织，再给测试账号设置非零预算、分配工作台。只调试控制台页面时，可直接开始开发。

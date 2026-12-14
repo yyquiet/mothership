@@ -3,10 +3,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createReleaseStore, releaseRoot } from "./cloud-release-install.mjs";
 
 /** Runs the fixed installer with an exclusive unprivileged UID and private parent IPC. */
-export function startReleaseInstaller({ uid, origin, dshVersion }) {
+export function startReleaseInstaller({ uid, origin, dshVersion, instanceId, key }) {
   const child = fork(fileURLToPath(import.meta.url), [], {
     uid, gid: uid, stdio: ["ignore", "ignore", "inherit", "ipc"],
-    env: { RELEASE_INSTALLER_ORIGIN: origin, RELEASE_INSTALLER_DSH_VERSION: dshVersion },
+    env: { RELEASE_INSTALLER_ORIGIN: origin, RELEASE_INSTALLER_DSH_VERSION: dshVersion, INSTANCE: instanceId, KEY: key },
     cwd: "/opt/mothership",
   });
   let requestId = 0;
@@ -37,7 +37,7 @@ export function startReleaseInstaller({ uid, origin, dshVersion }) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url && process.send) {
   const ready = createReleaseStore({
-    root: releaseRoot, origin: process.env.RELEASE_INSTALLER_ORIGIN, dshVersion: process.env.RELEASE_INSTALLER_DSH_VERSION,
+    root: releaseRoot, instanceId: process.env.INSTANCE, key: process.env.KEY, origin: process.env.RELEASE_INSTALLER_ORIGIN, dshVersion: process.env.RELEASE_INSTALLER_DSH_VERSION,
   });
   // Start listening synchronously so the initial request cannot arrive before the store has initialized.
   let queue = Promise.resolve();

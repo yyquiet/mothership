@@ -2,13 +2,17 @@
 
 在一台 Linux 服务器上运行完整的 Mothership。Docker Compose 启动控制台、API、模型网关、数据库和两个沙盒节点。下面假设 HTTPS 反向代理也运行在这台服务器上。控制层运行单实例，MCP 会话保存在进程内。
 
-部署企业包前阅读[控制台扩展的安装与恢复](console-extensions.md)。升级须同时核对 SDK、权限展开、归档和配置密钥，保留可恢复的成套备份。新基线之后的增量迁移包括 [0001_console_extensions.sql](../../app/drizzle/0001_console_extensions.sql) 和 [0002_console_uninstall.sql](../../app/drizzle/0002_console_uninstall.sql)。控制台按钮触发的重启默认关闭。确认单实例能由外部监督进程自动拉起后，再按[重启说明](console-extensions.md#restart)启用。
+部署企业包前阅读[控制台扩展的安装与恢复](console-extensions.md)。升级须同时核对 SDK、权限展开、归档和配置密钥，保留可恢复的成套备份。控制台按钮触发的重启默认关闭。确认单实例能由外部监督进程自动拉起后，再按[重启说明](console-extensions.md#restart)启用。
 
 ## 权限配置与初始化
 
-**首次部署此版本只支持空库。** 控制层的旧迁移 0000 至 0026 已合并为 [0000_baseline.sql](../../app/drizzle/0000_baseline.sql)。旧库的迁移记录与新基线不兼容，直接执行 `bun run db:migrate` 会尝试重复建表。需要保留旧数据的环境请勿直接升级。已按新基线初始化的数据库可重复运行迁移和权限同步，后续无需重新建库。
+首次部署和后续升级时，Compose 的 `migrate` 服务会先运行 `bun run db:migrate`，应用 [app/drizzle/](../../app/drizzle/) 中尚未执行的迁移，再运行 `bun run admin:bootstrap`。两步成功后，控制层才会启动。
 
-编辑 [roles.yaml](../../packages/authorization/config/roles.yaml) 后重新构建并部署控制层，参见[配置示例](../arch/authorization.md)。先执行数据库迁移，再初始化首位管理员和启动服务。迁移、管理员初始化和服务启动都执行可重复的权限同步，使用同一版本的配置。切换版本时停止旧实例，避免不同配置交替同步。
+**工作台资源偏好升级（0003_workspace_preferences）** 先备份数据库并停止旧版控制层。仅当 `dsh_resource_preferences` 为空时才自动升级。检测到任何偏好记录时，迁移会报错并回滚，原数据和表结构保留，新版控制层不会启动。重复执行不会清空数据。
+
+遇到该提示时，可用 `SELECT EXISTS (SELECT 1 FROM dsh_resource_preferences);` 核对是否存在旧偏好。旧记录缺少工作台归属，无法自动分配。需要保留旧选择时，继续使用原版本和原数据库。仅在确认允许重置选择、已备份并验证可恢复后，由数据库管理员在维护窗口单独处理旧记录，确认表为空后再重试升级。不要删除表或手动修改迁移历史。升级后所有工作台的已授权资源默认开启。新旧控制层禁止混跑，回退时恢复升级前的数据库和对应控制层版本。
+
+编辑 [roles.yaml](../../packages/authorization/config/roles.yaml) 后重新构建并部署控制层，参见[配置示例](../arch/authorization.md)。迁移、管理员初始化和服务启动都执行可重复的权限同步，使用同一版本的配置。切换版本时停止旧实例，避免不同配置交替同步。
 
 同步在数据库互斥事务内展开通配符并替换映射，保留稳定角色、绑定与资源授权。角色改名保留原键。保留 `platform_admin`、`admin` 和 `member` 三个内置键及其作用域。删除自定义角色或修改作用域前，先处理绑定和未过期的待接受邀请。配置无效时同步回滚，启动中止。按报错修正配置或恢复上次配置后重新部署。收窄角色权限前核对管理员仍能完成分配和恢复操作。
 
@@ -54,8 +58,8 @@ ADMIN_EMAIL='admin@example.com'
 MOTHERSHIP_URL='https://console.example.com'
 MOTHERSHIP_RESOURCE_ORIGIN='https://console.example.com'
 MOTHERSHIP_INTERNAL_HTTP='false'
+MOTHERSHIP_INTERNAL_HTTP_ORIGINS=''
 WORKBENCH_DOMAIN='workbench.example.com'
-WORKBENCH_HTTP='false'
 WORKBENCH_PUBLIC_PORT='443'
 WORKBENCH_PORT='3001'
 APP_BIND='127.0.0.1'
@@ -63,6 +67,34 @@ SANDBOX_VERIFIED_PERSISTENCE='false'
 ```
 
 `WORKBENCH_DOMAIN` 填基础域名，不带 `*.`。浏览器访问 443，反向代理转到本机 3001。以后修改这份私有文件，再运行 `./scripts/stack configure` 生成应用和节点配置。直接改生成的 `deploy/app.env` 会在下次配置时被覆盖。
+
+<a id="internal-http"></a>
+### 受信内网的 HTTP 例外
+
+生产环境推荐 HTTPS。内网暂时没有 TLS 时，先限制网络访问范围，再把 `MOTHERSHIP_INTERNAL_HTTP` 设为 `true` 并在 `MOTHERSHIP_INTERNAL_HTTP_ORIGINS` 中用逗号列出允许的 HTTP 来源。HTTP 本身不加密，链路上的第三方可能读取或篡改会话、令牌和下载内容。示例仅适用于受控网络。
+
+```dotenv
+MOTHERSHIP_URL='http://100.64.0.10:5173'
+WORKBENCH_DOMAIN='wb.internal'
+WORKBENCH_PUBLIC_PORT='3001'
+MOTHERSHIP_RESOURCE_ORIGIN='http://host.docker.internal:3000'
+MOTHERSHIP_INTERNAL_HTTP='true'
+MOTHERSHIP_INTERNAL_HTTP_ORIGINS='http://100.64.0.10:5173,http://*.wb.internal:3001,http://host.docker.internal:3000'
+```
+
+| 规则 | 匹配范围 |
+| --- | --- |
+| `http://100.64.0.10:5173` | 单个 IP 和端口，省略端口时只匹配 80 |
+| `http://100.64.0.10:*` | 同一台主机的所有端口，域名也可用 |
+| `http://*.wb.internal:3001` | 仅一级子域和指定端口，基础域名及多级子域不匹配 |
+| `http://*.wb.internal:*` | 一级子域的所有端口 |
+| `*` | 只能单独使用，允许所有已配置的 HTTP 地址，启用时输出警告 |
+
+通配域名的固定部分至少两段。不接受 CIDR、局部 IP 通配、用户信息、业务路径、查询串或片段。具体入口仍填写实际地址。工作台需要泛域名解析，HTTP 时须覆盖动态一级子域和对外端口。本地与云端工作台的协议、WebSocket 和安全 Cookie 跟随控制台。浏览器本地开发保留 `localhost`、`127.0.0.1`、`[::1]`、`.local` 例外，默认的 `*.localhost` 工作台可直接使用。
+
+主栈初始化只列出默认的沙盒回连地址。单独配置 HTTP 运行包地址时也要登记。规则不改变网络监听、代理、请求来源校验或资源授权。数据库、Cluster、WeKnora 服务 API 等内部连接单独配置。[WeKnora 单点登录示例](knowledge.md#internal-http)
+
+**升级**前备份私有配置。运行 `./scripts/stack configure` 会清除旧的 `WORKBENCH_HTTP`。缺少列表时，脚本从已有 HTTP 回连和下载地址生成规则，旧工作台已开启 HTTP 且控制台使用 HTTP 时还会迁移控制台与工作台地址。检查列表并显式添加所需的浏览器集成地址。直接运行服务的部署应自行补齐列表，未定义列表时仅沙盒回连和下载延续旧开关行为，显式空列表关闭该兼容行为。原来两端协议不同的部署须统一协议、证书及代理端口。回退到旧版本时恢复备份并用旧脚本重新生成配置。
 
 ## 3. 启动依赖，验证工作台存储
 
@@ -123,11 +155,13 @@ curl -fsS https://console.example.com/health
 
 普通业务请求可用响应头 `X-Request-Id` 查询进程日志。日志按请求记录路径模板、方法、状态、耗时和错误码，重试会产生新 ID。进程环境变量 `MOTHERSHIP_API_LOG=0` 可关闭该日志。
 
-### 发布云端 DSH 扩展
+### 发布云端 DSH 运行包
 
-控制层镜像内置由同一次源码构建生成的当前扩展包。只更新外观、企业资源同步或受管面板时，用 `./scripts/stack up all` 更新控制层即可。默认复用宿主机上已准备好的 DSH 底座。支持扩展更新的工作台会在「我的工作台」提示短哈希；成员也可从 DSH 用户名菜单进入相同的确认流程。确认后只重启 DSH 子进程，容器可写层、用户工具和工作台挂载保留。下载使用工作台能访问的 `MOTHERSHIP_RESOURCE_ORIGIN`，也可以单独设置 `MOTHERSHIP_DSH_RELEASE_ORIGIN`。如果入口使用反向代理，保持 `/downloads/cloud-dsh/` 路径可达并原样传输归档字节。
+**首次切换**沿用 `mothership-dsh:cloud-base-1` 标签和 v1 路径，旧扩展包与旧底座无法继续使用。在维护窗口备份工作台目录，另行导出容器可写层内的文件与工具。完整 Compose 部署执行 `DSH_BUILD=true ./scripts/stack up all`，使用预构建镜像时先加载新底座。镜像验证会启动真实 Bootstrap，检查无运行包时仍能诊断。核对远程节点也已拿到新镜像。管理员在「成员工作台」重启运行中的工作台，已停止的下次启动即可。此操作更换容器，保留工作台 ID 和原节点的持久化 `/data`。**不要点「移除」**，它会清理工作台数据。
 
-新部署默认底座为 `mothership-dsh:cloud-base-1`。已有部署的 `DSH_IMAGE` 配置会保留。先验证新版底座，再为新分配的工作台选择新底座。旧工作台可继续运行，只支持原来的进程重启。升级原生 DSH、Node、系统或中继时，显式构建并发布新的底座标签，安排实例更换窗口。更换实例前应检查成员的容器可写层内容。
+**日常更新**执行 `./scripts/stack up all` 发布控制层内置的当前运行包。Relay、DSH 启停逻辑、受管扩展都随包交付。工作台通过 `MOTHERSHIP_DSH_RELEASE_ORIGIN` 下载，未设置时使用 `MOTHERSHIP_RESOURCE_ORIGIN`。反向代理须透传 `/downloads/cloud-dsh/` 的 Authorization 头及原始归档字节，禁止缓存或记录凭据。节点与控制层的时钟偏差应小于 60 秒。升级原生 DSH、Node.js、系统、Bootstrap 或安装器仍需更换底座。
+
+成员在「我的工作台」或 DSH 用户菜单核对版本并确认。准备期间工作台可用，切换会短暂断连并可能中断任务，原容器、文件和工具保留。提交后断连可在控制台查看结果。准备失败先核查下载地址、时钟、实例权限和制品完整性。启动失败会在本地恢复原版本一次。首装失败或回退失败时，修复原因后从「我的工作台」重新检查并启动。底座不匹配时核对镜像与原生 DSH 版本。
 
 ### 私有对象存储
 
@@ -138,7 +172,7 @@ curl -fsS https://console.example.com/health
 ## 按需启用
 
 - **知识库**使用独立部署的 WeKnora，主平台可先上线。[知识库部署](knowledge.md)
-- **预构建镜像**须先在宿主机 pull 或 load。默认仅在宿主机没有选定 DSH 镜像时构建。可通过 `DSH_BUILD=true` 显式构建，已有自定义镜像名称如需构建新版底座，可同时指定 `DSH_BUILD_TARGET=cloud-base`。对 `./scripts/stack up` 设置 `DSH_BUILD=false` 或 `MCP_RUNNER_BUILD=false` 可要求对应镜像预先就绪。全部镜像就绪后可用 `STACK_BUILD=false ./scripts/stack up all`，脚本仍会验证 DSH 并将镜像导入节点。[DSH 镜像说明](../../packages/dsh-integration/README.md)
+- **预构建镜像**须先在宿主机 pull 或 load。默认仅在宿主机没有选定 DSH 镜像时构建。可通过 `DSH_BUILD=true` 显式构建，自定义镜像也使用同一云端构建目标。对 `./scripts/stack up` 设置 `DSH_BUILD=false` 或 `MCP_RUNNER_BUILD=false` 可要求对应镜像预先就绪。全部镜像就绪后可用 `STACK_BUILD=false ./scripts/stack up all`，脚本仍会验证 DSH 并将镜像导入节点。[DSH 镜像说明](../../packages/dsh-integration/README.md)
 
 <details>
 <summary>使用远程节点、外部卷或自定义插件上限</summary>
@@ -153,6 +187,17 @@ curl -fsS https://console.example.com/health
 
 仅在需要让成员用自己的电脑运行 DSH 时准备启动器。在独立发布目录使用 Node 24.24.0，将下面的 `RELEASE_ID` 替换为本次发行标识。
 
+要支持远程更新，在受信任的构建机上准备专用的 Ed25519 PEM 私钥。第一次可用下面命令在仓库外生成，已有密钥时直接复用。私钥只供构建使用，保存在受限目录，不放入制品、控制层或工作台。每次发布递增序号，包括用旧代码重新发布。省略这两个环境变量会构建不支持远程更新的启动器。
+
+```sh
+key_dir=$(mktemp -d "$HOME/mothership-signing.XXXXXXXX")
+openssl genpkey -algorithm ED25519 -out "$key_dir/local-runtime.pem"
+export MOTHERSHIP_LOCAL_RUNTIME_SIGNING_KEY_FILE="$key_dir/local-runtime.pem"
+export MOTHERSHIP_LOCAL_RUNTIME_SEQUENCE=1
+```
+
+构建启动器和同版运行包。
+
 ```sh
 bun install --frozen-lockfile
 npm ci --prefix packages/local-workbench-launcher
@@ -162,5 +207,15 @@ node packages/local-workbench-launcher/src/install/build-release.mjs "$release_s
 ```
 
 在独立环境验证配对和打开工作台后，通过 Compose 覆盖文件把 `downloads/` 只读挂载到 `mothership` 容器，并为该服务设置 `MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR` 指向容器内的绝对路径。每次发布使用新标识，保留旧的 `releases/<发行标识>/` 和清单，供正在安装的设备继续下载。
+
+发布时重新加载控制层，使其读取 `v1/release.json`，并确保代理原样传输 `releases/<发行标识>/runtime.json.gz`。首次安装或更换底座时需要信任安装脚本和启动器的传输渠道，建议使用 HTTPS。设备固定安装包内的公钥，后续运行包由设备独立验签。
+
+- **已有设备首次接入**时，在原电脑停止旧启动器，再执行「我的工作台」提供的恢复命令。更换签名密钥、Bootstrap 协议、Node、原生 DSH 或锁定的依赖版本时也需要这一步。关机或启动器离线时，控制台无法远程唤醒。
+- **日常发布**后，在线成员可在「我的工作台」或 DSH 用户菜单确认「更新并重启」。切换会中断正在运行的任务，请先保存工作。运行包包含中继、DSH 启停与配置装配、受管插件。工作台登记、项目和会话目录保持不变。兼容底座上执行恢复命令仍沿用该工作台已选版本。
+- **更新失败**时，下载或验签失败不停止原进程。候选启动失败时自动尝试恢复上个版本，控制台可查看结果。设备在线但 DSH 不可用时，在「我的工作台」选择「重新检查并启动」。需要全量回退时，用更高序号重新签发已验证代码，设备会拒绝降级或复用同一序号替换内容。
+
+Windows 引导脚本仅在需要时更新本地安装目录的访问权限（DACL），不修改审计规则。请用原绑定账号执行启停命令，无需授予 `SeSecurityPrivilege`。如果旧脚本在 `Set-Acl` 处报错，发布新版 `v1/bootstrap.ps1` 后重新执行控制台命令即可，无需重新绑定。
+
+本地工作台统一在网页中选择工作区目录。即使从手机或另一台电脑访问，浏览和新建目录也发生在运行 DSH 的电脑上，范围由启动器运行账号的文件系统权限决定。旧版启动器仍可能在原机弹出系统窗口，按上面的首次接入步骤升级。
 
 设备通过控制台域建立 WSS 连接。代理保留 `Authorization` 和原始 `Host`，控制、数据通道到达同一实例。第 1 步的控制台代理转到 5173 后，内置 Nginx 会分流这些请求。移除发行目录环境变量并重新加载服务可关闭本地入口。

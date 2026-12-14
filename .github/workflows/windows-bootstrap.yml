@@ -1,0 +1,40 @@
+name: Windows launcher
+
+on:
+  pull_request:
+    paths:
+      - packages/local-workbench-launcher/bootstrap/bootstrap.ps1
+      - packages/local-workbench-launcher/src/__tests__/windows-bootstrap.ps1
+      - packages/local-workbench-launcher/src/__tests__/windows-runtime.mjs
+      - packages/local-workbench-launcher/src/install/node-assets.mjs
+      - packages/local-workbench-launcher/src/install/runtime-*.mjs
+      - .github/workflows/windows-bootstrap.yml
+
+permissions:
+  contents: read
+
+jobs:
+  permissions:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Windows PowerShell 5.1
+        shell: powershell
+        run: ./packages/local-workbench-launcher/src/__tests__/windows-bootstrap.ps1
+      - name: PowerShell 7
+        shell: pwsh
+        run: ./packages/local-workbench-launcher/src/__tests__/windows-bootstrap.ps1
+      - name: Read the Node.js version shipped with the launcher
+        id: launcher
+        shell: pwsh
+        run: |
+          node --input-type=module -e "import { nodeVersion } from './packages/local-workbench-launcher/src/install/node-assets.mjs'; console.log('version=' + nodeVersion)" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ steps.launcher.outputs.version }}
+          package-manager-cache: false
+      - name: Signed runtime on long Windows paths
+        run: node packages/local-workbench-launcher/src/__tests__/windows-runtime.mjs

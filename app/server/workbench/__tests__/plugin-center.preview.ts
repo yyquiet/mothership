@@ -87,7 +87,7 @@ try {
     const ports = new Map<string, number>();
     await using transport = await previewTransport(clusterKey, ports);
     await using cleanup = new AsyncDisposableStack();
-    await docker("build", "--label", label, "-t", image, "-f", "packages/dsh-integration/image/Dockerfile", ".");
+    await docker("build", "--target", "probes", "--label", label, "-t", image, "-f", "packages/dsh-integration/image/Dockerfile", ".");
     cleanup.defer(() => docker("image", "rm", image).then(() => {}));
     const apiPort = await port(),
       gatewayPort = await port(),
@@ -143,7 +143,6 @@ try {
       PORT: String(apiPort),
       MOTHERSHIP_URL: web,
       WORKBENCH_DOMAIN: "localhost",
-      WORKBENCH_HTTP: "true",
       WORKBENCH_PORT: String(gatewayPort),
       WORKBENCH_PUBLIC_PORT: String(gatewayPort),
       CLUSTER_URL: transport.url,
@@ -151,6 +150,7 @@ try {
       CLUSTER_POOL: owner,
       DSH_IMAGE: image,
       MOTHERSHIP_INTERNAL_HTTP: "true",
+      MOTHERSHIP_INTERNAL_HTTP_ORIGINS: hostOrigin,
       MOTHERSHIP_RESOURCE_ORIGIN: hostOrigin,
       MOTHERSHIP_S3_ENDPOINT: storage.endpoint.href,
       MOTHERSHIP_S3_ACCESS_KEY: storage.accessKey,

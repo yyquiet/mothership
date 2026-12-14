@@ -2,14 +2,14 @@ import { spawn } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { networkInterfaces } from "node:os";
+import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { discardManagedOverlay, prepareManagedOverlay } from "./managed-overlay.mjs";
 import { restorePluginQuery } from "./plugin-query.mjs";
 import { exchangeDshSession } from "./web-session.mjs";
-import { WebSocket, WebSocketServer } from "./node_modules/ws/wrapper.mjs";
+import { WebSocket, WebSocketServer } from "ws";
 
 const upstream = "http://127.0.0.1:3081";
 // Native DSH uses ws's 100 MiB default; the relay must also admit its history snapshots.
@@ -28,19 +28,6 @@ function requestHeaders(headers) {
 function json(res, status, data) {
   res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   res.end(JSON.stringify(data));
-}
-
-async function readUpdateBody(req) {
-  req.setTimeout(5000, () => req.destroy());
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    size += chunk.length;
-    if (size > 4096) return null;
-    chunks.push(chunk);
-  }
-  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
-  catch { return null; }
 }
 
 async function verifiesNative(token, expectsAppearance, signal) {
@@ -67,16 +54,8 @@ async function verifiesNative(token, expectsAppearance, signal) {
   } catch { return false; }
 }
 
-/** Starts the sandbox relay; a failed native DSH child does not stop its recovery API. */
-export async function startRelay(release) {
-  const address = Object.values(networkInterfaces()).flat().find((entry) => entry?.family === "IPv4" && !entry.internal)?.address;
-  if (!address) throw new Error("No sandbox IPv4 address");
-  const {
-    MOTHERSHIP_RELAY_KEY: relayKey,
-    MOTHERSHIP_DSH_RELEASE_ORIGIN: _releaseOrigin, MOTHERSHIP_DSH_INITIAL_RELEASE: _initialRelease,
-    MOTHERSHIP_DSH_INSTANCE_ID: _instanceId, ...environment
-  } = process.env;
-  if (!relayKey || relayKey.length !== 43) throw new Error("Missing relay credential");
+/** Prepare the patch without binding any ports or interrupting the serving runtime. */
+export async function prepareRelay({ relayKey, bundle, manifest, environment, scratch, verify = true, restartProbe }) {
   const allowed = key => typeof key === "string" && Buffer.byteLength(key) === Buffer.byteLength(relayKey) &&
     timingSafeEqual(Buffer.from(key), Buffer.from(relayKey));
   const resourceConfig = {
@@ -87,12 +66,6 @@ export async function startRelay(release) {
   let managed;
   let worker;
   let terminating = false;
-  let issue = false;
-  let legacyRestarting = false;
-
-  function prepareOverlay(bundle, manifest) {
-    return prepareManagedOverlay({ ...resourceConfig, bundle, manifest });
-  }
 
   async function stop() {
     if (worker) {
@@ -115,7 +88,7 @@ export async function startRelay(release) {
     managed = overlay;
     if (terminating || worker) throw new Error("DSH cannot start");
     token = undefined;
-    issue = false;
+
     const child = spawn("dsh", ["web", "--patch", overlay.overlay, "--no-open", "--host", "127.0.0.1", "--port", "3081"], {
       stdio: ["ignore", "pipe", "inherit"], env: environment,
     });
@@ -125,11 +98,11 @@ export async function startRelay(release) {
     worker = current;
     const finish = () => {
       if (worker !== current) return;
+      const tokenWasReady = Boolean(token);
       worker = undefined;
       token = undefined;
-      issue = true;
       reportExit();
-      if (terminating) process.exit(0);
+      if (tokenWasReady && !terminating) process.exit(1);
     };
     child.once("error", finish).once("exit", finish);
     const reader = createInterface({ input: child.stdout });
@@ -152,7 +125,7 @@ export async function startRelay(release) {
           await sleep(100);
         }
       }
-      if (release) {
+      if (verify) {
         while (worker === current && !deadline.aborted && !terminating) {
           if (await verifiesNative(launchToken, overlay.expectsAppearance,
             AbortSignal.any([deadline, AbortSignal.timeout(4000)]))) break;
@@ -167,50 +140,16 @@ export async function startRelay(release) {
     try {
       if (!await Promise.race([startup(), exited.then(() => false), expired])) throw new Error("DSH startup failed");
     } catch {
-      issue = true;
       await stop();
       throw new Error("DSH startup failed");
     }
   }
 
-  async function legacyStart() {
-    legacyRestarting = true;
-    let next;
-    try {
-      next = await prepareOverlay();
-      await stop();
-      await launch(next);
-    } catch {
-      issue = true;
-      if (next && managed !== next) await discardManagedOverlay(next.root).catch(() => undefined);
-      console.error("Mothership workspace could not load managed configuration");
-    } finally { legacyRestarting = false; }
-  }
-
-  function report(code, operation) {
-    if (!token) issue = true;
-    console.error(JSON.stringify({
-      event: "dsh_extension_update", instanceId: release.instanceId, code,
-      ...(operation ? { requestId: operation.requestId, targetSha256: operation.targetSha256, phase: operation.phase } : {}),
-    }));
-  }
-
-  const update = release ? (await import("./cloud-release-update.mjs")).createReleaseUpdate(release, {
-    prepareOverlay, discardOverlay: discardManagedOverlay, stop, start: launch, ready: () => Boolean(token), report,
-  }) : null;
-
-  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => {
-    terminating = true;
-    if (worker) { worker.child.kill(signal); setTimeout(() => process.exit(0), 8000).unref(); }
-    else process.exit(0);
-  });
-
   const server = createServer(async (req, res) => {
     try {
       if (!allowed(req.headers["x-mothership-relay-key"])) { res.writeHead(403).end(); return; }
       if (req.url === "/__mothership/ready") {
-        const restartingCurrent = legacyRestarting || update?.active() && !update.status().operation;
-        res.writeHead(token && !restartingCurrent ? 204 : 503).end();
+        res.writeHead(token ? 204 : 503).end();
         return;
       }
       if (req.url === "/__mothership/diagnostic" && req.method === "GET") {
@@ -219,21 +158,13 @@ export async function startRelay(release) {
           try { sync = JSON.parse(await readFile(managed.status, "utf8")).sync; }
           catch { sync = "unknown"; }
         }
-        const dsh = token ? "ready" : update?.active() || legacyRestarting ? "starting" : issue ? "failed" : "starting";
-        json(res, 200, { dsh, sync, ...(update ? { extensionUpdate: update.status() } : {}) });
+        json(res, 200, { dsh: token ? "ready" : "starting", sync });
         return;
       }
-      if (req.url === "/__mothership/restart" && req.method === "POST") {
-        if (terminating || legacyRestarting || update && !update.startSelected()) { res.writeHead(409).end(); return; }
-        if (!update) void legacyStart();
+      if (req.url === "/__mothership/restart" && restartProbe && req.method === "POST") {
+        token = undefined;
         res.writeHead(202).end();
-        return;
-      }
-      if (req.url === "/__mothership/dsh-update" && req.method === "POST") {
-        if (!update) { json(res, 409, { code: "LEGACY_BASE", error: "LEGACY_BASE" }); return; }
-        if (terminating) { json(res, 409, { code: "BUSY", error: "BUSY" }); return; }
-        const { status, body } = update.apply(await readUpdateBody(req));
-        json(res, status, body);
+        await restartProbe();
         return;
       }
       if (!token) { res.writeHead(503).end(); return; }
@@ -301,10 +232,45 @@ export async function startRelay(release) {
       backend.once("close", () => client.close());
     }));
   });
-  server.listen(3080, address, () => {
-    if (update) update.startSelected(true);
-    else void legacyStart();
-  });
+
+  const overlay = await prepareManagedOverlay({ ...resourceConfig, bundle, manifest, scratch });
+  managed = overlay;
+  return {
+    async start(address, port) {
+      await launch(overlay);
+      server.listen(port, address);
+      await once(server, "listening");
+      return server.address().port;
+    },
+    async close() {
+      terminating = true;
+      token = undefined;
+      server.close();
+      for (const client of clients.clients) client.terminate();
+      await stop();
+    },
+  };
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) await startRelay();
+// Only the supervisor starts a release. The IPC channel and per-launch key never reach native DSH.
+if (process.send && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  let runtime;
+  let stopping = false;
+  const close = async () => {
+    if (stopping) return;
+    stopping = true;
+    try { await runtime?.close(); } finally { process.exit(0); }
+  };
+  for (const event of ["SIGTERM", "SIGINT", "disconnect"]) process.once(event, close);
+  try {
+    const [options] = await once(process, "message");
+    runtime = await prepareRelay({ ...options, environment: process.env });
+    const start = once(process, "message");
+    process.send({ phase: "prepared" });
+    if ((await start)[0] !== "start") throw new Error("Unexpected supervisor command");
+    const port = await runtime.start("127.0.0.1", 0);
+    process.send({ phase: "ready", port });
+  } catch {
+    await close();
+  }
+}

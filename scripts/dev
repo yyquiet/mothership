@@ -3,6 +3,14 @@ set -eu
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 test -f deploy/app.env || { echo 'Run scripts/stack init first' >&2; exit 1; }
 app_env="$PWD/deploy/app.env"
+# A fresh development stack needs a complete runtime before it can allocate a verified workspace.
+if grep -q "^SANDBOX_VERIFIED_PERSISTENCE='true'" "$app_env" && [ -z "${MOTHERSHIP_DSH_RELEASE_DIR:-}" ] &&
+    ! grep -q '^MOTHERSHIP_DSH_RELEASE_DIR=' "$app_env"; then
+  export MOTHERSHIP_DSH_RELEASE_DIR="$PWD/data/cloud-dsh-release"
+  if [ ! -d "$MOTHERSHIP_DSH_RELEASE_DIR" ]; then
+    ./scripts/stack build-dsh-release "$MOTHERSHIP_DSH_RELEASE_DIR"
+  fi
+fi
 bun --env-file="$app_env" run db:migrate
 bun --env-file="$app_env" run admin:bootstrap
 (

@@ -5,18 +5,20 @@ import { drizzle } from "drizzle-orm/bun-sql";
 import { migrate } from "drizzle-orm/bun-sql/migrator";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { eq } from "drizzle-orm";
-import { createIdentityModule } from "../index";
+import { createIdentityModule, type IdentityOidcConfig } from "../index";
 import { oauthAccessToken, session, user, verification } from "../../db/schema";
 
 const baseURL = "http://localhost";
 const secret = "oidc-tests-identity-secret-long-enough";
-const oidc = { clientId: "weknora", clientSecret: "oidc-tests-client-secret-long-enough", redirectURI: "http://weknora.local/api/v1/auth/oidc/callback" };
+const oidc = { clientId: "weknora", clientSecret: "oidc-tests-client-secret-long-enough", trustedHttpOrigin: "http://weknora.local", redirectURI: "http://weknora.local/api/v1/auth/oidc/callback" };
+const native = "http://100.64.0.10:39980";
+const internalClient = { ...oidc, trustedHttpOrigin: native, redirectURI: native + "/api/v1/auth/oidc/callback" };
 const password = "oidc test password";
 const verifier = "a".repeat(43);
 const challenge = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))).toString("base64url");
 const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;
 
-function moduleWith(config?: typeof oidc) {
+function moduleWith(config?: IdentityOidcConfig) {
   return createIdentityModule({ db: drizzle.mock() as unknown as PostgresJsDatabase, baseURL, secret, oidc: config });
 }
 
@@ -53,7 +55,18 @@ test("invalid client configuration fails without revealing the supplied secret",
   }
 });
 
+test("HTTP callbacks require the precise approved origin and a literal callback path", () => {
+  expect(() => moduleWith(internalClient)).not.toThrow();
+  for (const trustedHttpOrigin of [undefined, "*", "http://100.64.0.10", "http://100.64.0.10:39981"])
+    expect(() => moduleWith({ ...internalClient, trustedHttpOrigin })).toThrow("Invalid identity OIDC");
+  for (const redirectURI of [internalClient.redirectURI + "?", internalClient.redirectURI + "#",
+    internalClient.redirectURI.replace("//", "//@"), internalClient.redirectURI.replace("/api", "/a/../api")])
+    expect(() => moduleWith({ ...internalClient, redirectURI })).toThrow("Invalid identity OIDC");
+});
+
 describe.skipIf(!url)("OIDC with isolated PostgreSQL", () => {
+  const baseURL = "http://100.64.0.10:5173";
+  const oidc = internalClient;
   let admin: SQL;
   let sql: SQL;
   let db: PostgresJsDatabase;
@@ -141,7 +154,7 @@ describe.skipIf(!url)("OIDC with isolated PostgreSQL", () => {
     const claims = JSON.parse(Buffer.from(result.id_token.split(".")[1]!, "base64url").toString());
     expect(claims.sub).toBe(adminId);
     expect(claims.email).toBe("oidc-admin@example.test");
-    expect(claims.iss).toBe("http://localhost/api/auth");
+    expect(claims.iss).toBe(baseURL + "/api/auth");
     expect(claims.aud).toBe(oidc.clientId);
     expect(claims.nonce).toBe("weknora-browser-nonce");
     expect((await token(authorizationCode)).status).toBe(401);
@@ -155,6 +168,13 @@ describe.skipIf(!url)("OIDC with isolated PostgreSQL", () => {
   });
 
   test("invalid verifier and callback cannot exchange an authorization code", async () => {
+    const issued = await code();
+    for (const redirect_uri of [oidc.redirectURI.replace("http:", "https:"), oidc.redirectURI.replace("39980", "39981"),
+      oidc.redirectURI.replace(".10:", ".11:"), oidc.redirectURI + "/", oidc.redirectURI + "#", oidc.redirectURI + "?",
+      oidc.redirectURI.replace("//", "//user@")]) {
+      expect((await authorize(cookie, { redirect_uri })).status).toBe(400);
+      expect((await token(issued, { redirect_uri })).status).toBe(400);
+    }
     expect((await token(await code(), { code_verifier: "b".repeat(43) })).status).toBe(401);
     expect((await token(await code(), { redirect_uri: "http://attacker.local/callback" })).status).toBe(400);
     expect((await token(await code(), { client_secret: "wrong" })).status).toBe(401);
@@ -223,4 +243,9 @@ describe.skipIf(!url)("OIDC with isolated PostgreSQL", () => {
     await db.delete(session).where(eq(session.userId, secondId));
     expect((await info()).status).toBe(401);
   });
+});
+
+test("even a matching trust parameter cannot register a wildcard callback", () => {
+  const trustedHttpOrigin = "http://*.example.internal";
+  expect(() => moduleWith({ ...oidc, trustedHttpOrigin, redirectURI: trustedHttpOrigin + "/api/v1/auth/oidc/callback" })).toThrow();
 });

@@ -1,4 +1,5 @@
-import type { DshReleaseDescriptor, DshUpdateOperation, DshUpdateRequest, DshUpdateStatus } from "@mothership/dsh-integration/contracts";
+import type { LocalRuntimeRelease } from "@mothership/workbenches";
+import { dshUpdateInProgress, type DshReleaseDescriptor, type DshUpdateOperation, type DshUpdateRequest, type DshUpdateStatus } from "@mothership/dsh-integration/contracts";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const digestPattern = /^[a-f0-9]{64}$/;
@@ -14,13 +15,15 @@ const relayErrors: Record<string, string> = {
   INSTANCE_CHANGED: "工作台实例已变化，请刷新后重试。",
   STATE_CHANGED: "工作台状态已变化，请重新确认。",
   INCOMPATIBLE_BASE: "当前底座不兼容此更新，请联系管理员。",
-  LEGACY_BASE: "当前底座暂不支持在线更新。",
-  WORKSPACE_UNAVAILABLE: "当前没有可更新的云端工作台实例。",
+  WORKSPACE_UNAVAILABLE: "当前没有可更新的工作台实例。",
   RELAY_UNREACHABLE: "暂时无法获取 DSH 状态，请检查工作台连接。",
   INVALID_REQUEST: "请求格式无效，请刷新后重试。",
   DOWNLOAD_FAILED: "无法下载 DSH 更新。",
   INTEGRITY_FAILED: "DSH 更新校验失败。",
   START_FAILED: "DSH 启动失败。",
+  INTERRUPTED: "运行包更新已中断。",
+  ROLLBACK_FAILED: "无法恢复上一个运行包。",
+  STOP_FAILED: "无法停止原工作台进程。",
 };
 
 /** Relay messages reuse two common HTTP codes. */
@@ -59,23 +62,27 @@ export async function readDshUpdateRequest(request: Request): Promise<DshUpdateR
   finally { reader.releaseLock(); }
 }
 
+const validError = (value: unknown): value is string | null =>
+  value === null || typeof value === "string" && Object.hasOwn(relayErrors, value);
+
 function operation(value: unknown): DshUpdateOperation | null {
   if (!isRecord(value)) return null;
   const { requestId, targetSha256, phase, errorCode } = value;
   if (!isUuid(requestId) || !isDigest(targetSha256) ||
-      (phase !== "preparing" && phase !== "restarting" && phase !== "ready" && phase !== "failed") ||
-      (errorCode !== null && (typeof errorCode !== "string" || !Object.hasOwn(relayErrors, errorCode)))) return null;
+      (phase !== "preparing" && phase !== "restarting" && phase !== "rollingBack" &&
+        phase !== "rolledBack" && phase !== "ready" && phase !== "failed") ||
+      !validError(errorCode)) return null;
   return { requestId, targetSha256, phase, errorCode };
 }
 
 type RelayRequest = (path: string, method: string, timeout: number, body?: unknown) => Promise<Response>;
 
-/** Projects an authenticated relay's status and dispatches only the currently deployed artifact. */
+/** Projects the authenticated Bootstrap status and dispatches only the currently deployed artifact. */
 export async function serveDshUpdate({
-  workspaceId, instanceId, release, confirm, relay, verify, onAccepted,
+  workspaceId, instanceId, release, confirm, relay, verify, invalidateSessions,
 }: {
-  workspaceId: string; instanceId: string; release: DshReleaseDescriptor; confirm?: DshUpdateRequest;
-  relay: RelayRequest; verify: () => Promise<boolean>; onAccepted: () => void;
+  workspaceId: string; instanceId: string; release: DshReleaseDescriptor | LocalRuntimeRelease; confirm?: DshUpdateRequest;
+  relay: RelayRequest; verify: () => Promise<boolean>; invalidateSessions?: (completion?: string) => void;
 }) {
   try {
     if (confirm?.expectedInstanceId !== undefined && confirm.expectedInstanceId !== instanceId)
@@ -83,38 +90,54 @@ export async function serveDshUpdate({
     if (confirm && confirm.expectedRecommendedSha256 !== release.sha256) return dshUpdateError(409, "RELEASE_CHANGED");
 
     const response = await relay("/__mothership/diagnostic", "GET", 4000);
-    if (!response.ok) return dshUpdateError(503, "RELAY_UNREACHABLE");
+    if (response.status === 401 && "baseSha256" in release) return dshUpdateError(401, "WORKSPACE_UNAVAILABLE");
+    if (response.status !== 200) return dshUpdateError(503, "RELAY_UNREACHABLE");
     const diagnostic: unknown = await response.json();
     if (!isRecord(diagnostic) || (diagnostic.dsh !== "ready" && diagnostic.dsh !== "starting" && diagnostic.dsh !== "failed"))
       return dshUpdateError(503, "RELAY_UNREACHABLE");
 
-    const extension = diagnostic.extensionUpdate;
-    const supported = isRecord(extension) && extension.api === 1;
-    if (supported && (!optionalDigest(extension.runningSha256) || !optionalDigest(extension.selectedSha256) ||
-        !Number.isSafeInteger(extension.bootstrapApi) || typeof extension.dshVersion !== "string" ||
-        (extension.operation !== null && !operation(extension.operation)))) return dshUpdateError(503, "RELAY_UNREACHABLE");
-    if (extension !== undefined && !supported && !isRecord(extension)) return dshUpdateError(503, "RELAY_UNREACHABLE");
+    const runtime = diagnostic.runtimeUpdate;
+    if (runtime === null && "baseSha256" in release) {
+      if (!await verify()) return dshUpdateError(401, "WORKSPACE_UNAVAILABLE");
+      return confirm ? dshUpdateError(404, "WORKSPACE_UNAVAILABLE") :
+        Response.json(null, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (!isRecord(runtime) || !Number.isSafeInteger(runtime.api) || !Number.isSafeInteger(runtime.bootstrapApi) ||
+        typeof runtime.dshVersion !== "string" || !optionalDigest(runtime.runningSha256) || !optionalDigest(runtime.selectedSha256) ||
+        (diagnostic.dsh === "ready" && !runtime.runningSha256)) return dshUpdateError(503, "RELAY_UNREACHABLE");
 
-    const runningSha256 = supported && isDigest(extension.runningSha256) ? extension.runningSha256 : null;
-    const selectedSha256 = supported && isDigest(extension.selectedSha256) ? extension.selectedSha256 : null;
-    const compatible = supported && extension.bootstrapApi === release.bootstrapApi && extension.dshVersion === release.dshVersion;
-    const active = supported ? operation(extension.operation) : null;
+    const { runningSha256, selectedSha256, lastError = null } = runtime;
+    if (!validError(lastError)) return dshUpdateError(503, "RELAY_UNREACHABLE");
+    const sameBase = runtime.api === 1 && runtime.bootstrapApi === release.bootstrapApi && runtime.dshVersion === release.dshVersion &&
+      (!("baseSha256" in release) || (runtime.baseSha256 === release.baseSha256 && runtime.keyId === release.keyId));
+    let stale = false;
+    if (sameBase && "baseSha256" in release) {
+      const { highestSequence, highestSha256 } = runtime;
+      if (typeof highestSequence !== "number" || !Number.isSafeInteger(highestSequence) || highestSequence < 1 || !isDigest(highestSha256))
+        return dshUpdateError(503, "RELAY_UNREACHABLE");
+      stale = release.sequence < highestSequence || release.sequence === highestSequence && release.sha256 !== highestSha256;
+    }
+    const compatible = sameBase && !stale;
+    const active = operation(runtime.operation);
+    if (runtime.operation !== null && !active) return dshUpdateError(503, "RELAY_UNREACHABLE");
     if (!await verify()) return dshUpdateError(401, "WORKSPACE_UNAVAILABLE");
+    if (active && !dshUpdateInProgress(active.phase)) invalidateSessions?.(`${active.requestId}:${active.phase}`);
 
     if (!confirm) {
       const status: DshUpdateStatus = {
-        workspaceId, instanceId, dsh: diagnostic.dsh, capability: extension === undefined ? "legacy" : "supported",
+        workspaceId, instanceId, dsh: diagnostic.dsh,
         compatible, runningSha256, selectedSha256, recommendedSha256: release.sha256, operation: active,
-        recoveryAllowed: compatible && diagnostic.dsh === "failed" && active?.phase !== "preparing" && active?.phase !== "restarting",
+        lastError: stale ? "RELEASE_CHANGED" : lastError,
+        recoveryAllowed: compatible && diagnostic.dsh === "failed" && !dshUpdateInProgress(active?.phase),
       };
       return Response.json(status, { headers: { "Cache-Control": "no-store" } });
     }
 
-    if (!compatible) return dshUpdateError(409, extension === undefined ? "LEGACY_BASE" : "INCOMPATIBLE_BASE");
-    // The relay validates expected running state and handles retries against the same operation ID.
+    if (!compatible) return dshUpdateError(409, stale ? "RELEASE_CHANGED" : "INCOMPATIBLE_BASE");
+    // Only Bootstrap has the receipt history needed to distinguish a retry from a stale running digest.
     const submitted = await relay("/__mothership/dsh-update", "POST", 5000, { ...confirm, release });
     const result: unknown = await submitted.json().catch(() => null);
-    if (submitted.status === 202) onAccepted();
+    if (submitted.status === 202) invalidateSessions?.();
     if (!await verify()) return dshUpdateError(401, "WORKSPACE_UNAVAILABLE");
     if (submitted.status === 202 && isRecord(result) && result.requestId === confirm.requestId && result.targetSha256 === release.sha256) {
       return Response.json({ requestId: confirm.requestId, targetSha256: release.sha256 }, { status: 202, headers: { "Cache-Control": "no-store" } });

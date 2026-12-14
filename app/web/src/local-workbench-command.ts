@@ -17,7 +17,8 @@ export function localWorkbenchCommand(input: Command): string {
   const download = platform + "/downloads/local-workbench/v1/bootstrap";
   if (os === "windows") {
     const pair = action === "pair" ? ` -Pairing '${input.pairing}' -Code '${input.code}'` : "";
-    return `& ([ScriptBlock]::Create((Invoke-RestMethod '${download}.ps1'))) -Action ${action} -Platform '${platform}' -Workbench '${workbench}'${pair}`;
+    // Invoke-RestMethod can leave the UTF-8 BOM attached to the first token, param.
+    return `& ([ScriptBlock]::Create((Invoke-RestMethod '${download}.ps1').TrimStart([char]0xFEFF))) -Action ${action} -Platform '${platform}' -Workbench '${workbench}'${pair}`;
   }
   const pair = action === "pair" ? ` --pairing '${input.pairing}' --code '${input.code}'` : "";
   return `curl -fsSL '${download}.sh' | sh -s -- ${action} --platform '${platform}' --workbench '${workbench}'${pair}`;

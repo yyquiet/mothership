@@ -11,9 +11,14 @@ test("POSIX enrollment downloads the platform bootstrap and preserves the bindin
   expect(command).toBe("curl -fsSL 'https://console.example:8443/downloads/local-workbench/v1/bootstrap.sh' | sh -s -- pair --platform 'https://console.example:8443' --workbench '1d45cc50-4252-4f84-8b89-bdf9c7411ddb' --pairing '83f2be24-a0fb-4d9d-922a-242fa892fa11' --code 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'");
 });
 
+test("Windows strips the script BOM before parsing and preserves pairing arguments", () => {
+  const command = localWorkbenchCommand({ platform, workbench, os: "windows", action: "pair", pairing, code });
+  expect(command).toBe(`& ([ScriptBlock]::Create((Invoke-RestMethod '${platform}/downloads/local-workbench/v1/bootstrap.ps1').TrimStart([char]0xFEFF))) -Action pair -Platform '${platform}' -Workbench '${workbench}' -Pairing '${pairing}' -Code '${code}'`);
+});
+
 test("Windows restoration uses PowerShell and the original workstation without a pairing secret", () => {
   expect(localWorkbenchCommand({ platform, workbench, os: "windows", action: "resume" }))
-    .toBe("& ([ScriptBlock]::Create((Invoke-RestMethod 'https://console.example:8443/downloads/local-workbench/v1/bootstrap.ps1'))) -Action resume -Platform 'https://console.example:8443' -Workbench '1d45cc50-4252-4f84-8b89-bdf9c7411ddb'");
+    .toBe("& ([ScriptBlock]::Create((Invoke-RestMethod 'https://console.example:8443/downloads/local-workbench/v1/bootstrap.ps1').TrimStart([char]0xFEFF))) -Action resume -Platform 'https://console.example:8443' -Workbench '1d45cc50-4252-4f84-8b89-bdf9c7411ddb'");
 });
 
 test("refuses unrelated protocols and values that would escape the copied command", () => {
@@ -30,7 +35,7 @@ test("an explicitly served HTTP console generates lifecycle commands for shell a
     for (const action of ["stop", "resume"] as const) {
       const command = localWorkbenchCommand({ platform: origin, workbench, os, action });
       const args = os === "windows"
-        ? `.ps1'))) -Action ${action} -Platform '${origin}' -Workbench '${workbench}'`
+        ? `.ps1').TrimStart([char]0xFEFF))) -Action ${action} -Platform '${origin}' -Workbench '${workbench}'`
         : `.sh' | sh -s -- ${action} --platform '${origin}' --workbench '${workbench}'`;
       expect(command).toContain(origin + "/downloads/local-workbench/v1/bootstrap" + args);
     }

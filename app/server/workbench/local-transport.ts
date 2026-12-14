@@ -11,6 +11,7 @@ const nativeGlobalLimit = 3 * nativeLimit;
 const httpBufferLimit = 4 * 1024 * 1024;
 const deadlineMs = 10_000;
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
+const runtimeStatuses = new Set([200, 202, 400, 409, 503]);
 const noBody = new Set([204, 205, 304]);
 const deniedHeaders = new Set(["authorization", "connection", "content-length", "cookie", "keep-alive", "proxy-authenticate",
   "proxy-authorization", "server", "set-cookie", "te", "trailer", "transfer-encoding", "upgrade"]);
@@ -23,7 +24,7 @@ type Connections = {
   current(workspaceId: string): ActiveDevice | null;
   attach(binding: LocalBinding, peer: { send: Send; close(code: number, reason: string): void }): ActiveDevice;
   detach(device: ActiveDevice): void;
-  heartbeat(device: ActiveDevice, state: "starting" | "ready" | "failed"): Promise<boolean>;
+  heartbeat(device: ActiveDevice, state: "starting" | "ready" | "failed", runtimeApi?: 1, runtimeSigned?: boolean): Promise<boolean>;
 };
 type Acknowledgement = { operationId: string; result: "accepted" | "ready" | "failed"; diagnosticCode?: string };
 export type LocalDeviceTransportOptions = {
@@ -93,6 +94,7 @@ function responseHeaders(headers: unknown) {
 export function createLocalTransport(options: LocalDeviceTransportOptions, platformOrigin: URL) {
   const channels = new Map<string, Channel>();
   const controls = new Set<DeviceSocket>();
+  const runtimeCalls = new Map<string, { device: ActiveDevice; finish(response?: Response): void }>();
   let stopping = false;
   let nativeBytes = 0;
 
@@ -161,6 +163,33 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
   }
 
   return {
+    /** One nonce per delivery. A late reply can never satisfy another request, including a retry of the same operation. */
+    async runtime(device: ActiveDevice, action: "diagnostic" | "update" | "restart", timeout: number, signal: AbortSignal, body?: unknown) {
+      if (stopping || !current(device) || device.runtimeApi !== 1 || signal.aborted)
+        throw new RelayError(503, "Device runtime unavailable");
+      if (runtimeCalls.size >= 512 || [...runtimeCalls.values()].filter(call => call.device === device).length >= 8)
+        throw new RelayError(429, "Device runtime busy");
+      const nonce = crypto.randomUUID();
+      const result = Promise.withResolvers<Response>();
+      const abort = () => finish();
+      const timer = setTimeout(abort, timeout);
+      function finish(response?: Response) {
+        if (!runtimeCalls.delete(nonce)) return;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", abort);
+        device.signal.removeEventListener("abort", abort);
+        if (response) result.resolve(response);
+        else result.reject(new RelayError(503, "Device runtime unavailable"));
+      }
+      runtimeCalls.set(nonce, { device, finish });
+      signal.addEventListener("abort", abort, { once: true });
+      device.signal.addEventListener("abort", abort, { once: true });
+      try {
+        device.send(JSON.stringify({ v: 1, type: "runtime", connectionId: device.connectionId,
+          bindingGeneration: device.bindingGeneration, nonce, action, body }));
+      } catch { finish(); }
+      return result.promise;
+    },
     matches(path: string) { return path === base + "/control" || path.startsWith(base + "/data/"); },
     async upgrade(request: Request, server: { upgrade(request: Request, options: { data: DeviceSocketState }): boolean }) {
       const url = new URL(request.url);
@@ -240,7 +269,18 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
             (input.dshState === "starting" || input.dshState === "ready" || input.dshState === "failed") &&
             typeof input.launcherVersion === "string" && typeof input.dshVersion === "string") {
           const dshState = input.dshState;
-          task = () => options.connections.heartbeat!(active, dshState);
+          task = () => options.connections.heartbeat!(active, dshState, input.runtimeApi === 1 ? 1 : undefined,
+            input.runtimeSigned === undefined ? undefined : input.runtimeSigned === true);
+        } else if (input.type === "runtime-result" && typeof input.nonce === "string" && uuid.test(input.nonce)) {
+          const call = runtimeCalls.get(input.nonce);
+          // The request may already have timed out while the device prepared its reply.
+          if (!call || call.device !== active) return;
+          const { status, body } = input;
+          task = async () => {
+            if (active.runtimeApi !== 1 || typeof status !== "number" || !runtimeStatuses.has(status) ||
+                !body || typeof body !== "object" || Array.isArray(body)) call.finish();
+            else call.finish(Response.json(body, { status }));
+          };
         } else if (input.type === "restart-result" && options.acknowledgeRestart &&
             typeof input.operationId === "string" && uuid.test(input.operationId) &&
             (input.result === "accepted" || input.result === "ready" || input.result === "failed") &&
@@ -438,6 +478,7 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
     },
     stop() {
       stopping = true;
+      for (const call of runtimeCalls.values()) call.finish();
       for (const channel of channels.values()) finish(channel, new RelayError(503, "Local gateway stopped"));
       for (const socket of controls) socket.close(1001);
     },

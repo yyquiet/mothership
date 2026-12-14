@@ -28,7 +28,8 @@ test.skipIf(!database)("DSH image capability comes from the active model config,
     management: { secret: "capability-fixture-secret", directory: fixture.identity.directory,
       runtimeReference: () => null, runtimeScope: async () => null },
   });
-  const integration = createDshIntegration({ access: async () => fixture.scope, models: { current: models.current },
+  const workspaceId = crypto.randomUUID();
+  const integration = createDshIntegration({ access: async () => ({ ...fixture.scope, workspaceSource: "cloud", workspaceId }), models: { current: models.current },
     skills: { current: async () => [] }, mcp: { current: async () => [] }, agents: { roster: async () => [] },
   });
   const response = await fixture.request(integration, "/api/v1/runtime/manifest");

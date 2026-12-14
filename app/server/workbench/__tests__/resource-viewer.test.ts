@@ -1,27 +1,25 @@
 import { expect, test } from "bun:test";
-import type { Actor } from "@mothership/identity";
-import { createDshResourceViewer } from "@mothership/dsh-integration";
-import type { ResourceScope } from "@mothership/publications";
+import { createDshResourceViewer, type DshViewerContext } from "@mothership/dsh-integration";
 import { createWorkbench } from "../gateway";
 import { dshResourceBindingHeader, dshWorkbenchAppearancePath, dshWorkbenchRestartPath, dshWorkbenchUpdatePath } from "@mothership/dsh-integration/contracts";
 
-type Context = { actor: Actor; scope: ResourceScope; workspaceId: string };
-
 /** Uses real HTTP handoff cookies while keeping the external Cluster behind a local fixture. */
-async function fixture(viewer?: (request: Request, context: Context) => Promise<Response>, restartDsh?: () => Promise<Response>,
+async function fixture(viewer?: (request: Request, context: DshViewerContext) => Promise<Response>, restartDsh?: () => Promise<Response>,
   cloudRelease?: NonNullable<Parameters<typeof createWorkbench>[0]["cloudRelease"]>,
-  appearance?: Parameters<typeof createWorkbench>[0]["appearance"]) {
+  appearance?: Parameters<typeof createWorkbench>[0]["appearance"],
+  runtime?: { operation: unknown; handle: (request: Request) => Response }) {
   const workspaceId = crypto.randomUUID(), organizationId = crypto.randomUUID(), memberId = crypto.randomUUID();
   let revoked = false, identityDown = false, restarting = false, instanceId = crypto.randomUUID();
   const cluster = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname.endsWith("/__mothership/ready")) return new Response(null, { status: 204 });
     if (new URL(request.url).pathname.endsWith("/__mothership/restart") && request.method === "POST" && restartDsh) return restartDsh();
     if (new URL(request.url).pathname.endsWith("/__mothership/diagnostic") && cloudRelease)
-      return Response.json({ dsh: "ready", extensionUpdate: { api: 1, bootstrapApi: 1, dshVersion: "1.0.0",
-        runningSha256: "a".repeat(64), selectedSha256: "a".repeat(64), operation: null } });
+      return Response.json({ dsh: "ready", runtimeUpdate: { api: 1, bootstrapApi: 1, dshVersion: "1.0.0",
+        runningSha256: "a".repeat(64), selectedSha256: "a".repeat(64), operation: runtime?.operation ?? null } });
     if (new URL(request.url).pathname.endsWith("/__mothership/dsh-update") && cloudRelease)
       return request.json().then(({ requestId }) =>
         Response.json({ requestId, targetSha256: cloudRelease.descriptor.sha256 }, { status: 202 }));
+    if (runtime) return runtime.handle(request);
     // Resource viewing must not wait for an upstream DSH login exchange.
     return new Response("DSH session unavailable", { status: 503 });
   } });
@@ -109,7 +107,7 @@ test("native update checks require the exact live workbench binding even if DSH 
   const response = await update();
   expect(response.headers.get(dshResourceBindingHeader)).toBe(tag);
   const { data } = await response.json();
-  expect(data).toMatchObject({ capability: "supported", compatible: true, recommendedSha256: digest });
+  expect(data).toMatchObject({ compatible: true, recommendedSha256: digest });
   const requestId = crypto.randomUUID();
   const accepted = await app.request(dshWorkbenchUpdatePath, {
     method: "POST", headers: { [dshResourceBindingHeader]: tag, "Content-Type": "application/json" },
@@ -124,6 +122,48 @@ test("native update checks require the exact live workbench binding even if DSH 
   expect(await accepted.json()).toEqual({ requestId: trace, data: { requestId, targetSha256: digest } });
   app.replaceInstance();
   expect((await update()).status).toBe(401);
+});
+
+test("cookies acquired during preparation expire once at cutover and stale writes are never replayed", async () => {
+  const digest = "f".repeat(64), old = "a".repeat(64);
+  let cookie = "dsh-auth-fixture=before", logins = 0, writes = 0;
+  const runtime = {
+    operation: { requestId: crypto.randomUUID(), targetSha256: digest, phase: "preparing", errorCode: null as string | null },
+    handle(request: Request) {
+      if (new URL(request.url).pathname.endsWith("/__mothership/session")) {
+        logins++;
+        return Response.json({ cookie });
+      }
+      writes++;
+      return new Response(null, { status: request.headers.get("X-Mothership-DSH-Cookie") === cookie ? 204 : 401 });
+    },
+  };
+  await using app = await fixture(async () => Response.json({}), undefined, {
+    consoleOrigin: "http://localhost", descriptor: { format: 1, bootstrapApi: 1, dshVersion: "1.0.0", sha256: digest, bytes: 42 },
+  }, undefined, runtime);
+  const binding = (await app.request("/api/v1/workbench/resources/account")).headers.get(dshResourceBindingHeader)!;
+  const headers = { [dshResourceBindingHeader]: binding, "Content-Type": "application/json" };
+  const status = async () => (await (await app.request(dshWorkbenchUpdatePath, { headers })).json()).data;
+  const write = () => app.request("/native", { method: "POST" });
+  const { instanceId } = await status();
+  expect((await app.request(dshWorkbenchUpdatePath, { method: "POST", headers, body: JSON.stringify({
+    requestId: runtime.operation.requestId, expectedInstanceId: instanceId,
+    expectedRunningSha256: old, expectedRecommendedSha256: digest,
+  }) })).status).toBe(202);
+  expect((await write()).status).toBe(204);
+  cookie = "dsh-auth-fixture=after";
+  runtime.operation.phase = "rolledBack";
+  runtime.operation.errorCode = "START_FAILED";
+  expect((await status()).operation.phase).toBe("rolledBack");
+  expect((await write()).status).toBe(204);
+  await status();
+  expect((await write()).status).toBe(204);
+  expect(logins).toBe(2);
+  cookie = "dsh-auth-fixture=another-replica";
+  expect((await write()).status).toBe(401);
+  expect(writes).toBe(4);
+  expect((await write()).status).toBe(204);
+  expect(logins).toBe(3);
 });
 
 test("a reserved viewer path is never forwarded when the viewer is not configured", async () => {

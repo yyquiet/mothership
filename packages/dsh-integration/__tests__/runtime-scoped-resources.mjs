@@ -259,7 +259,8 @@ try {
   assert(invocations.some(({ agent, method }) => agent === agentV2 && method === "tools/call"));
   assert(invocations.some(({ key, agent, method, path }) => key === "library_beta" && agent === agentV2 && method === "tools/call" && path === `/api/v1/runtime/knowledge/${knowledgeB}`));
 
-  assert.equal((await local("/__mothership/restart", { method: "POST" })).status, 202);
+  // The offline probe replaces its HTTP server. Do not reuse the retiring Relay's socket for readiness.
+  assert.equal((await local("/__mothership/restart", { method: "POST", headers: { Connection: "close" } })).status, 202);
   await ready();
   const resumed = await run(legacy, "resumed", [nativeSkill, call("alpha", mcpA)]);
   assert.equal(resumed[0].model, "alternate");

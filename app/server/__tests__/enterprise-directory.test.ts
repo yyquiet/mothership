@@ -106,7 +106,7 @@ test.skipIf(!url)("directory policy narrows mixed grants across the viewer, exac
     const check = async (...allowed: boolean[]) => {
       for (const [index, scope] of scopes.entries()) {
         const ok = allowed[index]!;
-        const context = { actor: { userId: users[index]!.userId, email: "", platformAdmin: false }, scope, workspaceId: crypto.randomUUID() };
+        const context = { actor: { userId: users[index]!.userId, email: "", platformAdmin: false }, scope, workbench: { source: "cloud" as const, name: "云端工作台" }, workspaceId: crypto.randomUUID() };
         const view = (path: string) => viewer(new Request("http://localhost/api/v1/workbench/resources/" + path), context);
         const catalog = await view("catalog");
         expect(catalog.status).toBe(200);

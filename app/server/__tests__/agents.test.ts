@@ -23,7 +23,8 @@ async function setup() {
   const skills = createSystemPublications<{ name: string; description: string }>({ ...deps, kind: "skill" });
   const mcp = createSystemPublications<{ description: string }>({ ...deps, kind: "mcp" });
   const agents = createAgentsModule({ ...deps, skills, mcp });
-  const access = async (req: Request) => req.headers.get("Authorization") === "Bearer runtime-fixture" ? scope : null;
+  const workspace = { ...scope, workspaceId: crypto.randomUUID(), workspaceSource: "cloud" as const };
+  const access = async (req: Request) => req.headers.get("Authorization") === "Bearer runtime-fixture" ? workspace : null;
   const app = createApp(identity.plugin, agents.plugin, createDshIntegration({ access, models: { current: async () => [] }, skills, mcp, agents }));
   const call = (path: string, method = "GET", body?: object, auth = cookie) =>
     request(app, "/api/agents" + path, { method, body, cookie: auth });

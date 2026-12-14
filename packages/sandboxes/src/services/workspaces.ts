@@ -71,7 +71,11 @@ export function createWorkspaceService(
   exclusive: ReturnType<typeof createRuntimeLock>,
 ) {
   const { identity, cluster } = deps;
+  function requireRuntime() {
+    if (deps.runtimeAvailable === false) conflict("平台未配置云端工作台运行包，请联系管理员。");
+  }
   function trustImage(w: Workspace) {
+    requireRuntime();
     if (!runtime.images.includes(desired(w).image)) conflict(withdrawnImage);
   }
   /** Keep proof across remote success and a lost local commit; the conditional DELETE can be replayed. */
@@ -225,6 +229,26 @@ export function createWorkspaceService(
       return repo.update(w, { nativeExpiresAt: a.expiresAt });
     return w;
   }
+  /** Manifest access includes the registered replacement during bootstrap, before liveTarget is ready. */
+  async function runtimeWorkspace(id: string) {
+    const w = await repo.byInstance(id);
+    if (!w) return null;
+    const bootstrapping =
+      w.state === "starting" && w.createPending && (w.operation === "start" || w.operation === "restart");
+    const until = bootstrapping && w.pendingConfig?.renewLease ? launchDeadline(w) : expiry(w);
+    // The new instance may request its manifest during bootstrap; a previous instance is never authorized after intent changes.
+    if (
+      w.retained ||
+      (w.operation && !bootstrapping) ||
+      !["ready", "starting"].includes(w.state) ||
+      (until && until <= new Date()) ||
+      (w.state === "ready" && !until) ||
+      !can(await identity.activeMember(w.organizationId, w.memberId), "workspace.open", { ownerMemberId: w.memberId })
+    )
+      return null;
+    return { organizationId: w.organizationId, memberId: w.memberId, workspaceId: w.id };
+  }
+
   const active = (w: Workspace) => identity.activeMember(w.organizationId, w.memberId);
   async function resolveCreate(w: Workspace, allocation: Allocation | null) {
     if (!allocation) conflict("尚未查到原创建请求，已保留原实例标识和节点，请重试对账。");
@@ -296,6 +320,7 @@ export function createWorkspaceService(
     let w = original;
     try {
       protect(w);
+      if (w.operation === "start" || w.operation === "restart") requireRuntime();
       w = await observeExpiry(w);
       if (w.releasedHistory && !w.instanceId && !w.createPending && w.operation === "stop" && expired(w)) {
         // A verified exit completes the expiry stop even if Cluster cannot yet forget its history.
@@ -423,6 +448,7 @@ export function createWorkspaceService(
           return old;
         }
         if (!deps.persistent) conflict("部署尚未验证持久化挂载。");
+        requireRuntime();
         const config = await configuration(input);
         const w = await identity.withActiveAssignee(actor, org, memberId, (tx) =>
           createWorkspaceRepository(tx).assign({
@@ -446,6 +472,7 @@ export function createWorkspaceService(
         const renewLease = input.expiresAt !== undefined || !!w.pendingConfig?.renewLease;
         if (expired(w) && (!renewLease || (input.expiresAt !== undefined && new Date(input.expiresAt) <= new Date())))
           conflict("工作台已到期，请指定新的到期时间。");
+        if (w.state === "ready") requireRuntime();
         const config = await configuration(input, w);
         const row =
           w.state === "ready"
@@ -534,23 +561,10 @@ export function createWorkspaceService(
       if (!latest || latest.id !== row.id || latest.revision !== row.revision || !liveTarget(latest)) return null;
       return { userId: current.userId, organizationId, memberId, workspaceId: row.id, instanceId };
     },
+    runtimeWorkspace,
     async runtimeScope(id: string) {
-      const w = await repo.byInstance(id);
-      if (!w) return null;
-      const bootstrapping =
-        w.state === "starting" && w.createPending && (w.operation === "start" || w.operation === "restart");
-      const until = bootstrapping && w.pendingConfig?.renewLease ? launchDeadline(w) : expiry(w);
-      // The new instance may request its manifest during bootstrap; a previous instance is never authorized after intent changes.
-      if (
-        w.retained ||
-        (w.operation && !bootstrapping) ||
-        !["ready", "starting"].includes(w.state) ||
-        (until && until <= new Date()) ||
-        (w.state === "ready" && !until) ||
-        !can(await identity.activeMember(w.organizationId, w.memberId), "workspace.open", { ownerMemberId: w.memberId })
-      )
-        return null;
-      return { organizationId: w.organizationId, memberId: w.memberId };
+      const workspace = await runtimeWorkspace(id);
+      return workspace && { organizationId: workspace.organizationId, memberId: workspace.memberId };
     },
     async reconcileSuspensions(after?: string) {
       const rows = await repo.candidates(after);

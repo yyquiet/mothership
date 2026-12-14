@@ -70,6 +70,13 @@ Better Auth、原生知识库跳转和鉴权、模型推理、MCP、SSE、WebSoc
 
 先在目录架构中确认能力归属；复用已有功能包，不为未来版本预建框架。新增包使用 TypeScript strict 和 ESM，在 `app` 显式装配，完成后同步更新架构、开发和运维文档中受影响的部分。外部输入在 HTTP、配置或外部服务边界校验。
 
+<a id="internal-http"></a>
+### 内网 HTTP 策略
+
+在应用装配时用 [internal-http.ts](../../app/server/internal-http.ts) 校验运营方配置的浏览器入口和沙盒回连地址。新集成使用同一个 `internalHttpPolicy` 实例的 `origin`，传入配置键和原始值，保留校验后的具体 origin。动态工作台单独验证一级子域模板。服务间私有连接由相应适配器校验。
+
+HTTP 通配规则只在读取配置时匹配。不要用它匹配请求的 Host、Origin、跳转参数或 OIDC 回调，也不要下发规则。前端业务操作 ID 用 `@mothership/api/client` 的 `newRequestId()`，普通内网 HTTP 下浏览器可能不提供 `crypto.randomUUID()`。新增入口须覆盖 HTTPS、缺少许可、端口和子域边界、非法地址以及业务拒绝路径。见[部署示例](../operations/deployment.md#internal-http)。
+
 ### 控制台内置业务与企业定制
 
 先判断交付边界。跨部署共享的主线业务在功能包中实现。单个企业维护的功能先查[公开扩展点](../arch/console-extensions.md)，按[独立插件开发指南](console-plugin-development.md)交付。原生 DSH 插件仍由工作台投稿。

@@ -1,6 +1,6 @@
 {
-  "id": "d1803656-7807-44e7-be02-bb4cff0e7a6f",
-  "prevId": "da33d9b7-4fc5-410d-bb40-463355189bb2",
+  "id": "93a8f18f-1ef7-4e39-998c-a27447990a5d",
+  "prevId": "c54b73c9-7d92-449f-abeb-ab19322aebed",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1049,6 +1049,18 @@
           "primaryKey": false,
           "notNull": true
         },
+        "workspace_source": {
+          "name": "workspace_source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
         "resource_id": {
           "name": "resource_id",
           "type": "uuid",
@@ -1114,12 +1126,19 @@
           "columns": [
             "organization_id",
             "member_id",
+            "workspace_source",
+            "workspace_id",
             "resource_id"
           ]
         }
       },
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "dsh_resource_preferences_source_check": {
+          "name": "dsh_resource_preferences_source_check",
+          "value": "\"dsh_resource_preferences\".\"workspace_source\" in ('cloud', 'local')"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.accounts": {

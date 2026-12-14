@@ -6,10 +6,9 @@ import type { IdentityOidcConfig } from "../types";
 export function validateOidcConfig(config: IdentityOidcConfig) {
   let callback: URL;
   try { callback = new URL(config.redirectURI); } catch { throw new Error("Invalid identity OIDC configuration"); }
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(callback.hostname) || callback.hostname.endsWith(".local");
   if (!config.clientId.trim() || config.clientId.length > 128 || config.clientSecret.length < 32 ||
-    callback.username || callback.password || callback.search || callback.hash ||
-    callback.pathname !== "/api/v1/auth/oidc/callback" || (callback.protocol !== "https:" && !(callback.protocol === "http:" && local))) {
+    callback.hostname.includes("*") || config.redirectURI !== callback.origin + "/api/v1/auth/oidc/callback" ||
+    (callback.protocol !== "https:" && !(callback.protocol === "http:" && callback.origin === config.trustedHttpOrigin))) {
     throw new Error("Invalid identity OIDC configuration");
   }
 }

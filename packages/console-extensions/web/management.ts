@@ -1,3 +1,4 @@
+import { newRequestId } from "@mothership/api/client";
 import type { Manifest } from "@mothership/console-sdk";
 import { requiresRestart, slotDefinitions, type Installation, type Summary } from "../contracts";
 
@@ -85,7 +86,7 @@ export function navigationChanges(from?: Manifest, to?: Manifest) {
 export function restartTicket(data: Summary) {
   return {
     bootId: data.restart.bootId,
-    requestId: crypto.randomUUID(),
+    requestId: newRequestId(),
     at: Date.now(),
     targets: data.items.filter((i) => !i.uninstalled).map(({ key, desired }) => ({ key, desired })),
   };

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -82,6 +82,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const release = join(scratch, "release");
     await mkdir(staged);
     await buildManagedDirectory(staged, installedModules, { cloud: true });
+    // Keep the launcher and local HTTP dependencies in the same immutable release as its plugins.
+    for (const name of ["relay.mjs", "managed-overlay.mjs", "plugin-query.mjs", "web-session.mjs"]) {
+      await copyFile(new URL("../" + name, import.meta.url), join(staged, name));
+    }
     for (const entry of managed.entries) await readFile(join(staged, entry.path));
     await writeFile(join(staged, "managed.json"), JSON.stringify({ ...managed, dshVersion }) + "\n");
     const bundle = await archiveManagedDirectory(staged);

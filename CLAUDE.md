@@ -17,6 +17,7 @@ Mothership 是基于原生 DeepSeek Harness 的企业 Agent 控制层。改动�
 - 新增或修改受控操作时遵循 [RBAC + ACL 开发规范](docs/developer/development.md#authorization)。权限点在 [permissions.ts](packages/authorization/src/permissions.ts) 登记，角色与权限映射只在 [roles.yaml](packages/authorization/config/roles.yaml) 维护。业务代码通过统一鉴权接口检查具体动作，禁止按角色名或管理员标志放行。
 - 服务端核验当前身份、组织、成员与目标归属。使用企业资源还须检查资源 ACL、版本状态和固定依赖，管理员也不例外。前端按服务端返回的能力展示入口，不能代替服务端鉴权。详见[成员与授权](docs/arch/authorization.md)。
 - 敏感配置不得进入仓库、客户端、日志或成员的 DSH 沙盒。
+- 控制台、工作台、沙盒回连和浏览器集成的部署地址统一走 [内网 HTTP 策略](docs/developer/development.md#internal-http)。只向功能包传入已核验的具体地址。请求来源、回调和权限仍精确校验。
 - [OpenSandbox Cluster 本地源码](packages/opensandbox-cluster/UPSTREAM.md) 保持独立部署、独立锁文件，由控制层经服务 API 调用。DSH 使用原生 Web 和执行引擎，版本适配放在 `packages/dsh-integration/`。不改 DSH 源码，不另做会话 UI。
 - OpenSandbox Cluster 必须保持业务无关，只提供通用资源池、节点、沙盒、租期和传输能力。工作台目录与挂载约定、数据清理任务及状态、内置池策略和 DSH 专属协议适配由 `sandboxes` 等控制层功能包负责，禁止写入 Cluster 的接口、表或实现。详见[独立基础服务边界](docs/developer/development.md#independent-services)。
 - 首期使用邀请制账号；企业 MCP 由平台托管。成员可在自己的 DSH 接入第三方资源，个人接入不改变企业资源权限。
