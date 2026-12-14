@@ -31,6 +31,7 @@ import {
   knowledgeOidcConfig,
   modelGatewayConfig,
   runtimeOrigin,
+  cloudRuntimeDirectory,
   sandboxConfig,
   systemResourceConfig,
 } from "./config";
@@ -102,9 +103,8 @@ export async function assembleBusiness(
   const settings = sandboxConfig();
   const resources = systemResourceConfig();
   const resourceOrigin = runtimeOrigin();
-  const cloudReleaseDir =
-    process.env.MOTHERSHIP_DSH_RELEASE_DIR ?? (process.env.NODE_ENV === "production" ? "/app/releases/cloud-dsh/current" : undefined);
-  const cloudRelease = settings && domain && cloudReleaseDir ? await createCloudDshRelease(cloudReleaseDir, {
+  const cloudReleaseDir = settings && cloudRuntimeDirectory(settings.persistent);
+  const cloudRelease = cloudReleaseDir ? await createCloudDshRelease(cloudReleaseDir, {
     key: id => relayKey(BETTER_AUTH_SECRET, id),
     // The first download can race the return of the Cluster create request.
     active: async (id): Promise<boolean> => Boolean(await sandboxes?.service.runtimeScope(id)),

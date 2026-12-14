@@ -39,7 +39,7 @@ ENV DSH_HOME=/data/home DSH_AGENTS_HOME=/data/agents
 WORKDIR /opt/mothership
 USER root
 EXPOSE 3080
-ENTRYPOINT ["node", "/opt/mothership/bootstrap.mjs"]
+ENTRYPOINT ["node", "--disable-sigusr1", "/opt/mothership/bootstrap.mjs"]
 
 # Test probes run a local staged bundle without a control plane.
 FROM native AS probes

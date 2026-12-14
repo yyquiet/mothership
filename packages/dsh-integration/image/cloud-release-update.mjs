@@ -13,6 +13,7 @@ export function createReleaseUpdate({ instanceId, dshVersion, installer, initial
   let active = false;
   let closed = false;
   let lastError = null;
+  let loaded = false;
 
   const serving = () => current?.live() ? current : null;
   function status() {
@@ -75,6 +76,7 @@ export function createReleaseUpdate({ instanceId, dshVersion, installer, initial
     active = true;
     try {
       Object.assign(state, await installer("read"));
+      loaded = true;
       const interrupted = pending(state.operation);
       if (!state.selectedSha256 && !interrupted && !state.operation) {
         const release = checkRelease(JSON.parse(initial ?? "null"), dshVersion);
@@ -82,7 +84,9 @@ export function createReleaseUpdate({ instanceId, dshVersion, installer, initial
         return;
       }
       if (interrupted) {
-        await save({ ...state, operation: { ...state.operation, phase: "failed", errorCode: "INTERRUPTED" } });
+        state.operation = { ...state.operation, phase: "failed", errorCode: "INTERRUPTED" };
+        // Disk pressure must not prevent offline recovery of a committed package.
+        await save(state).catch(() => report("INTEGRITY_FAILED", state.operation));
       }
       if (!state.selectedSha256) return;
       try {
@@ -105,7 +109,7 @@ export function createReleaseUpdate({ instanceId, dshVersion, installer, initial
     } catch (error) {
       failed(error);
     } finally {
-      if (current) await cleanup();
+      if (loaded && state.selectedSha256) await cleanup();
       active = false;
     }
   }
@@ -115,6 +119,7 @@ export function createReleaseUpdate({ instanceId, dshVersion, installer, initial
     let switching = false;
     const target = release.sha256;
     const original = state.selectedSha256;
+    const previous = state.previousSha256;
     const result = (phase, code = null) => state.operation && { ...state.operation, phase, errorCode: code };
     try {
       const manifest = await installer("prepare", release);
@@ -126,6 +131,12 @@ export function createReleaseUpdate({ instanceId, dshVersion, installer, initial
       await start(candidate);
       await save({ ...state, selectedSha256: target, previousSha256: original === target ? state.previousSha256 : original,
         operation: result("ready") });
+      // The installer may have been syncing the directory while the child exited.
+      if (!candidate.live()) {
+        state.selectedSha256 = original;
+        state.previousSha256 = previous;
+        throw new Error("Candidate exited during commit");
+      }
       publish(candidate);
       lastError = null;
     } catch (error) {
@@ -180,6 +191,12 @@ export function createReleaseUpdate({ instanceId, dshVersion, installer, initial
     try { release = checkRelease(value.release, dshVersion); }
     catch (error) { return rejected(error.code, error.code === "INCOMPATIBLE_BASE" ? 409 : 400); }
     if (release.sha256 !== value.expectedRecommendedSha256) return rejected("RELEASE_CHANGED");
+    // A failed read is not an empty store. Retry the existing selection before accepting any writes.
+    if (!loaded) {
+      if (active || closed) return rejected("BUSY");
+      await boot();
+      if (!loaded) return rejected("INTEGRITY_FAILED");
+    }
     const accepted = { requestId: value.requestId, targetSha256: release.sha256 };
     const receipt = { operation: state.operation, confirmed: state.confirmed };
     const prior = [receipt, ...state.history].find(item => item.operation?.requestId === value.requestId);

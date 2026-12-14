@@ -48,6 +48,15 @@ const positive = (key: string, fallback: number) => {
   return value;
 };
 
+/** Refuse to enable verified workspaces without the runtime their Bootstrap will require. */
+export function cloudRuntimeDirectory(persistent: boolean, input: Record<string, string | undefined> = process.env) {
+  const dir = input.MOTHERSHIP_DSH_RELEASE_DIR ?? (input.NODE_ENV === "production" ? "/app/releases/cloud-dsh/current" : undefined);
+  if (persistent && (!input.WORKBENCH_DOMAIN || !dir?.trim())) {
+    throw new Error("Cloud workspaces require WORKBENCH_DOMAIN and MOTHERSHIP_DSH_RELEASE_DIR. Run ./scripts/stack build-dsh-release first.");
+  }
+  return input.WORKBENCH_DOMAIN ? dir : undefined;
+}
+
 export function sandboxConfig() {
   const { CLUSTER_URL, CLUSTER_KEY, CLUSTER_POOL, DSH_IMAGE } = process.env;
   if (![CLUSTER_URL, CLUSTER_KEY, CLUSTER_POOL, DSH_IMAGE].some(Boolean)) return null;

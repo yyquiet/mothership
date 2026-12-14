@@ -151,3 +151,60 @@ test("an unexpected exit is reported independently from the last update", async 
   await Bun.sleep(1);
   expect(update.status().lastError).toBe("START_FAILED");
 });
+
+test("an unreadable selection never permits cleanup or overwriting the offline recovery pair", async () => {
+  const calls: string[] = [];
+  let readable = false;
+  const installer = async (method: string) => {
+    calls.push(method);
+    if (method === "read" && readable) return { selectedSha256: current, previousSha256: next };
+    throw new Error("storage offline");
+  };
+  const update = createReleaseUpdate({ instanceId, dshVersion, installer }, { report() {} });
+  await update.boot();
+  const repair = { requestId: crypto.randomUUID(), expectedInstanceId: instanceId, expectedRunningSha256: null,
+    expectedRecommendedSha256: next, release: descriptor };
+  expect((await update.apply(repair)).status).toBe(409);
+  expect(calls).toEqual(["read", "read"]);
+  readable = true;
+  await update.apply(repair);
+  expect(update.status().selectedSha256).toBe(current);
+});
+
+test("losing the candidate while persisting readiness restores the old boot record", async () => {
+  let running = current;
+  let record = { selectedSha256: current, previousSha256: null };
+  const installer = async (method: string, value: typeof record) => {
+    if (method === "read") return record;
+    if (method === "save") {
+      record = structuredClone(value);
+      if (value.selectedSha256 === next) running = "";
+    }
+  };
+  const update = createReleaseUpdate({ instanceId, dshVersion, installer }, {
+    async prepare(digest: string) {
+      return { async start() { running = digest; }, async stop() { running = ""; }, live: () => running === digest };
+    },
+    report() {},
+  });
+  await update.boot();
+  await update.apply({ expectedInstanceId: instanceId, expectedRunningSha256: current,
+    expectedRecommendedSha256: next, requestId: crypto.randomUUID(), release: descriptor });
+  await waitUntilIdle(update);
+  expect(update.status()).toMatchObject({ runningSha256: current, operation: { phase: "rolledBack" } });
+  expect(record).toMatchObject({ selectedSha256: current, previousSha256: null });
+});
+
+test("a full disk cannot block offline restart or leave an interrupted update pending", async () => {
+  const installer = async (method: string) => {
+    if (method === "read") return { selectedSha256: current, previousSha256: null,
+      operation: { phase: "preparing", requestId: crypto.randomUUID(), targetSha256: next } };
+    if (method === "save") throw new Error("ENOSPC");
+  };
+  const update = createReleaseUpdate({ instanceId, dshVersion, installer }, {
+    async prepare() { return { start: async () => {}, live: () => true }; },
+    report() {},
+  });
+  await update.boot();
+  expect(update.status()).toMatchObject({ runningSha256: current, operation: { phase: "failed", errorCode: "INTERRUPTED" } });
+});
