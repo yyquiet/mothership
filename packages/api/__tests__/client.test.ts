@@ -46,3 +46,17 @@ test("encodes filters and pagination, retaining totals even past the last page",
     await expect(readApiPage(response({ ...page, pagination }))).rejects.toBeInstanceOf(ApiProtocolError);
   }
 });
+
+test("browser operation IDs use random bytes even when HTTP disables randomUUID", async () => {
+  const { newRequestId } = await import("../client");
+  const original = Object.getOwnPropertyDescriptor(crypto, "randomUUID");
+  try {
+    Object.defineProperty(crypto, "randomUUID", { configurable: true, value: undefined });
+    const first = newRequestId();
+    expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(newRequestId()).not.toBe(first);
+  } finally {
+    if (original) Object.defineProperty(crypto, "randomUUID", original);
+    else Reflect.deleteProperty(crypto, "randomUUID");
+  }
+});

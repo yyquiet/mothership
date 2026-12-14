@@ -93,3 +93,36 @@ test("application config fixes independent domain defaults and rejects coinciden
   expect((await run({TOOL_CLUSTER_POOL:"default"})).code).not.toBe(0);
   expect((await run({CLUSTER_NODE:"shared",TOOL_CLUSTER_NODE:"shared"})).code).not.toBe(0);
 });
+
+test("deployment generates a scoped local rule, removes the obsolete workbench switch and forwards explicit rules", async () => {
+  const rules = "http://100.64.0.10:*,http://*.wb.internal:3001,http://host.docker.internal:3000";
+  const cases: Record<string, string>[] = [{ API_PORT: "3141" }, { WORKBENCH_HTTP: "true", MOTHERSHIP_INTERNAL_HTTP_ORIGINS: rules }];
+  for (const input of cases) {
+    await configured(input, async directory => {
+      for (const file of ["deploy/app.env", "deploy/private/compose.env"]) {
+        const env = envValues(await Bun.file(join(directory, file)).text());
+        expect(env).not.toHaveProperty("WORKBENCH_HTTP");
+        expect(env.MOTHERSHIP_INTERNAL_HTTP_ORIGINS).toBe(input.MOTHERSHIP_INTERNAL_HTTP_ORIGINS ?? "http://host.docker.internal:3141");
+      }
+    });
+  }
+});
+
+test("migrating existing runtime and workbench rules does not add a new HTTP callback", async () => {
+  await configured({ WORKBENCH_HTTP: "true", WORKBENCH_DOMAIN: "wb.internal", MOTHERSHIP_URL: "http://console.internal:5173",
+    MOTHERSHIP_RESOURCE_ORIGIN: "http://resources.internal", MOTHERSHIP_DSH_RELEASE_ORIGIN: "http://release.internal:8888",
+    WEKNORA_FRONTEND_URL: "http://console.internal:39980" }, async directory => {
+    const env = envValues(await Bun.file(join(directory, "deploy/app.env")).text());
+    expect(env.MOTHERSHIP_INTERNAL_HTTP_ORIGINS.split(",").sort()).toEqual([
+      "http://*.wb.internal:3001", "http://console.internal:5173", "http://release.internal:8888", "http://resources.internal",
+    ]);
+  });
+});
+
+test("deployment checks browser origins before overwriting the generated environment", async () => {
+  const settings = { MOTHERSHIP_URL: "http://100.64.0.10:5173", WEKNORA_FRONTEND_URL: "http://100.64.0.10:39980",
+    WEKNORA_URL: "http://gateway", WEKNORA_API_KEY: "test-api-key", MOTHERSHIP_RESOURCE_ORIGIN: "https://resource.example" };
+  await expect(configured({ ...settings, MOTHERSHIP_INTERNAL_HTTP_ORIGINS: settings.MOTHERSHIP_URL }, async () => {}))
+    .rejects.toThrow("WEKNORA_FRONTEND_URL");
+  await configured({ ...settings, MOTHERSHIP_INTERNAL_HTTP_ORIGINS: "http://100.64.0.10:*" }, async () => {});
+});

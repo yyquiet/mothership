@@ -9,7 +9,13 @@ export type MemberLifecycle = (connection: PostgresJsDatabase, orgId: string, me
 /** Records organization suspension in the identity transaction and can notify after commit. */
 export type OrganizationLifecycle = (connection: PostgresJsDatabase, orgId: string) => Promise<void | (() => void)>;
 /** Registers the single server-side WeKnora OIDC client; omit to disable the provider. */
-export interface IdentityOidcConfig { clientId: string; clientSecret: string; redirectURI: string }
+export interface IdentityOidcConfig {
+  clientId: string;
+  clientSecret: string;
+  redirectURI: string;
+  /** Single deployment-approved HTTP origin, including local development. Never a wildcard. */
+  trustedHttpOrigin?: string;
+}
 export interface IdentityDependencies { db: PostgresJsDatabase; baseURL: string; secret: string; memberLifecycle?: MemberLifecycle; organizationLifecycle?: OrganizationLifecycle; oidc?: IdentityOidcConfig }
 /** Server-only anchor for the exact signed-in login used by a workbench handoff. */
 export interface WorkbenchLoginAnchor { id: string; tokenDigest: string }

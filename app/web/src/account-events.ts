@@ -1,3 +1,4 @@
+import { newRequestId } from "@mothership/api/client";
 const channelName = "mothership-account";
 const storageKey = "mothership-account-change";
 let channel: BroadcastChannel | undefined;
@@ -14,7 +15,7 @@ export function publishAccountChange() {
     current.postMessage({ type: "account-changed" });
     if (!listeners) { current.close(); channel = undefined; }
   } else {
-    try { localStorage.setItem(storageKey, crypto.randomUUID()); } catch { /* Focus refetch remains available. */ }
+    try { localStorage.setItem(storageKey, newRequestId()); } catch { /* Focus refetch remains available. */ }
   }
 }
 

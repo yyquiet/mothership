@@ -1,3 +1,4 @@
+import { newRequestId } from "@mothership/api/client";
 import { Alert, Button, Collapse, Form, Input, Segmented, Space, Typography } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -19,7 +20,7 @@ export function DocumentEditor({ api, entry, replace, editText, onClose, canWrit
   const [files, setFiles] = useState<BatchItem<File>[]>([]);
   const [formDirty, setFormDirty] = useState(false);
   const [completed, setCompleted] = useState(false);
-  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
+  const [requestId, setRequestId] = useState(() => newRequestId());
   const [textBaseline, setTextBaseline] = useState(editText);
   const [latestText, setLatestText] = useState<KnowledgeTextDraft>();
   const [needsTextReview, setNeedsTextReview] = useState(false);
@@ -68,7 +69,7 @@ export function DocumentEditor({ api, entry, replace, editText, onClose, canWrit
       {latestText && <>
         <Alert type="warning" showIcon title="最新原文已读取，当前草稿保留" description="先核对下方最新标题与完整原文，再确认使用该版本作为本次覆盖的基线。"/>
         <Collapse items={[{ key: "current", label: `查看最新原文 · ${latestText.document.title}`, children: <pre className="knowledge-content">{latestText.content}</pre> }]}/>
-        <Button onClick={() => { setTextBaseline(latestText); setLatestText(undefined); setNeedsTextReview(false); setRequestId(crypto.randomUUID()); save.reset(); }}>已核对，采用此版本继续编辑</Button>
+        <Button onClick={() => { setTextBaseline(latestText); setLatestText(undefined); setNeedsTextReview(false); setRequestId(newRequestId()); save.reset(); }}>已核对，采用此版本继续编辑</Button>
       </>}
       {!canWrite && <Alert showIcon type="warning" title="当前无法写入上游" description="输入和已选择文件仍保留。恢复连接后再提交。"/>}
       {completed && <Alert type="success" showIcon title="资料已接收，等待处理结果" description="上传接收不等于索引就绪。请返回资料列表观察真实处理状态。"/>}
@@ -79,8 +80,8 @@ export function DocumentEditor({ api, entry, replace, editText, onClose, canWrit
           <label htmlFor="knowledge-files"><Typography.Text strong>{replace ? "选择新文件" : "选择文件"}</Typography.Text></label>
           <input id="knowledge-files" className="knowledge-file-input" type="file" multiple={!replace} disabled={save.isPending || hasResults}
             accept=".pdf,.docx,.txt,.md" onChange={event => {
-              setFiles(Array.from(event.target.files ?? []).map(file => ({ id: crypto.randomUUID(), label: `${file.name} · ${byteSize(file.size)}`,
-                value: file, requestId: crypto.randomUUID(), state: "queued" })));
+              setFiles(Array.from(event.target.files ?? []).map(file => ({ id: newRequestId(), label: `${file.name} · ${byteSize(file.size)}`,
+                value: file, requestId: newRequestId(), state: "queued" })));
               save.reset();
             }}/>
         </div>}

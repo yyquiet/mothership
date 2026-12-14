@@ -1,3 +1,4 @@
+import { newRequestId } from "@mothership/api/client";
 import { Alert, Button, Form, Input, Select, Space, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -13,7 +14,7 @@ export function LibraryCreateDrawer({ api, mode, onClose, onSaved, onNative, nat
 }) {
   const permissions = usePermissions();
   const [form] = Form.useForm<BasicValues & { templateId?: string }>();
-  const [requestId] = useState(() => crypto.randomUUID());
+  const [requestId] = useState(() => newRequestId());
   const templateId = Form.useWatch("templateId", form);
   const catalog = useQuery({ queryKey: [knowledgePath, "catalog"], staleTime: 0,
     queryFn: () => api<KnowledgeSource[]>(`${knowledgePath}/catalog`) });

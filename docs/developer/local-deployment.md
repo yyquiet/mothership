@@ -23,7 +23,7 @@ cd mothership
 | Cluster、工作台节点、工具节点 | `19228`、`19229`、`19429` |
 | RustFS API、管理控制台 | `19000`、`19001` |
 
-修改工作台监听端口时，同步设置 `WORKBENCH_PORT` 和 `WORKBENCH_PUBLIC_PORT`。Docker Desktop / OrbStack 默认通过 `http://host.docker.internal:<API_PORT>` 让沙盒回连 API。在 Linux 或远程节点上，把 `MOTHERSHIP_RESOURCE_ORIGIN` 设为沙盒内可解析、可访问的 API 地址。开发 API 监听所有网卡，请使用受控网络。
+修改工作台监听端口时，同步设置 `WORKBENCH_PORT` 和 `WORKBENCH_PUBLIC_PORT`。Docker Desktop / OrbStack 默认通过 `http://host.docker.internal:<API_PORT>` 让沙盒回连 API。在 Linux 或远程节点上，把 `MOTHERSHIP_RESOURCE_ORIGIN` 设为沙盒内可解析、可访问的 API 地址。修改 HTTP 地址或端口时，同步更新 [MOTHERSHIP_INTERNAL_HTTP_ORIGINS](../operations/deployment.md#internal-http)。开发 API 监听所有网卡，请使用受控网络。
 
 从控制台端口登录时，Vite 用连接来源覆盖 `X-Forwarded-For` 与 `X-Real-IP`。Better Auth 按来源地址和接口限流。同机多个浏览器通过回环地址访问时会共用登录额度。收到 429 后按 `Retry-After` 等待再试。不要把开发 API 端口直接暴露到公网。
 

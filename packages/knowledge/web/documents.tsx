@@ -1,3 +1,4 @@
+import { newRequestId } from "@mothership/api/client";
 import { Alert, Button, Input, Modal, Select, Space, Table, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -68,7 +69,7 @@ export function DocumentOperationDialog({ api, resourceId, operation, onClose, o
 }) {
   const client = useQueryClient();
   const [items, setItems] = useState<BatchItem<KnowledgeDocument>[]>(() => operation.documents.map(document => ({
-    id: document.id, label: document.title, value: document, requestId: crypto.randomUUID(), state: "queued",
+    id: document.id, label: document.title, value: document, requestId: newRequestId(), state: "queued",
   })));
   const [started, setStarted] = useState(false);
   const save = useMutation({ mutationFn: async () => {
@@ -98,7 +99,7 @@ export function DocumentOperationDialog({ api, resourceId, operation, onClose, o
     const document = progress.data.document;
     const succeeded = operation.operation === "delete" ? !document : document?.status === "ready";
     setItems(previous => previous.map(item => item.id !== waiting.id ? item : { ...item, state: succeeded ? "succeeded" : "failed",
-      requestId: !succeeded && document?.status === "failed" ? crypto.randomUUID() : item.requestId,
+      requestId: !succeeded && document?.status === "failed" ? newRequestId() : item.requestId,
       error: succeeded ? undefined : document?.error ?? (document ? "上游资料仍存在，未确认完成，请核对后重试。" : "资料当前不存在，请刷新列表核对。") }));
     if (succeeded && operation.operation === "delete") onDeleted([waiting.id]);
     void client.invalidateQueries({ queryKey: [knowledgePath, resourceId, "documents"] });
