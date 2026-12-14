@@ -26,7 +26,8 @@ for (const scheme of ["https", "http"] as const) test.skipIf(!database)(`a real 
   const directory = await mkdtemp(join(tmpdir(), "mothership-native-wt-"));
   const project = join(directory, "本地 项目");
   const data = join(directory, "测试 工作台资料");
-  await mkdir(project);
+  const childDirectory = join(project, "子目录");
+  await mkdir(childDirectory, { recursive: true });
   const certificate = join(directory, "cert.pem");
   const key = join(directory, "key.pem");
   const listenerForDevices = async () => {
@@ -104,10 +105,22 @@ for (const scheme of ["https", "http"] as const) test.skipIf(!database)(`a real 
     const headers = { Host: handoff.host, Origin: handoff.origin };
     const session = await fetch(transport + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
     expect(session.status).toBe(204);
-    const native = await fetch(transport + "/", { headers: { ...headers, Cookie: session.headers.getSetCookie()[0]!.split(";", 1)[0]! } });
+    const authenticated = { ...headers, Cookie: session.headers.getSetCookie()[0]!.split(";", 1)[0]! };
+    const native = await fetch(transport + "/", { headers: authenticated });
     expect(native.status).toBe(200);
     expect(native.headers.get("Content-Type")).toContain("text/html");
-    expect((await native.text()).length).toBeGreaterThan(100);
+    const html = await native.text();
+    expect(html).toContain("@deepseek-ai/dsh-client-ui-directory-picker-browse");
+    expect(html).not.toContain("@deepseek-ai/dsh-client-ui-directory-picker-native");
+    const method = "directoryPicker/list";
+    const listing = await fetch(transport + "/api/" + method, {
+      method: "POST", headers: { ...authenticated, "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "client-request", rpcId: crypto.randomUUID(), method, payload: { args: { path: project } } }),
+    });
+    expect(listing.status).toBe(200);
+    expect((await listing.json()).result).toMatchObject({
+      ok: true, value: { entries: [{ path: childDirectory }] },
+    });
     return handoff.hostname;
   }
   try {

@@ -197,4 +197,6 @@ node packages/local-workbench-launcher/src/install/build-release.mjs "$release_s
 
 在独立环境验证配对和打开工作台后，通过 Compose 覆盖文件把 `downloads/` 只读挂载到 `mothership` 容器，并为该服务设置 `MOTHERSHIP_LOCAL_WORKBENCH_RELEASE_DIR` 指向容器内的绝对路径。每次发布使用新标识，保留旧的 `releases/<发行标识>/` 和清单，供正在安装的设备继续下载。
 
+本地工作台统一在网页中选择工作区目录。即使从手机或另一台电脑访问，浏览和新建目录也发生在运行 DSH 的电脑上，范围由启动器运行账号的文件系统权限决定。旧版启动器仍可能在原机弹出系统窗口。发布新版后，在原机停止旧启动器，再执行控制台提供的恢复命令即可切换到新版。
+
 设备通过控制台域建立 WSS 连接。代理保留 `Authorization` 和原始 `Host`，控制、数据通道到达同一实例。第 1 步的控制台代理转到 5173 后，内置 Nginx 会分流这些请求。移除发行目录环境变量并重新加载服务可关闭本地入口。
