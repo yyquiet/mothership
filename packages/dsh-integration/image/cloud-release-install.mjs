@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -44,6 +44,8 @@ function safePath(name) {
 }
 
 async function readManifest(path, dshVersion) {
+  const entrypoint = await lstat(join(path, "relay.mjs"));
+  if (!entrypoint.isFile() || !entrypoint.size) throw new ReleaseError("INTEGRITY_FAILED");
   const location = join(path, "managed.json");
   const stat = await lstat(location);
   if (!stat.isFile() || stat.size > 64 * 1024) throw new ReleaseError("INTEGRITY_FAILED");
@@ -122,11 +124,15 @@ async function unpack(path, directory) {
   for (const directory of [...directories].reverse()) await syncFile(directory);
 }
 
-async function downloadBundle(origin, release, target, download) {
+async function downloadBundle(origin, release, target, download, instanceId, key) {
   const url = new URL("/downloads/cloud-dsh/v1/bundles/" + release.sha256, origin);
   const signal = AbortSignal.timeout(60_000);
   try {
-    const response = await download(url, { redirect: "error", signal });
+    const time = Date.now();
+    const proof = createHmac("sha256", key).update(["cloud-dsh", instanceId, release.sha256, time].join(":")).digest("base64url");
+    const response = await download(url, {
+      redirect: "error", signal, headers: { Authorization: "Mothership " + [instanceId, time, proof].join(".") },
+    });
     if (response.status !== 200 || !response.body) {
       await response.body?.cancel();
       throw new ReleaseError(response.status === 404 ? "RELEASE_CHANGED" : "DOWNLOAD_FAILED");
@@ -147,8 +153,8 @@ async function downloadBundle(origin, release, target, download) {
   }
 }
 
-/** Manages the single selected extension and private installation staging under a dedicated UID. */
-export async function createReleaseStore({ root, origin, dshVersion, download = fetch }) {
+/** Owns the atomic boot record and verified runtime directories under a dedicated UID. */
+export async function createReleaseStore({ root, origin, dshVersion, instanceId, key, download = fetch }) {
   const originUrl = new URL(origin);
   if (!["https:", "http:"].includes(originUrl.protocol) || originUrl.username || originUrl.password ||
       originUrl.pathname !== "/" || originUrl.search || originUrl.hash)
@@ -162,15 +168,19 @@ export async function createReleaseStore({ root, origin, dshVersion, download = 
   for (const name of await readdir(root)) if (name.startsWith(".stage-")) await remove(join(root, name));
 
   return {
-    async selected() {
+    async read() {
       const value = await readFile(selection, "utf8").catch(error => {
         if (error.code !== "ENOENT") throw error;
         return null;
       });
       if (value === null) return null;
-      const { format, selectedSha256: sha256 } = JSON.parse(value);
+      const { format, ...state } = JSON.parse(value);
       if (format !== 1) throw new ReleaseError("INTEGRITY_FAILED");
-      return { sha256, manifest: await readManifest(directory(sha256), dshVersion) };
+      for (const digest of [state.selectedSha256, state.previousSha256]) if (digest !== null) directory(digest);
+      return state;
+    },
+    async local(sha256) {
+      return readManifest(directory(sha256), dshVersion);
     },
     async prepare(input) {
       const release = checkRelease(input, dshVersion);
@@ -184,7 +194,7 @@ export async function createReleaseStore({ root, origin, dshVersion, download = 
       const archive = join(staging, "archive.gz");
       const unpacked = join(staging, "unpacked");
       try {
-        await downloadBundle(originUrl, release, archive, download);
+        await downloadBundle(originUrl, release, archive, download, instanceId, key);
         await mkdir(unpacked, { mode: 0o755 });
         await unpack(archive, unpacked);
         const manifest = await readManifest(unpacked, dshVersion);
@@ -198,14 +208,14 @@ export async function createReleaseStore({ root, origin, dshVersion, download = 
         await remove(staging);
       }
     },
-    async activate(sha256) {
-      await readManifest(directory(sha256), dshVersion);
+    async save(state) {
+      for (const digest of [state.selectedSha256, state.previousSha256]) if (digest !== null) directory(digest);
       const staging = await mkdtemp(join(root, ".stage-"));
       try {
         const path = join(staging, "selection.json");
         const handle = await open(path, "wx", 0o600);
         try {
-          await handle.writeFile(JSON.stringify({ format: 1, selectedSha256: sha256 }));
+          await handle.writeFile(JSON.stringify({ ...state, format: 1 }));
           await handle.sync();
         } finally { await handle.close(); }
         await rename(path, selection);
@@ -213,9 +223,9 @@ export async function createReleaseStore({ root, origin, dshVersion, download = 
       } finally { await remove(staging); }
     },
     async cleanup(keep) {
-      if (keep !== null) directory(keep);
+      for (const digest of keep) directory(digest);
       for (const name of await readdir(root)) {
-        if (releaseDigest.test(name) && name !== keep) await remove(join(root, name));
+        if (releaseDigest.test(name) && !keep.includes(name)) await remove(join(root, name));
       }
     },
   };

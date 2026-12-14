@@ -18,6 +18,7 @@ import { pluginRuntimeAccess } from "./workbench/plugin-runtime";
 import { createWorkbench } from "./workbench/gateway";
 import {
   credentialInstance,
+  relayKey,
   planMemberWorkspaces,
   createCluster,
   createSandboxesModule,
@@ -103,7 +104,11 @@ export async function assembleBusiness(
   const resourceOrigin = runtimeOrigin();
   const cloudReleaseDir =
     process.env.MOTHERSHIP_DSH_RELEASE_DIR ?? (process.env.NODE_ENV === "production" ? "/app/releases/cloud-dsh/current" : undefined);
-  const cloudRelease = settings && domain && cloudReleaseDir ? await createCloudDshRelease(cloudReleaseDir) : undefined;
+  const cloudRelease = settings && domain && cloudReleaseDir ? await createCloudDshRelease(cloudReleaseDir, {
+    key: id => relayKey(BETTER_AUTH_SECRET, id),
+    // The first download can race the return of the Cluster create request.
+    active: async (id): Promise<boolean> => Boolean(await sandboxes?.service.runtimeScope(id)),
+  }) : undefined;
   const cloudReleaseOrigin = cloudRelease ? (runtimeOrigin("MOTHERSHIP_DSH_RELEASE_ORIGIN") ?? resourceOrigin) : undefined;
   if (cloudRelease && !cloudReleaseOrigin) {
     throw new Error(

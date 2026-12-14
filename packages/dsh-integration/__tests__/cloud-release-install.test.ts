@@ -33,6 +33,7 @@ async function setup(name = entry.path, tail = Buffer.alloc(1024)) {
   directories.push(root);
   const data = Bun.gzipSync(Buffer.concat([
     file("managed.json", JSON.stringify(managed)),
+    file("relay.mjs", "export {}"),
     file(name, "export const name = 'test';"),
     tail,
   ]));
@@ -43,8 +44,9 @@ async function setup(name = entry.path, tail = Buffer.alloc(1024)) {
   };
   let downloads = 0;
   const store = await createReleaseStore({
-    root, origin, dshVersion: version,
-    download: async (url: URL) => {
+    root, origin, dshVersion: version, instanceId: crypto.randomUUID(), key: "test",
+    download: async (url: URL, init: RequestInit) => {
+      expect(new Headers(init.headers).get("authorization")).toStartWith("Mothership ");
       downloads++;
       expect(url.toString()).toBe(origin + "/downloads/cloud-dsh/v1/bundles/" + release.sha256);
       return new Response(data);
@@ -57,13 +59,15 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map(root => rm(root, { recursive: true, force: true })));
 });
 
-test("verified extensions are selected atomically and used without downloading again", async () => {
+test("verified runtimes are selected atomically and used without downloading again", async () => {
   const { root, release, store, downloads } = await setup();
-  expect(await store.selected()).toBeNull();
+  expect(await store.read()).toBeNull();
   expect(await store.prepare(release)).toEqual(managed);
-  expect(await store.selected()).toBeNull();
-  await store.activate(release.sha256);
-  expect(await store.selected()).toEqual({ sha256: release.sha256, manifest: managed });
+  expect(await store.read()).toBeNull();
+  const state = { selectedSha256: release.sha256, previousSha256: null };
+  await store.save(state);
+  expect(await store.read()).toEqual(state);
+  expect(await store.local(release.sha256)).toEqual(managed);
   expect(await readFile(join(root, release.sha256, entry.path), "utf8")).toContain("export");
   expect(await store.prepare(release)).toEqual(managed);
   expect(downloads()).toBe(1);
@@ -72,6 +76,6 @@ test("verified extensions are selected atomically and used without downloading a
 test("rejects path traversal and trailing archive data before selection", async () => {
   for (const fixture of [await setup("../host.mjs"), await setup(entry.path, Buffer.alloc(1025, 1))]) {
     await expect(fixture.store.prepare(fixture.release)).rejects.toMatchObject({ code: "INTEGRITY_FAILED" });
-    expect(await fixture.store.selected()).toBeNull();
+    expect(await fixture.store.read()).toBeNull();
   }
 });

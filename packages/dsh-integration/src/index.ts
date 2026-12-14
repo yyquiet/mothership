@@ -1,5 +1,5 @@
 import type { ResourceAccess } from "@mothership/publications";
-import { createCloudDshReleaseRoutes } from "./routes/cloud-release";
+import { createCloudDshReleaseRoutes, type CloudReleaseAccess } from "./routes/cloud-release";
 import { readCloudDshRelease } from "./services/cloud-release";
 import { createManifestRoutes } from "./routes/manifest";
 import { createResourceViewerRoutes } from "./routes/resource-viewer";
@@ -28,7 +28,7 @@ export function createDshResourceViewer(sources: DshViewerSources) {
 }
 
 /** Loads the sealed release and assembles its download route. */
-export async function createCloudDshRelease(directory: string) {
+export async function createCloudDshRelease(directory: string, access: CloudReleaseAccess) {
   const release = await readCloudDshRelease(directory);
-  return { descriptor: release.descriptor, routes: createCloudDshReleaseRoutes(release) };
+  return { descriptor: release.descriptor, routes: createCloudDshReleaseRoutes(release, access) };
 }
