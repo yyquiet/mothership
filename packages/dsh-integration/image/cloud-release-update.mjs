@@ -97,9 +97,15 @@ export function createReleaseUpdate({ instanceId, dshVersion, installer, initial
         const fallback = await restore(state.previousSha256).catch(() => {
           throw Object.assign(new Error("Cold recovery failed"), { code: "ROLLBACK_FAILED" });
         });
+        const original = state;
         try {
           await save({ ...state, selectedSha256: state.previousSha256, previousSha256: null,
             operation: state.operation && { ...state.operation, phase: "rolledBack", errorCode: lastError } });
+          if (!fallback.live()) {
+            state = original;
+            await save(original);
+            throw Object.assign(new Error("Fallback exited during commit"), { code: "ROLLBACK_FAILED" });
+          }
           publish(fallback);
         } catch (cause) {
           await fallback.stop();

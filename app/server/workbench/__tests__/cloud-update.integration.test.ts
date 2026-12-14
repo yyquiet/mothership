@@ -65,9 +65,11 @@ test.skipIf(!image || !releaseDir)("real DSH updates Relay and DSH, rolls back o
   const fixed = await withMarker(2);
   const broken = await repack("export function apply() { process.exit(1); }\n");
   const brokenRelay = await repack(appearance, relay.replace("await launch(overlay);", "process.exit(1);"));
+  // Keep the process alive past Bootstrap's readiness deadline to exercise timeout and group cleanup.
+  const stalled = await repack(appearance, relay.replace("await launch(overlay);", "await sleep(60_000);"));
   const interrupted = await repack(appearance, relay.replace("await launch(overlay);",
     'await (await import("node:fs/promises")).writeFile("/tmp/qa-cutover", "ready"); await sleep(45_000);'));
-  const updates = new Map([newer, fixed, broken, brokenRelay, interrupted].map(release => [release.descriptor.sha256, release]));
+  const updates = new Map([newer, fixed, broken, brokenRelay, stalled, interrupted].map(release => [release.descriptor.sha256, release]));
   let current = "initial-download-unavailable";
   const downloads = Bun.serve({ hostname: "0.0.0.0", port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
@@ -168,7 +170,7 @@ test.skipIf(!image || !releaseDir)("real DSH updates Relay and DSH, rolls back o
     expect(await chosen(unavailable, newer.descriptor.sha256)).toMatchObject({
       dsh: "ready", runningSha256: newer.descriptor.sha256, operation: { errorCode: "RELEASE_CHANGED" },
     });
-    for (const candidate of [brokenRelay, broken]) {
+    for (const candidate of [brokenRelay, broken, stalled]) {
       expect(await chosen(candidate.descriptor, newer.descriptor.sha256)).toMatchObject({
         dsh: "ready", runningSha256: newer.descriptor.sha256, selectedSha256: newer.descriptor.sha256,
         operation: { phase: "rolledBack", errorCode: "START_FAILED" },

@@ -208,3 +208,29 @@ test("a full disk cannot block offline restart or leave an interrupted update pe
   await update.boot();
   expect(update.status()).toMatchObject({ runningSha256: current, operation: { phase: "failed", errorCode: "INTERRUPTED" } });
 });
+
+test("a fallback lost during cold recovery keeps both committed digests for the next boot", async () => {
+  const original = { selectedSha256: next, previousSha256: current };
+  let record = original;
+  let live = true;
+  let keep: unknown;
+  const installer = async (method: string, value: typeof original) => {
+    if (method === "read") return record;
+    if (method === "save") {
+      record = structuredClone(value);
+      live = false;
+    }
+    if (method === "cleanup") keep = value;
+  };
+  const update = createReleaseUpdate({ instanceId, dshVersion, installer }, {
+    async prepare(digest: string) {
+      if (digest === next) throw new Error("current version unavailable");
+      return { async start() {}, async stop() {}, live: () => live };
+    },
+    report() {},
+  });
+  await update.boot();
+  expect(update.status()).toMatchObject({ runningSha256: null, selectedSha256: next, lastError: "ROLLBACK_FAILED" });
+  expect(record).toMatchObject(original);
+  expect(keep).toEqual([next, current]);
+});

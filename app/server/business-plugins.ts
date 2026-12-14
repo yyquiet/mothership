@@ -124,6 +124,7 @@ export async function assembleBusiness(
             db,
             identity,
             ...settings,
+            runtimeAvailable: Boolean(cloudRelease),
             cluster: createCluster({
               ...settings,
               relaySecret: BETTER_AUTH_SECRET,
