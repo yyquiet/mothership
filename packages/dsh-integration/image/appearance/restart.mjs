@@ -1,11 +1,9 @@
 import { createElement as h, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { dshResourceBindingHeader, dshWorkbenchRestartPath, dshWorkbenchUpdatePath } from "../../contracts.ts";
+import { dshResourceBindingHeader, dshUpdateInProgress, dshUpdateOutcome, dshUpdateWarning, dshWorkbenchRestartPath, dshWorkbenchUpdatePath } from "../../contracts.ts";
 import { apiData, apiError } from "../api.mjs";
 
 const unknownOutcome = "无法确认重启结果，请重新连接工作台查看。";
-const failedStart = "DSH 启动失败。请返回 Mothership 的「我的工作台」重新检查并启动。";
-const legacy = "legacy";
-const inProgress = phase => phase === "preparing" || phase === "restarting";
+const recoveryGuide = "。请返回 Mothership 的「我的工作台」重新检查并启动。";
 
 function requestId() {
   // Intranet HTTP workbenches may not have Crypto.randomUUID.
@@ -32,17 +30,14 @@ async function boundResult(response, binding) {
   catch { throw new Error("无法读取工作台响应，请重新打开菜单。"); }
 }
 
-async function readUpdateStatus(binding, signal, allowLegacy = false) {
+async function readUpdateStatus(binding, signal) {
   const response = await boundRequest(dshWorkbenchUpdatePath, binding, signal);
   if (!response.ok) {
-    const failure = apiError(await response.json().catch(() => null), response);
-    if (allowLegacy && response.status === 404 && failure?.code === "WORKSPACE_UNAVAILABLE") return legacy;
     throw Object.assign(new Error([401, 403].includes(response.status)
       ? "工作台访问已失效，请返回 Mothership 重新进入。" : "暂时无法检查 DSH 更新，请重新打开菜单。"), { status: response.status });
   }
   const status = await boundResult(response, binding);
-  if (allowLegacy && status?.capability === legacy) return legacy;
-  if (!status || status.capability !== "supported")
+  if (!status?.instanceId || !status.recommendedSha256 || typeof status.compatible !== "boolean")
     throw Object.assign(new Error("无法读取 DSH 更新状态，请重新打开菜单。"), { status: 409 });
   return status;
 }
@@ -51,6 +46,7 @@ async function readUpdateStatus(binding, signal, allowLegacy = false) {
 export function RestartDialog({ target, consoleUrl, onClose }) {
   const dialog = useRef(null), observation = useRef(null), submitting = useRef(false);
   const heading = useId();
+  const local = target.workbench?.source === "local";
   const [status, setStatus] = useState(null);
   const [phase, setPhase] = useState(null);
   const [error, setError] = useState("");
@@ -61,16 +57,16 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
     observation.current = controller;
     async function check() {
       try {
-        const state = target.workbench?.source === "cloud"
-          ? await readUpdateStatus(target.binding, controller.signal, true) : legacy;
+        if (local) return;
+        const state = await readUpdateStatus(target.binding, controller.signal);
         if (controller.signal.aborted) return;
-        if (state !== legacy && state.dsh === "failed") {
+        if (!state.compatible) {
+          setError(dshUpdateOutcome(state));
+        } else if (dshUpdateInProgress(state.operation?.phase) || state.dsh === "starting") {
+          setError(state.operation?.phase === "rollingBack" ? "正在回退到上一个运行包，请稍候。" : "DSH 正在准备或重启，请稍候。");
+        } else if (state.dsh === "failed") {
           setRecover(true);
-          setError(failedStart);
-        } else if (state !== legacy && !state.compatible) {
-          setError("当前工作台与平台扩展不兼容，请联系管理员升级底座。");
-        } else if (state !== legacy && (state.dsh !== "ready" || inProgress(state.operation?.phase))) {
-          setError("DSH 正在准备或重启，请稍候。");
+          setError(dshUpdateOutcome(state) + recoveryGuide);
         }
         setStatus(state);
       } catch (reason) {
@@ -79,18 +75,20 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
     }
     void check();
     return () => controller.abort();
-  }, [target]);
+  }, [target, local]);
 
   const busy = !!phase;
-  const update = status && status !== legacy && status.compatible && status.runningSha256 &&
+  const ready = local || !!status;
+  const outcome = status && dshUpdateOutcome(status);
+  const update = status && status.compatible && status.runningSha256 &&
     status.runningSha256 !== status.recommendedSha256;
   const submit = async () => {
-    if (submitting.current || !status || !target.binding) return;
+    if (submitting.current || !ready || !target.binding) return;
     submitting.current = true;
     const { signal } = observation.current;
     setPhase(update ? "preparing" : "restarting");
     try {
-      if (status === legacy) {
+      if (!update) {
         const response = await boundRequest(dshWorkbenchRestartPath, target.binding, signal, "POST", undefined, 60_000);
         if (!response.ok) throw new Error(apiError(await response.json().catch(() => null), response)?.message || unknownOutcome);
         if (response.status !== 200 || await boundResult(response, target.binding) !== null) throw new Error(unknownOutcome);
@@ -111,7 +109,8 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
         if (![200, 202].includes(response.status) || receipt?.requestId !== id || receipt.targetSha256 !== body.expectedRecommendedSha256)
           throw new Error(unknownOutcome);
       }
-      const deadline = Date.now() + (response?.ok ? 120_000 : 15_000);
+      // Allow a full download, preflight and both candidate and fallback startup windows.
+      const deadline = Date.now() + 240_000;
       while (!signal.aborted && Date.now() < deadline) {
         const state = await readUpdateStatus(target.binding, signal).catch(reason => {
           if (!reason.status || reason.status >= 500) return null;
@@ -120,19 +119,20 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
         const operation = state?.operation;
         if (state && state.instanceId !== status.instanceId) throw new Error("工作台实例已变化，请重新打开页面。");
         if (operation?.requestId === id) {
+          if (operation.targetSha256 !== body.expectedRecommendedSha256) throw new Error(unknownOutcome);
           if (operation.phase === "ready" && state.dsh === "ready" && state.runningSha256 === body.expectedRecommendedSha256) {
             location.reload();
             return;
           }
-          if (operation.phase === "failed") {
-            if (state.dsh === "failed") {
-              setRecover(true);
-              throw new Error(failedStart);
-            }
-            if (operation.errorCode === "RELEASE_CHANGED") throw new Error("平台的更新包已变化，请重新打开菜单并确认。");
-            throw new Error(state.dsh === "ready" ? "更新未完成，当前工作台仍可使用。" : unknownOutcome);
+          if (state.dsh === "failed" && !dshUpdateInProgress(operation.phase)) {
+            setRecover(true);
+            throw new Error(dshUpdateOutcome(state) + recoveryGuide);
           }
-          if (inProgress(operation.phase)) setPhase(operation.phase);
+          if (operation.phase === "failed" || operation.phase === "rolledBack") {
+            if (operation.errorCode === "RELEASE_CHANGED") throw new Error("平台的更新包已变化，请重新打开菜单并确认。");
+            throw new Error(dshUpdateOutcome(state) || unknownOutcome);
+          }
+          if (dshUpdateInProgress(operation.phase)) setPhase(operation.phase);
         }
         await new Promise(resolve => setTimeout(resolve, 1000));
       }
@@ -150,20 +150,22 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
   return h("dialog", { ref: dialog, onClose, className: "ms-dsh-restart-dialog", "aria-labelledby": heading,
       onCancel: event => { if (busy) event.preventDefault(); } },
     h("strong", { id: heading }, phase === "restarting" ? "正在重启 DSH" : update ? "更新并重启 DSH？" : "重启 DSH"),
-    h("p", null, update ? "云端工作台 · Mothership 扩展" : `${target.organizationName} · ${target.name || target.email}`),
+    h("p", null, update ? "云端工作台运行包" : `${target.organizationName} · ${target.name || target.email}`),
     update && h("p", null, h("code", { dir: "ltr", title: status.runningSha256 + " → " + status.recommendedSha256,
       "aria-label": `当前 ${current}，更新到 ${next}` }, current + " → " + next)),
-    !error && !busy && status && h("p", null, update ? "重启会中断当前任务。工作台文件和已安装的开发工具会保留。"
+    !busy && !error && outcome && h("p", { role: "status" }, outcome),
+    !error && !busy && ready && h("p", null, update ? dshUpdateWarning
       : "重启会中断正在运行的任务。工作台文件会保留，DSH 就绪后将刷新当前页面。"),
-    !status && !error && h("p", { role: "status" }, "正在检查 DSH 状态…"),
+    !ready && !error && h("p", { role: "status" }, "正在检查 DSH 状态…"),
     phase === "preparing" && h("p", { role: "status" }, "正在准备更新，当前工作台仍可使用…"),
     phase === "restarting" && h("p", { role: "status" }, update
-      ? "新版扩展已校验。正在等待 DSH 就绪，完成后会刷新当前页面。"
+      ? "正在切换运行包，连接会短暂断开。DSH 就绪后会刷新当前页面。"
       : "正在等待 DSH 就绪，完成后会刷新当前页面。"),
+    phase === "rollingBack" && h("p", { role: "status" }, "正在回退到上一个运行包，等待工作台就绪…"),
     busy && h("div", { className: "ms-dsh-restart-progress", "aria-hidden": true }),
     error && h("p", { role: "alert" }, error),
     !busy && h("div", { className: "ms-dsh-restart-actions" },
       h("button", { type: "button", onClick: () => dialog.current.close() }, error ? "关闭" : "取消"),
       recover && consoleUrl && h("a", { href: new URL("/workbench", consoleUrl).href }, "返回我的工作台"),
-      !error && status && h("button", { type: "button", onClick: submit }, update ? "更新并重启" : "确认重启")));
+      !error && ready && h("button", { type: "button", onClick: submit }, update ? "更新并重启" : "确认重启")));
 }
