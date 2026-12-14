@@ -16,7 +16,7 @@ const session = container;
 const browser = (...args) => run("agent-browser", ["--session", session, ...args], { timeout: 45000 });
 const evaluate = async code => JSON.parse((await browser("--json", "eval", code)).stdout).data.result;
 const workspaceId = crypto.randomUUID(), organizationId = crypto.randomUUID(), userId = crypto.randomUUID(), memberId = crypto.randomUUID();
-const actor = { userId, email: "recovery@example.test", name: "恢复测试成员", platformAdmin: false };
+const actor = { userId, email: "recovery@example.test", name: "恢复测试成员", permissions: {}, platformRoles: [] };
 const target = { instanceId: crypto.randomUUID(), providerId: "native", memberId, expiresAt: new Date(Date.now() + 3600000) };
 const workspace = { id: workspaceId, organizationId, memberId, state: "ready", operation: null, retained: false, expiresAt: target.expiresAt.toISOString() };
 let workbench, gateway, workspaceOrigin, down = false;
@@ -66,6 +66,8 @@ try {
   const initialize = () => {
     workbench = createWorkbench({ identity: { actor: async headers => headers.get("cookie")?.includes("identity=fixture") ? actor : null },
       appearance: () => brand,
+      cloudRelease: { consoleOrigin: consoleServer.url.origin,
+        descriptor: { format: 1, bootstrapApi: 1, dshVersion: "1.0.0", sha256: "a".repeat(64), bytes: 42 } },
       workspaces: { ownedTarget: async (current, org, id) => current.userId === userId && org === organizationId && id === workspaceId ? target : null,
         adminTarget: async () => { throw Error("Not used"); } },
       cluster: { url: clusterUrl, key: "fixture" }, relaySecret: "fixture-relay", domain: "localhost", port, secure: false,
@@ -130,13 +132,16 @@ try {
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     await browser("set", "viewport", String(width), String(height));
     if (width < 500) {
-      await browser("click", "[data-sidebar-opener]");
-      await evaluate('Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished)).then(() => true)');
+      await browser("wait", 'button[aria-label="打开侧边栏"]');
+      await browser("find", "role", "button", "click", "--name", "打开侧边栏", "--exact");
     }
+    // The expanding desktop rail also clips the account trigger until the transition finishes.
+    await evaluate('Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished)).then(() => true)');
     await until(nativeReady, "native layout and onboarding settled");
     await openAccount();
     await browser("screenshot", join(output, `account-${width}.png`));
     await browser("find", "role", "button", "click", "--name", "重启 DSH", "--exact");
+    await browser("wait", "--text", "确认重启");
     await until(() => evaluate('(() => { const r = document.querySelector(".ms-dsh-restart-dialog[open]")?.getBoundingClientRect(); return !!r && r.width > 0 && r.left >= 0 && r.right <= innerWidth; })()'), "restart confirmation fits viewport " + width, 5000);
     await browser("screenshot", join(output, `restart-${width}.png`));
     await browser("find", "role", "button", "click", "--name", "取消", "--exact");
@@ -145,6 +150,7 @@ try {
   await openAccount();
   await evaluate('window.__beforeRestart = true; history.replaceState(null, "", "#restart-return")');
   await browser("find", "role", "button", "click", "--name", "重启 DSH", "--exact");
+  await browser("wait", "--text", "确认重启");
   await browser("find", "role", "button", "click", "--name", "确认重启", "--exact");
   await until(() => evaluate('!window.__beforeRestart && location.hash === "#restart-return" && !!document.querySelector(".ms-dsh-restart:not(:disabled)")'), "fresh native page after member DSH restart", 60_000);
   await until(nativeReady, "new native Host connected");

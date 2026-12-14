@@ -1,8 +1,8 @@
 # DSH 工作台镜像
 
-新部署的默认底座 `mothership-dsh:cloud-base-1` 使用原生 DSH Web 0.2.2-rc.5。DSH 在沙盒内监听 loopback，3080 由认证中继监听。中继持有 DSH 启动令牌和内部 Web 会话；浏览器只获得 Mothership 工作台会话。OpenSandbox 创建时使用显式命令 `["node","/opt/mothership/bootstrap.mjs"]`。
+新部署的默认底座 `mothership-dsh:cloud-base-1` 使用原生 DSH Web 0.2.2-rc.5。DSH 在沙盒内监听 loopback，3080 由常驻 Bootstrap 监听。中继持有 DSH 启动令牌和内部 Web 会话；浏览器只获得 Mothership 工作台会话。OpenSandbox 创建时使用显式命令 `["node", "--disable-sigusr1", "/opt/mothership/bootstrap.mjs"]`。
 
-控制层镜像随源码构建当前云端扩展包。云端启动器从固定制品路由按完整 SHA-256 下载并校验，再生成临时启动配置。用户可以在「我的工作台」或 DSH 的重启确认框发起更新。只有 DSH 子进程重启，原容器与其文件均保留。使用旧底座的工作台继续加载镜像内置扩展。要升级原生 DSH、系统和启动器，需要发布新的底座。
+控制层镜像携带完整运行包。Bootstrap 负责鉴权、诊断、切换和故障恢复，独立安装器按实例签名下载、校验制品并持久化版本选择。Relay、启动逻辑、受管扩展和临时 patch 装配一同更新。用户在「我的工作台」或 DSH 用户菜单确认后短暂断连，Relay 和原生 DSH 就绪才提交，失败可离线回退。容器、挂载与工具保持不变。首次更换底座及排障见[运行包发布](../../docs/operations/deployment.md#发布云端-dsh-运行包)。
 
 [控制台扩展](../../docs/arch/console-extensions.md)由控制层安装，工作台通过 `/api/v1/workbench/appearance` 读取公开品牌。受管资源浏览器和清单用 `X-Mothership-Extension-Resources: 1` 声明兼容只读扩展资源。对话使用原生 MCP，Agent 携带固定版本身份。未升级的客户端只收到可识别的资源和 Agent。原生插件投稿依旧使用 [DSH 开发 Skill](image/skills/mothership-plugin-development/SKILL.md)。
 
@@ -13,15 +13,15 @@
 MOTHERSHIP_DSH_RELEASE_DIR="$PWD/data/cloud-dsh-release" ./scripts/dev
 ```
 
-工作台网关、Cluster 和中继的 WebSocket 单条消息及发送排队阈值统一为 100 MiB，与原生 DSH 使用的 ws 默认消息预算一致。阈值按连接按需占用内存，不预分配；Bun 的发送排队量可能达到阈值加一条消息。超过消息或排队边界仍会断开连接，历史分页继续使用原生规则。更新中继需要重建镜像并让已有实例加载新代码。
+工作台网关、Cluster 和中继的 WebSocket 单条消息及发送排队阈值统一为 100 MiB，与原生 DSH 使用的 ws 默认消息预算一致。阈值按连接按需占用内存，不预分配；Bun 的发送排队量可能达到阈值加一条消息。超过消息或排队边界仍会断开连接，历史分页继续使用原生规则。更新中继只需发布运行包。
 
 启用外观插件且配置控制台地址时，插件通过原生 Connection 的公开生命周期接口管理连接恢复，不修改 DSH 源码。失败后依次等待 2、4、8、15 秒，此后每 15 秒重试；从首次断线起最多 180 秒，检查与握手各最多 5 秒。离线或页面隐藏时暂停主动尝试，但不延长截止时间；工作台鉴权 401 或到期后停止自动恢复，联网、聚焦不重置上限。自动恢复仅重新建立原生连接和读取状态，不重放写操作。
 
-侧栏在鉴权失效、重试到期或自动恢复无法继续后提供「重新连接」，正常连接和自动恢复期间隐藏手动恢复按钮；企业插件、资源页的访问失效提示使用同一恢复入口。显式操作经过控制台，用当前登录校验原账号、组织和工作台，再签发新凭证并返回原生页面原路径。交接时仅将公开目标提示保存在当前工作台标签的 sessionStorage；该提示不授予权限，读取不到目标时侧栏提供「返回控制台」让成员重新确认。登录过期先登录，账号不符或权限撤销时拒绝交接。工作台凭证仍为进程内存中的固定 12 小时会话，控制层重启后需重签；恢复流程不会自动启动或重建沙盒。此客户端适配需要让已有实例加载重建后的镜像；未配置控制台地址或关闭外观插件时保留原生连接行为。
+侧栏在鉴权失效、重试到期或自动恢复无法继续后提供「重新连接」，正常连接和自动恢复期间隐藏手动恢复按钮；企业插件、资源页的访问失效提示使用同一恢复入口。显式操作经过控制台，用当前登录校验原账号、组织和工作台，再签发新凭证并返回原生页面原路径。交接时仅将公开目标提示保存在当前工作台标签的 sessionStorage；该提示不授予权限，读取不到目标时侧栏提供「返回控制台」让成员重新确认。登录过期先登录，账号不符或权限撤销时拒绝交接。工作台凭证仍为进程内存中的固定 12 小时会话，控制层重启后需重签；恢复流程不会自动启动或重建沙盒。未配置控制台地址或关闭外观插件时保留原生连接行为。
 
 需要重启才能生效的插件安装后，成员可在 DSH 侧栏底部点击用户名，再选「重启 DSH」，确认后重启自己当前沙盒中的 DSH 进程。进行中的任务会中断，沙盒、工作台文件和已安装插件保留。网关核验当前成员与实例绑定，等待中继就绪后，浏览器刷新原页面以加载客户端插件。企业插件有待核对的操作时，可回到插件详情点「核对重启结果」。已有工作台需加载包含新外观插件的镜像，配合更新后的工作台网关使用。
 
-已有本地 `mothership-dsh:0.1.0` 镜像时，恢复探针通过只读挂载新插件和独立工作台验证原生连接，默认包含真实的 180 秒等待；控制台探针验证账号切换、原目标拒绝和登录后返回。产物与截图路径均可自行指定。
+下列离线测试使用 `probes` 目标构建的探针镜像，仅用于测试。已有本地 `mothership-dsh:0.1.0` 探针镜像时，恢复探针通过只读挂载新插件和独立工作台验证原生连接，默认包含真实的 180 秒等待；控制台探针验证账号切换、原目标拒绝和登录后返回。产物与截图路径均可自行指定。
 
 ```sh
 bun packages/dsh-integration/image/appearance/build.mjs /tmp/mothership-dsh-recovery/appearance
@@ -31,7 +31,7 @@ bun app/web/src/__tests__/workbench-reconnect.browser.mjs
 ```
 
 ```sh
-docker build --target legacy -t mothership-dsh:0.1.0 -f packages/dsh-integration/image/Dockerfile .
+docker build --target probes -t mothership-dsh:0.1.0 -f packages/dsh-integration/image/Dockerfile .
 docker run --rm --entrypoint node \
   -v "$PWD/packages/dsh-integration/__tests__/runtime-hot-sync.mjs:/probe.mjs:ro" \
   mothership-dsh:0.1.0 /probe.mjs
@@ -46,13 +46,13 @@ docker run --rm --entrypoint node \
   mothership-dsh:0.1.0 /probe.mjs
 ```
 
-可信启动程序从 root 进入，仅初始化 /data 和其直接子目录 home、workspace、agents，拒绝符号链接。不递归修改成员文件。随后清空附加组，切换到 UID/GID 1000，再启动 relay 与 DSH。维护清理使用部署者配置的 DSH_IMAGE。
+可信启动程序从 root 进入，仅初始化 /data 和其直接子目录 home、workspace、agents，拒绝符号链接。不递归修改成员文件。随后清空附加组，切换到 UID/GID 1000，由 Bootstrap 启动独立运行包进程组。维护清理使用部署者配置的 DSH_IMAGE。
 
 将镜像发布到 Cluster 节点可读的仓库，并以 digest 配置 `DSH_IMAGE`。DSH_ALLOWED_IMAGES 可用逗号列出具备相同启动约定的可信镜像，默认仅 DSH_IMAGE。历史工作台应先备份并迁移数据，再重建实例。无企业配置时仍加载外观插件，不启动企业资源同步。
 
 ## 托管模型参数
 
-模型能力从已启用的活动配置投影到运行清单，未启用的候选不会影响工作台。`supportsImages: true` 映射为原生模型的 `input: ["text", "image"]`，false 或旧清单缺省映射为 `["text"]`；不根据模型名称推断。清单拒绝非布尔值。能力变化沿用资源轮询热替换适配器，不替换模型路由 ID 或当前选择；升级这项镜像适配代码仍需让已有实例加载新镜像。
+模型能力从已启用的活动配置投影到运行清单，未启用的候选不会影响工作台。`supportsImages: true` 映射为原生模型的 `input: ["text", "image"]`，false 或旧清单缺省映射为 `["text"]`；不根据模型名称推断。清单拒绝非布尔值。能力变化沿用资源轮询热替换适配器，不替换模型路由 ID 或当前选择。
 
 | 平台参数 | 映射位置 |
 | --- | --- |
@@ -79,7 +79,7 @@ docker run --rm --network none --entrypoint node \
 在独立 Docker 内部网络运行探针。`--network none` 只有 loopback，relay 会因缺少非 loopback IPv4 无法启动。内部网络保留容器 IPv4，探针检查无 IPv4 和 IPv6 默认路由，并确认系统拒绝到网络外的 IPv4 连接。所有插件操作使用临时 `DSH_HOME` 下的原生 `web` profile，无需模型或网关凭据。
 
 ```sh
-docker build --target legacy -t mothership-dsh:plugins-compat -f packages/dsh-integration/image/Dockerfile . && (
+docker build --target probes -t mothership-dsh:plugins-compat -f packages/dsh-integration/image/Dockerfile . && (
   network="mothership-dsh-plugins-compat-$$"
   docker network create --internal "$network" >/dev/null || exit
   trap 'docker network rm "$network" >/dev/null' EXIT
@@ -155,7 +155,7 @@ Author Remote 提供 `projects/limits/preview/upload/reconcile`、`source/compos
 
 源码信息随确认的上传意图冻结，复制到私有投稿记录，不进入公开插件定义、目录或 TGZ。作者可在投稿详情查看，平台管理员在审核的“源码来源”和已发布版本的同名页签读取当时快照；发布版本接口为 `GET /api/plugins/:id/versions/:versionId/source-code`。仓库地址删除用户名、密码、查询及片段，不保存成员绝对目录、原始 Git 错误或凭据。这些信息只是维护线索，不作为授权或源码与制品一致性证明；构建产物仍按原完整分发检查。
 
-原生创造模式 `cordis` 的独立作用域补充短系统指令及 `mothership-plugin-development` Skill，保留原生 `dsh-doc`，不影响普通或企业定制 Agent。引导先检查既有项目和 Git，再推荐可跳过的仓库/目录约定；单项目可直接使用仓库根目录。缺少 Git 只说明按需安装，提交推送由用户或获授权的 Agent 管理。切换普通资源偏好不会移除内置引导；预设代际替换或释放时随原生 scope 清理。启用这些交互和引导需要重建镜像，已有工作台不会因控制层更新自动替换。
+原生创造模式 `cordis` 的独立作用域补充短系统指令及 `mothership-plugin-development` Skill，保留原生 `dsh-doc`，不影响普通或企业定制 Agent。引导先检查既有项目和 Git，再推荐可跳过的仓库/目录约定；单项目可直接使用仓库根目录。缺少 Git 只说明按需安装，提交推送由用户或获授权的 Agent 管理。切换普通资源偏好不会移除内置引导；预设代际替换或释放时随原生 scope 清理。这些交互和引导随运行包更新。
 
 
 组合仅自动处理可稳定解析和重定位的原生声明；带配置覆盖的来源须整体加入。动态 YAML、匿名条目和同名根包不能安全自动改写时，使用「已有 Bundle」保留原结构。来源缺失保留为待处理项，作者补齐或明确移除；历史未记录来源时要求重新选源。冻结组合提示只用于回填，不授予路径或包访问权。
@@ -168,11 +168,11 @@ Author Remote 提供 `projects/limits/preview/upload/reconcile`、`source/compos
 
 外观插件 `@mothership/dsh-appearance` 从 `@mothership/ui` 的公开主题和品牌数据构建，经 DSH 原生客户端模块加载。主题服务覆盖配色和基础几何，具名插槽替换侧栏及首页标识，`data-slot` 限定侧栏文字与交互色；不修改 DSH 包文件，不另建会话界面，不移动原生折叠按钮。浅色使用暖白主区、白色面板；深色复用控制台的炭灰主区、灰色面板和输入区，侧栏均保持深绿。浏览器沿用 DSH 保存的浅色、深色或系统偏好，原生代码和终端维持对应模式的专用配色。卸载插件撤回颜色覆盖、局部样式、品牌和 favicon。首屏通过官方 `webserver/index-inject` 扩展事件衔接主题及加载屏，控制层网关不改写 HTML。
 
-控制层为新建工作台传入公开的 `MOTHERSHIP_CONSOLE_URL`，用于账号菜单的「打开控制台」新标签页链接；不传内部 API 地址或凭据。旧工作台在重建前可能没有返回链接。构建必须使用仓库根上下文，以免共享主题和镜像外观产生分叉。只重启旧镜像不会获得新插件；需重建、导入新镜像并按工作台维护流程安排实例重建。
+控制层为新建工作台传入公开的 `MOTHERSHIP_CONSOLE_URL`，用于账号菜单的「打开控制台」新标签页链接；不传内部 API 地址或凭据。构建必须使用仓库根上下文，以免共享主题和镜像外观产生分叉。
 
 侧栏底部、设置上方显示当前工作台账号的姓名，下方一行显示云端或本地电脑的类型图标、类型和设备名。本地设备名使用登记名称，云端使用「云端工作台」。悬停可查看完整姓名、邮箱、所属组织和设备名；收起侧栏时保留用户图标。该入口沿用返回控制台链接，未配置公开控制台地址时只展示身份。浏览器标题在原生标题末尾追加 `(用户名@设备名)`，继续保留 DSH 的会话标题更新。两处共用 `/api/v1/workbench/resources/account` 的只读身份投影，独立于资源目录和用量服务；页面加载、重新可见及窗口获得焦点时刷新，读取失败清除旧姓名。身份取工作台交接时绑定的账号，控制台切换账号不改变已打开工作台的归属。资料只保留在浏览器内存中；卸载外观插件移除标题后缀并恢复原生标题。
 
-受管启动 patch 统一停用 `ui-settings-account` 和依赖它的 `ui-account-notifications`，隐藏 DeepSeek 官方个人账号的登录、意见反馈、余额与通知界面。侧栏自动回退到原生「设置」按钮，保留原生设置及企业账号信息。这项工作台默认策略不受外观开关和企业资源配置影响；新建实例使用更新后的镜像自动应用，已有实例需加载新镜像。官方账号服务与个人 API Key 配置不由这项界面策略移除。
+受管启动 patch 统一停用 `ui-settings-account` 和依赖它的 `ui-account-notifications`，隐藏 DeepSeek 官方个人账号的登录、意见反馈、余额与通知界面。侧栏自动回退到原生「设置」按钮，保留原生设置及企业账号信息。这项工作台默认策略不受外观开关和企业资源配置影响；已有实例在成员确认更新运行包后生效。官方账号服务与个人 API Key 配置不由这项界面策略移除。
 
 需要回退原生外观时，在镜像或沙盒环境设置 `MOTHERSHIP_DSH_APPEARANCE=false` 后重启 DSH；企业资源同步不受影响。这个变量属于沙盒运行环境，不是控制层进程的自动透传变量。升级 DSH 后运行原生启动探针，再检查桌面、手机、设置浮层、明暗切换及卸载恢复：
 
@@ -187,7 +187,7 @@ docker run --rm --entrypoint node \
 
 配置企业资源后，沙盒通过成员授权清单增量同步模型、Skill、MCP、知识库和 Agent，默认每 5 秒检查一次。镜像的 `MOTHERSHIP_SYNC_INTERVAL_MS` 可设为 1000–60000。新 Agent 的 Skill、MCP、知识工具就绪后才可选，选中 Agent 不覆盖当前模型；单个资源失败会重试，诊断保持「待同步」。控制层临时不可用时保留已加载配置，诊断显示「未知」。刷新 DSH 页面可取得最新预设目录。
 
-知识库清单行带 `kind: knowledge`，通过独立的 `/api/v1/runtime/knowledge/:versionId` 只读 MCP 调用。定制 Agent 的 `knowledge` 固定绑定版本，和普通 MCP 分开校验；未选中的库不会进入它的系统资源作用域。上游 API Key、原生库 ID 和管理凭据不写入清单。启用此能力需重建匹配源码的适配镜像，已有实例不会因控制层升级自动换镜像。
+知识库清单行带 `kind: knowledge`，通过独立的 `/api/v1/runtime/knowledge/:versionId` 只读 MCP 调用。定制 Agent 的 `knowledge` 固定绑定版本，和普通 MCP 分开校验；未选中的库不会进入它的系统资源作用域。上游 API Key、原生库 ID 和管理凭据不写入清单。
 
 ## 资源与用量插件
 
@@ -205,7 +205,7 @@ docker run --rm --entrypoint node \
 
 目录只列当前授权发布和有效 Agent 的固定依赖版本；旧模型配置修订在新修订生效后不能继续当作原版本查看。客户端每 15 秒复核目录及版本授权，最长展示租期为 30 秒；断连立即清掉资源正文，租期到期隐藏旧清单与金额。访问被拒绝则清除全部展示数据。用量单次请求最多等待 120 秒，展示仍依赖目录租期，断连、身份变化和失权会取消读取。额度和用量分别报告失败，读取消费日志失败不隐藏仍可取得的额度。两者跨上海自然月时重新对齐周期，实际消费只来自用量报表，不用额度计数代替。
 
-企业资源配置存在时自动装载此插件，不受 `MOTHERSHIP_DSH_APPEARANCE=false` 影响。插件复用原生 React 和外观主题；关闭外观时退回原生主题变量。它不展示无运行时证据的逐资源同步或会话加载标记。升级后需重建并导入镜像，按现有工作台维护流程重建实例；仅更新控制层或重启旧镜像不会安装客户端插件。
+企业资源配置存在时自动装载此插件，不受 `MOTHERSHIP_DSH_APPEARANCE=false` 影响。插件复用原生 React 和外观主题；关闭外观时退回原生主题变量。它不展示无运行时证据的逐资源同步或会话加载标记。
 
 标签页隐藏时清空资源正文，暂存正在查看的资源、版本、文件路径和滚动位置。回到同一工作台后，先复核目录中整条详情路径的授权，再重新读取详情及文件。成员在等待时关闭抽屉会取消恢复。
 
@@ -223,13 +223,13 @@ docker run --rm --entrypoint node \
 本地交互验证：
 
 ```sh
-docker build --target legacy -t mothership-dsh:resources-dev -f packages/dsh-integration/image/Dockerfile .
+docker build --target probes -t mothership-dsh:resources-dev -f packages/dsh-integration/image/Dockerfile .
 bun app/server/workbench/__tests__/resource-viewer.preview.ts
 ```
 
 它启动独立的 `mothership-dsh:resources-dev` 容器和真实工作台网关，使用虚构资源与统计，不连接用户实例或生产数据。默认入口 `http://127.0.0.1:4179/open`，首次启动等待 DSH 就绪后重新打开。`DSH_RESOURCE_PREVIEW_IMAGE` 可指定测试镜像，`DSH_RESOURCE_PREVIEW_PORT` 可指定入口端口；退出进程会删除它创建的 `mothership-dsh-resources-preview` 容器。验证材料位于 `__tests__/`，不属于生产入口。
 
-企业模型清单为当前工作台自动下发代理凭据，服务端映射到真实的 LiteLLM 受限虚拟 Key，仅能访问本账号、本组织和当前工作台已授权的模型；共享同一平台账号的费用预算。原生 LiteLLM Key 只保存在服务端，沙盒凭据不能直连 LiteLLM 绕过权限及计费归属校验。模型调用仍经控制层核验当前成员和工作台状态，再转给 LiteLLM。暂停、撤权或轮换后旧 Key 失效，个人第三方模型配置保持原生行为。供应商密钥和网关主密钥不进入沙盒；更新此能力需重建并导入 DSH 镜像，已有工作台在安排重启后加载新适配。
+企业模型清单为当前工作台自动下发代理凭据，服务端映射到真实的 LiteLLM 受限虚拟 Key，仅能访问本账号、本组织和当前工作台已授权的模型；共享同一平台账号的费用预算。原生 LiteLLM Key 只保存在服务端，沙盒凭据不能直连 LiteLLM 绕过权限及计费归属校验。模型调用仍经控制层核验当前成员和工作台状态，再转给 LiteLLM。暂停、撤权或轮换后旧 Key 失效，个人第三方模型配置保持原生行为。供应商密钥和网关主密钥不进入沙盒。
 
 模型复用 DSH 的 pi-ai 适配器，构建时从固定发行版随包的源码打包模型配置解析器；升级 DSH 时运行上述真实镜像测试。Skill 原始文件按版本下载和校验摘要，安装到独立于个人设置的目录；同名不同版本各有目录。定制 Agent 的作用域只挂载发布时固定的系统 Skill/MCP，普通和个人预设加载当前直接授权目录，个人资源维持原生设置。预设声明只传版本 ID，运行插件从进程环境读取平台连接凭据，不把 bearer 序列化到浏览器。MCP 冷启动允许 75 秒，覆盖平台工具沙盒启动与握手预算。工作台以原生设置保存首个可用网关默认模型，并替换失效的企业默认模型；个人模型、仍可用的默认模型，以及既有会话记录的模型选择都保留。
 

@@ -17,14 +17,15 @@ export async function readCloudDshRelease(directory: string) {
   const descriptor: DshReleaseDescriptor = await manifest.json();
   const bytes = await artifact.bytes();
   if (descriptor?.format !== 1 || Object.keys(descriptor).length !== 5 ||
-      !Number.isSafeInteger(descriptor.bootstrapApi) || descriptor.bootstrapApi < 1 ||
+      descriptor.bootstrapApi !== 1 ||
       typeof descriptor.dshVersion !== "string" || !/^[0-9][a-zA-Z0-9.+-]{0,63}$/.test(descriptor.dshVersion) ||
       descriptor.bytes !== bytes.byteLength || descriptor.sha256 !== createHash("sha256").update(bytes).digest("hex")) {
     throw new Error("Invalid cloud DSH release descriptor or digest");
   }
 
   const tar = gunzipSync(bytes, { maxOutputLength: 264 * 1024 * 1024 });
-  const files = await new Bun.Archive(tar).files(["managed.json"]);
+  const files = await new Bun.Archive(tar).files(["managed.json", "relay.mjs"]);
+  if (!files.get("relay.mjs")?.size) throw new Error("Missing cloud DSH runtime entry");
   const embedded = files.get("managed.json");
   if (!embedded || embedded.size > 64 * 1024) throw new Error("Missing or oversized cloud DSH managed.json");
   const metadata = await embedded.json();

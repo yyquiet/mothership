@@ -123,7 +123,7 @@ export function createCluster(options: {
               : undefined,
           },
           // OpenSandbox requires the command explicitly even when the image defines ENTRYPOINT.
-          sandbox: { image: { uri: image }, entrypoint: ["node", "/opt/mothership/bootstrap.mjs"] },
+          sandbox: { image: { uri: image }, entrypoint: ["node", "--disable-sigusr1", "/opt/mothership/bootstrap.mjs"] },
         }),
       });
       if (!response.ok) {

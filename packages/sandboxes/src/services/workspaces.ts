@@ -71,7 +71,11 @@ export function createWorkspaceService(
   exclusive: ReturnType<typeof createRuntimeLock>,
 ) {
   const { identity, cluster } = deps;
+  function requireRuntime() {
+    if (deps.runtimeAvailable === false) conflict("平台未配置云端工作台运行包，请联系管理员。");
+  }
   function trustImage(w: Workspace) {
+    requireRuntime();
     if (!runtime.images.includes(desired(w).image)) conflict(withdrawnImage);
   }
   /** Keep proof across remote success and a lost local commit; the conditional DELETE can be replayed. */
@@ -296,6 +300,7 @@ export function createWorkspaceService(
     let w = original;
     try {
       protect(w);
+      if (w.operation === "start" || w.operation === "restart") requireRuntime();
       w = await observeExpiry(w);
       if (w.releasedHistory && !w.instanceId && !w.createPending && w.operation === "stop" && expired(w)) {
         // A verified exit completes the expiry stop even if Cluster cannot yet forget its history.
@@ -423,6 +428,7 @@ export function createWorkspaceService(
           return old;
         }
         if (!deps.persistent) conflict("部署尚未验证持久化挂载。");
+        requireRuntime();
         const config = await configuration(input);
         const w = await identity.withActiveAssignee(actor, org, memberId, (tx) =>
           createWorkspaceRepository(tx).assign({
@@ -446,6 +452,7 @@ export function createWorkspaceService(
         const renewLease = input.expiresAt !== undefined || !!w.pendingConfig?.renewLease;
         if (expired(w) && (!renewLease || (input.expiresAt !== undefined && new Date(input.expiresAt) <= new Date())))
           conflict("工作台已到期，请指定新的到期时间。");
+        if (w.state === "ready") requireRuntime();
         const config = await configuration(input, w);
         const row =
           w.state === "ready"

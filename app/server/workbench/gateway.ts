@@ -22,6 +22,7 @@ type Identity = Pick<ReturnType<typeof createIdentityModule>, "actor"> & Partial
 type Workspaces = Pick<ReturnType<typeof createSandboxesModule>["service"], "ownedTarget" | "adminTarget"> &
   Partial<Pick<ReturnType<typeof createSandboxesModule>["service"], "lockWorkbenchTarget" | "ownedConnection">>;
 type Target = NonNullable<Awaited<ReturnType<Workspaces["ownedTarget"]>>>;
+type DshSessionCookie = { instance: string; cookie?: string; expires: number; completion?: string };
 type LocalTarget = { instanceId: string; memberId: string; localBinding: LocalBinding };
 type BrowserSocket = {
   kind: "browser";
@@ -80,7 +81,7 @@ export function createWorkbench(options: {
   const sessions = createWorkbenchSessions();
   const opened = new Set<BrowserSocket>();
   const restarting = new Set<string>();
-  const dshCookies = new Map<string, { instance: string; cookie: string; expires: number }>();
+  const dshCookies = new Map<string, DshSessionCookie>();
   const external = (workspaceId: string) => new URL(`${secure ? "https" : "http"}://${workspaceId}.${domain}${port ? ":" + port : ""}`);
   const activeDevice = (binding: LocalBinding) => {
     const current = local?.connections.current(binding.workspaceId);
@@ -126,8 +127,12 @@ export function createWorkbench(options: {
     return fetch(upstreamUrl(target, path), { headers, method, body: body === undefined ? undefined : JSON.stringify(body),
       redirect: "error", signal: AbortSignal.timeout(timeout) });
   };
-  const clearDshCookies = (instanceId: string) => {
-    for (const [ticket, entry] of dshCookies) if (entry.instance === instanceId) dshCookies.delete(ticket);
+  const clearDshCookies = (instanceId: string, completion?: string) => {
+    // Preparation can still issue old cookies. Invalidate each ticket once more when the operation settles.
+    for (const [ticket, entry] of dshCookies) {
+      if (entry.instance !== instanceId || (completion && completion === entry.completion)) continue;
+      dshCookies.set(ticket, { instance: instanceId, expires: entry.expires, completion });
+    }
   };
   async function updateDsh(request: Request, workspaceId: string, target: Target, verify: () => Promise<boolean>) {
     if (!options.cloudRelease) return dshUpdateError(404, "WORKSPACE_UNAVAILABLE");
@@ -135,7 +140,7 @@ export function createWorkbench(options: {
     if (confirm instanceof Response) return confirm;
     return serveDshUpdate({ workspaceId, instanceId: target.instanceId, release: options.cloudRelease.descriptor, confirm,
       relay: (path, method, timeout, body) => sendRelay(target, path, method, timeout, body),
-      verify, onAccepted: () => clearDshCookies(target.instanceId) });
+      verify, invalidateSessions: completion => clearDshCookies(target.instanceId, completion) });
   }
   async function consoleUpdate(request: Request, organizationId: string, workspaceId: string) {
     if (!options.cloudRelease || !workspaces) return dshUpdateError(404, "WORKSPACE_UNAVAILABLE");
@@ -166,13 +171,14 @@ export function createWorkbench(options: {
     const busy = () => viewerError(409, "DSH 正在重启，请稍候。");
     if (restarting.has(target.instanceId)) return busy();
     restarting.add(target.instanceId);
+    // Include the stop grace period and 45-second startup budget within the browser's 60-second timeout.
+    const deadline = Date.now() + 55_000;
     try {
       const response = await sendRelay(target, "/__mothership/restart", "POST", 15_000);
       if (response.status === 409) return busy();
       if (response.status !== 202) return viewerError(503, "无法重启 DSH，请检查工作台连接。");
       // The sandbox id survives a process restart, but the old native Web login may no longer work.
       clearDshCookies(target.instanceId);
-      const deadline = Date.now() + 30_000;
       do {
         const ready = await sendRelay(target, "/__mothership/ready", "GET", 3000).catch(() => null);
         if (ready?.status === 204) return new Response(null, { status: 204 });
@@ -245,7 +251,12 @@ export function createWorkbench(options: {
   );
   const dshCookie = async (ticket: string, target: Target) => {
     const cached = dshCookies.get(ticket);
-    if (cached?.instance === target.instanceId && cached.expires > Date.now()) return cached.cookie;
+    if (cached?.instance === target.instanceId && cached.cookie && cached.expires > Date.now()) return cached.cookie;
+    for (const [key, value] of dshCookies) if (value.expires <= Date.now()) dshCookies.delete(key);
+    // Replace the entry before awaiting so a late response cannot repopulate an invalidated ticket.
+    const entry: DshSessionCookie = { instance: target.instanceId, expires: target.expiresAt.getTime(),
+      completion: cached?.instance === target.instanceId ? cached.completion : undefined };
+    dshCookies.set(ticket, entry);
     const response = await fetch(upstreamUrl(target, "/__mothership/session"), {
       headers: clusterHeaders(target), method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
     });
@@ -253,8 +264,7 @@ export function createWorkbench(options: {
     const result: unknown = await response.json();
     if (!result || typeof result !== "object" || !("cookie" in result) || typeof result.cookie !== "string" ||
       !/^dsh-auth-[\w-]+=[\w.\-=]+$/.test(result.cookie)) return null;
-    for (const [key, value] of dshCookies) if (value.expires <= Date.now()) dshCookies.delete(key);
-    dshCookies.set(ticket, { instance: target.instanceId, cookie: result.cookie, expires: target.expiresAt.getTime() });
+    entry.cookie = result.cookie;
     return result.cookie;
   };
 
@@ -570,8 +580,9 @@ export function createWorkbench(options: {
             await response.body?.cancel();
             return viewerError(401, "工作台访问已失效。");
           }
+          // Another replica may have applied the update. Discard rejected cookies but never replay a write.
+          if (response.status === 401 && dshCookies.get(key)?.cookie === cookie) dshCookies.delete(key);
           if (request.method === "GET" && response.status === 401) {
-            dshCookies.delete(key);
             cookie = await dshCookie(key, target);
             if (cookie) {
               await response.body?.cancel();

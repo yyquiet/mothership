@@ -19,6 +19,8 @@ export interface SandboxDependencies {
   cpu?: number;
   memoryMb?: number;
   diskGb?: number;
+  /** Disable allocation and replacement while the deployment lacks its cloud runtime. */
+  runtimeAvailable?: boolean;
   persistent: boolean;
 }
 export class WorkspaceError extends Error {

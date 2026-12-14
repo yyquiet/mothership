@@ -87,7 +87,7 @@ try {
     const ports = new Map<string, number>();
     await using transport = await previewTransport(clusterKey, ports);
     await using cleanup = new AsyncDisposableStack();
-    await docker("build", "--label", label, "-t", image, "-f", "packages/dsh-integration/image/Dockerfile", ".");
+    await docker("build", "--target", "probes", "--label", label, "-t", image, "-f", "packages/dsh-integration/image/Dockerfile", ".");
     cleanup.defer(() => docker("image", "rm", image).then(() => {}));
     const apiPort = await port(),
       gatewayPort = await port(),
