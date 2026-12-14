@@ -2,13 +2,13 @@
 
 在一台 Linux 服务器上运行完整的 Mothership。Docker Compose 启动控制台、API、模型网关、数据库和两个沙盒节点。下面假设 HTTPS 反向代理也运行在这台服务器上。控制层运行单实例，MCP 会话保存在进程内。
 
-部署企业包前阅读[控制台扩展的安装与恢复](console-extensions.md)。升级须同时核对 SDK、权限展开、归档和配置密钥，保留可恢复的成套备份。新基线之后的增量迁移包括 [0001_console_extensions.sql](../../app/drizzle/0001_console_extensions.sql) 和 [0002_console_uninstall.sql](../../app/drizzle/0002_console_uninstall.sql)。控制台按钮触发的重启默认关闭。确认单实例能由外部监督进程自动拉起后，再按[重启说明](console-extensions.md#restart)启用。
+部署企业包前阅读[控制台扩展的安装与恢复](console-extensions.md)。升级须同时核对 SDK、权限展开、归档和配置密钥，保留可恢复的成套备份。控制台按钮触发的重启默认关闭。确认单实例能由外部监督进程自动拉起后，再按[重启说明](console-extensions.md#restart)启用。
 
 ## 权限配置与初始化
 
-**首次部署此版本只支持空库。** 控制层的旧迁移 0000 至 0026 已合并为 [0000_baseline.sql](../../app/drizzle/0000_baseline.sql)。旧库的迁移记录与新基线不兼容，直接执行 `bun run db:migrate` 会尝试重复建表。需要保留旧数据的环境请勿直接升级。已按新基线初始化的数据库可重复运行迁移和权限同步，后续无需重新建库。
+首次部署和后续升级时，Compose 的 `migrate` 服务会先运行 `bun run db:migrate`，应用 [app/drizzle/](../../app/drizzle/) 中尚未执行的迁移，再运行 `bun run admin:bootstrap`。两步成功后，控制层才会启动。
 
-编辑 [roles.yaml](../../packages/authorization/config/roles.yaml) 后重新构建并部署控制层，参见[配置示例](../arch/authorization.md)。先执行数据库迁移，再初始化首位管理员和启动服务。迁移、管理员初始化和服务启动都执行可重复的权限同步，使用同一版本的配置。切换版本时停止旧实例，避免不同配置交替同步。
+编辑 [roles.yaml](../../packages/authorization/config/roles.yaml) 后重新构建并部署控制层，参见[配置示例](../arch/authorization.md)。迁移、管理员初始化和服务启动都执行可重复的权限同步，使用同一版本的配置。切换版本时停止旧实例，避免不同配置交替同步。
 
 同步在数据库互斥事务内展开通配符并替换映射，保留稳定角色、绑定与资源授权。角色改名保留原键。保留 `platform_admin`、`admin` 和 `member` 三个内置键及其作用域。删除自定义角色或修改作用域前，先处理绑定和未过期的待接受邀请。配置无效时同步回滚，启动中止。按报错修正配置或恢复上次配置后重新部署。收窄角色权限前核对管理员仍能完成分配和恢复操作。
 
