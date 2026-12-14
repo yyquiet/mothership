@@ -6,6 +6,7 @@ on:
       - packages/local-workbench-launcher/bootstrap/bootstrap.ps1
       - packages/local-workbench-launcher/src/__tests__/windows-bootstrap.ps1
       - packages/local-workbench-launcher/src/__tests__/windows-runtime.mjs
+      - packages/local-workbench-launcher/src/install/node-assets.mjs
       - packages/local-workbench-launcher/src/install/runtime-*.mjs
       - .github/workflows/windows-bootstrap.yml
 
@@ -26,5 +27,14 @@ jobs:
       - name: PowerShell 7
         shell: pwsh
         run: ./packages/local-workbench-launcher/src/__tests__/windows-bootstrap.ps1
+      - name: Read the Node.js version shipped with the launcher
+        id: launcher
+        shell: pwsh
+        run: |
+          node --input-type=module -e "import { nodeVersion } from './packages/local-workbench-launcher/src/install/node-assets.mjs'; console.log('version=' + nodeVersion)" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ steps.launcher.outputs.version }}
+          package-manager-cache: false
       - name: Signed runtime on long Windows paths
         run: node packages/local-workbench-launcher/src/__tests__/windows-runtime.mjs
