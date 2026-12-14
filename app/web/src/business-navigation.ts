@@ -78,6 +78,13 @@ export const entries = {
     description: "发布企业提供的只读资源，管理版本和授权。",
     actions: ["extensionResource.read"],
   },
+  "/scheduler": {
+    label: "调度中心",
+    icon: "SettingOutlined",
+    group: "system", order: 10,
+    description: "管理定时任务与执行记录。",
+    actions: ["scheduler.read"],
+  },
   "/console-extensions": {
     label: "扩展管理",
     icon: "SettingOutlined",
@@ -109,14 +116,14 @@ export const entries = {
   "/workbench": {
     label: "我的工作台",
     icon: "ArrowUpOutlined",
-    group: "work",
+    group: "work", order: 10,
     description: "连接你的专属 Agent 工作空间。",
     actions: [],
   },
   "/model-usage": {
     label: "我的用量",
     icon: "UserOutlined",
-    group: "work",
+    group: "work", order: 20,
     description: "查看你的企业模型额度与跨组织用量。",
     actions: [],
   },

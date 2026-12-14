@@ -45,16 +45,26 @@ export function createGatewayRoutes(identity: PublicationDependencies["identity"
     })
     .patch(path + "/models/:id/organizations", async ({ request, params, body }) => {
       const current = await actor(request, "model.grant");
-      if (Object.keys(body).some(field => !["organizationIds", "userIds", "grantRevision"].includes(field)))
+      if (Object.keys(body).some(field => !["organizationIds", "userIds", "extensionIds", "grantRevision"].includes(field)))
         throw new GatewayError(422, "授权请求只能包含授权范围和授权修订。");
       return service.catalog.update(current, params.id, body);
     }, {
-      params: idParams, body: t.Object({ organizationIds: scope, userIds: t.Optional(users), grantRevision: t.Optional(t.Integer({ minimum: 1 })) }, { additionalProperties: true }),
+      params: idParams, body: t.Object({ organizationIds: scope, userIds: t.Optional(users), extensionIds: t.Optional(t.Array(uuid, { maxItems: 1000 })), grantRevision: t.Optional(t.Integer({ minimum: 1 })) }, { additionalProperties: true }),
     })
     .post(path + "/models/:id/test", async ({ request, params }) => service.catalog.test(await actor(request, "model.test"), params.id), { params: idParams })
     .post(path + "/models/:id/enable", async ({ request, params }) => service.catalog.enable(await actor(request, "model.enable"), params.id), { params: idParams })
     .delete(path + "/models/:id", async ({ request, params }) => service.catalog.remove(await actor(request, "model.delete"), params.id), { params: idParams })
     .get(path + "/quotas", async ({ request }) => service.quotas.list(await actor(request, "budget.read")))
+    .get(path + "/extension-quotas", async ({ request }) => {
+      await actor(request, "budget.read");
+      return service.extensions.list();
+    })
+    .patch(path + "/extension-quotas/:id", async ({ request, params, body }) =>
+      service.extensions.update(await actor(request, "budget.update"), params.id, body), {
+      params: idParams, body: t.Object({ budget: t.Number({ minimum: 0, maximum: 1_000_000_000 }), paused: t.Boolean() }),
+    })
+    .post(path + "/extension-quotas/:id/reset", async ({ request, params }) =>
+      service.extensions.reset(await actor(request, "budget.reset"), params.id), { params: idParams })
     .patch(path + "/quotas/batch", async ({ request, body }) => service.quotas.update(await actor(request, "budget.update"), body.ids, body), {
       body: t.Object({ ids, budget: t.Optional(t.Number({ minimum: 0, maximum: 1_000_000_000 })), paused: t.Optional(t.Boolean()) }),
     })

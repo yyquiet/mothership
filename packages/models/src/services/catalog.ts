@@ -3,7 +3,7 @@ import { isModelTestVerified } from "../../contracts";
 import type { Actor } from "@mothership/identity";
 import type { CreateGatewayModel, GatewayModel, GatewayModelConfig, ModelTestResult } from "../../contracts";
 import type { LiteLlmClient } from "../adapters/gateway";
-import { GatewayError, type GatewayDirectory } from "../gateway-types";
+import { GatewayError, type GatewayDirectory, type GatewayManagement } from "../gateway-types";
 import type { ModelRow, createGatewayRepository } from "../repositories/gateway";
 import { modelSecrets, syncMessage, validMoney } from "./gateway-utils";
 
@@ -12,12 +12,12 @@ export const modelRoute = (row: Pick<ModelRow, "id" | "activeRevision">) => `mot
 export const modelRouteId = (row: Pick<ModelRow, "id" | "activeRevision">) => `${row.id}-r${row.activeRevision}`;
 
 type ModelPatch = Partial<Pick<CreateGatewayModel, "name" | "config" | "apiKey" | "organizationIds" | "userIds">>
-  & { grantRevision?: number; enabled?: boolean };
+  & { extensionIds?: string[]; grantRevision?: number; enabled?: boolean };
 
 /** The HTTP boundary and transaction must enforce the same rights for mixed patches. */
 export function modelActions(input: ModelPatch, create = false) {
   const actions: string[] = [];
-  if (input.organizationIds !== undefined || input.userIds !== undefined) actions.push("model.grant");
+  if (input.organizationIds !== undefined || input.userIds !== undefined || input.extensionIds !== undefined) actions.push("model.grant");
   if (input.enabled !== undefined) actions.push("model.enable");
   if (create) actions.push("model.create");
   else if (!actions.length || input.name !== undefined || input.config !== undefined || input.apiKey !== undefined)
@@ -28,7 +28,7 @@ export function modelActions(input: ModelPatch, create = false) {
 /** Formats only public administration data; neither candidate nor enabled secrets can reach the response. */
 export function publicModel(row: ModelRow): GatewayModel {
   return { id: row.id, name: row.name, alias: row.alias, config: row.config, hasApiKey: !!row.apiKey,
-    enabled: row.enabled, organizationIds: row.organizationIds, userIds: row.userIds, grantRevision: row.grantRevision, revision: row.revision, activeRevision: row.activeRevision,
+    enabled: row.enabled, organizationIds: row.organizationIds, userIds: row.userIds, extensionIds: row.extensionIds ?? [], grantRevision: row.grantRevision, revision: row.revision, activeRevision: row.activeRevision,
     testStatus: row.testedRevision === row.revision && isModelTestVerified(row.config, row.testResult) ? "verified" : row.testResult && !row.testResult.ok ? "failed" : "untested",
     testedAt: row.testResult?.testedAt ?? null, lastError: row.lastError, testResult: row.testResult };
 }
@@ -52,7 +52,7 @@ export function validateModelConfig(config: GatewayModelConfig) {
 
 /** Owns platform model candidates, tests, explicit activation and organization scopes. */
 export function createGatewayCatalog(repository: ReturnType<typeof createGatewayRepository>, client: LiteLlmClient,
-  directory: GatewayDirectory, secrets: ReturnType<typeof modelSecrets>, refresh: () => Promise<void>) {
+  directory: GatewayDirectory, secrets: ReturnType<typeof modelSecrets>, refresh: () => Promise<void>, extensions?: GatewayManagement["extensions"]) {
   const requireModel = async (id: string) => {
     const row = await repository.model(id);
     if (!row || row.deletedAt) throw new GatewayError(404, "模型不存在。");
@@ -74,7 +74,8 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
   const deletionMessage = "模型已从目录移除，网关清理尚未完成，将自动重试。历史用量保留。";
   return {
     requireModel,
-    async list(actor: Actor) { return { configured: true, models: (await repository.models()).map(publicModel), organizations: await directory.organizations(actor) }; },
+    async list(actor: Actor) { return { configured: true, models: (await repository.models()).map(publicModel), organizations: await directory.organizations(actor),
+      extensions: (await extensions?.() ?? []).filter(item => item.installed).map(({ id, key, installed, active }) => ({ id, key, installed, active })) }; },
     async create(actor: Actor, input: CreateGatewayModel) {
       if (!input.name.trim() || !input.apiKey.trim() || /[\r\n\0]/.test(input.apiKey)) throw new GatewayError(422, "请输入模型名称和有效密钥。");
       if (/^(preview|demo)\//i.test(input.alias)) throw new GatewayError(422, "演示模型标识不可用于真实模型接入。");
@@ -89,7 +90,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
       });
     },
     async update(actor: Actor, id: string, input: ModelPatch) {
-      if (input.userIds !== undefined && input.organizationIds === undefined)
+      if ((input.userIds !== undefined || input.extensionIds !== undefined) && input.organizationIds === undefined)
         throw new GatewayError(422, "请同时提交组织和个人授权范围。");
       if (input.organizationIds !== undefined && [input.name, input.config, input.apiKey, input.enabled].some((value) => value !== undefined))
         throw new GatewayError(422, "组织授权必须单独保存。请刷新页面后再编辑模型配置。");
@@ -98,6 +99,9 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
       const ids = input.organizationIds === undefined ? undefined : await scope(actor, input.organizationIds);
       let result = await repository.locked(["model:" + id], async tx => {
         await tx.authorize(actor.userId, modelActions(input));
+        const existing = ids !== undefined ? (await tx.model(id))?.extensionIds : undefined;
+        const requested = [...new Set(input.extensionIds ?? existing)];
+        const available = await tx.extensions(extensions, [...new Set([...requested, ...existing ?? []])]);
         const row = await tx.model(id); if (!row || row.deletedAt) throw new GatewayError(404, "模型不存在。");
         if (input.name !== undefined && !input.name.trim()) throw new GatewayError(422, "模型名称不能为空。");
         if (input.enabled === true) throw new GatewayError(409, "请测试候选配置后显式启用模型。");
@@ -105,7 +109,10 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
         if (input.apiKey && /[\r\n\0]/.test(input.apiKey)) throw new GatewayError(422, "密钥包含无效字符。");
         if (ids !== undefined && row.grantRevision !== input.grantRevision)
           throw new GatewayError(409, "模型授权已更改，请刷新后重新确认。");
-        const grants = ids === undefined ? undefined : { organizationIds: ids, userIds: [...new Set(input.userIds ?? row.userIds)] };
+        if (requested.some(key => !available.some(item => item.id === key && (item.installed || existing?.includes(key)))))
+          throw new GatewayError(422, "请选择已安装且声明模型能力的扩展。");
+        const grants = ids === undefined ? undefined : { organizationIds: ids, userIds: [...new Set(input.userIds ?? row.userIds)],
+          extensionIds: requested };
         const updated = await tx.updateModel(id, { ...(input.name === undefined ? {} : { name: input.name.trim() }),
           ...(input.config ? { config: validateModelConfig(input.config) } : {}), ...(input.apiKey ? { apiKey: secrets.seal(input.apiKey) } : {}),
           ...(grants ? { grantRevision: row.grantRevision + 1 } : {}), ...(input.enabled === false ? { enabled: false } : {}),

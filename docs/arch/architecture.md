@@ -14,6 +14,7 @@ mothership/
 ├── packages/                       # 功能包平铺：@mothership/<name>
 │   ├── api/                        # HTTP 契约、路由分类、OpenAPI 响应与浏览器客户端
 │   ├── console-extensions/         # 可信包安装、激活、导航、卸载与重启协调
+│   ├── scheduler/                  # 单实例调度中心、任务计划与执行记录
 │   ├── console-sdk/                # 企业扩展清单、类型和打包工具
 │   ├── extension-resources/        # 各扩展资源类型的独立管理页、发布与只读工具
 │   ├── identity/                   # 登录、邀请、组织与成员关系
@@ -69,7 +70,8 @@ mothership/
 | 包 | 业务归属 | 外部依赖 |
 | --- | --- | --- |
 | `authorization` | [角色配置与授权](authorization.md)、角色绑定、数据范围及资源 ACL | PostgreSQL |
-| `console-extensions` | 归档确认、版本选择、代次切换、加密配置、恢复、目录和页面加载 | Cordis、身份、授权、存储、SDK、共享品牌和资源契约 |
+| `scheduler` | 调度中心：管理内置模块和控制台扩展的任务、计划覆盖、并发与运行记录；不替代系统必要的后台维护 | 应用传入任务来源和身份服务，单控制层进程执行，PostgreSQL 持久化 |
+| `console-extensions` | 归档确认、版本选择、代次切换、加密配置、按安装隔离的文件存储、恢复、目录和页面加载 | Cordis、身份、授权、存储、SDK、共享品牌和资源契约 |
 | `console-sdk` | 提供离线打包命令、清单检查和前后端类型 | Bun，不依赖平台内部包 |
 | `extension-resources` | 根据生效的工具声明发布资源，核验直接和 Agent 调用 | 统一发布、受控类型读取和 Agent 授权回调 |
 | `identity` | 拥有账号、姓名与密码修改、邀请、组织和成员关系；提供当前组织与角色的可信查询。平台用户管理、组织管理和成员管理都属于此包 | Better Auth、PostgreSQL |
@@ -80,7 +82,7 @@ mothership/
 | `publications` | 拥有资源 ID、不可变发布版本、受众和成功的发布操作记录；功能包负责各自定义校验和授权接入 | PostgreSQL |
 | `models` | 拥有系统级模型目录、供应商配置、组织与个人授权、账号费用预算、受限凭据及聚合用量；密钥加密保存，LiteLLM 执行上游调用与计费 | LiteLLM，通过包内适配 |
 | `knowledge` | 拥有知识库关联、管理页面、维护任务和受控检索；publications 保存平台访问策略，资料及高级配置读取上游 | 独立、可选的 WeKnora 服务，通过包内引擎适配 |
-| `oss` | 提供服务端 `ObjectStore`，负责字节和流读写、大小校验、请求取消及错误分类。调用方生成对象键，负责业务授权、SHA-256 校验和制品回收 | AWS SDK for S3，默认接入 Compose 内置的私有 RustFS |
+| `oss` | 提供服务端 `ObjectStore`，负责字节和流读写、按前缀列举、大小校验、请求取消及错误分类。调用方生成对象键，负责业务授权、SHA-256 校验和制品回收 | AWS SDK for S3，默认接入 Compose 内置的私有 RustFS |
 | `plugins` | 有界检查 npm 风格原生 Bundle、组件投影、受控多源组合、原生 patch、离线依赖和固定企业资源引用，从托管工作台受理投稿，在同一事务内冻结制品和待审版本，逐版审核并通过 publications 原子发布，管理组织与个人授权及启停，按工作台身份和固定企业依赖签发版本策略与受控下载。控制台 `/plugins` 提供平台管理员发布清单和逐版审阅，确认以投稿修订、资源修订和制品摘要为依据 | 接收应用注入的 DSH 镜像兼容数据，浏览器使用公开契约和账号绑定 API |
 | `skills` | 拥有目录/ZIP 导入、原始字节制品、差异与只读预览 | publications 提供系统授权与版本，持久制品目录保存文件 |
 | `mcp` | 拥有在线配置、候选测试、工具快照、代理鉴权与会话回收；上游凭据加密保留在平台 | Streamable HTTP 服务；通过 sandboxes 的通用工具沙盒接口托管 stdio |

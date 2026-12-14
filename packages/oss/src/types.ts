@@ -22,6 +22,8 @@ export interface ObjectStore {
   }): Promise<ObjectHead>;
   read(key: string, signal?: AbortSignal): Promise<{ body: ReadableStream<Uint8Array>; metadata: ObjectHead }>;
   head(key: string, signal?: AbortSignal): Promise<ObjectHead | null>;
+  /** 按前缀逐页读取对象键。调用方提供授权范围，不能传入空前缀。 */
+  list(prefix: string, signal?: AbortSignal): AsyncIterable<string>;
   delete(key: string, signal?: AbortSignal): Promise<void>;
   close(): void;
 }

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { CatalogItem } from "@mothership/console-extensions/contracts";
 import type { ResourceType } from "@mothership/extension-resources/contracts";
-import { contributions, modeDestination, navigationGroups, pageScope, rememberConsolePage,
+import { canManage, contributions, modeDestination, navigationGroups, pageMode, pageScope, rememberConsolePage,
   resolveConsolePage, restoreNavigationPreferences, type ConsoleAccess } from "../console-navigation";
 
 const read = { "extension.read": "all" } as const;
@@ -110,4 +110,25 @@ test("a stale catalog must not reintroduce a generic page or expose replacement 
   expect(pages(differentBoot)).toEqual([]);
   expect(resolveConsolePage(report, differentBoot)).toBe("/workbench");
   expect(resolveConsolePage(standard, differentBoot)).toBe("/workbench");
+});
+
+test("登录工作页按序与内置项混排，恢复书签时重新核对区域和权限", () => {
+  const work: CatalogItem = { ...item, groups: [group], pages: [
+    { ...item.pages[0], area: "work", access: "authenticated", order: 15 },
+    { key: "team", title: "报表", area: "work", access: "organization", requires: [], group: "metrics" },
+  ] };
+  const team = "/extensions/install/team";
+  const access = { permissions: {}, ...contributions({}, [work], []) };
+  expect(navigationGroups(access, "work").flatMap(g => g.pages)).toEqual(["/workbench", standard, "/model-usage", team]);
+  expect(canManage(access)).toBe(false);
+  expect(pageScope(standard, access)).toBe("personal");
+  expect(pageScope(team, access)).toBe("organization");
+  expect(pageMode(team, access)).toBe("work");
+  const saved = rememberConsolePage(restoreNavigationPreferences(null), team, access);
+  expect(saved.openGroups).toContain("work:metrics");
+  expect(modeDestination("work", restoreNavigationPreferences(JSON.stringify(saved)), access)).toBe(team);
+  expect(modeDestination("work", saved, { permissions: {} })).toBe("/workbench");
+  const moved = { permissions: read, ...contributions(read, [item], []) };
+  expect(modeDestination("work", { ...saved, workPage: standard }, moved)).toBe("/workbench");
+  expect(modeDestination("manage", { ...saved, managementPage: standard }, access)).toBe("/workbench");
 });

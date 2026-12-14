@@ -31,6 +31,8 @@
 .header-context, .header-actions { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .header-context { flex: 1; }
 .header-actions { flex: none; }
+.extension-action-label { display: block; max-width: min(240px, 60vw); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.header-actions .extension-action { min-width: 44px; min-height: 44px; }
 .header-context .sidebar-toggle { flex: none; padding-inline: 8px; }
 .header-breadcrumb { display: flex; align-items: center; gap: 12px; color: var(--ms-muted); font-size: 12px; white-space: nowrap; }
 .header-breadcrumb > span { color: var(--ms-border); }

@@ -1,9 +1,9 @@
-import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { Readable } from 'node:stream';
 
 import { ObjectStoreError, type ObjectHead, type ObjectStore, type S3Config } from '../types';
 
-type S3Command = PutObjectCommand | GetObjectCommand | HeadObjectCommand | DeleteObjectCommand;
+type S3Command = PutObjectCommand | GetObjectCommand | HeadObjectCommand | DeleteObjectCommand | ListObjectsV2Command;
 type Transport = {
   send(command: object, options?: { abortSignal?: AbortSignal }): Promise<unknown>;
 };
@@ -199,9 +199,11 @@ export function createS3ObjectStore(config: S3Config, transport?: Transport): Ob
     if (signal?.aborted) throw canceled();
     let result: unknown;
     try {
-      result = client
-        ? await client.send(command, { abortSignal: signal })
-        : await transport!.send(command, { abortSignal: signal });
+      const options = { abortSignal: signal };
+      // 列举命令只有 Prefix，没有单对象命令要求的 Key，需分别推断 SDK 重载。
+      if (!client) result = await transport!.send(command, options);
+      else if (command instanceof ListObjectsV2Command) result = await client.send(command, options);
+      else result = await client.send(command, options);
     } catch (error) {
       throw signal?.aborted ? canceled() : classifyFailure(command, error);
     }
@@ -277,6 +279,32 @@ export function createS3ObjectStore(config: S3Config, transport?: Transport): Ob
         if (error instanceof ObjectStoreError && error.code === 'missing') return null;
         throw error;
       }
+    },
+
+    async *list(prefix, signal) {
+      validateKey(prefix);
+      let token: string | undefined;
+      do {
+        const page = await send(new ListObjectsV2Command({
+          Bucket: config.bucket, Prefix: prefix, ContinuationToken: token,
+        }), signal);
+        const entries = page.Contents ?? [];
+        if (!Array.isArray(entries) || typeof page.IsTruncated !== 'boolean') {
+          throw new ObjectStoreError('unavailable', 'Invalid object listing');
+        }
+        for (const entry of entries) {
+          if (!isRecord(entry) || typeof entry.Key !== 'string' || !entry.Key.startsWith(prefix)) {
+            throw new ObjectStoreError('unavailable', 'Invalid object listing');
+          }
+          yield entry.Key;
+        }
+        if (!page.IsTruncated) return;
+        const next = page.NextContinuationToken;
+        if (typeof next !== 'string' || !next || next === token) {
+          throw new ObjectStoreError('unavailable', 'Invalid object listing cursor');
+        }
+        token = next;
+      } while (token);
     },
 
     async delete(key, signal) {

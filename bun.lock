@@ -33,6 +33,7 @@
         "@mothership/plugins": "workspace:*",
         "@mothership/publications": "workspace:*",
         "@mothership/sandboxes": "workspace:*",
+        "@mothership/scheduler": "workspace:*",
         "@mothership/skills": "workspace:*",
         "@mothership/ui": "workspace:*",
         "@mothership/workbenches": "workspace:*",
@@ -90,9 +91,11 @@
         "@mothership/extension-resources": "workspace:*",
         "@mothership/identity": "workspace:*",
         "@mothership/oss": "workspace:*",
+        "@mothership/scheduler": "workspace:*",
         "@mothership/ui": "workspace:*",
         "drizzle-orm": "0.45.2",
         "elysia": "1.4.28",
+        "eventsource-parser": "3.1.1",
         "zod": "4.6.7",
       },
       "peerDependencies": {
@@ -108,6 +111,7 @@
         "ms-console-pack": "./src/pack.ts",
       },
       "dependencies": {
+        "croner": "11.1.0",
         "fflate": "0.8.2",
         "semver": "7.7.3",
         "zod": "4.6.7",
@@ -222,6 +226,7 @@
         "@mothership/ui": "workspace:*",
         "drizzle-orm": "0.45.2",
         "elysia": "1.4.28",
+        "eventsource-parser": "3.1.1",
       },
       "peerDependencies": {
         "@tanstack/react-query": "^5",
@@ -284,6 +289,22 @@
         "@mothership/authorization": "workspace:*",
         "@mothership/identity": "workspace:*",
         "@mothership/ui": "workspace:*",
+        "drizzle-orm": "0.45.2",
+        "elysia": "1.4.28",
+        "zod": "4.6.7",
+      },
+      "peerDependencies": {
+        "@tanstack/react-query": "^5",
+        "antd": "^6",
+        "react": "^19",
+      },
+    },
+    "packages/scheduler": {
+      "name": "@mothership/scheduler",
+      "dependencies": {
+        "@mothership/authorization": "workspace:*",
+        "@mothership/ui": "workspace:*",
+        "croner": "11.1.0",
         "drizzle-orm": "0.45.2",
         "elysia": "1.4.28",
         "zod": "4.6.7",
@@ -523,6 +544,8 @@
     "@mothership/publications": ["@mothership/publications@workspace:packages/publications"],
 
     "@mothership/sandboxes": ["@mothership/sandboxes@workspace:packages/sandboxes"],
+
+    "@mothership/scheduler": ["@mothership/scheduler@workspace:packages/scheduler"],
 
     "@mothership/skills": ["@mothership/skills@workspace:packages/skills"],
 
@@ -845,6 +868,8 @@
     "cookie-signature": ["cookie-signature@1.2.2", "https://registry.npmmirror.com/cookie-signature/-/cookie-signature-1.2.2.tgz", {}, "sha512-D76uU73ulSXrD1UXF4KE2TMxVVwhsnCgfAyTg9k8P6KGZjlXKrOLe4dJQKI3Bxi5wjesZoFXJWElNWBjPZMbhg=="],
 
     "cors": ["cors@2.8.6", "https://registry.npmmirror.com/cors/-/cors-2.8.6.tgz", { "dependencies": { "object-assign": "^4", "vary": "^1" } }, "sha512-tJtZBBHA6vjIAaF6EnIaq6laBBP9aq/Y3ouVJjEfoHbRBcHBAHYcMh/w8LDrk2PvIMMq8gmopa5D4V8RmbrxGw=="],
+
+    "croner": ["croner@11.1.0", "", {}, "sha512-M22AqGQpnUb35pzV2lu0VNH4M0DzUrcqzkI71K8u6OtbVmkIWH4Jkb+2jwqi1kAooaNezm5AbErJizspj6k4qw=="],
 
     "cross-spawn": ["cross-spawn@7.0.6", "https://registry.npmmirror.com/cross-spawn/-/cross-spawn-7.0.6.tgz", { "dependencies": { "path-key": "^3.1.0", "shebang-command": "^2.0.0", "which": "^2.0.1" } }, "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA=="],
 

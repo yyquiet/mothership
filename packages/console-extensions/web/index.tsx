@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Alert, App, Badge, Button, Empty, Input, Modal, Select, Space, Spin, Switch, Tabs, Tag, Typography } from "antd";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ApiOutlined,
   ApartmentOutlined,
@@ -11,24 +11,25 @@ import {
   usePermissions,
   type BrowserApi,
 } from "@mothership/ui";
-import type { Candidate, Installation, Summary } from "../contracts";
+import { slotDefinitions, type Candidate, type Installation, type SelectionResult, type Summary } from "../contracts";
 import { BuiltinRow, builtinName } from "./builtins";
 import { ExtensionDetails, Impact, Review, type Change } from "./details";
-import { intent, manifestOf, path, version } from "./management";
+import { intent, manifestOf, path, publishCatalogChange, restartRequiredChange, version } from "./management";
 import { useRestart } from "./restart";
 import "./style.css";
-export { ExtensionView, useCatalog, extensionPath, extensionTabs } from "./loader";
+export { ExtensionView, useCatalog, extensionPath, extensionSlots } from "./loader";
 
 function Contributions({ item }: { item: Installation }) {
   const m = manifestOf(item);
   if (!m) return null;
   const names = [
     m.directory && "企业目录",
+    m.schedules && `定时任务 · ${m.schedules.length}`,
     m.knowledgePolicy && "知识库权限",
     m.appearance && "控制台与 DSH 外观",
     ...m.resources.map((r) => r.title),
     ...m.pages.filter((p) => !m.resources.some((r) => r.pageKey === p.key)).map((p) => p.title),
-    ...m.slots.map((s) => "知识库 · " + s.title),
+    ...m.slots.map((s) => slotDefinitions[s.at].title + " · " + s.title),
   ].filter(Boolean);
   return (
     <div className="console-ext-tags">
@@ -70,7 +71,7 @@ function Uninstall({
       onOk={() => remove.mutate()}
     >
       <Space orientation="vertical">
-        <p>将移除各版本安装包，不能再直接启用或回退。配置、资源版本、授权和审计记录会保留。恢复时需重新上传可信安装包。</p>
+        <p>将移除各版本安装包，不能再直接启用或回退。业务文件、配置、资源版本和审计记录会保留。模型授权将撤销，扩展预算将清零。</p>
         <Impact item={item} />
         {remove.error && <Alert type="error" showIcon title={remove.error.message} />}
       </Space>
@@ -78,17 +79,36 @@ function Uninstall({
   );
 }
 
+/** Keep the uninstalled filter in the page URL so refreshing after uninstall does not hide retained records. */
+function initialArchived() {
+  return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("status") === "removed";
+}
+function rememberArchived(value: boolean) {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (value) url.searchParams.set("status", "removed");
+  else url.searchParams.delete("status");
+  window.history.replaceState(window.history.state, "", url.pathname + (url.search || "") + url.hash);
+}
+
 /** Review an immutable upload or a specific historical digest against the state the admin saw. */
-export function ConsoleExtensionsPage({ api, userId }: { api: BrowserApi; userId: string }) {
+export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
+  api: BrowserApi; userId: string; models?: (id: string) => React.ReactNode; openSchedules?: (installation: string) => void;
+}) {
   const permissions = usePermissions(),
     { message } = App.useApp();
   const input = useRef<HTMLInputElement>(null);
+  const client = useQueryClient();
   const [change, setChange] = useState<Change>();
   const [uninstall, remove] = useState<Installation>();
   const [detail, view] = useState<string>();
-  const [archived, archive] = useState(false),
-    [tab, chooseTab] = useState("enterprise"),
-    [query, search] = useState("");
+  const [archived, setArchived] = useState(initialArchived);
+  const archive = (value: boolean) => {
+    setArchived(value);
+    rememberArchived(value);
+  };
+  const [tab, chooseTab] = useState("enterprise");
+  const [query, search] = useState("");
   const [installKey, target] = useState<string>();
   const summary = useQuery({
     queryKey: [path],
@@ -124,20 +144,25 @@ export function ConsoleExtensionsPage({ api, userId }: { api: BrowserApi; userId
         form.set("digest", candidate.digest);
         form.set("revision", String(revision));
         form.set("configRevision", String(configRevision));
-        await api(path + "/packages", "POST", form);
+        return api<SelectionResult>(path + "/packages", "POST", form);
       } else if (current)
-        await api(path + "/" + current.key + "/selection", "PUT", {
+        return api<SelectionResult>(path + "/" + current.key + "/selection", "PUT", {
           digest: candidate?.digest ?? null,
           revision,
           configRevision,
         });
+      return undefined;
     },
-    onSuccess: async (_, c) => {
+    onSuccess: async (result, c) => {
       setChange(undefined);
       archive(false);
       chooseTab("enterprise");
       search("");
-      void message.success(c.undo ? "已撤销待生效变更" : "已保存，请重启控制台使变更生效。");
+      if (result?.failure) void message.warning(`已保存，但新版本未生效：${result.failure}`);
+      else if (result?.applied) void message.success("已保存并生效，无需重启控制台。");
+      else void message.success(c.undo ? "已撤销待生效变更" : "已保存，请重启控制台使变更生效。");
+      publishCatalogChange();
+      await client.invalidateQueries({ queryKey: ["extension-catalog"] });
       await summary.refetch();
     },
   });
@@ -160,7 +185,7 @@ export function ConsoleExtensionsPage({ api, userId }: { api: BrowserApi; userId
   const built = tab === "builtin";
   const q = query.trim().toLowerCase();
   const installed = data?.items.filter((i) => !i.uninstalled) ?? [];
-  const pending = installed.filter((i) => i.desired !== i.running && !i.failure);
+  const pending = installed.filter((i) => i.desired !== i.running && !i.failure && restartRequiredChange(i));
   const rows =
     data?.items.filter(
       (i) =>
@@ -181,7 +206,7 @@ export function ConsoleExtensionsPage({ api, userId }: { api: BrowserApi; userId
     <section className="ms-page">
       <PageHeader
         title="扩展管理"
-        description="管理企业扩展和内置功能。安装、切换版本及启停在重启后生效。"
+        description="管理企业扩展和内置功能。符合条件的扩展可即时启停和切换版本，其余变更在重启后生效。"
         extra={
           <Space wrap>
             {restart.button}
@@ -358,7 +383,7 @@ export function ConsoleExtensionsPage({ api, userId }: { api: BrowserApi; userId
           <Typography.Text type="secondary">宿主 SDK {data.sdkVersion}　·　企业扩展安装包为 ZIP，最大 64 MiB</Typography.Text>
         </>
       )}
-      {selected && <ExtensionDetails item={selected} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}
+      {selected && <ExtensionDetails item={selected} openSchedules={openSchedules} models={models?.(selected.id)} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}
       {uninstall && (
         <Uninstall
           item={uninstall}
@@ -369,7 +394,7 @@ export function ConsoleExtensionsPage({ api, userId }: { api: BrowserApi; userId
             archive(true);
             void summary.refetch();
             if (incomplete) void message.warning("已停用加载，安装包清理未完成，请重试清理。");
-            else void message.success("已卸载，配置和资源数据已保留。");
+            else void message.success("已卸载，业务文件、配置和资源数据已保留。");
           }}
         />
       )}

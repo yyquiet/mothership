@@ -1,16 +1,55 @@
+/** 仅支持纯文本；模型 UUID 由管理员授权，身份、路由与费用归属由宿主决定。 */
+export interface ChatInput {
+  modelId: string;
+  messages: { role: "system" | "user" | "assistant"; content: string }[];
+}
+
+/** 相对路径限定在当前安装实例。跨版本共享，文件格式和访问范围由扩展维护。 */
+export interface ExtensionStorage {
+  /** 按 UTF-8 读取；文件不存在时返回 null。 */
+  read(path: string): Promise<string | null>;
+  readBytes(path: string): Promise<Uint8Array | null>;
+  exists(path: string): Promise<boolean>;
+  /** 递归列出目录内相对于安装根的文件路径；省略目录表示整个空间。 */
+  list(directory?: string): Promise<string[]>;
+  /** 写入或覆盖，单文件不超过 16 MiB。GET 操作不能写入或删除。 */
+  write(path: string, data: string | Uint8Array): Promise<void>;
+  delete(path: string): Promise<void>;
+}
+
 /** Per-call capabilities. Secrets never enter the public configuration projection. */
 export interface Invocation {
-  actor: { userId: string };
+  /** 仅组织操作携带服务端核实的组织、成员及加入代次，不能从 input 推断身份。 */
+  actor: { userId: string; organizationId?: string; memberId?: string; generation?: string };
   input: Record<string, string | number | boolean>;
   signal: AbortSignal;
+  /** 仅对声明 storage 的服务端操作开放，操作结束后失效。 */
+  storage?: ExtensionStorage;
+  /** 仅声明 models 的 POST 操作和定时任务可用，生命周期与本次操作一致。 */
+  models?: {
+    chat(input: ChatInput): Promise<{ content: string }>;
+    /** 文本增量，不含上游协议、推理过程、密钥或计费元数据。 */
+    stream(input: ChatInput): AsyncIterable<{ content: string }>;
+  };
+  /** 仅平台操作可读取安装配置和密钥，只有 PUT 可以写入。 */
   config: {
     read(): { revision: number; values: Record<string, string>; configured: string[] };
     update(expectedRevision: number, patch: Record<string, string>): Promise<number>;
   };
   secrets: { get(key: string): string | undefined };
 }
+/** 后台任务没有用户身份，手动触发者只记入平台审计。返回前须等待全部业务操作，并响应取消。 */
+export interface ScheduleInvocation extends Pick<Invocation, "models" | "storage" | "secrets" | "signal"> {
+  installationId: string;
+  scheduleKey: string;
+  runId: string;
+  trigger: "scheduled" | "manual";
+  scheduledAt: string;
+  config: Pick<Invocation["config"], "read">;
+}
 /** Only declared handlers and tools may be returned by activate. */
 export interface Contribution {
+  schedules?: Record<string, (request: ScheduleInvocation) => void | Promise<void>>;
   handlers?: Record<string, (request: Invocation) => unknown>;
   resources?: Record<
     string,

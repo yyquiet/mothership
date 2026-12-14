@@ -1,24 +1,28 @@
+import { SchedulerPage } from "@mothership/scheduler/web";
 import { AgentsPage } from "@mothership/agents/web";
 import { McpPage } from "@mothership/mcp/web";
 import { SkillsPage } from "@mothership/skills/web";
 import { PluginsPage } from "@mothership/plugins/web";
-import { ModelsPage, MyModelUsagePage } from "@mothership/models/web";
+import { ExtensionModelSummary, ModelsPage, MyModelUsagePage } from "@mothership/models/web";
 import { KnowledgePage } from "@mothership/knowledge/web";
 import { Alert, Button, Empty, Space } from "antd";
 import { EnterpriseDirectories, MembersPage, UserManagementPage, type Organization } from "@mothership/identity/web";
 import { RuntimePage, SandboxesPage } from "@mothership/sandboxes/web";
-import { ConsoleExtensionsPage, ExtensionView, extensionTabs, type useCatalog } from "@mothership/console-extensions/web";
+import { ConsoleExtensionsPage, ExtensionView, extensionSlots, type useCatalog } from "@mothership/console-extensions/web";
 import { ExtensionResourcesPage } from "@mothership/extension-resources/web";
 import type { BrowserApi } from "@mothership/ui";
 import type { AccountActor } from "./account-identity";
 import { Workbench } from "./workbench";
 import { basePage, type BasePage, type ConsoleAccess, type Page } from "./console-navigation";
+import { navigationIcon } from "./console-sidebar";
 
 interface PlatformProps {
   api: BrowserApi;
   actor: AccountActor;
   organizations: Organization[];
   path: Page;
+  schedulerOwner?: string;
+  openSchedules?: (installation: string) => void;
   dynamic: NonNullable<ConsoleAccess["dynamic"]>;
   onPage: (page: Page) => void;
   catalog: ReturnType<typeof useCatalog>;
@@ -44,10 +48,19 @@ export const businessPages = {
   "/mcp": ({ api }) => <McpPage api={api} />,
   "/agents": ({ api }) => <AgentsPage api={api} />,
   "/plugins": ({ api }) => <PluginsPage api={api} />,
-  "/knowledge": ({ api, catalog }) => <KnowledgePage api={api} detailTabs={(id) => extensionTabs(api, catalog.items, id)} />,
+  "/knowledge": ({ api, catalog }) => (
+    <KnowledgePage api={api} detailTabs={knowledgeId =>
+      extensionSlots(api, catalog.items, "knowledge.detail.tabs", { knowledgeId }).map(({ key, label, icon, children }) => ({
+        key, label, children, destroyOnHidden: true,
+        icon: icon && <span aria-hidden="true">{navigationIcon(icon)}</span>,
+      }))
+    } />
+  ),
   "/enterprise-directories": ({ api }) => <EnterpriseDirectories api={api} />,
   "/extension-resources": extensionPage,
-  "/console-extensions": ({ api, actor }) => <ConsoleExtensionsPage api={api} userId={actor.userId} />,
+  "/scheduler": ({ api, schedulerOwner }) => <SchedulerPage api={api} initialOwner={schedulerOwner} key={schedulerOwner} />,
+  "/console-extensions": ({ api, actor, openSchedules }) => <ConsoleExtensionsPage api={api} userId={actor.userId} openSchedules={openSchedules}
+    models={id => <ExtensionModelSummary api={api} id={id}/>} />,
   "/extensions": extensionPage,
 } satisfies Record<Exclude<BasePage, "/organizations" | "/" | "/members" | "/workbench">, (props: PlatformProps) => React.ReactNode>;
 

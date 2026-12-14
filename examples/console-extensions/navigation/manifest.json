@@ -1,15 +1,23 @@
 {
   "format": 1,
   "key": "acme-observability",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "sdk": "^1.1.0",
-  "requires": ["pages"],
+  "requires": ["pages", "groups", "header.actions", "account.menu"],
   "groups": [
+    { "key": "tools", "title": "常用工具", "icon": "AppstoreOutlined", "order": 30 },
     { "key": "observability", "title": "可观测性", "icon": "LineChartOutlined", "order": 300 }
   ],
   "pages": [
+    { "key": "shortcuts", "title": "快捷操作", "area": "work", "access": "authenticated", "group": "tools", "icon": "ReadOutlined" },
+    { "key": "team", "title": "团队入口", "area": "work", "access": "organization", "order": 40 },
+    { "key": "settings", "title": "团队设置说明", "area": "manage", "access": "organizationAdmin", "group": "organization" },
     { "key": "overview", "title": "运行概览", "group": "observability", "order": 10 },
     { "key": "audit", "title": "审计日志", "group": null, "order": 350 },
     { "key": "sources", "title": "数据源", "group": "resources" }
+  ],
+  "slots": [
+    { "key": "help", "title": "导航帮助", "at": "header.actions", "access": "authenticated", "icon": "ReadOutlined" },
+    { "key": "profile", "title": "账号帮助", "at": "account.menu", "access": "authenticated", "icon": "UserOutlined" }
   ]
 }

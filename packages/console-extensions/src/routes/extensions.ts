@@ -5,10 +5,11 @@ import { maxBytes } from "@mothership/console-sdk";
 import { management } from "../services/management";
 import { inspect } from "../services/archive";
 import type { createRuntime } from "../services/runtime";
-import { ExtensionError, type Dependencies } from "../types";
+import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
 
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
 const revisionSchema = z.int().nonnegative();
+const organization = z.uuid();
 const selection = z.strictObject({ digest: sha.nullable(), revision: revisionSchema, configRevision: revisionSchema.optional() });
 /** Control plane management and versioned plugin calls use the same identity boundary. */
 export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof createRuntime>) {
@@ -18,6 +19,15 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     if (request.method !== "GET" && request.headers.get("origin") !== deps.origin) throw new ExtensionError(403, "来源无效");
     if (manage && !can(user, "extension.manage")) throw new ExtensionError(403, "无扩展管理权限");
     return user;
+  }
+  async function principal(request: Request): Promise<ExtensionActor> {
+    const user = await actor(request);
+    const ids = new URL(request.url).searchParams.getAll("organizationId");
+    if (!ids.length) return user;
+    if (ids.length !== 1 || !organization.safeParse(ids[0]).success) throw new ExtensionError(422, "组织标识无效");
+    if (!runtime.hasOrganizationEntries()) return user;
+    const member = await deps.identity.membership(ids[0], user.userId);
+    return member ? { ...user, member } : user;
   }
   const manage = management(deps, runtime.repo);
   const path = "/api/v1/extensions/:id/operations/:operation";
@@ -29,7 +39,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
       if (error instanceof ExtensionError) return status(error.status, { error: error.message });
     })
     .get("/api/console-extensions/appearance", () => runtime.appearance())
-    .get("/api/console-extensions/catalog", async ({ request }) => runtime.catalog(await actor(request)))
+    .get("/api/console-extensions/catalog", async ({ request }) => runtime.catalog(await principal(request)))
     .get("/api/console-extensions/directory-status", async ({ request }) => {
       await actor(request, true);
       return { hasDirectory: await runtime.hasDirectory() };
@@ -45,7 +55,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
       if (!result.success || !z.uuid().safeParse(params.id).success) throw new ExtensionError(422, "无效的卸载请求");
       return manage.write(async () => {
         await manage.checkImpact(user, params.id);
-        return runtime.repo.uninstall(params.id, result.data.revision, user.userId);
+        return runtime.uninstall(params.id, result.data.revision, user.userId);
       });
     })
     .post(
@@ -70,7 +80,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
         return manage.write(async () => {
           const old = (await runtime.repo.all()).find((row) => row.key === candidate.manifest.key);
           if (old?.running && old.running !== digest) await manage.checkImpact(user, old.id);
-          return runtime.repo.select(
+          return runtime.select(
             candidate.manifest.key,
             digest,
             Number(revision),
@@ -78,6 +88,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
             { ...candidate, bytes },
             configRevision === undefined ? undefined : Number(configRevision),
           );
+
         });
       },
       { parse: "formdata" },
@@ -89,7 +100,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
       return manage.write(async () => {
         const current = (await runtime.repo.all()).find((entry) => entry.key === params.key);
         if (current && current.running !== result.data.digest) await manage.checkImpact(user, current.id);
-        return runtime.repo.select(
+        return runtime.select(
           params.key,
           result.data.digest,
           result.data.revision,
@@ -97,13 +108,22 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
           undefined,
           result.data.configRevision,
         );
+
       });
     })
     .get("/api/v1/extensions/:id/assets/:digest", async ({ request, params }) =>
-      runtime.asset(await actor(request), params.id, params.digest),
+      runtime.asset(await principal(request), params.id, params.digest),
     )
-    .get(path, async ({ request, params }) => runtime.call(await actor(request), request, params.id, params.operation, {}))
+    .get(path, async ({ request, params }) => runtime.call(await principal(request), request, params.id, params.operation, {}))
+    .post(path, async ({ request, params, body }) =>
+      manage.write(async () => runtime.call(await principal(request), request, params.id, params.operation, body)),
+    )
+    .post(`${path}/stream`, async ({ request, params, body }) =>
+      runtime.call(await principal(request), request, params.id, params.operation, body, {
+        principal: () => principal(request), track: manage.trackStream,
+      }),
+    )
     .put(path, async ({ request, params, body }) =>
-      manage.write(async () => runtime.call(await actor(request), request, params.id, params.operation, body)),
+      manage.write(async () => runtime.call(await principal(request), request, params.id, params.operation, body)),
     );
 }

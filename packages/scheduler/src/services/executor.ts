@@ -1,0 +1,97 @@
+import type { Run, Source, Trigger } from "../../contracts";
+import type { Repository } from "../repositories/schedules";
+
+export interface Execution {
+  runId: string;
+  trigger: Trigger;
+  scheduledAt: string;
+  signal: AbortSignal;
+}
+/** 内置模块用稳定模块键作为 ownerId；外置扩展用安装 ID，不能用版本号代替。 */
+export interface Provider {
+  source: Source;
+  ownerId: string;
+  owner: string;
+  version: string;
+  reinstall?: string | null;
+  tasks: {
+    key: string; title: string; cron: string; enabled?: boolean; timeoutSeconds?: number;
+    execute(context: Execution): Promise<void> | void;
+  }[];
+}
+export class SchedulerError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+type Slot = {
+  run: Run;
+  controller: AbortController;
+  done: Promise<void>;
+  cancelling?: Promise<void>;
+  outcome?: "timeout" | "cancelled";
+  settled: boolean;
+};
+
+/** 先占槽再等待数据库。取消只撤销能力，不提前释放槽，防止未响应取消的处理器重入。 */
+export function executor(repo: Repository) {
+  const slots = new Map<string, Slot>();
+  let closed = false;
+  function cancel(slot: Slot, outcome: "timeout" | "cancelled") {
+    if (slot.settled || slot.outcome) return;
+    slot.outcome = outcome;
+    slot.controller.abort();
+    slot.cancelling = repo.finish(slot.run.id, "cancelling", outcome === "timeout" ? "已超时，等待退出" : "等待退出", null)
+      .catch(() => console.warn("调度取消状态保存失败"));
+  }
+  async function execute(slot: Slot, seconds: number, handler: Provider["tasks"][number]["execute"]) {
+    const { run, controller } = slot;
+    const timer = setTimeout(() => cancel(slot, "timeout"), seconds * 1000);
+    let failed = false;
+    try {
+      controller.signal.throwIfAborted();
+      await handler({ runId: run.id, trigger: run.trigger, scheduledAt: run.scheduledAt, signal: controller.signal });
+    } catch {
+      failed = true;
+    } finally {
+      clearTimeout(timer);
+      slot.settled = true;
+      controller.abort();
+    }
+    await slot.cancelling;
+    const status = slot.outcome ?? (failed ? "failed" : "success");
+    const reason = { failed: "任务执行失败，请检查配置与授权", timeout: "超过执行时限", cancelled: "已取消", success: null };
+    await repo.finish(run.id, status, reason[status], new Date().toISOString());
+  }
+  return {
+    active(id: string) {
+      const slot = slots.get(id);
+      return slot ? { id: slot.run.id, status: slot.outcome ? "cancelling" as const : "running" as const } : null;
+    },
+    async launch(run: Run, seconds: number, handler: Provider["tasks"][number]["execute"]) {
+      if (closed) throw new SchedulerError(409, "调度中心正在关闭");
+      if (slots.has(run.taskId) || slots.size >= 4) {
+        const reason = slots.has(run.taskId) ? "同一任务正在执行" : "并发任务已达上限";
+        if (run.trigger === "manual") throw new SchedulerError(409, reason);
+        await repo.insert({ ...run, startedAt: null, finishedAt: new Date().toISOString(), status: "skipped", reason });
+        return;
+      }
+      const saved = repo.insert(run);
+      const slot: Slot = { run, controller: new AbortController(), settled: false, done: saved };
+      slots.set(run.taskId, slot);
+      slot.done = saved.then(() => execute(slot, seconds, handler))
+        .catch(() => console.warn("调度记录保存失败，运行 ID：%s", run.id))
+        .finally(() => slots.delete(run.taskId));
+      await saved;
+      return { id: run.id };
+    },
+    stop(id: string, runId?: string) {
+      const slot = slots.get(id);
+      if (runId && (!slot || slot.run.id !== runId || slot.settled)) throw new SchedulerError(409, "本次运行已结束，请刷新");
+      if (slot) cancel(slot, "cancelled");
+    },
+    async close() {
+      closed = true;
+      for (const slot of slots.values()) cancel(slot, "cancelled");
+      await Promise.all([...slots.values()].map(slot => slot.done));
+    },
+  };
+}

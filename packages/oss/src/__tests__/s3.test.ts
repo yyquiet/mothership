@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import { GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from '@aws-sdk/client-s3';
 import { Readable } from 'node:stream';
 
 import { createS3ObjectStore, ObjectStoreError } from '../index';
@@ -325,4 +325,31 @@ test('sanitizes SDK errors raised after the response headers', async () => {
   expect(error).toMatchObject({ code: 'unavailable' });
   for (const secret of sourceError.message.split(' ')) expect(String(error)).not.toContain(secret);
   expect(error).not.toHaveProperty('cause');
+});
+
+test('按原前缀翻页，空目录不返回其他对象', async () => {
+  const prefix = 'data/id/docs/';
+  const store = createS3ObjectStore(config, {
+    async send(command) {
+      if (!(command instanceof ListObjectsV2Command)) throw Error('unexpected command');
+      const { Prefix, ContinuationToken } = command.input;
+      const page = { $metadata: { httpStatusCode: 200 }, IsTruncated: false };
+      if (Prefix === 'empty/') return page;
+      expect(Prefix).toBe(prefix);
+      if (ContinuationToken === 'next') return { ...page, Contents: [{ Key: prefix + 'b.md' }] };
+      return { ...page, IsTruncated: true, NextContinuationToken: 'next', Contents: [{ Key: prefix + '指南.md' }] };
+    },
+  });
+  expect(await Array.fromAsync(store.list(prefix))).toEqual([prefix + '指南.md', prefix + 'b.md']);
+  expect(await Array.fromAsync(store.list('empty/'))).toEqual([]);
+  await expect(Array.fromAsync(store.list(''))).rejects.toMatchObject({ code: 'invalid' });
+});
+
+test('拒绝跨前缀返回和截断后缺失的游标', async () => {
+  for (const page of [{ IsTruncated: false, Contents: [{ Key: 'data/other/private' }] }, { IsTruncated: true }]) {
+    const store = createS3ObjectStore(config, {
+      async send() { return { $metadata: { httpStatusCode: 200 }, ...page }; },
+    });
+    await expect(Array.fromAsync(store.list('data/id/'))).rejects.toMatchObject({ code: 'unavailable' });
+  }
 });

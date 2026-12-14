@@ -20,7 +20,7 @@ test.skipIf(!url)(
     async function boot(automatic: boolean) {
       const mod = createConsoleExtensions({
         db: isolated.db,
-        identity: { actor: async () => actor },
+        identity: { actor: async () => actor, membership: async () => null },
         secret: crypto.randomUUID(),
         objectStore: null,
         origin,

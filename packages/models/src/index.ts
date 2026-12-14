@@ -10,5 +10,5 @@ export type { ModelDefinition, ModelGateway } from "./definition";
 export function createModelsModule(deps: PublicationDependencies & { access: ResourceAccess; gateway: ModelGateway | null; management: GatewayManagement }) {
   const service = createManagedModelService(deps);
   return { plugin: createGatewayRoutes(deps.identity, deps.access, service), current: service.current, visible: service.visible, published: service.published,
-    runtime: service.runtime.issue, reconcile: service.reconcile, personalUsage: service.personalUsage, workspaceCatalog: service.workspaceCatalog };
+    extensions: service.extensions, runtime: service.runtime.issue, reconcile: service.reconcile, personalUsage: service.personalUsage, workspaceCatalog: service.workspaceCatalog };
 }

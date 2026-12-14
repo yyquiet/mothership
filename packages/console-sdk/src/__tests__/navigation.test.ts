@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { pack, unpack, validateGroupSet } from "../index";
+import { pack, unpack, validateGroupSet, type Manifest } from "../index";
 
 const base = { format: 1, key: "demo", version: "1.0.0", sdk: "^1.1.0" };
 const page = { key: "reports", title: "报表" };
@@ -36,4 +36,33 @@ test("custom views must bind to a single local resource", () => {
   expect(() => bind(["no"])).toThrow("导航");
   expect(() => bind(["reports", "reports"])).toThrow("导航");
   expect(unpack(bind(["reports"])).manifest.resources[0]?.pageKey).toBe("reports");
+});
+
+test("旧版清单不变，新入口不允许降级配置写入或替换资源页的权限", () => {
+  const legacy = check({ sdk: "1.1.0", groups: [group] });
+  expect(legacy.pages[0]).toEqual({ ...page, requires: [] });
+  const work = { ...page, area: "work", access: "authenticated" };
+  expect(check({ groups: [group], pages: [{ ...work, group: group.key }] }).pages[0].area).toBe("work");
+  expect(() => check({ sdk: "1.0.0", pages: [work] })).toThrow("SDK");
+  expect(() => check({ pages: [{ ...work, group: "resources" }] })).toThrow("导航");
+  expect(() => check({ slots: [{ ...page, at: "unknown" }] })).toThrow();
+  for (const access of ["authenticated", "organization", "organizationAdmin"]) {
+    expect(() => pack({ ...base, operations: [{ key: "save", access, method: "PUT", output: {} }] },
+      "export function activate(){}")).toThrow("PUT");
+    expect(() => pack({ ...base, pages: [{ ...page, access }], resources: [{ ...resource, pageKey: page.key }] },
+      "export function activate(){}", web)).toThrow("导航");
+  }
+});
+
+test("挂载点共用顺序、图标、受众与附加权限，不能通过清单伪造上下文", () => {
+  for (const at of ["knowledge.detail.tabs", "header.actions", "account.menu"] as const) {
+    const slot: Manifest["slots"][number] = {
+      ...page, at, order: 0, icon: "ReadOutlined", access: "organization", requires: ["member.read"],
+    };
+    expect(check({ slots: [slot] }).slots).toEqual([slot]);
+    for (const invalid of [{ order: 0.5 }, { icon: "external" }, { access: "guest" }, { knowledgeId: "other" }])
+      expect(() => check({ slots: [{ ...slot, ...invalid }] })).toThrow();
+    for (const field of [{ order: 0 }, { icon: slot.icon }, { access: slot.access }])
+      expect(() => check({ sdk: "1.0.0", slots: [{ ...page, at, ...field }] })).toThrow("SDK");
+  }
 });

@@ -9,9 +9,10 @@ import type { RequestApi } from "./api";
 type AccountSession = { id: string; userId: string; name: string; email: string; active: boolean };
 
 /** Manages the browser's retained identities using only public session IDs and account metadata. */
-export function AccountMenu({ actor, api, mobile, onChanged, onPrepare, onSettings }: {
+export function AccountMenu({ actor, api, mobile, onChanged, onPrepare, onSettings, actions }: {
   actor: AccountActor; api: RequestApi; onChanged: () => Promise<void>; onPrepare: () => void;
   mobile: boolean; onSettings: (kind: "name" | "password") => void;
+  actions: NonNullable<MenuProps["items"]>;
 }) {
   const { message, modal } = App.useApp();
   const { requestLeave } = usePageLeaveGuard();
@@ -63,6 +64,7 @@ export function AccountMenu({ actor, api, mobile, onChanged, onPrepare, onSettin
       disabled: working || sessions.isPending || sessions.isError || (sessions.data?.length ?? 0) >= 5 },
     { key: "settings", label: "设置", icon: <SettingOutlined/>, disabled: working,
       ...(mobile ? { extra: <RightOutlined/>, "aria-haspopup": true } : { children: settingsItems }) },
+    ...(actions.length ? [{ type: "group" as const, label: "扩展", children: actions }] : []),
     { type: "divider" },
     { key: "current-out", label: "退出当前账号", icon: <LogoutOutlined/>, danger: true, disabled: working || !current },
     { key: "all-out", label: "退出全部账号", icon: <LogoutOutlined/>, danger: true, disabled: working },
@@ -91,7 +93,7 @@ export function AccountMenu({ actor, api, mobile, onChanged, onPrepare, onSettin
         if (info.source === "menu") return;
         setOpen(next);
         if (next) { setSettingsView(false); void sessions.refetch(); }
-      }} styles={{ root: { maxWidth: "calc(100vw - 32px)" } }}>
+      }} styles={{ root: { maxWidth: "calc(100vw - 32px)" }, menu: { maxHeight: "75dvh", overflowY: "auto" } }}>
       <Button className="account-switcher" type="text" icon={<UserOutlined/>} loading={working} disabled={working}
         aria-label="账号与切换" title={`${actor.name} (${actor.email})`}>
         <span className="account-switcher-name">{actor.name || actor.email}</span>

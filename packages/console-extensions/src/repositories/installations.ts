@@ -1,4 +1,4 @@
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
 import { installation, artifact, extensionEvent } from "../../db/schema";
@@ -14,8 +14,29 @@ const changed = () => new ExtensionError(409, "扩展状态已变化，请刷新
 const pending = () => new ExtensionError(409, "扩展包清理未完成，请重试清理后再安装");
 const selectionLock = sql`select pg_advisory_xact_lock(78269134)`;
 
+/** 管理端保留停用与历史记录；事务调用只锁请求涉及的安装，按 ID 排序。 */
+export async function modelInstallations(db: DB, ids?: string[]) {
+  const query = db.select({ id: installation.id, key: installation.key, desired: installation.desired,
+    running: installation.running, generation: installation.generation, uninstalled: installation.uninstalled,
+    digest: artifact.digest, available: artifact.available })
+    .from(installation).innerJoin(artifact, eq(artifact.key, installation.key))
+    .where(and(ids ? inArray(installation.id, ids) : undefined, sql`${artifact.manifest}->'requires' @> '["models"]'::jsonb`))
+    .orderBy(installation.id);
+  const rows = await (ids ? query.for("share", { of: installation }) : query);
+  const options = new Map<string, { id: string; key: string; installed: boolean; active: boolean; generation: string | null }>();
+  for (const row of rows) {
+    const option = options.get(row.id) ?? { id: row.id, key: row.key, installed: false, active: false, generation: row.generation };
+    if (!row.uninstalled && row.available) {
+      option.installed ||= !row.desired || row.desired === row.digest || row.running === row.digest;
+      option.active ||= !!row.desired && row.running === row.digest && !!row.generation;
+    }
+    options.set(row.id, option);
+  }
+  return [...options.values()];
+}
+
 /** Serialize intent changes with activation without holding locks while importing code. */
-export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "objectStore" | "safe" | "protocols">) {
+export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "objectStore" | "safe" | "protocols" | "models">) {
   const all = () => db.select().from(installation).orderBy(installation.key);
   const store = deps?.objectStore ?? null;
   async function audit(tx: DB, installationId: string, action: string, digest: string | null, actorId?: string) {
@@ -66,6 +87,17 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
 
   return {
     all,
+    async latestReinstall(id: string) {
+      const [event] = await db.select({ id: extensionEvent.id }).from(extensionEvent)
+        .where(and(eq(extensionEvent.installationId, id), eq(extensionEvent.action, "reinstall")))
+        .orderBy(desc(extensionEvent.at)).limit(1);
+      return event?.id ?? null;
+    },
+    async active(id: string, generation: string) {
+      const [row] = await db.select({ id: installation.id }).from(installation).where(and(
+        eq(installation.id, id), eq(installation.generation, generation), sql`${installation.desired} is not null`));
+      return !!row;
+    },
     async list(): Promise<Installation[]> {
       const [rows, history, policies] = await Promise.all([
         all(),
@@ -166,6 +198,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         if (row.revision !== revision) throw changed();
         if (row.uninstalled) return row.revision;
         if (row.desired || row.running || row.generation) throw new ExtensionError(409, "请先停用扩展并重启，确认停用后再卸载");
+        await deps?.models?.uninstall(tx, id, actorId);
         const removed = await tx
           .update(artifact)
           .set({ available: false })
@@ -229,6 +262,26 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             await audit(tx, row.id, item ? "activate" : failures.has(row.id) ? "failed" : "disabled", row.desired);
         }
         await syncDirectorySources(tx, active);
+      });
+    },
+    /** 仅在意图和修订未变化时发布热切换结果，避免并发选择被旧结果覆盖。 */
+    async settle(
+      id: string,
+      expectedDesired: string | null,
+      expectedRevision: number,
+      state: { running: string | null; generation: string | null; failure: string | null },
+      actorId?: string,
+    ) {
+      return db.transaction(async (tx) => {
+        const [row] = await tx.select().from(installation).where(eq(installation.id, id)).for("update");
+        if (!row || row.uninstalled || row.desired !== expectedDesired || row.revision !== expectedRevision) return false;
+        if (row.running === state.running && row.generation === state.generation && row.failure === state.failure) return true;
+        await tx.update(installation).set(state).where(eq(installation.id, id));
+        if (state.failure) await audit(tx, id, "failed", expectedDesired, actorId);
+        else if (state.running && (row.running !== state.running || row.generation !== state.generation || row.failure !== null))
+          await audit(tx, id, "activate", state.running, actorId);
+        else if (!state.running && row.running) await audit(tx, id, "disabled", null, actorId);
+        return true;
       });
     },
     async configure(row: Row, actorId: string, sealed: string, expectedRevision: number) {

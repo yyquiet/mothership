@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createScheduler } from "@mothership/scheduler";
 import { createConsoleExtensions } from "@mothership/console-extensions";
 import { pack } from "@mothership/console-sdk";
 import type { ObjectStore } from "@mothership/oss";
@@ -13,6 +14,8 @@ const base = "/api/console-extensions";
 const manifest = {
   format: 1,
   key: "retained",
+  requires: ["schedules"],
+  schedules: [{ key: "check", title: "定期检查", cron: "0 2 * * *" }],
   sdk: "^1",
   version: "1.0.0",
   config: { token: "secret" },
@@ -30,6 +33,10 @@ const code = `export function activate() {
       async write({config}) { await config.update(0,{token:"retained-value"}); return {}; },
       check({secrets}) { return {configured:secrets.get("token")==="retained-value"}; },
     },
+    schedules: {check({ actor, config, secrets }) {
+      if (actor || config.update || config.read().revision !== 1 || secrets.get("token") !== "retained-value" || secrets.get("other"))
+        throw Error("retained-value");
+    }},
     resources: {report() {return "report";}},
   };
 }`;
@@ -56,6 +63,7 @@ test.skipIf(!url)(
         const bytes = objects.get(key)!;
         return { body: new Response(Buffer.from(bytes)).body!, metadata: { size: bytes.length, contentType: "application/zip" } };
       },
+      async *list(prefix) { for (const key of objects.keys()) if (key.startsWith(prefix)) yield key; },
       async head() {
         return null;
       },
@@ -78,6 +86,7 @@ test.skipIf(!url)(
     };
     const identity = {
       actor: async () => ({ userId: "admin", name: "Admin", email: "user@example.test", platformAdmin: false, permissions }),
+      membership: async () => null,
     };
     const deps = {
       db: isolated.db,
@@ -88,11 +97,23 @@ test.skipIf(!url)(
       protocols: async () => manifest.resources,
       impact: async () => ({ resources: 1, versions: 1, grants: 1, references: unknownImpact ? null : 1 }),
     };
+    const completed = Promise.withResolvers<void>();
     async function boot(safe = false) {
-      const extensions = createConsoleExtensions({ ...deps, safe });
+      const scheduler = createScheduler({ ...deps, enabled: true });
+      const extensions = createConsoleExtensions({ ...deps, safe, scheduleAvailability: scheduler.availability });
       await extensions.start();
-      const app = createApp(extensions.plugin);
-      return { ...extensions, app };
+      const providers = await extensions.schedules();
+      for (const provider of providers) for (const task of provider.tasks) {
+        const execute = task.execute;
+        task.execute = context => {
+          // 处理器退出后宿主撤销能力；等该信号再重启，避免把正常任务当作在途任务取消。
+          context.signal.addEventListener("abort", () => completed.resolve(), { once: true });
+          return execute(context);
+        };
+      }
+      await scheduler.start(providers);
+      const app = createApp(extensions.plugin, scheduler.plugin);
+      return { ...extensions, app, async close() { await scheduler.close(); await extensions.close(); } };
     }
     let host = await boot();
     await using finish = { [Symbol.asyncDispose]: () => host.close() };
@@ -158,12 +179,36 @@ test.skipIf(!url)(
     const operations = "/api/v1/extensions/" + id + "/operations/";
     const headers = { "X-Mothership-Generation": live.generation };
     expect((await call(operations + "write", "PUT", {}, headers)).status).toBe(200);
+    const tasks = "/api/scheduler/tasks";
+    expect((await call(tasks)).status).toBe(403);
+    permissions["scheduler.read"] = "all";
+    const plans = async () => (await call(tasks)).data.tasks;
+    const [job] = await plans();
+    const taskPath = tasks + "/" + job.id;
+    const override = { revision: job.revision, enabled: true, cron: "0 6 * * *", timeoutSeconds: null };
+    expect((await call(taskPath, "PUT", override)).status).toBe(403);
+    expect((await call(taskPath + "/run", "POST", { revision: job.revision })).status).toBe(403);
+    permissions["scheduler.manage"] = permissions["scheduler.run"] = "all";
+    expect((await call(taskPath, "PUT", override, { origin: "https://wrong.test" })).status).toBe(403);
+    expect((await call(taskPath, "PUT", { ...override, cron: "* * * * * *" })).status).toBe(422);
+    const updated = await call(taskPath, "PUT", override);
+    expect(updated.status).toBe(200);
+    expect((await call(taskPath, "PUT", override)).status).toBe(409);
+    expect((await call(taskPath + "/run", "POST", updated.data)).status).toBe(200);
+    await completed.promise;
+    await restart(true);
+    expect(await plans()).toEqual([]);
+    expect((await call("/api/scheduler/runs")).data[0]).toMatchObject({ taskId: job.id, status: "success", actorId: "admin" });
+    await restart();
     expect((await upload(v2, 0)).status).toBe(409);
     expect((await upload(v2, 1, false, 0)).status).toBe(409);
     expect(objects.size).toBe(1);
     expect((await upload(v2, 1)).status).toBe(200);
     expect(objects.size).toBe(2);
+    await restart();
+    expect((await plans())[0]).toMatchObject({ id: job.id, version: "2.0.0", enabled: true, cron: override.cron });
     expect((await select(2, null)).status).toBe(200);
+    expect(await plans()).toEqual([]);
     expect((await uninstall(3)).status).toBe(409);
     await restart(true);
     expect((await uninstall(3)).status).toBe(409);
@@ -237,6 +282,11 @@ test.skipIf(!url)(
     expect((await select(5, live.digest)).status).toBe(409);
     expect(objects.size).toBe(1);
     await restart();
+    const [paused] = await plans();
+    expect(paused).toMatchObject({ id: job.id, enabled: false, cron: override.cron, next: null });
+    expect((await call(taskPath, "PUT", { revision: paused.revision, enabled: null, cron: null, timeoutSeconds: null })).status).toBe(200);
+    await restart();
+    expect((await plans())[0]).toMatchObject({ enabled: true, cron: "0 2 * * *" });
     const [restored] = await catalog();
     expect(restored.id).toBe(id);
     expect(restored.generation).not.toBe(live.generation);

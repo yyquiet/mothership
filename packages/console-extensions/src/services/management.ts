@@ -64,6 +64,13 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
   return {
     summary,
     checkImpact,
+    // 返回 Response 不表示流已结束；只有交付结束或被取消才允许受控重启。
+    trackStream(signal: AbortSignal) {
+      if (pending) throw conflict();
+      signal.throwIfAborted();
+      writers++;
+      signal.addEventListener("abort", () => { writers--; }, { once: true });
+    },
     async write<T>(fn: () => Promise<T>) {
       if (pending) throw conflict();
       writers++;

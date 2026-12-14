@@ -4,6 +4,7 @@ import { parseBrand } from "@mothership/ui/brand";
 import { resourceDeclarationSchema } from "@mothership/extension-resources";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import { ExtensionError } from "../types";
+import { organizationEntry } from "./operations";
 
 const path = (digest: string) => "console-extensions/" + digest + ".zip";
 const invalid = (message: string) => new ExtensionError(422, message);
@@ -25,8 +26,9 @@ export function inspect(bytes: Uint8Array) {
   for (const declaration of m.resources)
     if (!resourceDeclarationSchema.safeParse(declaration).success) throw invalid("无效的工具声明");
   for (const item of [...m.pages, ...m.slots, ...m.operations]) {
-    if (item.requires.some((k) => !permissionCatalog.some((p) => p.key === k && !p.requiresGrant && p.scopes.length === 1)))
-      throw invalid("只允许已登记的平台动作");
+    if (item.requires.some((k) => !permissionCatalog.some((p) => p.key === k && !p.requiresGrant &&
+      (p.scopes.length === 1 || (organizationEntry(item) && p.scopes.includes("organization") && !p.scopes.includes("self"))))))
+      throw invalid("只允许当前范围内已登记且不依赖资源归属或授权的动作");
   }
   return { ...archive, digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") };
 }

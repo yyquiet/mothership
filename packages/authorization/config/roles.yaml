@@ -9,6 +9,7 @@ roles:
     scope: organization
     permissions:
       - { key: organization.read, scope: organization }
+      - { key: organizationExtension.manage, scope: organization }
       - { key: member.*, scope: organization }
       - { key: invitation.*, scope: organization }
       - { key: workspace.*, scope: organization }

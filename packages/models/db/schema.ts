@@ -26,6 +26,16 @@ export const gatewayAccount = pgTable("gateway_accounts", {
   syncError: text("sync_error"), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/** 扩展不继承个人默认额度，不参与个人批量调整或凭据轮换。 */
+export const extensionBudget = pgTable("gateway_extension_budgets", {
+  id: uuid().primaryKey().defaultRandom(),
+  installationId: uuid("installation_id").notNull().unique(),
+  budget: numeric({ precision: 20, scale: 8 }).notNull().default("0"),
+  paused: boolean().notNull().default(false),
+  periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
+  spendBaseline: numeric("spend_baseline", { precision: 20, scale: 8 }).notNull().default("0"),
+});
+
 /** Keys are recoverable only by the trusted runtime and remain bound to one workspace generation. */
 export const gatewayCredential = pgTable("gateway_credentials", {
   id: uuid().primaryKey().defaultRandom(), accountId: text("account_id").notNull(),

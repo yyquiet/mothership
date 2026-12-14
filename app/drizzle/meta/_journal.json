@@ -22,6 +22,20 @@
       "when": 1797138580083,
       "tag": "0002_console_uninstall",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797244116887,
+      "tag": "0003_extension_models",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797254906753,
+      "tag": "0004_scheduler",
+      "breakpoints": true
     }
   ]
 }
