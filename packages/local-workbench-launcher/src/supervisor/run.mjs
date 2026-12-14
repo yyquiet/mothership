@@ -56,13 +56,21 @@ async function managedPatch(path, identity) {
     const name = join(managedRoot, relative);
     if ((await stat(name).catch(() => null))?.isFile()) plugins.push({ id, name, ...(config ? { config } : {}) });
   }
-  if (!plugins.length) return undefined;
-  const overlay = join(path, "run", "managed.patch.json");
-  await writePrivate(overlay, [
-    { insert: plugins },
+  // DSH only sees the loopback listener, but the browser may be on another device.
+  const patch = [
+    { id: "directory-picker", disabled: true },
+    { insert: [
+      { id: "directory-picker-browse", name: "@deepseek-ai/dsh-host-directory-picker-browse" },
+      { id: "ui-directory-picker-browse", name: "@deepseek-ai/dsh-client-ui-directory-picker-browse" },
+      ...plugins,
+    ] },
+  ];
+  if (plugins.length) patch.push(
     { id: "ui-settings-account", disabled: true },
     { id: "ui-account-notifications", disabled: true },
-  ]);
+  );
+  const overlay = join(path, "run", "managed.patch.json");
+  await writePrivate(overlay, patch);
   return overlay;
 }
 
