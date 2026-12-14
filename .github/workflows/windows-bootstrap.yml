@@ -1,10 +1,12 @@
-name: Windows launcher permissions
+name: Windows launcher
 
 on:
   pull_request:
     paths:
       - packages/local-workbench-launcher/bootstrap/bootstrap.ps1
       - packages/local-workbench-launcher/src/__tests__/windows-bootstrap.ps1
+      - packages/local-workbench-launcher/src/__tests__/windows-runtime.mjs
+      - packages/local-workbench-launcher/src/install/runtime-*.mjs
       - .github/workflows/windows-bootstrap.yml
 
 permissions:
@@ -24,3 +26,5 @@ jobs:
       - name: PowerShell 7
         shell: pwsh
         run: ./packages/local-workbench-launcher/src/__tests__/windows-bootstrap.ps1
+      - name: Signed runtime on long Windows paths
+        run: node packages/local-workbench-launcher/src/__tests__/windows-runtime.mjs
