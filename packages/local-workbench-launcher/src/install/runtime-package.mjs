@@ -1,6 +1,6 @@
 import { createPublicKey, randomUUID, verify } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, toNamespacedPath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { encoded, platformOrigin as canonicalOrigin } from "../transport/platform.mjs";
@@ -66,7 +66,9 @@ async function checkRoot(root) {
 
 /** Only the immutable launcher supplies the trust anchor and native dependencies. The supervisor
  * serializes cache operations under its instance lock, and may keep a previous process running. */
-export function createRuntimeStore({ base, platformOrigin, root, signal }) {
+export function createRuntimeStore({ base, platformOrigin, root: cacheRoot, signal }) {
+  // Windows mkdtemp needs an explicit long path. Cleanup must compare paths in the same form.
+  const root = toNamespacedPath(cacheRoot);
   const origin = canonicalOrigin(platformOrigin);
   const initial = Object.freeze({ ...base?.release });
   let key;
