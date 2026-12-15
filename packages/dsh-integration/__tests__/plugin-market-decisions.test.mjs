@@ -19,16 +19,18 @@ function component(file) {
     write: false,
   });
   const module = { exports: {} };
-  new Function("require", "module", "exports", output.outputFiles[0].text)(
+  // Intranet HTTP exposes getRandomValues but may omit randomUUID.
+  new Function("require", "module", "exports", "crypto", output.outputFiles[0].text)(
     (id) => (id === "react" ? serverReact : require(id)),
     module,
     module.exports,
+    { getRandomValues: crypto.getRandomValues.bind(crypto) },
   );
   return module.exports;
 }
 const { InstalledActions } = component("installed");
 const { Catalog } = component("catalog");
-const { InstallFacts, installVersion } = component("confirm");
+const { InstallConfirm, InstallFacts, installVersion } = component("confirm");
 const resourceId = "resource",
   versionId = "current";
 const row = {
@@ -62,6 +64,11 @@ function catalogInventory(items, receipts = [], status = "ready") {
   snapshot = { list: { status: "ready", data: listing }, inventory: { status, data: { listing, items } } };
   return render(Catalog, { api: {}, connection: {}, actions: { install() {} } });
 }
+
+test("intranet HTTP can render install and update confirmations without crypto.randomUUID", () => {
+  expect(render(InstallConfirm, { row, snapshot: {} })).toContain("确认安装");
+  expect(render(InstallConfirm, { row, snapshot: {}, installed: receipt, versions: history })).toContain("确认更新");
+});
 
 test("catalog uses local presence without any enterprise record and never infers a composed root from its components", () => {
   const html = catalogInventory([{ packageName: row.packageName, packageVersion: "1.3.0", observed: "running", enabled: true, running: true }]);

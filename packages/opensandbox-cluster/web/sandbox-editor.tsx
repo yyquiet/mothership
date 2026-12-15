@@ -4,6 +4,15 @@ import type { Pool, Resources, SandboxInput } from "./api/types";
 import { Editor, Field, Select, Textarea } from "./components";
 import { t } from "./i18n";
 
+/** Generate a UUID v4 even when the standalone console runs over intranet HTTP. */
+function newSandboxId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
 /** Validate advanced JSON before reserving any capacity. */
 function environment(text: string): Record<string, string> {
   const parsed: unknown = JSON.parse(text);
@@ -30,7 +39,7 @@ export function SandboxEditor({
 }) {
   const [poolId, setPoolId] = useState(pools[0]?.id ?? "");
   const pool = pools.find((p) => p.id === poolId);
-  const [id, setId] = useState<string>(() => crypto.randomUUID());
+  const [id, setId] = useState(newSandboxId);
   const [image, setImage] = useState("");
   const [entrypoint, setEntrypoint] = useState('["sleep", "infinity"]');
   const [env, setEnv] = useState("{}");

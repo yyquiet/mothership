@@ -1,8 +1,10 @@
+import { newRequestId } from "@mothership/api/client";
+
 /** One frozen user confirmation. A lost response retains its original key, token and claimed object until resolved. */
 export function createSubmissionAttempt({ api, remote, preview, fields }) {
   const composition = preview.compositionInput ? structuredClone(preview.compositionInput) : undefined;
   const body = {
-    idempotencyKey: crypto.randomUUID(),
+    idempotencyKey: newRequestId(),
     packageName: preview.packageName,
     packageVersion: preview.packageVersion,
     sha256: preview.sha256,
@@ -52,7 +54,7 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
       step("关闭原上传意图");
       await api.abandon(id, signal);
       id = undefined;
-      body.idempotencyKey = crypto.randomUUID();
+      body.idempotencyKey = newRequestId();
       step("创建上传意图");
       state = await issue(signal);
       if (!token || state.status !== "uploading") throw { status: 409 };

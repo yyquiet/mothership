@@ -1,4 +1,5 @@
 import { createElement as h, useLayoutEffect, useRef, useState } from "react";
+import { newRequestId } from "@mothership/api/client";
 import { installationError, resultText } from "../install-actions.mjs";
 import { Button, Dialog } from "../view.mjs";
 
@@ -80,7 +81,7 @@ export function InstallFacts({ row, installed, versions, loading }) {
 export function InstallConfirm({ api, actions, state, snapshot, row, installed, versions, close, done }) {
   const [phase, setPhase] = useState("idle");
   const [message, setMessage] = useState("");
-  const [operationId, setOperationId] = useState(() => crypto.randomUUID());
+  const [operationId, setOperationId] = useState(newRequestId);
   const active = useRef(null);
   const oldId = installedVersion(installed);
   useLayoutEffect(() => {
@@ -126,7 +127,7 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
         setMessage(installationError(error?.error) + " " + stage + " · 操作编号 " + operationId);
         setPhase("error");
         if (error?.terminal === true || error?.error === "restored" || error?.error === "restore-failed")
-          setOperationId(crypto.randomUUID());
+          setOperationId(newRequestId());
       }
     } finally {
       active.current = null;
