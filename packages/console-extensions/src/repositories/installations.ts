@@ -1,4 +1,4 @@
-import { and, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
 import { installation, artifact, extensionEvent } from "../../db/schema";
@@ -88,6 +88,12 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
 
   return {
     all,
+    async latestReinstall(id: string) {
+      const [event] = await db.select({ id: extensionEvent.id }).from(extensionEvent)
+        .where(and(eq(extensionEvent.installationId, id), eq(extensionEvent.action, "reinstall")))
+        .orderBy(desc(extensionEvent.at)).limit(1);
+      return event?.id ?? null;
+    },
     async active(id: string, generation: string) {
       const [row] = await db.select({ id: installation.id }).from(installation).where(and(
         eq(installation.id, id), eq(installation.generation, generation), sql`${installation.desired} is not null`));

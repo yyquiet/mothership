@@ -1,3 +1,4 @@
+import { Cron } from "croner";
 import { z } from "zod";
 import { valid, satisfies } from "semver";
 import { strToU8, zipSync, unzipSync } from "fflate";
@@ -19,6 +20,7 @@ export const points = [
   "operations",
   "models",
   "storage",
+  "schedules",
 ] as const;
 const key = z
   .string()
@@ -67,6 +69,14 @@ const schema = z.strictObject({
   author: label.optional(),
   requires: z.array(label).max(32).default([]),
   config: z.record(field, z.enum(["string", "secret"])).default({}),
+  schedules: z.array(z.strictObject({
+    key, title: label, enabled: z.boolean().optional(), timeoutSeconds: z.int().min(1).max(3600).optional(),
+    cron: z.string().trim().max(128).refine(pattern => {
+      if (!/^[\d*/, \-]+$/.test(pattern)) return false;
+      try { return !!new Cron(pattern, { mode: "5-part", timezone: "Asia/Shanghai", domAndDow: false }).nextRun(); }
+      catch { return false; }
+    }, "需要有效的五段数字 Cron"),
+  })).min(1).max(10).optional(),
   operations: z
     .array(
       z.strictObject({ key, method: z.enum(["GET", "POST", "PUT"]), requires: permissions, input: fields.default({}), output: fields, access, stream: z.literal(true).optional() }),
@@ -161,18 +171,19 @@ export function pack(input: unknown, server?: string, web?: string) {
     [...m.pages, ...m.resources].some(
       (e) => e.group !== undefined || e.order !== undefined || e.icon !== undefined || "pageKey" in e,
     );
-  const usesEntryPoints = m.pages.some((p) => p.area !== undefined || p.access !== undefined) ||
+  const usesEntryPoints = !!m.schedules || m.pages.some((p) => p.area !== undefined || p.access !== undefined) ||
     m.slots.some((s) => s.at !== legacySlot || s.access !== undefined || s.order !== undefined || s.icon !== undefined) ||
     m.operations.some((op) => op.method === "POST" || op.access !== undefined) ||
     m.requires.some((point) => point === "models" || point === "storage" || point === "groups" || slotPoints.some(at => at !== legacySlot && at === point));
   if (!satisfies(sdkVersion, m.sdk) && (usesEntryPoints || usesNavigation || !satisfies("1.0.0", m.sdk)))
     throw Error(`SDK ` + m.sdk + " 与当前 " + sdkVersion + " 不兼容");
   for (const point of m.requires) if (!points.some((p) => p === point)) throw Error("缺少扩展点 " + point);
-  if (m.requires.includes("models") && !m.operations.some(op => op.method === "POST"))
-    throw Error("models 需要声明 POST 操作");
-  if (m.requires.includes("storage") && !m.operations.length) throw Error("storage 需要声明服务端操作");
+  if (m.requires.includes("schedules") !== !!m.schedules) throw Error("schedules 能力与任务声明必须同时提供");
+  if (m.requires.includes("models") && !m.schedules && !m.operations.some(op => op.method === "POST"))
+    throw Error("models 需要声明 POST 操作或定时任务");
+  if (m.requires.includes("storage") && !m.schedules && !m.operations.length) throw Error("storage 需要声明服务端操作或定时任务");
   if (m.operations.some(op => op.stream && op.method !== "POST")) throw Error("流式操作仅支持 POST");
-  for (const group of [m.pages, m.slots, m.operations, m.resources]) {
+  for (const group of [m.pages, m.slots, m.operations, m.resources, m.schedules ?? []]) {
     if (new Set(group.map((item) => item.key)).size !== group.length) throw Error("声明键重复");
   }
   if (m.knowledgePolicy && !m.directory) throw Error("策略缺少目录来源");
@@ -180,7 +191,7 @@ export function pack(input: unknown, server?: string, web?: string) {
   if (m.operations.some((op) => op.method === "PUT" && (op.access ?? "platform") !== "platform"))
     throw Error("PUT 配置操作仅支持平台权限，普通业务输入请用 POST");
   if (
-    !!(m.operations.length || m.resources.length) !== !!server ||
+    !!(m.operations.length || m.resources.length || m.schedules) !== !!server ||
     !!(m.pages.length || m.slots.length) !== !!web ||
     !(server || web || m.appearance || m.directory)
   )

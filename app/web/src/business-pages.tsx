@@ -1,3 +1,4 @@
+import { SchedulerPage } from "@mothership/scheduler/web";
 import { AgentsPage } from "@mothership/agents/web";
 import { McpPage } from "@mothership/mcp/web";
 import { SkillsPage } from "@mothership/skills/web";
@@ -20,6 +21,8 @@ interface PlatformProps {
   actor: AccountActor;
   organizations: Organization[];
   path: Page;
+  schedulerOwner?: string;
+  openSchedules?: (installation: string) => void;
   dynamic: NonNullable<ConsoleAccess["dynamic"]>;
   onPage: (page: Page) => void;
   catalog: ReturnType<typeof useCatalog>;
@@ -55,10 +58,12 @@ export const businessPages = {
   ),
   "/enterprise-directories": ({ api }) => <EnterpriseDirectories api={api} />,
   "/extension-resources": extensionPage,
-  "/console-extensions": ({ api, actor }) => <ConsoleExtensionsPage api={api} userId={actor.userId}
+  "/scheduler": ({ api, schedulerOwner }) => <SchedulerPage api={api} initialOwner={schedulerOwner} key={schedulerOwner} />,
+  "/console-extensions": ({ api, actor, openSchedules }) => <ConsoleExtensionsPage api={api} userId={actor.userId} openSchedules={openSchedules}
     models={id => <ExtensionModelSummary api={api} id={id}/>} />,
   "/extensions": extensionPage,
 } satisfies Record<Exclude<BasePage, "/organizations" | "/" | "/members" | "/workbench">, (props: PlatformProps) => React.ReactNode>;
+
 /** These entries only mount after the selected organization has been resolved. */
 export const memberPages = {
   "/": ({ api, org }) => <SandboxesPage key={org.id} memberId={org.memberId} api={api} organizationId={org.id} />,

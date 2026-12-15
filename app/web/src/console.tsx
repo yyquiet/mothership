@@ -77,6 +77,7 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
   const client = useQueryClient();
   const api = useMemo(() => forAccount(actor.userId), [actor.userId]);
   const navigate = useNavigate();
+  const search = useRouterState({ select: state => state.location.searchStr });
   const { message } = App.useApp();
   const { requestLeave } = usePageLeaveGuard();
   const [preferences, setPreferences] = useState(() => initialPreferences(actor.userId));
@@ -240,9 +241,11 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
           action={<Button onClick={() => void organizations.refetch()} loading={organizations.isFetching}>重试</Button>}/>}
         {reconnect && actor.userId !== reconnect.userId ? <Alert type="warning" title="请切换回原工作台账号"
           description="当前登录账号与这个工作台不一致，请在右上角切换账号后重新连接。" action={<Button href="/workbench">返回工作区</Button>}/> :
-          extensions.error ? <Alert type="error" title="无法加载扩展导航" description={extensions.error.message}
+          extensions.error ? <Alert type="error" title={current === "/scheduler" ? "无法加载调度中心" : "无法加载扩展导航"} description={extensions.error.message}
             action={<Space wrap><Button onClick={extensions.retry}>重试</Button><Button onClick={() => goTo("/workbench")}>返回工作区</Button></Space>}/> :
           render ? render({ api:accountApi, actor, organizations:organizations.data ?? [], path:current, catalog:extensions.catalog,
+            schedulerOwner: current === "/scheduler" ? new URLSearchParams(search).get("installation") ?? undefined : undefined,
+            openSchedules: access.schedulerEnabled ? installation => void navigate({ to: "/scheduler", search: { installation } }) : undefined,
             dynamic:extensions.access.dynamic, onPage:goTo }) :
           current === "/organizations" ? organizations.isPending ? <Spin/> : organizations.error ? <Alert type="error" title={organizations.error.message}
             action={<Button onClick={() => void organizations.refetch()} loading={organizations.isFetching}>重试</Button>}/>
