@@ -179,7 +179,7 @@ curl -fsS https://console.example.com/health
 
 - **远程工作台节点**要单独验证持久卷、容器重建和删除回执后再开放调度。数据根和 `workspaces/` 必须是真实目录，属主为 root:root，权限为 0755。核对节点服务挂载命名空间的 `/proc/self/mountinfo`，数据根下有子挂载时清理助手会拒绝确认删除。
 - **使用外部卷**时先建好对应的卷。基础卷使用 `EXTERNAL_VOLUMES`，LiteLLM 数据库、Skill 制品和 RustFS 分别使用 `LITELLM_DB_EXTERNAL_VOLUME`、`SKILL_ARTIFACT_EXTERNAL_VOLUME` 和 `RUSTFS_DATA_EXTERNAL_VOLUME`。卷名可在私有配置中指定。[配置示例](../../deploy/.env.example)
-- **限制插件投稿大小**时在私有配置调整下列十进制正整数并重新生成配置。默认上限分别为压缩包 100 MiB（`MOTHERSHIP_PLUGIN_COMPRESSED_BYTES`）、解包 256 MiB（`MOTHERSHIP_PLUGIN_UNPACKED_BYTES`）、单文件 50 MiB（`MOTHERSHIP_PLUGIN_FILE_BYTES`）及 5000 个文件（`MOTHERSHIP_PLUGIN_FILES`）。这些默认值也是允许配置的最大值。
+- **限制插件投稿和控制台上传大小**时在私有配置调整下列十进制正整数并重新生成配置。默认上限分别为压缩包 100 MiB（`MOTHERSHIP_PLUGIN_COMPRESSED_BYTES`）、解包 256 MiB（`MOTHERSHIP_PLUGIN_UNPACKED_BYTES`）、单文件 50 MiB（`MOTHERSHIP_PLUGIN_FILE_BYTES`）及 5000 个文件（`MOTHERSHIP_PLUGIN_FILES`）。这些默认值也是允许配置的最大值。
 
 </details>
 

@@ -1,4 +1,5 @@
 import { createElement as h } from "react";
+import { newRequestId } from "@mothership/api/client";
 import { publicCompositionIssues, publicPluginDiagnostic } from "@mothership/plugins/diagnostics";
 import { dshPluginAuthorMethod } from "../../contracts.ts";
 import { createMarketApi } from "./api.mjs";
@@ -71,7 +72,7 @@ export function registerMarket(ctx, { actions, AuthorForm, api = createMarketApi
 export function apply(ctx) {
   const remote = async (binding, method, args, signal) => {
     signal?.throwIfAborted();
-    const requestId = crypto.randomUUID();
+    const requestId = newRequestId();
     const invoke = (input, signal) =>
       ctx.connection.rpc.call("/api", dshPluginAuthorMethod, { args: { input: { ...input, binding } } }, signal);
     const cancel = () => {

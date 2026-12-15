@@ -25,8 +25,20 @@ export interface Dependencies {
   secret: string;
   safe?: boolean;
   models?: {
-    chat(installationId: string, generation: string, input: ChatInput, signal: AbortSignal): Promise<{ content: string }>;
-    stream(installationId: string, generation: string, input: ChatInput, signal: AbortSignal): AsyncIterable<{ content: string }>;
+    chat(
+      installationId: string,
+      generation: string,
+      input: ChatInput,
+      signal: AbortSignal,
+      retain?: (work: Promise<unknown>) => void,
+    ): Promise<{ content: string }>;
+    stream(
+      installationId: string,
+      generation: string,
+      input: ChatInput,
+      signal: AbortSignal,
+      retain?: (work: Promise<unknown>) => void,
+    ): AsyncIterable<{ content: string }>;
     uninstall(tx: PostgresJsDatabase, installationId: string, actorId: string): Promise<void>;
   };
   builtins?: () => Builtin[];

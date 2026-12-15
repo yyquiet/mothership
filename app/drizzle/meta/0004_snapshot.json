@@ -1,5 +1,5 @@
 {
-  "id": "f031abad-b311-4fd4-ad8a-f7be809ed477",
+  "id": "568864f4-bb8d-46a4-b699-30aa0cb98483",
   "prevId": "c54b73c9-7d92-449f-abeb-ab19322aebed",
   "version": "7",
   "dialect": "postgresql",
@@ -220,7 +220,7 @@
       "checkConstraints": {
         "resource_grants_subject_valid": {
           "name": "resource_grants_subject_valid",
-          "value": "\n    (\"resource_grants\".\"subject_type\" = 'all_organizations' and \"resource_grants\".\"subject_id\" is null)\n    or (\"resource_grants\".\"subject_type\" in ('organization', 'user', 'member', 'role') and \"resource_grants\".\"subject_id\" is not null and \"resource_grants\".\"subject_id\" <> '')\n    or (\"resource_grants\".\"subject_type\" = 'extension' and \"resource_grants\".\"kind\" = 'model' and \"resource_grants\".\"action\" = 'use'\n      and \"resource_grants\".\"subject_id\" is not null and \"resource_grants\".\"subject_id\" <> '')"
+          "value": "\n    (\"resource_grants\".\"subject_type\" = 'all_organizations' and \"resource_grants\".\"subject_id\" is null)\n    or (\"resource_grants\".\"subject_type\" in ('organization', 'user', 'member', 'role') and \"resource_grants\".\"subject_id\" is not null and \"resource_grants\".\"subject_id\" <> '')"
         }
       },
       "isRLSEnabled": false
@@ -2390,67 +2390,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.gateway_extension_budgets": {
-      "name": "gateway_extension_budgets",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "installation_id": {
-          "name": "installation_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "budget": {
-          "name": "budget",
-          "type": "numeric(20, 8)",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'0'"
-        },
-        "paused": {
-          "name": "paused",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "period_start": {
-          "name": "period_start",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "spend_baseline": {
-          "name": "spend_baseline",
-          "type": "numeric(20, 8)",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'0'"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "gateway_extension_budgets_installation_id_unique": {
-          "name": "gateway_extension_budgets_installation_id_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "installation_id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.gateway_accounts": {
       "name": "gateway_accounts",
       "schema": "",
@@ -2919,6 +2858,19 @@
           "primaryKey": false,
           "notNull": true
         },
+        "source_kind": {
+          "name": "source_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'managed-dsh'"
+        },
+        "target_revision": {
+          "name": "target_revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
         "uploader_id": {
           "name": "uploader_id",
           "type": "text",
@@ -2929,31 +2881,31 @@
           "name": "organization_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "workspace_id": {
           "name": "workspace_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "member_id": {
           "name": "member_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "instance_id": {
           "name": "instance_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "token_digest": {
           "name": "token_digest",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "idempotency_key": {
           "name": "idempotency_key",
@@ -3119,6 +3071,10 @@
       },
       "policies": {},
       "checkConstraints": {
+        "plugin_artifact_source": {
+          "name": "plugin_artifact_source",
+          "value": "(\"plugin_artifacts\".\"source_kind\" = 'managed-dsh' and \"plugin_artifacts\".\"organization_id\" is not null and \"plugin_artifacts\".\"workspace_id\" is not null\n        and \"plugin_artifacts\".\"member_id\" is not null and \"plugin_artifacts\".\"instance_id\" is not null and \"plugin_artifacts\".\"token_digest\" is not null and \"plugin_artifacts\".\"target_revision\" is null)\n        or (\"plugin_artifacts\".\"source_kind\" = 'console' and \"plugin_artifacts\".\"organization_id\" is null and \"plugin_artifacts\".\"workspace_id\" is null\n        and \"plugin_artifacts\".\"member_id\" is null and \"plugin_artifacts\".\"instance_id\" is null and \"plugin_artifacts\".\"token_digest\" is null and \"plugin_artifacts\".\"source_proof_id\" is null)"
+        },
         "plugin_artifact_frozen_input": {
           "name": "plugin_artifact_frozen_input",
           "value": "char_length(\"plugin_artifacts\".\"submission_name\") between 1 and 120 and char_length(\"plugin_artifacts\".\"submission_notes\") <= 2000\n      and \"plugin_artifacts\".\"intent_digest\" ~ '^[a-f0-9]{64}$' and \"plugin_artifacts\".\"expected_sha256\" ~ '^[a-f0-9]{64}$' and \"plugin_artifacts\".\"token_digest\" ~ '^[a-f0-9]{64}$'"

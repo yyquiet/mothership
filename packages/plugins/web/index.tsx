@@ -3,15 +3,16 @@ import { Alert, Button, Empty, Select, Space, Spin, Table, Tabs, Tag, Typography
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { OrganizationGrantDrawer, OrganizationScope, ResourceHistory } from "@mothership/publications/web";
-import { usePermissions, PageHeader, TableDateTime, WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { ArrowUpOutlined, usePermissions, PageHeader, TableDateTime, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import type { PluginSubmission } from "../contracts";
 import { PluginAvailabilityDialog } from "./actions";
 import { PluginDetailDrawer, PluginPublicationStatus } from "./detail";
 import { PluginReviewDrawer } from "./review";
-import { currentPluginVersion, pluginAdminApi, pluginPath, submissionsPath, type PluginAvailabilityAction, type PluginEntry } from "./resource";
+import { PluginUploadDrawer } from "./upload";
+import { canUploadPlugins, currentPluginVersion, pluginAdminApi, pluginPath, submissionsPath, type PluginAvailabilityAction, type PluginEntry } from "./resource";
 import "./plugins.css";
 
-type Overlay = { type: "review" | "detail"; id: string } | { type: "history" };
+type Overlay = { type: "review" | "detail"; id: string } | { type: "history" | "upload" };
 type DirectoryRow = { id: string; name: string };
 
 function PublicationHistoryDrawer({ api, entries, onClose }: { api: BrowserApi; entries: PluginEntry[]; onClose: () => void }) {
@@ -29,6 +30,7 @@ function PublicationHistoryDrawer({ api, entries, onClose }: { api: BrowserApi; 
 /** Platform plugin publication management. The caller supplies the current account and query scope. */
 export function PluginsPage({ api }: { api: BrowserApi }) {
   const permissions = usePermissions();
+  const canUpload = canUploadPlugins(permissions);
   const plugins = pluginAdminApi(api);
   const client = useQueryClient();
   const [tab, setTab] = useState("published");
@@ -59,6 +61,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
     return id ? authorName(id) : "未知";
   }
   const close = () => setOverlay(undefined);
+  const openUpload = () => setOverlay({ type: "upload" });
   const openDetail = (id: string) => setOverlay({ type: "detail", id });
   const openReview = (id: string) => setOverlay({ type: "review", id });
   const refresh = () => client.invalidateQueries({ queryKey: [pluginPath] });
@@ -80,7 +83,10 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
   }
 
   return <section className="ms-page">
-    <PageHeader title="插件中心" description="平台范围 · 全部组织" extra={<Button disabled={entries.isPending || entries.isError} onClick={() => setOverlay({ type: "history" })}>操作记录</Button>}/>
+    <PageHeader title="插件中心" description="平台范围 · 全部组织" extra={<Space wrap>
+      <Button disabled={entries.isPending || entries.isError} onClick={() => setOverlay({ type: "history" })}>操作记录</Button>
+      {canUpload && <Button type="primary" icon={<ArrowUpOutlined/>} onClick={openUpload}>上传插件</Button>}
+    </Space>}/>
     {(users.error || organizations.error) && <Alert type="warning" showIcon title="作者或组织名称读取失败"
       action={<Button onClick={() => { if (users.error) void users.refetch(); if (organizations.error) void organizations.refetch(); }}>重试</Button>}/>}
     {submissions.error && <Alert type="error" showIcon title="投稿列表读取失败" description={submissions.error.message}
@@ -92,7 +98,10 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
         {entries.error && <Alert type="error" showIcon title="已发布插件读取失败" description={entries.error.message}
           action={<Button loading={entries.isFetching} onClick={() => void entries.refetch()}>重试</Button>}/>}
         <Table<PluginEntry> className="plugin-directory-table" rowKey="id" dataSource={entries.data} loading={entries.isFetching} tableLayout="fixed" scroll={{ x: 1200 }} pagination={{ hideOnSinglePage: true }}
-          locale={{ emptyText: entries.isError ? "列表读取失败" : <Empty description="还没有已发布插件">{permissions["plugin.review"] && <Button onClick={() => setTab("pending")}>查看待审核</Button>}</Empty> }}
+          locale={{ emptyText: entries.isError ? "列表读取失败" : <Empty description="还没有已发布插件"><Space wrap>
+            {canUpload && <Button type="link" onClick={openUpload}>上传插件包</Button>}
+            {permissions["plugin.review"] && <Button onClick={() => setTab("pending")}>查看待审核</Button>}
+          </Space></Empty> }}
           columns={[
             { title: "插件", width: 280, render: (_, entry) => <div className="plugin-table-identity">
               <Button type="link" className="plugin-name-link" onClick={() => openDetail(entry.id)}>{entry.name}</Button>
@@ -101,7 +110,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
             { title: "当前发布", width: 148, render: (_, entry) => {
               const version = currentPluginVersion(entry);
               return version ? <><strong>v{version.definition.packageVersion}</strong>
-                <small className="ms-cell-note">投稿作者 · {releaseAuthor(entry)}</small></> : "—";
+                <small className="ms-cell-note">{version.definition.adminUpload ? "管理员上传" : "投稿作者 · " + releaseAuthor(entry)}</small></> : "—";
             } },
             { title: "包含组件", width: 100, render: (_, entry) => <Button type="link" onClick={() => openDetail(entry.id)}>{pluginComponentCount(currentPluginVersion(entry)?.definition.components)}</Button> },
             { title: "上架状态", width: 150, render: (_, entry) => <PluginPublicationStatus entry={entry}/> },
@@ -120,7 +129,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
       </div> },
       ...(permissions["plugin.review"] ? [{ key: "pending", label: <Space size={6}>待审核{pending.length > 0 && <Tag color="warning">{pending.length}</Tag>}</Space>,
         children: <div className="plugin-list-panel">
-          <Typography.Text type="secondary">每个版本都需要审核。待审期间，原发布版本继续沿用当前策略。</Typography.Text>
+          <Typography.Text type="secondary">成员从工作台提交的插件在这里逐版审核。管理员直接发布的版本不进入此列表。</Typography.Text>
           <p className="plugin-scroll-hint ms-cell-note">表格可左右滑动，操作固定在右侧。</p>
           <Table<PluginSubmission> className="plugin-directory-table" rowKey="id" dataSource={pending} loading={submissions.isFetching} tableLayout="fixed" scroll={{ x: 1100 }}
             pagination={{ hideOnSinglePage: true }} locale={{ emptyText: submissions.error ? "列表读取失败" : <Empty description="当前没有待审投稿"/> }}
@@ -137,6 +146,8 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
             ]}/>
         </div> }] : []),
     ]}/>
+    {overlay?.type === "upload" && canUpload && <PluginUploadDrawer api={api} onClose={close}
+      onPublished={() => { setTab("published"); void refresh(); }}/>}
     {overlay?.type === "review" && <PluginReviewDrawer key={overlay.id} id={overlay.id} api={api} authorName={authorName}
       organizationName={organizationName} onClose={close} onChanged={refreshLists} onPublished={() => { close(); setTab("published"); }}/>}
     {overlay?.type === "detail" && (shown ? <PluginDetailDrawer open={grant === undefined} key={overlay.id} api={api} entry={shown}

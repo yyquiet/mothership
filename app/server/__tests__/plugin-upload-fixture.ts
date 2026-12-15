@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
+import type { PluginDependency } from "@mothership/plugins/contracts";
 
 /** Builds an actual upload accepted by the fixed DSH archive inspector. */
-export const fixtureBundle = async (description = "Test upload", version = "1.0.0") => {
+export const fixtureBundle = async (description = "Test upload", version = "1.0.0", dependencies?: PluginDependency[]) => {
   const packageName = "@example/test-upload";
   const archive = new Bun.Archive(
     {
@@ -12,6 +13,7 @@ export const fixtureBundle = async (description = "Test upload", version = "1.0.
         type: "module",
         main: "host.mjs",
         description,
+        ...(dependencies ? { mothership: { dependencies } } : {}),
         engines: { dsh: pluginCompatibility.dshVersion },
         dsh: { bundle: { patch: "patch.yml" } },
       }),

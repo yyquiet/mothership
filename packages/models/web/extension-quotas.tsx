@@ -15,9 +15,10 @@ function Decision({ api, row, reset, close }: GatewayPageProps & { row: Extensio
   const [budget, setBudget] = useState<number | null>(row.budget);
   const [paused, setPaused] = useState(row.paused);
   const save = useMutation({
-    mutationFn: () => reset ? api(`${path}/${row.id}/reset`, "POST", { installationRevision: row.installationRevision })
-      : api(`${path}/${row.id}`, "PATCH", { budget, paused, installationRevision: row.installationRevision }),
+    mutationFn: () => reset ? api(`${path}/${row.id}/reset`, "POST", { installationRevision: row.installationRevision, revision: row.revision })
+      : api(`${path}/${row.id}`, "PATCH", { budget, paused, installationRevision: row.installationRevision, revision: row.revision }),
     onSuccess: async () => { await client.invalidateQueries({ queryKey: [path] }); close(); },
+    onError: () => { void client.invalidateQueries({ queryKey: [path] }); },
   });
   return <Modal open title={(reset ? "重置本月额度" : "调整扩展预算") + " · " + row.key} onCancel={close}
     confirmLoading={save.isPending} okText={reset ? "确认重置" : "保存"} cancelText="取消" onOk={() => save.mutate()}

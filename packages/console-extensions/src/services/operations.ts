@@ -98,8 +98,8 @@ const chatInput = z.strictObject({
   messages: z.array(z.strictObject({ role: z.enum(["system", "user", "assistant"]), content: z.string().min(1).max(8192) })).min(1).max(32),
 });
 
-/** 用户调用与调度任务复用同一输入校验、预算归属、代次和撤销信号。 */
-export function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal): Invocation["models"] {
+/** 用户调用与调度任务复用同一输入校验、预算归属、代次和撤销信号；模型生命周期单独计入重启等待。 */
+export function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal, retain?: (work: Promise<unknown>) => void): Invocation["models"] {
   if (!chat) return;
   const parseChat = (input: unknown) => {
     signal.throwIfAborted();
@@ -111,12 +111,12 @@ export function modelAccess(chat: Dependencies["models"], row: Row, signal: Abor
   return {
     async chat(input) {
       const checked = parseChat(input);
-      try { return await chat.chat(row.id, row.generation!, checked, signal); }
+      try { return await chat.chat(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
     },
     async *stream(input) {
       const checked = parseChat(input);
-      try { yield* chat.stream(row.id, row.generation!, checked, signal); }
+      try { yield* chat.stream(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
     },
   };
@@ -135,6 +135,7 @@ export async function invoke(
   data: unknown,
   stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void },
   installationSignal?: AbortSignal,
+  retain?: (work: Promise<unknown>) => void,
 ) {
   const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
   if (!op || !!op.stream !== !!stream) throw new ExtensionError(404, "操作不存在");
@@ -153,7 +154,7 @@ export async function invoke(
       storage: extensionStorage(deps.objectStore, row.id, signal, op.method !== "GET"),
     }),
     input: data,
-    ...(chat && { models: modelAccess(chat, row, signal) }),
+    ...(chat && { models: modelAccess(chat, row, signal, retain) }),
     secrets: { get: config?.get ?? denyConfiguration },
     config: {
       read: config?.read ?? denyConfiguration,

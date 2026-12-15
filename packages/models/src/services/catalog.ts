@@ -74,9 +74,14 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
   const deletionMessage = "模型已从目录移除，网关清理尚未完成，将自动重试。历史用量保留。";
   return {
     requireModel,
-    async list(actor: Actor) { return { configured: true, models: (await repository.models()).map(publicModel), organizations: await directory.organizations(actor),
-      extensions: (await extensions?.() ?? []).filter(item => item.installed)
-        .map(({ id, key, installed, active, installationRevision }) => ({ id, key, installed, active, installationRevision })) }; },
+    async list(actor: Actor) {
+      const models = (await repository.models()).map(publicModel);
+      const granted = new Set(models.flatMap((model) => model.extensionIds ?? []));
+      return { configured: true, models, organizations: await directory.organizations(actor),
+        // 已授权但当前版本不再声明 models 的扩展仍需返回名称和修订，供查看、保留和撤销。
+        extensions: (await extensions?.() ?? []).filter(item => item.installed || granted.has(item.id))
+          .map(({ id, key, installed, active, installationRevision }) => ({ id, key, installed, active, installationRevision })) };
+    },
     async create(actor: Actor, input: CreateGatewayModel) {
       if (!input.name.trim() || !input.apiKey.trim() || /[\r\n\0]/.test(input.apiKey)) throw new GatewayError(422, "请输入模型名称和有效密钥。");
       if (/^(preview|demo)\//i.test(input.alias)) throw new GatewayError(422, "演示模型标识不可用于真实模型接入。");

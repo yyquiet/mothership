@@ -1,4 +1,5 @@
 import { createElement as h, useEffect, useState } from "react";
+import { newRequestId } from "@mothership/api/client";
 import { dshPluginInstallMethod } from "../../contracts.ts";
 import { Button, installationStatus } from "./view.mjs";
 
@@ -57,7 +58,7 @@ export function createMemberToggle(invoke) {
       ...(enabled && { enableEpoch: row.enableEpoch === undefined ? 0 : row.enableEpoch }),
     };
     const key = JSON.stringify([row.workspaceId, selection]);
-    if (pending?.key !== key) pending = { key, input: { ...selection, operationId: crypto.randomUUID() } };
+    if (pending?.key !== key) pending = { key, input: { ...selection, operationId: newRequestId() } };
     const operationId = pending.input.operationId;
     try {
       const result = await invoke("toggle", pending.input);

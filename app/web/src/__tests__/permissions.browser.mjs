@@ -83,8 +83,11 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     for (const page of additional) {
       const base = page === "models" ? "/api/model-gateway/models" : "/api/" + page;
       const entry = { ...skill, id: page, name: "受控资源 " + page, grantRevision: 8, alias: "model", config: { protocol: "openai" } };
-      if (path === base) return success(page === "models" ? { configured: true, models: [{ ...entry, extensionIds: ["guide"] }],
-        extensions: [{ id: "guide", key: "使用指南", active: true, installed: true, installationRevision: 3 }], organizations } : [entry]);
+      if (path === base) return success(page === "models" ? { configured: true, models: [{ ...entry, extensionIds: ["guide", "legacy"] }],
+        extensions: [
+          { id: "guide", key: "使用指南", active: true, installed: true, installationRevision: 3 },
+          { id: "legacy", key: "旧扩展", active: false, installed: false, installationRevision: 5 },
+        ], organizations } : [entry]);
       if (path === base + "/" + page + "/grant-check" && ["agents", "plugins"].includes(page))
         return success({ dependencyWarnings: ["依赖知识库仅授权组织甲"] });
       if (path === base + "/" + page + "/organizations") {
@@ -143,6 +146,7 @@ try {
     await click("授权");
     await wait("张三 · zhang@example.test");
     await ready();
+    if (page === "models") await wait("旧扩展（历史授权）");
     await browser("find", "text", "全部启用组织", "click", "--exact");
     await click("保存授权");
     if (["agents", "plugins"].includes(page)) {
@@ -152,7 +156,7 @@ try {
     }
     await browser("wait", "--fn", "!document.querySelector('#resource-grant-users')");
     assert.deepEqual(writes.get(page), { method: "PATCH",
-      body: { organizationIds: null, userIds: ["u"], ...(page === "models" ? { grantRevision: 8, extensionIds: ["guide"], extensionRevisions: { guide: 3 } } : { revision: 4 }) } });
+      body: { organizationIds: null, userIds: ["u"], ...(page === "models" ? { grantRevision: 8 } : { revision: 4 }) } });
   }
   manager.permissions = { "scheduler.read": "all" };
   await browser("open", server.url.origin + "/scheduler");

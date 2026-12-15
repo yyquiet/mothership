@@ -1,7 +1,7 @@
 import type { CommonErrorCode } from "@mothership/api/contracts";
 import { inspectionCodes } from "./inspection-types";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import type { PluginWorkspaceIdentity } from "../../contracts";
+import type { PluginArchiveInspection, PluginWorkspaceIdentity } from "../../contracts";
 import { publicPluginDiagnostic, type PluginDiagnostic } from "../../diagnostics";
 import { publicPluginLocation } from "./sensitive-path";
 
@@ -36,7 +36,7 @@ export const pluginErrorCodes = [
   "invalid-package", "invalid-policy-binding", "invalid-rejection-reason", "invalid-review-input",
   "invalid-revision", "invalid-runtime-credential", "invalid-runtime-input", "invalid-source-code",
   "json-required", "maintainer-required", "metadata-too-large", "operation-conflict",
-  "package-already-registered", "package-name-changed", "proof-unavailable", "publication-conflict",
+  "plugin-dependency-unavailable", "package-already-registered", "package-name-changed", "proof-unavailable", "publication-conflict",
   "resource-revision-changed", "resource-unavailable", "route-not-found", "stale-workspace-report",
   "storage-unavailable", "submission-changed", "submission-conflict", "submission-denied",
   "submission-id-mismatch", "submission-not-found", "submission-service-unavailable", "unknown-plugin-resource",
@@ -65,4 +65,15 @@ export class SubmissionError extends Error {
 /** Match PostgreSQL text limits in Unicode characters, including supplementary planes. */
 export function validText(value: string, max?: number) {
   return !/[\u0000\uD800-\uDFFF]/u.test(value) && (max === undefined || Array.from(value).length <= max);
+}
+
+/** Both upload paths persist archive metadata in PostgreSQL text and jsonb columns. */
+export function validateInspectionMetadata({ name, definition }: PluginArchiveInspection) {
+  if (
+    ![name, definition.description, definition.dshRange].every((value) => validText(value)) ||
+    Object.values(definition.localized ?? {}).some(({ title, description }) =>
+      !validText(title ?? "") || !validText(description ?? "")) ||
+    definition.bundledDependencies.some((item) => item.license !== null && !validText(item.license))
+  )
+    throw new SubmissionError(422, "archive-metadata-invalid");
 }

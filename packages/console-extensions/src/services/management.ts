@@ -71,6 +71,12 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
       writers++;
       signal.addEventListener("abort", () => { writers--; }, { once: true });
     },
+    // 模型结算和临时 Key 清理可能晚于 SSE 交付；已发出的工作仍需阻止受控重启。
+    retain(work: Promise<unknown>) {
+      writers++;
+      const release = () => { writers--; };
+      void Promise.resolve(work).then(release, release);
+    },
     async write<T>(fn: () => Promise<T>) {
       if (pending) throw conflict();
       writers++;

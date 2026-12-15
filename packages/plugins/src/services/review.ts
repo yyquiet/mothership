@@ -19,7 +19,7 @@ import type {
 import { reviewRepository } from "../repositories/review";
 import { submissionRepository } from "../repositories/submissions";
 import { checkMaintainer } from "./maintainer";
-import { publicationStore } from "./publication-store";
+import { preparePublicationDraft, publicationStore } from "./publication-store";
 import { checkDependencies, type PluginDependencies } from "./dependencies";
 import { SubmissionError, validText } from "./submission-types";
 
@@ -37,7 +37,7 @@ async function assertReviewedSnapshot(
   const artifact = await repo.lockArtifact(submission.artifactId);
   const { artifactId, ...definition } = submission.definition;
   if (
-    artifact?.status !== "ready" ||
+    artifact?.status !== "ready" || artifact.sourceKind !== "managed-dsh" ||
     artifactId !== artifact.id ||
     input.artifactSha256 !== artifact.sha256 ||
     definition.sha256 !== artifact.sha256 ||
@@ -51,23 +51,6 @@ async function assertReviewedSnapshot(
   await checkMaintainer(owner, submission.resourceId, submission.packageName, submission.authorId, () =>
     activeAdmin(connection, submission.authorId),
   );
-}
-
-/** Stages only the approved snapshot; first publication becomes disabled before the transaction commits. */
-async function preparePublicationDraft(
-  store: ReturnType<typeof publicationStore>,
-  actor: Actor,
-  submission: PluginSubmission,
-  revision: number | null,
-) {
-  const { resourceId, name, definition } = submission;
-  if (resourceId) {
-    if (revision === null) throw new SubmissionError(409, "resource-revision-changed");
-    return store.saveDraft(actor, resourceId, { name, definition, revision });
-  }
-  if (revision !== null) throw new SubmissionError(409, "resource-revision-changed");
-  // Scoped npm names may exceed the system key length or contain '/' and '@'.
-  return store.create(actor, { key: submission.id, name, definition });
 }
 
 /** Atomically commits a review decision and its replayable original result. */

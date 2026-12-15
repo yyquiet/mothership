@@ -1,7 +1,8 @@
 import type { SystemResourceEntry, SystemVersion } from "@mothership/publications/contracts";
-import type { BrowserApi } from "@mothership/ui";
+import type { BrowserApi, Permissions } from "@mothership/ui";
 import type {
   PluginApprovalInput, PluginApprovalReply, PluginDefinition, PluginFilePreview, PluginRejectionInput, PluginRejectionReply, PluginSubmission, PluginSourceCode,
+  PluginDirectPublishInput, PluginUploadPreview,
 } from "../contracts";
 
 /** Platform management resource and immutable release DTOs. */
@@ -21,6 +22,12 @@ export type PluginFileTarget = { submissionId: string } | { resourceId: string; 
 
 export const pluginPath = "/api/plugins";
 export const submissionsPath = `${pluginPath}/submissions`;
+const uploadsPath = `${pluginPath}/uploads`;
+
+/** Direct publication is independent of submission review and grant management. */
+export function canUploadPlugins(permissions: Permissions) {
+  return ["plugin.read", "plugin.upload", "plugin.write", "plugin.publish"].every(key => permissions[key] === "all");
+}
 
 /** Finds the currently selected publication even if it has been withdrawn. */
 export function currentPluginVersion(entry: PluginEntry) {
@@ -39,6 +46,14 @@ export function pluginAdminApi(api: BrowserApi) {
   return {
     entry,
     entries: (signal?: AbortSignal) => api<PluginEntry[]>(pluginPath, "GET", undefined, signal),
+    upload(file: File) {
+      const body = new FormData();
+      body.append("file", file);
+      return api<PluginUploadPreview>(uploadsPath, "POST", body);
+    },
+    publishUpload(id: string, input: PluginDirectPublishInput) {
+      return api<PluginApprovalReply>(`${uploadsPath}/${id}/publish`, "POST", input);
+    },
     submissions: (signal?: AbortSignal) => api<PluginSubmission[]>(submissionsPath, "GET", undefined, signal),
     async review(id: string, signal?: AbortSignal): Promise<PluginReview> {
       const submission = await api<PluginSubmission>(`${submissionsPath}/${id}`, "GET", undefined, signal);

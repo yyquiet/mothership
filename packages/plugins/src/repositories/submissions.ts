@@ -49,6 +49,11 @@ export function presentSubmission(row: Candidate): PluginSubmission {
   };
 }
 
+/** Serialize first-time submissions with console releases, even before there is a maintainer row to lock. */
+export async function lockPackageName(tx: PostgresJsDatabase, packageName: string) {
+  await tx.execute(sql`select pg_advisory_xact_lock(161606, hashtext(${packageName}))`);
+}
+
 /** Owns all plugin submission persistence; storage calls occur outside DB transactions. */
 export function submissionRepository(db: PostgresJsDatabase) {
   async function maintainer(resourceId: string | null, name: string, connection = db) {
@@ -84,11 +89,6 @@ export function submissionRepository(db: PostgresJsDatabase) {
   }
   return {
     connection: db,
-    publishedVersions: (resourceId: string) =>
-      db
-        .select({ version: pluginSubmission.packageVersion })
-        .from(pluginSubmission)
-        .where(and(eq(pluginSubmission.resourceId, resourceId), eq(pluginSubmission.status, "published"))),
     claimed,
     maintainer,
     forArtifact,
@@ -187,6 +187,9 @@ export function submissionRepository(db: PostgresJsDatabase) {
           return forArtifact(row.id, tx);
         }
         if (locked?.status !== "uploading" || locked.expiresAt <= new Date()) return;
+        if (locked.sourceKind !== "managed-dsh" || !locked.organizationId || !locked.workspaceId)
+          throw new SubmissionError(403, "upload-proof-invalid");
+        await lockPackageName(tx, row.expectedPackageName);
         const definition = { ...inspected.definition, artifactId: row.id };
         const [created] = await tx
           .insert(pluginSubmission)
@@ -200,8 +203,8 @@ export function submissionRepository(db: PostgresJsDatabase) {
             definition,
             sourceCode: row.sourceCode,
             authorId: row.uploaderId,
-            organizationId: row.organizationId,
-            workspaceId: row.workspaceId,
+            organizationId: locked.organizationId,
+            workspaceId: locked.workspaceId,
           })
           .onConflictDoNothing()
           .returning();

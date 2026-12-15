@@ -32,6 +32,7 @@ export const extensionBudget = pgTable("gateway_extension_budgets", {
   installationId: uuid("installation_id").notNull().unique(),
   budget: numeric({ precision: 20, scale: 8 }).notNull().default("0"),
   paused: boolean().notNull().default(false),
+  revision: integer().notNull().default(1),
   periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
   spendBaseline: numeric("spend_baseline", { precision: 20, scale: 8 }).notNull().default("0"),
 });

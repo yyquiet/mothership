@@ -139,7 +139,10 @@ export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQ
   const scopeLabel = (model: GatewayModel) => <>
     {(!model.extensionIds?.length || model.organizationIds === null || model.organizationIds.length > 0 || model.userIds?.length > 0) &&
       <OrganizationScope api={api} organizationIds={model.organizationIds} userIds={model.userIds}/>}
-    {model.extensionIds?.map(id => <Tag key={id}>扩展 · {listing.data?.extensions?.find(item => item.id === id)?.key ?? id}</Tag>)}
+    {model.extensionIds?.map(id => {
+      const item = listing.data?.extensions?.find(extension => extension.id === id);
+      return <Tag key={id}>扩展 · {item ? item.key + (item.installed ? "" : "（历史授权）") : id}</Tag>;
+    })}
   </>;
   const enableLabel = (model: GatewayModel) => !model.enabled ? "启用模型" : model.activeRevision !== model.revision ? "启用候选版本" : "重试启用";
   const decisionLabel = decision ? { test: "测试连接", enable: enableLabel(decision.model), disable: "停用模型", delete: "删除模型" }[decision.action] : "";
@@ -175,9 +178,16 @@ export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQ
       ]}/>
     <Typography.Text type="secondary">测试结果只反映当时的连接和用量回传情况。模型历史用量在停用后保留。</Typography.Text>
     {editor && <ModelEditor model={editor} api={api} close={() => setEditor(undefined)}/>}
-    <OrganizationGrantDrawer api={api} path={modelsPath} extensions={scope?.extensions} entry={scope?.model} open={!!scope} onClose={() => setScope(undefined)}
+    <OrganizationGrantDrawer api={api} path={modelsPath} entry={scope?.model} open={!!scope} onClose={() => setScope(undefined)}
+      extensions={scope?.extensions.filter(item => item.installed || scope.model.extensionIds?.includes(item.id))}
       onSave={(entry, organizationIds, userIds, extensionIds) => {
+        const original = entry.extensionIds ?? [];
+        const changed = extensionIds.length !== original.length || extensionIds.some(id => !original.includes(id));
+        if (!changed) return api<GatewayModel>(`${modelsPath}/${entry.id}/organizations`, "PATCH", {
+          organizationIds, userIds, grantRevision: entry.grantRevision,
+        });
         const revisions = new Map(scope!.extensions.map(item => [item.id, item.installationRevision]));
+        if (extensionIds.some(id => !revisions.has(id))) throw new Error("扩展信息已变更，请关闭后重新打开授权页面。");
         return api<GatewayModel>(`${modelsPath}/${entry.id}/organizations`, "PATCH", { organizationIds, userIds, extensionIds,
           extensionRevisions: Object.fromEntries(extensionIds.map(id => [id, revisions.get(id)])), grantRevision: entry.grantRevision });
       }}

@@ -37,7 +37,8 @@ function createGatewayDataRepository(db: PostgresJsDatabase) {
       const ids = await revokeExtensionModels(db, installationId);
       if (ids.length) await db.update(gatewayModel).set({ grantRevision: sql`${gatewayModel.grantRevision} + 1`, updatedAt: new Date() })
         .where(inArray(gatewayModel.id, ids));
-      const budgets = await db.update(extensionBudget).set({ budget: "0", paused: false })
+      const budgets = await db.update(extensionBudget).set({ budget: "0", paused: false,
+        revision: sql`${extensionBudget.revision} + 1` })
         .where(eq(extensionBudget.installationId, installationId)).returning({ id: extensionBudget.id });
       if (ids.length || budgets.length) await db.insert(gatewayAudit).values({ actorId, operation: "extension.uninstall",
         targetIds: [installationId], details: { modelIds: ids } });

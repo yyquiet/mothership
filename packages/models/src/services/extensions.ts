@@ -13,7 +13,7 @@ import { budgetPeriod, syncMessage, validMoney } from "./gateway-utils";
 export const extensionPrefix = "mothership-extension:";
 type Repository = ReturnType<typeof createGatewayRepository>;
 type Policy = { budget: number; paused: boolean };
-type Change = { actor: Actor; installationRevision: number; policy?: Policy };
+type Change = { actor: Actor; installationRevision: number; revision: number; policy?: Policy };
 type Chat = { modelId: string; messages: { role: string; content: string }[] };
 
 /** 调用前和交付前均按安装代次、当前生效模型与扩展专属授权判定。 */
@@ -38,6 +38,8 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
     if (!instance?.installed) throw new GatewayError(404, "扩展不存在或未声明模型能力。");
     const period = budgetPeriod(), userId = extensionPrefix + id;
     const row = await tx.budgetFor(id, period.start);
+    if (change && row.revision !== change.revision)
+      throw new GatewayError(409, "扩展预算已变更，请刷新后重新确认。");
     const budget = change?.policy?.budget ?? Number(row.budget), paused = change?.policy?.paused ?? row.paused;
     let baseline = Number(row.spendBaseline), spend: number;
     const reset = row.periodStart.toISOString() !== period.start || (!!change && !change.policy);
@@ -53,12 +55,13 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
       if (error instanceof GatewayError) throw error;
       throw new GatewayError(503, syncMessage());
     }
-    if (reset || change) await tx.updateBudget(row.id, { budget: String(budget), paused,
-      spendBaseline: String(baseline), periodStart: new Date(period.start) });
+    const updated = reset || change ? await tx.updateBudget(row.id, { budget: String(budget), paused,
+      spendBaseline: String(baseline), periodStart: new Date(period.start),
+      ...(change ? { revision: row.revision + 1 } : {}) }) : row;
     if (change) await tx.audit(change.actor.userId, change.policy ? "extension.budget" : "extension.reset", [id], { budget, paused, baseline });
     const used = Math.max(0, spend - baseline);
-    return { id, key: instance.key, installationRevision: instance.installationRevision, active: instance.active, installed: true, budget, paused, used,
-      remaining: Math.max(0, budget - used), nextResetAt: period.nextResetAt };
+    return { id, key: instance.key, installationRevision: instance.installationRevision, active: instance.active, installed: true,
+      revision: updated.revision, budget, paused, used, remaining: Math.max(0, budget - used), nextResetAt: period.nextResetAt };
   }
   const quota = (id: string, change?: Change) => repository.locked(["extension:" + id], tx => allowance(tx, id, change));
 
@@ -86,47 +89,41 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
     return { body, key, check, release };
   }
 
-  return {
-    async list() {
-      const items = (await directory?.() ?? []).filter(item => item.installed);
-      const rows: ExtensionQuota[] = [];
-      for (let i = 0; i < items.length; i += 4) rows.push(...await Promise.all(items.slice(i, i + 4).map(item => quota(item.id))));
-      return rows;
-    },
-    update(actor: Actor, id: string, policy: Policy & { installationRevision: number }) {
-      validMoney(policy.budget);
-      return quota(id, { actor, policy, installationRevision: policy.installationRevision });
-    },
-    reset: (actor: Actor, id: string, installationRevision: number) => quota(id, { actor, installationRevision }),
-    uninstall: (tx: PostgresJsDatabase, id: string, actorId: string) => createGatewayRepository(tx).uninstallExtension(id, actorId),
-    async chat(id: string, generation: string, input: Chat, signal: AbortSignal) {
-      const { key, body, check, release } = await prepare(id, generation, input, signal, false);
-      try {
-        signal.throwIfAborted();
-        const response = await client.complete(body, key, signal);
-        if (!response.ok) throw new GatewayError(502, "模型调用失败。");
-        const result = await response.json() as { choices?: { message?: { content?: unknown } }[] };
-        const content = result?.choices?.[0]?.message?.content;
-        if (typeof content !== "string" || content.length > 8192) throw new GatewayError(502, "模型返回格式无效。");
-        await check();
-        return { content };
-      } finally {
-        await release();
-      }
-    },
-    async *stream(id: string, generation: string, input: Chat, signal: AbortSignal) {
-      const { key, body, check, release } = await prepare(id, generation, input, signal, true);
+  async function runChat(id: string, generation: string, input: Chat, signal: AbortSignal) {
+    const { key, body, check, release } = await prepare(id, generation, input, signal, false);
+    try {
+      signal.throwIfAborted();
+      const response = await client.complete(body, key, signal);
+      if (!response.ok) throw new GatewayError(502, "模型调用失败。");
+      const result = await response.json() as { choices?: { message?: { content?: unknown } }[] };
+      const content = result?.choices?.[0]?.message?.content;
+      if (typeof content !== "string" || content.length > 8192) throw new GatewayError(502, "模型返回格式无效。");
+      await check();
+      return { content };
+    } finally {
+      await release();
+    }
+  }
+
+  async function* runStream(id: string, generation: string, input: Chat, signal: AbortSignal,
+    lifecycle: ReturnType<typeof Promise.withResolvers<void>>) {
+    let cleaning = false;
+    try {
+      const prepared = await prepare(id, generation, input, signal, true);
+      const { key, body, check, release } = prepared;
       const gate = new AbortController();
       const delivery = AbortSignal.any([signal, gate.signal]);
-      let checking = false, draining = false;
+      let checking = false;
+      let stop = () => {};
       // 不为每个 token 访问数据库；首段、尾段以及生成期间均检查授权。
       const monitor = setInterval(async () => {
         if (checking) return;
         checking = true;
         try { await check(); } catch { gate.abort(); } finally { checking = false; }
       }, 4000);
-      const stop = () => clearInterval(monitor);
+      stop = () => clearInterval(monitor);
       delivery.addEventListener("abort", stop, { once: true });
+      let settled: ReturnType<typeof Promise.withResolvers<void>> | undefined;
       try {
         delivery.throwIfAborted();
         const response = await client.complete({ ...body, stream_options: { include_usage: true } }, key, AbortSignal.timeout(600_000));
@@ -134,8 +131,8 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
           await response.body?.cancel();
           throw new GatewayError(502, "模型不支持流式响应。");
         }
-        const stream = settlementResponse(response, delivery, () => { void release(); });
-        draining = true;
+        settled = Promise.withResolvers<void>();
+        const stream = settlementResponse(response, delivery, () => settled!.resolve());
         const events = stream.body!.pipeThrough(new TextDecoderStream()).pipeThrough(
           new EventSourceParserStream({ onError: "terminate", maxBufferSize: 4_194_304 }));
         let length = 0;
@@ -161,8 +158,47 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
       } finally {
         stop();
         gate.abort();
-        if (!draining) await release();
+        // 交付立即结束；后台结算排空和临时 Key 清理单独计数，完成后再允许受控重启。
+        cleaning = true;
+        void (settled ? settled.promise : Promise.resolve()).then(release, release)
+          .then(() => lifecycle.resolve(), () => lifecycle.resolve());
       }
+    } finally {
+      if (!cleaning) lifecycle.resolve();
+    }
+  }
+
+  return {
+    async list() {
+      const items = (await directory?.() ?? []).filter(item => item.installed);
+      const rows: ExtensionQuota[] = [];
+      for (let i = 0; i < items.length; i += 4) rows.push(...await Promise.all(items.slice(i, i + 4).map(item => quota(item.id))));
+      return rows;
+    },
+    update(actor: Actor, id: string, policy: Policy & { installationRevision: number; revision: number }) {
+      validMoney(policy.budget);
+      return quota(id, { actor, policy, installationRevision: policy.installationRevision, revision: policy.revision });
+    },
+    reset: (actor: Actor, id: string, installationRevision: number, revision: number) =>
+      quota(id, { actor, installationRevision, revision }),
+    uninstall: (tx: PostgresJsDatabase, id: string, actorId: string) => createGatewayRepository(tx).uninstallExtension(id, actorId),
+    chat(id: string, generation: string, input: Chat, signal: AbortSignal, retain?: (work: Promise<unknown>) => void) {
+      const lifecycle = Promise.withResolvers<void>();
+      retain?.(lifecycle.promise);
+      return (async () => {
+        try {
+          return await runChat(id, generation, input, signal);
+        } finally {
+          lifecycle.resolve();
+        }
+      })();
+    },
+    stream(id: string, generation: string, input: Chat, signal: AbortSignal, retain?: (work: Promise<unknown>) => void) {
+      return (async function* () {
+        const lifecycle = Promise.withResolvers<void>();
+        retain?.(lifecycle.promise);
+        yield* runStream(id, generation, input, signal, lifecycle);
+      })();
     },
   };
 }

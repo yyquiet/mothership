@@ -5,6 +5,7 @@ import { Alert, Button, Descriptions, Empty, Space, Tabs, Tag, Typography } from
 import { useState, useRef, useLayoutEffect, type ReactNode } from "react";
 import { OrganizationScope, SystemResourceDrawer } from "@mothership/publications/web";
 import { TableDateTime, type BrowserApi } from "@mothership/ui";
+import { pluginDisplayFields } from "./localization";
 import { PluginFiles } from "./files";
 import { currentPluginVersion, pluginAdminApi, type PluginEntry, type PluginVersion } from "./resource";
 import { PluginSourceCodeView } from "./source-code";
@@ -53,6 +54,7 @@ export function PluginDetailDrawer({ api, entry, author, open, onClose, actions,
   const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => { if (componentFile) content.current?.scrollIntoView({ block: "start" }); }, [filesVersion, componentFile]);
   const current = currentPluginVersion(entry);
+  const description = current && pluginDisplayFields(current.definition).description;
   const receipts = useQuery({
     queryKey: ["/api/plugins", entry.id, "receipts"],
     enabled: open,
@@ -63,10 +65,11 @@ export function PluginDetailDrawer({ api, entry, author, open, onClose, actions,
     status={<PluginPublicationStatus entry={entry}/>} actions={actions} onClose={onClose}>
     <Space orientation="vertical" size={20} className="ms-full-width plugin-break">
       {readNotice}
-      {current?.definition.description && <Typography.Paragraph>{current.definition.description}</Typography.Paragraph>}
+      {description && <Typography.Paragraph>{description}</Typography.Paragraph>}
       <Descriptions column={1} size="small" items={[
         { key: "version", label: "当前发布", children: current ? `v${current.definition.packageVersion}` : "—" },
-        { key: "author", label: "投稿作者", children: author ?? "未知" },
+        current?.definition.adminUpload ? { key: "author", label: "版本来源", children: "管理员上传" }
+          : { key: "author", label: "投稿作者", children: author ?? "未知" },
         { key: "scope", label: "使用授权", children: <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
       ]}/>
       {current && <PluginComponentsView title="当前发布包含的组件" definition={current.definition} onFile={path => {
@@ -93,7 +96,7 @@ export function PluginDetailDrawer({ api, entry, author, open, onClose, actions,
             <Space wrap size={8}>
               <Typography.Text strong>v{version.definition.packageVersion}</Typography.Text>
               {version.id === entry.currentVersionId && <Tag>当前发布</Tag>}
-              {version.withdrawnAt ? <Tag color="error">已下架</Tag> : <Tag color="success">已审核</Tag>}
+              {version.withdrawnAt ? <Tag color="error">已下架</Tag> : <Tag color="success">{version.definition.adminUpload ? "管理员上传" : "已审核"}</Tag>}
             </Space>
             <Space wrap size={8}><Button type="link" aria-expanded={filesVersion === version.id}
               onClick={() => (setComponentFile(undefined), setFilesVersion(previous => previous === version.id ? undefined : version.id))}>

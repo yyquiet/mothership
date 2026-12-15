@@ -1,6 +1,8 @@
 import { can } from "@mothership/authorization";
 import { Elysia, getSchemaValidator, t, type TSchema } from "elysia";
 import { PublicationError, type SystemPublicationDependencies } from "@mothership/publications";
+import type { directUploadService } from "../services/direct-upload";
+import { uploadFile } from "./upload-file";
 import type { reviewService } from "../services/review";
 import type { submissionService } from "../services/submissions";
 import { SubmissionError } from "../services/submission-types";
@@ -30,6 +32,12 @@ function reviewBody<Schema extends TSchema>(body: Schema) {
 
 const fileQuery = t.Object({ path: t.String({ minLength: 1, maxLength: 4096 }), download: t.Optional(t.Literal("1")) });
 
+const directPublish = reviewBody(t.Object({
+  name: t.String(), notes: t.String(), operationId: uuid,
+  resourceRevision: t.Union([revision, t.Null()]),
+  artifactSha256: t.String({ pattern: "^[a-f0-9]{64}$" }),
+}, { additionalProperties: false }));
+
 const approval = reviewBody(
   t.Object(
     {
@@ -50,6 +58,7 @@ const rejection = reviewBody(
 export function adminSubmissionRoutes(
   service: ReturnType<typeof submissionService>,
   review: ReturnType<typeof reviewService>,
+  direct: ReturnType<typeof directUploadService>,
   lookup: SystemPublicationDependencies["identity"]["actor"],
   artifacts: ReturnType<typeof artifactService>,
   store: ReturnType<typeof publicationStore>,
@@ -63,16 +72,36 @@ export function adminSubmissionRoutes(
   }
   const path = "/api/plugins/submissions";
   return new Elysia({ name: "plugins.submissions.admin" })
-    .onError(({ error, code }) => {
+    .onError(({ error, code, route }) => {
       if (code === "PARSE") return errorResponse(new SubmissionError(400, "invalid-json"));
       if (code === "VALIDATION") return errorResponse(new SubmissionError(422, "invalid-review-input"));
-      if (error instanceof PublicationError)
+      if (error instanceof PublicationError) {
+        if (route?.startsWith("/api/plugins/uploads")) {
+          if (error.status === 403) return errorResponse(new SubmissionError(403, "admin-required"));
+          if (error.status === 422) return errorResponse(new SubmissionError(422, "plugin-dependency-unavailable"));
+          if (error.status === 503) return errorResponse(new SubmissionError(503, "dependency-service-unavailable"));
+          if (error.status === 409) return errorResponse(new SubmissionError(409, "resource-revision-changed"));
+        }
         return errorResponse(new SubmissionError(error.status, "publication-conflict"));
+      }
       return errorResponse(error);
     })
     .onAfterHandle(({ set }) => {
       set.headers["cache-control"] = "no-store";
     })
+    .post("/api/plugins/uploads", async ({ request }) => {
+      const actor = await admin(request);
+      direct.authorize(actor);
+      if (request.headers.get("sec-fetch-site") === "cross-site") throw new SubmissionError(403, "admin-required");
+      const file = await uploadFile(request, direct.maxBytes);
+      const preview = await direct.preview(actor, file, request.signal);
+      const current = await admin(request);
+      if (current.userId !== actor.userId) throw new SubmissionError(403, "admin-required");
+      direct.authorize(current);
+      return preview;
+    }, { parse: "none" })
+    .post("/api/plugins/uploads/:id/publish", async ({ request, params, body }) =>
+      direct.publish(await admin(request), params.id.toLowerCase(), body), directPublish)
     .get(
       "/api/plugins/:id/receipts",
       async ({ request, params }) => {

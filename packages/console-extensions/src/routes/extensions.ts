@@ -114,14 +114,18 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     )
     .get(path, async ({ request, params }) => runtime.call(await principal(request), request, params.id, params.operation, {}))
     .post(path, async ({ request, params, body }) =>
-      manage.write(async () => runtime.call(await principal(request), request, params.id, params.operation, body)),
+      manage.write(async () =>
+        runtime.call(await principal(request), request, params.id, params.operation, body, undefined, manage.retain),
+      ),
     )
     .post(`${path}/stream`, async ({ request, params, body }) =>
       runtime.call(await principal(request), request, params.id, params.operation, body, {
         principal: () => principal(request), track: manage.trackStream,
-      }),
+      }, manage.retain),
     )
     .put(path, async ({ request, params, body }) =>
-      manage.write(async () => runtime.call(await principal(request), request, params.id, params.operation, body)),
+      manage.write(async () =>
+        runtime.call(await principal(request), request, params.id, params.operation, body, undefined, manage.retain),
+      ),
     );
 }

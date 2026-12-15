@@ -109,3 +109,22 @@ test("availability changes submit the confirmed resource revision and exact vers
     ["POST", `${versionPath}/restore`, { revision: 7 }],
   ]);
 });
+
+test("console upload sends only one multipart file and publishes the pinned preview without submitting for review", async () => {
+  const path = "/api/plugins/uploads";
+  const preview = { id: definition.artifactId, definition, name: entry.name, current: null, dependencyWarnings: [], expiresAt: "2026-12-03T08:30:00Z" };
+  const release = path + "/" + preview.id + "/publish";
+  const { api, calls } = transport({ ["POST " + path]: preview, ["POST " + release]: version });
+  const plugins = pluginAdminApi(api);
+  const file = new File(["test-content"], "weekly.tgz");
+  const result = await plugins.upload(file);
+  const input = { operationId, artifactSha256: result.definition.sha256, resourceRevision: null, name: "Weekly", notes: "First release" };
+  expect(await plugins.publishUpload(result.id, input)).toEqual(version);
+  expect(calls).toHaveLength(2);
+  const body = calls[0][2] as FormData;
+  expect(body).toBeInstanceOf(FormData);
+  expect(Array.from(body.keys())).toEqual(["file"]);
+  expect((body.get("file") as File).name).toBe(file.name);
+  expect(await (body.get("file") as File).text()).toBe("test-content");
+  expect(calls[1]).toEqual(["POST", release, input]);
+});
