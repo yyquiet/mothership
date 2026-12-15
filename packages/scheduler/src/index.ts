@@ -9,5 +9,5 @@ export function createScheduler(deps: Access & { db: PostgresJsDatabase }) {
   const repo = schedules(deps.db);
   const service = registry(repo);
   return { plugin: taskRoutes(deps, service), start: service.start, tick: service.tick, close: service.close,
-    availability: service.availability, swap: service.swap, clean: () => repo.clean(Date.now()) };
+    availability: service.availability, prepare: service.prepare, ready: service.ready, clean: () => repo.clean(Date.now()) };
 }

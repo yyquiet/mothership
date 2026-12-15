@@ -1,6 +1,6 @@
 import { Alert, Button, Card, Space, Tag, Typography } from "antd";
 import { WorkDrawer } from "@mothership/ui";
-import { requiresRestart, slotDefinitions, type Candidate, type Installation } from "../contracts";
+import { slotDefinitions, type Candidate, type Installation } from "../contracts";
 import { destinations, manifestOf, navigationChanges } from "./management";
 
 /** A reviewed upload includes the same revisions that the server inspected. */
@@ -102,9 +102,9 @@ export function ExtensionDetails({
             <Typography.Paragraph className="console-ext-break" copyable>
               SHA-256 {h.digest}
             </Typography.Paragraph>
-            {!item.uninstalled && h.available && item.desired !== h.digest && (
-              <Button disabled={disabled} onClick={() => choose({ current: item, candidate: h })}>
-                选择 v{h.manifest.version}
+            {!item.uninstalled && h.available && (item.desired !== h.digest || item.failure) && (
+              <Button disabled={disabled || !!item.runtimeCleanup} onClick={() => choose({ current: item, candidate: h })}>
+                {item.desired === h.digest ? "重试" : "选择"} v{h.manifest.version}
               </Button>
             )}
           </Card>
@@ -118,7 +118,8 @@ export function ExtensionDetails({
 export function Review({ current, candidate }: Change) {
   const previous = current?.history.find((v) => v.digest === current.running)?.manifest;
   const manifest = candidate?.manifest;
-  const restart = (!!previous && requiresRestart(previous)) || (!!manifest && requiresRestart(manifest));
+  const reason = candidate ? candidate.restartReason : current?.disableReason;
+  const restart = !!reason;
   const changes = navigationChanges(previous, manifest);
   function details(m: NonNullable<typeof manifest>) {
     const audiences = { authenticated: "已登录账号", organization: "当前组织成员",
@@ -193,7 +194,7 @@ export function Review({ current, candidate }: Change) {
         </Card>
       )}
       <Alert type={restart ? "info" : "success"} showIcon title={restart ? "应用后需要重启控制台" : "应用后立即生效，无需重启"}
-        description={restart ? "品牌、企业目录、知识库策略和资源协议仍随控制台启动发布。" : "仅切换这个扩展，其他扩展和已打开的工作台保持运行。"}/>
+        description={reason ?? "仅切换这个扩展，其他扩展和已打开的工作台保持运行。"}/>
       {!!changes.length && (
         <Card size="small" title="导航变更">
           {changes.map((v, i) => (
@@ -208,7 +209,7 @@ export function Review({ current, candidate }: Change) {
       <Alert
         type="warning"
         showIcon
-        title={manifest ? "仅安装已独立核实来源和摘要的包" : restart ? "重启后停止提供此扩展的所有能力" : "立即停止提供此扩展的所有能力"}
+        title={manifest ? "仅安装已独立核实来源和摘要的包" : restart ? "立即停止操作和调度，重启后完成停用" : "立即停止提供此扩展的所有能力"}
         description={
           manifest
             ? "服务端代码拥有控制层进程权限。同源页面可访问当前登录账号的数据。摘要无法证明作者身份。"

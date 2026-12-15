@@ -2,7 +2,7 @@ import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
 import { installation, artifact, extensionEvent } from "../../db/schema";
-import type { Candidate, Installation } from "../../contracts";
+import { restartReason, type Candidate, type Installation } from "../../contracts";
 import { removeArchive, saveArchive, verifyOrRepairArchive } from "../services/archive";
 import { validateReinstall, validateSelection } from "../services/selection";
 import { ExtensionError, type Dependencies } from "../types";
@@ -68,7 +68,6 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
   /** A commit acknowledgement can be lost. Never remove bytes referenced by a successful or concurrent confirmation. */
   async function discardUpload(key: string, digest: string, actorId: string) {
     await db.transaction(async (tx) => {
-      await tx.execute(selectionLock);
       const [owner] = await tx
         .select({ id: artifact.id })
         .from(artifact)
@@ -105,26 +104,34 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         db.select().from(artifact).orderBy(artifact.key, artifact.version, artifact.digest),
         directoryRepository(db).boundResources(),
       ]);
-      return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, desired, running, failure }) => ({
-        id,
-        key,
-        revision,
-        configRevision,
-        uninstalled,
-        cleanupPending: cleanupDigests.length > 0,
-        desired,
-        running,
-        failure,
-        bindings: policies.filter((p) => p.policy?.sourceId === id).length,
-        history: history.filter((a) => a.key === key).map(({ manifest, digest, available }) => ({ manifest, digest, available })),
-      }));
+      return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, desired, running, failure }) => {
+        const versions = history.filter(a => a.key === key);
+        const current = versions.find(a => a.digest === running)?.manifest;
+        const reason = (target?: Candidate["manifest"]) => restartReason(!!deps?.safe, current, target);
+        return {
+          id,
+          key,
+          revision,
+          configRevision,
+          uninstalled,
+          cleanupPending: cleanupDigests.length > 0,
+          desired,
+          running,
+          failure,
+          bindings: policies.filter((p) => p.policy?.sourceId === id).length,
+          disableReason: reason(),
+          history: versions.map(({ manifest, digest, available }) => ({ manifest, digest, available, restartReason: reason(manifest) })),
+        };
+      });
     },
     async preview(candidate: Candidate) {
       const key = candidate.manifest.key;
       const [row] = await db.select().from(installation).where(eq(installation.key, key));
       const history = await db.select().from(artifact).where(eq(artifact.key, key));
       await check(db, row, candidate, history);
-      return { revision: row?.revision ?? 0, configRevision: row?.configRevision ?? 0 };
+      const current = history.find(a => a.digest === row?.running)?.manifest;
+      return { revision: row?.revision ?? 0, configRevision: row?.configRevision ?? 0,
+        restartReason: restartReason(!!deps?.safe, current, candidate.manifest) };
     },
     async select(
       key: string,
@@ -139,7 +146,6 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       let upload: string | undefined;
       try {
         return await db.transaction(async (tx) => {
-          await tx.execute(selectionLock);
           if (candidate) await tx.insert(installation).values({ key }).onConflictDoNothing();
           // A preview taken during cleanup must not silently become valid when deletion releases its lock.
           const [row] = await tx
@@ -169,14 +175,16 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
               if (existing) await tx.update(artifact).set({ available: true }).where(eq(artifact.id, existing.id));
               else await tx.insert(artifact).values({ key, version: manifest.version, digest, manifest });
               upload = digest;
+              await saveArchive(store, candidate.bytes, digest);
             }
+            // 对象存储只占本安装的行锁。进入短临界区后再检查其他包的导航和品牌选择。
+            await tx.execute(selectionLock);
+            await check(tx, row, target, history);
           }
-          await tx
-            .update(installation)
+          await tx.update(installation)
             .set({ revision: revision + 1, desired: digest, failure: null, uninstalled: false })
             .where(eq(installation.id, row.id));
           await audit(tx, row.id, row.uninstalled ? "reinstall" : digest ? "select" : "disable", digest, actorId);
-          if (upload && candidate) await saveArchive(store, candidate.bytes, upload);
           return { id: row.id, revision: revision + 1 };
         });
       } catch (error) {
@@ -193,7 +201,6 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
     async uninstall(id: string, revision: number, actorId: string) {
       if (deps?.safe) throw new ExtensionError(409, "请退出安全模式并确认已停用后再卸载");
       const next = await db.transaction(async (tx) => {
-        await tx.execute(selectionLock);
         const [row] = await tx.select().from(installation).where(eq(installation.id, id)).for("update");
         if (!row) throw new ExtensionError(404, "未安装此扩展");
         if (row.revision !== revision) throw changed();
@@ -265,24 +272,20 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         await syncDirectorySources(tx, active);
       });
     },
-    /** 仅在意图和修订未变化时发布热切换结果，避免并发选择被旧结果覆盖。 */
-    async settle(
-      id: string,
-      expectedDesired: string | null,
-      expectedRevision: number,
-      state: { running: string | null; generation: string | null; failure: string | null },
-      actorId?: string,
-    ) {
-      return db.transaction(async (tx) => {
+    /** 在同一安装行锁内复核运行代次及最新配置，任务与代次一起提交或一起回滚。 */
+    async settle(expected: Row, state: { running: string | null; generation: string | null; failure: string | null },
+      actorId: string, prepare?: (tx: DB, current: Row) => Promise<(() => void) | undefined>) {
+      const { id } = expected;
+      return db.transaction(async tx => {
         const [row] = await tx.select().from(installation).where(eq(installation.id, id)).for("update");
-        if (!row || row.uninstalled || row.desired !== expectedDesired || row.revision !== expectedRevision) return false;
-        if (row.running === state.running && row.generation === state.generation && row.failure === state.failure) return true;
+        if (!row || row.uninstalled || row.desired !== expected.desired || row.revision !== expected.revision ||
+            row.generation !== expected.generation || row.running !== expected.running) throw changed();
+        const publish = await prepare?.(tx, row);
         await tx.update(installation).set(state).where(eq(installation.id, id));
-        if (state.failure) await audit(tx, id, "failed", expectedDesired, actorId);
-        else if (state.running && (row.running !== state.running || row.generation !== state.generation || row.failure !== null))
-          await audit(tx, id, "activate", state.running, actorId);
-        else if (!state.running && row.running) await audit(tx, id, "disabled", null, actorId);
-        return true;
+        if (state.failure) await audit(tx, id, "failed", row.desired, actorId);
+        else if (state.running) await audit(tx, id, "activate", state.running, actorId);
+        else if (row.running) await audit(tx, id, "disabled", null, actorId);
+        return publish;
       });
     },
     async configure(row: Row, actorId: string, sealed: string, expectedRevision: number) {
@@ -290,7 +293,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         const [current] = await tx.select().from(installation).where(eq(installation.id, row.id)).for("update");
         if (
           !row.generation ||
-          current.generation !== row.generation ||
+          !current.desired || current.generation !== row.generation ||
           current.configRevision !== expectedRevision ||
           row.configRevision !== expectedRevision
         )

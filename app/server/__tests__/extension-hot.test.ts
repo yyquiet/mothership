@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
 import { createConsoleExtensions } from "@mothership/console-extensions";
 import { createScheduler } from "@mothership/scheduler";
 import { pack } from "@mothership/console-sdk";
@@ -77,7 +78,7 @@ function manifest(version: string, code: string, extra: Record<string, unknown> 
     format: 1,
     key: "hot-demo",
     version,
-    sdk: "^1.1.0",
+    sdk: "^1.2.0", lifecycle: { hotReload: true },
     requires: ["storage", "schedules"],
     config: { token: "secret" },
     pages: [{ key: "home", title: "工作台", area: "work", access: "authenticated" }],
@@ -127,7 +128,8 @@ test.skipIf(!url)(
       origin,
       objectStore,
       scheduleAvailability: scheduler.availability,
-      scheduleSwap: (id, provider) => scheduler.swap(provider, id),
+      prepareSchedules: scheduler.prepare,
+      schedulesReady: scheduler.ready,
     });
     await using dispose = {
       async [Symbol.asyncDispose]() {
@@ -179,7 +181,7 @@ test.skipIf(!url)(
     expect((await operation("save", "POST", live.generation, { value: "保留内容" })).data).toEqual({ saved: true });
     expect((await operation("echo", "GET", live.generation)).data).toEqual({ version: "1.0.0" });
     const otherBytes = pack({
-      format: 1, key: "hot-other", version: "1.0.0", sdk: "^1.1.0",
+      format: 1, key: "hot-other", version: "1.0.0", sdk: "^1.2.0", lifecycle: { hotReload: true },
       pages: [{ key: "home", title: "其他扩展", area: "work", access: "authenticated" }],
       operations: [{ key: "echo", method: "GET", output: { version: "string" } }],
     }, 'export function activate() { return { handlers: { echo: () => ({ version: "other" }) } }; }', web);
@@ -269,7 +271,18 @@ test.skipIf(!url)(
       cleanupPending: false, revision: 8,
     });
     expect((await item()).uninstalled).toBe(true);
-    const reinstall = await upload(v2, 8);
+    // json 不支持 ORDER BY。保留审计插入能力，仅让按时间取最新重装标识失败。
+    await isolated.db.execute(sql`alter table console_extension_event rename column "at" to original_at`);
+    await isolated.db.execute(sql`alter table console_extension_event add column "at" json`);
+    try {
+      expect((await upload(v2, 8)).data).toMatchObject({ applied: false, revision: 9 });
+      expect(await tasks()).toEqual([]);
+      expect((await item()).running).toBeNull();
+    } finally {
+      await isolated.db.execute(sql`alter table console_extension_event drop column "at"`);
+      await isolated.db.execute(sql`alter table console_extension_event rename column original_at to "at"`);
+    }
+    const reinstall = await upload(v2, 9);
     expect(reinstall.data).toMatchObject({ applied: true, requiresRestart: false, revision: 9 });
     const restored = (await catalog()).find((entry: { key: string }) => entry.key === "hot-demo")!;
     expect(restored.digest).toBe(current.digest);
@@ -278,3 +291,120 @@ test.skipIf(!url)(
   },
   15000,
 );
+
+test.skipIf(!url)("激活期间写配置、任务回滚和卡住的清理均隔离到单个安装", async () => {
+  const { client } = openDatabase(url!);
+  await using close = { [Symbol.asyncDispose]: () => client.end() };
+  await using isolated = await temporaryDatabase(url!, client);
+  const db = isolated.db;
+  const permissions: Permissions = { "extension.manage": "all", "extension.configure": "all", "extension.read": "all",
+    "scheduler.read": "all", "scheduler.manage": "all", "scheduler.run": "all" };
+  const identity = { actor: async () => ({ userId: "tester", name: "管理员", email: "test@example.test", platformAdmin: false, permissions }),
+    membership: async () => null };
+  const deps = { db, identity, origin, secret: crypto.randomUUID(), objectStore: archiveStore(new Map()) };
+  const scheduler = createScheduler({ ...deps, enabled: true });
+  const host = createConsoleExtensions({ ...deps, scheduleAvailability: scheduler.availability,
+    prepareSchedules: scheduler.prepare, schedulesReady: scheduler.ready });
+  let closed = false;
+  await using dispose = { async [Symbol.asyncDispose]() { if (!closed) { await scheduler.close(); await host.close(); closed = true; } } };
+  await host.start();
+  await scheduler.start([]);
+  const app = createApp(host.plugin, scheduler.plugin);
+  async function request(path: string, method = "GET", body?: unknown, generation?: string) {
+    const response = await app.handle(new Request(origin + path, { method, headers: { origin,
+      ...(!(body instanceof FormData) && { "content-type": "application/json" }),
+      ...(generation && { "X-Mothership-Generation": generation }) }, body: body instanceof FormData ? body : JSON.stringify(body) }));
+    return { status: response.status, data: (await response.json()).data };
+  }
+  const upload = async (bytes: Uint8Array, revision: number) => {
+    const body = new FormData();
+    body.set("file", new File([Buffer.from(bytes)], "hot.zip"));
+    body.set("digest", new Bun.CryptoHasher("sha256").update(bytes).digest("hex"));
+    body.set("revision", String(revision));
+    return request(base + "/packages", "POST", body);
+  };
+  const tasks = async () => (await request("/api/scheduler/tasks")).data.tasks;
+  const catalog = async () => (await request(base + "/catalog")).data;
+  const choose = (revision: number, digest: string | null) => request(base + "/hot-demo/selection", "PUT", { revision, digest });
+  // 独立闸门避免靠睡眠猜测加载、任务和清理交错的时序。
+  const key = crypto.randomUUID();
+  const gate = () => ({ started: Promise.withResolvers<void>(), finish: Promise.withResolvers<void>() });
+  const gates = { load: gate(), cleanup: gate(), job: gate() };
+  Object.defineProperty(globalThis, key, { value: gates, configurable: true });
+  await using release = { async [Symbol.asyncDispose]() {
+    for (const g of Object.values(gates)) g.finish.resolve();
+    Reflect.deleteProperty(globalThis, key);
+  } };
+  const pause = (name: keyof typeof gates) => 'const g = globalThis["' + key + '"].' + name + '; g.started.resolve(); await g.finish.promise;';
+  const delayed = (version: string) => server(version).replace("function activate() {", "async function activate() {" + pause("load"));
+  const v1 = manifest("1.0.0", server("1").replace("dispose() {}", "async dispose() {" + pause("cleanup") + "}")
+    .replace("signal.throwIfAborted();", pause("job") + "signal.throwIfAborted();"));
+  expect((await upload(v1, 0)).data.applied).toBe(true);
+  const [original] = await catalog();
+  const update = (revision: number) => request('/api/v1/extensions/' + original.id + '/operations/configure', 'PUT',
+    { revision, token: "secret-value" }, original.generation);
+  const pending = upload(manifest("2.0.0", delayed("2"), { config: { token: "string" } }), 1);
+  await gates.load.started.promise;
+  expect((await choose(2, null)).status).toBe(409);
+  expect((await update(0)).status).toBe(200);
+  gates.load.finish.resolve();
+  expect((await pending).data).toMatchObject({ applied: false, failure: "配置字段类型变化，请改用新字段" });
+  expect((await catalog())[0].generation).toBe(original.generation);
+  const [task] = await tasks();
+  const taskPath = "/api/scheduler/tasks/" + task.id;
+  const run = (revision: number) => request(taskPath + "/run", "POST", { revision });
+  expect((await run(task.revision)).status).toBe(200);
+  await gates.job.started.promise;
+  const next = manifest("3.0.0", server("3").replace("schedules: {", "schedules: { second() {},"), {
+    schedules: ["heartbeat", "second"].map(key => ({ key, title: key, cron: "0 2 * * *" })),
+  });
+  await db.execute(sql`alter table scheduler_task add constraint reject_second check (key <> 'second')`);
+  expect((await upload(next, 2)).data).toMatchObject({ applied: false, revision: 3 });
+  expect(await tasks()).toMatchObject([{ version: "1.0.0", revision: task.revision }]);
+  expect((await catalog())[0].generation).toBe(original.generation);
+  await db.execute(sql`alter table scheduler_task drop constraint reject_second`);
+  expect((await upload(next, 3)).data).toMatchObject({ applied: true, revision: 3 });
+  await gates.cleanup.started.promise;
+  const jobs = await tasks();
+  expect(jobs.map((j: { key: string }) => j.key).sort()).toEqual(["heartbeat", "second"]);
+  const current = jobs.find((j: { key: string }) => j.key === "heartbeat");
+  expect((await run(task.revision)).status).toBe(409);
+  expect((await request(taskPath, "PUT", { revision: task.revision, enabled: false, cron: null, timeoutSeconds: null })).status).toBe(409);
+  expect((await run(current.revision)).status).toBe(409);
+  expect((await request(base)).data.items[0].runtimeCleanup).toContain("清理");
+  expect((await choose(3, original.digest)).status).toBe(409);
+  const other = manifest("1.0.0", server("other"), { key: "other" });
+  expect((await upload(other, 0)).data.applied).toBe(true);
+  expect((await request(base + "/other/selection", "PUT", { revision: 1, digest: null })).data.applied).toBe(true);
+  gates.cleanup.finish.resolve();
+  gates.job.finish.resolve();
+  gates.load = gate();
+  const compatible = upload(manifest("4.0.0", delayed("4")), 3);
+  await gates.load.started.promise;
+  const [entry] = await catalog();
+  expect((await request('/api/v1/extensions/' + entry.id + '/operations/configure', 'PUT',
+    { revision: 1, token: "secret-value" }, entry.generation)).status).toBe(200);
+  gates.load.finish.resolve();
+  expect((await compatible).data.applied).toBe(true);
+  const [latest] = await catalog();
+  expect((await request('/api/v1/extensions/' + latest.id + '/operations/check', 'GET', undefined, latest.generation)).data.configured).toBe(true);
+  gates.load = gate();
+  const denied = upload(manifest("5.0.0", delayed("5")), 4);
+  await gates.load.started.promise;
+  delete permissions["extension.manage"];
+  gates.load.finish.resolve();
+  expect((await denied).status).toBe(403);
+  expect((await catalog())[0].generation).toBe(latest.generation);
+  permissions["extension.manage"] = "all";
+  const legacy = manifest("6.0.0", server("6"), { sdk: "1.1.0", lifecycle: undefined });
+  expect((await upload(legacy, 5)).data).toMatchObject({ requiresRestart: true, applied: false });
+  expect((await catalog())[0].generation).toBe(latest.generation);
+  await dispose[Symbol.asyncDispose]();
+  const restarted = createConsoleExtensions(deps);
+  await using shutdown = { [Symbol.asyncDispose]: restarted.close };
+  await restarted.start();
+  const after = createApp(restarted.plugin);
+  const rollback = await after.handle(new Request(origin + base + "/hot-demo/selection", { method: "PUT",
+    headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ revision: 6, digest: latest.digest }) }));
+  expect((await rollback.json()).data).toMatchObject({ requiresRestart: true, applied: false });
+}, 15000);

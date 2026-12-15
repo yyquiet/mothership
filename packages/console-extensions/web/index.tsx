@@ -14,7 +14,7 @@ import {
 import { slotDefinitions, type Candidate, type Installation, type SelectionResult, type Summary } from "../contracts";
 import { BuiltinRow, builtinName } from "./builtins";
 import { ExtensionDetails, Impact, Review, type Change } from "./details";
-import { intent, manifestOf, path, publishCatalogChange, restartRequiredChange, version } from "./management";
+import { intent, manifestOf, path, publishCatalogChange, version } from "./management";
 import { useRestart } from "./restart";
 import "./style.css";
 export { ExtensionView, useCatalog, extensionPath, extensionSlots } from "./loader";
@@ -114,6 +114,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
     queryKey: [path],
     queryFn: ({ signal }) => api<Summary>(path, "GET", undefined, signal),
     staleTime: 0,
+    refetchInterval: query => query.state.data?.items.some(i => i.runtimeCleanup === "正在清理旧实例") ? 2_000 : false,
     retry: false,
   });
   const data = summary.data;
@@ -185,7 +186,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
   const built = tab === "builtin";
   const q = query.trim().toLowerCase();
   const installed = data?.items.filter((i) => !i.uninstalled) ?? [];
-  const pending = installed.filter((i) => i.desired !== i.running && !i.failure && restartRequiredChange(i));
+  const pending = installed.filter((i) => i.desired !== i.running && !i.failure);
   const rows =
     data?.items.filter(
       (i) =>
@@ -236,6 +237,9 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
       {summary.isPending && <Spin />}
       {data?.safe && <Alert type="warning" showIcon title="安全模式下未加载企业扩展，请修正版本后退出安全模式并重启。" />}
       {data && !data.storage && <Alert type="warning" title="配置对象存储后可安装扩展" />}
+      {data && !data.schedulerEnabled && installed.some(i => manifestOf(i)?.schedules) && (
+        <Alert type="warning" showIcon title="此部署未开启调度中心，扩展的定时任务不会运行。" />
+      )}
       {(summary.error || review.error) && (
         <Alert
           type="error"
@@ -323,6 +327,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                         </small>
                         <Contributions item={i} />
                         {failed && <Typography.Text type="danger">{i.failure}</Typography.Text>}
+                        {i.runtimeCleanup && <Typography.Text type="warning">{i.runtimeCleanup}</Typography.Text>}
                       </div>
                       <div className="console-ext-ops">
                         <Badge
@@ -357,7 +362,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                           <Switch
                             aria-label={"启停 " + i.key}
                             checked={!!i.running}
-                            disabled={disabled || (!i.running && !reusable.length)}
+                            disabled={disabled || (!i.running && (!reusable.length || !!i.runtimeCleanup))}
                             onChange={(on) => {
                               if (on && reusable.length > 1) view(i.id);
                               else choose({ current: i, candidate: on ? reusable[0] : undefined });
@@ -365,7 +370,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                           />
                         )}
                         {!i.uninstalled && !i.running && !i.desired && !data.safe && permissions["extension.uninstall"] && (
-                          <Button type="link" danger disabled={disabled} onClick={() => remove(i)}>
+                          <Button type="link" danger disabled={disabled || !!i.runtimeCleanup} onClick={() => remove(i)}>
                             卸载
                           </Button>
                         )}

@@ -343,7 +343,8 @@ export async function assembleBusiness(
         origin: platformOrigin.origin,
         objectStore,
         scheduleAvailability: enabled ? scheduler.availability : undefined,
-        scheduleSwap: enabled ? (id, provider) => scheduler.swap(provider, id) : undefined,
+        prepareSchedules: enabled ? scheduler.prepare : undefined,
+        schedulesReady: enabled ? scheduler.ready : undefined,
         safe: process.env.MOTHERSHIP_EXTENSIONS_SAFE_MODE === "true",
         restart,
         builtins: () => {

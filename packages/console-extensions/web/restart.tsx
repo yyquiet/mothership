@@ -133,8 +133,8 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
     }
   }
   const manual = confirm?.restart.mode === "manual";
-  const changes = confirm?.items.filter((i) => i.running !== i.desired && restartRequiredChange(i)) ?? [];
-  const hasRestartChanges = !!data?.items.some((i) => i.running !== i.desired && restartRequiredChange(i));
+  const changes = confirm?.items.filter(restartRequiredChange) ?? [];
+  const hasRestartChanges = !!data?.items.some(restartRequiredChange);
   return {
     pending,
     button: mode && mode !== "denied" && (
@@ -201,9 +201,14 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
             所有组织将短暂无法访问控制台，工作台连接也可能中断。请先保存正在编辑的内容。
           </Typography.Paragraph>
           <strong>本次变更（{changes.length}）</strong>
+          {changes.some(i => i.failure && i.running) && (
+            <Alert type="warning" showIcon title="重启后旧版本可能下线"
+              description="重启只尝试期望版本。若再次激活失败，扩展将不可用，不会自动回退。需要保留旧版时，请取消重启并在扩展详情中选择当前版本。" />
+          )}
           {changes.map((i) => (
             <Typography.Paragraph key={i.id}>
               {i.key}　{version(i, i.running)} → {version(i, i.desired)}
+              {i.failure && <Typography.Text type="danger">　上次失败：{i.failure}</Typography.Text>}
               <br />
               关联 {i.bindings} 个知识库
               {i.impact && `，${i.impact.resources ?? "未知数量"} 份资源，${i.impact.references ?? "未知数量"} 个引用`}

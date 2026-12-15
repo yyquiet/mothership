@@ -1,6 +1,7 @@
 import { Cron } from "croner";
 import type { Overview, Overrides, Plan, Run } from "../../contracts";
-import type { Repository, Settings } from "../repositories/schedules";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { schedules, type Repository, type Settings } from "../repositories/schedules";
 import { executor, SchedulerError, type Provider } from "./executor";
 
 function calendar(pattern: string) {
@@ -29,11 +30,11 @@ const stale = () => new SchedulerError(409, "任务已变更，请刷新后重�
 export function registry(repo: Repository) {
   const entries = new Map<string, Entry>();
   const workers = executor(repo);
-  const unavailable: string[] = [];
+  const unavailable = new Map<string, string>();
   let first = 0;
   function find(id: string, revision: number) {
     const entry = entries.get(id);
-    if (!entry?.available || revision !== entry.settings.revision) throw stale();
+    if (!entry?.available || entry.provider.blocked?.() || revision !== entry.settings.revision) throw stale();
     return entry;
   }
   function removeOwner(ownerId: string) {
@@ -43,17 +44,19 @@ export function registry(repo: Repository) {
       workers.stop(id);
     }
   }
-  async function register(provider: Provider) {
-    if (!provider.tasks.length) return;
-    const rows = await repo.register(provider.source, provider.ownerId, provider.tasks.map(task => task.key), provider.reinstall ?? null);
-    const candidates = provider.tasks.map(task => {
+  async function prepare(source: Repository, provider: Provider) {
+    if (!provider.tasks.length) return [];
+    const rows = await source.register(provider.source, provider.ownerId, provider.tasks.map(task => task.key), provider.reinstall ?? null);
+    return provider.tasks.map(task => {
       const defaults = { enabled: task.enabled ?? true, cron: task.cron, timeoutSeconds: task.timeoutSeconds ?? 600 };
       if (!Number.isInteger(defaults.timeoutSeconds) || defaults.timeoutSeconds < 1 || defaults.timeoutSeconds > 3600)
         throw new SchedulerError(422, "超时时间应为 1 至 3600 秒");
       const settings = rows.get(task.key)!;
       return { provider, task, defaults, settings, available: true, ...plan(defaults, settings, Date.now()) };
     });
-    // 所有计划可用后才发布，后面的任务失败不能留下已可执行的前半组。
+  }
+  function publish(candidates: Entry[]) {
+    // 按来源完整发布，准备失败时不撤销原任务。
     for (const entry of candidates) entries.set(entry.settings.id, entry);
   }
   function launch(entry: Entry, scheduledAt: Date, actorId: string | null) {
@@ -74,10 +77,10 @@ export function registry(repo: Repository) {
         const identity = provider.source + ":" + provider.ownerId;
         if (owners.has(identity)) throw new SchedulerError(409, "重复注册任务来源");
         owners.add(identity);
-        try { await register(provider); }
+        try { publish(await prepare(repo, provider)); }
         catch (error) {
           if (provider.source !== "extension") throw error;
-          unavailable.push(provider.owner);
+          unavailable.set(provider.ownerId, provider.owner);
           console.warn("扩展任务注册失败，请检查任务声明和数据库后重启，安装 ID：%s", provider.ownerId);
         }
       }
@@ -85,7 +88,7 @@ export function registry(repo: Repository) {
     async tick(now = Date.now()) {
       const due: { entry: Entry; scheduled: Date }[] = [];
       for (const entry of entries.values()) {
-        if (!entry.available || !entry.next || entry.next.getTime() > now) continue;
+        if (!entry.available || entry.provider.blocked?.() || !entry.next || entry.next.getTime() > now) continue;
         const scheduled = entry.next;
         entry.next = entry.clock.nextRun(new Date(now));
         if (now - scheduled.getTime() < 60000) due.push({ entry, scheduled });
@@ -112,23 +115,32 @@ export function registry(repo: Repository) {
           overrides: { enabled: settings.enabled, cron: settings.cron, timeoutSeconds: settings.timeoutSeconds },
           next: entry.available && next ? next.toISOString() : null, active, last: latest.get(id) ?? null });
       }
-      return { tasks, unavailable, ...stats };
+      return { tasks, unavailable: [...unavailable.values()], ...stats };
     },
     async save(id: string, revision: number, changes: Overrides, actor: string) {
       const entry = find(id, revision);
       const updated = plan(entry.defaults, changes, Date.now());
       const settings = await repo.update(id, revision, changes, actor);
-      if (!settings) throw stale();
+      if (!settings || entries.get(id) !== entry) throw stale();
       Object.assign(entry, updated, { settings });
       return { revision: settings.revision };
     },
     manual(id: string, revision: number, actor: string) {
       return launch(find(id, revision), new Date(), actor);
     },
-    // 热启用、升级或停用不改任务覆盖键；旧处理器先取消，再注册新版本的声明。
-    async swap(provider: Provider | null, ownerId: string) {
-      removeOwner(ownerId);
-      if (provider) await register(provider);
+    ready(ownerId: string) {
+      return !unavailable.has(ownerId);
+    },
+    // 跨包只传事务。数据库提交前不碰旧处理器，提交后同步换表，执行槽仍归旧 runId。
+    async prepare(tx: PostgresJsDatabase, ownerId: string, provider: Provider | null) {
+      const source = schedules(tx);
+      await source.retire(ownerId, provider?.tasks.map(task => task.key) ?? []);
+      const candidates = provider ? await prepare(source, provider) : [];
+      return () => {
+        removeOwner(ownerId);
+        publish(candidates);
+        unavailable.delete(ownerId);
+      };
     },
     // 停用立即撤权；在进程重启前撤销停用时，只恢复仍在运行的旧版本。
     availability(ownerId: string, available: boolean) {

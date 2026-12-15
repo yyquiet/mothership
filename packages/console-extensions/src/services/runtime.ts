@@ -5,7 +5,7 @@ import { validateGroupSet } from "@mothership/console-sdk";
 import type { Activate, Contribution } from "@mothership/console-sdk/server";
 import type { ResourceRegistry } from "@mothership/extension-resources";
 import type { Provider } from "@mothership/scheduler";
-import { requiresRestart, type CatalogItem, type SelectionResult } from "../../contracts";
+import { restartReason, type CatalogItem, type SelectionResult } from "../../contracts";
 import { installations, type Row } from "../repositories/installations";
 import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
 import { readArchive } from "./archive";
@@ -27,8 +27,33 @@ function matches(keys: { key: string }[], handlers: Record<string, unknown> = {}
   );
 }
 
-/** Each package owns one Cordis fiber. Failed activations never publish partial contributions. */
-async function activateLive(context: Context, row: Row, archive: Archive, generation: string): Promise<Live> {
+// 清理不占用管理写入计数。超时不是成功：同键直到真正退出或受控重启才能复用。
+function cleanupTracker() {
+  const pending = new Map<string, { message: string; done: Promise<boolean> }>();
+  function track(key: string, work: Promise<unknown>) {
+    const prior = pending.get(key);
+    const state = { message: "正在清理旧实例", done: Promise.resolve(true) };
+    pending.set(key, state);
+    const timer = setTimeout(() => { state.message = "旧实例清理超时，请等待退出或重启控制台"; }, 5_000);
+    state.done = Promise.all([prior?.done, work]).then(([ok]) => {
+      if (ok === false) { state.message = prior!.message; return false; }
+      if (pending.get(key) === state) pending.delete(key);
+      return true;
+    }, () => { state.message = "旧实例清理失败，请重启控制台"; return false; }).finally(() => clearTimeout(timer));
+  }
+  function retire(item: Live) {
+    item.abort.abort();
+    track(item.manifest.key, Promise.resolve().then(async () => {
+      try { await item.contribution.dispose?.(); } finally { await item.fiber.dispose(); }
+    }));
+  }
+  return { track, retire, status: (key: string) => pending.get(key)?.message };
+}
+
+/** 每代独立的 Cordis 上下文，迟到的激活只能清理，不能重新发布。 */
+async function activateLive(row: Row, archive: Archive, cleanup: ReturnType<typeof cleanupTracker>): Promise<Live> {
+  const generation = crypto.randomUUID();
+  const context = new Context();
   let contribution: Contribution | undefined;
   async function load(): Promise<Contribution> {
     const module: { activate: Activate } | undefined = archive.server
@@ -36,68 +61,48 @@ async function activateLive(context: Context, row: Row, archive: Archive, genera
       : undefined;
     return module ? module.activate({ installationId: row.id }) : {};
   }
-  const fiber = await context.plugin({
+  await context.plugin({
     name: row.key,
-    async apply(ctx) {
-      // A pending asynchronous initializer must not block login and the recovery UI.
+    async apply() {
       const pending = load();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const api = await Promise.race([
           pending,
-          new Promise<null>((resolve) => {
-            timer = setTimeout(() => resolve(null), 10_000);
-          }),
+          new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 10_000); }),
         ]);
         if (api === null) {
-          void pending.then((late) => late?.dispose?.()).catch(() => {});
-          return;
-        }
-        ctx.effect(() => async () => {
-          try {
-            await api?.dispose?.();
-          } catch {
-            console.warn("Extension cleanup failed: %s", row.key);
-          }
-        });
-        if (api && matches(archive.manifest.operations, api.handlers) && matches(archive.manifest.resources, api.resources) &&
-            matches(archive.manifest.schedules ?? [], api.schedules))
+          cleanup.track(row.key, pending.then(late => late?.dispose?.(), () => undefined));
+        } else if (api && matches(archive.manifest.operations, api.handlers) && matches(archive.manifest.resources, api.resources) &&
+            matches(archive.manifest.schedules ?? [], api.schedules)) {
           contribution = api;
+        } else if (api?.dispose) cleanup.track(row.key, Promise.resolve().then(() => api.dispose?.()));
       } catch {
-        /* Third-party errors can include secrets. Only report the stage. */
+        // 扩展异常可能含密钥，只对外报告阶段。
       } finally {
         clearTimeout(timer);
       }
     },
   });
   if (!contribution) {
-    await fiber.dispose();
+    await context.fiber.dispose();
     throw new ExtensionError(422, "激活失败，请检查服务端入口和处理器声明");
   }
-  return { ...archive, generation, id: row.id, contribution, fiber, abort: new AbortController() };
-}
-
-async function disposeLive(item: Live) {
-  item.abort.abort();
-  try {
-    await item.fiber.dispose();
-  } catch {
-    console.warn("Extension cleanup failed: %s", item.manifest.key);
-  }
+  return { ...archive, generation, id: row.id, contribution, fiber: context.fiber, abort: new AbortController() };
 }
 
 /** Stage on boot, atomically switch durable generations and policy sources, then publish. */
 export function createRuntime(deps: Dependencies) {
   const repo = installations(deps.db, deps);
-  const context = new Context();
+  const cleanup = cleanupTracker();
   const live = new Map<string, Live>();
+  const changing = new Set<string>();
+  const publishing = new Set<string>();
   let hasOrganizationEntries = false;
-  // Selection and hot lifecycle transitions share one queue; non-hot selections still use it so revisions stay ordered.
-  let queue: Promise<unknown> = Promise.resolve();
-  function serialize<T>(work: () => Promise<T>): Promise<T> {
-    const run = queue.then(work, work);
-    queue = run.then(() => undefined, () => undefined);
-    return run;
+  async function exclusive<T>(key: string, work: () => Promise<T>) {
+    if (changing.has(key)) throw new ExtensionError(409, "扩展正在变更，请刷新后重试");
+    changing.add(key);
+    try { return await work(); } finally { changing.delete(key); }
   }
   async function start() {
     const rows = await repo.all();
@@ -139,7 +144,7 @@ export function createRuntime(deps: Dependencies) {
         if (archive.manifest.appearance && [...live.values()].some((v) => v.manifest.appearance))
           throw new ExtensionError(409, "已有生效的品牌扩展");
         configuration(deps.secret, row, archive.manifest);
-        live.set(row.id, await activateLive(context, row, archive, crypto.randomUUID()));
+        live.set(row.id, await activateLive(row, archive, cleanup));
         const { pages, slots, operations } = archive.manifest;
         hasOrganizationEntries ||= pages.some(organizationEntry) || slots.some(organizationEntry) || operations.some(organizationEntry);
       } catch (error) {
@@ -164,12 +169,12 @@ export function createRuntime(deps: Dependencies) {
     if (!live.size) return [];
     return (await installations(db).all()).flatMap((row) => {
       const item = live.get(row.id);
-      return item && row.running === item.digest && row.generation === item.generation ? [{ row, item }] : [];
+      return item && !publishing.has(row.id) && row.running === item.digest && row.generation === item.generation ? [{ row, item }] : [];
     });
   }
   async function find(id: string) {
     const match = (await current()).find((v) => v.row.id === id);
-    if (!match) throw new ExtensionError(404, "扩展未生效");
+    if (!match?.row.desired) throw new ExtensionError(404, "扩展未生效");
     return match;
   }
   const registry: ResourceRegistry = async (db, actor) =>
@@ -209,7 +214,7 @@ export function createRuntime(deps: Dependencies) {
       operations,
     };
   }
-  async function scheduleProvider(item: Live, row: Row): Promise<Provider | undefined> {
+  async function scheduleProvider(item: Live): Promise<Provider | undefined> {
     const { manifest, id } = item;
     if (!manifest.schedules?.length) return;
     return {
@@ -218,6 +223,7 @@ export function createRuntime(deps: Dependencies) {
       owner: manifest.key,
       version: manifest.version,
       reinstall: await repo.latestReinstall(id),
+      blocked: () => publishing.has(id),
       tasks: manifest.schedules.map(task => ({
         ...task,
         async execute(context) {
@@ -242,162 +248,123 @@ export function createRuntime(deps: Dependencies) {
     };
   }
 
-  async function syncSchedules(id: string, provider: Provider | null) {
+  async function apply(row: Row, actorId: string, confirm: () => Promise<void>) {
+    const { id, desired } = row;
+    const old = live.get(id);
+    let next: Live | undefined;
+    let publish: (() => void) | undefined;
+    let stage = "归档读取失败";
     try {
-      await deps.scheduleSwap?.(id, provider);
-    } catch {
-      console.warn("Extension schedule sync failed: %s", id);
-    }
-  }
-  const failureState = (liveItem: Live | undefined, failure: string) => ({
-    running: liveItem?.digest ?? null,
-    generation: liveItem?.generation ?? null,
-    failure,
-  });
-
-  /** Bring live code and durable row in line for hot-capable packages. The old generation stays active until replacement succeeds. */
-  async function reconcileInner(id: string, actorId?: string): Promise<{ applied: boolean; requiresRestart?: boolean; failure?: string }> {
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const row = (await repo.all()).find((entry) => entry.id === id);
-      const liveItem = live.get(id);
-      if (!row || row.uninstalled) {
-        if (liveItem) {
-          live.delete(id);
-          await syncSchedules(id, null);
-          await disposeLive(liveItem);
-        }
-        return { applied: true };
-      }
-      if (deps.safe) return { applied: false, requiresRestart: true, failure: "安全模式，已跳过外部代码" };
-      const targetDigest = row.desired;
-      if (!targetDigest) {
-        if (liveItem) {
-          live.delete(id);
-          liveItem.abort.abort();
-          await syncSchedules(id, null);
-          await disposeLive(liveItem);
-        }
-        if (liveItem || row.running || row.generation || row.failure) {
-          const settled = await repo.settle(id, null, row.revision, { running: null, generation: null, failure: null }, actorId);
-          if (!settled) continue;
-        }
-        return { applied: true };
-      }
-      let archive: Archive;
-      try {
-        archive = await readArchive(deps.objectStore, targetDigest);
+      if (desired) {
+        const archive = await readArchive(deps.objectStore, desired);
         if (row.key !== archive.manifest.key) throw new ExtensionError(422, "包键不符");
-        if (requiresRestart(archive.manifest)) return { applied: false, requiresRestart: true };
-      } catch (error) {
-        const message = error instanceof ExtensionError ? error.message : "归档读取失败";
-        const settled = await repo.settle(id, targetDigest, row.revision, failureState(liveItem, message), actorId);
-        if (!settled) continue;
-        return { applied: false, failure: message };
-      }
-      if (liveItem && liveItem.digest === targetDigest) {
-        if (row.running !== liveItem.digest || row.generation !== liveItem.generation || row.failure !== null) {
-          const settled = await repo.settle(id, targetDigest, row.revision, {
-            running: liveItem.digest, generation: liveItem.generation, failure: null,
-          }, actorId);
-          if (!settled) continue;
-        }
-        return { applied: true };
-      }
-      let newLive: Live | undefined;
-      try {
         configuration(deps.secret, row, archive.manifest);
-        const others = [...live.entries()].filter(([key]) => key !== id).map(([, item]) => item.manifest);
-        validateGroupSet([archive.manifest, ...others]);
-        newLive = await activateLive(context, row, archive, crypto.randomUUID());
-      } catch (error) {
-        const message = error instanceof ExtensionError ? error.message :
-          error instanceof Error && error.message.startsWith("导航") ? error.message : "激活失败，请检查服务端入口和处理器声明";
-        const settled = await repo.settle(id, targetDigest, row.revision, failureState(liveItem, message), actorId);
-        if (!settled) continue;
-        return { applied: false, failure: message };
+        stage = "激活失败，请检查服务端入口和处理器声明";
+        next = await activateLive(row, archive, cleanup);
       }
-      let settled: boolean;
+      stage = "任务准备或发布失败，请检查调度中心后重试";
+      const provider = next && deps.prepareSchedules ? await scheduleProvider(next) : null;
+      await confirm();
+      if (next?.manifest.groups) {
+        validateGroupSet([next.manifest, ...[...live.values()].filter(item => item !== old).map(item => item.manifest)]);
+      }
+      publishing.add(id);
+      publish = await repo.settle(row, { running: desired, generation: next?.generation ?? null, failure: null }, actorId,
+        async (tx, current) => {
+          // 候选只收到安装 ID。旧代次在激活期间保存的配置必须按新声明重新解密校验。
+          if (next && current.configRevision !== row.configRevision) configuration(deps.secret, current, next.manifest);
+          if (provider || old?.manifest.schedules) return deps.prepareSchedules?.(tx, id, provider ?? null);
+        });
+    } catch (error) {
+      if (next) cleanup.retire(next);
+      const failure = error instanceof ExtensionError ? error.message :
+        error instanceof Error && error.message.startsWith("导航") ? error.message : stage;
       try {
-        settled = await repo.settle(id, targetDigest, row.revision, {
-          running: newLive.digest, generation: newLive.generation, failure: null,
-        }, actorId);
-      } catch (error) {
-        await disposeLive(newLive);
-        throw error;
+        await repo.settle(row, { running: row.running, generation: row.generation, failure }, actorId);
+      } finally {
+        publishing.delete(id);
       }
-      if (!settled) {
-        await disposeLive(newLive);
-        continue;
-      }
-      live.set(id, newLive);
-      const { pages, slots, operations } = archive.manifest;
-      hasOrganizationEntries ||= pages.some(organizationEntry) || slots.some(organizationEntry) || operations.some(organizationEntry);
-      if (liveItem) liveItem.abort.abort();
-      const provider = await scheduleProvider(newLive, row);
-      await syncSchedules(id, provider ?? null);
-      if (liveItem) await disposeLive(liveItem);
-      return { applied: true };
+      if (error instanceof ExtensionError && (error.status === 401 || error.status === 403)) throw error;
+      return { applied: false, failure };
     }
-    return { applied: false, failure: "扩展状态已变化，请刷新后重试" };
+    // 提交后到换表之间没有 await。若进程中断，启动时从期望状态重建，不复用旧代次。
+    if (next) {
+      live.set(id, next);
+      const { pages, slots, operations } = next.manifest;
+      hasOrganizationEntries ||= pages.some(organizationEntry) || slots.some(organizationEntry) || operations.some(organizationEntry);
+    } else live.delete(id);
+    publish?.();
+    publishing.delete(id);
+    if (old) cleanup.retire(old);
+    return { applied: true };
   }
 
   return {
     start,
     repo,
     registry,
+    cleanupStatus: cleanup.status,
     async select(
       key: string,
       digest: string | null,
       revision: number,
       actorId: string,
+      confirm: () => Promise<void>,
       candidate?: Parameters<typeof repo.select>[4],
       configRevision?: number,
     ): Promise<SelectionResult> {
-      return serialize(async () => {
-        const before = (await repo.list()).find((entry) => entry.key === key);
-        const liveItem = before ? live.get(before.id) : undefined;
-        const runningDigest = liveItem?.digest ?? before?.running ?? null;
-        const runningManifest = liveItem?.manifest ?? (runningDigest ? before?.history.find((h) => h.digest === runningDigest)?.manifest : undefined);
-        const targetManifest = digest ? candidate?.manifest ?? before?.history.find((h) => h.digest === digest)?.manifest : undefined;
-        const restartRequired = !!deps.safe || (!!runningManifest && requiresRestart(runningManifest)) ||
-          (!!targetManifest && requiresRestart(targetManifest));
-        const saved = await repo.select(key, digest, revision, actorId, candidate as Parameters<typeof repo.select>[4], configRevision);
-        if (restartRequired) {
-          deps.scheduleAvailability?.(saved.id, !!digest);
+      return exclusive(key, async () => {
+        const blocked = cleanup.status(key);
+        if (digest && blocked) throw new ExtensionError(409, blocked);
+        const saved = await repo.select(key, digest, revision, actorId, candidate, configRevision);
+        const row = (await repo.all()).find(entry => entry.id === saved.id)!;
+        const old = live.get(saved.id);
+        if (!digest) {
+          old?.abort.abort();
+          deps.scheduleAvailability?.(saved.id, false);
+        }
+        const target = digest ? candidate?.manifest ?? (await repo.list()).find(i => i.id === row.id)?.history.find(h => h.digest === digest)?.manifest : undefined;
+        const reason = restartReason(!!deps.safe, old?.manifest, target);
+        if (reason) {
+          if (digest && old?.abort.signal.aborted) {
+            old.abort = new AbortController();
+            deps.scheduleAvailability?.(row.id, true);
+          }
           return { ...saved, applied: false, requiresRestart: true };
         }
-        const outcome = await reconcileInner(saved.id, actorId);
-        if (outcome.requiresRestart) {
-          deps.scheduleAvailability?.(saved.id, !!digest);
-          return { ...saved, applied: false, requiresRestart: true };
-        }
-        return { ...saved, applied: outcome.applied, requiresRestart: false, ...(outcome.failure ? { failure: outcome.failure } : {}) };
+        // 同摘要只有在实际代次和任务都完整时才是幂等命中。
+        if (old && old.digest === digest && row.running === digest && row.generation === old.generation &&
+            !old.abort.signal.aborted && !row.failure && deps.schedulesReady?.(row.id) !== false)
+          return { ...saved, applied: true, requiresRestart: false };
+        return { ...saved, requiresRestart: false, ...await apply(row, actorId, confirm) };
       });
     },
     async uninstall(id: string, revision: number, actorId: string) {
-      // Do not queue archive cleanup: a blocked object store must not block unrelated selection previews/uploads.
-      const result = await repo.uninstall(id, revision, actorId);
-      const liveItem = live.get(id);
-      if (liveItem) {
-        live.delete(id);
-        await syncSchedules(id, null);
-        await disposeLive(liveItem);
-      }
-      return result;
+      const row = (await repo.all()).find(entry => entry.id === id);
+      if (!row) throw new ExtensionError(404, "未安装此扩展");
+      return exclusive(row.key, () => {
+        const blocked = cleanup.status(row.key);
+        if (blocked) throw new ExtensionError(409, blocked);
+        return repo.uninstall(id, revision, actorId);
+      });
     },
     async schedules(): Promise<Provider[]> {
       const providers: Provider[] = [];
-      for (const { row, item } of await current()) {
-        const provider = await scheduleProvider(item, row);
+      for (const { item } of await current()) {
+        const provider = await scheduleProvider(item);
         if (provider) providers.push(provider);
       }
       return providers;
     },
     hasOrganizationEntries: () => hasOrganizationEntries,
     async close() {
-      for (const item of live.values()) item.abort.abort();
+      const closing = [...live.values()];
       live.clear();
-      await context.fiber.dispose();
+      await Promise.all(closing.map(async item => {
+        item.abort.abort();
+        try { await item.contribution.dispose?.(); } catch { console.warn("扩展清理失败：%s", item.manifest.key); }
+        finally { await item.fiber.dispose(); }
+      }));
     },
     async hasDirectory() {
       return (await current()).some(({ item }) => item.manifest.directory);
@@ -406,7 +373,7 @@ export function createRuntime(deps: Dependencies) {
       return (await current()).find((v) => v.item.manifest.appearance)?.item.manifest.appearance ?? null;
     },
     async catalog(actor: ExtensionActor) {
-      return (await current()).map(({ item }) => project(actor, item)).filter((c) => c.pages.length || c.slots.length);
+      return (await current()).filter(({ row }) => row.desired).map(({ item }) => project(actor, item)).filter((c) => c.pages.length || c.slots.length);
     },
     async asset(actor: ExtensionActor, id: string, digest: string) {
       const { item } = await find(id);

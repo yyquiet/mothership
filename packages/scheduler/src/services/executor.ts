@@ -14,6 +14,8 @@ export interface Provider {
   owner: string;
   version: string;
   reinstall?: string | null;
+  /** 短事务发布期间暂停新执行和计划修改，不取消仍在服务的旧任务。 */
+  blocked?: () => boolean;
   tasks: {
     key: string; title: string; cron: string; enabled?: boolean; timeoutSeconds?: number;
     execute(context: Execution): Promise<void> | void;

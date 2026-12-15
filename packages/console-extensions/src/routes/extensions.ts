@@ -29,7 +29,12 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     const member = await deps.identity.membership(ids[0], user.userId);
     return member ? { ...user, member } : user;
   }
-  const manage = management(deps, runtime.repo);
+  const manage = management(deps, runtime.repo, runtime.cleanupStatus);
+  function confirmActor(request: Request, userId: string) {
+    return async () => {
+      if ((await actor(request, true)).userId !== userId) throw new ExtensionError(403, "当前账号已变更");
+    };
+  }
   const path = "/api/v1/extensions/:id/operations/:operation";
   return new Elysia({ name: "console-extensions" })
     .onBeforeHandle(({ set }) => {
@@ -85,6 +90,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
             digest,
             Number(revision),
             user.userId,
+            confirmActor(request, user.userId),
             { ...candidate, bytes },
             configRevision === undefined ? undefined : Number(configRevision),
           );
@@ -105,6 +111,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
           result.data.digest,
           result.data.revision,
           user.userId,
+          confirmActor(request, user.userId),
           undefined,
           result.data.configRevision,
         );

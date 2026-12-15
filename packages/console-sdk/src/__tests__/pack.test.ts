@@ -3,6 +3,13 @@ import { strToU8, zipSync } from "fflate";
 import { maxBytes, pack, unpack } from "../index";
 
 const manifest = { format: 1, key: "brand", version: "1.0.0", sdk: "^1", appearance: { name: "ACME" } };
+test("旧 SDK 精确版本仍可解包，声明热切换必须兼容 1.2", () => {
+  const legacy = { ...manifest, sdk: "1.1.0" };
+  expect(unpack(pack(legacy)).manifest.lifecycle).toBeUndefined();
+  const lifecycle = { hotReload: true };
+  expect(() => pack({ ...legacy, lifecycle })).toThrow("SDK");
+  expect(unpack(pack({ ...legacy, lifecycle, sdk: "^1.2.0" })).manifest.lifecycle).toEqual(lifecycle);
+});
 test("canonical, data-only archives reject other files and incompatible contracts", () => {
   const bytes = pack(manifest);
   expect(unpack(bytes).manifest.key).toBe("brand");

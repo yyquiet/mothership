@@ -11,7 +11,7 @@ const conflict = () => new ExtensionError(409, "控制台或扩展状态已变�
 const unknownImpact = { resources: null, versions: null, references: null, grants: null };
 
 /** One gate per host. Other deployment topologies never receive a process-exit callback. */
-export function management(deps: Dependencies, repo: ReturnType<typeof installations>) {
+export function management(deps: Dependencies, repo: ReturnType<typeof installations>, cleanupStatus: (key: string) => string | undefined) {
   const bootId = crypto.randomUUID();
   let pending = false,
     writers = 0;
@@ -27,12 +27,15 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
     const items = await repo.list();
     // Keep the recovery UI available if a dependent module cannot supply impact information.
     for (const item of items) {
+      item.runtimeCleanup = cleanupStatus(item.key);
       if (deps.impact && item.history.some((h) => h.manifest.resources.length)) {
         item.impact = await deps.impact(actor, item.id).catch(() => unknownImpact);
       }
     }
     const state = items.map(
-      ({ id, revision, configRevision, desired, running, uninstalled, cleanupPending, bindings, impact }) => [
+      ({ id, revision, configRevision, desired, running, failure, runtimeCleanup, uninstalled, cleanupPending, bindings, impact }) => [
+        failure,
+        runtimeCleanup,
         id,
         revision,
         configRevision,
@@ -51,6 +54,7 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
       sdkVersion,
       storage: !!deps.objectStore,
       safe: !!deps.safe,
+      schedulerEnabled: !!deps.prepareSchedules,
       builtins: deps.builtins?.() ?? [],
       hasDirectory: items.some((item) => item.history.some((h) => h.digest === item.running && h.manifest.directory)),
       restart: {

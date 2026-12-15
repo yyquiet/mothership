@@ -4,7 +4,7 @@ import { valid, satisfies } from "semver";
 import { strToU8, zipSync, unzipSync } from "fflate";
 
 /** Version tested by the runtime before importing code. */
-export const sdkVersion = "1.1.0";
+export const sdkVersion = "1.2.0";
 // 旧包可仅声明原有挂载点；新增字段不写默认值，避免重编码改变归档摘要。
 const legacySlot = "knowledge.detail.tabs";
 const slotPoints = [legacySlot, "header.actions", "account.menu"] as const;
@@ -66,6 +66,7 @@ const schema = z.strictObject({
     .max(64)
     .refine((v) => valid(v) === v),
   sdk: z.string().min(1).max(128),
+  lifecycle: z.strictObject({ hotReload: z.boolean() }).optional(),
   author: label.optional(),
   requires: z.array(label).max(32).default([]),
   config: z.record(field, z.enum(["string", "secret"])).default({}),
@@ -175,7 +176,9 @@ export function pack(input: unknown, server?: string, web?: string) {
     m.slots.some((s) => s.at !== legacySlot || s.access !== undefined || s.order !== undefined || s.icon !== undefined) ||
     m.operations.some((op) => op.method === "POST" || op.access !== undefined) ||
     m.requires.some((point) => point === "models" || point === "storage" || point === "groups" || slotPoints.some(at => at !== legacySlot && at === point));
-  if (!satisfies(sdkVersion, m.sdk) && (usesEntryPoints || usesNavigation || !satisfies("1.0.0", m.sdk)))
+  // 旧清单仍按其原始能力版本验收，不能因新增热切换破坏精确锁定 1.1.0 的 ZIP。
+  const compatible = !m.lifecycle && (satisfies("1.1.0", m.sdk) || (!usesEntryPoints && !usesNavigation && satisfies("1.0.0", m.sdk)));
+  if (!satisfies(sdkVersion, m.sdk) && !compatible)
     throw Error(`SDK ` + m.sdk + " 与当前 " + sdkVersion + " 不兼容");
   for (const point of m.requires) if (!points.some((p) => p === point)) throw Error("缺少扩展点 " + point);
   if (m.requires.includes("schedules") !== !!m.schedules) throw Error("schedules 能力与任务声明必须同时提供");

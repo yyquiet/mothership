@@ -26,8 +26,9 @@ export interface Dependencies {
   secret: string;
   safe?: boolean;
   scheduleAvailability?: (installationId: string, available: boolean) => void;
-  /** 热切换活跃扩展时更新调度提供者；null 表示立即停用旧提供者。 */
-  scheduleSwap?: (installationId: string, provider: Provider | null) => void | Promise<void>;
+  /** 在发布事务内准备全部任务。返回的同步函数只在提交成功后切换内存注册表。 */
+  prepareSchedules?: (tx: PostgresJsDatabase, installationId: string, provider: Provider | null) => Promise<() => void>;
+  schedulesReady?: (installationId: string) => boolean;
   models?: {
     chat(installationId: string, generation: string, input: ChatInput, signal: AbortSignal): Promise<{ content: string }>;
     stream(installationId: string, generation: string, input: ChatInput, signal: AbortSignal): AsyncIterable<{ content: string }>;

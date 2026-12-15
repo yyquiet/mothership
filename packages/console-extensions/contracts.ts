@@ -1,9 +1,16 @@
 import type { Manifest } from "@mothership/console-sdk";
 
-/** 只需重启的能力：登录外观、企业目录、知识库策略和资源协议由启动阶段发布。 */
-export function requiresRestart(manifest: Manifest) {
-  return !!manifest.appearance || !!manifest.directory || !!manifest.knowledgePolicy || manifest.resources.length > 0 ||
-    ["appearance", "directory", "knowledge.policy", "resources"].some(point => manifest.requires.includes(point));
+/** 服务端同时核验当前与目标版本；前端只展示判定结果。 */
+export function restartReason(safe: boolean, current?: Manifest, target?: Manifest) {
+  if (safe) return "请退出安全模式并重启控制台。";
+  for (const m of [current, target]) {
+    if (!m) continue;
+    if (!m.lifecycle?.hotReload) return "v" + m.version + " 未声明支持热切换。";
+    if (m.appearance || m.directory || m.knowledgePolicy || m.resources.length ||
+        ["appearance", "directory", "knowledge.policy", "resources"].some(point => m.requires.includes(point)))
+      return "v" + m.version + " 包含品牌、企业目录、知识库策略或资源协议，必须随控制台启动。";
+  }
+  return null;
 }
 
 /** 安装、启停与版本选择的结果；可热切换的包直接生效，不要求重启控制台。 */
@@ -26,7 +33,7 @@ export type CatalogItem = Pick<Manifest, "slots" | "operations" | "key" | "group
   digest: string;
 };
 /** Artifact metadata without configuration values. */
-export type Candidate = { manifest: Manifest; digest: string };
+export type Candidate = { manifest: Manifest; digest: string; restartReason?: string | null };
 /** Null counts indicate unavailable or restricted data, never zero impact. */
 export type ExtensionImpact = {
   resources: number | null;
@@ -45,6 +52,9 @@ export type Installation = {
   running: string | null;
   uninstalled: boolean;
   cleanupPending: boolean;
+  /** 旧实例清理未完成时，不允许复用同一安装。 */
+  runtimeCleanup?: string;
+  disableReason?: string | null;
   failure: string | null;
   history: (Candidate & { available: boolean })[];
   bindings: number;
@@ -57,6 +67,7 @@ export type Summary = {
   items: Installation[];
   storage: boolean;
   safe: boolean;
+  schedulerEnabled: boolean;
   sdkVersion: string;
   builtins: Builtin[];
   hasDirectory: boolean;

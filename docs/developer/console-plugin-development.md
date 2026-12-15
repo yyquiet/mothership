@@ -1,12 +1,12 @@
 # 开发 Mothership 控制台扩展
 
-目标是把企业定制留在独立仓库。本文对应 `@mothership/console-sdk` 1.1.0 和 Bun 1.4。先从[能力表](../arch/console-extensions.md)确认扩展点。需要在原生 DSH 中投稿应用时，改用 [DSH 插件开发 Skill](../../packages/dsh-integration/image/skills/mothership-plugin-development/SKILL.md)。
+目标是把企业定制留在独立仓库。本文对应 `@mothership/console-sdk` 1.2.0 和 Bun 1.4。先从[能力表](../arch/console-extensions.md)确认扩展点。需要在原生 DSH 中投稿应用时，改用 [DSH 插件开发 Skill](../../packages/dsh-integration/image/skills/mothership-plugin-development/SKILL.md)。
 
 可将 [mothership-console-plugin-development](../../skills/mothership-console-plugin-development/) 整个目录复制到企业仓库的 `.agents/skills/`，让编码助手按公开契约开发。无需安装 Mothership 服务端包。
 
 ## 从空目录得到第一个包
 
-1. 在「管理 → 控制台扩展 → 扩展管理」确认宿主 SDK 版本。SDK 随源码提供，不假定 npm 公共仓库已有发布。平台维护者从对应版本的源码根目录执行一次以下命令，把生成的 `mothership-console-sdk-1.1.0.tgz` 交给企业开发者。
+1. 在「管理 → 控制台扩展 → 扩展管理」确认宿主 SDK 版本。SDK 随源码提供，不假定 npm 公共仓库已有发布。平台维护者从对应版本的源码根目录执行一次以下命令，把生成的 `mothership-console-sdk-1.2.0.tgz` 交给企业开发者。
 
 ```sh
 bun install --frozen-lockfile
@@ -17,7 +17,7 @@ bun install --frozen-lockfile
 
 ```sh
 bun init -y
-bun add ./mothership-console-sdk-1.1.0.tgz
+bun add ./mothership-console-sdk-1.2.0.tgz
 cat > manifest.json <<'JSON'
 {
   "format": 1,
@@ -237,8 +237,8 @@ TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/consol
 
 ## 即时生命周期
 
-不包含 `appearance`、`directory`、`knowledgePolicy` 或 `resources` 的清单支持不重启控制层的安装、启用、停用、换版、回退和重装；涉及任一重启能力时整包仍走重启切换。激活入口必须可重复执行并对应声明的 `handlers`、`resources` 或 `schedules`，清理放在 `Contribution.dispose`。服务端处理器和定时任务应把 `signal` 传给外部请求、存储与模型调用，并在取消后尽快退出；不要保留未注销的进程级监听或私有计时器，也不要假设进程会重启。宿主在停用或切换代次时撤销信号、取消模型/文件能力和调度，旧代次请求按代次返回 409，新请求按停用返回 404。页面和挂载项随目录刷新事件更新，已打开的旧页面会退出。
+默认重启生效。使用 SDK 1.2.0，清单声明 `"sdk": "^1.2.0", "lifecycle": { "hotReload": true }`，才可申请即时切换。安装检查目标版本，停用检查运行版本，升级和回退同时检查两端。不包含 `appearance`、`directory`、`knowledgePolicy` 或 `resources` 的清单支持不重启控制层的安装、启用、停用、换版、回退和重装；涉及任一重启能力时整包仍走重启切换。激活入口必须可重复执行并对应声明的 `handlers`、`resources` 或 `schedules`，清理放在 `Contribution.dispose`。服务端处理器和定时任务应把 `signal` 传给外部请求、存储与模型调用，并在取消后尽快退出；不要保留未注销的进程级监听或私有计时器，也不要假设进程会重启。宿主在停用或切换代次时撤销信号、取消模型/文件能力和调度，旧代次请求按代次返回 409，新请求按停用返回 404。页面和挂载项随目录刷新事件更新，已打开的旧页面会退出。
 
 即时卸载只是注销代码与调用 `dispose()`，同进程 Bun 不保证释放已加载 ES 模块内存；频繁升级后需要运维安排控制层重启。验证时在不重启进程的情况下覆盖启用、停用、升级成功、升级失败保留旧版本、回退、卸载、重装、旧代次 409、停用后 404、调度取消和跨标签页入口刷新。
 
-上线前检查未登录 401、无权直调 403、参数错误 422、升级后旧代次 409、停用后 404（涉及重启能力的包需重启后确认）。保留一份已验证的旧包和旧配置备份。用 `sdk:"^2.0.0"` 在 1.1.0 SDK 上打包应显示不兼容。核对接口变动后更新入口、范围和包版本，再做完整回归。主线允许破坏性升级，不承诺同时运行多代 SDK。
+上线前检查未登录 401、无权直调 403、参数错误 422、升级后旧代次 409、停用后 404（涉及重启能力的包需重启后确认）。保留一份已验证的旧包和旧配置备份。用 `sdk:"^2.0.0"` 在 1.2.0 SDK 上打包应显示不兼容。核对接口变动后更新入口、范围和包版本，再做完整回归。主线允许破坏性升级，不承诺同时运行多代 SDK。

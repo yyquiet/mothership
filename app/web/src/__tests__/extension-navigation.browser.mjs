@@ -50,7 +50,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
       return failure(403, "PERMISSION_DENIED", "资源登记不匹配");
     }
   }
-  if (path === "/api/me" && Date.now() < unavailableUntil) {
+  if ((path === "/api/me" || path === "/api/console-extensions") && Date.now() < unavailableUntil) {
     interruptedReads++;
     return failure(503, "INTERNAL", "控制层启动中");
   }
@@ -71,7 +71,11 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     return success({});
   }
   if (path === "/api/console-extensions") return success({
-    items: [], builtins: [], storage: true, safe: false, sdkVersion: "1.1.0",
+    items: [{ id: "hot", key: "reports", revision: 2, configRevision: 0, running: restarts ? "new" : "old", desired: "new",
+      uninstalled: false, cleanupPending: false, failure: restarts ? null : "任务登记失败", bindings: 0,
+      history: ["old", "new"].map((digest, index) => ({ digest, available: true, restartReason: null,
+        manifest: { key: "reports", version: (index + 1) + ".0.0", sdk: "^1.2.0", pages: [], slots: [], resources: [], operations: [], requires: [], config: {} } })) }],
+    builtins: [], storage: true, safe: false, schedulerEnabled: true, sdkVersion: "1.2.0",
     restart: { pending: false, mode: "automatic", bootId: String(restarts), snapshot: "test" },
   });
   if (path === "/api/console-extensions/appearance") return success(null);
@@ -135,6 +139,7 @@ try {
   await browser("press", "Escape");
   await wait("!document.querySelector('.ant-modal-mask')");
   await browser("click", ".ms-appearance-switcher");
+  await browser("wait", ".ant-dropdown:not(.ant-dropdown-hidden):not(.ant-slide-up):not(.ant-slide-down) .ant-dropdown-menu");
   await browser("find", "text", "深色", "click", "--exact");
   await browser("wait", "html[data-ms-theme=dark]");
   for (const width of [1280, 768, 390, 320]) {
@@ -212,12 +217,25 @@ try {
   await wait('location.pathname === "/workbench"');
   actor.permissions["extension.manage"] = "all";
   actor.permissions["extension.restart"] = "all";
-  await open("/console-extensions");
-  await waitText("重启控制台");
-  await waitText("企业扩展安装包为 ZIP，最大 64 MiB");
-  await browser("find", "text", "重启控制台", "click", "--exact");
-  await waitText("确认重启");
-  await browser("find", "text", "确认重启", "click", "--exact");
+  for (const width of [390, 1440]) {
+    await viewport(width);
+    await open("/console-extensions");
+    await waitText("重启控制台");
+    await waitText("企业扩展安装包为 ZIP，最大 64 MiB");
+    await browser("find", "text", "重启控制台", "click", "--exact");
+    await waitText("确认重启");
+    await waitText("重启后旧版本可能下线");
+    await waitText("上次失败：任务登记失败");
+    await wait('document.querySelector(".ant-modal:not(.ant-zoom)") && !document.getAnimations().some(a => a.playState === "running")');
+    await fits();
+    assert(await evaluate('document.querySelector(".ant-modal-body").scrollWidth <= document.querySelector(".ant-modal-body").clientWidth'));
+    if (width === 390) {
+      await browser("press", "Escape");
+      await wait("!document.querySelector('.ant-modal-mask')");
+      assert.equal(restarts, 0);
+    }
+  }
+  await browser("click", ".ant-modal-footer button.ant-btn-primary");
   await waitText("正在等待控制台恢复");
   await browser("reload");
   await waitText("控制台已恢复，已核对全部扩展的运行状态。");
@@ -252,7 +270,7 @@ try {
   await clickAction("导航帮助");
   await wait("document.querySelector('.ant-drawer-body')?.innerText.includes('在侧边栏切换工作与管理')");
   catalog = [];
-  await evaluate('window.dispatchEvent(new Event("focus"))');
+  await evaluate('window.dispatchEvent(new StorageEvent("storage", { key: "mothership.extension-catalog-change" }))');
   await wait('location.pathname === "/workbench" && !document.querySelector(".ant-drawer-mask")');
 
   actor.permissions = { "extension.read": "all", "knowledge.read": "all" };

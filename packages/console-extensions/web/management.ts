@@ -1,6 +1,6 @@
 import { newRequestId } from "@mothership/api/client";
 import type { Manifest } from "@mothership/console-sdk";
-import { requiresRestart, slotDefinitions, type Installation, type Summary } from "../contracts";
+import { slotDefinitions, type Installation, type Summary } from "../contracts";
 
 /** Management endpoint shared with the recovery checker. */
 export const path = "/api/console-extensions";
@@ -21,11 +21,9 @@ export function manifestOf(row: Installation) {
   );
 }
 
-/** Whether the pending intent touches an ability that only activates on restart. */
+/** 重启会重新加载全部期望版本，包括热升级失败后仍在运行旧版的安装。 */
 export function restartRequiredChange(item: Installation) {
-  const running = item.history.find(h => h.digest === item.running)?.manifest;
-  const desired = item.history.find(h => h.digest === item.desired)?.manifest;
-  return (!!running && requiresRestart(running)) || (!!desired && requiresRestart(desired));
+  return !item.uninstalled && (item.running !== item.desired || !!item.failure);
 }
 
 /** Notify open console tabs that the permitted catalog changed without carrying any session data. */
