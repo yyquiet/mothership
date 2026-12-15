@@ -1,4 +1,3 @@
-import { comparePluginVersions } from "./version";
 import { normalizePluginSourceCode } from "../../source-code";
 import { checkMaintainer, type ActivePluginAdmin } from "./maintainer";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -18,6 +17,7 @@ import { validName, validVersion } from "./package-index";
 import {
   requireBrowser,
   SubmissionError,
+  validateInspectionMetadata,
   validText,
   type PluginBrowserContext,
   type VerifyUploadProof,
@@ -82,6 +82,7 @@ export function uploadService(
   compatibility: PluginCompatibility,
   verifyUploadProof: VerifyUploadProof,
   activeAdmin: ActivePluginAdmin,
+  currentVersion: (resourceId: string) => Promise<string | null>,
   limits: import("./inspection-types").ArchiveLimits = defaultArchiveLimits,
 ) {
   const requireStore = () => {
@@ -103,6 +104,7 @@ export function uploadService(
   async function verify(row: Artifact, connection?: PostgresJsDatabase) {
     if (row.expiresAt <= new Date()) throw new SubmissionError(410, "upload-expired");
     if (
+      row.sourceKind !== "managed-dsh" || !row.workspaceId || !row.organizationId || !row.memberId || !row.instanceId ||
       !row.sourceProofId ||
       !(await verifyUploadProof(
         {
@@ -184,12 +186,7 @@ export function uploadService(
         dshVersion: compatibility.dshVersion,
       });
       const d = inspection.definition;
-      // The archive can carry JSON strings PostgreSQL cannot represent in text or jsonb.
-      if (
-        ![inspection.name, d.description, d.dshRange].every((value) => validText(value)) ||
-        d.bundledDependencies.some((item) => item.license !== null && !validText(item.license))
-      )
-        throw new SubmissionError(422, "archive-metadata-invalid");
+      validateInspectionMetadata(inspection);
       if (
         d.sha256 !== row.expectedSha256 ||
         d.size !== row.expectedSize ||
@@ -228,11 +225,8 @@ export function uploadService(
         activeAdmin(repo.connection, ctx.identity.userId),
       );
       await authorize();
-      const versions = owner ? await repo.publishedVersions(owner.resourceId) : [];
-      const highest = versions.reduce<string | null>(
-        (max, row) => (max === null || comparePluginVersions(row.version, max) > 0 ? row.version : max),
-        null,
-      );
+      // All releases advance SemVer and withdrawal never rewinds the current version.
+      const highest = owner ? await currentVersion(owner.resourceId) : null;
       await requireBrowser(ctx);
       await authorize();
       return { resourceId: owner?.resourceId ?? null, highest };
@@ -311,7 +305,7 @@ export function uploadService(
     async accept(id: string, token: string, request: Request) {
       const storage = requireStore();
       const row = await repo.artifact(id);
-      if (!row || !timingSafeEqual(Buffer.from(hash(token), "hex"), Buffer.from(row.tokenDigest, "hex")))
+      if (!row?.tokenDigest || row.sourceKind !== "managed-dsh" || !timingSafeEqual(Buffer.from(hash(token), "hex"), Buffer.from(row.tokenDigest, "hex")))
         throw new SubmissionError(401, "upload-token-invalid");
       const deadline = new AbortController();
       const remaining = row.expiresAt.getTime() - Date.now();

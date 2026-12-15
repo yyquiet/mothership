@@ -11,6 +11,7 @@ import type { PluginCompatibility } from "./services/inspection-types";
 import { reviewService } from "./services/review";
 import { createSubmissionPermission, submissionService } from "./services/submissions";
 import type { VerifyUploadProof } from "./services/submission-types";
+import { directUploadService } from "./services/direct-upload";
 import { uploadService } from "./services/uploads";
 
 import { runtimeCatalogRoutes, type ResolvePluginRuntime } from "./routes/runtime-catalog";
@@ -46,15 +47,16 @@ export function createPluginsModule(options: {
   const repo = submissionRepository(options.db);
   const submissions = submissionService(repo);
   const maySubmit = createSubmissionPermission(options.identity);
+  const store = publicationStore(options.db, options.identity, options.sources);
   const uploads = uploadService(
     repo,
     options.objectStore,
     options.compatibility,
     async (proof, tx) => await options.verifyUploadProof(proof, tx) && await maySubmit(proof, tx),
     (tx, userId) => options.identity.activePlatformPermission(tx, userId, "plugin.write"),
+    async id => (await store.publicationSnapshot(id))?.definition.packageVersion ?? null,
     limits,
   );
-  const store = publicationStore(options.db, options.identity, options.sources);
   const catalog = catalogService(store, repo, options.sources),
     receipts = receiptRepository(options.db);
   const artifacts = artifactService(repo, options.objectStore);
@@ -93,7 +95,7 @@ export function createPluginsModule(options: {
       )
       .use(uploadRoutes(uploads))
       .use(
-        adminSubmissionRoutes(submissions, reviewService(options), options.identity.actor, artifacts, store, (id) =>
+        adminSubmissionRoutes(submissions, reviewService(options), directUploadService(options), options.identity.actor, artifacts, store, (id) =>
           receipts.recent(id, options.currentReportInstance ?? (async () => false)),
         ),
       ),

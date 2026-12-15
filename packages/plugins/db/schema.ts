@@ -26,12 +26,14 @@ export const pluginArtifact = pgTable(
   {
     id: id(),
     objectKey: text("object_key").notNull().unique(),
+    sourceKind: text("source_kind", { enum: ["managed-dsh", "console"] }).notNull().default("managed-dsh"),
+    targetRevision: integer("target_revision"),
     uploaderId: text("uploader_id").notNull(),
-    organizationId: uuid("organization_id").notNull(),
-    workspaceId: uuid("workspace_id").notNull(),
-    memberId: uuid("member_id").notNull(),
-    instanceId: uuid("instance_id").notNull(),
-    tokenDigest: text("token_digest").notNull().unique(),
+    organizationId: uuid("organization_id"),
+    workspaceId: uuid("workspace_id"),
+    memberId: uuid("member_id"),
+    instanceId: uuid("instance_id"),
+    tokenDigest: text("token_digest").unique(),
     idempotencyKey: uuid("idempotency_key").notNull(),
     targetResourceId: uuid("target_resource_id"),
     expectedPackageName: text("expected_package_name").notNull(),
@@ -54,6 +56,13 @@ export const pluginArtifact = pgTable(
     updatedAt: time("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    check(
+      "plugin_artifact_source",
+      sql`(${t.sourceKind} = 'managed-dsh' and ${t.organizationId} is not null and ${t.workspaceId} is not null
+        and ${t.memberId} is not null and ${t.instanceId} is not null and ${t.tokenDigest} is not null and ${t.targetRevision} is null)
+        or (${t.sourceKind} = 'console' and ${t.organizationId} is null and ${t.workspaceId} is null
+        and ${t.memberId} is null and ${t.instanceId} is null and ${t.tokenDigest} is null and ${t.sourceProofId} is null)`,
+    ),
     check(
       "plugin_artifact_frozen_input",
       sql`char_length(${t.submissionName}) between 1 and 120 and char_length(${t.submissionNotes}) <= 2000

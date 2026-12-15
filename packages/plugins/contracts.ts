@@ -40,6 +40,8 @@ export type PluginSourceCode = {
 };
 /** Immutable publication contents. */
 export type PluginDefinition = {
+  /** Server-assigned origin on versions published from the console without a submission. */
+  adminUpload?: true;
   format: 1;
   artifactId: string;
   packageName: string;
@@ -48,11 +50,38 @@ export type PluginDefinition = {
   size: number;
   dshRange: string;
   description: string;
+  /** Exported DSH display metadata. Older versions retain only the original description. */
+  localized?: Record<string, { title?: string; description?: string }>;
   files: PluginFile[];
   bundledDependencies: { name: string; version: string; sha256: string; license: string | null }[];
   dependencies: PluginDependency[];
   components?: PluginComponents;
   composition?: PluginCompositionSource[];
+};
+/** A private upload bound to the current account and the observed resource revision. */
+export type PluginUploadPreview = {
+  id: string;
+  name: string;
+  definition: PluginDefinition;
+  expiresAt: string;
+  dependencyWarnings: string[];
+  current: {
+    id: string;
+    revision: number;
+    packageVersion: string;
+    withdrawnAt: string | null;
+    enabled: boolean;
+    organizationIds: string[] | null;
+    userIds: string[];
+  } | null;
+};
+/** The preview ID is in the URL. Each confirmed release has its own retry key. */
+export type PluginDirectPublishInput = {
+  operationId: string;
+  artifactSha256: string;
+  resourceRevision: number | null;
+  name: string;
+  notes: string;
 };
 /** Frozen author submission; first publication has no resourceId yet. */
 export type PluginSubmission = {
