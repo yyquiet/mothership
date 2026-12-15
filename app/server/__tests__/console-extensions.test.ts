@@ -460,6 +460,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const secret = crypto.randomUUID();
   const calls: Record<string, unknown>[] = [], keys: Record<string, unknown>[] = [];
   const spend = new Map<string, number>();
+  const usageUsers: (string | null)[] = [];
   let deleted = 0;
   const streams = new Map<number, ReadableStreamDefaultController<Uint8Array>>();
   const encoder = new TextEncoder();
@@ -482,7 +483,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
       return Response.json({ key: "sk-temporary" });
     }
     if (pathname === "/key/delete") {
-      if (deleted > 0) released[deleted - 1].resolve();
+      released[deleted - 1]?.resolve();
       deleted++;
       return Response.json({});
     }
@@ -499,10 +500,11 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
           controller.enqueue(bytes.subarray(cut));
         } }), { headers: { "Content-Type": "text/event-stream" } });
       }
-      spend.set(String(body.user), 2);
+      spend.set(String(body.user), (spend.get(String(body.user)) ?? 0) + 2);
       return Response.json({ choices: [{ message: { content: "已回答" } }], debug: "private" });
     }
     if (pathname === "/spend/logs/v2") {
+      usageUsers.push(user);
       const data = calls.filter(call => !user || user === call.user).map((call, i) => ({ request_id: String(i),
         user: call.user, model: call.model, spend: 2, prompt_tokens: 4, completion_tokens: 3, startTime: call.startTime }));
       return Response.json({ data, page: 1, page_size: 100, total: data.length, total_is_capped: false });
@@ -564,16 +566,26 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   expect((await live("live")).status).toBe(404);
   expect((await live("ask/stream")).status).toBe(404);
   expect((await live("live/stream", { "X-Mothership-Generation": "stale" })).status).toBe(409);
-  const grant = (grantRevision: number, extensionIds?: string[], organizationIds: string[] | null = [], session = cookie) =>
-    request(app, `/api/model-gateway/models/${model.id}/organizations`, { cookie: session, method: "PATCH", body: { organizationIds, extensionIds, grantRevision } });
+  const opened = (await get("models")).extensions[0].installationRevision;
+  const quotaRevision = (await get("extension-quotas"))[0].installationRevision;
+  expect(opened).toBe(1);
+  expect(quotaRevision).toBe(opened);
+  const grant = (grantRevision: number, extensionIds?: string[], organizationIds: string[] | null = [], session = cookie,
+    revision = opened, modelId = model.id) => request(app, `/api/model-gateway/models/${modelId}/organizations`, {
+      cookie: session, method: "PATCH", body: { organizationIds, extensionIds, grantRevision,
+        extensionRevisions: extensionIds ? { [id]: revision } : undefined },
+    });
   const budgetPath = "/api/model-gateway/extension-quotas/" + id;
-  const adjust = (budget: number, paused = false, session = cookie) =>
-    request(app, budgetPath, { cookie: session, method: "PATCH", body: { budget, paused } });
+  const adjust = (budget: number, paused = false, session = cookie, installationRevision = quotaRevision) =>
+    request(app, budgetPath, { cookie: session, method: "PATCH", body: { budget, paused, installationRevision } });
+  const resetBudget = (installationRevision: number) => request(app, budgetPath + "/reset", { method: "POST", cookie, body: { installationRevision } });
   expect((await (await request(app, operations + "info", { cookie: member, headers })).json()).data).toEqual({ exposed: false });
   expect((await ask(true)).status).toBe(422);
   expect((await grant(1, [id], [], member)).status).toBe(403);
   expect((await adjust(20, false, member)).status).toBe(403);
   expect((await grant(1, [crypto.randomUUID()])).status).toBe(422);
+  expect((await request(app, `/api/model-gateway/models/${model.id}/organizations`, { cookie, method: "PATCH",
+    body: { organizationIds: [], extensionIds: [id], grantRevision: 1 } })).status).toBe(422);
   expect((await grant(1, [id])).status).toBe(200);
   expect(await models.workspaceCatalog(scope)).toEqual([]);
   expect((await get("extension-quotas"))[0]).toMatchObject({ id, budget: 0, remaining: 0 });
@@ -595,13 +607,14 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   expect((await ask()).status).toBe(503);
   expect((await get("mine")).report.totals.requests).toBe(0);
   const usage = await get("usage?extensionId=" + id);
+  expect(usageUsers.at(-1)).toBe(user);
   expect(usage.extensions).toEqual([expect.objectContaining({ id, name: "chat-test", spend: 2, requests: 1 })]);
   expect(usage.accounts).toEqual([]);
   expect(usage.organizations).toEqual([]);
   expect(usage.models[0].id).toBe(model.id);
   expect((await request(app, `/api/model-gateway/usage?extensionId=${id}&organizationId=${scope.organizationId}`, { cookie })).status).toBe(422);
   expect((await request(app, `/api/model-gateway/mine?extensionId=${id}`, { cookie: member })).status).toBe(400);
-  const reset = await request(app, budgetPath + "/reset", { method: "POST", cookie });
+  const reset = await resetBudget(quotaRevision);
   expect((await reset.json()).data).toMatchObject({ remaining: 2, used: 0 });
   // 不发送尾帧，直到消费端确实拿到进度和首段。取消及撤权都不能提前回收计费用的 Key。
   expect((await adjust(20)).status).toBe(200);
@@ -624,6 +637,9 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   expect(deleted).toBe(2);
   settle(2);
   await released[1].promise;
+  expect((await cancelled.read()).done).toBe(true);
+  expect(calls).toHaveLength(3);
+  expect(deleted).toBe(3);
   expect((await get("extension-quotas"))[0]).toMatchObject({ used: 4, remaining: 16 });
   const revoked = await begin();
   expect((await grant(5, [])).status).toBe(200);
@@ -634,6 +650,10 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   await released[2].promise;
   expect((await get("extension-quotas"))[0].used).toBe(6);
   expect((await grant(6, [id])).status).toBe(200);
+  // 未授权模型的 grantRevision 不会随卸载递增，不能只靠模型修订拒绝旧确认。
+  const [other] = await db.insert(gatewayModel).values({ id: crypto.randomUUID(), name: "另一模型", alias: "other", apiKey: "sealed",
+    enabled: true, config, activeConfig: config, activeRevision: 1 }).returning();
+  const staleGrant = () => grant(other.grantRevision, [id], [], cookie, opened, other.id);
   const disabled = await request(app, base + "/chat-test/selection", { cookie, method: "PUT", body: { digest: null, revision: 1 } });
   expect(disabled.status).toBe(200);
   expect((await disabled.json()).data.revision).toBe(2);
@@ -645,7 +665,24 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   expect((await request(app, `${base}/${id}/uninstall`, { cookie, body: { revision: 2 } })).status).toBe(200);
   expect((await get("usage?extensionId=" + id)).totals.spend).toBe(8);
   expect(await install(3)).toBe(id);
-  expect((await get("models")).models[0]).toMatchObject({ extensionIds: [], grantRevision: 8 });
+  const reinstalled = await get("models");
+  expect(reinstalled.models).toContainEqual(expect.objectContaining({ id: model.id, extensionIds: [], grantRevision: 8 }));
   expect((await grant(7, [id])).status).toBe(409);
-  expect((await get("extension-quotas"))[0].budget).toBe(0);
+  expect((await staleGrant()).status).toBe(409);
+  expect((await adjust(20)).status).toBe(409);
+  expect((await resetBudget(quotaRevision)).status).toBe(409);
+  const fresh = (await get("extension-quotas"))[0];
+  expect(fresh.budget).toBe(0);
+  expect(fresh.installationRevision).not.toBe(opened);
+  expect((await grant(other.grantRevision, [id], [], cookie, reinstalled.extensions[0].installationRevision, other.id)).status).toBe(200);
+  expect((await adjust(20, false, cookie, fresh.installationRevision)).status).toBe(200);
+  expect((await resetBudget(fresh.installationRevision)).status).toBe(200);
+  await restart();
+  const current = (await (await request(app, base + "/catalog", { cookie: member })).json()).data[0];
+  const askAgain = (id: string) => request(app, operations + "ask", { cookie: member,
+    headers: { "X-Mothership-Generation": current.generation }, body: { id, extra: false } });
+  expect((await askAgain(model.id)).status).toBe(503);
+  expect((await askAgain(other.id)).status).toBe(200);
+  expect(calls).toHaveLength(5);
+  expect(deleted).toBe(5);
 }, 20000);

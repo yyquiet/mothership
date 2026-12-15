@@ -15,6 +15,7 @@ const modelConfig = t.Object({ protocol: t.Union([t.Literal("openai"), t.Literal
 const ids = t.Array(uuid, { minItems: 1, maxItems: 200 }), scope = t.Nullable(t.Array(uuid, { maxItems: 10000 }));
 const users = t.Array(t.String({ minLength: 1, maxLength: 256 }), { maxItems: 10000 });
 const idParams = t.Object({ id: uuid });
+const installationRevision = t.Integer({ minimum: 1 });
 const modelName = t.String({ minLength: 1, maxLength: 120 });
 
 /** Exposes platform administration separately from the signed-in account's personal report. */
@@ -45,11 +46,13 @@ export function createGatewayRoutes(identity: PublicationDependencies["identity"
     })
     .patch(path + "/models/:id/organizations", async ({ request, params, body }) => {
       const current = await actor(request, "model.grant");
-      if (Object.keys(body).some(field => !["organizationIds", "userIds", "extensionIds", "grantRevision"].includes(field)))
+      if (Object.keys(body).some(field => !["organizationIds", "userIds", "extensionIds", "extensionRevisions", "grantRevision"].includes(field)))
         throw new GatewayError(422, "授权请求只能包含授权范围和授权修订。");
       return service.catalog.update(current, params.id, body);
     }, {
-      params: idParams, body: t.Object({ organizationIds: scope, userIds: t.Optional(users), extensionIds: t.Optional(t.Array(uuid, { maxItems: 1000 })), grantRevision: t.Optional(t.Integer({ minimum: 1 })) }, { additionalProperties: true }),
+      params: idParams, body: t.Object({ organizationIds: scope, userIds: t.Optional(users), extensionIds: t.Optional(t.Array(uuid, { maxItems: 1000 })),
+        extensionRevisions: t.Optional(t.Record(t.String(), installationRevision, { maxProperties: 1000 })),
+        grantRevision: t.Optional(t.Integer({ minimum: 1 })) }, { additionalProperties: true }),
     })
     .post(path + "/models/:id/test", async ({ request, params }) => service.catalog.test(await actor(request, "model.test"), params.id), { params: idParams })
     .post(path + "/models/:id/enable", async ({ request, params }) => service.catalog.enable(await actor(request, "model.enable"), params.id), { params: idParams })
@@ -61,10 +64,11 @@ export function createGatewayRoutes(identity: PublicationDependencies["identity"
     })
     .patch(path + "/extension-quotas/:id", async ({ request, params, body }) =>
       service.extensions.update(await actor(request, "budget.update"), params.id, body), {
-      params: idParams, body: t.Object({ budget: t.Number({ minimum: 0, maximum: 1_000_000_000 }), paused: t.Boolean() }),
+      params: idParams, body: t.Object({ installationRevision, budget: t.Number({ minimum: 0, maximum: 1_000_000_000 }), paused: t.Boolean() }),
     })
-    .post(path + "/extension-quotas/:id/reset", async ({ request, params }) =>
-      service.extensions.reset(await actor(request, "budget.reset"), params.id), { params: idParams })
+    .post(path + "/extension-quotas/:id/reset", async ({ request, params, body }) =>
+      service.extensions.reset(await actor(request, "budget.reset"), params.id, body.installationRevision),
+      { params: idParams, body: t.Object({ installationRevision }) })
     .patch(path + "/quotas/batch", async ({ request, body }) => service.quotas.update(await actor(request, "budget.update"), body.ids, body), {
       body: t.Object({ ids, budget: t.Optional(t.Number({ minimum: 0, maximum: 1_000_000_000 })), paused: t.Optional(t.Boolean()) }),
     })

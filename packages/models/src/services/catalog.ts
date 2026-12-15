@@ -12,7 +12,7 @@ export const modelRoute = (row: Pick<ModelRow, "id" | "activeRevision">) => `mot
 export const modelRouteId = (row: Pick<ModelRow, "id" | "activeRevision">) => `${row.id}-r${row.activeRevision}`;
 
 type ModelPatch = Partial<Pick<CreateGatewayModel, "name" | "config" | "apiKey" | "organizationIds" | "userIds">>
-  & { extensionIds?: string[]; grantRevision?: number; enabled?: boolean };
+  & { extensionIds?: string[]; extensionRevisions?: Record<string, number>; grantRevision?: number; enabled?: boolean };
 
 /** The HTTP boundary and transaction must enforce the same rights for mixed patches. */
 export function modelActions(input: ModelPatch, create = false) {
@@ -75,7 +75,8 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
   return {
     requireModel,
     async list(actor: Actor) { return { configured: true, models: (await repository.models()).map(publicModel), organizations: await directory.organizations(actor),
-      extensions: (await extensions?.() ?? []).filter(item => item.installed).map(({ id, key, installed, active }) => ({ id, key, installed, active })) }; },
+      extensions: (await extensions?.() ?? []).filter(item => item.installed)
+        .map(({ id, key, installed, active, installationRevision }) => ({ id, key, installed, active, installationRevision })) }; },
     async create(actor: Actor, input: CreateGatewayModel) {
       if (!input.name.trim() || !input.apiKey.trim() || /[\r\n\0]/.test(input.apiKey)) throw new GatewayError(422, "请输入模型名称和有效密钥。");
       if (/^(preview|demo)\//i.test(input.alias)) throw new GatewayError(422, "演示模型标识不可用于真实模型接入。");
@@ -109,8 +110,18 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
         if (input.apiKey && /[\r\n\0]/.test(input.apiKey)) throw new GatewayError(422, "密钥包含无效字符。");
         if (ids !== undefined && row.grantRevision !== input.grantRevision)
           throw new GatewayError(409, "模型授权已更改，请刷新后重新确认。");
-        if (requested.some(key => !available.some(item => item.id === key && (item.installed || existing?.includes(key)))))
-          throw new GatewayError(422, "请选择已安装且声明模型能力的扩展。");
+        // 仅修改组织或个人的调用方不提交扩展范围，沿用锁内读取的授权。
+        if (input.extensionIds !== undefined) {
+          const byId = new Map(available.map(item => [item.id, item]));
+          for (const key of requested) {
+            const item = byId.get(key);
+            if (!item || input.extensionRevisions?.[key] === undefined)
+              throw new GatewayError(422, "请选择有效扩展并提交安装修订。");
+            if (item.installationRevision !== input.extensionRevisions[key])
+              throw new GatewayError(409, "扩展安装已变更，请刷新后重新确认授权。");
+            if (!item.installed && !existing?.includes(key)) throw new GatewayError(422, "请选择已安装且声明模型能力的扩展。");
+          }
+        }
         const grants = ids === undefined ? undefined : { organizationIds: ids, userIds: [...new Set(input.userIds ?? row.userIds)],
           extensionIds: requested };
         const updated = await tx.updateModel(id, { ...(input.name === undefined ? {} : { name: input.name.trim() }),

@@ -42,8 +42,8 @@ export interface ModelTestResult {
 /** A safe organizational identity used by scope and reporting controls. */
 export interface OrganizationOption { id: string; name: string; active: boolean }
 
-/** 扩展实例稳定标识；停用保留授权，卸载只保留历史统计。 */
-export interface ExtensionOption { id: string; key: string; installed: boolean; active: boolean }
+/** 重装复用安装 ID；授权与预算确认必须使用打开表单时的安装修订。 */
+export interface ExtensionOption { id: string; key: string; installationRevision: number; installed: boolean; active: boolean }
 export interface ExtensionQuota extends ExtensionOption {
   budget: number; paused: boolean; used: number; remaining: number; nextResetAt: string;
 }

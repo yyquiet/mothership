@@ -28,7 +28,7 @@ export interface Invocation {
   /** 仅声明 models 的 POST 操作可用，生命周期与本次操作一致。 */
   models?: {
     chat(input: ChatInput): Promise<{ content: string }>;
-    /** 文本增量，不含上游协议、推理过程、密钥或计费元数据。 */
+    /** 只交付文本增量。取消后不再交付，已发出的模型请求仍可能继续生成并计费。 */
     stream(input: ChatInput): AsyncIterable<{ content: string }>;
   };
   /** 仅平台操作可读取安装配置和密钥，只有 PUT 可以写入。 */

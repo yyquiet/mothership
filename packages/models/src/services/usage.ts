@@ -20,9 +20,14 @@ export function createGatewayUsage(repository: ReturnType<typeof createGatewayRe
   return {
     async rows(query: Record<string, string | undefined>, accountId?: string, now?: Date) {
       const window = reportWindow(query, now);
-      const rows = await client.usage({ ...window, ...(accountId ? { userId: "mothership:" + accountId } : {}) });
-      return { window, rows: rows.filter(row => !row.test && (row.userId.startsWith("mothership:") || row.userId.startsWith(extensionPrefix)) &&
-        (!accountId || row.userId === "mothership:" + accountId) && Date.parse(row.startedAt) >= Date.parse(window.from) && Date.parse(row.startedAt) < Date.parse(window.to)) };
+      const userId = accountId ? "mothership:" + accountId : query.extensionId ? extensionPrefix + query.extensionId : undefined;
+      const rows = await client.usage({ ...window, userId });
+      const from = Date.parse(window.from), to = Date.parse(window.to);
+      return { window, rows: rows.filter(row => {
+        if (row.test || (userId ? row.userId !== userId : !row.userId.startsWith("mothership:") && !row.userId.startsWith(extensionPrefix))) return false;
+        const started = Date.parse(row.startedAt);
+        return started >= from && started < to;
+      }) };
     },
     async report(actor: Actor, query: Record<string, string | undefined>, personal = false, now?: Date): Promise<UsageReport> {
       if (personal && Object.keys(query).some(key => !["period", "from", "to"].includes(key)))
@@ -32,10 +37,10 @@ export function createGatewayUsage(repository: ReturnType<typeof createGatewayRe
       const instances = personal || query.accountId || query.organizationId ? [] : await extensions?.() ?? [];
       const extensionMap = new Map(instances.map(item => [extensionPrefix + item.id, item]));
       if (query.extensionId && !extensionMap.has(extensionPrefix + query.extensionId)) throw new GatewayError(422, "扩展不存在。");
-      const accounts = personal ? [await directory.account(actor.userId)].filter(account => account !== null) : await directory.accounts(actor);
+      const accounts = query.extensionId ? [] : personal ? [await directory.account(actor.userId)].filter(account => account !== null) : await directory.accounts(actor);
       const accountMap = new Map(accounts.map(account => [account.id, account]));
       if (query.accountId && !accountMap.has(query.accountId)) throw new GatewayError(422, "账号不存在。");
-      const organizations = personal ? accounts.flatMap(account => account.organizations) : await directory.organizations(actor);
+      const organizations = query.extensionId ? [] : personal ? accounts.flatMap(account => account.organizations) : await directory.organizations(actor);
       if (query.organizationId && !organizations.some(org => org.id === query.organizationId)) throw new GatewayError(422, "组织不存在。");
       const models = await repository.models(true), modelMap = new Map(models.map(model => [model.id, model]));
       if (query.modelId && !modelMap.has(query.modelId)) throw new GatewayError(422, "模型不存在。");

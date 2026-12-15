@@ -74,7 +74,8 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     for (const page of additional) {
       const base = page === "models" ? "/api/model-gateway/models" : "/api/" + page;
       const entry = { ...skill, id: page, name: "受控资源 " + page, grantRevision: 8, alias: "model", config: { protocol: "openai" } };
-      if (path === base) return success(page === "models" ? { configured: true, models: [entry], extensions: [], organizations } : [entry]);
+      if (path === base) return success(page === "models" ? { configured: true, models: [{ ...entry, extensionIds: ["guide"] }],
+        extensions: [{ id: "guide", key: "使用指南", active: true, installed: true, installationRevision: 3 }], organizations } : [entry]);
       if (path === base + "/" + page + "/grant-check" && ["agents", "plugins"].includes(page))
         return success({ dependencyWarnings: ["依赖知识库仅授权组织甲"] });
       if (path === base + "/" + page + "/organizations") {
@@ -142,7 +143,7 @@ try {
     }
     await browser("wait", "--fn", "!document.querySelector('#resource-grant-users')");
     assert.deepEqual(writes.get(page), { method: "PATCH",
-      body: { organizationIds: null, userIds: ["u"], ...(page === "models" ? { grantRevision: 8, extensionIds: [] } : { revision: 4 }) } });
+      body: { organizationIds: null, userIds: ["u"], ...(page === "models" ? { grantRevision: 8, extensionIds: ["guide"], extensionRevisions: { guide: 3 } } : { revision: 4 }) } });
   }
   manager.permissions = { "user.read": "all" };
   await browser("open", server.url.origin + "/users");

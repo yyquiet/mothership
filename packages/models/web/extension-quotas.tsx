@@ -15,7 +15,8 @@ function Decision({ api, row, reset, close }: GatewayPageProps & { row: Extensio
   const [budget, setBudget] = useState<number | null>(row.budget);
   const [paused, setPaused] = useState(row.paused);
   const save = useMutation({
-    mutationFn: () => reset ? api(`${path}/${row.id}/reset`, "POST") : api(`${path}/${row.id}`, "PATCH", { budget, paused }),
+    mutationFn: () => reset ? api(`${path}/${row.id}/reset`, "POST", { installationRevision: row.installationRevision })
+      : api(`${path}/${row.id}`, "PATCH", { budget, paused, installationRevision: row.installationRevision }),
     onSuccess: async () => { await client.invalidateQueries({ queryKey: [path] }); close(); },
   });
   return <Modal open title={(reset ? "重置本月额度" : "调整扩展预算") + " · " + row.key} onCancel={close}
@@ -39,7 +40,7 @@ export function ExtensionQuotas({ api }: GatewayPageProps) {
   const rows = useExtensionQuotas(api, true);
   const [decision, setDecision] = useState<{ row: ExtensionQuota; reset: boolean }>();
   return <section className="gateway-stack">
-    <Typography.Text type="secondary">每个扩展独立计费，不占用个人额度。每月 1 日零点（北京时间）自动重置，已发出的请求可能延迟入账。</Typography.Text>
+    <Typography.Text type="secondary">每个扩展独立计费，不占用个人额度。每月 1 日零点（北京时间）自动重置。停止接收回答后，已发出的请求仍可能继续生成、计费并延迟入账。</Typography.Text>
     {rows.error && <Alert type="error" showIcon title={rows.error.message} action={<Button onClick={() => void rows.refetch()}>重试</Button>}/>}
     <Table<ExtensionQuota> rowKey="id" loading={rows.isPending} dataSource={rows.data} scroll={{ x: 780 }} pagination={{ hideOnSinglePage: true }}
       locale={{ emptyText: rows.error ? "暂时无法加载" : "尚未安装声明模型能力的控制台扩展" }} columns={[

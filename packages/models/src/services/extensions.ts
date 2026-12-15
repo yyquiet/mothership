@@ -13,7 +13,7 @@ import { budgetPeriod, syncMessage, validMoney } from "./gateway-utils";
 export const extensionPrefix = "mothership-extension:";
 type Repository = ReturnType<typeof createGatewayRepository>;
 type Policy = { budget: number; paused: boolean };
-type Change = { actor: Actor; policy?: Policy };
+type Change = { actor: Actor; installationRevision: number; policy?: Policy };
 type Chat = { modelId: string; messages: { role: string; content: string }[] };
 
 /** 调用前和交付前均按安装代次、当前生效模型与扩展专属授权判定。 */
@@ -30,8 +30,12 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
   // 只在首次使用或管理额度时创建独立账本。重置只改基线，不改 LiteLLM 历史消费。
   async function allowance(tx: Repository, id: string, change?: Change): Promise<ExtensionQuota> {
     const [instance] = await tx.extensions(directory, [id]);
+    if (change) {
+      await tx.authorize(change.actor.userId, [change.policy ? "budget.update" : "budget.reset"]);
+      if (instance && instance.installationRevision !== change.installationRevision)
+        throw new GatewayError(409, "扩展安装已变更，请刷新后重新确认预算。");
+    }
     if (!instance?.installed) throw new GatewayError(404, "扩展不存在或未声明模型能力。");
-    if (change) await tx.authorize(change.actor.userId, [change.policy ? "budget.update" : "budget.reset"]);
     const period = budgetPeriod(), userId = extensionPrefix + id;
     const row = await tx.budgetFor(id, period.start);
     const budget = change?.policy?.budget ?? Number(row.budget), paused = change?.policy?.paused ?? row.paused;
@@ -53,7 +57,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
       spendBaseline: String(baseline), periodStart: new Date(period.start) });
     if (change) await tx.audit(change.actor.userId, change.policy ? "extension.budget" : "extension.reset", [id], { budget, paused, baseline });
     const used = Math.max(0, spend - baseline);
-    return { id, key: instance.key, active: instance.active, installed: true, budget, paused, used,
+    return { id, key: instance.key, installationRevision: instance.installationRevision, active: instance.active, installed: true, budget, paused, used,
       remaining: Math.max(0, budget - used), nextResetAt: period.nextResetAt };
   }
   const quota = (id: string, change?: Change) => repository.locked(["extension:" + id], tx => allowance(tx, id, change));
@@ -89,11 +93,11 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
       for (let i = 0; i < items.length; i += 4) rows.push(...await Promise.all(items.slice(i, i + 4).map(item => quota(item.id))));
       return rows;
     },
-    update(actor: Actor, id: string, policy: Policy) {
+    update(actor: Actor, id: string, policy: Policy & { installationRevision: number }) {
       validMoney(policy.budget);
-      return quota(id, { actor, policy });
+      return quota(id, { actor, policy, installationRevision: policy.installationRevision });
     },
-    reset: (actor: Actor, id: string) => quota(id, { actor }),
+    reset: (actor: Actor, id: string, installationRevision: number) => quota(id, { actor, installationRevision }),
     uninstall: (tx: PostgresJsDatabase, id: string, actorId: string) => createGatewayRepository(tx).uninstallExtension(id, actorId),
     async chat(id: string, generation: string, input: Chat, signal: AbortSignal) {
       const { key, body, check, release } = await prepare(id, generation, input, signal, false);

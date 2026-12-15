@@ -17,7 +17,7 @@ export type Register = (host: {
   api: {
     canCall(operation: string): boolean;
     call(operation: string, input?: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
-    /** 仅用于声明 stream: true 的 POST 操作。提前结束迭代会停止接收。 */
+    /** 仅用于流式 POST。取消或提前退出只停止接收，已发出的模型请求仍可能继续生成并计费。 */
     stream(operation: string, input?: Record<string, unknown>, signal?: AbortSignal): AsyncIterable<Record<string, string | number | boolean>>;
   };
 }) => {

@@ -16,16 +16,17 @@ const selectionLock = sql`select pg_advisory_xact_lock(78269134)`;
 
 /** 管理端保留停用与历史记录；事务调用只锁请求涉及的安装，按 ID 排序。 */
 export async function modelInstallations(db: DB, ids?: string[]) {
-  const query = db.select({ id: installation.id, key: installation.key, desired: installation.desired,
+  const query = db.select({ id: installation.id, key: installation.key, desired: installation.desired, installationRevision: installation.revision,
     running: installation.running, generation: installation.generation, uninstalled: installation.uninstalled,
     digest: artifact.digest, available: artifact.available })
     .from(installation).innerJoin(artifact, eq(artifact.key, installation.key))
     .where(and(ids ? inArray(installation.id, ids) : undefined, sql`${artifact.manifest}->'requires' @> '["models"]'::jsonb`))
     .orderBy(installation.id);
   const rows = await (ids ? query.for("share", { of: installation }) : query);
-  const options = new Map<string, { id: string; key: string; installed: boolean; active: boolean; generation: string | null }>();
+  const options = new Map<string, { id: string; key: string; installationRevision: number; installed: boolean; active: boolean; generation: string | null }>();
   for (const row of rows) {
-    const option = options.get(row.id) ?? { id: row.id, key: row.key, installed: false, active: false, generation: row.generation };
+    const option = options.get(row.id) ?? { id: row.id, key: row.key, installationRevision: row.installationRevision,
+      installed: false, active: false, generation: row.generation };
     if (!row.uninstalled && row.available) {
       option.installed ||= !row.desired || row.desired === row.digest || row.running === row.digest;
       option.active ||= !!row.desired && row.running === row.digest && !!row.generation;
