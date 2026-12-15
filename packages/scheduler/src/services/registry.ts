@@ -29,20 +29,25 @@ const stale = () => new SchedulerError(409, "任务已变更，请刷新后重�
 export function registry(repo: Repository) {
   const entries = new Map<string, Entry>();
   const workers = executor(repo);
+  const unavailable: string[] = [];
+  let first = 0;
   function find(id: string, revision: number) {
     const entry = entries.get(id);
     if (!entry || revision !== entry.settings.revision) throw stale();
     return entry;
   }
   async function register(provider: Provider) {
-    for (const task of provider.tasks) {
+    if (!provider.tasks.length) return;
+    const rows = await repo.register(provider.source, provider.ownerId, provider.tasks.map(task => task.key), provider.reinstall ?? null);
+    const candidates = provider.tasks.map(task => {
       const defaults = { enabled: task.enabled ?? true, cron: task.cron, timeoutSeconds: task.timeoutSeconds ?? 600 };
       if (!Number.isInteger(defaults.timeoutSeconds) || defaults.timeoutSeconds < 1 || defaults.timeoutSeconds > 3600)
         throw new SchedulerError(422, "超时时间应为 1 至 3600 秒");
-      const settings = await repo.register(provider.source, provider.ownerId, task.key, provider.reinstall ?? null);
-      if (entries.has(settings.id)) throw new SchedulerError(409, "重复注册任务");
-      entries.set(settings.id, { provider, task, defaults, settings, ...plan(defaults, settings, Date.now()) });
-    }
+      const settings = rows.get(task.key)!;
+      return { provider, task, defaults, settings, ...plan(defaults, settings, Date.now()) };
+    });
+    // 所有计划可用后才发布，后面的任务失败不能留下已可执行的前半组。
+    for (const entry of candidates) entries.set(entry.settings.id, entry);
   }
   function launch(entry: Entry, scheduledAt: Date, actorId: string | null) {
     const { task, settings, provider } = entry;
@@ -57,17 +62,35 @@ export function registry(repo: Repository) {
     async start(providers: Provider[]) {
       await repo.recover();
       await repo.clean(Date.now());
-      for (const provider of providers) await register(provider);
+      const owners = new Set<string>();
+      for (const provider of providers) {
+        const identity = provider.source + ":" + provider.ownerId;
+        if (owners.has(identity)) throw new SchedulerError(409, "重复注册任务来源");
+        owners.add(identity);
+        try { await register(provider); }
+        catch (error) {
+          if (provider.source !== "extension") throw error;
+          unavailable.push(provider.owner);
+          console.warn("扩展任务注册失败，请检查任务声明和数据库后重启，安装 ID：%s", provider.ownerId);
+        }
+      }
     },
     async tick(now = Date.now()) {
-      const due = [];
+      const due: { entry: Entry; scheduled: Date }[] = [];
       for (const entry of entries.values()) {
         if (!entry.next || entry.next.getTime() > now) continue;
         const scheduled = entry.next;
         entry.next = entry.clock.nextRun(new Date(now));
-        if (now - scheduled.getTime() < 60000) due.push(launch(entry, scheduled, null));
+        if (now - scheduled.getTime() < 60000) due.push({ entry, scheduled });
       }
-      await Promise.all(due);
+      if (!due.length) return;
+      // 同一分钟争用执行槽时轮换首个任务，避免固定顺序下尾部任务永远被跳过。
+      const start = first % due.length;
+      if (due.length > 1) first = start + 1;
+      await Promise.all(due.map((_, index) => {
+        const { entry, scheduled } = due[(start + index) % due.length];
+        return launch(entry, scheduled, null);
+      }));
     },
     async overview(): Promise<Overview> {
       const [rows, stats] = await Promise.all([repo.latest([...entries.keys()]), repo.today()]);
@@ -81,7 +104,7 @@ export function registry(repo: Repository) {
           overrides: { enabled: settings.enabled, cron: settings.cron, timeoutSeconds: settings.timeoutSeconds },
           next: next ? next.toISOString() : null, active, last: latest.get(id) ?? null });
       }
-      return { tasks, ...stats };
+      return { tasks, unavailable, ...stats };
     },
     async save(id: string, revision: number, changes: Overrides, actor: string) {
       const entry = find(id, revision);

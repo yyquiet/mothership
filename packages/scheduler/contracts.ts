@@ -38,6 +38,7 @@ export interface Task extends Plan {
 }
 export interface Overview {
   tasks: Task[];
+  unavailable: string[];
   success: number;
   failed: number;
 }

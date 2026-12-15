@@ -98,6 +98,8 @@ export function SchedulerPage({ api, initialOwner }: { api: BrowserApi; initialO
     <PageHeader title="调度中心" description="计划按北京时间执行，记录时间按本地时区显示。同一任务不会并发，错过不补跑。"
       extra={<Button icon={<ReloadOutlined/>} loading={overview.isFetching || records.isFetching} onClick={() => void refresh()}>刷新</Button>}/>
     {error && <Alert type="error" showIcon title={error.message}/>}
+    {!!overview.data?.unavailable.length && <Alert type="warning" showIcon title="部分扩展的任务未注册"
+      description={`${overview.data.unavailable.join("、")}：请检查任务声明和数据库，修复后重启控制层。其他来源仍可调度。`}/>}
     <Row gutter={[12, 12]}>{["全部任务", "执行中", "今日成功", "今日失败"].map((title, i) =>
       <Col key={title} xs={12} md={6}><Card size="small"><Statistic title={title} value={overview.data ?
         [tasks.length, tasks.filter(t => t.active).length, overview.data.success, overview.data.failed][i] : "—"}/></Card></Col>)}</Row>

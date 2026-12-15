@@ -23,15 +23,17 @@ export function schedules(db: PostgresJsDatabase) {
     async clean(now: number) {
       await db.delete(run).where(lt(run.finishedAt, new Date(now - 30 * 86400000).toISOString()));
     },
-    async register(source: Source, ownerId: string, key: string, reinstall: string | null) {
-      const identity = { source, ownerId, key };
-      const [row] = await db.insert(schedule).values({ ...identity, reinstall, enabled: reinstall ? false : null })
+    // 一个来源一次登记。每次启动都换修订，防止旧弹窗在同键换版后执行新处理器。
+    async register(source: Source, ownerId: string, keys: string[], reinstall: string | null) {
+      const changed = sql`${schedule.reinstall} is distinct from excluded.reinstall`;
+      const rows = await db.insert(schedule).values(keys.map(key => ({ source, ownerId, key, reinstall, enabled: reinstall ? false : null })))
         .onConflictDoUpdate({ target: [schedule.source, schedule.ownerId, schedule.key], set: {
-          reinstall, enabled: false, updatedAt: new Date(), updatedBy: null, revision: sql`${schedule.revision} + 1`,
-        }, setWhere: sql`${schedule.reinstall} is distinct from ${reinstall}::uuid` }).returning();
-      if (row) return row;
-      const [existing] = await db.select().from(schedule).where(and(eq(schedule.source, source), eq(schedule.ownerId, ownerId), eq(schedule.key, key)));
-      return existing;
+          reinstall, revision: sql`${schedule.revision} + 1`,
+          enabled: sql`case when ${changed} then false else ${schedule.enabled} end`,
+          updatedAt: sql`case when ${changed} then now() else ${schedule.updatedAt} end`,
+          updatedBy: sql`case when ${changed} then null else ${schedule.updatedBy} end`,
+        } }).returning();
+      return new Map(rows.map(row => [row.key, row]));
     },
     async update(id: string, revision: number, changes: Overrides, actor: string) {
       const [saved] = await db.update(schedule).set({ ...changes, updatedAt: new Date(), updatedBy: actor, revision: revision + 1 })

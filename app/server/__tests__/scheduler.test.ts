@@ -81,7 +81,9 @@ test.skipIf(!url)("内置调度按北京时间触发，不补跑、不重入；�
   try {
     expect((await call("runs?status=failed")).pagination.total).toBe(0);
     expect((await call("runs?status=interrupted")).pagination.total).toBe(1);
-    const { data } = await (await post("run", { revision: daily.revision })).json();
+    expect((await post("run", { revision: daily.revision })).status).toBe(409);
+    const current = await (await restarted.handle(new Request(origin + "/api/scheduler/tasks"))).json();
+    const { data } = await (await post("run", { revision: current.data.tasks[0].revision })).json();
     expect((await post("stop", { runId: crypto.randomUUID() })).status).toBe(409);
     expect(stopped).toBe(false);
     expect((await post("stop", { runId: data.id })).status).toBe(200);
@@ -89,3 +91,41 @@ test.skipIf(!url)("内置调度按北京时间触发，不补跑、不重入；�
   } finally { waiting.resolve(); await next.close(); }
   expect((await call("runs?status=cancelled")).data[0].taskId).toBe(daily.id);
 }, 10000);
+
+test.skipIf(!url)("单个来源登记失败不发布部分任务，修复后重启恢复；同分钟轮换执行位置", async () => {
+  const { client } = openDatabase(url!);
+  await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
+  await using isolated = await temporaryDatabase(url!, client);
+  const identity = { actor: async () => ({ userId: "reader", permissions: { "scheduler.read": "all" } as const }) };
+  const deps = { db: isolated.db, identity, origin, enabled: true };
+  const ran: string[] = [];
+  const task = (key: string) => ({ key, title: key, cron: "* * * * *", execute() { ran.push(key); } });
+  const jobs: Provider = { source: "extension", ownerId: "jobs", owner: "jobs", version: "1", tasks: ["a", "b", "c", "d", "e"].map(task) };
+  const broken = { ...jobs, owner: "broken", ownerId: "broken", tasks: [task("one"), task("two")] };
+  await isolated.db.execute(sql`alter table scheduler_task add constraint reject_two check (key <> 'two')`);
+  const scheduler = createScheduler(deps);
+  await using close = { [Symbol.asyncDispose]: () => scheduler.close() };
+  await scheduler.start([broken, jobs]);
+  const app = createApp(scheduler.plugin);
+  const get = async (path: string) => (await (await app.handle(new Request(origin + "/api/scheduler/" + path))).json()).data;
+  const overview: Overview = await get("tasks");
+  expect(overview.unavailable).toEqual(["broken"]);
+  expect(overview.tasks.map(t => t.key)).toEqual(["a", "b", "c", "d", "e"]);
+  const due = Date.parse(overview.tasks[0].next!);
+  await scheduler.tick(due);
+  // 等待已执行任务的完成记录落库，再推进到下一分钟。
+  while ((await get("tasks") as Overview).tasks.some(task => task.active)) continue;
+  expect(ran.sort()).toEqual(["a", "b", "c", "d"]);
+  await scheduler.tick(due + 60000);
+  await scheduler.close();
+  expect(ran.slice(4).sort()).toEqual(["b", "c", "d", "e"]);
+  expect((await get("runs?status=skipped")).map((r: Run) => r.key)).toEqual(["a", "e"]);
+  await isolated.db.execute(sql`alter table scheduler_task drop constraint reject_two`);
+  const restarted = createScheduler(deps);
+  await restarted.start([broken, jobs]);
+  const restored = createApp(restarted.plugin);
+  const result = await (await restored.handle(new Request(origin + "/api/scheduler/tasks"))).json();
+  expect(result.data.unavailable).toEqual([]);
+  expect(result.data.tasks).toHaveLength(7);
+  await restarted.close();
+});

@@ -188,6 +188,7 @@ test.skipIf(!url)(
     const override = { revision: job.revision, enabled: true, cron: "0 6 * * *", timeoutSeconds: null };
     expect((await call(taskPath, "PUT", override)).status).toBe(403);
     expect((await call(taskPath + "/run", "POST", { revision: job.revision })).status).toBe(403);
+    expect((await call(taskPath + "/stop", "POST", { runId: crypto.randomUUID() })).status).toBe(403);
     permissions["scheduler.manage"] = permissions["scheduler.run"] = "all";
     expect((await call(taskPath, "PUT", override, { origin: "https://wrong.test" })).status).toBe(403);
     expect((await call(taskPath, "PUT", { ...override, cron: "* * * * * *" })).status).toBe(422);
@@ -200,6 +201,7 @@ test.skipIf(!url)(
     expect(await plans()).toEqual([]);
     expect((await call("/api/scheduler/runs")).data[0]).toMatchObject({ taskId: job.id, status: "success", actorId: "admin" });
     await restart();
+    const [beforeUpgrade] = await plans();
     expect((await upload(v2, 0)).status).toBe(409);
     expect((await upload(v2, 1, false, 0)).status).toBe(409);
     expect(objects.size).toBe(1);
@@ -207,6 +209,11 @@ test.skipIf(!url)(
     expect(objects.size).toBe(2);
     await restart();
     expect((await plans())[0]).toMatchObject({ id: job.id, version: "2.0.0", enabled: true, cron: override.cron });
+    expect((await call(taskPath + "/run", "POST", { revision: beforeUpgrade.revision })).status).toBe(409);
+    expect((await call(taskPath, "PUT", { ...override, revision: beforeUpgrade.revision, enabled: false })).status).toBe(409);
+    expect((await call("/api/scheduler/runs")).data).toHaveLength(1);
+    const [upgraded] = await plans();
+    expect(upgraded.enabled).toBe(true);
     expect((await select(2, null)).status).toBe(200);
     expect((await plans())[0].id).toBe(job.id);
     expect((await uninstall(3)).status).toBe(409);
@@ -284,6 +291,7 @@ test.skipIf(!url)(
     await restart();
     const [paused] = await plans();
     expect(paused).toMatchObject({ id: job.id, enabled: false, cron: override.cron, next: null });
+    expect((await call(taskPath + "/run", "POST", { revision: upgraded.revision })).status).toBe(409);
     expect((await call(taskPath, "PUT", { revision: paused.revision, enabled: null, cron: null, timeoutSeconds: null })).status).toBe(200);
     await restart();
     expect((await plans())[0]).toMatchObject({ enabled: true, cron: "0 2 * * *" });
