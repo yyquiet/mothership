@@ -68,7 +68,7 @@ export const entries = {
     label: "插件中心",
     icon: "FolderOutlined",
     group: "resources", order: 60,
-    description: "审核原生 DSH 插件，管理发布版本和使用授权。",
+    description: "上传可信 DSH 插件、审核成员投稿，管理发布版本和使用授权。",
     actions: ["plugin.read"],
   },
   "/extension-resources": {

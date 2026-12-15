@@ -262,3 +262,36 @@ for (const prefix of ["", "node_modules/notes/"]) {
     ).rejects.toMatchObject({ code: "install-script", location: path });
   });
 }
+
+test("keeps translated fields from exported dictionaries without changing the base inspection", async () => {
+  const result = await inspect({
+    manifest: { exports: { ...defaults.exports, "./locale/*.json": "./languages/*.json" } },
+    files: {
+      "languages/en.json": JSON.stringify({ meta: { title: "Notes board", description: "Pinned items" } }),
+      "languages/zh.json": JSON.stringify({ meta: { title: "便签板", description: "置顶内容", detail: "docs/README.md" } }),
+      "languages/ja.json": JSON.stringify({ meta: { title: "メモ" } }),
+      "locale/zh.json": JSON.stringify({ meta: { title: "Not exported" } }),
+    },
+  });
+  expect(result.name).toBe("Notes board");
+  expect(result.definition.description).toBe("Pinned items");
+  expect(result.definition.localized).toEqual({
+    en: { title: "Notes board", description: "Pinned items" },
+    zh: { title: "便签板", description: "置顶内容" },
+    ja: { title: "メモ" },
+  });
+});
+
+test("a wildcard export does not require every language file", async () => {
+  const result = await inspect({
+    manifest: { exports: { ...defaults.exports, "./locale/*.json": "./locale/*.json" } },
+    files: { "locale/zh.json": JSON.stringify({ meta: { title: "中文标题" } }) },
+  });
+  expect(result.name).toBe(name);
+  expect(result.definition.localized?.zh).toEqual({ title: "中文标题" });
+});
+
+test("does not use a hidden language file when the package limits exports", async () => {
+  const result = await inspect({ files: { "locale/zh.json": JSON.stringify({ meta: { title: "Hidden" } }) } });
+  expect(result.definition.localized).toBeUndefined();
+});

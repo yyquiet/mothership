@@ -1,7 +1,8 @@
+import { posix } from "node:path";
 import { inspectClients } from "./client-modules";
 import { satisfies } from "semver";
 import { exports as resolveExports } from "resolve.exports";
-import type { PluginDependency } from "../../contracts";
+import type { PluginDefinition, PluginDependency } from "../../contracts";
 import type { ArchiveIndex, InspectionOptions } from "./inspection-types";
 import { PluginInspectionError, reject } from "./inspection-types";
 import { indexPackages, localFile, object, readJson, validVersion, type PackageInfo } from "./package-index";
@@ -72,23 +73,32 @@ function checkExports(files: ArchiveIndex, pkg: PackageInfo) {
   }
 }
 
+// Resolve the built-in DSH locales through package exports, including remapped wildcard paths.
+const languages = ["en", "zh", "ja", "es", "fr", "de", "ru", "pt"];
+
 function displayFields(files: ArchiveIndex, pkg: PackageInfo) {
-  const target =
-    optionalExport(pkg, "./locale/en.json") ??
-    (!pkg.manifest.exports && files.has("locale/en.json") ? "locale/en.json" : undefined);
-  const meta = target ? object(readJson(files, localFile(files, "", target)).meta ?? {}) : {};
-  const { title, description } = meta;
+  const localized: NonNullable<PluginDefinition["localized"]> = {};
   const validText = (value: unknown): value is string => typeof value === "string" && !!value.trim();
-  if ((title !== undefined && !validText(title)) || (description !== undefined && !validText(description)))
-    reject("manifest");
+  for (const language of languages) {
+    const path = "locale/" + language + ".json";
+    const target = pkg.manifest.exports ? optionalExport(pkg, "./" + path) : path;
+    // Explicit targets were checked above. Wildcards may match languages the package does not ship.
+    if (!target || !files.has(posix.normalize(target))) continue;
+    const { title, description } = object(readJson(files, localFile(files, "", target)).meta ?? {});
+    if ((title !== undefined && !validText(title)) || (description !== undefined && !validText(description)))
+      reject("manifest");
+    if (title || description) localized[language] = { title, description };
+  }
   const icon = pkg.manifest.icon ?? optionalExport(pkg, "./icon");
   if (icon !== undefined) {
     const path = localFile(files, "", icon);
     if (!/\.(svg|png|jpe?g|webp)$/i.test(path) || files.get(path)!.bytes.length > 256 * 1024) reject("manifest");
   }
   return {
-    name: title ?? pkg.name,
-    description: description ?? (validText(pkg.manifest.description) ? pkg.manifest.description : ""),
+    // Keep the original fields stable for workbench previews and older clients.
+    name: localized.en?.title ?? pkg.name,
+    ...(Object.keys(localized).length ? { localized } : {}),
+    description: localized.en?.description ?? (validText(pkg.manifest.description) ? pkg.manifest.description : ""),
   };
 }
 

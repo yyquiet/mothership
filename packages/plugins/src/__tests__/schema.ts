@@ -39,6 +39,9 @@ export async function assertPluginSchema(db: PostgresJsDatabase) {
     Promise.resolve(run(sql`update plugin_artifacts set status = 'ready' where id = ${id}`)),
   ).rejects.toMatchObject({ cause: { code: "23514", constraint_name: "plugin_artifact_ready" } });
   for (const change of [
+    sql`workspace_id = null`,
+    sql`token_digest = null`,
+    sql`source_kind = 'console'`,
     sql`submission_name = repeat('n',121)`,
     sql`submission_notes = repeat('n',2001)`,
     sql`intent_digest = 'short'`,

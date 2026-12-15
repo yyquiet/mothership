@@ -79,7 +79,7 @@ HTTP 通配规则只在读取配置时匹配。不要用它匹配请求的 Host�
 
 ### 控制台内置业务与企业定制
 
-先判断交付边界。跨部署共享的主线业务在功能包中实现。单个企业维护的功能先查[公开扩展点](../arch/console-extensions.md)，按[独立插件开发指南](console-plugin-development.md)交付。原生 DSH 插件仍由工作台投稿。
+先判断交付边界。跨部署共享的主线业务在功能包中实现。单个企业维护的功能先查[公开扩展点](../arch/console-extensions.md)，按[独立插件开发指南](console-plugin-development.md)交付。原生 DSH 插件由成员从工作台投稿，可信的已构建包也可由平台管理员在[插件中心直接发布](../arch/system-resources.md#控制台直接发布-dsh-插件)。
 
 - 内置业务在 [business-plugins.ts](../../app/server/business-plugins.ts) 中调用 `host.install(name, requires, create, configure)`。按构造顺序列出必需依赖，create 同步返回业务接口，configure 中用 life.mount、life.every、life.close 登记路由、任务和清理。不要在 main.ts 追加业务计时器。异步初始化前先登记清理。新增路由同步更新 API 清单测试。
 - 反向权限和引用检查用请求时回调，调用者已开启发布事务时传递同一连接。必需处理器缺失时拒绝操作，不能把未知影响当成无影响。

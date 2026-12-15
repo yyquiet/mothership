@@ -29,6 +29,13 @@
       "when": 1797232205449,
       "tag": "0003_workspace_preferences",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797307496809,
+      "tag": "0004_plugin_console_upload",
+      "breakpoints": true
     }
   ]
 }
