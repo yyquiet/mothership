@@ -10,6 +10,7 @@ import { openDatabase } from "../db/database";
 import { temporaryDatabase } from "./temporary-database";
 import { enterpriseFixture } from "./enterprise-fixture";
 import type { CatalogItem } from "@mothership/console-extensions/contracts";
+import type { ExtensionOption, ExtensionQuota, GatewayModel } from "@mothership/models/contracts";
 
 const url = process.env.MOTHERSHIP_TEST_DATABASE_URL;
 const origin = "http://localhost";
@@ -461,7 +462,9 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const calls: Record<string, unknown>[] = [], keys: Record<string, unknown>[] = [];
   const spend = new Map<string, number>();
   const usageUsers: (string | null)[] = [];
-  let deleted = 0;
+  let deleted = 0, restarts = 0;
+  const restarted = Promise.withResolvers<void>();
+  let blockedDelete: Record<"arrived" | "gate" | "done", ReturnType<typeof Promise.withResolvers<void>>> | undefined;
   const streams = new Map<number, ReadableStreamDefaultController<Uint8Array>>();
   const encoder = new TextEncoder();
   const delta = (content: string) => encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content, reasoning_content: "private" } }] })}\r\n\r\n`);
@@ -483,6 +486,11 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
       return Response.json({ key: "sk-temporary" });
     }
     if (pathname === "/key/delete") {
+      if (blockedDelete) {
+        blockedDelete.arrived.resolve();
+        await blockedDelete.gate.promise;
+        blockedDelete.done.resolve();
+      }
       released[deleted - 1]?.resolve();
       deleted++;
       return Response.json({});
@@ -516,7 +524,8 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
     gateway: { baseURL: new URL("/v1/", proxy.url), key: "sk-master-fixture" },
     management: { secret, directory: identity.directory, extensions: (tx, ids) => modelInstallations(tx ?? db, ids),
       runtimeReference: () => null, runtimeScope: async () => null } });
-  const deps = { db, identity, secret, origin, models: models.extensions, objectStore: archiveStore(new Map()) };
+  const deps = { db, identity, secret, origin, models: models.extensions, objectStore: archiveStore(new Map()),
+    restart: () => { restarts++; restarted.resolve(); } };
   let host = createConsoleExtensions(deps);
   await using finish = { [Symbol.asyncDispose]: () => host.close() };
   await host.start();
@@ -560,25 +569,37 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const [model] = await db.insert(gatewayModel).values({ id: crypto.randomUUID(), name: "模型", alias: "sample", apiKey: "sealed", enabled: true,
     config, activeConfig: config, activeRevision: 1 }).returning();
   const ask = (extra = false) => request(app, operations + "ask", { cookie: member, headers, body: { id: model.id, extra } });
-  const live = (path = "live/stream", generation = headers) => request(app, operations + path, {
-    cookie: member, headers: generation, body: { id: model.id },
+  const live = (path = "live/stream", generation = headers, modelId = model.id) => request(app, operations + path, {
+    cookie: member, headers: generation, body: { id: modelId },
   });
   expect((await live("live")).status).toBe(404);
   expect((await live("ask/stream")).status).toBe(404);
   expect((await live("live/stream", { "X-Mothership-Generation": "stale" })).status).toBe(409);
   const opened = (await get("models")).extensions[0].installationRevision;
-  const quotaRevision = (await get("extension-quotas"))[0].installationRevision;
+  const openedQuota = (await get("extension-quotas"))[0] as ExtensionQuota;
+  const quotaRevision = openedQuota.installationRevision;
+  let policyRevision = openedQuota.revision;
   expect(opened).toBe(1);
   expect(quotaRevision).toBe(opened);
+  expect(policyRevision).toBe(1);
   const grant = (grantRevision: number, extensionIds?: string[], organizationIds: string[] | null = [], session = cookie,
     revision = opened, modelId = model.id) => request(app, `/api/model-gateway/models/${modelId}/organizations`, {
       cookie: session, method: "PATCH", body: { organizationIds, extensionIds, grantRevision,
         extensionRevisions: extensionIds ? { [id]: revision } : undefined },
     });
   const budgetPath = "/api/model-gateway/extension-quotas/" + id;
-  const adjust = (budget: number, paused = false, session = cookie, installationRevision = quotaRevision) =>
-    request(app, budgetPath, { cookie: session, method: "PATCH", body: { budget, paused, installationRevision } });
-  const resetBudget = (installationRevision: number) => request(app, budgetPath + "/reset", { method: "POST", cookie, body: { installationRevision } });
+  const adjust = (budget: number, paused = false, session = cookie, installationRevision = quotaRevision, revision = policyRevision) =>
+    request(app, budgetPath, { cookie: session, method: "PATCH", body: { budget, paused, installationRevision, revision } });
+  const resetBudget = (installationRevision: number, revision = policyRevision) =>
+    request(app, budgetPath + "/reset", { method: "POST", cookie, body: { installationRevision, revision } });
+  async function adjustOK(budget: number, paused = false, session = cookie,
+    installationRevision = quotaRevision, revision = policyRevision) {
+    const response = await adjust(budget, paused, session, installationRevision, revision);
+    expect(response.status).toBe(200);
+    const data = (await response.json()).data as ExtensionQuota;
+    policyRevision = data.revision;
+    return data;
+  }
   expect((await (await request(app, operations + "info", { cookie: member, headers })).json()).data).toEqual({ exposed: false });
   expect((await ask(true)).status).toBe(422);
   expect((await grant(1, [id], [], member)).status).toBe(403);
@@ -590,10 +611,10 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   expect(await models.workspaceCatalog(scope)).toEqual([]);
   expect((await get("extension-quotas"))[0]).toMatchObject({ id, budget: 0, remaining: 0 });
   expect((await ask()).status).toBe(503);
-  expect((await adjust(2, true)).status).toBe(200);
+  expect((await adjustOK(2, true)).paused).toBe(true);
   expect((await ask()).status).toBe(503);
   expect((await grant(2, [], null)).status).toBe(200);
-  expect((await adjust(2)).status).toBe(200);
+  await adjustOK(2);
   expect((await ask()).status).toBe(503);
   expect(await (await live()).text()).toContain("event: error");
   expect(keys).toHaveLength(0);
@@ -615,11 +636,14 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   expect((await request(app, `/api/model-gateway/usage?extensionId=${id}&organizationId=${scope.organizationId}`, { cookie })).status).toBe(422);
   expect((await request(app, `/api/model-gateway/mine?extensionId=${id}`, { cookie: member })).status).toBe(400);
   const reset = await resetBudget(quotaRevision);
-  expect((await reset.json()).data).toMatchObject({ remaining: 2, used: 0 });
+  expect(reset.status).toBe(200);
+  const resetData = (await reset.json()).data as ExtensionQuota;
+  expect(resetData).toMatchObject({ remaining: 2, used: 0 });
+  policyRevision = resetData.revision;
   // 不发送尾帧，直到消费端确实拿到进度和首段。取消及撤权都不能提前回收计费用的 Key。
-  expect((await adjust(20)).status).toBe(200);
-  async function begin() {
-    const response = await live();
+  await adjustOK(20);
+  async function begin(modelId = model.id) {
+    const response = await live("live/stream", headers, modelId);
     expect(response.headers.get("content-type")).toStartWith("text/event-stream");
     const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
     expect((await reader.read()).value).toBe('event: chunk\ndata: {"content":"开始"}\n\n');
@@ -649,6 +673,21 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   settle(3);
   await released[2].promise;
   expect((await get("extension-quotas"))[0].used).toBe(6);
+  // 两个管理员基于同一份预算修订交错保存：旧表单不能覆盖暂停状态，也不能恢复模型调用。
+  const concurrent = (await get("extension-quotas"))[0] as ExtensionQuota;
+  expect(concurrent.revision).toBe(policyRevision);
+  const paused = await adjustOK(20, true, cookie, quotaRevision, concurrent.revision);
+  expect(paused).toMatchObject({ paused: true, budget: 20, revision: concurrent.revision + 1 });
+  expect((await adjust(30, false, cookie, quotaRevision, concurrent.revision)).status).toBe(409);
+  expect((await get("extension-quotas"))[0]).toMatchObject({ paused: true, budget: 20, revision: paused.revision });
+  expect((await ask()).status).toBe(503);
+  expect(calls).toHaveLength(4);
+  const resumed = await adjustOK(20, false, cookie, quotaRevision, paused.revision);
+  expect(resumed.paused).toBe(false);
+  expect((await resetBudget(quotaRevision, paused.revision)).status).toBe(409);
+  const resetAfterPause = await resetBudget(quotaRevision, resumed.revision);
+  expect(resetAfterPause.status).toBe(200);
+  policyRevision = ((await resetAfterPause.json()).data as ExtensionQuota).revision;
   expect((await grant(6, [id])).status).toBe(200);
   // 未授权模型的 grantRevision 不会随卸载递增，不能只靠模型修订拒绝旧确认。
   const [other] = await db.insert(gatewayModel).values({ id: crypto.randomUUID(), name: "另一模型", alias: "other", apiKey: "sealed",
@@ -675,14 +714,166 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   expect(fresh.budget).toBe(0);
   expect(fresh.installationRevision).not.toBe(opened);
   expect((await grant(other.grantRevision, [id], [], cookie, reinstalled.extensions[0].installationRevision, other.id)).status).toBe(200);
-  expect((await adjust(20, false, cookie, fresh.installationRevision)).status).toBe(200);
-  expect((await resetBudget(fresh.installationRevision)).status).toBe(200);
+  const freshAdjusted = await adjustOK(20, false, cookie, fresh.installationRevision, fresh.revision);
+  expect(freshAdjusted).toMatchObject({ budget: 20, paused: false });
+  const freshReset = await resetBudget(fresh.installationRevision, freshAdjusted.revision);
+  expect(freshReset.status).toBe(200);
+  policyRevision = ((await freshReset.json()).data as ExtensionQuota).revision;
   await restart();
   const current = (await (await request(app, base + "/catalog", { cookie: member })).json()).data[0];
+  headers["X-Mothership-Generation"] = current.generation;
   const askAgain = (id: string) => request(app, operations + "ask", { cookie: member,
     headers: { "X-Mothership-Generation": current.generation }, body: { id, extra: false } });
   expect((await askAgain(model.id)).status).toBe(503);
   expect((await askAgain(other.id)).status).toBe(200);
   expect(calls).toHaveLength(5);
   expect(deleted).toBe(5);
+  // 客户端取消只停止交付；后台结算和临时 Key 清理完成前仍不能受控重启。
+  blockedDelete = { arrived: Promise.withResolvers<void>(), gate: Promise.withResolvers<void>(), done: Promise.withResolvers<void>() };
+  try {
+    const pendingStream = await begin(other.id);
+    await pendingStream.cancel();
+    expect((await pendingStream.read()).done).toBe(true);
+    const restartBody = async () => {
+      const { bootId, snapshot } = ((await (await request(app, base, { cookie })).json()).data as {
+        restart: { bootId: string; snapshot: string };
+      }).restart;
+      return { bootId, snapshot, requestId: crypto.randomUUID() };
+    };
+    const attempt = (body: { bootId: string; snapshot: string; requestId: string }) =>
+      request(app, base + "/restart", { cookie, method: "POST", body });
+    const confirmation = await restartBody();
+    expect((await attempt(confirmation)).status).toBe(409);
+    settle(5);
+    await blockedDelete.arrived.promise;
+    expect(deleted).toBe(5);
+    expect((await attempt(confirmation)).status).toBe(409);
+    blockedDelete.gate.resolve();
+    await blockedDelete.done.promise;
+    let accepted: Response | undefined;
+    for (let attemptIndex = 0; attemptIndex < 20; attemptIndex++) {
+      accepted = await attempt(confirmation);
+      if (accepted.status === 200) break;
+      await Bun.sleep(10);
+    }
+    expect(accepted?.status).toBe(200);
+    await restarted.promise;
+    expect(restarts).toBe(1);
+    expect(deleted).toBe(6);
+  } finally {
+    blockedDelete?.gate.resolve();
+  }
+}, 25000);
+
+test.skipIf(!url)("扩展不再声明 models 后历史授权可保留或撤销，但不能新增且回退后恢复可用", async () => {
+  const { client } = openDatabase(url!);
+  await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
+  await using isolated = await temporaryDatabase(url!, client);
+  const { db } = isolated;
+  const fixture = await enterpriseFixture(db);
+  const secret = crypto.randomUUID();
+  const models = createModelsModule({ db, identity: fixture.identity, access: async () => null, gateway: null,
+    management: { secret, directory: fixture.identity.directory, extensions: (tx, ids) => modelInstallations(tx ?? db, ids),
+      runtimeReference: () => null, runtimeScope: async () => null } });
+  const deps = { db, identity: fixture.identity, secret, origin, models: models.extensions, objectStore: archiveStore(new Map()) };
+  let host = createConsoleExtensions(deps);
+  await using finish = { [Symbol.asyncDispose]: () => host.close() };
+  await host.start();
+  let app = createApp(host.plugin, models.plugin);
+  async function restartHost() {
+    await host.close();
+    host = createConsoleExtensions(deps);
+    await host.start();
+    app = createApp(host.plugin, models.plugin);
+  }
+  const digest = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+  const v1 = pack({ format: 1, key: "history-test", version: "1.0.0", sdk: "^1.1.0", requires: ["models"],
+    pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }],
+    operations: [{ key: "ask", method: "POST", access: "authenticated", input: { id: "string" }, output: { content: "string" } }] },
+    "export function activate(){return {handlers:{ask:()=>({content:'ok'})}}}",
+    "export function register(){return {pages:{home:()=>null}}}");
+  const v2 = pack({ format: 1, key: "history-test", version: "2.0.0", sdk: "^1.1.0",
+    pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }],
+    operations: [{ key: "ask", method: "POST", access: "authenticated", input: { id: "string" }, output: { content: "string" } }] },
+    "export function activate(){return {handlers:{ask:()=>({content:'plain'})}}}",
+    "export function register(){return {pages:{home:()=>null}}}");
+  async function upload(bytes: Uint8Array, revision: number) {
+    const previewForm = new FormData();
+    previewForm.set("file", new File([Buffer.from(bytes)], "extension.zip"));
+    const preview = await app.handle(new Request(origin + base + "/packages", { method: "POST",
+      headers: { origin, cookie: fixture.cookie }, body: previewForm }));
+    expect(preview.status).toBe(200);
+    const { digest: fileDigest } = (await preview.json()).data as { digest: string };
+    const form = new FormData();
+    form.set("file", new File([Buffer.from(bytes)], "extension.zip"));
+    form.set("digest", fileDigest);
+    form.set("revision", String(revision));
+    const response = await app.handle(new Request(origin + base + "/packages", { method: "POST",
+      headers: { origin, cookie: fixture.cookie }, body: form }));
+    expect(response.status).toBe(200);
+    return (await response.json()).data as { id: string; revision: number };
+  }
+  const installed = await upload(v1, 0);
+  const id = installed.id;
+  await restartHost();
+  const config = { protocol: "openai" as const, baseURL: "https://fixture.invalid", model: "chat", contextWindow: 4096,
+    inputCostPerMillion: 1, outputCostPerMillion: 2, supportsTools: false, supportsImages: false };
+  const seedModel = async (alias: string) => (await db.insert(gatewayModel).values({ id: crypto.randomUUID(), name: "模型",
+    alias, apiKey: "sealed", enabled: true, config, activeConfig: config, activeRevision: 1 }).returning())[0]!;
+  const model = await seedModel("history-model");
+  const grantPath = (modelId: string) => `/api/model-gateway/models/${modelId}/organizations`;
+  const patchGrant = (modelId: string, body: unknown) =>
+    fixture.request(app, grantPath(modelId), { cookie: fixture.cookie, method: "PATCH", body });
+  type Listing = { models: GatewayModel[]; extensions: ExtensionOption[] };
+  const listing = async () =>
+    (await (await fixture.request(app, "/api/model-gateway/models", { cookie: fixture.cookie })).json()).data as Listing;
+  expect((await patchGrant(model.id, { organizationIds: [fixture.scope.organizationId], extensionIds: [id],
+    extensionRevisions: { [id]: 1 }, grantRevision: model.grantRevision })).status).toBe(200);
+  await upload(v2, 1);
+  await restartHost();
+  let state = await listing();
+  expect(state.extensions).toContainEqual({ id, key: "history-test", installed: false, active: false, installationRevision: 2 });
+  let current = state.models.find(item => item.id === model.id)!;
+  expect(current.extensionIds).toEqual([id]);
+  // 仅调整组织或个人授权时不提交扩展字段，历史授权保持不变。
+  const orgOnly = await patchGrant(model.id, { organizationIds: [], userIds: [], grantRevision: current.grantRevision });
+  expect(orgOnly.status).toBe(200);
+  current = (await orgOnly.json()).data as GatewayModel;
+  expect(current.extensionIds).toEqual([id]);
+  const userOnly = await patchGrant(model.id, { organizationIds: [], userIds: [fixture.actor.userId], grantRevision: current.grantRevision });
+  expect(userOnly.status).toBe(200);
+  current = (await userOnly.json()).data as GatewayModel;
+  expect(current.extensionIds).toEqual([id]);
+  expect(current.userIds).toEqual([fixture.actor.userId]);
+  // 历史授权不能新增到未授权的模型，也不能用升级前的安装修订保留或撤销。
+  const other = await seedModel("history-other");
+  expect((await patchGrant(other.id, { organizationIds: [fixture.scope.organizationId], extensionIds: [id],
+    extensionRevisions: { [id]: 2 }, grantRevision: other.grantRevision })).status).toBe(422);
+  expect((await patchGrant(model.id, { organizationIds: [], userIds: [fixture.actor.userId], extensionIds: [id],
+    extensionRevisions: { [id]: 1 }, grantRevision: current.grantRevision })).status).toBe(409);
+  // 升级后的版本停用并重启，仍按最近确认版本识别为历史授权。
+  const disabled = await fixture.request(app, `${base}/history-test/selection`, { cookie: fixture.cookie, method: "PUT",
+    body: { digest: null, revision: 2 } });
+  expect(disabled.status).toBe(200);
+  expect((await disabled.json()).data.revision).toBe(3);
+  await restartHost();
+  state = await listing();
+  expect(state.extensions).toContainEqual({ id, key: "history-test", installed: false, active: false, installationRevision: 3 });
+  const revoked = await patchGrant(model.id, { organizationIds: [], userIds: [fixture.actor.userId], extensionIds: [],
+    extensionRevisions: {}, grantRevision: current.grantRevision });
+  expect(revoked.status).toBe(200);
+  current = (await revoked.json()).data as GatewayModel;
+  expect(current.extensionIds).toEqual([]);
+  state = await listing();
+  expect(state.extensions.find(item => item.id === id)).toBeUndefined();
+  // 回退到声明 models 的版本后，模型能力与新增授权资格恢复；之前撤销的授权不会被恢复。
+  const selected = await fixture.request(app, `${base}/history-test/selection`, { cookie: fixture.cookie, method: "PUT",
+    body: { digest: digest(v1), revision: 3 } });
+  expect(selected.status).toBe(200);
+  expect((await selected.json()).data.revision).toBe(4);
+  await restartHost();
+  state = await listing();
+  expect(state.extensions).toContainEqual({ id, key: "history-test", installed: true, active: true, installationRevision: 4 });
+  expect((await patchGrant(model.id, { organizationIds: [], userIds: [fixture.actor.userId], extensionIds: [id],
+    extensionRevisions: { [id]: 4 }, grantRevision: current.grantRevision })).status).toBe(200);
 }, 20000);

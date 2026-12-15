@@ -22,7 +22,7 @@ type GrantProps<Entry extends OrganizationGrantEntry> = {
   onSaved?: (entry: Entry) => void | Promise<void>;
   /** Optional domain guidance; the shared scope editor still owns authorization behavior. */
   description?: ReactNode;
-  extensions?: { id: string; key: string; active: boolean }[];
+  extensions?: { id: string; key: string; active: boolean; installed?: boolean }[];
   checkDependencies?: boolean;
   checkImpact?: (entry: Entry, organizationIds: OrganizationIds, userIds: string[]) => Promise<ResourceDependencyImpact[]>;
   /** Models and knowledge libraries use their own revision or HTTP method. */
@@ -140,9 +140,12 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
           <Select id="resource-grant-users" mode="multiple" showSearch={{ optionFilterProp: "label" }} value={users} options={userOptions}
             loading={subjects.isPending} placeholder="搜索姓名或邮箱" onChange={value => { setUsers(value); changed(); }}/>
         </Form.Item>
-        {extensions && <Form.Item label="指定扩展" htmlFor="resource-grant-extensions" extra="只列出声明模型能力的控制台扩展。扩展单独计费，需另设月预算。">
+        {extensions && <Form.Item label="指定扩展" htmlFor="resource-grant-extensions" extra="只列出声明模型能力的控制台扩展；已存在的历史授权可保留或撤销。扩展单独计费，需另设月预算。">
           <Select id="resource-grant-extensions" mode="multiple" showSearch={{ optionFilterProp: "label" }} value={selected}
-            options={extensions.map(({ id, key, active }) => ({ value: id, label: active ? key : key + "（未运行）" }))}
+            options={extensions.map(({ id, key, active, installed }) => ({
+              value: id,
+              label: installed === false ? `${key}（历史授权）` : active ? key : `${key}（未运行）`,
+            }))}
             placeholder="选择控制台扩展" notFoundContent="暂无可授权的扩展" onChange={value => { setSelected(value); changed(); }}/>
         </Form.Item>}
         {mode === "none" && !users.length && !selected.length && <Alert type="info" showIcon title={extensions ? "未授权任何组织、用户或扩展" : "未授权任何组织或用户"}/>}

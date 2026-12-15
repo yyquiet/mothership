@@ -16,6 +16,7 @@ const ids = t.Array(uuid, { minItems: 1, maxItems: 200 }), scope = t.Nullable(t.
 const users = t.Array(t.String({ minLength: 1, maxLength: 256 }), { maxItems: 10000 });
 const idParams = t.Object({ id: uuid });
 const installationRevision = t.Integer({ minimum: 1 });
+const revision = t.Integer({ minimum: 1 });
 const modelName = t.String({ minLength: 1, maxLength: 120 });
 
 /** Exposes platform administration separately from the signed-in account's personal report. */
@@ -64,11 +65,11 @@ export function createGatewayRoutes(identity: PublicationDependencies["identity"
     })
     .patch(path + "/extension-quotas/:id", async ({ request, params, body }) =>
       service.extensions.update(await actor(request, "budget.update"), params.id, body), {
-      params: idParams, body: t.Object({ installationRevision, budget: t.Number({ minimum: 0, maximum: 1_000_000_000 }), paused: t.Boolean() }),
+      params: idParams, body: t.Object({ installationRevision, revision, budget: t.Number({ minimum: 0, maximum: 1_000_000_000 }), paused: t.Boolean() }),
     })
     .post(path + "/extension-quotas/:id/reset", async ({ request, params, body }) =>
-      service.extensions.reset(await actor(request, "budget.reset"), params.id, body.installationRevision),
-      { params: idParams, body: t.Object({ installationRevision }) })
+      service.extensions.reset(await actor(request, "budget.reset"), params.id, body.installationRevision, body.revision),
+      { params: idParams, body: t.Object({ installationRevision, revision }) })
     .patch(path + "/quotas/batch", async ({ request, body }) => service.quotas.update(await actor(request, "budget.update"), body.ids, body), {
       body: t.Object({ ids, budget: t.Optional(t.Number({ minimum: 0, maximum: 1_000_000_000 })), paused: t.Optional(t.Boolean()) }),
     })

@@ -36,6 +36,13 @@
       "when": 1797307497566,
       "tag": "0004_extension_models",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797328880171,
+      "tag": "0005_extension_budget_revision",
+      "breakpoints": true
     }
   ]
 }

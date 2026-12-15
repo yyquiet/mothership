@@ -99,7 +99,7 @@ const chatInput = z.strictObject({
 });
 
 /** 模型调用的授权、预算和取消信号均绑定当前安装及运行代次。 */
-function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal): Invocation["models"] {
+function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal, retain?: (work: Promise<unknown>) => void): Invocation["models"] {
   if (!chat) return;
   const parseChat = (input: unknown) => {
     signal.throwIfAborted();
@@ -111,12 +111,12 @@ function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal
   return {
     async chat(input) {
       const checked = parseChat(input);
-      try { return await chat.chat(row.id, row.generation!, checked, signal); }
+      try { return await chat.chat(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
     },
     async *stream(input) {
       const checked = parseChat(input);
-      try { yield* chat.stream(row.id, row.generation!, checked, signal); }
+      try { yield* chat.stream(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
     },
   };
@@ -135,6 +135,7 @@ export async function invoke(
   data: unknown,
   stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void },
   installationSignal?: AbortSignal,
+  retain?: (work: Promise<unknown>) => void,
 ) {
   const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
   if (!op || !!op.stream !== !!stream) throw new ExtensionError(404, "操作不存在");
@@ -153,7 +154,7 @@ export async function invoke(
       storage: extensionStorage(deps.objectStore, row.id, signal, op.method !== "GET"),
     }),
     input: data,
-    ...(chat && { models: modelAccess(chat, row, signal) }),
+    ...(chat && { models: modelAccess(chat, row, signal, retain) }),
     secrets: { get: config?.get ?? denyConfiguration },
     config: {
       read: config?.read ?? denyConfiguration,

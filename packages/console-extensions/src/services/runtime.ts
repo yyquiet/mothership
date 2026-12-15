@@ -221,10 +221,11 @@ export function createRuntime(deps: Dependencies) {
       });
     },
     async call(actor: ExtensionActor, request: Request, id: string, operation: string, input: unknown,
-      stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void }) {
+      stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void },
+      retain?: (work: Promise<unknown>) => void) {
       const { row, item } = await find(id);
       if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面");
-      return invoke(repo, deps, row, item.manifest, item.contribution, actor, request, operation, input, stream, item.abort.signal);
+      return invoke(repo, deps, row, item.manifest, item.contribution, actor, request, operation, input, stream, item.abort.signal, retain);
     },
   };
 }

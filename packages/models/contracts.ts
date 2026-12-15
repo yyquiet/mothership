@@ -42,10 +42,10 @@ export interface ModelTestResult {
 /** A safe organizational identity used by scope and reporting controls. */
 export interface OrganizationOption { id: string; name: string; active: boolean }
 
-/** 重装复用安装 ID；授权与预算确认必须使用打开表单时的安装修订。 */
+/** 重装复用安装 ID；授权与预算确认必须使用打开表单时的安装修订。已授权但当前版本不声明 models 时 installed 为 false。 */
 export interface ExtensionOption { id: string; key: string; installationRevision: number; installed: boolean; active: boolean }
 export interface ExtensionQuota extends ExtensionOption {
-  budget: number; paused: boolean; used: number; remaining: number; nextResetAt: string;
+  revision: number; budget: number; paused: boolean; used: number; remaining: number; nextResetAt: string;
 }
 
 /** A natural-month budget window; end and nextResetAt are exclusive ISO instants. */

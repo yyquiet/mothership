@@ -1,4 +1,4 @@
-import { and, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
 import { installation, artifact, extensionEvent } from "../../db/schema";
@@ -18,22 +18,56 @@ const selectionLock = sql`select pg_advisory_xact_lock(78269134)`;
 export async function modelInstallations(db: DB, ids?: string[]) {
   const query = db.select({ id: installation.id, key: installation.key, desired: installation.desired, installationRevision: installation.revision,
     running: installation.running, generation: installation.generation, uninstalled: installation.uninstalled,
-    digest: artifact.digest, available: artifact.available })
-    .from(installation).innerJoin(artifact, eq(artifact.key, installation.key))
-    .where(and(ids ? inArray(installation.id, ids) : undefined, sql`${artifact.manifest}->'requires' @> '["models"]'::jsonb`))
+    digest: artifact.digest, available: artifact.available, manifest: artifact.manifest })
+    .from(installation).leftJoin(artifact, eq(artifact.key, installation.key))
+    .where(ids ? inArray(installation.id, ids) : undefined)
     .orderBy(installation.id);
   const rows = await (ids ? query.for("share", { of: installation }) : query);
-  const options = new Map<string, { id: string; key: string; installationRevision: number; installed: boolean; active: boolean; generation: string | null }>();
+  type Option = { id: string; key: string; installationRevision: number; installed: boolean; active: boolean;
+    generation: string | null; everModels: boolean };
+  const options = new Map<string, Option>();
+  const states = new Map<string, { desired: string | null; running: string | null; uninstalled: boolean }>();
   for (const row of rows) {
     const option = options.get(row.id) ?? { id: row.id, key: row.key, installationRevision: row.installationRevision,
-      installed: false, active: false, generation: row.generation };
-    if (!row.uninstalled && row.available) {
-      option.installed ||= !row.desired || row.desired === row.digest || row.running === row.digest;
-      option.active ||= !!row.desired && row.running === row.digest && !!row.generation;
+      installed: false, active: false, generation: row.generation, everModels: false };
+    states.set(row.id, { desired: row.desired, running: row.running, uninstalled: row.uninstalled });
+    const models = !!row.manifest?.requires.includes("models");
+    if (models) option.everModels = true;
+    if (!row.uninstalled && models && row.digest && row.available) {
+      if (row.desired !== null) {
+        if (row.desired === row.digest || row.running === row.digest) option.installed = true;
+      } else if (row.running !== null && row.running === row.digest) option.installed = true;
+      if (row.desired && row.running === row.digest && row.generation) option.active = true;
     }
     options.set(row.id, option);
   }
-  return [...options.values()];
+  // 无 desired/running 时按最近一次确认的版本判断能力，避免历史旧版本被误认为当前仍声明 models。
+  const disabled = [...options.values()].filter((option) => {
+    const state = states.get(option.id);
+    return state ? !state.uninstalled && state.desired === null && state.running === null : false;
+  });
+  if (disabled.length) {
+    const selected = await db.select({ installationId: extensionEvent.installationId, digest: extensionEvent.digest })
+      .from(extensionEvent)
+      .where(and(
+        inArray(extensionEvent.installationId, disabled.map((option) => option.id)),
+        inArray(extensionEvent.action, ["select", "reinstall"]),
+        isNotNull(extensionEvent.digest),
+      ))
+      .orderBy(desc(extensionEvent.at));
+    const latest = new Map<string, string>();
+    for (const event of selected) {
+      if (event.installationId && event.digest && !latest.has(event.installationId))
+        latest.set(event.installationId, event.digest);
+    }
+    for (const option of disabled) {
+      const digest = latest.get(option.id);
+      option.installed = digest === undefined
+        ? rows.some((row) => row.id === option.id && row.available && !!row.manifest?.requires.includes("models"))
+        : rows.some((row) => row.id === option.id && row.digest === digest && row.available && !!row.manifest?.requires.includes("models"));
+    }
+  }
+  return [...options.values()].filter((option) => option.everModels).map(({ everModels: _, ...option }) => option);
 }
 
 /** Serialize intent changes with activation without holding locks while importing code. */
