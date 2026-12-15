@@ -55,7 +55,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
       if (!result.success || !z.uuid().safeParse(params.id).success) throw new ExtensionError(422, "无效的卸载请求");
       return manage.write(async () => {
         await manage.checkImpact(user, params.id);
-        return runtime.repo.uninstall(params.id, result.data.revision, user.userId);
+        return runtime.uninstall(params.id, result.data.revision, user.userId);
       });
     })
     .post(
@@ -80,7 +80,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
         return manage.write(async () => {
           const old = (await runtime.repo.all()).find((row) => row.key === candidate.manifest.key);
           if (old?.running && old.running !== digest) await manage.checkImpact(user, old.id);
-          return runtime.repo.select(
+          return runtime.select(
             candidate.manifest.key,
             digest,
             Number(revision),
@@ -88,6 +88,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
             { ...candidate, bytes },
             configRevision === undefined ? undefined : Number(configRevision),
           );
+
         });
       },
       { parse: "formdata" },
@@ -99,7 +100,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
       return manage.write(async () => {
         const current = (await runtime.repo.all()).find((entry) => entry.key === params.key);
         if (current && current.running !== result.data.digest) await manage.checkImpact(user, current.id);
-        return runtime.repo.select(
+        return runtime.select(
           params.key,
           result.data.digest,
           result.data.revision,
@@ -107,6 +108,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
           undefined,
           result.data.configRevision,
         );
+
       });
     })
     .get("/api/v1/extensions/:id/assets/:digest", async ({ request, params }) =>

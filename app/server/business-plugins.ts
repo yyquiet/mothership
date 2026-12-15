@@ -342,6 +342,8 @@ export async function assembleBusiness(
         secret: BETTER_AUTH_SECRET,
         origin: platformOrigin.origin,
         objectStore,
+        scheduleAvailability: enabled ? scheduler.availability : undefined,
+        scheduleSwap: enabled ? (id, provider) => scheduler.swap(provider, id) : undefined,
         safe: process.env.MOTHERSHIP_EXTENSIONS_SAFE_MODE === "true",
         restart,
         builtins: () => {

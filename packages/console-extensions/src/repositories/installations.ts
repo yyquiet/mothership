@@ -265,6 +265,26 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         await syncDirectorySources(tx, active);
       });
     },
+    /** 仅在意图和修订未变化时发布热切换结果，避免并发选择被旧结果覆盖。 */
+    async settle(
+      id: string,
+      expectedDesired: string | null,
+      expectedRevision: number,
+      state: { running: string | null; generation: string | null; failure: string | null },
+      actorId?: string,
+    ) {
+      return db.transaction(async (tx) => {
+        const [row] = await tx.select().from(installation).where(eq(installation.id, id)).for("update");
+        if (!row || row.uninstalled || row.desired !== expectedDesired || row.revision !== expectedRevision) return false;
+        if (row.running === state.running && row.generation === state.generation && row.failure === state.failure) return true;
+        await tx.update(installation).set(state).where(eq(installation.id, id));
+        if (state.failure) await audit(tx, id, "failed", expectedDesired, actorId);
+        else if (state.running && (row.running !== state.running || row.generation !== state.generation || row.failure !== null))
+          await audit(tx, id, "activate", state.running, actorId);
+        else if (!state.running && row.running) await audit(tx, id, "disabled", null, actorId);
+        return true;
+      });
+    },
     async configure(row: Row, actorId: string, sealed: string, expectedRevision: number) {
       return db.transaction(async (tx) => {
         const [current] = await tx.select().from(installation).where(eq(installation.id, row.id)).for("update");

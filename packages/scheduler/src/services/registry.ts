@@ -21,7 +21,7 @@ function plan(defaults: Plan, settings: Overrides, now: number) {
   return { clock, enabled, cron, timeoutSeconds, next };
 }
 type Entry = ReturnType<typeof plan> & {
-  provider: Provider; task: Provider["tasks"][number]; defaults: Plan; settings: Settings;
+  provider: Provider; task: Provider["tasks"][number]; defaults: Plan; settings: Settings; available: boolean;
 };
 const stale = () => new SchedulerError(409, "任务已变更，请刷新后重试");
 
@@ -33,8 +33,15 @@ export function registry(repo: Repository) {
   let first = 0;
   function find(id: string, revision: number) {
     const entry = entries.get(id);
-    if (!entry || revision !== entry.settings.revision) throw stale();
+    if (!entry?.available || revision !== entry.settings.revision) throw stale();
     return entry;
+  }
+  function removeOwner(ownerId: string) {
+    for (const [id, entry] of [...entries]) {
+      if (entry.provider.source !== "extension" || entry.provider.ownerId !== ownerId) continue;
+      entries.delete(id);
+      workers.stop(id);
+    }
   }
   async function register(provider: Provider) {
     if (!provider.tasks.length) return;
@@ -44,7 +51,7 @@ export function registry(repo: Repository) {
       if (!Number.isInteger(defaults.timeoutSeconds) || defaults.timeoutSeconds < 1 || defaults.timeoutSeconds > 3600)
         throw new SchedulerError(422, "超时时间应为 1 至 3600 秒");
       const settings = rows.get(task.key)!;
-      return { provider, task, defaults, settings, ...plan(defaults, settings, Date.now()) };
+      return { provider, task, defaults, settings, available: true, ...plan(defaults, settings, Date.now()) };
     });
     // 所有计划可用后才发布，后面的任务失败不能留下已可执行的前半组。
     for (const entry of candidates) entries.set(entry.settings.id, entry);
@@ -78,7 +85,7 @@ export function registry(repo: Repository) {
     async tick(now = Date.now()) {
       const due: { entry: Entry; scheduled: Date }[] = [];
       for (const entry of entries.values()) {
-        if (!entry.next || entry.next.getTime() > now) continue;
+        if (!entry.available || !entry.next || entry.next.getTime() > now) continue;
         const scheduled = entry.next;
         entry.next = entry.clock.nextRun(new Date(now));
         if (now - scheduled.getTime() < 60000) due.push({ entry, scheduled });
@@ -99,10 +106,11 @@ export function registry(repo: Repository) {
       for (const [id, entry] of entries) {
         const { settings, task, provider, defaults, next, enabled, cron, timeoutSeconds } = entry;
         const active = workers.active(id);
+        if (!entry.available && !active) continue;
         tasks.push({ id, source: provider.source, ownerId: provider.ownerId, owner: provider.owner, version: provider.version,
           key: task.key, title: task.title, revision: settings.revision, defaults, enabled, cron, timeoutSeconds,
           overrides: { enabled: settings.enabled, cron: settings.cron, timeoutSeconds: settings.timeoutSeconds },
-          next: next ? next.toISOString() : null, active, last: latest.get(id) ?? null });
+          next: entry.available && next ? next.toISOString() : null, active, last: latest.get(id) ?? null });
       }
       return { tasks, unavailable, ...stats };
     },
@@ -116,6 +124,20 @@ export function registry(repo: Repository) {
     },
     manual(id: string, revision: number, actor: string) {
       return launch(find(id, revision), new Date(), actor);
+    },
+    // 热启用、升级或停用不改任务覆盖键；旧处理器先取消，再注册新版本的声明。
+    async swap(provider: Provider | null, ownerId: string) {
+      removeOwner(ownerId);
+      if (provider) await register(provider);
+    },
+    // 停用立即撤权；在进程重启前撤销停用时，只恢复仍在运行的旧版本。
+    availability(ownerId: string, available: boolean) {
+      for (const [id, entry] of entries) {
+        if (entry.provider.source !== "extension" || entry.provider.ownerId !== ownerId || entry.available === available) continue;
+        entry.available = available;
+        if (!available) workers.stop(id);
+        else if (entry.enabled) entry.next = entry.clock.nextRun();
+      }
     },
     history: repo.history,
     stop: workers.stop,

@@ -1,6 +1,6 @@
 import { Alert, Button, Card, Space, Tag, Typography } from "antd";
 import { WorkDrawer } from "@mothership/ui";
-import { slotDefinitions, type Candidate, type Installation } from "../contracts";
+import { requiresRestart, slotDefinitions, type Candidate, type Installation } from "../contracts";
 import { destinations, manifestOf, navigationChanges } from "./management";
 
 /** A reviewed upload includes the same revisions that the server inspected. */
@@ -118,6 +118,7 @@ export function ExtensionDetails({
 export function Review({ current, candidate }: Change) {
   const previous = current?.history.find((v) => v.digest === current.running)?.manifest;
   const manifest = candidate?.manifest;
+  const restart = (!!previous && requiresRestart(previous)) || (!!manifest && requiresRestart(manifest));
   const changes = navigationChanges(previous, manifest);
   function details(m: NonNullable<typeof manifest>) {
     const audiences = { authenticated: "已登录账号", organization: "当前组织成员",
@@ -186,11 +187,13 @@ export function Review({ current, candidate }: Change) {
         </Card>
       )}
       {manifest && (
-        <Card size="small" title="重启后生效">
+        <Card size="small" title={restart ? "重启后生效" : "应用后生效"}>
           {details(manifest)}
           <Typography.Paragraph copyable>SHA-256 {candidate!.digest}</Typography.Paragraph>
         </Card>
       )}
+      <Alert type={restart ? "info" : "success"} showIcon title={restart ? "应用后需要重启控制台" : "应用后立即生效，无需重启"}
+        description={restart ? "品牌、企业目录、知识库策略和资源协议仍随控制台启动发布。" : "仅切换这个扩展，其他扩展和已打开的工作台保持运行。"}/>
       {!!changes.length && (
         <Card size="small" title="导航变更">
           {changes.map((v, i) => (
@@ -205,11 +208,11 @@ export function Review({ current, candidate }: Change) {
       <Alert
         type="warning"
         showIcon
-        title={manifest ? "仅安装已独立核实来源和摘要的包" : "重启后停止提供此扩展的所有能力"}
+        title={manifest ? "仅安装已独立核实来源和摘要的包" : restart ? "重启后停止提供此扩展的所有能力" : "立即停止提供此扩展的所有能力"}
         description={
           manifest
             ? "服务端代码拥有控制层进程权限。同源页面可访问当前登录账号的数据。摘要无法证明作者身份。"
-            : "保留配置和历史版本，可重新选择。"
+            : restart ? "保留配置和历史版本，可重新选择。" : "在途操作和定时任务会收到取消信号；保留配置和历史版本，可重新选择。"
         }
       />
     </Space>

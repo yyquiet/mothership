@@ -100,7 +100,7 @@ test.skipIf(!url)(
     const completed = Promise.withResolvers<void>();
     async function boot(safe = false) {
       const scheduler = createScheduler({ ...deps, enabled: true });
-      const extensions = createConsoleExtensions({ ...deps, safe });
+      const extensions = createConsoleExtensions({ ...deps, safe, scheduleAvailability: scheduler.availability });
       await extensions.start();
       const providers = await extensions.schedules();
       for (const provider of providers) for (const task of provider.tasks) {
@@ -215,7 +215,7 @@ test.skipIf(!url)(
     const [upgraded] = await plans();
     expect(upgraded.enabled).toBe(true);
     expect((await select(2, null)).status).toBe(200);
-    expect((await plans())[0].id).toBe(job.id);
+    expect(await plans()).toEqual([]);
     expect((await uninstall(3)).status).toBe(409);
     await restart(true);
     expect((await uninstall(3)).status).toBe(409);

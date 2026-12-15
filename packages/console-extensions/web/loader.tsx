@@ -23,8 +23,17 @@ export function useCatalog(api: BrowserApi, organizationId?: string) {
     const refresh = () => {
       void query.refetch();
     };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === "mothership.extension-catalog-change") refresh();
+    };
     window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
+    window.addEventListener("mothership:extension-catalog-change", refresh);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("mothership:extension-catalog-change", refresh);
+      window.removeEventListener("storage", onStorage);
+    };
   }, [query.refetch]);
   return { items: query.isSuccess ? query.data : [], loading: query.isPending,
     fetching: query.isFetching, error: query.error, refetch: query.refetch };
