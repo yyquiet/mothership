@@ -23,7 +23,8 @@ export function responseDocumentation(method: string, path: string) {
         requestId, data: { type: "array", items: {} }, pagination } }
     : { type: "object", required: ["data", "requestId"], properties: { requestId, data: {} } };
   const json = { "application/json": { schema } };
-  const content = protocol === "binary" ? binary : protocol === "mixed" ? { ...json, ...binary } : json;
+  const content = protocol === "stream" ? { "text/event-stream": { schema: { type: "string" } } }
+    : protocol === "binary" ? binary : protocol === "mixed" ? { ...json, ...binary } : json;
   const responses: Record<number, unknown> = {};
   const successful = { description: "Success", headers, content };
   responses[isCreation(method, path) ? 201 : 200] = successful;

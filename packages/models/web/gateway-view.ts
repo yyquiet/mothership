@@ -1,5 +1,5 @@
 import { isModelTestVerified } from "../contracts";
-import type { BudgetPeriod, GatewayModel, GatewaySettings, OrganizationOption, QuotaAccount, UsageReport } from "../contracts";
+import type { BudgetPeriod, ExtensionOption, GatewayModel, GatewaySettings, OrganizationOption, QuotaAccount, UsageReport } from "../contracts";
 
 export const gatewayPath = "/api/model-gateway";
 export const modelsPath = `${gatewayPath}/models`;
@@ -15,6 +15,7 @@ export interface ModelList {
   configured: boolean;
   models: GatewayModel[];
   organizations: OrganizationOption[];
+  extensions: ExtensionOption[];
 }
 
 /** Platform quota rows, inherited budget and the period shown by the console. */
@@ -39,6 +40,7 @@ export interface UsageFilter {
   to?: string;
   organizationId?: string;
   accountId?: string;
+  extensionId?: string;
   modelId?: string;
 }
 
@@ -119,7 +121,7 @@ export function usageQuery(filter: UsageFilter, personal: boolean) {
     params.set("to", filter.to);
   }
   if (!personal) {
-    for (const key of ["organizationId", "accountId", "modelId"] as const) {
+    for (const key of ["organizationId", "accountId", "extensionId", "modelId"] as const) {
       const value = filter[key];
       if (value) params.set(key, value);
     }

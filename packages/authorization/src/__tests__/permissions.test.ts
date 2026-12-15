@@ -52,6 +52,9 @@ test("default member lifecycle actions and administrator boundaries stay separat
   const catalog = parseRoles(Bun.YAML.parse(config));
   const scoped = (key: string) => ({ ...catalog.find(role => role.key === key)!, id: "one", organizationId: "org" });
   const self = { ownerMemberId: "one" }, other = { ownerMemberId: "two" };
+  expect(can(scoped("member"), "organizationExtension.manage")).toBe(false);
+  expect(can(scoped("admin"), "organizationExtension.manage")).toBe(true);
+  expect(can(scoped("admin"), "extension.configure")).toBe(false);
   expect(can(scoped("member"), "workspace.start", self)).toBe(true);
   expect(can(scoped("member"), "workspace.start", other)).toBe(false);
   for (const action of ["workspace.stop", "workspace.restart", "workspace.retry", "workspace.delete"]) {

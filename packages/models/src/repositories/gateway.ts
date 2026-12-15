@@ -1,9 +1,9 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import { gatewayAccount, gatewayAudit, gatewayCredential, gatewayModel, gatewaySettings } from "../../db/schema";
-import { grantedTo, grantScope, readGrants, replaceGrants, type GrantScope } from "@mothership/authorization/acl";
+import { extensionBudget, gatewayAccount, gatewayAudit, gatewayCredential, gatewayModel, gatewaySettings } from "../../db/schema";
+import { grantedTo, grantScope, readGrants, replaceGrants, revokeExtensionModels, type GrantScope } from "@mothership/authorization/acl";
 import { activePlatformPermission, assertGrantUsers } from "@mothership/identity";
-import type { GatewayDirectory } from "../gateway-types";
+import type { GatewayDirectory, GatewayManagement } from "../gateway-types";
 import { GatewayError } from "../gateway-types";
 
 export type ModelRecord = typeof gatewayModel.$inferSelect;
@@ -22,6 +22,27 @@ function createGatewayDataRepository(db: PostgresJsDatabase) {
     await replaceGrants(db, "model", id, scope);
   }
   return {
+    // 授权写入先锁安装再读模型修订，与卸载清理使用相同顺序。
+    async extensions(directory: GatewayManagement["extensions"], ids: string[]) {
+      return ids.length && directory ? directory(db, ids) : [];
+    },
+    async budgetFor(installationId: string, periodStart: string) {
+      await db.insert(extensionBudget).values({ installationId, periodStart: new Date(periodStart) }).onConflictDoNothing();
+      return (await db.select().from(extensionBudget).where(eq(extensionBudget.installationId, installationId)).for("update"))[0]!;
+    },
+    async updateBudget(id: string, patch: Partial<typeof extensionBudget.$inferInsert>) {
+      return (await db.update(extensionBudget).set(patch).where(eq(extensionBudget.id, id)).returning())[0]!;
+    },
+    async uninstallExtension(installationId: string, actorId: string) {
+      const ids = await revokeExtensionModels(db, installationId);
+      if (ids.length) await db.update(gatewayModel).set({ grantRevision: sql`${gatewayModel.grantRevision} + 1`, updatedAt: new Date() })
+        .where(inArray(gatewayModel.id, ids));
+      const budgets = await db.update(extensionBudget).set({ budget: "0", paused: false,
+        revision: sql`${extensionBudget.revision} + 1` })
+        .where(eq(extensionBudget.installationId, installationId)).returning({ id: extensionBudget.id });
+      if (ids.length || budgets.length) await db.insert(gatewayAudit).values({ actorId, operation: "extension.uninstall",
+        targetIds: [installationId], details: { modelIds: ids } });
+    },
     async authorize(userId: string, actions: string[]) {
       for (const action of actions) {
         if (!await activePlatformPermission(db, userId, action)) throw new GatewayError(403, "无权执行该模型操作。");

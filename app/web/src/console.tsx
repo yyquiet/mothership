@@ -1,9 +1,10 @@
 import { businessPages, memberPages } from "./business-pages";
 import { useExtensionNavigation } from "./extension-navigation";
+import { extensionSlots } from "@mothership/console-extensions/web";
 import type { KnowledgeServiceStatus } from "@mothership/knowledge/contracts";
-import { Alert, App, Button, Drawer, Layout, Space, Spin } from "antd";
+import { Alert, App, Button, Drawer, Dropdown, Layout, Space, Spin } from "antd";
 import { PermissionContext, Brand, ApartmentOutlined, AppearanceSwitcher, MenuOutlined, UserOutlined,
-  MenuUnfoldOutlined, useBrand, usePageLeaveGuard } from "@mothership/ui";
+  AppstoreOutlined, MenuUnfoldOutlined, WorkDrawer, useBrand, usePageLeaveGuard } from "@mothership/ui";
 import { useBlocker, useNavigate, useRouterState } from "@tanstack/react-router";
 import { readWorkbenchReconnect, type WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
 import { QueryClientProvider, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -17,7 +18,7 @@ import { prepareOrganizationSelection } from "./organization-selection";
 import { basePage, canManage, modeDestination, pageInfo, pageMode, pageScope, readNavigationPreferences,
   rememberConsolePage, resolveConsolePage, restoreNavigationPreferences, saveNavigationPreferences,
   type ConsoleMode, type NavigationPreferences, type Page } from "./console-navigation";
-import { ConsoleSidebar } from "./console-sidebar";
+import { ConsoleSidebar, navigationIcon } from "./console-sidebar";
 import { OrganizationSwitcher } from "./organization-switcher";
 import { AccountMenu } from "./account-menu";
 import { useAccountIdentity, type AccountActor as Actor } from "./account-identity";
@@ -85,6 +86,7 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
   const [menuOpen, setMenuOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [nameOpen, setNameOpen] = useState(false);
+  const [actionKey, setActionKey] = useState<string>();
   const [switching, setSwitching] = useState(false);
   const [contentEpoch, setContentEpoch] = useState(0);
   const [mobile, setMobile] = useState(() => matchMedia("(max-width: 1000px)").matches);
@@ -94,12 +96,12 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
   const org = organizations.data?.find(item => item.id === (reconnect?.organizationId ?? preferences.organizationId))
     ?? (!reconnect && organizations.data?.length === 1 ? organizations.data[0] : undefined);
   const permissions = { ...actor.permissions, ...org?.permissions };
-  const extensions = useExtensionNavigation(api, actor.permissions, org?.id, page);
+  const extensions = useExtensionNavigation(api, actor.permissions, org?.active && org.memberId ? org.id : undefined, page);
   const access = { permissions, ...extensions.access, knowledgeEnabled: knowledge.data?.configured === true };
   const admin = canManage(access);
   const current = extensions.loading || extensions.error ? page : resolveConsolePage(page, access);
   const info = pageInfo(current, access);
-  const scope = pageScope(current, access), mode = pageMode(current);
+  const scope = pageScope(current, access), mode = pageMode(current, access);
   const render = businessPages[basePage(current) as keyof typeof businessPages];
   const memberWorkspaces = useQuery({ queryKey: ["sandboxes", org?.id], enabled: !!org && !!permissions["member.read"] && !!permissions["workspace.read"] && permissions["workspace.read"] !== "self" && current === "/members",
     queryFn: () => api<Workspace[]>("/api/organizations/" + org!.id + "/sandboxes"), refetchInterval: current === "/members" ? 10000 : false });
@@ -114,7 +116,8 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
   useBlocker({ shouldBlockFn: async () => !(await requestLeave()), enableBeforeUnload: false });
   useEffect(() => {
     setNameOpen(false); setPasswordOpen(false);
-  }, [page]);
+    setActionKey(undefined);
+  }, [page, org?.id, org?.memberId]);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -135,7 +138,7 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
     }
     updatePreferences(previous => rememberConsolePage(previous, current, access));
     setMenuOpen(false);
-  }, [page, current, info.group, organizations.isPending, extensions.loading, extensions.error, message, navigate, updatePreferences]);
+  }, [page, current, info.group, mode, organizations.isPending, extensions.loading, extensions.error, message, navigate, updatePreferences]);
 
   function goTo(target: Page) {
     if (target === page) { setMenuOpen(false); return; }
@@ -161,7 +164,8 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
         () => isCurrent() ? requestLeave() : Promise.resolve(false), isCurrent);
       if (!selection || !isCurrent()) return;
       const { target } = selection;
-      const next = resolveConsolePage(current, { permissions: { ...actor.permissions, ...target.permissions } });
+      // 动态页须等待新组织的目录，不能用旧目录或空目录决定是否保留深链。
+      const next = current !== basePage(current) ? current : resolveConsolePage(current, { permissions: { ...actor.permissions, ...target.permissions } });
       setPasswordOpen(false); setNameOpen(false); setMenuOpen(false);
       updatePreferences(previous => ({ ...previous, organizationId: id }));
       if (next !== current) {
@@ -181,7 +185,15 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
     return result;
   }, api), [api, authentication, actor.userId]);
 
-  if (extensions.loading || page !== current || organizations.isPending && scope === "organization") return <Spin fullscreen/>;
+  const header = extensionSlots(accountApi, extensions.catalog.items, "header.actions");
+  const account = extensionSlots(accountApi, extensions.catalog.items, "account.menu");
+  const active = header.find(action => action.key === actionKey) ?? account.find(action => action.key === actionKey);
+  useEffect(() => {
+    if (actionKey && !active) setActionKey(undefined);
+  }, [actionKey, active?.key]);
+  const menuItem = ({ key, label, icon }: typeof header[number]) => ({ key, label: <span className="extension-action-label" title={label}>{label}</span>,
+    icon: navigationIcon(icon ?? "AppstoreOutlined"), onClick: () => setActionKey(key) });
+  if (extensions.loading || page !== current || organizations.isPending && (scope === "organization" || page !== basePage(page))) return <Spin fullscreen/>;
   const sidebarProps = { access, current, preferences, onPage: goTo, onMode: changeMode, onToggle: toggleSidebar,
     onGroups: (openGroups: NavigationPreferences["openGroups"]) => updatePreferences(previous => ({ ...previous, openGroups })) };
   const toggleLabel = mobile ? "打开导航" : preferences.sidebarHidden ? "显示侧边栏" : "隐藏侧边栏";
@@ -202,11 +214,20 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
             {scope === "personal" ? "个人范围 · 本人" : "平台范围 · 全部组织"}</span>}
         <span className="header-breadcrumb"><span>/</span><strong title={info.label}>{info.label}</strong></span>
       </div><div className="header-actions">
+        {header.length === 1 ? <Button className="extension-action" type="text" icon={navigationIcon(header[0].icon ?? "AppstoreOutlined")}
+          title={header[0].label} aria-label={header[0].label} onClick={() => setActionKey(header[0].key)}/> : header.length > 1 &&
+          <Dropdown trigger={["click"]} placement="bottomRight" menu={{ items: header.map(menuItem) }}
+            styles={{ menu: { maxHeight: "75dvh", overflowY: "auto" } }}>
+            <Button className="extension-action" type="text" icon={<AppstoreOutlined/>} aria-label="扩展快捷操作" title="扩展快捷操作"/>
+          </Dropdown>}
         <AppearanceSwitcher/>
-        <AccountMenu actor={actor} api={accountApi} mobile={mobile} onChanged={onChanged} onPrepare={() => {
+        <AccountMenu actor={actor} api={accountApi} mobile={mobile} actions={account.map(menuItem)} onChanged={onChanged} onPrepare={() => {
           setNameOpen(false); setPasswordOpen(false); setContentEpoch(value => value + 1);
         }} onSettings={kind => { setNameOpen(kind === "name"); setPasswordOpen(kind === "password"); }}/>
       </div></Layout.Header>
+      {active && <WorkDrawer key={active.key} open title={active.label} footer={null} onClose={() => setActionKey(undefined)}>
+        {active.children}
+      </WorkDrawer>}
       {notice && <Alert className="account-change-notice" type="warning" showIcon title="当前登录账号已变更"
         description={`本页未保存的输入仍保留；当前登录${notice.name ? `为「${notice.name}」` : "已失效"}，原账号页面不能继续提交。确认后将进入当前账号。`}
         action={<Button onClick={() => void notice.accept()}>继续切换</Button>}/>}

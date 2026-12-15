@@ -31,6 +31,7 @@ function memoryStore(): ObjectStore {
       return { body: new Response(Buffer.from(object.bytes)).body!, metadata: object.metadata };
     },
     async head(key) { return objects.get(key)?.metadata ?? null; },
+    async *list(prefix) { for (const key of objects.keys()) if (key.startsWith(prefix)) yield key; },
     async delete(key) { objects.delete(key); },
     close() {},
   };

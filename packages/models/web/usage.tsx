@@ -25,7 +25,7 @@ function useMine(api: GatewayPageProps["api"], query = usageQuery(defaultFilter,
   return useQuery({ queryKey: [minePath, query], queryFn: ({ signal }) => api<MineUsage>(`${minePath}?${query}`, "GET", undefined, signal) });
 }
 
-type ReportChoices = { organizations: { value: string; label: string }[]; accounts: { value: string; label: string }[]; models: { value: string; label: string }[] };
+type ReportChoices = { extensions: { value: string; label: string }[]; organizations: { value: string; label: string }[]; accounts: { value: string; label: string }[]; models: { value: string; label: string }[] };
 
 function UsageFilters({ filter, choices, loading, retry }: {
   filter: ReturnType<typeof useReportFilter>; choices?: ReportChoices; loading: boolean; retry: () => void;
@@ -57,11 +57,14 @@ function UsageFilters({ filter, choices, loading, retry }: {
       </>}
       {choices && <>
         <div className="gateway-field"><label htmlFor="gateway-report-org">组织</label>
-          <Select id="gateway-report-org" showSearch allowClear optionFilterProp="label" placeholder="全部组织" value={draft.organizationId}
+          <Select id="gateway-report-org" disabled={!!draft.extensionId} showSearch allowClear optionFilterProp="label" placeholder="全部组织" value={draft.organizationId}
             options={choices.organizations} onChange={(value) => set("organizationId", value)}/></div>
         <div className="gateway-field"><label htmlFor="gateway-report-account">账号</label>
-          <Select id="gateway-report-account" showSearch allowClear optionFilterProp="label" placeholder="全部账号" value={draft.accountId}
+          <Select id="gateway-report-account" disabled={!!draft.extensionId} showSearch allowClear optionFilterProp="label" placeholder="全部账号" value={draft.accountId}
             options={choices.accounts} onChange={(value) => set("accountId", value)}/></div>
+        <div className="gateway-field"><label htmlFor="gateway-report-extension">扩展</label>
+          <Select id="gateway-report-extension" showSearch allowClear optionFilterProp="label" placeholder="全部扩展" value={draft.extensionId}
+            disabled={!!draft.accountId || !!draft.organizationId} options={choices.extensions} onChange={value => set("extensionId", value)}/></div>
         <div className="gateway-field"><label htmlFor="gateway-report-model">模型</label>
           <Select id="gateway-report-model" showSearch allowClear optionFilterProp="label" placeholder="全部模型" value={draft.modelId}
             options={choices.models} onChange={(value) => set("modelId", value)}/></div>
@@ -94,7 +97,7 @@ function UsageResults({ report, filter, choices }: { report: UsageReport; filter
   const from = filter.period === "custom" ? filter.from : gatewayDay(new Date(report.from));
   const to = filter.period === "custom" ? filter.to : gatewayDay(new Date(report.to));
   const scope = choices && [
-    ["组织", filter.organizationId, choices.organizations], ["账号", filter.accountId, choices.accounts], ["模型", filter.modelId, choices.models],
+    ["组织", filter.organizationId, choices.organizations], ["账号", filter.accountId, choices.accounts], ["扩展", filter.extensionId, choices.extensions], ["模型", filter.modelId, choices.models],
   ] as const;
   return <section className="gateway-stack" aria-label="用量汇总">
     <div className="gateway-toolbar gateway-context">
@@ -114,6 +117,7 @@ function UsageResults({ report, filter, choices }: { report: UsageReport; filter
     <GroupedUsage title="按组织使用统计" buckets={report.organizations} total={totals.spend}/>
     <GroupedUsage title="按模型使用统计" buckets={report.models} total={totals.spend}/>
     {choices && <GroupedUsage title="按账号使用统计" buckets={report.accounts} total={totals.spend}/>}
+    {choices && <GroupedUsage title="按扩展使用统计" buckets={report.extensions ?? []} total={totals.spend}/>}
   </section>;
 }
 
@@ -129,6 +133,8 @@ export function AdminUsage({ api }: GatewayPageProps) {
   const models = useQuery({ queryKey: [modelsPath], enabled: !!permissions["model.read"], queryFn: ({ signal }) => api<ModelList>(modelsPath, "GET", undefined, signal) });
   const report = useQuery({ queryKey: [reportPath, filter.appliedQuery], queryFn: ({ signal }) => api<UsageReport>(`${reportPath}?${filter.appliedQuery}`, "GET", undefined, signal) });
   const choices: ReportChoices = {
+    extensions: Array.from(new Map([...(models.data?.extensions ?? []).map(item => [item.id, item.key] as const),
+      ...(report.data?.extensions ?? []).map(item => [item.id, item.name] as const)]), ([value, label]) => ({ value, label })),
     organizations: (quotas.data?.organizations ?? models.data?.organizations ?? []).map(({ id, name }) => ({ value: id, label: name })),
     accounts: quotaRows(quotas.data?.accounts ?? []).map(({ accountId, name, email }) => ({ value: accountId, label: `${name} · ${email}` })),
     models: (models.data?.models ?? []).map(({ id, name, alias }) => ({ value: id, label: `${name} · ${alias}` })),

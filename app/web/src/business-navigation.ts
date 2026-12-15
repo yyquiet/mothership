@@ -109,14 +109,14 @@ export const entries = {
   "/workbench": {
     label: "我的工作台",
     icon: "ArrowUpOutlined",
-    group: "work",
+    group: "work", order: 10,
     description: "连接你的专属 Agent 工作空间。",
     actions: [],
   },
   "/model-usage": {
     label: "我的用量",
     icon: "UserOutlined",
-    group: "work",
+    group: "work", order: 20,
     description: "查看你的企业模型额度与跨组织用量。",
     actions: [],
   },

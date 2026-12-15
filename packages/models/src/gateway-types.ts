@@ -1,7 +1,7 @@
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { Actor } from "@mothership/identity";
 import type { ResourceScope } from "@mothership/publications";
-import type { OrganizationOption } from "../contracts";
+import type { ExtensionOption, OrganizationOption } from "../contracts";
 
 /** Minimal identity directory; all account and membership reads stay inside identity. */
 export interface GatewayDirectory {
@@ -15,6 +15,8 @@ export interface GatewayDirectory {
 export interface GatewayManagement {
   secret: string;
   directory: GatewayDirectory;
+  /** 传入事务时锁定指定安装，防止授权或扣费与卸载交错。 */
+  extensions?(tx?: PostgresJsDatabase, ids?: string[]): Promise<(ExtensionOption & { generation: string | null })[]>;
   runtimeReference(request: Request): string | null;
   runtimeScope(reference: string): Promise<ResourceScope | null>;
 }

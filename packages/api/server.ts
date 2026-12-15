@@ -51,7 +51,7 @@ export async function wrapApiResponse(request: Request, response: Response, rout
     (response.status >= 300 && response.status < 400)) return response;
   const headers = new Headers(response.headers);
   const json = headers.get("content-type")?.toLowerCase().includes("application/json");
-  if (response.ok && (protocol === "binary" || protocol === "mixed" && !json)) {
+  if (response.ok && (protocol === "stream" || protocol === "binary" || protocol === "mixed" && !json)) {
     const id = crypto.randomUUID();
     headers.set("X-Request-Id", id);
     trace(request, route, started, response.status, id);

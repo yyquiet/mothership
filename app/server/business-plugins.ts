@@ -36,7 +36,7 @@ import {
 } from "./config";
 import { createIdentityModule } from "@mothership/identity";
 
-import { createConsoleExtensions } from "@mothership/console-extensions";
+import { createConsoleExtensions, modelInstallations } from "@mothership/console-extensions";
 import { createExtensionResourcesModule } from "@mothership/extension-resources";
 import type { ObjectStore } from "@mothership/oss";
 import type { openDatabase } from "./db/database";
@@ -209,6 +209,7 @@ export async function assembleBusiness(
         management: {
           secret: BETTER_AUTH_SECRET,
           directory: identity.directory,
+          extensions: (tx, ids) => modelInstallations(tx ?? db, ids),
           runtimeReference,
           runtimeScope,
         },
@@ -327,11 +328,12 @@ export async function assembleBusiness(
   );
   const extensions: ReturnType<typeof createConsoleExtensions> = await host.install(
     "console-extensions",
-    ["identity"],
+    ["identity", "models"],
     () =>
       createConsoleExtensions({
         db,
         identity,
+        models: models.extensions,
         secret: BETTER_AUTH_SECRET,
         origin: platformOrigin.origin,
         objectStore,

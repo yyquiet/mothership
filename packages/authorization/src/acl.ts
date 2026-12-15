@@ -8,6 +8,8 @@ import { availableSnapshot } from "./repositories/directory";
 export interface GrantScope {
   organizationIds: string[] | null;
   userIds: string[];
+  /** 仅模型授权使用；与工作台账号、成员和组织完全独立。 */
+  extensionIds?: string[];
 }
 
 /** Empty grants default to no access. */
@@ -54,23 +56,32 @@ export async function readGrants(db: PostgresJsDatabase, kind: string, ids: read
     if (row.subjectType === "all_organizations") scope.organizationIds = null;
     if (row.subjectType === "organization") scope.organizationIds?.push(row.subjectId!);
     if (row.subjectType === "user") scope.userIds.push(row.subjectId!);
+    if (row.subjectType === "extension") (scope.extensionIds ??= []).push(row.subjectId!);
     scopes.set(row.resourceId, scope);
   }
   return scopes;
 }
 
-/** Replace only the three supported use grants. The owner holds the resource revision lock. */
+/** 仅模型接受扩展主体。调用者在资源修订锁内替换整份授权。 */
 export async function replaceGrants(db: PostgresJsDatabase, kind: string, resourceId: string, scope: GrantScope) {
   const target = { kind, resourceId, action: "use" };
   const rows: (typeof grant.$inferInsert)[] = [];
   if (scope.organizationIds === null) rows.push({ ...target, subjectType: "all_organizations" });
   else for (const subjectId of new Set(scope.organizationIds)) rows.push({ ...target, subjectType: "organization", subjectId });
   for (const subjectId of new Set(scope.userIds)) rows.push({ ...target, subjectType: "user", subjectId });
+  if (kind === "model") for (const subjectId of new Set(scope.extensionIds)) rows.push({ ...target, subjectType: "extension", subjectId });
   await db.transaction(async tx => {
     await tx.delete(grant).where(and(eq(grant.kind, kind), eq(grant.resourceId, resourceId), eq(grant.action, "use"),
-      inArray(grant.subjectType, ["all_organizations", "organization", "user"])));
+      inArray(grant.subjectType, ["all_organizations", "organization", "user", "extension"])));
     // Each row binds several parameters; large mixed grants can exceed PostgreSQL's bind limit.
     for (let offset = 0; offset < rows.length; offset += 5000)
       await tx.insert(grant).values(rows.slice(offset, offset + 5000));
   });
+}
+
+/** 卸载事务持有安装锁；返回需要作废旧授权修订的模型。 */
+export async function revokeExtensionModels(db: PostgresJsDatabase, id: string) {
+  const rows = await db.delete(grant).where(and(eq(grant.kind, "model"), eq(grant.action, "use"),
+    eq(grant.subjectType, "extension"), eq(grant.subjectId, id))).returning({ id: grant.resourceId });
+  return rows.map(row => row.id);
 }

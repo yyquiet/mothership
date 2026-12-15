@@ -1,6 +1,7 @@
 import { extensionRoutes } from "./routes/extensions";
 import { createRuntime } from "./services/runtime";
 import type { Dependencies } from "./types";
+export { modelInstallations } from "./repositories/installations";
 
 /** Load only at startup. The management routes remain available in safe mode. */
 export function createConsoleExtensions(deps: Dependencies) {

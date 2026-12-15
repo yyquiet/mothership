@@ -11,6 +11,7 @@ import { createGatewayQuotas } from "./quotas";
 import { createGatewayRuntime } from "./runtime";
 import { createGatewayUsage } from "./usage";
 import { createPersonalModelUsage } from "./personal";
+import { createExtensionModels } from "./extensions";
 import type { WorkspaceModel } from "../../contracts";
 
 /** Resolves a platform model through the existing publication interface without duplicating its ownership. */
@@ -48,10 +49,11 @@ export function createManagedModelService(deps: PublicationDependencies & { gate
   const quotas = createGatewayQuotas(repository, client, management.directory, accountId => runtime.refresh(accountId));
   runtime = createGatewayRuntime(repository, client, management, secrets, quotas,
     (scope, id) => lookup(scope.organizationId, id, scope));
-  const catalog = createGatewayCatalog(repository, client, management.directory, secrets, () => runtime.refresh());
-  const usage = createGatewayUsage(repository, client, management.directory);
+  const catalog = createGatewayCatalog(repository, client, management.directory, secrets, () => runtime.refresh(), management.extensions);
+  const usage = createGatewayUsage(repository, client, management.directory, management.extensions);
   return {
     catalog, quotas, usage, runtime,
+    extensions: createExtensionModels(repository, client, management.extensions),
     personalUsage: createPersonalModelUsage({ quota: quotas.allowance, report: (actor, query, personal, now) => usage.report(actor, query, personal, now) }),
     configured: !!deps.gateway,
     /** Lists active capabilities independently of the account's remaining invocation budget. */

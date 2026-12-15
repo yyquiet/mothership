@@ -56,6 +56,7 @@ test.skipIf(!url)(
         const bytes = objects.get(key)!;
         return { body: new Response(Buffer.from(bytes)).body!, metadata: { size: bytes.length, contentType: "application/zip" } };
       },
+      async *list(prefix) { for (const key of objects.keys()) if (key.startsWith(prefix)) yield key; },
       async head() {
         return null;
       },
@@ -78,6 +79,7 @@ test.skipIf(!url)(
     };
     const identity = {
       actor: async () => ({ userId: "admin", name: "Admin", email: "user@example.test", platformAdmin: false, permissions }),
+      membership: async () => null,
     };
     const deps = {
       db: isolated.db,

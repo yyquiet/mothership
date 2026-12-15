@@ -30,7 +30,7 @@ function report(method: string, path: string) {
   const caller = browser ? "DSH browser" : path.startsWith("/api/v1/runtime/") ? "DSH runtime"
     : path.startsWith("/api/v1/local-workbenches/") ? "launcher" : path.startsWith("/api/open/") ? "third party"
     : protocol === "native" ? "protocol client" : "console";
-  const reason = nativeProtocol(path) ?? (protocol === "binary" ? "file bytes" : protocol === "mixed" ? "preview or download" : undefined);
+  const reason = nativeProtocol(path) ?? (protocol === "stream" ? "extension SSE" : protocol === "binary" ? "file bytes" : protocol === "mixed" ? "preview or download" : undefined);
   console.log(JSON.stringify({ origin: browser ? "workbench" : "console", method, path, caller, protocol, reason }));
 }
 
@@ -106,7 +106,8 @@ test("assembled feature routes have a documented transport and version", async (
       expect(operation?.responses?.[400]?.content["application/json"].schema.required, key).toContain("error");
       if (protocol === "binary") continue;
       const success = operation.responses[200] ?? operation.responses[201];
-      expect(success.content["application/json"].schema.required, key).toContain("data");
+      if (protocol === "stream") expect(success.content["text/event-stream"].schema.type, key).toBe("string");
+      else expect(success.content["application/json"].schema.required, key).toContain("data");
     }
     // Organizations can read authorized models. Only the platform gateway owns writes.
     expect(seen).toContain("POST /api/model-gateway/models");

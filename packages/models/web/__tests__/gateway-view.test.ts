@@ -65,6 +65,8 @@ describe("model gateway view rules", () => {
     expect(validateUsageDates(draft, "2026-11-27")).toBeUndefined();
     expect(usageQuery(draft, false)).toBe("period=custom&from=2026-11-01&to=2026-11-27&organizationId=org-a&accountId=identity-id&modelId=model-id");
     expect(usageQuery(draft, true)).toBe("period=custom&from=2026-11-01&to=2026-11-27");
+    expect(usageQuery({ period: "cycle", extensionId: "ext" }, false)).toBe("period=cycle&extensionId=ext");
+    expect(usageQuery({ period: "cycle", extensionId: "ext" }, true)).toBe("period=cycle");
     expect(usageQuery({ ...draft, period: "cycle" }, true)).toBe("period=cycle");
     expect(validateUsageDates({ ...draft, from: "2026-11-31" }, "2026-12-10")).toBeDefined();
     expect(validateUsageDates({ ...draft, to: "2026-11-28" }, "2026-11-27")).toBeDefined();

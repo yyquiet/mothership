@@ -16,6 +16,7 @@
     "@mothership/oss": "workspace:*",
     "drizzle-orm": "0.45.2",
     "elysia": "1.4.28",
+    "eventsource-parser": "3.1.1",
     "@mothership/ui": "workspace:*",
     "@mothership/extension-resources": "workspace:*",
     "@deepseek-ai/cordis": "4.1.0"

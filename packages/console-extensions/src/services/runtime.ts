@@ -2,16 +2,20 @@ import { can } from "@mothership/authorization";
 import { isDeepStrictEqual } from "node:util";
 import { Context } from "@deepseek-ai/cordis";
 import type { Activate, Contribution } from "@mothership/console-sdk/server";
-import type { Actor } from "@mothership/identity";
 import type { ResourceRegistry } from "@mothership/extension-resources";
 import type { CatalogItem } from "../../contracts";
 import { installations, type Row } from "../repositories/installations";
-import { ExtensionError, type Dependencies } from "../types";
+import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
 import { readArchive } from "./archive";
-import { configuration, permitted, invoke } from "./operations";
+import { configuration, permitted, invoke, organizationEntry } from "./operations";
 
 type Archive = Awaited<ReturnType<typeof readArchive>>;
-type Live = Archive & { generation: string; id: string; contribution: Contribution };
+type Live = Archive & {
+  generation: string;
+  id: string;
+  contribution: Contribution;
+  abort: AbortController;
+};
 function matches(keys: { key: string }[], handlers: Record<string, unknown> = {}) {
   return (
     keys.length === Object.keys(handlers).length &&
@@ -20,7 +24,7 @@ function matches(keys: { key: string }[], handlers: Record<string, unknown> = {}
 }
 
 /** Each package owns one Cordis fiber. Failed activations never publish partial contributions. */
-async function activate(context: Context, row: Row, archive: Archive, generation: string) {
+async function activateLive(context: Context, row: Row, archive: Archive, generation: string): Promise<Live> {
   let contribution: Contribution | undefined;
   async function load(): Promise<Contribution> {
     const module: { activate: Activate } | undefined = archive.server
@@ -65,7 +69,7 @@ async function activate(context: Context, row: Row, archive: Archive, generation
     await fiber.dispose();
     throw new ExtensionError(422, "激活失败，请检查服务端入口和处理器声明");
   }
-  return { ...archive, generation, id: row.id, contribution };
+  return { ...archive, generation, id: row.id, contribution, abort: new AbortController() };
 }
 
 /** Stage on boot, atomically switch durable generations and policy sources, then publish. */
@@ -73,6 +77,7 @@ export function createRuntime(deps: Dependencies) {
   const repo = installations(deps.db, deps);
   const context = new Context();
   const live = new Map<string, Live>();
+  let hasOrganizationEntries = false;
   async function start() {
     const rows = await repo.all();
     const failures = new Map<string, string>();
@@ -113,7 +118,9 @@ export function createRuntime(deps: Dependencies) {
         if (archive.manifest.appearance && [...live.values()].some((v) => v.manifest.appearance))
           throw new ExtensionError(409, "已有生效的品牌扩展");
         configuration(deps.secret, row, archive.manifest);
-        live.set(row.id, await activate(context, row, archive, crypto.randomUUID()));
+        live.set(row.id, await activateLive(context, row, archive, crypto.randomUUID()));
+        const { pages, slots, operations } = archive.manifest;
+        hasOrganizationEntries ||= pages.some(organizationEntry) || slots.some(organizationEntry) || operations.some(organizationEntry);
       } catch (error) {
         failures.set(row.id, error instanceof ExtensionError ? error.message : "归档读取或配置解密失败");
       }
@@ -157,31 +164,37 @@ export function createRuntime(deps: Dependencies) {
           run: item.contribution.resources![r.key],
         })),
     );
-  function project(actor: Actor, item: Live): CatalogItem {
+  function project(actor: ExtensionActor, item: Live): CatalogItem {
     const { id, digest, generation, manifest } = item;
-    const allow = (entry: { requires: string[] }) => permitted(actor, entry);
+    const allow = (entry: Parameters<typeof permitted>[1]) => permitted(actor, entry);
     const pages = manifest.pages.filter(allow).flatMap((page) => {
       const type = manifest.resources.find((r) => r.pageKey === page.key);
       if (!type) return [page];
       return can(actor, "extensionResource.read") ? [{ ...page, resourceType: manifest.key + "." + type.key }] : [];
     });
+    const slots = manifest.slots.filter(allow);
+    const operations = manifest.operations.filter(allow);
+    const scoped = pages.some(organizationEntry) || slots.some(organizationEntry) || operations.some(organizationEntry);
     return {
       id,
       digest,
       generation,
       key: manifest.key,
+      organizationId: scoped ? actor.member?.organizationId : undefined,
       directory: manifest.directory && can(actor, "extension.manage"),
       groups: manifest.groups?.filter((group) => pages.some((page) => page.group === group.key)),
       pages,
-      slots: manifest.slots.filter(allow),
-      operations: manifest.operations.filter(allow),
+      slots,
+      operations,
     };
   }
   return {
     start,
     repo,
     registry,
+    hasOrganizationEntries: () => hasOrganizationEntries,
     async close() {
+      for (const item of live.values()) item.abort.abort();
       live.clear();
       await context.fiber.dispose();
     },
@@ -191,10 +204,10 @@ export function createRuntime(deps: Dependencies) {
     async appearance() {
       return (await current()).find((v) => v.item.manifest.appearance)?.item.manifest.appearance ?? null;
     },
-    async catalog(actor: Actor) {
+    async catalog(actor: ExtensionActor) {
       return (await current()).map(({ item }) => project(actor, item)).filter((c) => c.pages.length || c.slots.length);
     },
-    async asset(actor: Actor, id: string, digest: string) {
+    async asset(actor: ExtensionActor, id: string, digest: string) {
       const { item } = await find(id);
       const view = project(actor, item);
       if (digest !== item.digest || !item.web) throw new ExtensionError(404, "入口不存在");
@@ -207,10 +220,12 @@ export function createRuntime(deps: Dependencies) {
         },
       });
     },
-    async call(actor: Actor, request: Request, id: string, operation: string, input: unknown) {
+    async call(actor: ExtensionActor, request: Request, id: string, operation: string, input: unknown,
+      stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void },
+      retain?: (work: Promise<unknown>) => void) {
       const { row, item } = await find(id);
       if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面");
-      return invoke(repo, deps.secret, row, item.manifest, item.contribution, actor, request, operation, input);
+      return invoke(repo, deps, row, item.manifest, item.contribution, actor, request, operation, input, stream, item.abort.signal, retain);
     },
   };
 }

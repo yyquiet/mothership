@@ -18,7 +18,7 @@ export interface LiteLlmClient {
   testModel(input: ManagedModelInput & { actorId: string; revision: number }): Promise<ModelTestResult>;
   setUser(input: { userId: string; budget: number; spend?: number }): Promise<void>;
   userSpend(userId: string): Promise<number>;
-  createKey(input: { userId: string; models: string[]; metadata: Record<string, string>; blocked: boolean }): Promise<{ key: string }>;
+  createKey(input: { userId: string; models: string[]; metadata: Record<string, string>; blocked: boolean }, duration?: string): Promise<{ key: string }>;
   updateKey(input: { key: string; models: string[]; blocked: boolean }): Promise<void>;
   deleteKey(key: string): Promise<void>;
   usage(input: { from: string; to: string; userId?: string }): Promise<LiteUsageRow[]>;

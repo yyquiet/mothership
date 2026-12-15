@@ -12,9 +12,26 @@ const wait = code => browser("wait", "--fn", code);
 const waitText = text => browser("wait", "--text", text);
 const viewport = width => browser("set", "viewport", String(width), "844");
 const fits = async () => assert(await evaluate("document.documentElement.scrollWidth <= innerWidth"), "page overflows viewport");
+// 入场准备帧已有完整尺寸但动画尚未开始，不能只看文字或 getAnimations()。
+async function clickAction(title) {
+  const selector = `.ant-dropdown:not(.ant-dropdown-hidden):not(.ant-slide-up):not(.ant-slide-down) .extension-action-label[title="${title}"]`;
+  await browser("wait", selector);
+  await browser("click", selector);
+}
 const actor = { userId: crypto.randomUUID(), email: "admin@sample.test", name: "测试账号", platformRoles: [],
   permissions: { "extension.read": "all", "extension.manage": "all", "extensionResource.read": "all" } };
-const item = { id: "install", generation: "one", key: "acme", digest: "sha", slots: [], operations: [],
+const navigation = await Bun.file("examples/console-extensions/navigation/manifest.json").json();
+const shortcuts = { ...navigation, id: "tools", generation: "two", digest: "tools", operations: [],
+  pages: navigation.pages.filter(page => page.access === "authenticated") };
+const library = { id: "library", name: "测试知识库", upstreamStatus: "ready", enabled: true,
+  organizationIds: [], userIds: [], versions: [], source: null };
+const langfuse = { ...await Bun.file("examples/console-extensions/langfuse/manifest.json").json(),
+  id: "langfuse", generation: "one", digest: "legacy" };
+// 故意与旧包同键，验证跨包排序、同名页面隔离和挂载上下文。
+const inspector = { id: "inspector", key: "inspector", generation: "one", digest: "new", operations: [],
+  pages: [{ key: "observability", title: "独立页面" }],
+  slots: [{ at: "knowledge.detail.tabs", key: "observability", title: "诊断", icon: "ReadOutlined", order: 0 }] };
+const item = { id: "install", generation: "one", key: "acme", digest: "sha", slots: [], operations: [{ key: "progress", method: "POST", stream: true }],
   groups: [{ key: "observability", title: "可观测性", order: 300, icon: "LineChartOutlined" }],
   pages: [{ key: "settings", title: "日志查询", group: "observability" },
     { key: "audit", title: "审计日志", group: null }, { key: "custom", title: "替换页", resourceType: "acme.report" }] };
@@ -38,6 +55,16 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     return failure(503, "INTERNAL", "控制层启动中");
   }
   if (path === "/api/me") return success(actor);
+  if (path === "/api/knowledge/service") return success({ configured: true, state: "ready" });
+  if (path === "/api/knowledge") return success([library]);
+  if (path === "/api/knowledge/library") return success(library);
+  if (path === "/api/v1/extensions/langfuse/assets/legacy") return new Response(Bun.file("examples/console-extensions/langfuse/web.mjs"),
+    { headers: { "Content-Type": "text/javascript" } });
+  if (path === "/api/v1/extensions/langfuse/operations/status") return success({ project: "演示项目", configured: true, revision: 1 });
+  if (path === "/api/v1/extensions/inspector/assets/new") return new Response(`export function register({ React }) {
+    return { pages: { observability: () => "独立页面内容" }, slots: { observability: props =>
+      React.createElement("input", { "aria-label": "诊断对象", defaultValue: JSON.stringify(props) }) } };
+  }`, { headers: { "Content-Type": "text/javascript" } });
   if (path === "/api/console-extensions/restart") {
     restarts++;
     unavailableUntil = Date.now() + 1500;
@@ -57,10 +84,25 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   if (path === "/api/enterprise-directories") return success([{ id: "source", name: "测试来源", active: true, available: true,
     frozen: false, revision: 1, generation: "one", syncedAt: null, expiresAt: null, resources: [] }]);
   if (path === "/api/extension-resource-types") return fail ? failure(500, "INTERNAL", "读取失败") : success(types);
+  if (path === "/api/v1/extensions/tools/assets/tools") return new Response(Bun.file("examples/console-extensions/navigation/web.mjs"),
+    { headers: { "Content-Type": "text/javascript" } });
   if (path === "/api/v1/extensions/install/assets/next") return new Response('export function register() { return { pages: { custom: () => "升级后的报表" } } }',
     { headers: { "Content-Type": "text/javascript" } });
-  if (path === "/api/v1/extensions/install/assets/sha") return new Response(`export function register() {
-    return { pages: { settings: () => "日志内容", audit: () => "审计内容", custom: () => "报表内容" } };
+  if (path === "/api/v1/extensions/install/operations/progress/stream") {
+    if (request.method !== "POST" || request.headers.get("X-Mothership-Generation") !== "one" || (await request.json()).query !== "日志")
+      return failure(409, "CONFLICT", "流式操作上下文不匹配");
+    return new Response('event: chunk\ndata: {"text":"查询"}\n\nevent: chunk\ndata: {"text":"成功"}\n\nevent: done\ndata: {}\n\n',
+      { headers: { "Content-Type": "text/event-stream" } });
+  }
+  if (path === "/api/v1/extensions/install/assets/sha") return new Response(`export function register({React, api}) {
+    function Settings() {
+      const [result, set] = React.useState("日志内容");
+      return React.createElement("button", { onClick: async () => {
+        for await (const part of api.stream("progress", {query:"日志"})) set(old => old + part.text);
+        set(old => old + "，已完成");
+      } }, result);
+    }
+    return { pages: { settings: Settings, audit: () => "审计内容", custom: () => "报表内容" } };
   }`, { headers: { "Content-Type": "text/javascript" } });
   if (path.startsWith("/api/")) return success([]);
   const file = Bun.file(resolve("app/web/dist", path.startsWith("/assets/") ? path.slice(1) : "index.html"));
@@ -73,6 +115,8 @@ try {
   await open("/extensions/install/settings");
   await viewport(1440);
   await waitText("日志内容");
+  await browser("find", "text", "日志内容", "click", "--exact");
+  await waitText("日志内容查询成功，已完成");
   await selected("日志查询");
   assert(!(await evaluate("document.querySelector('.sidebar-navigation').innerText")).match(/扩展资源|替换页/));
   await fits();
@@ -146,7 +190,7 @@ try {
   await open("/extension-resources/acme.draft");
   await selected("工作模板");
   await waitText("暂无工作模板");
-  assert(!requests.includes("/api/console-extensions/catalog") && !requests.includes("/api/console-extensions/directory-status"));
+  assert(!requests.includes("/api/console-extensions/directory-status"));
   await fits();
   actor.permissions["extensionResource.write"] = "all";
   await open("/workbench");
@@ -179,7 +223,66 @@ try {
   await waitText("控制台已恢复，已核对全部扩展的运行状态。");
   assert.equal(restarts, 1);
   assert(interruptedReads > 0);
-  console.log("PASS dynamic routes, permission loss, restart, directory modal, mobile, history, bookmarks, retry and dirty forms");
+  actor.permissions = {};
+  catalog = [shortcuts];
+  await open("/extensions/tools/shortcuts");
+  await waitText("在侧边栏切换工作与管理");
+  await selected("快捷操作");
+  assert.equal(await evaluate("document.querySelector('.console-mode-switch') === null"), true);
+  for (const width of [1440, 375, 320]) {
+    await viewport(width);
+    await browser("click", 'button[aria-label="导航帮助"]');
+    await wait("document.querySelector('.ant-drawer-body')?.innerText.includes('在侧边栏切换工作与管理')");
+    await fits();
+    await browser("press", "Escape");
+    await wait("!document.querySelector('.ant-drawer-mask')");
+    await browser("click", 'button[aria-label="账号与切换"]');
+    await clickAction("账号帮助");
+    await waitText("从账号菜单添加或切换账号");
+    await fits();
+    await browser("press", "Escape");
+    await wait("!document.querySelector('.ant-drawer-mask')");
+  }
+  catalog = [{ ...shortcuts, slots: [...shortcuts.slots, { at: "header.actions", key: "other", title: "另一个入口", order: 1 }] }];
+  await browser("reload");
+  await waitText("在侧边栏切换工作与管理");
+  await browser("click", 'button[aria-label="扩展快捷操作"]');
+  await waitText("另一个入口");
+  await fits();
+  await clickAction("导航帮助");
+  await wait("document.querySelector('.ant-drawer-body')?.innerText.includes('在侧边栏切换工作与管理')");
+  catalog = [];
+  await evaluate('window.dispatchEvent(new Event("focus"))');
+  await wait('location.pathname === "/workbench" && !document.querySelector(".ant-drawer-mask")');
+
+  actor.permissions = { "extension.read": "all", "knowledge.read": "all" };
+  catalog = [langfuse, inspector];
+  await viewport(1440);
+  await open("/knowledge");
+  await waitText(library.name);
+  await browser("click", ".knowledge-name");
+  await waitText("平台资源 ID");
+  await wait(`!document.querySelector('.ant-drawer-content-wrapper[class*=motion]') &&
+    !document.getAnimations().some(a => a.playState === 'running')`);
+  assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('.ant-drawer [role=tab]'), t => t.textContent.trim()).slice(-2)`), ["诊断", "观测"]);
+  assert(!requests.includes("/api/v1/extensions/inspector/assets/new"));
+  const diagnose = 'input[aria-label="诊断对象"]';
+  const tab = title => browser("find", "role", "tab", "click", "--name", title, "--exact");
+  await tab("诊断");
+  await browser("wait", diagnose);
+  assert.deepEqual(await evaluate(`JSON.parse(document.querySelector('${diagnose}').value)`), { knowledgeId: library.id });
+  await browser("fill", diagnose, "未提交的诊断");
+  await tab("观测");
+  await waitText("演示项目 · 密钥已配置");
+  await wait(`!document.querySelector('${diagnose}')`);
+  await tab("诊断");
+  await browser("wait", diagnose);
+  assert.deepEqual(await evaluate(`JSON.parse(document.querySelector('${diagnose}').value)`), { knowledgeId: library.id });
+  catalog = [langfuse];
+  await evaluate('window.dispatchEvent(new Event("focus"))');
+  await wait(`!document.querySelector('${diagnose}') && document.querySelector('.ant-drawer [role=tab][aria-selected=true]')?.textContent.includes('知识库详情')`);
+  await fits();
+  console.log("PASS dynamic routes, permission loss, restart, mobile, history, dirty forms, slot ordering, context, legacy tab and unmount");
 } catch (error) {
   console.error(await evaluate("({ path: location.pathname, width: innerWidth, scroll: document.documentElement.scrollWidth, text: document.body.innerText.slice(0, 500) })"));
   throw error;

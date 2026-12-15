@@ -11,13 +11,13 @@ import {
   usePermissions,
   type BrowserApi,
 } from "@mothership/ui";
-import type { Candidate, Installation, Summary } from "../contracts";
+import { slotDefinitions, type Candidate, type Installation, type Summary } from "../contracts";
 import { BuiltinRow, builtinName } from "./builtins";
 import { ExtensionDetails, Impact, Review, type Change } from "./details";
 import { intent, manifestOf, path, version } from "./management";
 import { useRestart } from "./restart";
 import "./style.css";
-export { ExtensionView, useCatalog, extensionPath, extensionTabs } from "./loader";
+export { ExtensionView, useCatalog, extensionPath, extensionSlots } from "./loader";
 
 function Contributions({ item }: { item: Installation }) {
   const m = manifestOf(item);
@@ -28,7 +28,7 @@ function Contributions({ item }: { item: Installation }) {
     m.appearance && "控制台与 DSH 外观",
     ...m.resources.map((r) => r.title),
     ...m.pages.filter((p) => !m.resources.some((r) => r.pageKey === p.key)).map((p) => p.title),
-    ...m.slots.map((s) => "知识库 · " + s.title),
+    ...m.slots.map((s) => slotDefinitions[s.at].title + " · " + s.title),
   ].filter(Boolean);
   return (
     <div className="console-ext-tags">
@@ -70,7 +70,7 @@ function Uninstall({
       onOk={() => remove.mutate()}
     >
       <Space orientation="vertical">
-        <p>将移除各版本安装包，不能再直接启用或回退。配置、资源版本、授权和审计记录会保留。恢复时需重新上传可信安装包。</p>
+        <p>将移除各版本安装包，不能再直接启用或回退。业务文件、配置、资源版本和审计记录会保留。模型授权将撤销，扩展预算将清零。</p>
         <Impact item={item} />
         {remove.error && <Alert type="error" showIcon title={remove.error.message} />}
       </Space>
@@ -78,17 +78,35 @@ function Uninstall({
   );
 }
 
+/** Keep the uninstalled filter in the page URL so refreshing after uninstall does not hide retained records. */
+function initialArchived() {
+  return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("status") === "removed";
+}
+function rememberArchived(value: boolean) {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (value) url.searchParams.set("status", "removed");
+  else url.searchParams.delete("status");
+  window.history.replaceState(window.history.state, "", url.pathname + (url.search || "") + url.hash);
+}
+
 /** Review an immutable upload or a specific historical digest against the state the admin saw. */
-export function ConsoleExtensionsPage({ api, userId }: { api: BrowserApi; userId: string }) {
+export function ConsoleExtensionsPage({ api, userId, models }: {
+  api: BrowserApi; userId: string; models?: (id: string) => React.ReactNode;
+}) {
   const permissions = usePermissions(),
     { message } = App.useApp();
   const input = useRef<HTMLInputElement>(null);
   const [change, setChange] = useState<Change>();
   const [uninstall, remove] = useState<Installation>();
   const [detail, view] = useState<string>();
-  const [archived, archive] = useState(false),
-    [tab, chooseTab] = useState("enterprise"),
-    [query, search] = useState("");
+  const [archived, setArchived] = useState(initialArchived);
+  const archive = (value: boolean) => {
+    setArchived(value);
+    rememberArchived(value);
+  };
+  const [tab, chooseTab] = useState("enterprise");
+  const [query, search] = useState("");
   const [installKey, target] = useState<string>();
   const summary = useQuery({
     queryKey: [path],
@@ -358,7 +376,7 @@ export function ConsoleExtensionsPage({ api, userId }: { api: BrowserApi; userId
           <Typography.Text type="secondary">宿主 SDK {data.sdkVersion}　·　企业扩展安装包为 ZIP，最大 64 MiB</Typography.Text>
         </>
       )}
-      {selected && <ExtensionDetails item={selected} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}
+      {selected && <ExtensionDetails item={selected} models={models?.(selected.id)} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}
       {uninstall && (
         <Uninstall
           item={uninstall}
@@ -369,7 +387,7 @@ export function ConsoleExtensionsPage({ api, userId }: { api: BrowserApi; userId
             archive(true);
             void summary.refetch();
             if (incomplete) void message.warning("已停用加载，安装包清理未完成，请重试清理。");
-            else void message.success("已卸载，配置和资源数据已保留。");
+            else void message.success("已卸载，业务文件、配置和资源数据已保留。");
           }}
         />
       )}

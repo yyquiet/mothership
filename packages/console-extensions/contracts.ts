@@ -1,7 +1,17 @@
 import type { Manifest } from "@mothership/console-sdk";
+
+/** 宿主规定的最低平台权限。清单的 access 和 requires 只能在此基础上收窄受众。 */
+export const slotDefinitions: Record<Manifest["slots"][number]["at"], { title: string; permissions: readonly string[] }> = {
+  "knowledge.detail.tabs": { title: "知识库详情", permissions: ["extension.read", "knowledge.read"] },
+  "header.actions": { title: "顶栏", permissions: [] },
+  "account.menu": { title: "账号菜单", permissions: [] },
+};
+
 /** Account-filtered navigation and operations. Bound pages use only the resource URL. */
 export type CatalogItem = Pick<Manifest, "slots" | "operations" | "key" | "groups" | "directory"> & {
   pages: (Manifest["pages"][number] & { resourceType?: string })[];
+  /** 仅存在已授权组织贡献时返回，加载模块和调用组织操作都要重新校验。 */
+  organizationId?: string;
   id: string;
   generation: string;
   digest: string;

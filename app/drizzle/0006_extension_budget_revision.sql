@@ -1,0 +1,1 @@
+ALTER TABLE "gateway_extension_budgets" ADD COLUMN "revision" integer DEFAULT 1 NOT NULL;

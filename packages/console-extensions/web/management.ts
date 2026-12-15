@@ -1,6 +1,6 @@
 import { newRequestId } from "@mothership/api/client";
 import type { Manifest } from "@mothership/console-sdk";
-import type { Installation, Summary } from "../contracts";
+import { slotDefinitions, type Installation, type Summary } from "../contracts";
 
 /** Management endpoint shared with the recovery checker. */
 export const path = "/api/console-extensions";
@@ -48,9 +48,10 @@ export function destinations(manifest?: Manifest) {
     items.set("resource." + item.key, location(item.group === undefined ? "resources" : item.group, item.title));
   for (const item of manifest.pages) {
     if (!manifest.resources.some((r) => r.pageKey === item.key))
-      items.set("page." + item.key, location(item.group === undefined ? "extensions" : item.group, item.title));
+      items.set("page." + item.key, item.area === "work" ? "工作区 / " + location(item.group ?? null, item.title)
+        : location(item.group === undefined ? "extensions" : item.group, item.title));
   }
-  for (const item of manifest.slots) items.set("slot." + item.key, "知识库详情 / " + item.title);
+  for (const item of manifest.slots) items.set("slot." + item.key, slotDefinitions[item.at].title + " / " + item.title);
   return items;
 }
 

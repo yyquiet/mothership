@@ -22,6 +22,7 @@ export interface GatewayModel {
   enabled: boolean;
   organizationIds: string[] | null;
   userIds: string[];
+  extensionIds?: string[];
   grantRevision: number;
   revision: number;
   activeRevision: number | null;
@@ -40,6 +41,12 @@ export interface ModelTestResult {
 
 /** A safe organizational identity used by scope and reporting controls. */
 export interface OrganizationOption { id: string; name: string; active: boolean }
+
+/** 重装复用安装 ID；授权与预算确认必须使用打开表单时的安装修订。已授权但当前版本不声明 models 时 installed 为 false。 */
+export interface ExtensionOption { id: string; key: string; installationRevision: number; installed: boolean; active: boolean }
+export interface ExtensionQuota extends ExtensionOption {
+  revision: number; budget: number; paused: boolean; used: number; remaining: number; nextResetAt: string;
+}
 
 /** A natural-month budget window; end and nextResetAt are exclusive ISO instants. */
 export interface BudgetPeriod { start: string; end: string; nextResetAt: string; timeZone: "Asia/Shanghai" }
@@ -84,6 +91,7 @@ export interface UsageReport {
   organizations: UsageBucket[];
   models: UsageBucket[];
   accounts: UsageBucket[];
+  extensions?: UsageBucket[];
 }
 
 /** Personally scoped accounting preserves partial failures and the current shared budget period. */

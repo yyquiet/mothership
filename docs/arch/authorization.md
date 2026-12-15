@@ -19,7 +19,11 @@
 
 安装管理、目录快照与版本选择使用 `extension.manage`。卸载还要 `extension.uninstall`，受控重启还要 `extension.restart`。两个动作都按平台授权，默认平台管理员通过角色通配符获得。菜单分组不参与鉴权。
 
-extension.read 允许查看扩展页面并调用读操作，写操作另需 extension.configure。两者按平台分配，覆盖所有包。企业包仅可附加已登记的平台动作，不能在线创建角色或改变通配符语义。扩展资源使用 extensionResource 的 read、write、publish、enable、grant 和 use，使用仍需 ACL。管理自定义资源页时同时检查资源读取、页面读取和页面声明的额外动作。相同约束覆盖按 ID 操作和旧集合接口。页面隐藏不改变既有工作台调用授权。
+扩展的页面、挂载项、服务端操作分别声明访问范围。默认 `platform` 要求 `extension.read`，PUT 配置写入另需 `extension.configure`。`authenticated` 不要求组织。`organization` 和 `organizationAdmin` 都要求当前账号是目标组织的有效成员；后者另需 `organizationExtension.manage`，默认分配给组织管理员。此动作不授予安装、配置或重启权限。组织上下文由服务端逐次核验，不采信客户端提交的成员或角色。
+
+挂载点的最低平台权限、声明的访问范围和附加动作必须同时满足。知识库详情页签始终要求 `extension.read` 和 `knowledge.read`，即使声明 `authenticated` 或组织范围也不例外。目录和模块下载分别校验当前可用入口；能下载同包的其他入口不代表能访问知识库数据。
+
+扩展资源使用 extensionResource 的 read、write、publish、enable、grant 和 use，使用仍需 ACL。管理自定义资源页时同时检查资源读取、页面读取和页面声明的额外动作。相同约束覆盖按 ID 操作和旧集合接口。页面隐藏不改变既有工作台调用授权。
 
 identity 在 `identity_enterprise_directories` 保存确认的外部映射。authorization 的 `directory_sources` 记录来源和快照有效性，`directory_relations` 关联实际成员及其加入代次。`resource_policies` 保存知识库附加条件，`directory_policy_events` 记录预览和确认。操作要求 knowledge.read、knowledge.grant 和 extension.bindPolicy。账号停用、移出后再加入均不能沿用旧映射。
 
@@ -54,8 +58,9 @@ identity 在 `identity_enterprise_directories` 保存确认的外部映射。aut
 | 全部启用组织 | 当前以及将来新增或恢复的启用组织 |
 | 指定组织 | 正在使用的工作台属于名单中的组织 |
 | 指定用户 | 工作台成员对应的平台账号在名单中，跨组织有效 |
+| 指定控制台扩展（仅模型） | 服务端调用来自已授权的运行中安装实例，具备独立预算 |
 
-三种主体取并集，空名单默认拒绝。已绑定目录条件的知识库还要与指定组或部门取交集。来源、摘要、配置修订、有效期、组织和成员代次任意一项失效都拒绝。只有明确解除绑定才退回基础 ACL。成员和角色主体仅预留存储类型。本期无拒绝项、继承或在线角色配置。名单编辑使用独立的组织范围和用户列表。撤销个人授权后，同一用户仍可在已授权组织使用资源。移出组织后该工作台失效，用户在其他组织的个人授权保留。
+工作台只对前三种主体取并集，扩展调用只查指定扩展，不借用触发用户或组织的授权，空名单默认拒绝。已绑定目录条件的知识库还要与指定组或部门取交集。来源、摘要、配置修订、有效期、组织和成员代次任意一项失效都拒绝。只有明确解除绑定才退回基础 ACL。成员和角色主体仅预留存储类型。本期无拒绝项、继承或在线角色配置。名单编辑使用独立的组织范围和用户列表。撤销个人授权后，同一用户仍可在已授权组织使用资源。移出组织后该工作台失效，用户在其他组织的个人授权保留。
 
 资源仓储通过 `@mothership/authorization/acl` 的 `grantedTo` 在查询中筛选，`readGrants` 批量读取管理名单，`replaceGrants` 在持有资源修订锁的事务中更新。模型使用独立的授权修订，其他资源沿用资源修订。普通配置保存不覆盖授权。
 

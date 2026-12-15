@@ -8,7 +8,7 @@ import { DependencyWarnings } from "./dependency-warnings";
 import { grantChanges } from "./grant-policy";
 
 /** Snapshot held while a grant change is under review. */
-export type OrganizationGrantEntry = { id: string; name: string; organizationIds: OrganizationIds; userIds?: string[]; revision: number };
+export type OrganizationGrantEntry = { id: string; name: string; organizationIds: OrganizationIds; userIds?: string[]; extensionIds?: string[]; revision: number };
 type Organization = { id: string; name: string; active: boolean };
 type GrantSubjects = { organizations: Organization[]; users: (Organization & { email: string })[] };
 type Mode = "none" | "all" | "selected";
@@ -22,10 +22,11 @@ type GrantProps<Entry extends OrganizationGrantEntry> = {
   onSaved?: (entry: Entry) => void | Promise<void>;
   /** Optional domain guidance; the shared scope editor still owns authorization behavior. */
   description?: ReactNode;
+  extensions?: { id: string; key: string; active: boolean; installed?: boolean }[];
   checkDependencies?: boolean;
   checkImpact?: (entry: Entry, organizationIds: OrganizationIds, userIds: string[]) => Promise<ResourceDependencyImpact[]>;
   /** Models and knowledge libraries use their own revision or HTTP method. */
-  onSave?: (entry: Entry, organizationIds: OrganizationIds, userIds: string[]) => Promise<Entry>;
+  onSave?: (entry: Entry, organizationIds: OrganizationIds, userIds: string[], extensionIds: string[]) => Promise<Entry>;
   /** Domain availability may permit revocation while temporarily rejecting added access. */
   disabledReason?: (organizationIds: OrganizationIds, userIds: string[]) => string | undefined;
 };
@@ -57,13 +58,14 @@ export function DependencyImpactList({ api, impacts }: { api: ResourcePageProps[
   </ul>}/>;
 }
 
-function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, path, entry: openedEntry, onClose, onSaved, checkImpact, checkDependencies, onSave, disabledReason, description }:
+function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, path, entry: openedEntry, onClose, onSaved, checkImpact, checkDependencies, onSave, disabledReason, description, extensions }:
   Omit<GrantProps<Entry>, "open" | "entry"> & { entry: Entry }) {
   // An open authorization review must never borrow a newer revision from a query refetch.
   const [entry] = useState(openedEntry);
   const [mode, setMode] = useState<Mode>(entry.organizationIds === null ? "all" : entry.organizationIds.length ? "selected" : "none");
   const [ids, setIds] = useState<string[]>(entry.organizationIds ?? []);
   const [users, setUsers] = useState(entry.userIds ?? []);
+  const [selected, setSelected] = useState(entry.extensionIds ?? []);
   const [preview, setPreview] = useState<{ impacts: ResourceDependencyImpact[]; warnings: string[] }>();
   const subjects = useQuery({ queryKey: ["grant-subjects"],
     queryFn: ({ signal }) => api<GrantSubjects>("/api/grant-subjects", "GET", undefined, signal) });
@@ -72,7 +74,10 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
   const organizations = subjects.data?.organizations ?? [];
   const names = new Map(organizations.map(({ id, name }) => [id, name]));
   const accounts = new Map(subjects.data?.users.map(({ id, name, email }) => [id, name + " · " + email]));
-  const { narrowed, lostOrganizations, lostUsers, lostFuture, dirty } = grantChanges(entry, next, users, [...names.keys()]);
+  const { narrowed: reduced, lostOrganizations, lostUsers, lostFuture, dirty: changedUsers } = grantChanges(entry, next, users, [...names.keys()]);
+  const lostExtensions = (entry.extensionIds ?? []).filter(id => !selected.includes(id));
+  const narrowed = reduced || !!lostExtensions.length;
+  const dirty = changedUsers || narrowed || selected.length !== (entry.extensionIds?.length ?? 0);
   const organizationNames = (values: string[]) => values.map(id => names.get(id) ?? id).join("、");
   const userNames = (values: string[]) => values.map(id => accounts.get(id) ?? id).join("、");
   const save = useMutation({
@@ -89,7 +94,7 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
           return;
         }
       }
-      const updated = onSave ? await onSave(entry, next, users)
+      const updated = onSave ? await onSave(entry, next, users, selected)
         : await api<Entry>(`${path}/${entry.id}/organizations`, "PATCH", proposal);
       await onSaved?.(updated);
       onClose();
@@ -135,10 +140,19 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
           <Select id="resource-grant-users" mode="multiple" showSearch={{ optionFilterProp: "label" }} value={users} options={userOptions}
             loading={subjects.isPending} placeholder="搜索姓名或邮箱" onChange={value => { setUsers(value); changed(); }}/>
         </Form.Item>
-        {mode === "none" && !users.length && <Alert type="info" showIcon title="未授权任何组织或用户"/>}
+        {extensions && <Form.Item label="指定扩展" htmlFor="resource-grant-extensions" extra="只列出声明模型能力的控制台扩展；已存在的历史授权可保留或撤销。扩展单独计费，需另设月预算。">
+          <Select id="resource-grant-extensions" mode="multiple" showSearch={{ optionFilterProp: "label" }} value={selected}
+            options={extensions.map(({ id, key, active, installed }) => ({
+              value: id,
+              label: installed === false ? `${key}（历史授权）` : active ? key : `${key}（未运行）`,
+            }))}
+            placeholder="选择控制台扩展" notFoundContent="暂无可授权的扩展" onChange={value => { setSelected(value); changed(); }}/>
+        </Form.Item>}
+        {mode === "none" && !users.length && !selected.length && <Alert type="info" showIcon title={extensions ? "未授权任何组织、用户或扩展" : "未授权任何组织或用户"}/>}
       </Form>
       {preview && <>
         {narrowed && <Alert type="warning" showIcon title="确认收窄授权" description={<div style={{ overflowWrap: "anywhere" }}>
+          {!!lostExtensions.length && <div>撤销扩展授权 · {lostExtensions.map(id => extensions?.find(item => item.id === id)?.key ?? id).join("、")}</div>}
           {!!lostOrganizations.length && <div>撤销组织授权 · {organizationNames(lostOrganizations)}</div>}
           {!!lostUsers.length && <div>撤销个人授权 · {userNames(lostUsers)}</div>}
           {lostFuture && <div>以后新增的组织将不再自动获得授权。</div>}

@@ -10,7 +10,13 @@ const session = "console-permissions-" + crypto.randomUUID();
 const browser = async (...args) => (await execute("agent-browser", ["--session", session, ...args], { timeout: 30_000 })).stdout.trim();
 const wait = text => browser("wait", "--text", text);
 const check = async expression => assert.equal(await browser("eval", expression), "true", expression);
-const click = name => browser("find", "role", "button", "click", "--name", name, "--exact");
+// 授权预览返回后按钮仍可能正在切换加载状态；抽屉移动时也不能按旧坐标点击。
+const ready = () => browser("wait", "--fn", `!document.querySelector('.ant-btn-loading, .ant-drawer-content-wrapper[class*=motion]') &&
+  !document.getAnimations().some(a => a.playState === 'running')`);
+async function click(name) {
+  await ready();
+  await browser("find", "role", "button", "click", "--name", name, "--exact");
+}
 const reader = { userId: "reader", name: "审计账号", email: "audit@example.test", permissions: {} };
 const manager = { userId: "manager", name: "授权账号", email: "owner@example.test", permissions: { "skill.read": "all", "skill.grant": "all" } };
 const member = { id: "local", name: "成员甲", active: true, email: reader.email, role: "auditor", roleName: "只读审计员" };
@@ -32,6 +38,8 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   const path = new URL(request.url).pathname;
   if (path === "/health") return Response.json({});
   if (path === "/api/me") return success(account);
+  if (path === "/api/console-extensions/appearance") return success(null);
+  if (path === "/api/console-extensions/catalog") return success([]);
   if (path === "/api/account-sessions") return success([reader, manager].map(user => ({ ...user, id: user.userId })));
   if (path === "/api/account-sessions/manager/activate") { account = manager; return success({ ok: true }); }
   if (path === "/api/organizations") return success([{ ...organizations[0], memberId: member.id,
@@ -60,12 +68,17 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
       return success(null);
     }
     if (path === "/api/users" && manager.permissions["user.read"]) return success([{ ...member, roleName: "自定义系统角色", organizations: [], createdAt: "2026-12-12", updatedAt: "2026-12-12", canSuspend: false }]);
+    if (path === `/api/users/${member.id}/enterprise-groups` && request.method === "GET" && manager.permissions["user.read"]) return success([]);
     if (path === "/api/knowledge/service") return success({ configured: true, state: "ready" });
     if (path === "/api/mcp/runtime-summary") return success([]);
     for (const page of additional) {
       const base = page === "models" ? "/api/model-gateway/models" : "/api/" + page;
       const entry = { ...skill, id: page, name: "受控资源 " + page, grantRevision: 8, alias: "model", config: { protocol: "openai" } };
-      if (path === base) return success(page === "models" ? { configured: true, models: [entry], organizations } : [entry]);
+      if (path === base) return success(page === "models" ? { configured: true, models: [{ ...entry, extensionIds: ["guide", "legacy"] }],
+        extensions: [
+          { id: "guide", key: "使用指南", active: true, installed: true, installationRevision: 3 },
+          { id: "legacy", key: "旧扩展", active: false, installed: false, installationRevision: 5 },
+        ], organizations } : [entry]);
       if (path === base + "/" + page + "/grant-check" && ["agents", "plugins"].includes(page))
         return success({ dependencyWarnings: ["依赖知识库仅授权组织甲"] });
       if (path === base + "/" + page + "/organizations") {
@@ -90,6 +103,7 @@ try {
   assert.deepEqual(forbidden, []);
   await browser("eval", 'localStorage.setItem("mothership-navigation:manager", JSON.stringify({lastPage:"/skills"}))');
   await click("账号与切换");
+  await browser("wait", ".ant-dropdown:not(.ant-dropdown-hidden):not(.ant-slide-up):not(.ant-slide-down) .account-option");
   await browser("find", "text", "授权账号", "click", "--exact");
   await wait("知识整理");
   await check('!/(上传覆盖|成员管理|只读审计员)/.test(document.body.innerText)');
@@ -97,6 +111,7 @@ try {
     await browser("set", "viewport", String(width), width === 320 ? "720" : "900");
     await click("授权");
     await wait("张三 · zhang@example.test");
+    await ready();
     if (width === 1440) await browser("click", ".ant-select:has(#resource-grant-users) .ant-select-selection-item-remove");
     else await browser("find", "text", "无（默认）", "click", "--exact");
     await click("保存授权");
@@ -121,6 +136,8 @@ try {
     await wait("受控资源 " + page);
     await click("授权");
     await wait("张三 · zhang@example.test");
+    await ready();
+    if (page === "models") await wait("旧扩展（历史授权）");
     await browser("find", "text", "全部启用组织", "click", "--exact");
     await click("保存授权");
     if (["agents", "plugins"].includes(page)) {
@@ -145,6 +162,7 @@ try {
   for (const [action, name] of [["新建资源池", "临时工作台池"], ["修改", "备用工作台池"]]) {
     await click(action);
     await wait("资源池名称");
+    await ready();
     await browser("fill", ".ant-drawer #name", name);
     await browser("click", ".ant-drawer-footer button.ant-btn-primary");
     await wait(name);
@@ -152,6 +170,7 @@ try {
   }
   await click("移除");
   await wait("移除资源");
+  await ready();
   await browser("click", ".ant-modal-footer button:last-child");
   await browser("wait", "--fn", "!document.body.innerText.includes('备用工作台池')");
   assert.deepEqual(poolWrites, [["POST", "临时工作台池"], ["PATCH", "备用工作台池"], ["DELETE", "备用工作台池"]]);

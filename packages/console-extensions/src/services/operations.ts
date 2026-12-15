@@ -1,10 +1,13 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { z } from "zod";
 import type { Manifest } from "@mothership/console-sdk";
-import type { Contribution } from "@mothership/console-sdk/server";
+import type { Contribution, Invocation } from "@mothership/console-sdk/server";
 import { can } from "@mothership/authorization";
-import type { Actor } from "@mothership/identity";
+import { slotDefinitions } from "../../contracts";
 import type { Row, installations } from "../repositories/installations";
-import { ExtensionError } from "../types";
+import { ExtensionError, type ExtensionActor, type Dependencies } from "../types";
+import { streamOperation } from "./stream";
+import { extensionStorage } from "./storage";
 
 type Values = Record<string, { kind: "secret" | "string"; value: string }>;
 /** Bind the ciphertext to its installation. Field classifications survive rollbacks. */
@@ -66,55 +69,115 @@ function valid(data: unknown, fields: Record<string, string>): data is Record<st
   );
 }
 
-/** Declaration requirements can narrow but never remove the host read and write checks. */
-export function permitted(actor: Actor, item: { requires: string[]; method?: string; at?: string }) {
-  return (
-    can(actor, "extension.read") &&
-    (item.method !== "PUT" || can(actor, "extension.configure")) &&
-    (!item.at || can(actor, "knowledge.read")) &&
-    item.requires.every((action) => can(actor, action))
-  );
+type Entry = { access?: Manifest["pages"][number]["access"]; requires: string[]; method?: string; at?: Manifest["slots"][number]["at"] };
+
+/** 只有组织级声明接受当前成员上下文。 */
+export function organizationEntry(item: Entry) {
+  return item.access === "organization" || item.access === "organizationAdmin";
+}
+
+/** 入口与操作分别判定；未声明范围的旧包继续使用平台权限。 */
+export function permitted(actor: ExtensionActor, item: Entry) {
+  if (item.method === "PUT" && !can(actor, "extension.configure")) return false;
+  if (item.at && !slotDefinitions[item.at].permissions.every(action => can(actor, action))) return false;
+  if (organizationEntry(item)) {
+    const member = actor.member;
+    if (!member || (item.access === "organizationAdmin" && !can(member, "organizationExtension.manage"))) return false;
+    return item.requires.every(action => can(member, action));
+  }
+  return (item.access === "authenticated" || can(actor, "extension.read")) && item.requires.every(action => can(actor, action));
+}
+
+function denyConfiguration(): never {
+  throw new ExtensionError(403, "只有平台操作可以访问安装配置");
+}
+
+// 只传递白名单字段，复制校验后的消息，防止处理器在异步等待期间改写请求。
+const chatInput = z.strictObject({
+  modelId: z.uuid(),
+  messages: z.array(z.strictObject({ role: z.enum(["system", "user", "assistant"]), content: z.string().min(1).max(8192) })).min(1).max(32),
+});
+
+/** 模型调用的授权、预算和取消信号均绑定当前安装及运行代次。 */
+function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal, retain?: (work: Promise<unknown>) => void): Invocation["models"] {
+  if (!chat) return;
+  const parseChat = (input: unknown) => {
+    signal.throwIfAborted();
+    const parsed = chatInput.safeParse(input);
+    if (!parsed.success) throw new ExtensionError(422, "模型请求参数无效");
+    return parsed.data;
+  };
+  const failed = () => new ExtensionError(503, "模型调用失败，请检查扩展授权、预算和模型状态");
+  return {
+    async chat(input) {
+      const checked = parseChat(input);
+      try { return await chat.chat(row.id, row.generation!, checked, signal, retain); }
+      catch { throw failed(); }
+    },
+    async *stream(input) {
+      const checked = parseChat(input);
+      try { yield* chat.stream(row.id, row.generation!, checked, signal, retain); }
+      catch { throw failed(); }
+    },
+  };
 }
 
 /** Resolve the handler only after the account, active generation and operation schema match. */
 export async function invoke(
   repo: ReturnType<typeof installations>,
-  secret: string,
+  deps: Pick<Dependencies, "secret" | "models" | "objectStore">,
   row: Row,
   manifest: Manifest,
   contribution: Contribution,
-  actor: Actor,
+  actor: ExtensionActor,
   request: Request,
   key: string,
   data: unknown,
+  stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void },
+  installationSignal?: AbortSignal,
+  retain?: (work: Promise<unknown>) => void,
 ) {
   const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
-  if (!op) throw new ExtensionError(404, "操作不存在");
+  if (!op || !!op.stream !== !!stream) throw new ExtensionError(404, "操作不存在");
   if (!permitted(actor, op)) throw new ExtensionError(403, "没有操作权限");
   if (!valid(data, op.input)) throw new ExtensionError(422, "操作参数无效");
-  const config = configuration(secret, row, manifest);
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]);
+  const member = organizationEntry(op) ? actor.member : undefined;
+  const config = (op.access ?? "platform") === "platform" ? configuration(deps.secret, row, manifest) : undefined;
+  const chat = op.method === "POST" && manifest.requires.includes("models") ? deps.models : undefined;
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([request.signal, lifetime.signal, AbortSignal.timeout(stream ? 300_000 : chat ? 60_000 : 10_000), ...(installationSignal ? [installationSignal] : [])]);
   signal.throwIfAborted();
-  const work = contribution.handlers![key]({
-    actor: { userId: actor.userId },
+  const work = async () => contribution.handlers![key]({
+    actor: { userId: actor.userId, ...(member && { organizationId: member.organizationId, memberId: member.id, generation: member.generation }) },
     signal,
+    ...(manifest.requires.includes("storage") && {
+      storage: extensionStorage(deps.objectStore, row.id, signal, op.method !== "GET"),
+    }),
     input: data,
-    secrets: { get: config.get },
+    ...(chat && { models: modelAccess(chat, row, signal, retain) }),
+    secrets: { get: config?.get ?? denyConfiguration },
     config: {
-      read: config.read,
+      read: config?.read ?? denyConfiguration,
       async update(expected, patch) {
         signal.throwIfAborted();
-        if (op.method !== "PUT") throw new ExtensionError(403, "只读操作");
+        if (!config || op.method !== "PUT") throw new ExtensionError(403, "只读操作");
         return repo.configure(row, actor.userId, config.seal(patch), expected);
       },
     },
   });
-  const result = await Promise.race([
-    work,
-    new Promise<never>((_, reject) =>
-      signal.addEventListener("abort", () => reject(new ExtensionError(503, "操作已取消或超时")), { once: true }),
-    ),
-  ]);
+  if (stream) {
+    if (!row.desired) throw new ExtensionError(403, "扩展已停用");
+    stream.track(signal);
+    return streamOperation(work, value => valid(value, op.output), signal, lifetime, async () => {
+      const current = await stream.principal();
+      return current.userId === actor.userId && permitted(current, op) &&
+        (!member || (current.member?.id === member.id && current.member.generation === member.generation)) &&
+        await repo.active(row.id, row.generation!);
+    });
+  }
+  const { promise, reject } = Promise.withResolvers<never>();
+  signal.addEventListener("abort", () => reject(new ExtensionError(503, "操作已取消或超时")), { once: true });
+  const result = await Promise.race([work(), promise]).finally(() => lifetime.abort());
   if (!valid(result, op.output)) throw new ExtensionError(502, "扩展返回格式无效");
   return Object.fromEntries(Object.entries(result));
 }

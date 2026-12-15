@@ -1,6 +1,6 @@
 import { Alert, Button, Card, Space, Tag, Typography } from "antd";
 import { WorkDrawer } from "@mothership/ui";
-import type { Candidate, Installation } from "../contracts";
+import { slotDefinitions, type Candidate, type Installation } from "../contracts";
 import { destinations, manifestOf, navigationChanges } from "./management";
 
 /** A reviewed upload includes the same revisions that the server inspected. */
@@ -49,10 +49,12 @@ export function Impact({ item }: { item: Installation }) {
 export function ExtensionDetails({
   item,
   onClose,
+  models,
   choose,
   disabled,
 }: {
   item: Installation;
+  models?: React.ReactNode;
   onClose(): void;
   choose: (c: Change) => void;
   disabled: boolean;
@@ -72,6 +74,7 @@ export function ExtensionDetails({
         {item.failure && <Alert type="error" showIcon title="加载诊断" description={item.failure} />}
         <strong>关联资源与影响</strong>
         <Impact item={item} />
+        {manifest?.requires.includes("models") && models}
         <strong>{item.running ? "生效入口" : "声明入口（未加载）"}</strong>
         {[...destinations(manifest)].map(([key, location]) => (
           <span key={key}>{location}</span>
@@ -110,17 +113,32 @@ export function Review({ current, candidate }: Change) {
   const manifest = candidate?.manifest;
   const changes = navigationChanges(previous, manifest);
   function details(m: NonNullable<typeof manifest>) {
-    const actions = new Set([...m.pages, ...m.operations, ...m.slots].flatMap((v) => v.requires));
-    if (m.operations.length || m.pages.length || m.slots.length) actions.add("extension.read");
-    if (m.operations.some((op) => op.method === "PUT")) actions.add("extension.configure");
-    if (m.slots.length) actions.add("knowledge.read");
+    const audiences = { authenticated: "已登录账号", organization: "当前组织成员",
+      organizationAdmin: "当前组织扩展管理员", platform: "平台" };
+    const entries = [
+      ...m.pages.map(page => ({ ...page, name: (page.area === "work" ? "工作区" : "管理区") + " / " + page.title })),
+      ...m.slots.map(slot => ({ ...slot, name: slotDefinitions[slot.at].title + " / " + slot.title })),
+      ...m.operations.map(op => ({ ...op, name: op.method + " " + op.key })),
+    ];
     return (
       <div>
         <strong>
           {m.key} · {m.version}
         </strong>
         　作者自述 {m.author ?? "未提供"}
-        <div>权限要求　{[...actions].join("、") || "无"}</div>
+        {m.requires.includes("storage") && <div>文件存储：可访问本扩展各版本共用的业务文件。</div>}
+        {entries.map(entry => {
+          const access = entry.access ?? "platform";
+          const permissions = new Set<string>();
+          if (access === "platform") permissions.add("extension.read");
+          if ("method" in entry && entry.method === "PUT") permissions.add("extension.configure");
+          if ("at" in entry) for (const action of slotDefinitions[entry.at].permissions) permissions.add(action);
+          for (const action of entry.requires) permissions.add(action);
+          return <div key={`${"at" in entry ? entry.at : "method" in entry ? entry.method : "page"}:${entry.key}`} className="console-ext-break">
+            {entry.name}：{[audiences[access], ...permissions].join("、")}
+          </div>;
+        })}
+          {m.requires.includes("models") && <Alert type="warning" showIcon title="请求模型调用能力" description="需在模型网关单独授权并设置扩展预算。卸载会撤销授权并清零预算。"/>}
         <div>
           配置字段　
           {Object.entries(m.config)
@@ -145,6 +163,10 @@ export function Review({ current, candidate }: Change) {
   }
   return (
     <Space orientation="vertical" className="ms-full-width">
+      {current?.uninstalled && manifest && (
+        <Alert type="warning" showIcon title="重新安装将继承原有业务文件和配置"
+          description="扩展标识相同不代表作者相同。请核实安装包来源和摘要，确认可以信任新版本访问原有数据。" />
+      )}
       {previous && (
         <Card size="small" title="当前生效">
           {details(previous)}
@@ -164,7 +186,6 @@ export function Review({ current, candidate }: Change) {
         </Card>
       )}
       {current && <Impact item={current} />}
-      {current?.uninstalled && <Alert type="warning" showIcon title="将重新关联原有配置和业务数据，请独立核验包的来源及作者。" />}
       {previous && manifest && previous.author !== manifest.author && (
         <Alert type="warning" title="作者信息发生变化，请重新核实来源。" />
       )}

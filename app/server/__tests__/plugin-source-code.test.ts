@@ -29,6 +29,7 @@ test.skipIf(!base)("private Git sources freeze with the upload, survive publicat
         if (!bytes) throw new ObjectStoreError("missing", "missing");
         return { body: new Response(Buffer.from(bytes)).body!, metadata: { size: bytes.length, contentType: "application/gzip" } };
       },
+      async *list(prefix) { for (const key of objects.keys()) if (key.startsWith(prefix)) yield key; },
       async head(key) { const bytes = objects.get(key); return bytes ? { size: bytes.length, contentType: "application/gzip" } : null; },
       async delete(key) { objects.delete(key); }, close() {},
     };

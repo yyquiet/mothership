@@ -34,6 +34,8 @@ function register(module: string, operations: string, scopes = platform, require
   }
 }
 register("extension", "manage read configure bindPolicy restart uninstall");
+// 组织扩展管理只控制显式开放给组织管理员的业务，不授予安装或配置权限。
+register("organizationExtension", "manage", organization);
 register("user", "read update assign");
 register("organization", "read", organization);
 register("organization", "create update");

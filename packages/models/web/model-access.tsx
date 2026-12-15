@@ -115,7 +115,9 @@ export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQ
   const permissions = usePermissions();
   const client = useQueryClient();
   const [editor, setEditor] = useState<GatewayModel>();
-  const [scope, setScope] = useState<GatewayModel>();
+  // 冻结同一份查询结果，防止后台刷新把旧确认指向重装后的同名扩展。
+  const [scope, setScope] = useState<{ model: GatewayModel; extensions: ModelList["extensions"] }>();
+  const review = (model: GatewayModel) => setScope({ model, extensions: listing.data?.extensions ?? [] });
   const [detailsId, setDetailsId] = useState<string>();
   const [decision, setDecision] = useState<Decision>();
   const [protocol, setProtocol] = useState<GatewayModelConfig["protocol"]>();
@@ -134,7 +136,14 @@ export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQ
     if (action === "delete" && detailsId === model.id) setDetailsId(undefined);
   }, onSettled: () => client.invalidateQueries({ queryKey: [modelsPath] }) });
   const ask = (action: Decision["action"], model: GatewayModel) => { change.reset(); setDecision({ action, model }); };
-  const scopeLabel = (model: GatewayModel) => <OrganizationScope api={api} organizationIds={model.organizationIds} userIds={model.userIds}/>;
+  const scopeLabel = (model: GatewayModel) => <>
+    {(!model.extensionIds?.length || model.organizationIds === null || model.organizationIds.length > 0 || model.userIds?.length > 0) &&
+      <OrganizationScope api={api} organizationIds={model.organizationIds} userIds={model.userIds}/>}
+    {model.extensionIds?.map(id => {
+      const item = listing.data?.extensions?.find(extension => extension.id === id);
+      return <Tag key={id}>扩展 · {item ? item.key + (item.installed ? "" : "（历史授权）") : id}</Tag>;
+    })}
+  </>;
   const enableLabel = (model: GatewayModel) => !model.enabled ? "启用模型" : model.activeRevision !== model.revision ? "启用候选版本" : "重试启用";
   const decisionLabel = decision ? { test: "测试连接", enable: enableLabel(decision.model), disable: "停用模型", delete: "删除模型" }[decision.action] : "";
   return <div className="gateway-stack">
@@ -161,7 +170,7 @@ export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQ
           <Button type="link" onClick={() => setDetailsId(model.id)}>查看</Button>
           {permissions["model.update"] && <Button type="link" disabled={!configured} onClick={() => setEditor(model)}>编辑</Button>}
           {permissions["model.test"] && <Button type="link" disabled={!configured} onClick={() => ask("test", model)}>测试</Button>}
-          {permissions["model.grant"] && <Button type="link" disabled={!configured} onClick={() => setScope(model)}>授权</Button>}
+          {permissions["model.grant"] && <Button type="link" disabled={!configured} onClick={() => review(model)}>授权</Button>}
           {canEnableCandidate(model) && permissions["model.enable"] && <Button type="link" disabled={!configured || change.isPending} onClick={() => ask("enable", model)}>{model.enabled && model.activeRevision !== model.revision ? "切换" : enableLabel(model)}</Button>}
           {permissions["model.enable"] && <Button type="link" danger disabled={!model.enabled || change.isPending} onClick={() => ask("disable", model)}>停用</Button>}
           {permissions["model.delete"] && <Button type="link" danger disabled={change.isPending} onClick={() => ask("delete", model)}>删除</Button>}
@@ -169,19 +178,31 @@ export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQ
       ]}/>
     <Typography.Text type="secondary">测试结果只反映当时的连接和用量回传情况。模型历史用量在停用后保留。</Typography.Text>
     {editor && <ModelEditor model={editor} api={api} close={() => setEditor(undefined)}/>}
-    <OrganizationGrantDrawer api={api} path={modelsPath} entry={scope} open={!!scope} onClose={() => setScope(undefined)}
-      onSave={(entry, organizationIds, userIds) => api<GatewayModel>(`${modelsPath}/${entry.id}/organizations`, "PATCH", { organizationIds, userIds, grantRevision: entry.grantRevision })}
+    <OrganizationGrantDrawer api={api} path={modelsPath} entry={scope?.model} open={!!scope} onClose={() => setScope(undefined)}
+      extensions={scope?.extensions.filter(item => item.installed || scope.model.extensionIds?.includes(item.id))}
+      onSave={(entry, organizationIds, userIds, extensionIds) => {
+        const original = entry.extensionIds ?? [];
+        const changed = extensionIds.length !== original.length || extensionIds.some(id => !original.includes(id));
+        if (!changed) return api<GatewayModel>(`${modelsPath}/${entry.id}/organizations`, "PATCH", {
+          organizationIds, userIds, grantRevision: entry.grantRevision,
+        });
+        const revisions = new Map(scope!.extensions.map(item => [item.id, item.installationRevision]));
+        if (extensionIds.some(id => !revisions.has(id))) throw new Error("扩展信息已变更，请关闭后重新打开授权页面。");
+        return api<GatewayModel>(`${modelsPath}/${entry.id}/organizations`, "PATCH", { organizationIds, userIds, extensionIds,
+          extensionRevisions: Object.fromEntries(extensionIds.map(id => [id, revisions.get(id)])), grantRevision: entry.grantRevision });
+      }}
       onSaved={() => client.invalidateQueries({ queryKey: [modelsPath] })}/>
     {details && <SystemResourceDrawer open={!editor && !scope} title={details.name} subtitle={details.alias} onClose={() => setDetailsId(undefined)}
       status={<Tag color={details.enabled ? "success" : "default"}>{details.enabled ? "已启用" : "未启用"}</Tag>}
-      actions={<Space wrap>{permissions["model.update"] && <Button disabled={!configured} onClick={() => setEditor(details)}>编辑配置</Button>}{permissions["model.grant"] && <Button disabled={!configured} onClick={() => setScope(details)}>授权</Button>}</Space>}>
+      actions={<Space wrap>{permissions["model.update"] && <Button disabled={!configured} onClick={() => setEditor(details)}>编辑配置</Button>}{permissions["model.grant"] && <Button disabled={!configured} onClick={() => review(details)}>授权</Button>}</Space>}>
       <div className="gateway-stack">
         <Descriptions column={1} size="small" items={[
           { key: "alias", label: "网关标识", children: details.alias },
           { key: "active", label: "服务版本", children: details.enabled ? `v${details.activeRevision}` : "未启用" },
+          { key: "id", label: "模型 ID", children: <Typography.Text copyable>{details.id}</Typography.Text> },
           { key: "candidate", label: "候选版本", children: <Space size={8} wrap>v{details.revision} <CandidateTag model={details}/></Space> },
           { key: "scope", label: "授权范围", children: <Space size={8} wrap>{scopeLabel(details)}
-            {permissions["model.grant"] && <Button type="link" disabled={!configured} onClick={() => setScope(details)}>修改授权</Button>}</Space> },
+            {permissions["model.grant"] && <Button type="link" disabled={!configured} onClick={() => review(details)}>修改授权</Button>}</Space> },
           { key: "price", label: "候选输入 / 输出单价", children: `${modelPrice(details.config.inputCostPerMillion)} / ${modelPrice(details.config.outputCostPerMillion)}（每百万 Tokens）` },
         ]}/>
         <Typography.Title level={5} className="ms-subheading">最近测试结果</Typography.Title>

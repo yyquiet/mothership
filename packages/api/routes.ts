@@ -40,6 +40,7 @@ export function contractIssue(method: string, path: string): string | undefined 
 /** Files can contain JSON bytes too. Only plugin previews negotiate JSON versus a raw download. */
 export function classify(path: string, method: string) {
   if (!path.startsWith("/api/") || nativeProtocol(path)) return "native";
+  if (method === "POST" && /^\/api\/v1\/extensions\/[^/]+\/operations\/[^/]+\/stream\/?$/.test(path)) return "stream";
   if (method === "GET") {
     if (/^\/api\/v1\/extensions\/[^/]+\/assets\/[^/]+\/?$/.test(path)) return "binary";
     if (/^\/api\/knowledge\/[^/]+\/documents\/?$/.test(path)) return "page";

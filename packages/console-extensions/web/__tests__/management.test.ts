@@ -51,3 +51,14 @@ test("show explicit group moves, removed entries, fallback and top-level placeme
   expect(navigationChanges(undefined, manifest("organization"))).toEqual(["新增　组织与访问 / 成本"]);
   expect(navigationChanges(manifest("resources"), undefined)).toEqual(["移除　资源管理 / 成本"]);
 });
+
+test("安装预览区分工作区和三个挂载点的同名入口", () => {
+  const { manifest } = unpack(pack({ format: 1, key: "demo", sdk: "^1", version: "1.0.0",
+    pages: [{ key: "help", title: "帮助", area: "work", access: "authenticated" }],
+    slots: [{ key: "help", title: "帮助", at: "header.actions" }, { key: "profile", title: "帮助", at: "account.menu" },
+      { key: "guide", title: "帮助", at: "knowledge.detail.tabs", access: "authenticated" }],
+  }, undefined, "export function register(){}"));
+  expect(navigationChanges(undefined, manifest)).toEqual([
+    "新增　工作区 / 帮助", "新增　顶栏 / 帮助", "新增　账号菜单 / 帮助", "新增　知识库详情 / 帮助",
+  ]);
+});
