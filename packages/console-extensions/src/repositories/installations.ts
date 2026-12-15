@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
 import { installation, artifact, extensionEvent } from "../../db/schema";
@@ -87,12 +87,6 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
 
   return {
     all,
-    async latestReinstall(id: string) {
-      const [event] = await db.select({ id: extensionEvent.id }).from(extensionEvent)
-        .where(and(eq(extensionEvent.installationId, id), eq(extensionEvent.action, "reinstall")))
-        .orderBy(desc(extensionEvent.at)).limit(1);
-      return event?.id ?? null;
-    },
     async active(id: string, generation: string) {
       const [row] = await db.select({ id: installation.id }).from(installation).where(and(
         eq(installation.id, id), eq(installation.generation, generation), sql`${installation.desired} is not null`));
@@ -262,26 +256,6 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             await audit(tx, row.id, item ? "activate" : failures.has(row.id) ? "failed" : "disabled", row.desired);
         }
         await syncDirectorySources(tx, active);
-      });
-    },
-    /** 仅在意图和修订未变化时发布热切换结果，避免并发选择被旧结果覆盖。 */
-    async settle(
-      id: string,
-      expectedDesired: string | null,
-      expectedRevision: number,
-      state: { running: string | null; generation: string | null; failure: string | null },
-      actorId?: string,
-    ) {
-      return db.transaction(async (tx) => {
-        const [row] = await tx.select().from(installation).where(eq(installation.id, id)).for("update");
-        if (!row || row.uninstalled || row.desired !== expectedDesired || row.revision !== expectedRevision) return false;
-        if (row.running === state.running && row.generation === state.generation && row.failure === state.failure) return true;
-        await tx.update(installation).set(state).where(eq(installation.id, id));
-        if (state.failure) await audit(tx, id, "failed", expectedDesired, actorId);
-        else if (state.running && (row.running !== state.running || row.generation !== state.generation || row.failure !== null))
-          await audit(tx, id, "activate", state.running, actorId);
-        else if (!state.running && row.running) await audit(tx, id, "disabled", null, actorId);
-        return true;
       });
     },
     async configure(row: Row, actorId: string, sealed: string, expectedRevision: number) {

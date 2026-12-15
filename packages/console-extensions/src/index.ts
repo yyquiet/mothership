@@ -7,5 +7,5 @@ export { modelInstallations } from "./repositories/installations";
 export function createConsoleExtensions(deps: Dependencies) {
   const runtime = createRuntime(deps);
   const { start, close, appearance, registry } = runtime;
-  return { schedules: runtime.schedules, plugin: extensionRoutes(deps, runtime), start, close, appearance, registry };
+  return { plugin: extensionRoutes(deps, runtime), start, close, appearance, registry };
 }

@@ -1,6 +1,6 @@
 import { newRequestId } from "@mothership/api/client";
 import type { Manifest } from "@mothership/console-sdk";
-import { requiresRestart, slotDefinitions, type Installation, type Summary } from "../contracts";
+import { slotDefinitions, type Installation, type Summary } from "../contracts";
 
 /** Management endpoint shared with the recovery checker. */
 export const path = "/api/console-extensions";
@@ -19,19 +19,6 @@ export function manifestOf(row: Installation) {
     row.history.find((h) => h.digest === row.desired)?.manifest ??
     row.history.at(-1)?.manifest
   );
-}
-
-/** Whether the pending intent touches an ability that only activates on restart. */
-export function restartRequiredChange(item: Installation) {
-  const running = item.history.find(h => h.digest === item.running)?.manifest;
-  const desired = item.history.find(h => h.digest === item.desired)?.manifest;
-  return (!!running && requiresRestart(running)) || (!!desired && requiresRestart(desired));
-}
-
-/** Notify open console tabs that the permitted catalog changed without carrying any session data. */
-export function publishCatalogChange() {
-  if (typeof window !== "undefined") window.dispatchEvent(new Event("mothership:extension-catalog-change"));
-  try { localStorage.setItem("mothership.extension-catalog-change", crypto.randomUUID()); } catch { /* Focus and interval refresh remain. */ }
 }
 
 /** A pending disable must not be confused with a confirmed stop. */

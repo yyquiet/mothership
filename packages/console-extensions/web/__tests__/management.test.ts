@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { compareRestart, intent, navigationChanges, restartRequiredChange, restartTicket } from "../management";
+import { compareRestart, intent, navigationChanges, restartTicket } from "../management";
 import type { Installation, Summary } from "../../contracts";
 import { pack, unpack } from "@mothership/console-sdk";
 
@@ -37,21 +37,6 @@ test("check startup identity and actual activation, including failed loads, roll
   expect(intent({ ...row, desired: null })).toBe("待停用");
   expect(intent({ ...row, running: null })).toBe("待启用");
   expect(intent({ ...row, uninstalled: true })).toBe("已卸载");
-});
-test("只有涉及重启能力或运行版本的变更才提示重启", () => {
-  const page = { format: 1, key: "hot", sdk: "^1.1.0", pages: [{ key: "home", title: "首页" }] };
-  const [first, second] = ["1.0.0", "2.0.0"].map(version =>
-    unpack(pack({ ...page, version }, undefined, "export function register(){}")).manifest);
-  const brand = unpack(pack({ format: 1, key: "brand", version: "1.0.0", sdk: "^1.1.0", appearance: { name: "Brand" } })).manifest;
-  const history = [
-    { manifest: first, digest: "one", available: true },
-    { manifest: second, digest: "two", available: true },
-    { manifest: brand, digest: "brand", available: true },
-  ];
-  expect(restartRequiredChange({ ...row, running: "one", desired: "two", history })).toBe(false);
-  expect(restartRequiredChange({ ...row, running: "one", desired: null, history })).toBe(false);
-  expect(restartRequiredChange({ ...row, running: "brand", desired: null, history })).toBe(true);
-  expect(restartRequiredChange({ ...row, running: "one", desired: "brand", history })).toBe(true);
 });
 test("show explicit group moves, removed entries, fallback and top-level placement", () => {
   const manifest = (group?: string | null) =>

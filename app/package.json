@@ -30,7 +30,6 @@
     "@mothership/dsh-integration": "workspace:*",
     "@mothership/ui": "workspace:*",
     "@mothership/workbenches": "workspace:*",
-    "@mothership/scheduler": "workspace:*",
     "@mothership/console-extensions": "workspace:*",
     "@mothership/extension-resources": "workspace:*",
     "@deepseek-ai/cordis": "4.1.0"

@@ -1,6 +1,5 @@
 import type { Builtin, ExtensionImpact } from "../contracts";
 import type { Manifest } from "@mothership/console-sdk";
-import type { Provider } from "@mothership/scheduler";
 import type { ChatInput } from "@mothership/console-sdk/server";
 import type { Actor } from "@mothership/identity";
 import type { Permissions } from "@mothership/authorization";
@@ -25,9 +24,6 @@ export interface Dependencies {
   origin: string;
   secret: string;
   safe?: boolean;
-  scheduleAvailability?: (installationId: string, available: boolean) => void;
-  /** 热切换活跃扩展时更新调度提供者；null 表示立即停用旧提供者。 */
-  scheduleSwap?: (installationId: string, provider: Provider | null) => void | Promise<void>;
   models?: {
     chat(installationId: string, generation: string, input: ChatInput, signal: AbortSignal): Promise<{ content: string }>;
     stream(installationId: string, generation: string, input: ChatInput, signal: AbortSignal): AsyncIterable<{ content: string }>;

@@ -1,23 +1,19 @@
 import { can } from "@mothership/authorization";
 import { isDeepStrictEqual } from "node:util";
 import { Context } from "@deepseek-ai/cordis";
-import { validateGroupSet } from "@mothership/console-sdk";
 import type { Activate, Contribution } from "@mothership/console-sdk/server";
 import type { ResourceRegistry } from "@mothership/extension-resources";
-import type { Provider } from "@mothership/scheduler";
-import { requiresRestart, type CatalogItem, type SelectionResult } from "../../contracts";
+import type { CatalogItem } from "../../contracts";
 import { installations, type Row } from "../repositories/installations";
 import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
 import { readArchive } from "./archive";
-import { extensionStorage } from "./storage";
-import { configuration, permitted, invoke, organizationEntry, modelAccess } from "./operations";
+import { configuration, permitted, invoke, organizationEntry } from "./operations";
 
 type Archive = Awaited<ReturnType<typeof readArchive>>;
 type Live = Archive & {
   generation: string;
   id: string;
   contribution: Contribution;
-  fiber: { dispose(): Promise<unknown> | void };
   abort: AbortController;
 };
 function matches(keys: { key: string }[], handlers: Record<string, unknown> = {}) {
@@ -60,8 +56,7 @@ async function activateLive(context: Context, row: Row, archive: Archive, genera
             console.warn("Extension cleanup failed: %s", row.key);
           }
         });
-        if (api && matches(archive.manifest.operations, api.handlers) && matches(archive.manifest.resources, api.resources) &&
-            matches(archive.manifest.schedules ?? [], api.schedules))
+        if (api && matches(archive.manifest.operations, api.handlers) && matches(archive.manifest.resources, api.resources))
           contribution = api;
       } catch {
         /* Third-party errors can include secrets. Only report the stage. */
@@ -74,16 +69,7 @@ async function activateLive(context: Context, row: Row, archive: Archive, genera
     await fiber.dispose();
     throw new ExtensionError(422, "激活失败，请检查服务端入口和处理器声明");
   }
-  return { ...archive, generation, id: row.id, contribution, fiber, abort: new AbortController() };
-}
-
-async function disposeLive(item: Live) {
-  item.abort.abort();
-  try {
-    await item.fiber.dispose();
-  } catch {
-    console.warn("Extension cleanup failed: %s", item.manifest.key);
-  }
+  return { ...archive, generation, id: row.id, contribution, abort: new AbortController() };
 }
 
 /** Stage on boot, atomically switch durable generations and policy sources, then publish. */
@@ -92,13 +78,6 @@ export function createRuntime(deps: Dependencies) {
   const context = new Context();
   const live = new Map<string, Live>();
   let hasOrganizationEntries = false;
-  // Selection and hot lifecycle transitions share one queue; non-hot selections still use it so revisions stay ordered.
-  let queue: Promise<unknown> = Promise.resolve();
-  function serialize<T>(work: () => Promise<T>): Promise<T> {
-    const run = queue.then(work, work);
-    queue = run.then(() => undefined, () => undefined);
-    return run;
-  }
   async function start() {
     const rows = await repo.all();
     const failures = new Map<string, string>();
@@ -209,190 +188,10 @@ export function createRuntime(deps: Dependencies) {
       operations,
     };
   }
-  async function scheduleProvider(item: Live, row: Row): Promise<Provider | undefined> {
-    const { manifest, id } = item;
-    if (!manifest.schedules?.length) return;
-    return {
-      source: "extension",
-      ownerId: id,
-      owner: manifest.key,
-      version: manifest.version,
-      reinstall: await repo.latestReinstall(id),
-      tasks: manifest.schedules.map(task => ({
-        ...task,
-        async execute(context) {
-          const currentRow = (await repo.all()).find((entry) => entry.id === id);
-          if (!currentRow || !currentRow.desired || currentRow.running !== item.digest || currentRow.generation !== item.generation ||
-              live.get(id) !== item) throw new ExtensionError(409, "扩展已停用");
-          const signal = AbortSignal.any([context.signal, item.abort.signal]);
-          signal.throwIfAborted();
-          const config = configuration(deps.secret, currentRow, manifest);
-          await item.contribution.schedules![task.key]({
-            ...context,
-            signal,
-            installationId: id,
-            scheduleKey: task.key,
-            config: { read() { signal.throwIfAborted(); return config.read(); } },
-            secrets: { get(name) { signal.throwIfAborted(); return config.get(name); } },
-            ...(manifest.requires.includes("storage") && { storage: extensionStorage(deps.objectStore, id, signal, true) }),
-            ...(manifest.requires.includes("models") && { models: modelAccess(deps.models, currentRow, signal) }),
-          });
-        },
-      })),
-    };
-  }
-
-  async function syncSchedules(id: string, provider: Provider | null) {
-    try {
-      await deps.scheduleSwap?.(id, provider);
-    } catch {
-      console.warn("Extension schedule sync failed: %s", id);
-    }
-  }
-  const failureState = (liveItem: Live | undefined, failure: string) => ({
-    running: liveItem?.digest ?? null,
-    generation: liveItem?.generation ?? null,
-    failure,
-  });
-
-  /** Bring live code and durable row in line for hot-capable packages. The old generation stays active until replacement succeeds. */
-  async function reconcileInner(id: string, actorId?: string): Promise<{ applied: boolean; requiresRestart?: boolean; failure?: string }> {
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const row = (await repo.all()).find((entry) => entry.id === id);
-      const liveItem = live.get(id);
-      if (!row || row.uninstalled) {
-        if (liveItem) {
-          live.delete(id);
-          await syncSchedules(id, null);
-          await disposeLive(liveItem);
-        }
-        return { applied: true };
-      }
-      if (deps.safe) return { applied: false, requiresRestart: true, failure: "安全模式，已跳过外部代码" };
-      const targetDigest = row.desired;
-      if (!targetDigest) {
-        if (liveItem) {
-          live.delete(id);
-          liveItem.abort.abort();
-          await syncSchedules(id, null);
-          await disposeLive(liveItem);
-        }
-        if (liveItem || row.running || row.generation || row.failure) {
-          const settled = await repo.settle(id, null, row.revision, { running: null, generation: null, failure: null }, actorId);
-          if (!settled) continue;
-        }
-        return { applied: true };
-      }
-      let archive: Archive;
-      try {
-        archive = await readArchive(deps.objectStore, targetDigest);
-        if (row.key !== archive.manifest.key) throw new ExtensionError(422, "包键不符");
-        if (requiresRestart(archive.manifest)) return { applied: false, requiresRestart: true };
-      } catch (error) {
-        const message = error instanceof ExtensionError ? error.message : "归档读取失败";
-        const settled = await repo.settle(id, targetDigest, row.revision, failureState(liveItem, message), actorId);
-        if (!settled) continue;
-        return { applied: false, failure: message };
-      }
-      if (liveItem && liveItem.digest === targetDigest) {
-        if (row.running !== liveItem.digest || row.generation !== liveItem.generation || row.failure !== null) {
-          const settled = await repo.settle(id, targetDigest, row.revision, {
-            running: liveItem.digest, generation: liveItem.generation, failure: null,
-          }, actorId);
-          if (!settled) continue;
-        }
-        return { applied: true };
-      }
-      let newLive: Live | undefined;
-      try {
-        configuration(deps.secret, row, archive.manifest);
-        const others = [...live.entries()].filter(([key]) => key !== id).map(([, item]) => item.manifest);
-        validateGroupSet([archive.manifest, ...others]);
-        newLive = await activateLive(context, row, archive, crypto.randomUUID());
-      } catch (error) {
-        const message = error instanceof ExtensionError ? error.message :
-          error instanceof Error && error.message.startsWith("导航") ? error.message : "激活失败，请检查服务端入口和处理器声明";
-        const settled = await repo.settle(id, targetDigest, row.revision, failureState(liveItem, message), actorId);
-        if (!settled) continue;
-        return { applied: false, failure: message };
-      }
-      let settled: boolean;
-      try {
-        settled = await repo.settle(id, targetDigest, row.revision, {
-          running: newLive.digest, generation: newLive.generation, failure: null,
-        }, actorId);
-      } catch (error) {
-        await disposeLive(newLive);
-        throw error;
-      }
-      if (!settled) {
-        await disposeLive(newLive);
-        continue;
-      }
-      live.set(id, newLive);
-      const { pages, slots, operations } = archive.manifest;
-      hasOrganizationEntries ||= pages.some(organizationEntry) || slots.some(organizationEntry) || operations.some(organizationEntry);
-      if (liveItem) liveItem.abort.abort();
-      const provider = await scheduleProvider(newLive, row);
-      await syncSchedules(id, provider ?? null);
-      if (liveItem) await disposeLive(liveItem);
-      return { applied: true };
-    }
-    return { applied: false, failure: "扩展状态已变化，请刷新后重试" };
-  }
-
   return {
     start,
     repo,
     registry,
-    async select(
-      key: string,
-      digest: string | null,
-      revision: number,
-      actorId: string,
-      candidate?: Parameters<typeof repo.select>[4],
-      configRevision?: number,
-    ): Promise<SelectionResult> {
-      return serialize(async () => {
-        const before = (await repo.list()).find((entry) => entry.key === key);
-        const liveItem = before ? live.get(before.id) : undefined;
-        const runningDigest = liveItem?.digest ?? before?.running ?? null;
-        const runningManifest = liveItem?.manifest ?? (runningDigest ? before?.history.find((h) => h.digest === runningDigest)?.manifest : undefined);
-        const targetManifest = digest ? candidate?.manifest ?? before?.history.find((h) => h.digest === digest)?.manifest : undefined;
-        const restartRequired = !!deps.safe || (!!runningManifest && requiresRestart(runningManifest)) ||
-          (!!targetManifest && requiresRestart(targetManifest));
-        const saved = await repo.select(key, digest, revision, actorId, candidate as Parameters<typeof repo.select>[4], configRevision);
-        if (restartRequired) {
-          deps.scheduleAvailability?.(saved.id, !!digest);
-          return { ...saved, applied: false, requiresRestart: true };
-        }
-        const outcome = await reconcileInner(saved.id, actorId);
-        if (outcome.requiresRestart) {
-          deps.scheduleAvailability?.(saved.id, !!digest);
-          return { ...saved, applied: false, requiresRestart: true };
-        }
-        return { ...saved, applied: outcome.applied, requiresRestart: false, ...(outcome.failure ? { failure: outcome.failure } : {}) };
-      });
-    },
-    async uninstall(id: string, revision: number, actorId: string) {
-      // Do not queue archive cleanup: a blocked object store must not block unrelated selection previews/uploads.
-      const result = await repo.uninstall(id, revision, actorId);
-      const liveItem = live.get(id);
-      if (liveItem) {
-        live.delete(id);
-        await syncSchedules(id, null);
-        await disposeLive(liveItem);
-      }
-      return result;
-    },
-    async schedules(): Promise<Provider[]> {
-      const providers: Provider[] = [];
-      for (const { row, item } of await current()) {
-        const provider = await scheduleProvider(item, row);
-        if (provider) providers.push(provider);
-      }
-      return providers;
-    },
     hasOrganizationEntries: () => hasOrganizationEntries,
     async close() {
       for (const item of live.values()) item.abort.abort();

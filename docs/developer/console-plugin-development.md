@@ -37,35 +37,14 @@ bun -e 'import {unpack} from "@mothership/console-sdk"; console.log(unpack(await
 
 ## 稳定键、入口与信任
 
-- `format:1` 表示清单格式，`key` 是稳定包键，`version` 是包版本，`sdk` 是宿主必须满足的 semver 范围。`requires` 可声明 pages、operations、models、storage、schedules、knowledge.detail.tabs、directory、knowledge.policy、appearance、resources。声明键使用小写字母开头的小写字母、数字与短横线，最长 64 字符。相同类别不允许重名。换包键会产生不同安装 ID。
+- `format:1` 表示清单格式，`key` 是稳定包键，`version` 是包版本，`sdk` 是宿主必须满足的 semver 范围。`requires` 可声明 pages、operations、models、storage、knowledge.detail.tabs、directory、knowledge.policy、appearance、resources。声明键使用小写字母开头的小写字母、数字与短横线，最长 64 字符。相同类别不允许重名。换包键会产生不同安装 ID。
 - 只打包 `manifest.json` 和所需的 `server.mjs`、`web.mjs`。每个入口预先构建为独立 ESM 文件，不引入其他模块、自带 React 或依赖安装脚本。打包器生成确定性、无压缩 ZIP，整个文件（含 ZIP 头）最大 64 MiB。打包超过 4 MiB 的扩展时，打包端 SDK 和控制台都需更新到支持 64 MiB 的构建。宿主重新校验字节、权限、图片和资源约束。请勿用其他工具重压。
 - `activate({installationId})` 只登记服务端处理器，返回 `{handlers,resources,dispose}` 中需要的部分。名称与声明一一对应。初始化不要写业务数据，清理函数应能重复调用。异步初始化和普通操作限时 10 秒，声明 models 的非流式 POST 操作限时 60 秒，流式操作另计，调用外部服务要传递 signal，限制目标与返回体。同步死循环不受异步超时保护。
 - 服务端代码具有宿主进程权限，页面具有登录用户的同源访问能力。SDK 提供调用约定，不能隔离恶意包。禁止在清单、浏览器、工具参数、日志或成员沙盒中放密钥。敏感字段通过管理操作写入。先在独立测试实例审查代码和依赖。
 
-## 定时任务
-
-清单使用 `"sdk":"^1.1.0"`，`requires` 加入 `schedules`。顶层 `schedules` 最多 10 项，例如 `[{"key":"daily-summary","title":"生成每日摘要","cron":"0 8 * * *","timeoutSeconds":600,"enabled":false}]`。服务端入口的处理器必须与声明一一对应。下面的示例还需要声明 `storage`，不需要业务页面或 POST 操作。
-
-```js
-export function activate() {
-  return { schedules: {
-    async "daily-summary"({ storage, signal, scheduledAt }) {
-      const files = await storage.list("reports");
-      signal.throwIfAborted();
-      await storage.write("summary.json", JSON.stringify({ scheduledAt, files }));
-    },
-  } };
-}
-```
-
-- `cron` 为五段数字表达式（分、时、日、月、周），北京时间，最小间隔一分钟。默认启用，超时默认 600 秒，允许 1–3600 秒。稳定键在同一安装内唯一，改名不改键。管理员覆盖优先，未覆盖的字段随版本更新。
-- 任务上下文含 `installationId`、`scheduleKey`、`runId`、`trigger`（`scheduled` 或 `manual`）、`scheduledAt` 和 `signal`，没有 `actor` 和业务输入。`config.read()` 只读，`secrets.get()` 只提供本包声明的秘密字段。声明 `models` 后使用与 POST 相同的受控模型和预算。计划不是用户授权，不能代替用户执行个人操作。
-- 必须等待所有异步工作完成，把 `signal` 传给外部调用，循环中检查取消。不要私建计时器，不返回业务数据；已发生的写入不回滚。不同任务可能并行，按业务键保证幂等。不要依赖补跑。调度关闭时普通操作仍可使用。
-- 内置模块通过公开入口提供 `@mothership/scheduler` 的 `Provider`，`source` 取 `builtin`，`ownerId` 取稳定模块键，`owner` 和 `version` 用于展示。由应用在装配时将来源一起传给 `start`。不可停用的系统维护仍用宿主生命周期。
-
 ## 扩展文件存储
 
-清单顶层的 `requires` 加入 `"storage"`。宿主只在已授权的服务端操作和定时任务中提供 `storage`，不向页面提供存储地址或凭据。GET 只能读；写入和删除使用 POST 或 PUT。操作结束或取消后不要再使用该对象。不要把未经授权的文件路径直接交给客户端选择。
+清单顶层的 `requires` 加入 `"storage"`。宿主只在已授权的服务端操作中提供 `storage`，不向页面提供存储地址或凭据。GET 只能读；写入和删除使用 POST 或 PUT。操作结束或取消后不要再使用该对象。不要把未经授权的文件路径直接交给客户端选择。
 
 ```js
 // 管理操作中保存文本和二进制。写入同名文件会覆盖原内容。
@@ -94,7 +73,7 @@ const createAsk = modelId => async function ask({ models, input }) {
 }
 ```
 
-只有声明能力的服务端 POST 处理器和定时任务收到 `models`。传入 1–32 条 `system`、`user` 或 `assistant` 纯文本消息，每条 1–8192 字符。`models.chat()` 返回完整文本，`models.stream()` 只返回文本增量。每次调用最多生成 2048 Tokens，累计 `content` 不超过 8192 字符。不接受额外参数、工具或自定义认证。操作结束、请求取消或超时后，不可复用调用能力。SDK 不保存对话；费用计入安装实例，已发往上游的请求仍可能计费。扩展与控制层同进程，只安装可信代码。
+只有声明能力的服务端 POST 处理器收到 `models`。传入 1–32 条 `system`、`user` 或 `assistant` 纯文本消息，每条 1–8192 字符。`models.chat()` 返回完整文本，`models.stream()` 只返回文本增量。每次调用最多生成 2048 Tokens，累计 `content` 不超过 8192 字符。不接受额外参数、工具或自定义认证。操作结束、请求取消或超时后，不可复用调用能力。SDK 不保存对话；费用计入安装实例，已发往上游的请求仍可能计费。扩展与控制层同进程，只安装可信代码。
 
 ## 流式操作
 
@@ -235,10 +214,4 @@ TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/consol
 
 名称必填，最长 64 字符。title、loginHeading 最长 96 字符，loginCopy 最长 240 字符。preset 选 forest、ocean 或 plum，或单独指定 primary 为六位十六进制色值。logo、favicon 为 PNG data URL，各不超过 64 KiB 和 1024×1024，loginBackground 不超过 512 KiB 和 4096×4096。所有字段登录前可见。
 
-## 即时生命周期
-
-不包含 `appearance`、`directory`、`knowledgePolicy` 或 `resources` 的清单支持不重启控制层的安装、启用、停用、换版、回退和重装；涉及任一重启能力时整包仍走重启切换。激活入口必须可重复执行并对应声明的 `handlers`、`resources` 或 `schedules`，清理放在 `Contribution.dispose`。服务端处理器和定时任务应把 `signal` 传给外部请求、存储与模型调用，并在取消后尽快退出；不要保留未注销的进程级监听或私有计时器，也不要假设进程会重启。宿主在停用或切换代次时撤销信号、取消模型/文件能力和调度，旧代次请求按代次返回 409，新请求按停用返回 404。页面和挂载项随目录刷新事件更新，已打开的旧页面会退出。
-
-即时卸载只是注销代码与调用 `dispose()`，同进程 Bun 不保证释放已加载 ES 模块内存；频繁升级后需要运维安排控制层重启。验证时在不重启进程的情况下覆盖启用、停用、升级成功、升级失败保留旧版本、回退、卸载、重装、旧代次 409、停用后 404、调度取消和跨标签页入口刷新。
-
-上线前检查未登录 401、无权直调 403、参数错误 422、升级后旧代次 409、停用后 404（涉及重启能力的包需重启后确认）。保留一份已验证的旧包和旧配置备份。用 `sdk:"^2.0.0"` 在 1.1.0 SDK 上打包应显示不兼容。核对接口变动后更新入口、范围和包版本，再做完整回归。主线允许破坏性升级，不承诺同时运行多代 SDK。
+上线前检查未登录 401、无权直调 403、参数错误 422、升级后旧代次 409、停用并重启后 404。保留一份已验证的旧包和旧配置备份。用 `sdk:"^2.0.0"` 在 1.1.0 SDK 上打包应显示不兼容。核对接口变动后更新入口、范围和包版本，再做完整回归。主线允许破坏性升级，不承诺同时运行多代 SDK。

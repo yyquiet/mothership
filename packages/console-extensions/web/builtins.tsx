@@ -6,7 +6,6 @@ const labels: Record<string, [string, string]> = {
   "organization-management": ["组织与成员", "用户、邀请、组织和访问管理"],
   cloud: ["云端工作台", "分配实例并管理云端工作台连接"],
   local: ["本地工作台", "通过本地启动器连接成员设备上的工作台"],
-  scheduler: ["调度中心", "管理内置模块与企业扩展的定时任务和执行记录"],
   models: ["模型网关", "管理模型接入、额度和用量"],
   skills: ["Skill", "管理技能版本、交付与授权"],
   mcp: ["MCP", "托管企业工具与服务"],
@@ -38,7 +37,7 @@ export function BuiltinRow({ item }: { item: Builtin }) {
               ? "由沙盒集群配置控制"
               : key === "local"
                 ? "由本地工作台发布目录和域名配置控制"
-                : key === "scheduler" ? "由调度中心部署开关控制" : "由知识库服务配置控制"}
+                : "由知识库服务配置控制"}
           </small>
         )}
       </div>

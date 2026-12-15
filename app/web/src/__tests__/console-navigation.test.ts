@@ -141,10 +141,3 @@ test("members and organization administrators cannot enter or remember the plugi
   expect(modeDestination("manage", preferences, member)).toBe("/workbench");
   expect(modeDestination("manage", preferences, administrator)).toBe("/members");
 });
-
-test("调度中心要求单独的读取权限和部署开关，不能通过旧书签绕过", () => {
-  const reader = { permissions: { "scheduler.read": "all" } } as const;
-  expect(navigationGroups({ ...reader, schedulerEnabled: true })).toEqual([{ key: "system", pages: ["/scheduler"] }]);
-  expect(resolveConsolePage("/scheduler", { ...reader, schedulerEnabled: false })).toBe("/workbench");
-  expect(resolveConsolePage("/scheduler", { ...administrator, schedulerEnabled: true })).toBe("/workbench");
-});

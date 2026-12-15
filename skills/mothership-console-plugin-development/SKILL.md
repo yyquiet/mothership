@@ -31,7 +31,6 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 - **品牌**。`appearance` 可用 `name`、`title`、`loginHeading`、`loginCopy`、`logo`、`favicon` 和 `loginBackground`。图片只用 PNG data URL。`preset` 选 forest、ocean 或 plum，也可只填 `primary` 六位十六进制色。品牌全实例公开，保留明暗偏好。
 - **页面与挂载项**。`web.mjs` 命名导出 `register({React,ui,api})`，返回 `{pages:{键:组件},slots:{键:组件}}`。用宿主 React.createElement 和 ui 的 Button、Input、Alert、Space、Card、Typography、Form。根据 `api.canCall(key)` 显示写入口，调用 `api.call(key,input?,signal?)`。后台仍须验证权限，不信任页面传入的账号、组织和资源归属。
 - **流式操作**。只给 POST 声明 `stream:true`，服务端用异步生成器逐段返回符合 `output` 的对象，页面用 `for await (const part of api.stream(key,input,signal))` 消费。限时 5 分钟，空闲 60 秒断开，累计数据帧上限 4 MiB。不重放失败请求。自定义进度无需模型；使用 `models.chat()` 或迭代 `models.stream()` 的 `{content}` 还需清单声明 `models`、管理员授权和独立预算。
-- **定时任务**。声明 `schedules` 能力与任务清单，在 `activate()` 返回同键 `schedules` 处理器，不私建定时器。任务无用户身份，配置只读，模型和文件仍需包声明与授权。响应 `signal` 并等待全部操作退出。参见[任务契约](../../docs/developer/console-plugin-development.md#定时任务)。
 - **文件存储**。声明 `storage` 后服务端操作可用 `storage.read/readBytes/exists/list`，POST 和 PUT 还可用 `write/delete`。路径相对于本安装实例，单文件最多 16 MiB。版本切换和重装不回滚文件；自行维护数据格式兼容和用户、组织间的访问控制。
 - **API**。`operations` 每项形如 `{"key":"status","method":"GET","output":{"ready":"boolean"}}`。GET 不传输入，PUT 的 `input` 和所有 `output` 都是字段到 string、number 或 boolean 的映射，字段须完整且无额外项。`server.mjs` 命名导出 `activate({installationId})`，返回 `{handlers:{键:函数},resources:{键:函数},dispose?}`，只保留用到的项。激活期不写业务数据。使用 SDK 的 `/server` 与 `/web` 类型入口核对签名。
 - **配置**。清单 `config` 用 string 或 secret 标注字段。handler 接收 `{actor,input,config,secrets,signal}`。`config.read()` 返回 revision、values、configured。PUT 调用 `await config.update(input.revision, patch)`。秘密只在服务端平台操作中通过 `secrets.get(key)` 使用，不放进清单、日志、响应或工具参数。`requires` 只能收紧对应范围内的动作，不能替代资源授权。
@@ -44,4 +43,4 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 
 在获授权的测试部署确认来源、摘要与权限后上传，重启控制层，分别用有权和无权账号核对菜单与直调。服务端代码与宿主同权限，页面同源。没有安装权限时交付包、摘要和验证步骤，说明未执行的环境测试。
 
-升级时旧页面提交应得到 409，刷新后重试。不含品牌、企业目录、知识库策略和资源协议的包支持即时启停、换版、回退和卸载：停用后原 API 返回 404，升级失败保留旧版本，重装默认暂停定时任务并需重新授权模型；涉及这些重启能力的包仍随重启切换。检查目录过期、冻结和撤权会拒绝使用。遇到版本不兼容，核对 sdk 范围、requires 和入口，适配后递增版本。卸载移除 ZIP，保留安装身份、加密配置、企业数据及授权。重装必须重新提交可信包并核对配置和协议，不能假设同键就能恢复；验证取消信号和 `dispose()`，不保留私有计时器。无法正常启动时由运维设置 `MOTHERSHIP_EXTENSIONS_SAFE_MODE=true` 跳过外部代码。交付时说明版本、信任边界、实际验证和回退方法。
+升级时旧页面提交应得到 409，刷新后重试。安装、换版、回退和启停在重启后生效；停用生效后原 API 返回 404。检查目录过期、冻结和撤权会拒绝使用。遇到版本不兼容，核对 sdk 范围、requires 和入口，适配后递增版本。卸载移除 ZIP，保留安装身份、加密配置、企业数据及资源授权，撤销模型授权并清零扩展预算。重装必须重新提交可信包并核对配置和协议，不能假设同键就能恢复；验证取消信号和 `dispose()`，不保留私有计时器。无法正常启动时由运维设置 `MOTHERSHIP_EXTENSIONS_SAFE_MODE=true` 跳过外部代码。交付时说明版本、信任边界、实际验证和回退方法。

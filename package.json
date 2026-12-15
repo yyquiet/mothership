@@ -22,7 +22,7 @@
   "scripts": {
     "dev": "bun --watch app/server/main.ts",
     "start": "bun app/server/main.ts",
-    "test": "bun test app packages/api packages/authorization packages/publications packages/ui packages/identity packages/knowledge packages/models packages/skills packages/mcp packages/sandboxes packages/agents packages/dsh-integration packages/oss packages/plugins packages/workbenches packages/local-workbench-launcher packages/console-extensions packages/console-sdk packages/extension-resources packages/scheduler",
+    "test": "bun test app packages/api packages/authorization packages/publications packages/ui packages/identity packages/knowledge packages/models packages/skills packages/mcp packages/sandboxes packages/agents packages/dsh-integration packages/oss packages/plugins packages/workbenches packages/local-workbench-launcher packages/console-extensions packages/console-sdk packages/extension-resources",
     "typecheck": "bun run check:ui && bun run check:api && tsc",
     "check:api": "bun test app/server/__tests__/api-contract.test.ts app/server/__tests__/api-inventory.test.ts packages/api",
     "check:ui": "bun scripts/check-ui-theme.ts",

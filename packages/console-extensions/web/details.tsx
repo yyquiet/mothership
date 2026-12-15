@@ -1,6 +1,6 @@
 import { Alert, Button, Card, Space, Tag, Typography } from "antd";
 import { WorkDrawer } from "@mothership/ui";
-import { requiresRestart, slotDefinitions, type Candidate, type Installation } from "../contracts";
+import { slotDefinitions, type Candidate, type Installation } from "../contracts";
 import { destinations, manifestOf, navigationChanges } from "./management";
 
 /** A reviewed upload includes the same revisions that the server inspected. */
@@ -50,13 +50,11 @@ export function ExtensionDetails({
   item,
   onClose,
   models,
-  openSchedules,
   choose,
   disabled,
 }: {
   item: Installation;
   models?: React.ReactNode;
-  openSchedules?: (installation: string) => void;
   onClose(): void;
   choose: (c: Change) => void;
   disabled: boolean;
@@ -77,11 +75,6 @@ export function ExtensionDetails({
         <strong>关联资源与影响</strong>
         <Impact item={item} />
         {manifest?.requires.includes("models") && models}
-        {manifest?.schedules && <div>
-          <strong>定时任务 · {manifest.schedules.length}</strong>
-          {openSchedules && <Button type="link" onClick={() => openSchedules(item.id)}>前往调度中心</Button>}
-          {manifest.schedules.map(task => <div key={task.key}>{task.title} · 默认 {task.cron}（北京时间）</div>)}
-        </div>}
         <strong>{item.running ? "生效入口" : "声明入口（未加载）"}</strong>
         {[...destinations(manifest)].map(([key, location]) => (
           <span key={key}>{location}</span>
@@ -118,7 +111,6 @@ export function ExtensionDetails({
 export function Review({ current, candidate }: Change) {
   const previous = current?.history.find((v) => v.digest === current.running)?.manifest;
   const manifest = candidate?.manifest;
-  const restart = (!!previous && requiresRestart(previous)) || (!!manifest && requiresRestart(manifest));
   const changes = navigationChanges(previous, manifest);
   function details(m: NonNullable<typeof manifest>) {
     const audiences = { authenticated: "已登录账号", organization: "当前组织成员",
@@ -135,11 +127,6 @@ export function Review({ current, candidate }: Change) {
         </strong>
         　作者自述 {m.author ?? "未提供"}
         {m.requires.includes("storage") && <div>文件存储：可访问本扩展各版本共用的业务文件。</div>}
-        {m.schedules?.map(task => <div key={task.key} className="console-ext-break">
-          后台任务：{task.title}（{task.key}）· {task.cron} 北京时间 · {task.timeoutSeconds ?? 600} 秒 ·
-          {current?.uninstalled || task.enabled === false ? "默认暂停" : "默认启用"}
-        </div>)}
-        {m.schedules && <div>任务无需账号在线，可读取本包配置和声明的密钥。已有计划覆盖优先。</div>}
         {entries.map(entry => {
           const access = entry.access ?? "platform";
           const permissions = new Set<string>();
@@ -164,7 +151,6 @@ export function Review({ current, candidate }: Change) {
             m.directory && "企业目录",
             m.knowledgePolicy && "组策略",
             m.appearance && "实例品牌",
-            ...(m.schedules ?? []).map(v => v.title),
             ...m.resources.map((v) => v.title),
             ...m.pages.map((v) => v.title),
             ...m.slots.map((v) => v.title),
@@ -187,13 +173,11 @@ export function Review({ current, candidate }: Change) {
         </Card>
       )}
       {manifest && (
-        <Card size="small" title={restart ? "重启后生效" : "应用后生效"}>
+        <Card size="small" title="重启后生效">
           {details(manifest)}
           <Typography.Paragraph copyable>SHA-256 {candidate!.digest}</Typography.Paragraph>
         </Card>
       )}
-      <Alert type={restart ? "info" : "success"} showIcon title={restart ? "应用后需要重启控制台" : "应用后立即生效，无需重启"}
-        description={restart ? "品牌、企业目录、知识库策略和资源协议仍随控制台启动发布。" : "仅切换这个扩展，其他扩展和已打开的工作台保持运行。"}/>
       {!!changes.length && (
         <Card size="small" title="导航变更">
           {changes.map((v, i) => (
@@ -208,11 +192,11 @@ export function Review({ current, candidate }: Change) {
       <Alert
         type="warning"
         showIcon
-        title={manifest ? "仅安装已独立核实来源和摘要的包" : restart ? "重启后停止提供此扩展的所有能力" : "立即停止提供此扩展的所有能力"}
+        title={manifest ? "仅安装已独立核实来源和摘要的包" : "重启后停止提供此扩展的所有能力"}
         description={
           manifest
             ? "服务端代码拥有控制层进程权限。同源页面可访问当前登录账号的数据。摘要无法证明作者身份。"
-            : restart ? "保留配置和历史版本，可重新选择。" : "在途操作和定时任务会收到取消信号；保留配置和历史版本，可重新选择。"
+            : "保留配置和历史版本，可重新选择。"
         }
       />
     </Space>

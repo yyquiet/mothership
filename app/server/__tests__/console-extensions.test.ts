@@ -109,12 +109,12 @@ test.skipIf(!url)(
     permissions["extension.manage"] = "all";
     expect((await upload(original, 0, false)).status).toBe(200);
     expect(objects.size).toBe(0);
-    expect((await upload(original)).data).toMatchObject({ revision: 1, applied: true, requiresRestart: false });
     expect((await upload(original)).data.revision).toBe(1);
-    expect((await upload(await example("enterprise"))).data).toMatchObject({ requiresRestart: true, applied: false });
+    expect((await upload(original)).data.revision).toBe(1);
+    expect((await upload(await example("enterprise"))).status).toBe(200);
     const conflict = pack({ format: 1, key: "another-brand", sdk: "^1", version: "1.0.0", appearance: { name: "Other" } });
     expect((await upload(conflict)).status).toBe(409);
-    expect((await catalog()).data.map((entry: CatalogItem) => entry.key)).toEqual(["acme-langfuse"]);
+    expect((await catalog()).data).toEqual([]);
     await host.close();
     host = await boot();
     const [item] = (await catalog()).data;
@@ -152,37 +152,40 @@ test.skipIf(!url)(
     expect((await host.call(base)).text).not.toContain("opaque");
     const broken = 'export function activate() { throw Error("opaque") }';
     expect((await upload(await example("langfuse", "1.0.0", broken), 1)).status).toBe(409);
-    const failedResponse = await upload(await example("langfuse", "1.1.0", broken), 1);
-    expect(failedResponse.status).toBe(200);
-    expect(failedResponse.data).toMatchObject({ applied: false, requiresRestart: false, revision: 2 });
-    expect(failedResponse.data.failure).toContain("激活失败");
-    expect(failedResponse.data.failure).not.toContain("opaque");
-    expect((await read(item.generation)).data.configured).toBe(true);
-    expect((await catalog()).data.map((entry: CatalogItem) => entry.digest)).toEqual([item.digest]);
+    expect((await upload(await example("langfuse", "1.1.0", broken), 1)).status).toBe(200);
+    const other = await boot();
+    expect((await read(item.generation)).status).toBe(404);
+    await host.close();
+    host = other;
+    expect((await catalog()).data).toEqual([]);
     const failed = (await host.call(base)).data.items.find((i: { id: string }) => i.id === item.id);
-    expect(failed.running).toBe(item.digest);
-    expect(failed.desired).not.toBe(item.digest);
     expect(failed.failure).toContain("激活失败");
+    expect(failed.running).toBeNull();
+    expect(failed.failure).not.toContain("opaque");
     const select = (revision: number, digest: string | null) =>
       host.call(base + "/acme-langfuse/selection", "PUT", { revision, digest });
     expect((await select(1, item.digest)).status).toBe(409);
-    expect((await select(2, item.digest)).data).toMatchObject({ applied: true, requiresRestart: false, revision: 3 });
-    expect((await host.call(base)).data.items.find((i: { id: string }) => i.id === item.id).failure).toBeNull();
-    expect((await read(item.generation)).data.configured).toBe(true);
+    expect((await select(2, item.digest)).status).toBe(200);
+    await host.close();
+    host = await boot();
     expect((await write()).status).toBe(409);
-    const upgradedResponse = await upload(await example("langfuse", "1.2.0"), 3);
-    expect(upgradedResponse.data).toMatchObject({ applied: true, requiresRestart: false, revision: 4 });
+    const [restored] = (await catalog()).data;
+    expect((await read(restored.generation)).data.configured).toBe(true);
+    expect((await upload(await example("langfuse", "1.2.0"), 3)).status).toBe(200);
+    expect((await read(restored.generation)).status).toBe(200);
+    await host.close();
+    host = await boot();
     const [upgraded] = (await catalog()).data;
     expect(upgraded.id).toBe(item.id);
     expect(upgraded.digest).not.toBe(item.digest);
-    expect(upgraded.generation).not.toBe(item.generation);
     expect((await read(upgraded.generation)).data.project).toBe("demo");
-    expect((await read(item.generation)).status).toBe(409);
     expect((await host.call(asset)).status).toBe(404);
-    expect((await select(4, null)).data).toMatchObject({ applied: true, requiresRestart: false, revision: 5 });
-    expect((await catalog()).data).toEqual([]);
+    expect((await select(4, null)).status).toBe(200);
+    await host.close();
+    host = await boot();
     expect((await host.call(asset)).status).toBe(404);
-    expect((await read(upgraded.generation)).status).toBe(404);
+    expect((await read(restored.generation)).status).toBe(404);
+    await host.close();
     const enterprise = (file: string) => Bun.file(new URL("enterprise/" + file, examples));
     const manifest = await enterprise("manifest.json").json();
     const groups = [{ key: "analytics", title: "数据分析", order: 300 }];
@@ -195,7 +198,6 @@ test.skipIf(!url)(
       await enterprise("server.mjs").text(),
       "export function register(){}",
     );
-    await host.close();
     host = await boot();
     expect((await upload(custom, 1)).status).toBe(200);
     await host.close();
@@ -462,7 +464,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const streams = new Map<number, ReadableStreamDefaultController<Uint8Array>>();
   const encoder = new TextEncoder();
   const delta = (content: string) => encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content, reasoning_content: "private" } }] })}\r\n\r\n`);
-  const released = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
+  const released = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
   function settle(index: number) {
     const stream = streams.get(index)!;
     stream.enqueue(delta("好"));
@@ -523,9 +525,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
     await host.start();
     app = createApp(host.plugin, models.plugin);
   }
-  const taskModelId = crypto.randomUUID();
-  const bytes = pack({ format: 1, key: "chat-test", version: "1.0.0", sdk: "^1.1.0", requires: ["models", "storage", "schedules"],
-    schedules: [{ key: "daily", title: "每日摘要", cron: "0 2 * * *" }],
+  const bytes = pack({ format: 1, key: "chat-test", version: "1.0.0", sdk: "^1.1.0", requires: ["models"],
     pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }], operations: [
       { key: "ask", method: "POST", access: "authenticated", input: { id: "string", extra: "boolean" }, output: { content: "string" } },
       { key: "live", method: "POST", stream: true, access: "authenticated", input: { id: "string" }, output: { content: "string" } },
@@ -537,11 +537,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
         yield* models.stream({modelId:input.id,messages:[{role:"user",content:"你好"}]});
       },
       info: ({models}) => ({exposed: !!models})
-    }, schedules: { async daily({models,storage,actor}) {
-      if (actor) throw Error("不应借用用户身份");
-      const {content}=await models.chat({modelId:"${taskModelId}",messages:[{role:"user",content:"每日摘要"}]});
-      await storage.write("summary",content);
-    } }} }`, "export function register(){return {pages:{home:()=>null}}}");
+    } } }`, "export function register(){return {pages:{home:()=>null}}}");
   async function install(revision: number) {
     const form = new FormData();
     form.set("file", new File([Buffer.from(bytes)], "extension.zip"));
@@ -552,13 +548,14 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
     return (await response.json()).data.id as string;
   }
   const id = await install(0);
+  await restart();
   const catalog = await request(app, base + "/catalog", { cookie: member });
   const headers = { "X-Mothership-Generation": (await catalog.json()).data[0].generation };
   const operations = `/api/v1/extensions/${id}/operations/`;
   const get = async (path: string) => (await (await request(app, "/api/model-gateway/" + path, { cookie })).json()).data;
   const config = { protocol: "openai" as const, baseURL: "https://fixture.invalid", model: "chat", contextWindow: 4096,
     inputCostPerMillion: 1, outputCostPerMillion: 2, supportsTools: false, supportsImages: false };
-  const [model] = await db.insert(gatewayModel).values({ id: taskModelId, name: "模型", alias: "sample", apiKey: "sealed", enabled: true,
+  const [model] = await db.insert(gatewayModel).values({ id: crypto.randomUUID(), name: "模型", alias: "sample", apiKey: "sealed", enabled: true,
     config, activeConfig: config, activeRevision: 1 }).returning();
   const ask = (extra = false) => request(app, operations + "ask", { cookie: member, headers, body: { id: model.id, extra } });
   const live = (path = "live/stream", generation = headers) => request(app, operations + path, {
@@ -579,11 +576,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   expect((await grant(1, [crypto.randomUUID()])).status).toBe(422);
   expect((await grant(1, [id])).status).toBe(200);
   expect(await models.workspaceCatalog(scope)).toEqual([]);
-  const [provider] = await host.schedules();
-  const daily = async () => provider.tasks[0].execute({ trigger: "scheduled", runId: crypto.randomUUID(),
-    scheduledAt: new Date().toISOString(), signal: new AbortController().signal });
   expect((await get("extension-quotas"))[0]).toMatchObject({ id, budget: 0, remaining: 0 });
-  await expect(daily()).rejects.toThrow("模型调用失败");
   expect((await ask()).status).toBe(503);
   expect((await adjust(2, true)).status).toBe(200);
   expect((await ask()).status).toBe(503);
@@ -640,22 +633,17 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   settle(3);
   await released[2].promise;
   expect((await get("extension-quotas"))[0].used).toBe(6);
-  await expect(daily()).rejects.toThrow("模型调用失败");
   expect((await grant(6, [id])).status).toBe(200);
-  await daily();
-  expect(calls[4]).toMatchObject({ user, messages: [{ role: "user", content: "每日摘要" }] });
-  const summary = await deps.objectStore.read(`console-extension-data/${id}/summary`);
-  expect(await new Response(summary.body).text()).toBe("已回答");
   const disabled = await request(app, base + "/chat-test/selection", { cookie, method: "PUT", body: { digest: null, revision: 1 } });
   expect(disabled.status).toBe(200);
-  expect((await disabled.json()).data).toMatchObject({ applied: true, requiresRestart: false });
-  expect((await ask()).status).toBe(404);
-  await expect(daily()).rejects.toThrow("扩展已停用");
-  expect(calls).toHaveLength(5);
+  expect((await disabled.json()).data.revision).toBe(2);
+  expect((await ask()).status).toBe(503);
+  expect(calls).toHaveLength(4);
   await restart();
+  expect((await ask()).status).toBe(404);
   expect((await get("extension-quotas"))[0]).toMatchObject({ active: false, budget: 20 });
   expect((await request(app, `${base}/${id}/uninstall`, { cookie, body: { revision: 2 } })).status).toBe(200);
-  expect((await get("usage?extensionId=" + id)).totals.spend).toBe(10);
+  expect((await get("usage?extensionId=" + id)).totals.spend).toBe(8);
   expect(await install(3)).toBe(id);
   expect((await get("models")).models[0]).toMatchObject({ extensionIds: [], grantRevision: 8 });
   expect((await grant(7, [id])).status).toBe(409);

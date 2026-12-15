@@ -14,7 +14,6 @@ mothership/
 ├── packages/                       # 功能包平铺：@mothership/<name>
 │   ├── api/                        # HTTP 契约、路由分类、OpenAPI 响应与浏览器客户端
 │   ├── console-extensions/         # 可信包安装、激活、导航、卸载与重启协调
-│   ├── scheduler/                  # 单实例调度中心、任务计划与执行记录
 │   ├── console-sdk/                # 企业扩展清单、类型和打包工具
 │   ├── extension-resources/        # 各扩展资源类型的独立管理页、发布与只读工具
 │   ├── identity/                   # 登录、邀请、组织与成员关系
@@ -70,7 +69,6 @@ mothership/
 | 包 | 业务归属 | 外部依赖 |
 | --- | --- | --- |
 | `authorization` | [角色配置与授权](authorization.md)、角色绑定、数据范围及资源 ACL | PostgreSQL |
-| `scheduler` | 调度中心：管理内置模块和控制台扩展的任务、计划覆盖、并发与运行记录；不替代系统必要的后台维护 | 应用传入任务来源和身份服务，单控制层进程执行，PostgreSQL 持久化 |
 | `console-extensions` | 归档确认、版本选择、代次切换、加密配置、按安装隔离的文件存储、恢复、目录和页面加载 | Cordis、身份、授权、存储、SDK、共享品牌和资源契约 |
 | `console-sdk` | 提供离线打包命令、清单检查和前后端类型 | Bun，不依赖平台内部包 |
 | `extension-resources` | 根据生效的工具声明发布资源，核验直接和 Agent 调用 | 统一发布、受控类型读取和 Agent 授权回调 |

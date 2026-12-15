@@ -3,7 +3,7 @@ import { Alert, Button, Modal, Space, Spin, Typography } from "antd";
 import { useQueryClient } from "@tanstack/react-query";
 import { ReloadOutlined, type BrowserApi } from "@mothership/ui";
 import type { Summary } from "../contracts";
-import { compareRestart, path, restartRequiredChange, restartTicket, version } from "./management";
+import { compareRestart, path, restartTicket, version } from "./management";
 
 type Ticket = ReturnType<typeof restartTicket>;
 function remember(storageKey: string, ticket?: Ticket) {
@@ -133,13 +133,12 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
     }
   }
   const manual = confirm?.restart.mode === "manual";
-  const changes = confirm?.items.filter((i) => i.running !== i.desired && restartRequiredChange(i)) ?? [];
-  const hasRestartChanges = !!data?.items.some((i) => i.running !== i.desired && restartRequiredChange(i));
+  const changes = confirm?.items.filter((i) => i.running !== i.desired) ?? [];
   return {
     pending,
     button: mode && mode !== "denied" && (
       <Button
-        type={hasRestartChanges ? "primary" : "default"}
+        type={data?.items.some((i) => i.running !== i.desired) ? "primary" : "default"}
         disabled={pending || checking}
         icon={<ReloadOutlined />}
         onClick={() => {

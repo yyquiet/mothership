@@ -7,12 +7,6 @@ import { basePage, contributions, type Page } from "./console-navigation";
 
 /** Keep catalogs independent so reading a resource never requires access to installation management. */
 export function useExtensionNavigation(api: BrowserApi, permissions: Permissions, organizationId: string | undefined, page: Page) {
-  const scheduler = !!permissions["scheduler.read"];
-  const schedulerStatus = useQuery({
-    queryKey: ["/api/scheduler/status"], enabled: scheduler, refetchInterval: 60_000,
-    queryFn: ({ signal }) => api<{ enabled: boolean }>("/api/scheduler/status", "GET", undefined, signal),
-  });
-  const resolvingScheduler = scheduler && page === "/scheduler";
   const manage = !!permissions["extension.manage"];
   const resources = !!permissions["extensionResource.read"];
   const catalog = useCatalog(api, organizationId);
@@ -35,7 +29,7 @@ export function useExtensionNavigation(api: BrowserApi, permissions: Permissions
 
   const available = resources && types.isSuccess ? types.data : [];
   const hasDirectory = manage && (status.isSuccess ? status.data.hasDirectory : catalog.items.some(item => item.directory));
-  const access = { hasDirectory, schedulerEnabled: scheduler && schedulerStatus.data?.enabled === true, ...contributions(permissions, catalog.items, available) };
+  const access = { hasDirectory, ...contributions(permissions, catalog.items, available) };
   // A bound page must wait for both projections before deciding whether to redirect a bookmark.
   const base = basePage(page);
   const directory = page === "/enterprise-directories" && manage && !hasDirectory;
@@ -47,11 +41,10 @@ export function useExtensionNavigation(api: BrowserApi, permissions: Permissions
     (base === page || page === `/extension-resources/${type.type}`));
   const resolving = (needsTypes || needsPages) && (catalog.fetching || resources && types.isFetching);
   const missing = !access.dynamic.has(page) && !access.aliases.has(page);
-  const loading = (resolvingScheduler && schedulerStatus.isPending) || (needsTypes && types.isPending) || (needsPages && catalog.loading) || (directory && status.isPending) ||
+  const loading = (needsTypes && types.isPending) || (needsPages && catalog.loading) || (directory && status.isPending) ||
     (resolving && page !== base && missing);
-  const error = resolvingScheduler && schedulerStatus.error || needsTypes && types.error || needsPages && catalog.error || directory && status.error;
+  const error = needsTypes && types.error || needsPages && catalog.error || directory && status.error;
   const retry = () => {
-    if (resolvingScheduler) void schedulerStatus.refetch();
     if (needsTypes) void types.refetch();
     if (needsPages) void catalog.refetch();
     if (directory) void status.refetch();

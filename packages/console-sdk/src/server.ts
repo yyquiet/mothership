@@ -25,7 +25,7 @@ export interface Invocation {
   signal: AbortSignal;
   /** 仅对声明 storage 的服务端操作开放，操作结束后失效。 */
   storage?: ExtensionStorage;
-  /** 仅声明 models 的 POST 操作和定时任务可用，生命周期与本次操作一致。 */
+  /** 仅声明 models 的 POST 操作可用，生命周期与本次操作一致。 */
   models?: {
     chat(input: ChatInput): Promise<{ content: string }>;
     /** 文本增量，不含上游协议、推理过程、密钥或计费元数据。 */
@@ -38,18 +38,8 @@ export interface Invocation {
   };
   secrets: { get(key: string): string | undefined };
 }
-/** 后台任务没有用户身份，手动触发者只记入平台审计。返回前须等待全部业务操作，并响应取消。 */
-export interface ScheduleInvocation extends Pick<Invocation, "models" | "storage" | "secrets" | "signal"> {
-  installationId: string;
-  scheduleKey: string;
-  runId: string;
-  trigger: "scheduled" | "manual";
-  scheduledAt: string;
-  config: Pick<Invocation["config"], "read">;
-}
 /** Only declared handlers and tools may be returned by activate. */
 export interface Contribution {
-  schedules?: Record<string, (request: ScheduleInvocation) => void | Promise<void>>;
   handlers?: Record<string, (request: Invocation) => unknown>;
   resources?: Record<
     string,

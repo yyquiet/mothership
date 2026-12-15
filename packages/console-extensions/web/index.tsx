@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Alert, App, Badge, Button, Empty, Input, Modal, Select, Space, Spin, Switch, Tabs, Tag, Typography } from "antd";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   ApiOutlined,
   ApartmentOutlined,
@@ -11,10 +11,10 @@ import {
   usePermissions,
   type BrowserApi,
 } from "@mothership/ui";
-import { slotDefinitions, type Candidate, type Installation, type SelectionResult, type Summary } from "../contracts";
+import { slotDefinitions, type Candidate, type Installation, type Summary } from "../contracts";
 import { BuiltinRow, builtinName } from "./builtins";
 import { ExtensionDetails, Impact, Review, type Change } from "./details";
-import { intent, manifestOf, path, publishCatalogChange, restartRequiredChange, version } from "./management";
+import { intent, manifestOf, path, version } from "./management";
 import { useRestart } from "./restart";
 import "./style.css";
 export { ExtensionView, useCatalog, extensionPath, extensionSlots } from "./loader";
@@ -24,7 +24,6 @@ function Contributions({ item }: { item: Installation }) {
   if (!m) return null;
   const names = [
     m.directory && "企业目录",
-    m.schedules && `定时任务 · ${m.schedules.length}`,
     m.knowledgePolicy && "知识库权限",
     m.appearance && "控制台与 DSH 外观",
     ...m.resources.map((r) => r.title),
@@ -92,13 +91,12 @@ function rememberArchived(value: boolean) {
 }
 
 /** Review an immutable upload or a specific historical digest against the state the admin saw. */
-export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
-  api: BrowserApi; userId: string; models?: (id: string) => React.ReactNode; openSchedules?: (installation: string) => void;
+export function ConsoleExtensionsPage({ api, userId, models }: {
+  api: BrowserApi; userId: string; models?: (id: string) => React.ReactNode;
 }) {
   const permissions = usePermissions(),
     { message } = App.useApp();
   const input = useRef<HTMLInputElement>(null);
-  const client = useQueryClient();
   const [change, setChange] = useState<Change>();
   const [uninstall, remove] = useState<Installation>();
   const [detail, view] = useState<string>();
@@ -144,25 +142,20 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
         form.set("digest", candidate.digest);
         form.set("revision", String(revision));
         form.set("configRevision", String(configRevision));
-        return api<SelectionResult>(path + "/packages", "POST", form);
+        await api(path + "/packages", "POST", form);
       } else if (current)
-        return api<SelectionResult>(path + "/" + current.key + "/selection", "PUT", {
+        await api(path + "/" + current.key + "/selection", "PUT", {
           digest: candidate?.digest ?? null,
           revision,
           configRevision,
         });
-      return undefined;
     },
-    onSuccess: async (result, c) => {
+    onSuccess: async (_, c) => {
       setChange(undefined);
       archive(false);
       chooseTab("enterprise");
       search("");
-      if (result?.failure) void message.warning(`已保存，但新版本未生效：${result.failure}`);
-      else if (result?.applied) void message.success("已保存并生效，无需重启控制台。");
-      else void message.success(c.undo ? "已撤销待生效变更" : "已保存，请重启控制台使变更生效。");
-      publishCatalogChange();
-      await client.invalidateQueries({ queryKey: ["extension-catalog"] });
+      void message.success(c.undo ? "已撤销待生效变更" : "已保存，请重启控制台使变更生效。");
       await summary.refetch();
     },
   });
@@ -185,7 +178,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
   const built = tab === "builtin";
   const q = query.trim().toLowerCase();
   const installed = data?.items.filter((i) => !i.uninstalled) ?? [];
-  const pending = installed.filter((i) => i.desired !== i.running && !i.failure && restartRequiredChange(i));
+  const pending = installed.filter((i) => i.desired !== i.running && !i.failure);
   const rows =
     data?.items.filter(
       (i) =>
@@ -206,7 +199,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
     <section className="ms-page">
       <PageHeader
         title="扩展管理"
-        description="管理企业扩展和内置功能。符合条件的扩展可即时启停和切换版本，其余变更在重启后生效。"
+        description="管理企业扩展和内置功能。安装、切换版本及启停在重启后生效。"
         extra={
           <Space wrap>
             {restart.button}
@@ -383,7 +376,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
           <Typography.Text type="secondary">宿主 SDK {data.sdkVersion}　·　企业扩展安装包为 ZIP，最大 64 MiB</Typography.Text>
         </>
       )}
-      {selected && <ExtensionDetails item={selected} openSchedules={openSchedules} models={models?.(selected.id)} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}
+      {selected && <ExtensionDetails item={selected} models={models?.(selected.id)} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}
       {uninstall && (
         <Uninstall
           item={uninstall}
