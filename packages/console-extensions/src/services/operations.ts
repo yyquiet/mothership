@@ -99,7 +99,7 @@ const chatInput = z.strictObject({
 });
 
 /** 用户调用与调度任务复用同一输入校验、预算归属、代次和撤销信号；模型生命周期单独计入重启等待。 */
-export function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal, retain?: (work: Promise<unknown>) => void): Invocation["models"] {
+export function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal, retain: (work: Promise<unknown>) => void): Invocation["models"] {
   if (!chat) return;
   const parseChat = (input: unknown) => {
     signal.throwIfAborted();
@@ -133,9 +133,9 @@ export async function invoke(
   request: Request,
   key: string,
   data: unknown,
+  retain: (work: Promise<unknown>) => void,
   stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void },
   installationSignal?: AbortSignal,
-  retain?: (work: Promise<unknown>) => void,
 ) {
   const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
   if (!op || !!op.stream !== !!stream) throw new ExtensionError(404, "操作不存在");

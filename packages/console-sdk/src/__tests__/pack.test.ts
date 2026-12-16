@@ -74,6 +74,9 @@ test("定时任务可独立使用受控能力，拒绝多余入口、秒级计�
   expect(() => pack(data)).toThrow("入口");
   expect(() => pack({ ...data, requires: [] }, server)).toThrow("schedules");
   expect(() => pack({ ...manifest, requires: ["schedules"] }, server)).toThrow("schedules");
+  const missingCapability = zipSync({ "manifest.json": strToU8(JSON.stringify({ ...data, requires: [] })),
+    "server.mjs": strToU8(server) }, { level: 0 });
+  expect(() => unpack(missingCapability)).toThrow("schedules");
   for (const schedules of [[task, task], [{ ...task, cron: "* * * * * *" }], [{ ...task, cron: "70 2 * * *" }],
     [{ ...task, timeoutSeconds: 3601 }], Array.from({ length: 11 }, (_, i) => ({ ...task, key: "task" + i }))]) {
     expect(() => pack({ ...data, schedules }, server)).toThrow();

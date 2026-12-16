@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { createScheduler, type Provider } from "@mothership/scheduler";
 import type { Overview, Run } from "@mothership/scheduler/contracts";
@@ -112,14 +112,14 @@ test.skipIf(!url)("单个来源登记失败不发布部分任务，修复后重�
   expect(overview.unavailable).toEqual(["broken"]);
   expect(overview.tasks.map(t => t.key)).toEqual(["a", "b", "c", "d", "e"]);
   const due = Date.parse(overview.tasks[0].next!);
-  await scheduler.tick(due);
-  // 等待已执行任务的完成记录落库，再推进到下一分钟。
-  while ((await get("tasks") as Overview).tasks.some(task => task.active)) continue;
-  expect(ran.sort()).toEqual(["a", "b", "c", "d"]);
-  await scheduler.tick(due + 60000);
+  for (let minute = 0; minute < 5; minute++) {
+    await scheduler.tick(due + minute * 60_000);
+    await waitForIdle(() => get("tasks"));
+    expect(new Set(ran.slice(minute * 4)).size).toBe(4);
+  }
   await scheduler.close();
-  expect(ran.slice(4).sort()).toEqual(["b", "c", "d", "e"]);
-  expect((await get("runs?status=skipped")).map((r: Run) => r.key)).toEqual(["a", "e"]);
+  expect(ran.slice(0, 4).sort()).toEqual(["a", "b", "c", "d"]);
+  expect((await get("runs?status=skipped")).map((r: Run) => r.key).sort()).toEqual(["a", "b", "c", "d", "e"]);
   await isolated.db.execute(sql`alter table scheduler_task drop constraint reject_two`);
   const restarted = createScheduler(deps);
   await restarted.start([broken, jobs]);
@@ -128,4 +128,103 @@ test.skipIf(!url)("单个来源登记失败不发布部分任务，修复后重�
   expect(result.data.unavailable).toEqual([]);
   expect(result.data.tasks).toHaveLength(7);
   await restarted.close();
+});
+
+// 每轮等处理器和终态写入退出，保证下一分钟只有计划本身在竞争。
+async function waitForIdle(overview: () => Promise<Overview>) {
+  while ((await overview()).tasks.some(task => task.active)) continue;
+}
+
+async function withTasks(tasks: Provider["tasks"], check: (fixture: {
+  scheduler: ReturnType<typeof createScheduler>; overview(): Promise<Overview>;
+  app: ReturnType<typeof createApp>; db: ReturnType<typeof openDatabase>["db"];
+}) => Promise<void>) {
+  const { client } = openDatabase(url!);
+  await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
+  await using isolated = await temporaryDatabase(url!, client);
+  const permissions = { "scheduler.read": "all", "scheduler.manage": "all" } as const;
+  const identity = { actor: async () => ({ userId: "operator", permissions }) };
+  const scheduler = createScheduler({ db: isolated.db, identity, origin, enabled: true });
+  await using close = { [Symbol.asyncDispose]: scheduler.close };
+  await scheduler.start([{ source: "builtin", ownerId: "reports", owner: "报表", version: "1", tasks }]);
+  const app = createApp(scheduler.plugin);
+  const overview = async () => (await (await app.handle(new Request(origin + "/api/scheduler/tasks"))).json()).data as Overview;
+  await check({ scheduler, overview, app, db: isolated.db });
+}
+
+test.skipIf(!url)("混合周期连续竞争四个位置时，双分钟任务不会饿死", async () => {
+  const keys = ["A", "B", "C", "D", "E"];
+  const counts = keys.map(() => 0);
+  await withTasks(keys.map((key, index) => ({ key, title: key, cron: index < 3 ? "*/2 * * * *" : "* * * * *",
+    execute() { counts[index]++; } })), async ({ scheduler, overview }) => {
+    const start = Date.parse((await overview()).tasks[0].next!);
+    for (let minute = 0; minute < 120; minute++) {
+      if (minute === 2) counts.fill(0);
+      await scheduler.tick(start + minute * 60_000);
+      await waitForIdle(overview);
+    }
+    expect(counts.slice(0, 3)).toEqual([59, 59, 59]);
+    expect(counts[3] + counts[4]).toBe(177);
+    expect(Math.abs(counts[3] - counts[4])).toBe(1);
+  });
+}, 15000);
+
+test.skipIf(!url)("无关的奇数分钟批次不重置偶数分钟的优先顺序", async () => {
+  const counts = [0, 0, 0, 0, 0, 0, 0];
+  await withTasks(counts.map((_, index) => ({ key: "job" + index, title: "报表", cron: index < 5 ? "*/2 * * * *" : "1-59/2 * * * *",
+    execute() { counts[index]++; } })), async ({ scheduler, overview }) => {
+    const start = Date.parse((await overview()).tasks[0].next!);
+    for (let minute = 0; minute < 10; minute++) {
+      await scheduler.tick(start + minute * 60_000);
+      await waitForIdle(overview);
+    }
+    expect(counts).toEqual([4, 4, 4, 4, 4, 5, 5]);
+  });
+});
+
+test.skipIf(!url)("阻塞保存超时时跨过整分钟，不重复消费已派发的时刻", async () => {
+  const dispatched: string[] = [];
+  await withTasks([{ key: "job", title: "报表", cron: "* * * * *", execute({ scheduledAt }) { dispatched.push(scheduledAt); } }],
+    async ({ scheduler, overview, app, db }) => {
+      const [task] = (await overview()).tasks;
+      const due = Date.parse(task.next!);
+      let save!: Promise<Response>;
+      try {
+        setSystemTime(due - 20);
+        await db.transaction(async tx => {
+          // 仅阻塞计划更新，不阻塞运行记录外键检查。观察到 UPDATE 等锁后再推进调度。
+          await tx.execute(sql`select id from scheduler_task where id = ${task.id} for no key update`);
+          save = app.handle(new Request(origin + "/api/scheduler/tasks/" + task.id, { method: "PUT",
+            headers: { origin, "Content-Type": "application/json" },
+            body: JSON.stringify({ ...task.overrides, revision: task.revision, timeoutSeconds: 90 }) }));
+          const start = performance.now();
+          while (true) {
+            const [lock] = await tx.execute(sql`select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`);
+            if (lock) break;
+            if (performance.now() - start > 3000) throw Error("计划更新未进入等待");
+          }
+          setSystemTime(due + 300);
+          await scheduler.tick(due + 300);
+          await waitForIdle(overview);
+        });
+        expect((await save).status).toBe(200);
+        await scheduler.tick(due + 1300);
+        await waitForIdle(overview);
+        expect(dispatched).toEqual([task.next!]);
+        expect((await overview()).tasks[0]).toMatchObject({ timeoutSeconds: 90, next: new Date(due + 60_000).toISOString() });
+      } finally { setSystemTime(); }
+    });
+});
+
+test.skipIf(!url)("调度延迟超过一分钟只派发当前时刻，不补跑更早的任务", async () => {
+  const dispatched: string[] = [];
+  await withTasks([{ key: "job", title: "报表", cron: "* * * * *", execute({ scheduledAt }) { dispatched.push(scheduledAt); } }],
+    async ({ scheduler, overview }) => {
+      const first = Date.parse((await overview()).tasks[0].next!);
+      await scheduler.tick(first + 61_000);
+      await waitForIdle(overview);
+      await scheduler.tick(first + 62_000);
+      expect(dispatched).toEqual([new Date(first + 60_000).toISOString()]);
+      expect((await overview()).tasks[0].next).toBe(new Date(first + 120_000).toISOString());
+    });
 });

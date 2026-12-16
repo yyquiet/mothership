@@ -237,6 +237,8 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
       <div className="shell-intro"><span className="shell-eyebrow">{mode === "manage" ? "管理控制台" : "工作区"} · {scope === "platform" ? "平台范围" : scope === "personal" ? "个人范围" : org?.name ?? "团队与组织"}</span><p>{"description" in info ? info.description : info.resource?.description ?? info.label}</p></div>
       <PermissionContext.Provider value={scope === "organization" ? permissions : actor.permissions ?? {}}>
       <Layout.Content className="content" key={JSON.stringify([scope, scope === "organization" && [org?.id, org?.memberId, org?.permissions, org?.inviteRoles, org?.assignableRoles], contentEpoch])}>
+        {extensions.schedulerWarning && <Alert type="warning" showIcon title="调度状态刷新失败，暂时显示上次的状态。"
+          action={<Button onClick={extensions.retry}>重试</Button>}/>}
         {scope === "organization" && current !== "/organizations" && organizations.error && <Alert type="error" title={organizations.error.message}
           action={<Button onClick={() => void organizations.refetch()} loading={organizations.isFetching}>重试</Button>}/>}
         {reconnect && actor.userId !== reconnect.userId ? <Alert type="warning" title="请切换回原工作台账号"

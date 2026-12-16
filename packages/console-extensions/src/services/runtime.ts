@@ -10,6 +10,7 @@ import { ExtensionError, type Dependencies, type ExtensionActor } from "../types
 import { readArchive } from "./archive";
 import { extensionStorage } from "./storage";
 import { configuration, permitted, invoke, organizationEntry, modelAccess } from "./operations";
+import { management } from "./management";
 
 type Archive = Awaited<ReturnType<typeof readArchive>>;
 type Live = Archive & {
@@ -78,6 +79,7 @@ async function activateLive(context: Context, row: Row, archive: Archive, genera
 /** Stage on boot, atomically switch durable generations and policy sources, then publish. */
 export function createRuntime(deps: Dependencies) {
   const repo = installations(deps.db, deps);
+  const manage = management(deps, repo);
   const context = new Context();
   const live = new Map<string, Live>();
   let hasOrganizationEntries = false;
@@ -217,7 +219,7 @@ export function createRuntime(deps: Dependencies) {
             config: { read() { signal.throwIfAborted(); return config.read(); } },
             secrets: { get(name) { signal.throwIfAborted(); return config.get(name); } },
             ...(manifest.requires.includes("storage") && { storage: extensionStorage(deps.objectStore, id, signal, true) }),
-            ...(manifest.requires.includes("models") && { models: modelAccess(deps.models, currentRow, signal) }),
+            ...(manifest.requires.includes("models") && { models: modelAccess(deps.models, currentRow, signal, manage.retain) }),
           });
         },
       })),
@@ -226,6 +228,7 @@ export function createRuntime(deps: Dependencies) {
 
   return {
     start,
+    manage,
     repo,
     registry,
     async schedules(): Promise<Provider[]> {
@@ -240,6 +243,7 @@ export function createRuntime(deps: Dependencies) {
     async close() {
       for (const item of live.values()) item.abort.abort();
       live.clear();
+      await manage.drainModels();
       await context.fiber.dispose();
     },
     async hasDirectory() {
@@ -265,11 +269,10 @@ export function createRuntime(deps: Dependencies) {
       });
     },
     async call(actor: ExtensionActor, request: Request, id: string, operation: string, input: unknown,
-      stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void },
-      retain?: (work: Promise<unknown>) => void) {
+      stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void }) {
       const { row, item } = await find(id);
       if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面");
-      return invoke(repo, deps, row, item.manifest, item.contribution, actor, request, operation, input, stream, item.abort.signal, retain);
+      return invoke(repo, deps, row, item.manifest, item.contribution, actor, request, operation, input, manage.retain, stream, item.abort.signal);
     },
   };
 }

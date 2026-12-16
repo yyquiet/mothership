@@ -26,7 +26,8 @@ export function schedules(db: PostgresJsDatabase) {
     // 一个来源一次登记。每次启动都换修订，防止旧弹窗在同键换版后执行新处理器。
     async register(source: Source, ownerId: string, keys: string[], reinstall: string | null) {
       const changed = sql`${schedule.reinstall} is distinct from excluded.reinstall`;
-      const rows = await db.insert(schedule).values(keys.map(key => ({ source, ownerId, key, reinstall, enabled: reinstall ? false : null })))
+      // 只在同键历史任务跨重装时暂停；首次出现的键仍跟随当前清单。
+      const rows = await db.insert(schedule).values(keys.map(key => ({ source, ownerId, key, reinstall })))
         .onConflictDoUpdate({ target: [schedule.source, schedule.ownerId, schedule.key], set: {
           reinstall, revision: sql`${schedule.revision} + 1`,
           enabled: sql`case when ${changed} then false else ${schedule.enabled} end`,
@@ -44,7 +45,9 @@ export function schedules(db: PostgresJsDatabase) {
       await db.insert(run).values(record);
     },
     async finish(id: string, status: Status, reason: string | null, finishedAt: string | null) {
-      await db.update(run).set({ status, reason, finishedAt }).where(eq(run.id, id));
+      // 同一运行的结果允许重投；已终结的记录不再被迟到的状态覆盖。
+      await db.update(run).set({ status, reason, finishedAt })
+        .where(and(eq(run.id, id), inArray(run.status, ["running", "cancelling"])));
     },
     async latest(ids: string[]) {
       if (!ids.length) return [];

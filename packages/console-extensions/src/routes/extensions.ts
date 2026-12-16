@@ -2,7 +2,6 @@ import { Elysia } from "elysia";
 import { z } from "zod";
 import { can } from "@mothership/authorization";
 import { maxBytes } from "@mothership/console-sdk";
-import { management } from "../services/management";
 import { inspect } from "../services/archive";
 import type { createRuntime } from "../services/runtime";
 import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
@@ -29,7 +28,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     const member = await deps.identity.membership(ids[0], user.userId);
     return member ? { ...user, member } : user;
   }
-  const manage = management(deps, runtime.repo);
+  const { manage } = runtime;
   const path = "/api/v1/extensions/:id/operations/:operation";
   return new Elysia({ name: "console-extensions" })
     .onBeforeHandle(({ set }) => {
@@ -114,18 +113,14 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     )
     .get(path, async ({ request, params }) => runtime.call(await principal(request), request, params.id, params.operation, {}))
     .post(path, async ({ request, params, body }) =>
-      manage.write(async () =>
-        runtime.call(await principal(request), request, params.id, params.operation, body, undefined, manage.retain),
-      ),
+      manage.write(async () => runtime.call(await principal(request), request, params.id, params.operation, body)),
     )
     .post(`${path}/stream`, async ({ request, params, body }) =>
       runtime.call(await principal(request), request, params.id, params.operation, body, {
         principal: () => principal(request), track: manage.trackStream,
-      }, manage.retain),
+      }),
     )
     .put(path, async ({ request, params, body }) =>
-      manage.write(async () =>
-        runtime.call(await principal(request), request, params.id, params.operation, body, undefined, manage.retain),
-      ),
+      manage.write(async () => runtime.call(await principal(request), request, params.id, params.operation, body)),
     );
 }

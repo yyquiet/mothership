@@ -323,6 +323,17 @@ test.skipIf(!url)(
     expect(objects.size).toBe(2);
     expect((await upload(grouped("first-owner", "工具", "2.0.0"), 1)).status).toBe(200);
     expect((await upload(b, 0)).status).toBe(200);
+
+    // 重装事件仍存在，后续版本首次注册的新键不能继承旧键的暂停覆盖。
+    const expanded = pack({ ...v3, schedules: [...manifest.schedules,
+      { key: "added", title: "新任务", cron: "0 3 * * *" },
+      { key: "optional", title: "可选任务", cron: "0 4 * * *", enabled: false }] },
+      code.replace("schedules: {", "schedules: {added(){},optional(){},"), web);
+    expect((await upload(expanded, 5)).status).toBe(200);
+    await restart();
+    const afterUpgrade = await plans();
+    expect(afterUpgrade).toMatchObject([{ key: "check", enabled: true }, { key: "added", enabled: true, overrides: { enabled: null } },
+      { key: "optional", enabled: false, overrides: { enabled: null } }]);
     expect((await call(base + "/first-owner/selection", "PUT", { revision: 2, digest: prior })).status).toBe(409);
   },
   15000,

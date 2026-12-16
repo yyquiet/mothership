@@ -12,16 +12,16 @@ function calendar(pattern: string) {
   }
   throw new SchedulerError(422, "请输入有效的五段数字 Cron，如 0 2 * * *");
 }
-function plan(defaults: Plan, settings: Overrides, now: number) {
+function plan(defaults: Plan, settings: Overrides) {
   const cron = settings.cron ?? defaults.cron;
   const enabled = settings.enabled ?? defaults.enabled;
   const timeoutSeconds = settings.timeoutSeconds ?? defaults.timeoutSeconds;
   const clock = calendar(cron);
-  const next = enabled ? clock.nextRun(new Date(now)) : null;
-  return { clock, enabled, cron, timeoutSeconds, next };
+  return { clock, enabled, cron, timeoutSeconds };
 }
 type Entry = ReturnType<typeof plan> & {
   provider: Provider; task: Provider["tasks"][number]; defaults: Plan; settings: Settings;
+  next: Date | null; consumed: number; lastGranted: number;
 };
 const stale = () => new SchedulerError(409, "任务已变更，请刷新后重试");
 
@@ -30,7 +30,7 @@ export function registry(repo: Repository) {
   const entries = new Map<string, Entry>();
   const workers = executor(repo);
   const unavailable: string[] = [];
-  let first = 0;
+  let grantOrder = 0;
   function find(id: string, revision: number) {
     const entry = entries.get(id);
     if (!entry || revision !== entry.settings.revision) throw stale();
@@ -44,7 +44,9 @@ export function registry(repo: Repository) {
       if (!Number.isInteger(defaults.timeoutSeconds) || defaults.timeoutSeconds < 1 || defaults.timeoutSeconds > 3600)
         throw new SchedulerError(422, "超时时间应为 1 至 3600 秒");
       const settings = rows.get(task.key)!;
-      return { provider, task, defaults, settings, ...plan(defaults, settings, Date.now()) };
+      const initial = plan(defaults, settings);
+      return { provider, task, defaults, settings, ...initial, next: initial.enabled ? initial.clock.nextRun() : null,
+        consumed: 0, lastGranted: 0 };
     });
     // 所有计划可用后才发布，后面的任务失败不能留下已可执行的前半组。
     for (const entry of candidates) entries.set(entry.settings.id, entry);
@@ -76,20 +78,26 @@ export function registry(repo: Repository) {
       }
     },
     async tick(now = Date.now()) {
+      workers.reconcile(now);
       const due: { entry: Entry; scheduled: Date }[] = [];
       for (const entry of entries.values()) {
         if (!entry.next || entry.next.getTime() > now) continue;
-        const scheduled = entry.next;
-        entry.next = entry.clock.nextRun(new Date(now));
-        if (now - scheduled.getTime() < 60000) due.push({ entry, scheduled });
+        // 不补跑完整过期的分钟，但仍检查最近一分钟是否有匹配的时刻。
+        const cutoff = now - 60_000;
+        const scheduled = entry.next.getTime() <= cutoff ? entry.clock.nextRun(new Date(cutoff)) : entry.next;
+        if (!scheduled || scheduled.getTime() > now) {
+          entry.next = scheduled;
+          continue;
+        }
+        entry.consumed = scheduled.getTime();
+        entry.next = entry.clock.nextRun(scheduled);
+        due.push({ entry, scheduled });
       }
-      if (!due.length) return;
-      // 同一分钟争用执行槽时轮换首个任务，避免固定顺序下尾部任务永远被跳过。
-      const start = first % due.length;
-      if (due.length > 1) first = start + 1;
-      await Promise.all(due.map((_, index) => {
-        const { entry, scheduled } = due[(start + index) % due.length];
-        return launch(entry, scheduled, null);
+      // 优先派发最久没拿到执行位置的任务；按派发顺序记账，不受数据库返回顺序影响。
+      due.sort((a, b) => a.entry.lastGranted - b.entry.lastGranted);
+      await Promise.all(due.map(async ({ entry, scheduled }) => {
+        const order = ++grantOrder;
+        if (await launch(entry, scheduled, null)) entry.lastGranted = order;
       }));
     },
     async overview(): Promise<Overview> {
@@ -108,10 +116,13 @@ export function registry(repo: Repository) {
     },
     async save(id: string, revision: number, changes: Overrides, actor: string) {
       const entry = find(id, revision);
-      const updated = plan(entry.defaults, changes, Date.now());
+      const updated = plan(entry.defaults, changes);
       const settings = await repo.update(id, revision, changes, actor);
       if (!settings) throw stale();
-      Object.assign(entry, updated, { settings });
+      // 数据库写入期间 tick 可能已消费本分钟。只改超时时保留实时游标，换计划也不能倒退。
+      const next = updated.enabled === entry.enabled && updated.cron === entry.cron ? entry.next :
+        updated.enabled ? updated.clock.nextRun(new Date(Math.max(Date.now(), entry.consumed))) : null;
+      Object.assign(entry, updated, { settings, next });
       return { revision: settings.revision };
     },
     manual(id: string, revision: number, actor: string) {

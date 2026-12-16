@@ -49,12 +49,14 @@ export function useExtensionNavigation(api: BrowserApi, permissions: Permissions
   const missing = !access.dynamic.has(page) && !access.aliases.has(page);
   const loading = (resolvingScheduler && schedulerStatus.isPending) || (needsTypes && types.isPending) || (needsPages && catalog.loading) || (directory && status.isPending) ||
     (resolving && page !== base && missing);
-  const error = resolvingScheduler && schedulerStatus.error || needsTypes && types.error || needsPages && catalog.error || directory && status.error;
+  // 后台刷新失败仍有上次确认的状态。不要因为临时错误卸载已打开的任务设置。
+  const schedulerWarning = resolvingScheduler && schedulerStatus.isRefetchError && schedulerStatus.data.enabled;
+  const error = resolvingScheduler && schedulerStatus.isLoadingError && schedulerStatus.error || needsTypes && types.error || needsPages && catalog.error || directory && status.error;
   const retry = () => {
     if (resolvingScheduler) void schedulerStatus.refetch();
     if (needsTypes) void types.refetch();
     if (needsPages) void catalog.refetch();
     if (directory) void status.refetch();
   };
-  return { access, catalog, loading, error, retry };
+  return { access, catalog, loading, error, schedulerWarning, retry };
 }

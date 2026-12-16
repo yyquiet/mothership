@@ -32,6 +32,7 @@ for (const page of additional) {
   manager.permissions[key + ".read"] = manager.permissions[key + ".grant"] = "all";
 }
 const writes = new Map();
+let schedulerOffline = false;
 const schedule = { id: "daily", key: "daily", title: "每日汇总", owner: "报表", source: "extension", ownerId: "reports", version: "1.0.0",
   revision: 7, enabled: true, cron: "0 2 * * *", timeoutSeconds: 60, next: null, active: null, last: null,
   defaults: { enabled: true, cron: "0 2 * * *", timeoutSeconds: 60 }, overrides: { enabled: null, cron: null, timeoutSeconds: null } };
@@ -58,7 +59,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     return success(skill);
   }
   if (account === manager) {
-    if (path === "/api/scheduler/status") return success({ enabled: true });
+    if (path === "/api/scheduler/status") return schedulerOffline ? failure(503, "UNAVAILABLE", "暂时无法读取状态") : success({ enabled: true });
     if (path === "/api/scheduler/tasks") return success({ tasks: [schedule], unavailable: ["sync-test"], failed: 0, success: 0 });
     if (path === "/api/scheduler/tasks/daily/run" && request.method === "POST") {
       writes.set("run", await request.json());
@@ -159,7 +160,11 @@ try {
       body: { organizationIds: null, userIds: ["u"], ...(page === "models" ? { grantRevision: 8 } : { revision: 4 }) } });
   }
   manager.permissions = { "scheduler.read": "all" };
+  schedulerOffline = true;
   await browser("open", server.url.origin + "/scheduler");
+  await wait("无法加载调度中心");
+  schedulerOffline = false;
+  await click("重 试");
   await wait("每日汇总");
   await wait("部分扩展的任务未注册");
   await check(`!Array.from(document.querySelectorAll('button')).some(b => ['执行','设置'].includes(b.innerText.replaceAll(' ','')))`);
@@ -173,11 +178,24 @@ try {
   await browser("click", ".ant-modal-confirm-btns .ant-btn-primary");
   await wait("任务已变更，请刷新后重试");
   assert.deepEqual(writes.get("run"), { revision: 7 });
-  await browser("set", "viewport", "390", "844");
-  await click("设置");
-  await wait("任务设置 · 每日汇总");
-  await ready();
-  await check("document.documentElement.scrollWidth <= innerWidth");
+  // 通过浏览器恢复可见事件触发同一个状态查询，无需等待一分钟的轮询周期。
+  for (const width of [1280, 390]) {
+    await browser("set", "viewport", String(width), width === 390 ? "844" : "720");
+    if (width === 1280) await click("设置");
+    await wait("任务设置 · 每日汇总");
+    await ready();
+    const cron = width === 390 ? "0 4 * * *" : "0 3 * * *";
+    await browser("fill", ".ant-drawer #cron", cron);
+    schedulerOffline = true;
+    await browser("eval", 'document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))');
+    await browser("wait", "--fn", 'document.body.innerText.includes("调度状态刷新失败")');
+    await check(`document.querySelector('.ant-drawer #cron')?.value === '${cron}'`);
+    schedulerOffline = false;
+    await browser("eval", 'document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))');
+    await browser("wait", "--fn", '!document.body.innerText.includes("调度状态刷新失败")');
+    await check(`document.querySelector('.ant-drawer #cron')?.value === '${cron}'`);
+    await check("document.documentElement.scrollWidth <= innerWidth");
+  }
   await browser("set", "viewport", "1280", "720");
   manager.permissions = { "user.read": "all" };
   await browser("open", server.url.origin + "/users");
@@ -205,7 +223,7 @@ try {
   await browser("wait", "--fn", "!document.body.innerText.includes('备用工作台池')");
   assert.deepEqual(poolWrites, [["POST", "临时工作台池"], ["PATCH", "备用工作台池"], ["DELETE", "备用工作台池"]]);
   assert.deepEqual(forbidden, []);
-  console.log("PASS read-only membership, account switch, desktop/mobile mixed grant revocation, six grant contracts, workspace pool CRUD and request boundaries");
+  console.log("PASS read-only membership, account switch, desktop/mobile mixed grant revocation, six grant contracts, scheduler draft recovery, workspace pool CRUD and request boundaries");
 } catch (error) {
   console.error(await browser("snapshot"));
   throw error;
