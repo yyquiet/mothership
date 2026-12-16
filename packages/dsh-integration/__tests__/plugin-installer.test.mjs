@@ -38,6 +38,29 @@ test("the default plugin ledger follows the launcher's DSH home and keeps the cl
   expect(await readFile(join(home, "mothership", "plugins", id + ".tgz"))).toEqual(bytes);
 });
 
+test.each([false, true])("a first checkpoint left on disk resumes the original install (update: %s)", async (update) => {
+  const f = await fixture();
+  if (update) await f.service.install(f.publish());
+  const input = f.publish("1.3.0");
+  const save = f.ledger.save;
+  f.ledger.save = async (row) => {
+    await save(row);
+    if (row.phase === "checking") throw Error("interrupted after rename");
+  };
+  await expect(f.service.install(input)).rejects.toThrow("interrupted after rename");
+  f.ledger.save = save;
+
+  const boot = f.reboot();
+  const [pending] = await boot.observations();
+  expect(pending).toMatchObject({
+    operationId: input.operationId, resumable: true, resumeAction: update ? "update" : "install",
+  });
+  const result = await boot.resume({ resourceId: pending.resourceId, operationId: pending.operationId });
+  expect(result).toMatchObject({ phase: "done", observed: "running", operationId: input.operationId });
+  expect(f.calls.filter(call => call === "install:1.3.0")).toHaveLength(1);
+  expect((await boot.observations())[0].resumable).toBe(false);
+});
+
 test("native inventory recognizes local packages without consulting enterprise records", async () => {
   const f = await fixture();
   f.personal("/private/development.tgz");
@@ -874,6 +897,7 @@ test.each([
   f.ledger.save = original;
   const before = [...f.calls];
   const boot = f.reboot();
+  expect((await boot.observations())[0].resumeAction).toBeUndefined();
   const result =
     retry === "resume"
       ? await boot.resume({ resourceId: b.resourceId, operationId: b.operationId })

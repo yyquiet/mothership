@@ -198,6 +198,10 @@ export function Catalog({ api, connection, actions }) {
   const observed = snapshot.observations?.data;
   const receipts = observed?.listing === listing ? observed.receipts : listing.receipts;
   const waiting = receipts.filter((r) => r.source === "host" && (r.resumable || r.observed === "restart-required"));
+  const catalogIds = new Set(listing.rows.map(row => row.resourceId));
+  const onCard = new Map(waiting
+    .filter(r => r.resumable && r.observed !== "restart-required" && r.resumeAction && catalogIds.has(r.resourceId))
+    .map(r => [r.resourceId, r]));
   const receipt = (id) => receipts.find((row) => row.resourceId === id);
   const local = row => localInstallation(row, snapshot.inventory, listing, receipt(row.resourceId));
   return h(
@@ -226,6 +230,7 @@ export function Catalog({ api, connection, actions }) {
       { className: "mp-cards" },
       rows.map((row) => {
         const installation = local(row);
+        const pending = onCard.get(row.resourceId);
         return h(
           "article",
           { key: row.resourceId, className: "mp-card mp-catalog-card" },
@@ -238,7 +243,9 @@ export function Catalog({ api, connection, actions }) {
           ),
           h("p", { className: "mp-description" }, row.definition.description),
           h("div", { className: "mp-meta" }, h("span", null, "v", row.packageVersion), h("span", null, "兼容 DSH ", row.definition.dshRange)),
-          h("p", { className: "mp-receipt" }, installation.label),
+          h("p", { className: "mp-receipt" }, pending
+            ? pending.resumeAction === "install" ? "上次安装未完成" : "上次更新未完成"
+            : installation.label),
           installation.hint && h("p", { className: "mp-receipt" }, installation.hint),
           h(
             "div",
@@ -247,6 +254,10 @@ export function Catalog({ api, connection, actions }) {
               position.current = null;
               setSelection({ resourceId: row.resourceId, versionId: row.versionId, selected: row.versionId });
             } }, "查看详情"),
+            pending && actions?.Continue && h(actions.Continue, {
+              key: pending.operationId, installation: pending, refresh,
+              label: pending.resumeAction === "install" ? "继续安装" : "继续更新",
+            }),
             actions?.install &&
               installation.canInstall &&
               h(
@@ -259,7 +270,7 @@ export function Catalog({ api, connection, actions }) {
       }),
     ),
     actions?.Continue &&
-      waiting.map((report) =>
+      waiting.filter(report => !onCard.has(report.resourceId)).map((report) =>
         h(
           "div",
           { key: report.resourceId, className: "mp-tools" },
