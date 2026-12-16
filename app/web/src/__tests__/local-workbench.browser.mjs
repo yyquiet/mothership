@@ -188,25 +188,29 @@ try {
   await click("在本机打开");
   await browser("tab", "t2");
   await wait("本机工作台夹具");
+  assert.equal((await browser("eval", "window.opener === null")).stdout.trim(), "true");
   await browser("tab", "t1");
-  await wait("该实例可能不在当前电脑，无法使用「在本机打开」，请使用普通「打开」。");
+  const warning = "该工作台可能不在当前电脑上，请使用「打开」进行远程访问。";
+  await wait(warning);
+  assert.equal((await browser("eval", `document.querySelectorAll('[aria-label="办公室 Mac"] .ant-alert button').length`)).stdout.trim(), "0");
   assert.deepEqual(handoffs, [localHost]);
   assert.deepEqual(calls, [direct]);
   assert(receipts.includes("GET") && receipts.at(-1) === "DELETE");
   for (const [width, height] of [[320, 640], [390, 844], [768, 1024], [1280, 720], [1440, 900]]) {
     await browser("set", "viewport", String(width), String(height));
     if (width === 320) {
-      await browser("focus", '[aria-label="办公室 Mac"] .ant-alert button.ant-btn-primary');
+      await browser("focus", openButton + ".ant-btn-primary");
       await waitForHint("文件和终端数据由平台中转");
     }
     assert.equal((await browser("eval", "document.documentElement.scrollWidth <= document.documentElement.clientWidth")).stdout.trim(), "true");
   }
-  await browser("click", '[aria-label="办公室 Mac"] .ant-alert button.ant-btn-primary');
+  await browser("click", openButton + ".ant-btn-primary");
   await browser("tab", "t3");
   await wait("原生工作台夹具");
   assert.deepEqual(calls, [direct, null]);
   await browser("tab", "t1");
   await browser("wait", "--fn", "!document.querySelector('.workbench-open .anticon-loading')");
+  assert(!(await browser("snapshot")).stdout.includes(warning));
   confirmation = "confirmed";
   await click("在本机打开");
   await browser("tab", "t4");
@@ -215,7 +219,7 @@ try {
   await browser("wait", "--fn", "!document.querySelector('.workbench-card .ant-btn-loading')");
   assert.equal(receipts.at(-1), "GET");
   assert.deepEqual(calls.splice(0), [direct, null, direct]);
-  assert(!(await browser("snapshot")).stdout.includes("该实例可能不在当前电脑"));
+  assert(!(await browser("snapshot")).stdout.includes(warning));
   console.log("PASS desktop and mobile direct launch, blocked popup, timeout cancellation, explicit relay and confirmation");
   if (http) await browser("eval", "Object.defineProperty(crypto, 'randomUUID', { value: undefined })");
   await click("原机恢复");

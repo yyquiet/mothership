@@ -265,13 +265,7 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
       {update.feedback}
       {canOpen && !canOpenLocal && localHint && <Typography.Text type="secondary">{localHint}</Typography.Text>}
       {cancelled && canOpenLocal && !openDisabled && <Alert type="warning"
-        title="该实例可能不在当前电脑，无法使用「在本机打开」，请使用普通「打开」。"
-        description={<Space size={8}>
-          <Tooltip title={relayHint} trigger={["hover", "focus"]}>
-            <Button type="primary" size="small" autoInsertSpace={false} onClick={() => void openDevice("relay")}>打开</Button>
-          </Tooltip>
-          <Button size="small" autoInsertSpace={false} onClick={() => setCancelled(false)}>关闭</Button>
-        </Space>}/>}
+        title="该工作台可能不在当前电脑上，请使用「打开」进行远程访问。"/>}
       {issue && !managing && <Alert type="error" title={issue}/>}
       {restarting && <Alert type="info" title="正在重启 DSH"/>}
       {result?.status === "expired" && <Alert type="warning" title="尚未确认重启结果，请查看设备当前状态。"/>}
