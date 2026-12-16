@@ -24,7 +24,7 @@ type Group = { key: string; title: string; icon?: string; order?: number };
 type Contribution = { key: string; label: string; icon: string; order?: number; group: NavigationGroup | null;
   area: ConsoleMode; scope: "platform" | "organization" | "personal"; resource?: ResourceType; view?: DynamicPage };
 /** Capabilities and catalog snapshots must belong to the same account and organization. */
-export type ConsoleAccess = { permissions: Permissions; knowledgeEnabled?: boolean; hasDirectory?: boolean;
+export type ConsoleAccess = { permissions: Permissions; knowledgeEnabled?: boolean; schedulerEnabled?: boolean; hasDirectory?: boolean;
   dynamic?: Map<Page, Contribution>; custom?: Map<NavigationGroup, Group>; aliases?: Map<Page, DynamicPage> };
 /** Layout and navigation choices are scoped to the authenticated account. */
 export type NavigationPreferences = {
@@ -129,6 +129,7 @@ export function resolveConsolePage(page: Page, access: ConsoleAccess): Page {
   const { actions } = entries[base];
   if (actions.length && !actions.some(key => !!access.permissions[key])) return "/workbench";
   if (page === "/" && access.permissions["workspace.read"] === "self") return "/workbench";
+  if (page === "/scheduler" && !access.schedulerEnabled) return "/workbench";
   if (page === "/enterprise-directories" && !access.hasDirectory) return "/workbench";
   if (page === "/extension-resources") {
     const types = [...access.dynamic ?? []].filter(([, entry]) => entry.resource);

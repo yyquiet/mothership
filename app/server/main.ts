@@ -2,7 +2,7 @@ import { createS3ObjectStore } from "@mothership/oss";
 import { createApp } from "./app";
 import { storageConfig } from "./config";
 import { openDatabase } from "./db/database";
-import { finishAppShutdown } from "./shutdown";
+import { finishAppShutdown, shutdownHandler } from "./shutdown";
 import { businessHost } from "./business-host";
 import { assembleBusiness } from "./business-plugins";
 
@@ -25,20 +25,9 @@ const stop = () =>
     () => objectStore?.close(),
     () => client.end(),
   ));
-// Enabled only for a supervised single-instance deployment. The browser never controls a shell.
-const restart =
-  process.env.MOTHERSHIP_MANAGED_RESTART === "true"
-    ? () => {
-        const timeout = setTimeout(() => process.exit(1), 30000);
-        void stop().then(
-          () => {
-            clearTimeout(timeout);
-            process.exit(0);
-          },
-          () => process.exit(1),
-        );
-      }
-    : undefined;
+const exit = shutdownHandler(stop);
+// 自动重启仅限外部监督的单实例部署。
+const restart = process.env.MOTHERSHIP_MANAGED_RESTART === "true" ? exit : undefined;
 try {
   const { workbench, webPort, resources } = await assembleBusiness(
     host,
@@ -58,8 +47,8 @@ try {
   tasks.push(() => server?.stop());
   host.start();
   console.info("Mothership listening on %s", app.server?.url);
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
+  process.once("SIGTERM", exit);
+  process.once("SIGINT", exit);
 } catch (error) {
   await stop();
   throw error;

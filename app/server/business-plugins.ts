@@ -36,6 +36,7 @@ import {
 } from "./config";
 import { createIdentityModule } from "@mothership/identity";
 
+import { createScheduler } from "@mothership/scheduler";
 import { createConsoleExtensions, modelInstallations } from "@mothership/console-extensions";
 import { createExtensionResourcesModule } from "@mothership/extension-resources";
 import type { ObjectStore } from "@mothership/oss";
@@ -326,6 +327,10 @@ export async function assembleBusiness(
       if (knowledgeSettings) life.every(10_000, () => value.reconcile());
     },
   );
+  const schedulerFlag = process.env.MOTHERSHIP_SCHEDULER_ENABLED ?? "true";
+  if (!["true", "false"].includes(schedulerFlag)) throw Error("MOTHERSHIP_SCHEDULER_ENABLED 必须为 true 或 false");
+  const enabled = schedulerFlag === "true";
+  const scheduler = createScheduler({ db, identity, origin: platformOrigin.origin, enabled });
   const extensions: ReturnType<typeof createConsoleExtensions> = await host.install(
     "console-extensions",
     ["identity", "models"],
@@ -343,7 +348,7 @@ export async function assembleBusiness(
           const modules = host.modules();
           if (!modules.has("local")) modules.set("local", false);
           return Array.from(modules, ([key, configured]) => ({
-            key, configured, conditional: ["local", "cloud", "knowledge-native"].includes(key),
+            key, configured, conditional: ["local", "cloud", "knowledge-native", "scheduler"].includes(key),
           }));
         },
         protocols: (id, connection) => extensionResources.protocols(id, connection),
@@ -355,6 +360,15 @@ export async function assembleBusiness(
       life.mount(value.plugin);
     },
   );
+  // 后装配、先关闭：扩展处理器退出后才能释放其 Cordis 上下文。
+  await host.install("scheduler", ["identity", "console-extensions"], () => enabled ? scheduler : null, async (value, life) => {
+    life.mount(scheduler.plugin);
+    if (!value) return;
+    life.close(value.close);
+    await value.start(await extensions.schedules());
+    life.every(1000, value.tick);
+    life.every(3_600_000, value.clean);
+  });
   const extensionResources: ReturnType<typeof createExtensionResourcesModule> = await host.install(
     "extension-resources",
     ["console-extensions"],

@@ -24,6 +24,7 @@ function Contributions({ item }: { item: Installation }) {
   if (!m) return null;
   const names = [
     m.directory && "企业目录",
+    m.schedules && `定时任务 · ${m.schedules.length}`,
     m.knowledgePolicy && "知识库权限",
     m.appearance && "控制台与 DSH 外观",
     ...m.resources.map((r) => r.title),
@@ -91,8 +92,8 @@ function rememberArchived(value: boolean) {
 }
 
 /** Review an immutable upload or a specific historical digest against the state the admin saw. */
-export function ConsoleExtensionsPage({ api, userId, models }: {
-  api: BrowserApi; userId: string; models?: (id: string) => React.ReactNode;
+export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
+  api: BrowserApi; userId: string; models?: (id: string) => React.ReactNode; openSchedules?: (installation: string) => void;
 }) {
   const permissions = usePermissions(),
     { message } = App.useApp();
@@ -376,7 +377,7 @@ export function ConsoleExtensionsPage({ api, userId, models }: {
           <Typography.Text type="secondary">宿主 SDK {data.sdkVersion}　·　企业扩展安装包为 ZIP，最大 64 MiB</Typography.Text>
         </>
       )}
-      {selected && <ExtensionDetails item={selected} models={models?.(selected.id)} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}
+      {selected && <ExtensionDetails item={selected} openSchedules={openSchedules} models={models?.(selected.id)} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}
       {uninstall && (
         <Uninstall
           item={uninstall}

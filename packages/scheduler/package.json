@@ -1,0 +1,15 @@
+{
+  "name": "@mothership/scheduler",
+  "type": "module",
+  "private": true,
+  "exports": { ".": "./src/index.ts", "./contracts": "./contracts.ts", "./web": "./web/index.tsx" },
+  "dependencies": {
+    "@mothership/authorization": "workspace:*",
+    "@mothership/ui": "workspace:*",
+    "croner": "11.1.0",
+    "drizzle-orm": "0.45.2",
+    "elysia": "1.4.28",
+    "zod": "4.6.7"
+  },
+  "peerDependencies": { "react": "^19", "antd": "^6", "@tanstack/react-query": "^5" }
+}
