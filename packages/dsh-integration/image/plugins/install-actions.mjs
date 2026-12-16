@@ -93,17 +93,20 @@ export function createInstallActions(connection, api) {
     }
   }
   const resume = ({ resourceId, operationId }, signal) => invoke("resume", { resourceId, operationId }, signal);
-  /** Reuse the saved operation after a member explicitly restarts the workspace. */
-  function Continue({ installation, refresh }) {
+  /** Resume the saved operation without creating another install or changing its target. */
+  function Continue({ installation, refresh, label }) {
     const [message, setMessage] = useState(""),
       [busy, setBusy] = useState(false),
-      [finished, setFinished] = useState(false);
+      [finished, setFinished] = useState(false),
+      [waitingRestart, setWaitingRestart] = useState(false);
+    const restart = waitingRestart || installation.observed === "restart-required" || installation.phase === "waiting-restart";
     async function check() {
       if (busy) return;
       setBusy(true);
       try {
         const row = await resume(installation);
         setMessage(resultText(row));
+        setWaitingRestart(row.phase === "waiting-restart");
         setFinished(row.phase !== "waiting-restart");
       } catch (error) {
         setMessage(installationError(error?.error) + " 核对工作台 · 操作编号 " + installation.operationId);
@@ -118,13 +121,13 @@ export function createInstallActions(connection, api) {
       message && h("p", { role: "status" }, message),
       h(
         Button,
-        { disabled: busy, onClick: finished ? refresh : check },
+        { primary: !!label, disabled: busy, onClick: finished ? refresh : check },
         finished
           ? "完成"
           : busy
             ? "正在核对…"
-            : installation.resumable && installation.observed !== "restart-required"
-              ? "核对上次操作"
+            : installation.resumable && !restart
+              ? label ?? "核对上次操作"
               : "核对重启结果",
       ),
     );

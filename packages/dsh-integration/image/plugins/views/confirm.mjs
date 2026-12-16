@@ -137,18 +137,20 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
     oldId && !versions && (!snapshot.installHistory || snapshot.installHistory.status === "loading"),
   );
   const pending = phase === "checking" || phase === "dispatch";
+  // A failed dispatch may have persisted a resumable checkpoint. Refresh it when leaving the dialog.
+  const dismiss = phase === "error" || phase === "complete" ? done : close;
   return h(
     Dialog,
     {
       title: oldId ? "确认更新插件" : "安装到当前工作台",
-      close,
+      close: dismiss,
       confirm: true,
       busy: pending,
       footer:
         phase === "complete"
           ? h(Button, { onClick: done, primary: true }, "完成")
           : [
-              h(Button, { key: "cancel", onClick: close, disabled: pending }, "取消"),
+              h(Button, { key: "cancel", onClick: dismiss, disabled: pending }, "取消"),
               h(
                 Button,
                 { key: "submit", onClick: commit, primary: true, disabled: pending || loadingHistory },

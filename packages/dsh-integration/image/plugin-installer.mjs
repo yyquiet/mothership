@@ -105,6 +105,17 @@ function archives(row) {
   return [row?.active, row?.target, row?.previous].filter(Boolean);
 }
 
+// The first checkpoint predates the download. Read the same saved intent as resume, never infer it from inventory.
+function pendingInstallAction(row) {
+  if (row.recovering || row.phase === "waiting-restart" || row.observed === "restart-required") return;
+  try {
+    const [mode] = JSON.parse(row.signature);
+    if (mode === "install") return row.previous ? "update" : "install";
+  } catch {
+    // An unreadable intent must not hide the other observations or offer a new install.
+  }
+}
+
 function output(row) {
   return {
     id: row.id,
@@ -895,6 +906,8 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
         if (name) await observe(row, pkg);
         const latest = await ledger.get(row.resourceId);
         if (latest?.id !== row.id || latest.generation !== row.generation) fail("busy");
+        const resumable = !!row.operationId &&
+          (!["done", "restored", "failed"].includes(row.phase) || row.reason === "runtime-unavailable");
         result.push({
           ...output(row),
           packageName: name,
@@ -903,9 +916,8 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           nativeIdentity: instance,
           runningVia: pkg?.runningVia ?? [],
           source: "host",
-          resumable:
-            !!row.operationId &&
-            (!["done", "restored", "failed"].includes(row.phase) || row.reason === "runtime-unavailable"),
+          resumable,
+          resumeAction: resumable ? pendingInstallAction(row) : undefined,
         });
       }
       if ((await scope()) !== workspaceId) fail("stale-operation");

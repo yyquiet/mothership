@@ -360,6 +360,21 @@ test("pending submissions freeze only the selected native name, including anothe
   expect(view(rows)).toContain("插件名称最多");
 });
 
+test.each([["install", "继续安装"], ["update", "继续更新"]])("a pending %s has one recovery button on its own card", (resumeAction, label) => {
+  const pending = { source: "host", resourceId, operationId: "saved", phase: "checking", observed: "missing", resumable: true, resumeAction };
+  const listing = { rows: [row], receipts: [pending] };
+  snapshot = { list: { status: "ready", data: listing }, inventory: { status: "ready", data: { listing, items: [] } } };
+  const { createInstallActions } = component("../install-actions");
+  const renderCard = () => render(Catalog, { api: {}, connection: {}, actions: createInstallActions({}, {}) });
+  const html = renderCard();
+  expect(html.split("</article>")[0]).toContain(">" + label + "</button>");
+  expect(html.split(label)).toHaveLength(2);
+  expect(html).not.toContain(">安装</button>");
+  pending.observed = "restart-required";
+  expect(renderCard()).toContain("核对重启结果");
+  expect(renderCard()).not.toContain(label);
+});
+
 test("the enterprise tab exposes a missing installation's original operation even with an empty directory", () => {
   const waiting = {
     resourceId,

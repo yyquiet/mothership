@@ -27,9 +27,12 @@ const row = {
   userEnabled: true,
   observed: "running",
 };
+if (testView === "interrupted") {
+  api.catalog = async () => [{ ...row, resourceId: location.hash.slice(1) }];
+}
 if (testView?.startsWith("history-")) {
   const current = { ...row, current: true, reason: "allowed" };
-  const delayed = ["history-slow", "history-stale"].includes(testView);
+  const delayed = testView === "history-slow";
   const fresh = testView !== "history-stale";
   const history = {
     resourceId: row.resourceId,
@@ -57,7 +60,7 @@ if (testView?.startsWith("history-")) {
     };
   }
   api.catalog = async () => (replaced ? [] : [current]);
-  api.installed = async () => [history];
+  actions.inventory = async () => [];
   api.version = async () => current;
   api.history = async () => [current];
   actions.observations = async (signal) => {
@@ -66,7 +69,7 @@ if (testView?.startsWith("history-")) {
       return new Promise((resolve) => {
         completePrevious = () => resolve([{ ...row, source: "host", resumable: true }]);
       });
-    if (!delayed) return [];
+    if (!delayed) return fresh ? [] : [history];
     return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
   };
   // Exercise the production request deadline without holding a Chromium worker for thirty seconds.

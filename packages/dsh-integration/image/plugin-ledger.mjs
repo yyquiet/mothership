@@ -66,7 +66,8 @@ async function atomic(dir, parent, name, bytes) {
     await handle.writeFile(bytes);
     await handle.sync();
     await rename(tmp, target);
-    await parent.sync();
+    // Windows cannot flush the read-only directory handle. The file itself is synced before rename.
+    if (process.platform !== "win32") await parent.sync();
   } finally {
     await handle.close();
     await unlink(tmp).catch((e) => {

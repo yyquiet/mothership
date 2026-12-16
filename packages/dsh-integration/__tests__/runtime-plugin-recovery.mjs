@@ -33,8 +33,8 @@ for (const allowOld of [true, false]) {
   await assert.rejects(f.service.install(candidate), /outcome-unknown/);
   assert.equal(f.source(), undefined);
   f.withdrawn = new Set([candidate.versionId, ...(allowOld ? [] : [old.versionId])]);
-  const host = f.reopen(),
-    calls = [],
+  let host = f.reopen();
+  const calls = [],
     diagnostics = [];
   let installFailure = "restore-failed";
   const server = Bun.serve({
@@ -51,6 +51,8 @@ for (const allowOld of [true, false]) {
       if (path !== "/rpc" || req.method !== "POST") return new Response(null, { status: 404 });
       const input = await req.json();
       try {
+        if (input.method === "inventory")
+          return Response.json({ ok: true, value: { ok: await host.inventory() } });
         if (input.method === "observations")
           return Response.json({ ok: true, value: { ok: await host.observations() } });
         if (["toggle", "install"].includes(input.method)) {
@@ -85,6 +87,21 @@ for (const allowOld of [true, false]) {
   assert.equal(!!f.source(), allowOld);
   console.log("PASS browser member recovery", saved.phase, "original operation", candidate.operationId);
   if (!allowOld) continue;
+  const fresh = await installerFixture(await mkdtemp(join(root, "interrupted-")), { packageName: "receipt-example" });
+  const install = fresh.publish();
+  fresh.beforeExact = () => { throw Object.assign(Error("temporary"), { status: 503 }); };
+  await assert.rejects(fresh.service.install(install), { code: "runtime-unavailable" });
+  host = fresh.reboot();
+  await cli("open", server.url.href + "?view=interrupted#" + fresh.resourceId);
+  await cli("wait", "--text", "继续安装");
+  await cli("find", "role", "button", "click", "--name", "继续安装", "--exact");
+  await cli("wait", "--fn", "Array.from(document.querySelectorAll('article button')).some(b => b.textContent === '完成')");
+  await cli("find", "role", "button", "click", "--name", "完成", "--exact");
+  await cli("wait", "--text", "已安装");
+  assert.deepEqual(calls.slice(1), [[fresh.resourceId, install.operationId]]);
+  assert.equal((await fresh.ledger.get(fresh.resourceId)).phase, "done");
+  console.log("PASS browser continued original install from its catalog card");
+
   for (const mode of ["history-slow", "history-stale", "history-missing", "history-denied"]) {
     await cli("open", server.url.href + "?view=" + mode);
     await cli("wait", "350");
@@ -94,9 +111,9 @@ for (const allowOld of [true, false]) {
       assert.match(page, /权限|授权|访问/);
     } else {
       assert.match(page, /验收插件/);
-      assert.match(page, /最近回报/);
-      assert.match(page, mode === "history-slow" ? /运行中/ : /平台策略未知/);
-      assert.doesNotMatch(page, /有新版本/);
+      // Only the native inventory establishes presence, even when a prior receipt exists.
+      assert.match(page, /未安装/);
+      assert.doesNotMatch(page, /有新版本|运行中|最近回报/);
       await cli("find", "role", "button", "click", "--name", "安装", "--exact");
       const dialog = (await cli("snapshot")).stdout;
       assert.match(dialog, /安装到当前工作台/);
