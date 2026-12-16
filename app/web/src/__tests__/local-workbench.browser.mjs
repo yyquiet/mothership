@@ -166,8 +166,17 @@ try {
   for (const name of ["办公室 Mac", "外出 Linux", "待修复 Windows"]) assert(visible.includes(`button "管理「${name}」"`));
   assert(!/button "(?:换机)?重新绑定|button "移除登记/.test(visible));
   assert.equal((await browser("eval", "getComputedStyle(document.querySelector('.workbench-grid')).gridTemplateColumns.split(' ').length > 1")).stdout.trim(), "true");
-  await browser("hover", '[aria-label="办公室 Mac"]');
   assert.equal(visible.match(/button "在本机打开"/g)?.length, 1);
+  const openButton = '[aria-label="办公室 Mac"] button.workbench-open';
+  const waitForHint = text => browser("wait", "--fn", `[...document.querySelectorAll('[role="tooltip"]')].some(hint => {
+    const bounds = hint.getBoundingClientRect();
+    return hint.textContent.includes(${JSON.stringify(text)}) && bounds.width > 0 &&
+      bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
+  })`);
+  await browser("hover", openButton + ".ant-btn-primary");
+  await waitForHint("文件和终端数据由平台中转");
+  await browser("hover", openButton + ":not(.ant-btn-primary)");
+  await waitForHint("仅限运行此工作台的电脑");
   assert.deepEqual(handoffs, []);
   assert.deepEqual(calls, []);
   await browser("eval", "window.savedOpen = window.open; window.open = () => null");
@@ -186,6 +195,10 @@ try {
   assert(receipts.includes("GET") && receipts.at(-1) === "DELETE");
   for (const [width, height] of [[320, 640], [390, 844], [768, 1024], [1280, 720], [1440, 900]]) {
     await browser("set", "viewport", String(width), String(height));
+    if (width === 320) {
+      await browser("focus", '[aria-label="办公室 Mac"] .ant-alert button.ant-btn-primary');
+      await waitForHint("文件和终端数据由平台中转");
+    }
     assert.equal((await browser("eval", "document.documentElement.scrollWidth <= document.documentElement.clientWidth")).stdout.trim(), "true");
   }
   await browser("click", '[aria-label="办公室 Mac"] .ant-alert button.ant-btn-primary');

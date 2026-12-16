@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Collapse, Descriptions, Modal, Space, Typography } from "antd";
+import { Alert, Button, Collapse, Descriptions, Modal, Space, Tooltip, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { WorkDrawer } from "@mothership/ui";
 import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
@@ -12,6 +12,9 @@ import { LocalWorkbenchSetup, osNames, WorkbenchCommandText, type SetupIntent } 
 import { WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
 
 import { catalogKey, newWorkbenchRequestId, postWorkbench, retryable, type Catalog, type useWorkbenchCatalog } from "./local-workbench-api";
+
+const relayHint = <>电脑和手机都能用。<br />文件和终端数据由平台中转。</>;
+const localOpenHint = <>仅限运行此工作台的电脑。<br />文件和终端数据在本机传输，<br />更省带宽，但仍需联网。</>;
 
 function readableStatus(item: LocalWorkbench): WorkbenchCardStatus {
   if (item.connectionState === "pending") return item.pairing?.status === "expired"
@@ -238,10 +241,14 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
   return <>
     <WorkbenchCard source="local" name={item.name} status={{ ...cardStatus,
       detail: `${osNames[item.targetOS]} · ${cardStatus.detail}${lastSeen}` }} actions={<>
-      {canOpen && <Button type="primary" className={canOpenLocal ? "workbench-open" : undefined} disabled={openDisabled || pending} loading={opening === "relay"}
-        onClick={() => void openDevice("relay")}>{canOpenLocal ? "打开" : "打开 DSH 工作台"}</Button>}
-      {canOpenLocal && <Button className="workbench-open" disabled={openDisabled || pending} loading={opening === "local"}
-        onClick={() => void openDevice("local")}>在本机打开</Button>}
+      {canOpen && <Tooltip title={relayHint} trigger={["hover", "focus"]}>
+        <Button type="primary" className={canOpenLocal ? "workbench-open" : undefined} disabled={openDisabled || pending} loading={opening === "relay"}
+          onClick={() => void openDevice("relay")}>{canOpenLocal ? "打开" : "打开 DSH 工作台"}</Button>
+      </Tooltip>}
+      {canOpenLocal && <Tooltip title={localOpenHint} trigger={["hover", "focus"]}>
+        <Button className="workbench-open" disabled={openDisabled || pending} loading={opening === "local"}
+          onClick={() => void openDevice("local")}>在本机打开</Button>
+      </Tooltip>}
       {update.hasUpdate && <Button disabled={pending || update.pending} onClick={update.confirm}>更新并重启</Button>}
       {update.canRecover && <Button type="primary" disabled={pending} loading={update.pending}
         onClick={() => { setOperation(undefined); setIssue(undefined); update.recover(); }}>重新检查并启动</Button>}
@@ -260,7 +267,9 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
       {cancelled && canOpenLocal && !openDisabled && <Alert type="warning"
         title="该实例可能不在当前电脑，无法使用「在本机打开」，请使用普通「打开」。"
         description={<Space size={8}>
-          <Button type="primary" size="small" autoInsertSpace={false} onClick={() => void openDevice("relay")}>打开</Button>
+          <Tooltip title={relayHint} trigger={["hover", "focus"]}>
+            <Button type="primary" size="small" autoInsertSpace={false} onClick={() => void openDevice("relay")}>打开</Button>
+          </Tooltip>
           <Button size="small" autoInsertSpace={false} onClick={() => setCancelled(false)}>关闭</Button>
         </Space>}/>}
       {issue && !managing && <Alert type="error" title={issue}/>}
