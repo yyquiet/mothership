@@ -1,4 +1,5 @@
 import { installerFixture } from "./installer-fixture.mjs";
+import { createLedger } from "../image/plugin-ledger.mjs";
 import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile, link } from "node:fs/promises";
@@ -16,6 +17,26 @@ async function fixture(options = {}) {
   if (!options.root) dirs.push(root);
   return installerFixture(root, options);
 }
+
+test("the default plugin ledger follows the launcher's DSH home and keeps the cloud fallback", async () => {
+  const home = await mkdtemp(join(tmpdir(), "Local Workbench "));
+  dirs.push(home);
+  const previous = process.env.DSH_HOME;
+  let ledger;
+  try {
+    process.env.DSH_HOME = home;
+    ledger = createLedger();
+    delete process.env.DSH_HOME;
+    expect(createLedger().home).toBe("/data/home");
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previous;
+  }
+  expect(ledger.home).toBe(home);
+  const bytes = Buffer.from("local plugin");
+  const id = await ledger.archive(bytes, digest(bytes));
+  expect(await readFile(join(home, "mothership", "plugins", id + ".tgz"))).toEqual(bytes);
+});
 
 test("native inventory recognizes local packages without consulting enterprise records", async () => {
   const f = await fixture();
