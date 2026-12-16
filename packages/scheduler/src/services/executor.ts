@@ -1,5 +1,5 @@
 import type { Run, Source, Trigger } from "../../contracts";
-import type { Repository } from "../repositories/schedules";
+import type { Reinstall, Repository } from "../repositories/schedules";
 
 export interface Execution {
   runId: string;
@@ -13,7 +13,7 @@ export interface Provider {
   ownerId: string;
   owner: string;
   version: string;
-  reinstall?: string | null;
+  reinstall?: Reinstall | null;
   tasks: {
     key: string; title: string; cron: string; enabled?: boolean; timeoutSeconds?: number;
     execute(context: Execution): Promise<void> | void;

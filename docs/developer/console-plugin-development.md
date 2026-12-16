@@ -59,6 +59,7 @@ export function activate() {
 ```
 
 - `cron` 为五段数字表达式（分、时、日、月、周），北京时间，最小间隔一分钟。默认启用，超时默认 600 秒，允许 1–3600 秒。稳定键在同一安装内唯一，改名不改键。管理员覆盖优先，未覆盖的字段随版本更新。
+- 卸载后重新安装时，重装包声明的所有任务均暂停自动调度，包括新任务。后续普通升级首次新增的任务仍按清单默认值生效。
 - 任务上下文含 `installationId`、`scheduleKey`、`runId`、`trigger`（`scheduled` 或 `manual`）、`scheduledAt` 和 `signal`，没有 `actor` 和业务输入。`config.read()` 只读，`secrets.get()` 只提供本包声明的秘密字段。声明 `models` 后使用与 POST 相同的受控模型和预算。计划不是用户授权，不能代替用户执行个人操作。
 - 必须等待所有异步工作完成，把 `signal` 传给外部调用，循环中检查取消。不要私建计时器，不返回业务数据；已发生的写入不回滚。不同任务可能并行，按业务键保证幂等。不要依赖补跑。调度关闭时普通操作仍可使用。
 - 内置模块通过公开入口提供 `@mothership/scheduler` 的 `Provider`，`source` 取 `builtin`，`ownerId` 取稳定模块键，`owner` 和 `version` 用于展示。由应用在装配时将来源一起传给 `start`。不可停用的系统维护仍用宿主生命周期。

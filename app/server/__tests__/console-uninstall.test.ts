@@ -113,7 +113,7 @@ test.skipIf(!url)(
       }
       await scheduler.start(providers);
       const app = createApp(extensions.plugin, scheduler.plugin);
-      return { ...extensions, app, async close() { await scheduler.close(); await extensions.close(); } };
+      return { ...extensions, app, tick: scheduler.tick, async close() { await scheduler.close(); await extensions.close(); } };
     }
     let host = await boot();
     await using finish = { [Symbol.asyncDispose]: () => host.close() };
@@ -184,6 +184,7 @@ test.skipIf(!url)(
     permissions["scheduler.read"] = "all";
     const plans = async () => (await call(tasks)).data.tasks;
     const [job] = await plans();
+    expect(job).toMatchObject({ enabled: true, overrides: { enabled: null } });
     const taskPath = tasks + "/" + job.id;
     const override = { revision: job.revision, enabled: true, cron: "0 6 * * *", timeoutSeconds: null };
     expect((await call(taskPath, "PUT", override)).status).toBe(403);
@@ -312,6 +313,25 @@ test.skipIf(!url)(
     expect((await upload(v2, 5)).status).toBe(200);
     expect(objects.get(objectKey)).toEqual(v2);
 
+    // 卸载后直接重装新版：确认时看到的旧任务和首次出现的任务都不能自动运行。
+    expect((await select(5, null)).status).toBe(200);
+    await restart();
+    expect((await uninstall(6)).status).toBe(200);
+    const reinstalled = { ...v3, schedules: [...manifest.schedules,
+      { key: "new-at-reinstall", title: "重装新增", cron: "* * * * *", enabled: true }] };
+    const reinstalledCode = code.replace("schedules: {", 'schedules: {"new-at-reinstall"(){},');
+    const bundle = pack(reinstalled, reinstalledCode, web);
+    expect(await list()).toMatchObject({ uninstalled: true });
+    expect((await upload(bundle, 7, true)).data.manifest.schedules).toMatchObject(reinstalled.schedules);
+    expect((await upload(bundle, 7)).status).toBe(200);
+    await restart();
+    expect(await plans()).toMatchObject([
+      { id: job.id, enabled: false, next: null },
+      { key: "new-at-reinstall", defaults: { enabled: true }, enabled: false, overrides: { enabled: false }, next: null },
+    ]);
+    await host.tick(Date.now() + 60_000);
+    expect((await call("/api/scheduler/runs")).data).toHaveLength(1);
+
     // A conflict introduced after preview must also be rejected at confirmation and rollback.
     const a = grouped("first-owner", "业务");
     const b = grouped("other-owner", "工具");
@@ -325,16 +345,33 @@ test.skipIf(!url)(
     expect((await upload(b, 0)).status).toBe(200);
 
     // 重装事件仍存在，后续版本首次注册的新键不能继承旧键的暂停覆盖。
-    const expanded = pack({ ...v3, schedules: [...manifest.schedules,
+    const expanded = pack({ ...reinstalled, version: "4.0.0", schedules: [...reinstalled.schedules,
       { key: "added", title: "新任务", cron: "0 3 * * *" },
       { key: "optional", title: "可选任务", cron: "0 4 * * *", enabled: false }] },
-      code.replace("schedules: {", "schedules: {added(){},optional(){},"), web);
-    expect((await upload(expanded, 5)).status).toBe(200);
+      reinstalledCode.replace("schedules: {", "schedules: {added(){},optional(){},"), web);
+    expect((await upload(expanded, 8)).status).toBe(200);
     await restart();
     const afterUpgrade = await plans();
-    expect(afterUpgrade).toMatchObject([{ key: "check", enabled: true }, { key: "added", enabled: true, overrides: { enabled: null } },
-      { key: "optional", enabled: false, overrides: { enabled: null } }]);
+    expect(afterUpgrade).toMatchObject([{ key: "check", enabled: false }, { key: "new-at-reinstall", enabled: false },
+      { key: "added", enabled: true, overrides: { enabled: null } }, { key: "optional", enabled: false, overrides: { enabled: null } }]);
     expect((await call(base + "/first-owner/selection", "PUT", { revision: 2, digest: prior })).status).toBe(409);
+
+    // 重装和升级之间未重启时，两批新任务会同时首次入库，但只有重装包中的任务应暂停。
+    expect((await select(9, null)).status).toBe(200);
+    await restart();
+    expect((await uninstall(10)).status).toBe(200);
+    const pending = { ...manifest, version: "5.0.0", schedules: [...manifest.schedules,
+      { key: "pending", title: "待生效的重装任务", cron: "0 3 * * *" }] };
+    const pendingCode = code.replace("schedules: {", "schedules: {pending(){},");
+    expect((await upload(pack(pending, pendingCode, web), 11)).status).toBe(200);
+    const next = pack({ ...pending, version: "6.0.0", schedules: [...pending.schedules,
+      { key: "later", title: "后续升级任务", cron: "0 4 * * *" }] },
+      pendingCode.replace("schedules: {", "schedules: {later(){},"), web);
+    expect((await upload(next, 12)).status).toBe(200);
+    await restart();
+    expect(await plans()).toMatchObject([
+      { key: "check", enabled: false }, { key: "pending", enabled: false, next: null }, { key: "later", enabled: true },
+    ]);
   },
   15000,
 );

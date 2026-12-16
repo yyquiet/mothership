@@ -4,6 +4,8 @@ import { run, schedule } from "../../db/schema";
 import type { Overrides, Run, Source, Status } from "../../contracts";
 
 export type Settings = typeof schedule.$inferSelect;
+/** 重装事件标识和当次确认包中的任务键，不包含后续升级新增的任务。 */
+export type Reinstall = { id: string; taskKeys: readonly string[] };
 export type HistoryQuery = {
   taskId?: string; ownerId?: string; source?: Source; status?: Status; page: number; pageSize: number;
 };
@@ -24,10 +26,13 @@ export function schedules(db: PostgresJsDatabase) {
       await db.delete(run).where(lt(run.finishedAt, new Date(now - 30 * 86400000).toISOString()));
     },
     // 一个来源一次登记。每次启动都换修订，防止旧弹窗在同键换版后执行新处理器。
-    async register(source: Source, ownerId: string, keys: string[], reinstall: string | null) {
+    async register(source: Source, ownerId: string, keys: string[], event: Reinstall | null) {
+      const reinstall = event?.id ?? null;
       const changed = sql`${schedule.reinstall} is distinct from excluded.reinstall`;
-      // 只在同键历史任务跨重装时暂停；首次出现的键仍跟随当前清单。
-      const rows = await db.insert(schedule).values(keys.map(key => ({ source, ownerId, key, reinstall })))
+      // 新键只有在重装包中才暂停。已有任务只在跨重装时重置，普通重启保留管理员的选择。
+      const rows = await db.insert(schedule).values(keys.map(key => ({
+        source, ownerId, key, reinstall, enabled: event?.taskKeys.includes(key) ? false : null,
+      })))
         .onConflictDoUpdate({ target: [schedule.source, schedule.ownerId, schedule.key], set: {
           reinstall, revision: sql`${schedule.revision} + 1`,
           enabled: sql`case when ${changed} then false else ${schedule.enabled} end`,

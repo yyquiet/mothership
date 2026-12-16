@@ -123,10 +123,12 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
   return {
     all,
     async latestReinstall(id: string) {
-      const [event] = await db.select({ id: extensionEvent.id }).from(extensionEvent)
+      // 重装和下一次升级可能在同一次重启前确认，不能用当前运行包推断重装时的任务范围。
+      const [event] = await db.select({ id: extensionEvent.id, manifest: artifact.manifest }).from(extensionEvent)
+        .innerJoin(artifact, eq(artifact.digest, extensionEvent.digest))
         .where(and(eq(extensionEvent.installationId, id), eq(extensionEvent.action, "reinstall")))
         .orderBy(desc(extensionEvent.at)).limit(1);
-      return event?.id ?? null;
+      return event ? { id: event.id, taskKeys: event.manifest.schedules?.map(task => task.key) ?? [] } : null;
     },
     async active(id: string, generation: string) {
       const [row] = await db.select({ id: installation.id }).from(installation).where(and(
