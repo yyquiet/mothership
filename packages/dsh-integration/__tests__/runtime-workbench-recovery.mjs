@@ -25,6 +25,7 @@ const enterprise = { name: "协作工作台".repeat(8), title: "协作中心", p
 let brand = enterprise;
 const consoleServer = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const url = new URL(request.url), path = url.pathname;
+  if (path === "/api/console-extensions/catalog") return workbenchReply([]);
   if (path === "/api/console-extensions/appearance") return workbenchReply(brand);
   if (path === "/api/me") return workbenchReply(actor);
   if (path === "/api/account-sessions") return workbenchReply([]);
@@ -49,10 +50,15 @@ async function until(check, description, limit = 45000) {
   throw Error("Missing " + description);
 }
 async function nativeReady() {
-  const text = await evaluate("document.body.innerText");
-  if (text.includes("预览版说明")) { await browser("find", "role", "button", "click", "--name", "继续", "--exact"); return false; }
-  if (text.includes("添加一个 API Key")) { await browser("find", "role", "button", "click", "--name", "稍后配置", "--exact"); return false; }
-  return evaluate('!!document.querySelector(".ms-dsh-recovery[hidden]")');
+  return evaluate(`(() => {
+    // The previous onboarding dialog can remain visible and disabled while the next one opens.
+    for (const [prompt, label] of [["预览版说明", "继续"], ["添加一个 API Key", "稍后配置"]]) {
+      if (!document.body.innerText.includes(prompt)) continue;
+      [...document.querySelectorAll("button:enabled")].find(button => button.innerText.trim() === label)?.click();
+      return false;
+    }
+    return !!document.querySelector(".ms-dsh-recovery[hidden]");
+  })()`);
 }
 try {
   await run("docker", ["run", "-d", "--rm", "--name", container, "-p", "127.0.0.1::3091",
@@ -115,7 +121,10 @@ try {
   await browser("tab", "t1");
   assert.equal((await browser("get", "url")).stdout.trim(), consoleServer.url.origin + "/workbench");
   await browser("tab", "t2");
-  const openAccount = () => browser("find", "role", "button", "click", "--name", "恢复测试成员，账号菜单", "--exact");
+  const openAccount = async () => {
+    await until(nativeReady, "onboarding settled after focus");
+    return browser("find", "role", "button", "click", "--name", "恢复测试成员，账号菜单", "--exact");
+  };
   await openAccount();
   await browser("click", ".ms-dsh-account-menu:popover-open a");
   await browser("tab", "t3");

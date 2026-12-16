@@ -37,7 +37,7 @@ async function fixture() {
 
 test("runtime paths cannot shadow the fixed launcher or collide after extraction", () => {
   const valid = sources.map(path => [path, ""]);
-  for (const path of ["src/cli.mjs", "managed/../escape", "managed/CON.txt", "managed/file:stream", "managed/dir\\file",
+  for (const path of ["src/cli.mjs", "src/supervisor/direct.mjs", "managed/../escape", "managed/CON.txt", "managed/file:stream", "managed/dir\\file",
     "managed/pkg/node_modules/ws/index.js", "managed/pkg/X", "managed/pkg/x/other", "managed/PKG/other"])
     expect(() => checkFiles([...valid, ["managed/pkg/x", ""], [path, ""]])).toThrow();
 });
@@ -137,3 +137,74 @@ test("published archives support authenticated upgrades, offline recovery, isola
     await f.close();
   }
 }, 20_000);
+
+for (const signed of [false, true]) test((signed ? "signed" : "unsigned") +
+  " runtime publishes only its verified native target and renews it across IPC", async () => {
+  const f = await fixture();
+  let platform;
+  try {
+    const { assets } = await f.build("target", signed ? 1 : undefined);
+    const launcher = join(f.root, "launcher");
+    await mkdir(launcher);
+    await run("tar", ["-xzf", join(assets, "launcher.tar.gz"), "-C", launcher]);
+    // The IPC path does not use a data socket or require an npm installation.
+    const ws = join(launcher, "node_modules", "ws");
+    await mkdir(ws, { recursive: true });
+    await writeFile(join(ws, "index.js"), "exports.WebSocket = class {};");
+    const args = [fileURLToPath(new URL("./runtime-target.mjs", import.meta.url)), launcher];
+    if (signed) {
+      // Native authentication succeeds, but the expected extension does not activate.
+      await mkdir(join(f.managed, "appearance"));
+      await writeFile(join(f.managed, "appearance/host.mjs"), "export default {};");
+      const next = await f.build("broken", 2);
+      const bytes = await readFile(join(next.assets, "runtime.json.gz"));
+      platform = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(bytes) });
+      args.push(platform.url.origin, JSON.stringify(next.manifest.runtime));
+    }
+    await run("node", args, { env: { ...process.env, MOTHERSHIP_TEST_DSH_COOKIE_SECONDS: "1" }, timeout: 15_000 });
+  } finally {
+    await platform?.stop(true);
+    await f.close();
+  }
+}, 20_000);
+
+test("legacy and invalid IPC targets stay relay-only and stopping children cannot restore a target", async () => {
+  const f = await fixture();
+  try {
+    const { assets } = await f.build("legacy");
+    const launcher = join(f.root, "launcher");
+    await mkdir(launcher);
+    await run("tar", ["-xzf", join(assets, "launcher.tar.gz"), "-C", launcher]);
+    await writeFile(join(launcher, "src/supervisor/runtime.mjs"), `
+      process.on("message", message => {
+        const origin = "http://127.0.0.1:12345", cookie = "dsh-auth-test=abc";
+        const send = target => process.send({ state: "ready", directApi: 1, target });
+        if (message.type === "start") process.send({ state: "ready" });
+        if (message.type === "reset") {
+          send({ origin: "https://example.org", cookie });
+          send({ origin: "http://127.0.0.1:65536", cookie });
+          send({ origin, cookie: "dsh-auth-x=a; other=1" });
+          send({ origin, cookie });
+        }
+        if (message.type === "stop") {
+          send({ origin, cookie: "dsh-auth-stale=late" });
+          process.disconnect();
+        }
+      });
+    `);
+    const { createSupervisorRuntime } = await import(pathToFileURL(join(launcher, "src/supervisor/runtime-process.mjs")).href);
+    const observed = [];
+    const runtime = await createSupervisorRuntime({ path: f.root, identity: {}, signal: AbortSignal.timeout(3000),
+      changed() { if (runtime.target()) observed.push(runtime.target().cookie); },
+    });
+    try {
+      await runtime.start();
+      expect(runtime.state()).toBe("ready");
+      expect(runtime.target()).toBeUndefined();
+      runtime.reset();
+      for (let i = 0; i < 100 && !runtime.target(); i++) await Bun.sleep(10);
+    } finally { await runtime.stop(); }
+    expect(runtime.target()).toBeUndefined();
+    expect(observed).toEqual(["dsh-auth-test=abc"]);
+  } finally { await f.close(); }
+});

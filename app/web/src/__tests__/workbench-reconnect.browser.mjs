@@ -17,12 +17,13 @@ async function reference(role, label) {
 }
 const context = { workspaceId: crypto.randomUUID(), organizationId: crypto.randomUUID(), userId: crypto.randomUUID() };
 const other = crypto.randomUUID();
-const account = id => ({ userId: id, name: id === context.userId ? "原账号" : "其他账号", email: id + "@example.test", platformAdmin: false });
+const account = id => ({ userId: id, name: id === context.userId ? "原账号" : "其他账号", email: id + "@example.test", platformAdmin: false, platformRoles: [], permissions: {} });
 let active = other, signedIn = true;
 let launchAttempts = 0, starts = 0, stopped = false;
 const calls = [];
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
+  if (path === "/api/console-extensions/catalog") return success([]);
   if (path === "/api/me") return signedIn ? success(account(active)) : failure(401, "UNAUTHENTICATED", "Sign in required");
   if (path === "/api/account-sessions") return success(signedIn ? [context.userId, other].map(id => ({ ...account(id), id })) : []);
   if (path === "/api/auth/sign-in/email") { signedIn = true; active = context.userId; return Response.json({ ok: true }); }
@@ -51,7 +52,7 @@ try {
   await browser("wait", "--text", "请切换回原工作台账号");
   assert.equal(calls.length, 0);
   await browser("find", "role", "button", "click", "--name", "账号与切换", "--exact");
-  await browser("wait", "--text", account(context.userId).email);
+  await browser("wait", ".ant-dropdown:not(.ant-dropdown-hidden):not(.ant-slide-up):not(.ant-slide-down) .account-option");
   const menu = (await browser("snapshot", "-i")).stdout;
   const original = menu.match(/menuitem "原账号[^\n]*\[ref=(e\d+)\]/);
   assert(original, menu);

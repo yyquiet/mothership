@@ -10,7 +10,7 @@ export type PairingPurpose = z.infer<typeof pairingPurpose>;
 export const generation = z.number().int().min(0).max(2147483647);
 export const dshState = z.enum(["starting", "ready", "failed"]);
 export type DshState = z.infer<typeof dshState>;
-export type WorkbenchAction = "open" | "start" | "pair" | "resume" | "rebind" | "restart" | "update" | "remove";
+export type WorkbenchAction = "open" | "openLocal" | "start" | "pair" | "resume" | "rebind" | "restart" | "update" | "remove";
 
 /** Safe enrollment view. The raw code is only returned once in PairingIssuance. */
 export type WorkbenchPairing = {
@@ -20,6 +20,7 @@ export type WorkbenchPairing = {
 export type LocalWorkbench = {
   id: string; name: string; source: "local"; targetOS: TargetOS; bindingGeneration: number;
   connectionState: "pending" | "offline" | "online"; dshState: DshState | "unknown";
+  localOpenUnavailable?: "launcher" | "runtime" | "unavailable";
   lastSeenAt: string | null; pairing: WorkbenchPairing | null; allowedActions: WorkbenchAction[];
 };
 export type CloudWorkbench = { id: string; name: string; source: "cloud"; cloud: Workspace; allowedActions: WorkbenchAction[] };

@@ -16,7 +16,7 @@ export interface LocalBinding {
 
 /** Domain-owned reasons, normalized to upper snake case at the HTTP boundary. */
 export const workbenchErrorCodes = [
-  "ACCESS_REVOKED", "DEVICE_OFFLINE", "DSH_FAILED", "DSH_STARTING",
+  "ACCESS_REVOKED", "LOCAL_OPEN_UNAVAILABLE", "DEVICE_OFFLINE", "DSH_FAILED", "DSH_STARTING",
   "DSH_STATE", "GENERATION_CHANGED", "INVALID_ORIGIN", "INVALID_PROOF",
   "PAIRING_CONSUMED", "PAIRING_EXPIRED", "PAIRING_REQUIRED", "PAIRING_STATE",
   "PAIRING_SUPERSEDED", "REDEMPTION_NOT_FOUND", "RESOURCE_REVOKED", "SOURCE_MISMATCH",
@@ -28,6 +28,8 @@ export interface ActiveDevice extends LocalBinding {
   dshState: DshState | "unknown";
   runtimeApi?: 1;
   runtimeSigned?: boolean;
+  /** Present after the fixed launcher negotiates direct access. Only a compatible live runtime supplies a port. */
+  direct?: { port?: number; unavailable?: boolean };
   signal: AbortSignal;
   send(frame: string): void;
 }

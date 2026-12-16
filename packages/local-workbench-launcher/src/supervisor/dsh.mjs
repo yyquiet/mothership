@@ -64,7 +64,8 @@ export function runDsh({ path, projectDirectory, entry, overlay, environment, no
           const fresh = await exchange(origin, token, AbortSignal.any([signal, AbortSignal.timeout(3000)]));
           signal.throwIfAborted();
           target = { origin, cookie: fresh.cookie };
-          if (state !== "ready") report("ready");
+          // The supervisor also needs a replacement cookie when readiness itself is unchanged.
+          report("ready");
           session = fresh;
           break;
         } catch {

@@ -9,11 +9,22 @@ import { localUpdates } from "./updates.mjs";
 
 const launcher = fileURLToPath(new URL("../../", import.meta.url));
 
+// A legacy or incompatible runtime can still serve relay traffic.
+function nativeTarget(message) {
+  if (message.directApi !== 1 || message.state !== "ready") return;
+  const { origin, cookie } = message.target ?? {};
+  const port = typeof origin === "string" && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(origin)?.[1];
+  if (!port || Number(port) > 65535 || typeof cookie !== "string" || cookie.length > 4096 ||
+      !/^dsh-auth-[\w-]+=[\w.\-=]+$/.test(cookie)) return;
+  return { origin, cookie };
+}
+
 /** Run each candidate in a separate process. A module-load failure cannot take down the update channel. */
 function runtimeProcess(directory, configuration, signal, changed) {
   const exited = Promise.withResolvers();
   let child;
   let ready = false;
+  let target;
   let stopping;
   function send(message) {
     if (child?.connected) child.send(message, error => { if (error) child?.kill(); });
@@ -21,6 +32,8 @@ function runtimeProcess(directory, configuration, signal, changed) {
   async function stop() {
     if (!child) return;
     ready = false;
+    target = undefined;
+    changed();
     send({ type: "stop" });
     const done = async ms => Promise.race([exited.promise.then(() => true), sleep(ms, false, { ref: false })]);
     if (!await done(6000)) {
@@ -39,31 +52,41 @@ function runtimeProcess(directory, configuration, signal, changed) {
     });
     const finished = () => {
       ready = false;
+      target = undefined;
       child = undefined;
       exited.resolve();
       fail();
       changed();
     };
     child.once("exit", finished);
+    child.once("disconnect", () => {
+      // An orphan can take time to stop its native process after the IPC pipe closes.
+      if (!ready) return;
+      ready = false;
+      target = undefined;
+      changed();
+    });
     child.on("error", () => {
       if (!child?.pid) finished();
       else fail();
     });
     child.on("message", message => {
-      if (stopping || !child) return;
+      if (stopping || !child?.connected || signal.aborted) return;
       ready = message?.state === "ready";
+      target = ready ? nativeTarget(message) : undefined;
       if (ready) startup.resolve();
       if (message?.state === "failed") fail();
       changed();
     });
     deadline.addEventListener("abort", fail, { once: true });
     try {
-      send({ type: "start", ...configuration });
+      send({ type: "start", directApi: 1, ...configuration });
       await startup.promise;
       signal.throwIfAborted();
     } finally { deadline.removeEventListener("abort", fail); }
   }
   return { directory, start, stop: close, exited: exited.promise, live: () => ready,
+    target: () => target,
     open: message => { if (ready) send(message); },
     cancel: channelId => send({ type: "cancel", channelId }), reset: () => send({ type: "reset" }),
   };
@@ -90,6 +113,7 @@ function fixedRuntime(prepare, changed) {
   }
   return {
     start, state, restart: start, async stop() { closed = true; await active?.stop(); },
+    target: () => !starting && !closed ? active?.target() : undefined,
     open: message => active?.open(message), cancel: id => active?.cancel(id), reset: () => active?.reset(),
     async command(action) {
       if (action === "diagnostic") return { status: 200, body: { dsh: state(), runtimeUpdate: null } };

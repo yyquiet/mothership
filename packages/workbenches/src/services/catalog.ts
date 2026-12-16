@@ -20,7 +20,8 @@ export interface WorkbenchesDependencies {
   };
   runtimeRelease?: LocalRuntimeRelease;
   updateLocal?: (request: Request, target: LocalBinding, anchor: WorkbenchLoginAnchor) => Promise<Response>;
-  connectLocal?: (request: Request, target: LocalBinding, returnTo?: string) => Promise<Response>;
+  connectLocal?: (request: Request, target: LocalBinding, returnTo?: string, mode?: "local" | "relay") => Promise<Response>;
+  localHandoff?: (target: LocalBinding, login: WorkbenchLoginAnchor, operationId: string, cancel: boolean) => Response;
 }
 
 function cloudView(workspace: Workspace): CloudWorkbench {
@@ -74,11 +75,19 @@ export function createCatalog(deps: WorkbenchesDependencies, binding: ReturnType
     bindingCurrent: binding.bindingCurrent,
     lockLocalTarget: binding.lockLocalTarget,
     authorizeRuntime: binding.authorizeRuntime,
-    async connect(request: Request, actor: Actor, owner: Owner, id: string, input: { expectedOriginId?: string; returnTo?: string }) {
+    async localHandoff(session: MemberSession, id: string, operationId: string, cancel: boolean) {
+      const target = await binding.activeBinding(await binding.getOwned(deps.db, session.owner, id));
+      if (!target || target.userId !== session.actor.userId || !deps.localHandoff) throw new WorkbenchError(404, "NOT_FOUND");
+      return deps.localHandoff(target, session.anchor, operationId, cancel);
+    },
+    async connect(request: Request, actor: Actor, owner: Owner, id: string, input: {
+      expectedOriginId?: string; returnTo?: string; mode?: "local" | "relay"; expectedGeneration?: number;
+    }) {
       const row = await repo.find(id, owner);
       if (!row) {
         const cloud = await deps.cloud?.get(actor, owner.organizationId);
         if (cloud?.id !== id || !deps.cloud) throw new WorkbenchError(404, "NOT_FOUND");
+        if (input.mode === "local") throw new WorkbenchError(409, "SOURCE_MISMATCH");
         if (input.expectedOriginId) throw new WorkbenchError(409, "GENERATION_CHANGED");
         const response = await deps.cloud.connect(request, owner.organizationId, id, input.returnTo);
         response.headers.set("Cache-Control", "no-store");
@@ -88,11 +97,15 @@ export function createCatalog(deps: WorkbenchesDependencies, binding: ReturnType
       const target = await binding.activeBinding(row);
       if (!target && !row.bindingGeneration) throw new WorkbenchError(409, "PAIRING_REQUIRED", "请先配对设备");
       if (!target || (input.expectedOriginId && target.originId !== input.expectedOriginId)) throw new WorkbenchError(409, "GENERATION_CHANGED");
+      if (input.mode === "local" && input.expectedGeneration !== target.bindingGeneration)
+        throw new WorkbenchError(409, "GENERATION_CHANGED", "工作台已换绑，请重新确认设备");
       const device = connections.current(id);
       if (!device || device.credentialEpoch !== target.credentialEpoch || !deps.connectLocal) throw new WorkbenchError(503, "DEVICE_OFFLINE", "设备未连接");
       if (device.dshState === "failed") throw new WorkbenchError(503, "DSH_FAILED", "设备上的 DSH 启动失败");
       if (device.dshState !== "ready") throw new WorkbenchError(425, "DSH_STARTING", "设备正在准备 DSH");
-      return deps.connectLocal(request, target, input.returnTo);
+      if (input.mode === "local" && !device.direct?.port)
+        throw new WorkbenchError(409, "LOCAL_OPEN_UNAVAILABLE", "当前版本无法在本机打开，请更新启动器和运行包");
+      return deps.connectLocal(request, target, input.returnTo, input.mode);
     },
   };
 }

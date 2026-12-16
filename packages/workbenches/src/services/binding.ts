@@ -62,12 +62,19 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
     const current = connections.current(row.id);
     const device = current?.credentialEpoch === row.credentialEpoch ? current : null;
     const state = device?.dshState ?? "unknown";
+    let localOpenUnavailable: LocalWorkbench["localOpenUnavailable"];
+    if (state === "ready" && !device?.direct?.port) {
+      if (!device?.direct) localOpenUnavailable = "launcher";
+      else localOpenUnavailable = device.direct.unavailable ? "unavailable" : "runtime";
+    }
     return {
       id: row.id, name: row.name, source: "local", targetOS: row.boundOS ?? row.targetOS, bindingGeneration: row.bindingGeneration,
       connectionState: pending ? "pending" : device ? "online" : "offline", dshState: state,
       lastSeenAt: row.lastSeenAt?.toISOString() ?? null, pairing: challenger ? pairingView(challenger) : null,
+      ...(localOpenUnavailable && { localOpenUnavailable }),
       allowedActions: ["remove", pending ? "pair" : "rebind", ...(!pending && !device ? ["resume" as const] : []),
         ...(runtimeEnabled && device?.runtimeApi === 1 && device.runtimeSigned !== false ? ["update" as const] : []),
+        ...(state === "ready" && device?.direct?.port ? ["openLocal" as const] : []),
         ...(state === "ready" ? ["open" as const] : state === "failed" ? ["restart" as const] : [])],
     };
   }
@@ -153,11 +160,11 @@ export function createBindingService(db: PostgresJsDatabase, identity: Identity,
       return lockBinding(tx, binding);
     },
     /** Hold the exact login and enrollment through the synchronous socket send, never through a device round trip. */
-    async authorizeRuntime(binding: LocalBinding, anchor: WorkbenchLoginAnchor, dispatch?: () => void) {
+    async authorizeRuntime(binding: LocalBinding, anchor: WorkbenchLoginAnchor, dispatch?: (expiresAt?: Date) => void) {
       return db.transaction(async tx => {
         const expiresAt = await identity.lockWorkbenchMemberSession(tx, anchor, binding, "workbench.manage");
         if (!expiresAt || !await lockBinding(tx, binding) || expiresAt <= new Date()) return false;
-        dispatch?.();
+        dispatch?.(expiresAt);
         return true;
       });
     },

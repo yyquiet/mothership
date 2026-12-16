@@ -59,17 +59,25 @@ export function apply(ctx) {
   if (consoleUrl) {
     let context = null;
     const hostLabel = location.hostname.split(".")[0];
-    try { context = readWorkbenchContext(JSON.parse(sessionStorage.getItem(dshWorkbenchContextKey)), hostLabel); } catch { /* Storage is optional; the authenticated probe can supply the hints. */ }
+    const target = value => {
+      const hint = readWorkbenchContext(value, hostLabel);
+      return hint && { mode: "relay", ...hint };
+    };
+    try { context = target(JSON.parse(sessionStorage.getItem(dshWorkbenchContextKey))); } catch { /* Storage is optional; the authenticated probe can supply the hints. */ }
     const reconnect = () => location.assign(workbenchReconnectUrl(consoleUrl, context, location.pathname + location.search + location.hash));
     const adapter = installWorkbenchConnection(ctx.connection, {
       reconnect, available: () => navigator.onLine && !document.hidden,
       check: async signal => {
         const response = await fetch(dshWorkbenchConnectionPath, { credentials: "same-origin", cache: "no-store", redirect: "error", signal });
         if (response.status === 200) {
-          const value = readWorkbenchContext(apiData(await response.json(), response), hostLabel);
+          const value = target(apiData(await response.json(), response));
           signal.throwIfAborted();
-          if (!value) throw Error("Invalid workbench identity");
+          if (!value || context && (context.workspaceId !== value.workspaceId || context.userId !== value.userId ||
+              context.organizationId !== value.organizationId || context.mode !== value.mode)) {
+            throw Error("Invalid workbench identity");
+          }
           context = value;
+          try { sessionStorage.setItem(dshWorkbenchContextKey, JSON.stringify(context)); } catch { /* Keep the in-memory context. */ }
         }
         return response;
       },

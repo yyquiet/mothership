@@ -50,3 +50,24 @@ test("local reconnect hints retain the original origin and reject a different ho
   url.searchParams.set("origin", "invalid");
   expect(readWorkbenchReconnect(url.search)).toBeNull();
 });
+
+test.each(["local", "relay"] as const)("the %s handoff keeps its mode across DSH and console navigation", async mode => {
+  const { readWorkbenchContext } = await import("../contracts");
+  const target = { ...context, mode, originId: crypto.randomUUID() };
+  const hint = readWorkbenchContext({ ...target, ticket: "ignored" }, "l-" + target.originId);
+  expect(hint).toEqual(target);
+  const url = new URL(workbenchReconnectUrl("https://console.example.test", hint, "/project#session"));
+  expect(readWorkbenchReconnect(url.search)).toEqual({ ...target, returnTo: "/project#session" });
+  url.searchParams.append("mode", "relay");
+  expect(readWorkbenchReconnect(url.search)).toBeNull();
+});
+
+test("invalid modes and local mode without a bound device cannot trigger a relay handoff", async () => {
+  const { readWorkbenchContext } = await import("../contracts");
+  const url = new URL(workbenchReconnectUrl("https://console.example.test", context, "/"));
+  for (const mode of ["local", "invalid", ""]) {
+    expect(readWorkbenchContext({ ...context, mode }, context.workspaceId)).toBeNull();
+    url.searchParams.set("mode", mode);
+    expect(readWorkbenchReconnect(url.search)).toBeNull();
+  }
+});

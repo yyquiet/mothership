@@ -181,7 +181,8 @@ export async function assembleBusiness(
             : undefined,
           runtimeRelease: releases.runtime,
           updateLocal: (request, binding, anchor) => workbench!.updateLocal(request, binding, anchor),
-          connectLocal: (request, binding, returnTo) => workbench!.connectLocal(request, binding, returnTo),
+          connectLocal: (...args) => workbench!.connectLocal(...args),
+          localHandoff: (...args) => workbench!.localHandoff(...args),
         }),
       (value, life) => {
         life.mount(value.plugin, releases.plugin);

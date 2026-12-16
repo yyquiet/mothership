@@ -24,18 +24,19 @@ type Connections = {
   current(workspaceId: string): ActiveDevice | null;
   attach(binding: LocalBinding, peer: { send: Send; close(code: number, reason: string): void }): ActiveDevice;
   detach(device: ActiveDevice): void;
-  heartbeat(device: ActiveDevice, state: "starting" | "ready" | "failed", runtimeApi?: 1, runtimeSigned?: boolean): Promise<boolean>;
+  heartbeat(device: ActiveDevice, state: "starting" | "ready" | "failed", runtimeApi?: 1, runtimeSigned?: boolean, direct?: ActiveDevice["direct"]): Promise<boolean>;
 };
 type Acknowledgement = { operationId: string; result: "accepted" | "ready" | "failed"; diagnosticCode?: string };
 export type LocalDeviceTransportOptions = {
   connections: Pick<Connections, "current"> & Partial<Omit<Connections, "current">>;
   authorizeControl(request: Request): Promise<LocalBinding | null>;
   verifyControl(binding: LocalBinding): Promise<boolean>;
+  direct?(device: ActiveDevice, action: "redeem" | "confirm" | "check" | "proxy", token: string): Promise<{ status: number }>;
   acknowledgeRestart?(device: ActiveDevice, result: Acknowledgement): Promise<void>;
 };
 type DeviceSocket = Pick<ServerWebSocket<DeviceSocketState>, "readyState" | "sendText" | "sendBinary" | "close">;
 export type DeviceSocketState =
-  | { kind: "device-control"; binding: LocalBinding; active?: ActiveDevice; queue?: Promise<void>; pending?: number }
+  | { kind: "device-control"; binding: LocalBinding; active?: ActiveDevice; queue?: Promise<void>; pending?: number; pendingDirect?: number }
   | { kind: "device-data"; channel: Channel };
 
 type Channel = {
@@ -246,7 +247,8 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
         const active = attach(state.binding, peer);
         state.active = active;
         peer.send(JSON.stringify({ v: 1, type: "welcome", connectionId: active.connectionId,
-          workbenchId: active.workspaceId, bindingGeneration: active.bindingGeneration, heartbeatSeconds: 15 }));
+          workbenchId: active.workspaceId, bindingGeneration: active.bindingGeneration, heartbeatSeconds: 15,
+          ...(options.direct ? { directApi: 1 } : {}) }));
       }).catch(() => { if (stillOpen()) socket.close(1011); });
     },
     message(socket: DeviceSocket & { data: DeviceSocketState }, frame: Frame) {
@@ -269,8 +271,29 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
             (input.dshState === "starting" || input.dshState === "ready" || input.dshState === "failed") &&
             typeof input.launcherVersion === "string" && typeof input.dshVersion === "string") {
           const dshState = input.dshState;
+          const port = input.directPort;
+          if (port !== undefined && (typeof port !== "number" || !Number.isInteger(port) || port < 1024 || port > 65535)) {
+            socket.close(1008);
+            return;
+          }
+          const direct = options.direct && input.directApi === 1 ? { port, unavailable: input.directUnavailable === true } : undefined;
           task = () => options.connections.heartbeat!(active, dshState, input.runtimeApi === 1 ? 1 : undefined,
-            input.runtimeSigned === undefined ? undefined : input.runtimeSigned === true);
+            input.runtimeSigned === undefined ? undefined : input.runtimeSigned === true, direct);
+        } else if (input.type === "direct" && options.direct && typeof input.nonce === "string" && uuid.test(input.nonce) &&
+            typeof input.token === "string" && /^[A-Za-z0-9_-]{32}$/.test(input.token) &&
+            (input.action === "redeem" || input.action === "confirm" || input.action === "check" || input.action === "proxy")) {
+          // A page can load many resources concurrently. Keep their checks outside the ordered heartbeat queue.
+          const reply = (result: { status: number }) => {
+            if (current(active)) active.send(JSON.stringify({ v: 1, type: "direct-result",
+              connectionId: active.connectionId, nonce: input.nonce, ...result }));
+          };
+          if ((state.pendingDirect ?? 0) >= 128) { reply({ status: 503 }); return; }
+          state.pendingDirect = (state.pendingDirect ?? 0) + 1;
+          void options.direct(active, input.action, input.token)
+            .then(reply, () => reply({ status: 503 }))
+            .catch(() => socket.close(1011))
+            .finally(() => { state.pendingDirect!--; });
+          return;
         } else if (input.type === "runtime-result" && typeof input.nonce === "string" && uuid.test(input.nonce)) {
           const call = runtimeCalls.get(input.nonce);
           // The request may already have timed out while the device prepared its reply.

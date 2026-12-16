@@ -89,7 +89,11 @@ test.skipIf(!url)("member can enroll two native workbenches and a repeated reque
   expect(await actions()).not.toContain("update");
   expect(await enabled.connections.heartbeat(deviceConnection, "ready", 1, false)).toBe(true);
   expect(await actions()).not.toContain("update");
+  expect(await actions()).not.toContain("openLocal");
+  expect(await enabled.connections.heartbeat(deviceConnection, "ready", 1, true, { port: 41234 })).toBe(true);
+  expect(await actions()).toContain("openLocal");
   expect(await enabled.connections.heartbeat(deviceConnection, "failed", 1, true)).toBe(true);
+  expect(await actions()).not.toContain("openLocal");
   expect(await actions()).toContain("update");
   enabled.close();
   expect(await actions()).not.toContain("update");
