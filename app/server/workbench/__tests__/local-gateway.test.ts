@@ -32,6 +32,14 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
   let verifyHook = () => {};
   const controller = new AbortController();
   let allowed = true, controlTicket = true;
+  let delayBinding = false;
+  let revokeOnResponse = false;
+  const cancelled = Promise.withResolvers<void>();
+  const script = Buffer.alloc(12 * 1024 * 1024);
+  for (let i = 0; i < script.length; i++) script[i] = i % 251;
+  const scripts = new Map([3_600_000, 4_194_304, 4_194_305, 6_512_115, script.length].map(size => [
+    size === script.length ? "/attachment" : "/plugins/??ds-bot/client.js&rev=" + size, script.subarray(0, size),
+  ]));
   const controlReady = Promise.withResolvers<void>();
   const handoffListener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   const port = handoffListener.port!;
@@ -58,7 +66,12 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
         detach: () => { active = null; controller.abort(); },
         heartbeat: async (device, state) => { device.dshState = state; controlReady.resolve(); return true; },
       },
-      catalog: { bindingCurrent: async () => allowed, lockLocalTarget: async () => allowed,
+      catalog: {
+        async bindingCurrent() {
+          if (delayBinding) await Bun.sleep(150);
+          return allowed;
+        },
+        lockLocalTarget: async () => allowed,
         async authorizeRuntime(target, anchor, dispatch) {
           if (!allowed || anchor.tokenDigest !== login.anchor.tokenDigest || target.credentialEpoch !== binding.credentialEpoch) return false;
           if (!dispatch) verifyHook();
@@ -89,28 +102,42 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
         device.send(JSON.stringify({ v: 1, type: "runtime-result", connectionId: input.connectionId, nonce: input.nonce,
           status: input.action === "diagnostic" ? 200 : input.action === "update" ? 202 : restartStatus, body }));
       }
+      if (input.type === "cancel" && revokeOnResponse) cancelled.resolve();
       if (input.type !== "open") return;
       const channel = new Client(toSocketURL(address, "/api/v1/local-workbenches/data/" + input.channelId), {
         headers: { Host: platform.host, Authorization: "Bearer " + input.ticket },
       });
       channel.binaryType = "arraybuffer";
       openChannels.push(channel);
-      let attachment = false;
+      let file: Buffer<ArrayBuffer> | undefined;
+      let offset = 0, credit = Infinity;
       channel.addEventListener("message", ({ data }) => {
         if (typeof data !== "string") { channel.send(data); return; }
         const frame = JSON.parse(data);
         if (frame.type === "requestHead") {
-          attachment = frame.pathAndQuery === "/attachment";
-          expect(["/plugins/test", "/attachment"]).toContain(frame.pathAndQuery);
+          file = scripts.get(frame.pathAndQuery);
+          if (file) credit = frame.responseWindow ?? Infinity;
+          else expect(frame.pathAndQuery).toBe("/plugins/test");
           expect(frame.headers).toEqual([["accept", "*/*"]]);
         }
         if (frame.type === "requestEnd") {
-          channel.send(JSON.stringify({ type: "responseHead", status: 200, headers: [["Set-Cookie", "dsh=secret"]] }));
-          if (attachment) {
-            const block = new Uint8Array(64 * 1024).fill(23);
-            for (let offset = 0; offset < 12 * 1024 * 1024; offset += block.length) channel.send(block);
-          } else channel.send(new TextEncoder().encode("native page"));
-          channel.send(JSON.stringify({ type: "responseEnd" }));
+          if (revokeOnResponse) allowed = false;
+          channel.send(JSON.stringify({ type: "responseHead", status: 200, headers: [["Set-Cookie", "dsh=secret"]],
+            responseWindow: Number.isFinite(credit) ? credit : undefined }));
+          if (!file) {
+            channel.send(new TextEncoder().encode("native page"));
+            channel.send(JSON.stringify({ type: "responseEnd" }));
+          }
+        }
+        if (file && offset < file.length && (frame.type === "requestEnd" || frame.type === "responseCredit")) {
+          if (frame.type === "responseCredit") credit += frame.bytes;
+          while (credit > 0 && offset < file.length) {
+            const part = file.subarray(offset, offset + Math.min(credit, 64 * 1024));
+            channel.send(part);
+            offset += part.length;
+            credit -= part.length;
+          }
+          if (offset === file.length) channel.send(JSON.stringify({ type: "responseEnd" }));
         }
         if (frame.type === "wsOpen") {
           expect(frame.pathAndQuery).toBe("/api/remote.mux");
@@ -209,10 +236,19 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
     const page = await fetch(new URL("/plugins/test", address), { headers });
     expect(page.headers.get("Set-Cookie")).toBeNull();
     expect(await page.text()).toBe("native page");
-    const attachment = await fetch(new URL("/attachment", address), { headers });
-    const file = new Uint8Array(await attachment.arrayBuffer());
-    expect(file.byteLength).toBe(12 * 1024 * 1024);
-    expect(file.at(-1)).toBe(23);
+    delayBinding = true;
+    await Promise.all([...scripts].map(async ([path, expected]) => {
+      const response = await fetch(new URL(path, address), { headers });
+      expect(response.status).toBe(200);
+      expect(expected.equals(await response.bytes())).toBe(true);
+    }));
+    delayBinding = false;
+    revokeOnResponse = true;
+    const deniedScript = await fetch(new URL("/attachment", address), { headers });
+    expect(deniedScript.status).toBe(401);
+    await cancelled.promise;
+    revokeOnResponse = false;
+    allowed = true;
     expect((await fetch(new URL("/%5f%5fmothership/session", address), { headers })).status).toBe(404);
     socket = new Client(toSocketURL(address, "/api/remote.mux"), { protocols: ["fixture"], headers });
     socket.binaryType = "arraybuffer";
