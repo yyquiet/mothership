@@ -35,6 +35,12 @@ bun -e 'import {unpack} from "@mothership/console-sdk"; console.log(unpack(await
 
 4. 要试用完整示例，在不同空目录安装同一 SDK，分别复制 [langfuse](../../examples/console-extensions/langfuse/)、[navigation](../../examples/console-extensions/navigation/) 或 [enterprise](../../examples/console-extensions/enterprise/) 目录里的文件，再执行 `bun run ms-console-pack`。企业样例包括品牌，测试前停用上面的最小包。
 
+## 错误与兼容
+
+控制台宿主遵循[业务错误码与公开参数](development.md#business-errors)及[失败展示](ui-guidelines.md#failure-display)。扩展按操作声明返回自有数据，业务失败保留可判定的状态、稳定原因和允许公开的参数。扩展页面自行提供相应的语言资源。禁止回显异常、资源凭据和上游原始响应，禁止按提示文本决定鉴权或重试。不要用宿主账号错误码表示扩展的上游认证失败。旧包缺少新增字段时应能继续查看安全说明。已开始的流按原有事件结束，切换语言不重新提交。
+
+打包命令失败时在标准错误输出稳定的 SDK 标识和本地化建议。检查清单、入口与权限时使用标识和字段结构，保留原有退出码及成功输出。验证旧包、停用重启、代次变化、卸载清理失败与重装。
+
 ## 稳定键、入口与信任
 
 - `format:1` 表示清单格式，`key` 是稳定包键，`version` 是包版本，`sdk` 是宿主必须满足的 semver 范围。`requires` 可声明 pages、operations、models、storage、schedules、knowledge.detail.tabs、directory、knowledge.policy、appearance、resources。声明键使用小写字母开头的小写字母、数字与短横线，最长 64 字符。相同类别不允许重名。换包键会产生不同安装 ID。

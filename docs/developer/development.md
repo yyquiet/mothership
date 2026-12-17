@@ -59,6 +59,33 @@ OpenSandbox Cluster 使用独立的依赖、锁文件和检查命令，见[上�
 
 Better Auth、原生知识库跳转和鉴权、模型推理、MCP、SSE、WebSocket、DSH 原生代理、探针、OpenAPI 和发行引导遵循各自协议。文件成功时直接传字节，传输前的业务失败走统一错误。
 
+<a id="business-errors"></a>
+
+### 业务错误码与公开参数
+
+先查 [公共码](../../packages/api/contracts.ts) 和[业务码清单](../../app/server/__tests__/error-catalog.ts)。沿着入口、服务、异常处理、存储、读取和界面核对字段。只改展示或历史记录时也要检查。错误码标识原因，权限、是否可重试、操作是否已完成由状态和业务规则判定。
+
+1. 普通权限拒绝可复用 `PERMISSION_DENIED`，保留 403、归属检查和拒绝时的信息边界。同一原因的不同限制值用参数。需要不同建议时在所属包分别声明稳定码，例如同为 409 的 `INVITATION_ALREADY_ACCEPTED`、`INVITATION_REVOKED`、`INVITATION_EXPIRED`。保留已发布码的含义和历史翻译。
+2. 新码使用大写的“业务对象_失败原因”。包根公开导出码表，在 `businessReasons` 登记，包括只出现在成功响应中的失败码。规范化后必须匹配 `^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$`。同一原因跨场景共用声明。已有多义码需要细分时可用受限的 `params.reason`，如 `NO_ELIGIBLE_NODE` 的 `NODE_STORAGE`，原码继续控制分配建议。
+3. 业务层只构造可公开描述和必要参数。在[公开参数表](../../packages/api/error-params.ts)登记字段或子原因枚举，新字段同步更新 OpenAPI。路由交给统一包装器的内部值为 `{ error, code, params? }`。包装器提取允许的值写入 `error.details.params`。未知码、非法值和缺失参数不能放宽校验。保留既有安全诊断字段和 500 脱敏。不得把异常对象、凭据、请求体、内部路径、上游正文或任意翻译选项写入公开诊断。
+4. 以 Skill 数量上限为例，[检查服务](../../packages/skills/src/services/packages.ts)抛出 `new SkillLimitError("SKILL_BATCH_LIMIT", { limit: skillLimits.packages })`。由[路由](../../packages/skills/src/routes/packages.ts)保留 413 和参数，统一生成下列响应。客户端从 `ApiError.details` 读限制，不从文案提取数字。
+
+```json
+{
+  "error": {
+    "code": "SKILL_BATCH_LIMIT",
+    "message": "一次最多上传 50 个 Skill",
+    "details": { "params": { "limit": 50 } }
+  },
+  "requestId": "6180ab4f-0844-436d-936b-305ce1391251"
+}
+```
+
+5. HTTP 成功但个别项失败时，保留成功状态、原文本和重试字段，在失败项补充可选码及 `details.params`。成功数据不会经过 HTTP 错误过滤器，所属包须在写入和读取时分别投影。记录同时写入或清除原因和码，保留当时的限制值，旧记录缺码时只展示安全原文或根据可靠状态展示摘要。
+6. [界面规范](ui-guidelines.md#failure-display)要求中英文同步。运行 `bun run check:api`、`bun run check:i18n`、受影响模块测试及跨包集成测试。[关联检查](../../app/server/__tests__/error-catalog.test.ts)校验两套模板和参数，[接口清单](../../app/server/__tests__/api-inventory.test.ts)检查归属和路由。新增分支须另测真实返回的码、参数、追踪编号和拒绝场景。码表检查无法发现完全未登记的异常分支，评审时仍须核对所有出口。
+
+**独立调用方。** 设备与工作台自有 JSON 继续走版本化接口。第三方协议保留原生状态、ID、关闭码、流及错误体，按来源分别判断，严禁把上游 401 当作控制台会话失效。详见 [DSH](../../packages/dsh-integration/README.md#失败提示与兼容性)、[启动器](../../packages/local-workbench-launcher/README.md)和 [Cluster](../../packages/opensandbox-cluster/UPSTREAM.md)。各自的码表和语言资源随组件发布。
+
 ### 接口变更验收
 
 1. **核对路由和状态码。** 在 [路由分类](../../packages/api/routes.ts) 中核对路径、分页、文件和创建状态。新增协议例外须限定到必要的路径，注明协议原因，并测试普通业务接口仍走统一契约。控制层接口还须核对 `/openapi/json` 与实际响应是否一致。

@@ -13,6 +13,9 @@ Mothership 是基于原生 DeepSeek Harness 的企业 Agent 控制层。改动�
 - 控制台二次确认统一垂直居中。业务弹窗继承共享 `ThemeProvider` 的居中默认值。
 - Mothership 的资源表统一以 `id` 为主键，API 用同一个 `id` 定位和返回资源。业务唯一字段和外部系统 ID 单独保存。详见[资源 ID 规范](docs/developer/development.md#resource-ids)。
 - 新增或修改 HTTP 接口及调用方时，必须遵循 [HTTP API 契约](docs/developer/development.md#http-api)。自有接口采用 REST 风格，控制台用 `/api/...`，独立升级的控制台扩展、DSH 和本地启动器用 `/api/v1/...`，第三方预留 `/api/open/v1/...`。普通 JSON 通过 `@mothership/api` 统一处理成功、分页、字符串错误码和请求追踪，禁止自行包装。协议例外须明确范围、理由并补测试。
+- 新增或修改用户可见失败时，先读[业务错误码与公开参数](docs/developer/development.md#business-errors)和[错误展示](docs/developer/ui-guidelines.md#failure-display)。请求异常、批量单项失败、测试报告、后台任务与历史记录都适用。先查[业务码清单](app/server/__tests__/error-catalog.ts)，语义一致就复用。新码按“业务对象_失败原因”在所属包声明，经公开入口登记。保留既有码、HTTP 状态、权限及恢复语义。动态值只通过白名单 `details.params` 传递，禁止透传异常或敏感信息。
+- 控制台同步维护 `packages/ui/src/i18n/locales/{zh-CN,en-US}/errors.json` 和参数测试，保存结构化错误与真实追踪编号，渲染时再格式化。禁止按中英文描述控制鉴权或重试，禁止切换语言重放请求。兼容未知码与旧记录。运行 `bun run check:api`、`bun run check:i18n` 和受影响测试，交付时列出码、参数、翻译、检查结果和未验项。DSH、启动器及 Cluster 还须遵循各自的原生协议、语言资源和独立检查。
+
 - 接口变更须同步更新调用方和契约测试，提交前运行 `bun run check:api`（已纳入 `bun run typecheck`）及受影响的业务测试。新增模块或独立网关路由时，确认 [接口清单测试](app/server/__tests__/api-inventory.test.ts) 已覆盖。
 - 使用 TypeScript strict 和 ESM。外部输入在 HTTP、配置或外部服务边界校验。注释解释原因和约束，导出接口清楚说明调用约定。
 - 测试文件统一放在对应模块的 `__tests__/` 目录，禁止与业务 TS 文件混放，也不使用 `tests/` 等其他测试目录名。测试专用夹具和辅助代码一并放入 `__tests__/`；跨包集成测试放在应用侧的 `__tests__/`。

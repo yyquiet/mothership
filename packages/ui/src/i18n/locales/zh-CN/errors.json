@@ -619,5 +619,6 @@
   "SCHEDULER_INVALID_INPUT": "调度参数无效，请检查任务、周期与执行时限",
   "SCHEDULER_REGISTRATION_FAILED": "扩展任务注册失败，请检查任务声明和数据库后重启",
   "EXTENSION_ARCHIVE_MISSING": "扩展归档不存在，请重新上传已确认的扩展包",
-  "EXTENSION_IMPACT_INCOMPLETE": "无法核实完整影响，请检查权限和服务状态"
+  "EXTENSION_IMPACT_INCOMPLETE": "无法核实完整影响，请检查权限和服务状态",
+  "PUBLICATION_UNAVAILABLE": "发布服务暂不可用，请稍后重试。"
 }

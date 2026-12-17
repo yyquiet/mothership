@@ -7,6 +7,10 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 
 先看目标安装入口。「管理 → 控制台扩展 → 扩展管理」接受本 Skill 的 ZIP。成员在 DSH 安装的应用走原生插件流程。若任务是平台新增扩展点，先说明现有契约缺什么，不在企业包里引用平台源码或访问内部表。
 
+## 错误处理
+
+先读[业务错误码与公开参数](../../docs/developer/development.md#business-errors)、[失败展示](../../docs/developer/ui-guidelines.md#failure-display)和[扩展兼容规则](../../docs/developer/console-plugin-development.md#错误与兼容)。在独立仓库中按对应 SDK 版本的指南复核。宿主错误保留状态、稳定码和请求编号，扩展自有失败遵循操作声明并提供本地文案，禁止透传异常和密钥。重试与鉴权按协议判断，不匹配中英文提示，不因切换语言重放写入。测试旧包、拒绝、停用、代次变化及未知码。
+
 ## 从交付物开始
 
 1. 从管理页确认宿主 SDK 版本。从目标版本的交付物取得 `@mothership/console-sdk`。以下约定对应 1.1.0，使用 Bun。项目已有 SDK 时检查版本与锁文件，不假定公共 npm 已发布。

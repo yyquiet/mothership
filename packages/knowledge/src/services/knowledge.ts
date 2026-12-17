@@ -36,8 +36,8 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
   });
   const get = async (actor: Actor, id: string, revision?: number) => {
     const entry = await store.get(actor, id);
-    if (!entry) throw new PublicationError(404, "Knowledge association not found");
-    if (revision !== undefined && revision !== entry.revision) throw new PublicationError(409, "Resource revision changed; reload and retry"); return entry;
+    if (!entry) throw new KnowledgeError(404, "Knowledge association not found", "knowledge_binding_not_found");
+    if (revision !== undefined && revision !== entry.revision) throw new PublicationError(409, "Resource revision changed; reload and retry", "PUBLICATION_STALE_REVISION"); return entry;
   };
   const source = async (id: string): Promise<KnowledgeSource> => {
     const native = configured(), value = await native.library(id);

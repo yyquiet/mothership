@@ -61,6 +61,11 @@ export function projectErrorParams(code: string, input: unknown): FailureParams 
     if (!Object.hasOwn(source, key)) return;
     const value = source[key];
     if (typeof value !== "number" || !fields[key](value)) return;
+    if (key === "upstreamStatus") {
+      if ((code === "MCP_TEST_AUTH_FAILED" || code === "MODEL_TEST_AUTH_FAILED") && value !== 401 && value !== 403) return;
+      if ((code === "MCP_TEST_RATE_LIMITED" || code === "MODEL_TEST_RATE_LIMITED") && value !== 429) return;
+      if (code === "MODEL_TEST_REJECTED" && value !== 400 && value !== 422) return;
+    }
     params[key] = value;
   }
   return params;

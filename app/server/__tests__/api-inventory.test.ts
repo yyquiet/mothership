@@ -2,19 +2,19 @@ import { createScheduler } from "@mothership/scheduler";
 import { createConsoleExtensions } from "@mothership/console-extensions";
 import { createExtensionResourcesModule } from "@mothership/extension-resources";
 import { checkErrorCodes } from "@mothership/api/contracts";
-import { updateErrorCodes } from "../workbench/cloud-update";
+import { businessReasons } from "./error-catalog";
 import { expect, test } from "bun:test";
 import { createAgentsModule } from "@mothership/agents";
 import { createDshIntegration } from "@mothership/dsh-integration";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
-import { createIdentityModule, identityErrorCodes } from "@mothership/identity";
-import { createKnowledgeModule, createKnowledgeNativeGateway, knowledgeErrorCodes } from "@mothership/knowledge";
+import { createIdentityModule } from "@mothership/identity";
+import { createKnowledgeModule, createKnowledgeNativeGateway } from "@mothership/knowledge";
 import { createMcpModule } from "@mothership/mcp";
 import { createModelsModule } from "@mothership/models";
-import { createPluginsModule, pluginErrorCodes } from "@mothership/plugins";
-import { createCluster, createSandboxesModule, workspaceErrorCodes } from "@mothership/sandboxes";
+import { createPluginsModule } from "@mothership/plugins";
+import { createCluster, createSandboxesModule } from "@mothership/sandboxes";
 import { createSkillsModule } from "@mothership/skills";
-import { createWorkbenchesModule, workbenchErrorCodes } from "@mothership/workbenches";
+import { createWorkbenchesModule } from "@mothership/workbenches";
 import { contractIssue, classify, nativeProtocol } from "@mothership/api/server";
 import { dshWorkbenchAppearancePath, dshResourceViewerPath, dshWorkbenchConnectionPath, dshWorkbenchRestartPath,
   dshWorkbenchUpdatePath, isWorkbenchApiPath } from "@mothership/dsh-integration/contracts";
@@ -141,8 +141,7 @@ test.each(["/users", "/api/Bad_Name", "/api/runtime/manifest", "/api/local-workb
 );
 
 test("public error codes have one owner, including after wire normalization", () => {
-  expect(() => checkErrorCodes({ identityErrorCodes, knowledgeErrorCodes, pluginErrorCodes,
-    workspaceErrorCodes, workbenchErrorCodes, updateErrorCodes })).not.toThrow();
+  expect(() => checkErrorCodes(businessReasons)).not.toThrow();
   expect(() => checkErrorCodes({ one: ["invalid-tag"], two: ["INVALID_TAG"] })).toThrow("INVALID_TAG");
   expect(() => checkErrorCodes({ other: ["not_found"] })).toThrow("NOT_FOUND");
   expect(() => checkErrorCodes({ other: ["bad code"] })).toThrow("bad code");

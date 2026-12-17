@@ -55,6 +55,9 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
   await using isolated = await temporaryDatabase(url!, database!.client);
   const { identity, signInMember, scope, request } = await enterpriseFixture(isolated.db);
   const memberCookie = await signInMember();
+  // Pin the human-facing locale independently of the host and exercise both on real signed and unsigned launches.
+  const language = scheme === "https" ? "en_US.UTF-8" : "zh_CN.UTF-8";
+  const connected = language.startsWith("en") ? "Connected." : "已连接";
   const directory = await mkdtemp(join(tmpdir(), "mothership-native-wt-"));
   const root = mode === "unsigned" ? source : await signedReleases(directory, mode === "rollback");
   let launcher = join(root, "src/cli.mjs");
@@ -164,7 +167,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
   const run = async (command: string, args: string[] = [], input?: string) => {
     const child = Bun.spawn([node!, launcher, command, "--platform", platform, "--workbench", id!, ...args], {
       cwd: project,
-      env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: directory,
+      env: { LC_ALL: language, PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: directory,
         MOTHERSHIP_LOCAL_WORKBENCH_ROOT: data, ...(scheme === "https" ? { NODE_EXTRA_CA_CERTS: certificate } : {}) },
       stdin: input === undefined ? "ignore" : new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe",
       signal: AbortSignal.timeout(57_000),
@@ -292,7 +295,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     expect(enroll.status).toBe(201);
     const first = (await enroll.json()).data as { workbench: { id: string }; pairing: { id: string }; code: string };
     id = first.workbench.id;
-    expect(await run("pair", ["--pairing", first.pairing.id, "--project", project], first.code + "\n")).toContain("已连接");
+    expect(await run("pair", ["--pairing", first.pairing.id, "--project", project], first.code + "\n")).toContain(connected);
     const original = await open();
     const localPort = await openDirect();
     let expected: string | null = null;
@@ -341,7 +344,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
       await symlink(join(source, "node_modules"), join(latest, "node_modules"), "junction");
       launcher = join(latest, "src/cli.mjs");
     }
-    expect(await run("resume")).toContain("已连接");
+    expect(await run("resume")).toContain(connected);
     expect(await open()).toBe(original);
     if (releases) expect((await diagnostic()).runningSha256).toBe(expected);
     await openDirect(true);

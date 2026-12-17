@@ -31,6 +31,9 @@ test("projection drops unexpected keys, inherited values, invalid limits and unl
   expect(projectErrorParams(code, JSON.parse('{"limit":30,"__proto__":{"x":1},"lng":"SECRET","count":5}'))).toEqual({ limit: 30 });
   expect(projectErrorParams("UPSTREAM_MISSING", { reason: "SECRET" })).toBeUndefined();
   expect(projectErrorParams("UPSTREAM_MISSING", { reason: "LIBRARY", token: "SECRET" })).toEqual({ reason: "LIBRARY" });
+  expect(projectErrorParams("MODEL_TEST_AUTH_FAILED", { upstreamStatus: 429 })).toBeUndefined();
+  expect(projectErrorParams("MCP_TEST_RATE_LIMITED", { upstreamStatus: 401 })).toBeUndefined();
+  expect(projectErrorParams("MODEL_TEST_REJECTED", { upstreamStatus: 422 })).toEqual({ upstreamStatus: 422 });
   expect(projectErrorParams("FUTURE_CODE", { limit: 50 })).toBeUndefined();
 });
 

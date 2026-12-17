@@ -14,6 +14,7 @@ export class PublicationError extends Error {
 
 /** Stable reasons emitted by this module, including failures in successful responses. */
 export const publicationErrorCodes = [
+  "PUBLICATION_UNAVAILABLE",
   "PUBLICATION_NAME_INVALID",
   "PUBLICATION_RESOURCE_MISSING",
   "PUBLICATION_STALE_REVISION",

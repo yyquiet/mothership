@@ -619,5 +619,6 @@
   "SCHEDULER_INVALID_INPUT": "Invalid schedule parameters. Check the task, schedule and time limit.",
   "SCHEDULER_REGISTRATION_FAILED": "Extension task registration failed. Check the task declarations and database, then restart the console.",
   "EXTENSION_ARCHIVE_MISSING": "Extension archive not found. Upload the confirmed package again.",
-  "EXTENSION_IMPACT_INCOMPLETE": "Cannot verify full impact. Check access and service status."
+  "EXTENSION_IMPACT_INCOMPLETE": "Cannot verify full impact. Check access and service status.",
+  "PUBLICATION_UNAVAILABLE": "Publication service unavailable. Try again later."
 }

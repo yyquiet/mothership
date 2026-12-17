@@ -62,7 +62,7 @@ export function createSystemPublicationRoutes<Schema extends TSchema, Definition
   const plugin = new Elysia({ name: `mothership.system-publication.${kind}` })
     .onError(({ error, status, code }) => {
       if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
-      if (options.reviewedOnly && code === "UNKNOWN") return status(503, { error: "Publication service unavailable" });
+      if (options.reviewedOnly && code === "UNKNOWN") return status(503, { error: "Publication service unavailable", code: "PUBLICATION_UNAVAILABLE" });
     });
   if (!options.reviewedOnly && options.draftWrites !== false) plugin
     .post(path, async ({ request, body }) => mutate(request, current => storeFor(request).create(current,
