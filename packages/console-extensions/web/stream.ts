@@ -1,3 +1,4 @@
+import { translate } from "@mothership/ui/i18n";
 import { EventSourceParserStream } from "eventsource-parser/stream";
 import type { BrowserApi } from "@mothership/ui";
 
@@ -5,7 +6,7 @@ import type { BrowserApi } from "@mothership/ui";
 export async function* streamOperation(api: BrowserApi, path: string, generation: string, input: Record<string, unknown>, signal: AbortSignal) {
   const lifetime = new AbortController();
   const delivery = AbortSignal.any([signal, lifetime.signal]);
-  const failed = () => Error("扩展流已中断，请检查权限、预算或服务状态");
+  const failed = () => Error(translate("extensions.extensionStreamInterruptedCheckPermissionsBudget"));
   try {
     const response = await api.raw(path, { method: "POST", signal: delivery, body: JSON.stringify(input),
       headers: { "Content-Type": "application/json", Accept: "text/event-stream", "X-Mothership-Generation": generation } });

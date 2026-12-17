@@ -1,3 +1,4 @@
+import { msg } from "../../locale.mjs";
 import { readAuthorSources } from "../author-sources.mjs";
 import { authorTargetFields, missingAuthorSources } from "../author-info.mjs";
 import { createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -11,7 +12,7 @@ import { AuthorDirectoryPicker } from "./author-directory.mjs";
 import { freezePreviewSources, previewSourceProjects } from "../author-provenance.mjs";
 import { normalizePluginSourceCode } from "@mothership/plugins/source-code";
 
-const message = e => e?.code === "existing-target-required" ? "此包已登记为现有插件。请明确改为更新，核对当前发布内容后继续。" : e?.code === "package-target-mismatch" ? "所选 Bundle 的原生包名与历史插件不一致，请选择正确来源；新插件请从第一步新建信息。" : ({ 401: "工作台访问已失效，请重新进入。", 403: "当前账号无权投稿此插件。", 409: "版本存在冲突或操作尚未确认，请重新核对。", 410: "上传意图已到期，请重新确认。", 422: "包未通过平台校验，请重新检查。" }[e?.status] ?? (e?.code === "maintainer-required" ? "此包已登记，当前账号无权投稿。" : "未收到成功回执，请重试。"));
+const message = e => e?.code === "existing-target-required" ? msg("thisPackageIsAlreadyRegisteredSwitchTo") : e?.code === "package-target-mismatch" ? msg("theBundlePackageNameDiffersFromThe") : ({ 401: msg("workspaceAccessExpiredReopenTheWorkspace"), 403: msg("youCannotSubmitThisPlugin"), 409: msg("versionConflictOrUnconfirmedActionCheckAgain"), 410: msg("uploadIntentExpiredConfirmAgain"), 422: msg("platformValidationFailedCheckThePackageAgain") }[e?.status] ?? (e?.code === "maintainer-required" ? msg("thisPackageIsRegisteredAndYouDo") : msg("successUnconfirmedTryAgain")));
 
 /** A hidden write keeps its credential until the original receipt or confirmed abandonment is known. */
 export function AuthorForm(props) {
@@ -22,7 +23,7 @@ export function AuthorForm(props) {
     settling.then(receipt => { if (mounted) { if (receipt?.submissionId) props.onSubmitted(receipt.submissionId); else setSettling(null); } });
     return () => { mounted = false; };
   }, [settling, props.onSubmitted]);
-  return settling ? h("p", { role: "status" }, "正在确认上次投稿状态…") : h(EditableAuthorForm, props);
+  return settling ? h("p", { role: "status" }, msg("checkingPreviousSubmission")) : h(EditableAuthorForm, props);
 }
 
 function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAbandoned, onDenied, onViewSubmission, onResubmit, draftRecord, memory }) {
@@ -44,12 +45,12 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
   const [existing, setExisting] = useState(saved.existing ?? ""), [chosen, choose] = useState(saved.chosen ?? null), [limits, setLimits] = useState(null);
   const [registered, setRegistered] = useState(null), [switchTarget, askTarget] = useState(null);
   const [busy, working] = useState(false), [error, report] = useState(""), [issues, setIssues] = useState([]),
-    [dialog, show] = useState(saved.attempt ? "progress" : null), [progress, setProgress] = useState(saved.attempt ? "原投稿结果待确认 · " + saved.attempt.operationId : ""), [switchTo, askSwitch] = useState(null);
+    [dialog, show] = useState(saved.attempt ? "progress" : null), [progress, setProgress] = useState(null), [switchTo, askSwitch] = useState(null);
   const request = useRef(null), attempt = useRef(saved.attempt), gitRequest = useRef(null);
   const pending = records.find(row => row.status === "pending" && row.packageName === (target?.packageName ?? packageName));
   const highest = chosen?.highest ?? target?.highest;
   const newer = !chosen || ((!highest || comparePluginVersions(chosen.packageVersion, highest) > 0) && records.filter(row => row.status === "published" && row.packageName === chosen.packageName).every(row => comparePluginVersions(chosen.packageVersion, row.packageVersion) > 0));
-  const textError = Array.from(name.trim()).length > 120 ? "插件名称最多 120 个字符。" : Array.from(notes.trim()).length > 2000 ? "更新说明最多 2,000 个字符。" : "";
+  const textError = Array.from(name.trim()).length > 120 ? msg("pluginNameCannotExceed120Characters") : Array.from(notes.trim()).length > 2000 ? msg("releaseNotesCannotExceed2000Characters") : "";
   const dirty = !!(name || notes || chosen || Object.keys(selection).length);
   useLayoutEffect(() => { Object.assign(memory, { recordId: draftRecord?.id, open, step, target, name, notes, mode, packageName, version, projects, sources, selection, existing, chosen, discovery, sourceCode, attempt: attempt.current }); }, [open, step, target, name, notes, mode, packageName, version, projects, sources, selection, existing, chosen, discovery, sourceCode, dialog]);
   useLayoutEffect(() => () => { request.current?.abort(); request.current = null; gitRequest.current?.abort(); if (attempt.current) void settleHiddenAuthorAttempt(memory, attempt.current); }, []);
@@ -66,7 +67,8 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
         if ([401, 403].includes(e?.status)) { for (const key of Object.keys(memory)) delete memory[key]; onDenied(); }
         else {
           const diagnosed = e?.diagnostic || e?.issues?.some(issue => issue.diagnostic);
-          report((e?.status === 422 ? "平台复检未通过，本次未进入待审核。请按诊断修复并重新检查。" : !attempt.current && diagnosed ? "本次检查未通过，请按下方诊断修复后重新检查。" : message(e)) + (attempt.current ? " " + attempt.current.stage + " · 投稿编号 " + attempt.current.operationId : ""));
+          const failedAttempt = attempt.current;
+          report(() => () => (e?.status === 422 ? msg("platformVerificationFailedNothingWasSubmittedFor") : !failedAttempt && diagnosed ? msg("checksFailedFixTheIssuesBelowAnd") : message(e)) + (failedAttempt ? " " + failedAttempt.stage + msg("submissionID") + failedAttempt.operationId : ""));
           setIssues(e?.issues?.length ? e.issues : e?.code ? [{ scope: "bundle", code: e.code, diagnostic: e.diagnostic, location: e.location }] : []);
           const missingIds = e?.issues?.filter(issue => issue.scope === "source" && issue.code === "unknown-project").map(issue => issue.projectId) ?? [];
           if (missingIds.length) setSources(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => !missingIds.includes(id))));
@@ -169,9 +171,9 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
   }
   function submit() {
     show("progress"); void action(async signal => {
-      const result = await attempt.current.run(signal, label => { if (!signal.aborted) setProgress(label); });
+      const result = await attempt.current.run(signal, (_, key) => { if (!signal.aborted) setProgress(key); });
       signal.throwIfAborted(); attempt.current = null;
-      if (result.changed) { const next = await resolveTarget(result.changed, signal); choose(next); setSourceCode([]); void refreshGit(next); show(null); setStep(3); report("来源文件已变化，已重新生成预览。请核对新内容后再次确认提交。"); return; }
+      if (result.changed) { const next = await resolveTarget(result.changed, signal); choose(next); setSourceCode([]); void refreshGit(next); show(null); setStep(3); report(() => () => msg("sourceFilesChangedReviewTheUpdatedPreview")); return; }
       complete(result.submissionId);
     });
   }
@@ -182,7 +184,7 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
     });
   }
   function changeMode(next) { setMode(next); setSelection({}); setExisting(""); invalidate(); askSwitch(null); }
-  const issueView = () => h("div", null, error && h("p", { role: "alert", className: "mp-error-text" }, error), h(AuthorIssues, { issues, busy, context: { name, packageName: chosen?.packageName ?? packageName, packageVersion: chosen?.packageVersion ?? version, sources }, recheck: id => mode === "compose" && step === 2 ? void action(signal => id ? readSource(id, signal) : scan(signal)) : checkBundle() }));
+  const issueView = () => h("div", null, error && h("p", { role: "alert", className: "mp-error-text" }, error()), h(AuthorIssues, { issues, busy, context: { name, packageName: chosen?.packageName ?? packageName, packageVersion: chosen?.packageVersion ?? version, sources }, recheck: id => mode === "compose" && step === 2 ? void action(signal => id ? readSource(id, signal) : scan(signal)) : checkBundle() }));
   function chooseTarget(row) {
     if (row.packageName === target?.packageName && !!row.new === !!target?.new) return;
     if (target && dirty) askTarget(row); else applyTarget(row);
@@ -197,29 +199,29 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
   }
   const viewPending = () => { setOpen(false); onViewSubmission(pending?.id ?? target?.pendingId); };
   const drawerFooter = [
-    h("div", { key: "left", className: "mp-author-footer-actions" }, h(Button, { disabled: busy || !!attempt.current, onClick: () => dirty ? show("discard") : setOpen(false) }, "取消"), step > 1 && h(Button, { disabled: busy || !!attempt.current, onClick: () => setStep(step - 1) }, "上一步")),
-    h("div", { key: "right", className: "mp-author-footer-actions" }, h("small", { className: "mp-footer-help" }, ["先确定本次投稿属于哪个插件", "下一步检查实际组成与版本变化", "提交后冻结本次内容"][step - 1]),
-      step === 1 ? h(Button, { primary: true, disabled: busy || historyError || targets === null || !target || !name.trim() || !!textError || !!pending || !!target?.pendingId, onClick: prepare }, "下一步：准备版本") :
-        step === 2 ? h(Button, { primary: true, "aria-label": "检查完整 Bundle", disabled: busy || !!pending || (mode === "compose" ? !packageName || !version || !Object.keys(selection).length || !!missing.length : !existing), onClick: checkBundle }, busy ? "正在检查…" : "检查并预览") :
-          h(Button, { primary: true, disabled: busy || !chosen || !newer || !!pending || !!textError || !name.trim() || !notes.trim() || !!attempt.current, onClick: confirm }, "提交审核")),
+    h("div", { key: "left", className: "mp-author-footer-actions" }, h(Button, { disabled: busy || !!attempt.current, onClick: () => dirty ? show("discard") : setOpen(false) }, msg("cancel")), step > 1 && h(Button, { disabled: busy || !!attempt.current, onClick: () => setStep(step - 1) }, msg("back"))),
+    h("div", { key: "right", className: "mp-author-footer-actions" }, h("small", { className: "mp-footer-help" }, [msg("chooseAPluginFirst"), msg("nextCheckTheComponentsAndVersionChanges"), msg("submissionLocksTheseContents")][step - 1]),
+      step === 1 ? h(Button, { primary: true, disabled: busy || historyError || targets === null || !target || !name.trim() || !!textError || !!pending || !!target?.pendingId, onClick: prepare }, msg("nextPrepareVersion")) :
+        step === 2 ? h(Button, { primary: true, "aria-label": msg("checkFullBundle"), disabled: busy || !!pending || (mode === "compose" ? !packageName || !version || !Object.keys(selection).length || !!missing.length : !existing), onClick: checkBundle }, busy ? msg("checking3") : msg("checkAndPreview")) :
+          h(Button, { primary: true, disabled: busy || !chosen || !newer || !!pending || !!textError || !name.trim() || !notes.trim() || !!attempt.current, onClick: confirm }, msg("submitForReview"))),
   ];
   return h("div", { className: "mp-author" },
-    h("div", { className: "mp-section-heading mp-author-heading" }, h("div", null, h("h2", { className: "mp-section-title" }, "我的投稿"), h("p", { className: "mp-help" }, "选择历史插件继续投稿，或创建一个新插件。")), h(Button, { primary: true, "aria-label": dirty ? "继续投稿" : "新建投稿", onClick: () => setOpen(true) }, dirty ? "继续投稿" : "＋ 新建投稿")),
-    historyError ? h(Notice, { title: "历史插件信息读取失败" }, "请重试后继续。", h(Button, { disabled: busy, onClick: () => void action(loadHistory) }, "重新读取历史")) : targets === null ? h("p", { role: "status" }, "正在读取历史插件…") :
+    h("div", { className: "mp-section-heading mp-author-heading" }, h("div", null, h("h2", { className: "mp-section-title" }, msg("mySubmissions")), h("p", { className: "mp-help" }, msg("selectAPreviousPluginOrCreateOne"))), h(Button, { primary: true, "aria-label": dirty ? msg("continueSubmission") : msg("newSubmission"), onClick: () => setOpen(true) }, dirty ? msg("continueSubmission") : msg("newSubmission2"))),
+    historyError ? h(Notice, { title: msg("couldNotLoadPluginHistory") }, msg("tryAgainToContinue"), h(Button, { disabled: busy, onClick: () => void action(loadHistory) }, msg("reloadHistory"))) : targets === null ? h("p", { role: "status" }, msg("loadingPreviousPlugins")) :
       h(AuthorHistory, { targets, busy: !!attempt.current || busy, records, select: applyTarget, view: onViewSubmission, history: () => document.querySelector(".mp-submission-records")?.scrollIntoView({ block: "start", behavior: "smooth" }) }),
-    open && h(Dialog, { title: draftRecord ? "修改后重新提交" : target?.new ? "新建插件投稿" : "新建投稿", subtitle: "插件 / 我的投稿", className: "mp-author-drawer", headerContent: h(AuthorSteps, { step }), busy, close: () => dirty ? show("discard") : setOpen(false), footer: drawerFooter },
-      (pending || target?.pendingId) && h(Notice, { title: "此插件已有待审投稿" }, "当前发布内容不受影响。请先查看待审投稿；需要改动时撤回后重新准备。", h(Button, { onClick: viewPending }, "查看待审投稿")),
+    open && h(Dialog, { title: draftRecord ? msg("editAndResubmit2") : target?.new ? msg("newPluginSubmission") : msg("newSubmission"), subtitle: msg("pluginsMySubmissions"), className: "mp-author-drawer", headerContent: h(AuthorSteps, { step }), busy, close: () => dirty ? show("discard") : setOpen(false), footer: drawerFooter },
+      (pending || target?.pendingId) && h(Notice, { title: msg("thisPluginIsAlreadyUnderReview") }, msg("theCurrentReleaseIsUnaffectedViewThe"), h(Button, { onClick: viewPending }, msg("viewPendingSubmission"))),
       step === 1 && h(AuthorIdentity, { targets, records, target, search, setSearch, select: chooseTarget, name, setName, busy, historyError, retryHistory: () => void action(loadHistory), draftRecord }),
       step === 2 && h(AuthorPreparation, { mode, setMode: key => key !== mode && (chosen || Object.keys(selection).length || existing ? askSwitch(key) : changeMode(key)), name, target, packageName, setPackageName: value => { setPackageName(value); invalidate(); }, version, setVersion: value => { setVersion(value); invalidate(); }, projects: projects.filter(row => discovery[discovery.view === "directory" ? "directoryIds" : "installedIds"].includes(row.id)), discovery, setDiscovery: view => setDiscovery(previous => ({ ...previous, view })), openDirectory: () => setPickerOpen(true), sourceCode, gitBusy, inspectGit: source => void refreshGit(null, source), sources, selection, existing, setExisting: id => { setExisting(id); invalidate(); }, sourceSearch, setSourceSearch, displayName, busy, refresh: () => { invalidate(); void action(scan); }, readSource: id => void action(signal => readSource(id, signal)), toggleSource, limits, missing, removeMissing, issues, chosen }),
       step >= 2 && h(AuthorCheckResults, { mode, projects, sources, selection, existing, issues, busy, chosen, recheck: checkBundle }),
       step === 3 && chosen && h(AuthorReview, { chosen, target, name, mode, notes, setNotes, newer, draftRecord, sourceCode, gitBusy, gitError, refreshGit: () => void refreshGit(chosen) }),
-      registered && h(Notice, { title: "改为更新现有插件" }, "将以当前发布为比较基线，保留本次填写的名称、说明与来源。", h(Button, { disabled: busy, onClick: () => { setTarget({ packageName: registered.packageName, resourceId: registered.resourceId, highest: registered.highest, name: registered.current?.name, definition: registered.current?.definition }); setRegistered(null); choose(null); setStep(2); } }, "确认改为更新")),
+      registered && h(Notice, { title: msg("updateExistingPlugin") }, msg("compareAgainstTheCurrentReleaseAndKeep"), h(Button, { disabled: busy, onClick: () => { setTarget({ packageName: registered.packageName, resourceId: registered.resourceId, highest: registered.highest, name: registered.current?.name, definition: registered.current?.definition }); setRegistered(null); choose(null); setStep(2); } }, msg("switchToUpdate"))),
       textError && h("p", { role: "alert", className: "mp-error-text" }, textError), issueView()),
     pickerOpen && h(AuthorDirectoryPicker, { remote, selectedId: discovery.directory?.id, close: () => setPickerOpen(false), choose: selectedDirectory }),
-    switchTarget && h(Dialog, { title: "更换本次投稿的插件？", confirm: true, close: () => askTarget(null), footer: [h(Button, { key: "cancel", onClick: () => askTarget(null) }, "保留当前插件"), h(Button, { key: "change", primary: true, onClick: () => applyTarget(switchTarget) }, "确认更换")] }, h("p", null, "将读取另一个插件的信息，并重置当前版本、来源选择和更新说明。")),
-    switchTo && h(Dialog, { title: "切换准备方式？", confirm: true, close: () => askSwitch(null), footer: [h(Button, { key: "cancel", onClick: () => askSwitch(null) }, "继续编辑"), h(Button, { key: "switch", primary: true, onClick: () => changeMode(switchTo) }, "确认切换")] }, h("p", null, "清空本次来源和预览，保留插件信息及更新说明。")),
-    dialog === "discard" && h(Dialog, { title: "放弃本次投稿？", confirm: true, close: () => show(null), footer: [h(Button, { key: "keep", onClick: () => show(null) }, "继续编辑"), h(Button, { key: "drop", onClick: abandon }, "放弃投稿")] }, h("p", null, "未提交的选择和输入将清空。")),
-    dialog === "confirm" && h(Dialog, { title: "提交此版本审核？", confirm: true, close: () => { attempt.current = null; show(null); }, footer: [h(Button, { key: "back", onClick: () => { attempt.current = null; show(null); } }, "取消"), h(Button, { key: "submit", primary: true, onClick: submit }, "确认提交")] },
-      h("strong", null, name + " v" + chosen.packageVersion), h("p", { className: "mp-mono" }, chosen.packageName), h("p", null, "整包及包含的组件（" + componentCount(chosen.components) + "）、依赖和说明将冻结为一份投稿。"), h("p", null, notes), h("p", null, chosen.resourceId ? "更新不会自动扩大已有授权。" : "首次审核后仍需管理员上架并配置组织授权。")),
-    dialog === "progress" && h(Dialog, { title: "提交插件版本", confirm: true, busy, close: abandon, footer: !busy && [h(Button, { key: "cancel", disabled: busy, onClick: abandon }, "取消"), h(Button, { key: "retry", primary: true, disabled: busy, onClick: submit }, "核对原投稿")] }, h("p", { role: "status" }, progress), issueView()));
+    switchTarget && h(Dialog, { title: msg("changeTheSelectedPlugin"), confirm: true, close: () => askTarget(null), footer: [h(Button, { key: "cancel", onClick: () => askTarget(null) }, msg("keepCurrentPlugin")), h(Button, { key: "change", primary: true, onClick: () => applyTarget(switchTarget) }, msg("confirmChange"))] }, h("p", null, msg("loadingAnotherPluginResetsTheVersionSelected"))),
+    switchTo && h(Dialog, { title: msg("switchPreparationMethod"), confirm: true, close: () => askSwitch(null), footer: [h(Button, { key: "cancel", onClick: () => askSwitch(null) }, msg("keepEditing")), h(Button, { key: "switch", primary: true, onClick: () => changeMode(switchTo) }, msg("confirmSwitch"))] }, h("p", null, msg("sourcesAndPreviewWillBeClearedPlugin"))),
+    dialog === "discard" && h(Dialog, { title: msg("discardThisSubmission"), confirm: true, close: () => show(null), footer: [h(Button, { key: "keep", onClick: () => show(null) }, msg("keepEditing")), h(Button, { key: "drop", onClick: abandon }, msg("discardSubmission"))] }, h("p", null, msg("unsavedSelectionsAndInputWillBeCleared"))),
+    dialog === "confirm" && h(Dialog, { title: msg("submitThisVersionForReview"), confirm: true, close: () => { attempt.current = null; show(null); }, footer: [h(Button, { key: "back", onClick: () => { attempt.current = null; show(null); } }, msg("cancel")), h(Button, { key: "submit", primary: true, onClick: submit }, msg("confirmSubmission"))] },
+      h("strong", null, name + " v" + chosen.packageVersion), h("p", { className: "mp-mono" }, chosen.packageName), h("p", null, msg("theBundleItsComponents") + componentCount(chosen.components) + msg("dependenciesAndNotesWillBeLockedAs")), h("p", null, notes), h("p", null, chosen.resourceId ? msg("updatingDoesNotExpandExistingPermissions") : msg("afterTheFirstReviewAnAdministratorMust"))),
+    dialog === "progress" && h(Dialog, { title: msg("submitPluginVersion"), confirm: true, busy, close: abandon, footer: !busy && [h(Button, { key: "cancel", disabled: busy, onClick: abandon }, msg("cancel")), h(Button, { key: "retry", primary: true, disabled: busy, onClick: submit }, msg("checkPreviousSubmission"))] }, h("p", { role: "status" }, progress ? msg(progress) : msg("previousSubmissionUnconfirmed") + (attempt.current?.operationId ?? "")), issueView()));
 }

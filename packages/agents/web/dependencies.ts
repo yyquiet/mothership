@@ -1,5 +1,6 @@
+import { translate, type MessageKey } from "@mothership/ui/i18n";
 import type { OrganizationIds } from "@mothership/publications/contracts";
-import { agentPins, dependencyKinds, dependencyLabels, type DependencyKind, selectionsFromVersionIds, type AgentDefinition, type AgentDraft, type AgentPins } from "../contracts";
+import { agentPins, dependencyKinds, type DependencyKind, selectionsFromVersionIds, type AgentDefinition, type AgentDraft, type AgentPins } from "../contracts";
 
 export type DependencyVersion = {
   id: string; number: number; withdrawnAt: string | null;
@@ -14,7 +15,12 @@ export type DependencyResource = {
   maintenance?: boolean;
 };
 export type AgentDependencyCatalog = Partial<Record<DependencyKind, DependencyResource[]>>;
-export { dependencyLabels, dependencyKinds, type DependencyKind };
+export { dependencyKinds, type DependencyKind };
+export const dependencyLabels = {
+  skills: "Skill", mcp: "MCP",
+  get knowledge() { return translate("common.knowledgeBases"); },
+  get extensionResources() { return translate("console.extensionResources"); },
+};
 
 /** Uses the current publication unless the user explicitly asks for a draft or historical version. */
 export function preferredAgentVersion(entry: { currentVersionId: string | null; draft: object | null }, selection?: string) {
@@ -30,15 +36,20 @@ export function findVersion(resources: DependencyResource[], versionId: string) 
 }
 
 /** Reports why a pinned version would fail the Agent's publication or authorization check. */
+function dependencyIssue(resource: DependencyResource, version: DependencyVersion, grants: OrganizationIds): MessageKey | undefined {
+  if (version.withdrawnAt) return "common.withdrawn";
+  if (version.definition?.available === false) return "agents.extensionDisabledOrIncompatible";
+  if (!resource.enabled) return "common.disabled";
+  if (resource.upstreamStatus === "missing") return "common.upstreamLibraryMissing";
+  if (resource.upstreamStatus === "unavailable") return "agents.knowledgeServiceUnavailable";
+  if (resource.maintenance) return "agents.maintenanceInProgress";
+  if (version.definition?.transport === "unconfigured") return "agents.reconfigureAndRepublish";
+  if (uncoveredOrganizations(resource.organizationIds, grants) !== undefined) return "agents.accessDoesNotCoverThisAgent";
+}
+
 export function dependencyProblem(resource: DependencyResource, version: DependencyVersion, grants: OrganizationIds) {
-  if (version.withdrawnAt) return "已撤回";
-  if (version.definition?.available === false) return "扩展未启用或版本不兼容";
-  if (!resource.enabled) return "已停用";
-  if (resource.upstreamStatus === "missing") return "上游库不存在";
-  if (resource.upstreamStatus === "unavailable") return "知识服务不可用";
-  if (resource.maintenance) return "资料维护中";
-  if (version.definition?.transport === "unconfigured") return "需要重新配置并发布";
-  if (uncoveredOrganizations(resource.organizationIds, grants) !== undefined) return "的授权未覆盖 Agent";
+  const key = dependencyIssue(resource, version, grants);
+  return key && translate(key);
 }
 
 /** Identifies missing organization grants, including incomplete coverage of all organizations. */
@@ -61,10 +72,14 @@ export function findUnavailableDependencies(refs: Pick<AgentDefinition, Dependen
     if (!resources) return [];
     return (refs[kind] ?? []).flatMap((id) => {
       const name = dependencyLabels[kind], match = findVersion(resources, id);
-      if (!match) return [`引用的 ${name} 版本不存在`];
+      if (!match) return [translate("agents.referencedVersionMissing", { name })];
       const { resource, version } = match;
-      const problem = dependencyProblem(resource, version, grants);
-      return problem ? [`${name}「${resource.name} · v${version.number}」${problem}`] : [];
+      const reason = dependencyIssue(resource, version, grants);
+      if (!reason) return [];
+      const params = { kind: name, name: resource.name, version: version.number };
+      return [reason === "agents.accessDoesNotCoverThisAgent"
+        ? translate("agents.dependencyAccess", params)
+        : translate("agents.dependencyIssue", { ...params, reason: translate(reason) })];
     });
   });
 }

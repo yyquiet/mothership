@@ -1,3 +1,4 @@
+import { msg } from "../../locale.mjs";
 /** Projects the full selection independently of search, preserving unavailable historical entries. */
 export function selectedAuthorComponents(selection, sources, previous) {
   return Object.entries(selection).flatMap(([projectId, ids]) => ids.map(id => {
@@ -11,10 +12,10 @@ export function selectedAuthorComponents(selection, sources, previous) {
 
 /** Source validation and full-context validation have deliberately different success labels. */
 export function authorSourceCheckState({ source, issue, busy, checked }) {
-  if (busy) return { label: "检查中", kind: "warning" };
-  if (issue) return { label: "未通过", kind: "error" };
-  if (!source) return { label: "未完成", kind: "warning" };
-  return { label: checked ? "完整包检查通过" : "基础检查通过", kind: "success" };
+  if (busy) return { label: msg("checking2"), kind: "warning" };
+  if (issue) return { label: msg("failed2"), kind: "error" };
+  if (!source) return { label: msg("incomplete"), kind: "warning" };
+  return { label: checked ? msg("fullBundleChecksPassed") : msg("basicChecksPassed"), kind: "success" };
 }
 
 /** A full Bundle check proves only its frozen members, never another scanned source or unselected entry. */

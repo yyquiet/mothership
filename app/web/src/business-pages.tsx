@@ -1,3 +1,4 @@
+import { translate } from "@mothership/ui/i18n";
 import { SchedulerPage } from "@mothership/scheduler/web";
 import { AgentsPage } from "@mothership/agents/web";
 import { McpPage } from "@mothership/mcp/web";
@@ -82,15 +83,15 @@ function extensionPage({ api, path, catalog, dynamic, onPage }: PlatformProps) {
     return <Space orientation="vertical" className="extension-choices ms-full-width">
       {base === "/extension-resources" ? <ExtensionResourcesPage api={api} types={types}
         onSelectType={type => onPage(`/extension-resources/${type}`)}/> : choices.length ? <>
-        <strong>选择企业页面</strong>
+        <strong>{translate("console.selectAnEnterprisePage")}</strong>
         {choices.map(([url, entry]) => <Button key={url} onClick={() => onPage(url)}>{entry.label} · {entry.key}</Button>)}
-      </> : <Empty description="暂无可用页面"/>}
-      <Button onClick={() => onPage("/workbench")}>返回工作区</Button>
+      </> : <Empty description={translate("console.noPagesAvailable")}/>}
+      <Button onClick={() => onPage("/workbench")}>{translate("console.backToWorkspace")}</Button>
     </Space>;
   }
   const entry = dynamic.get(path);
   if (entry?.view) return <ExtensionView api={api} path={entry.view} resourceType={entry.resource?.type} {...catalog}/>;
-  if (!entry?.resource || entry.resource.pageKey) return <Alert type="warning" title="入口未启用或无权查看"/>;
+  if (!entry?.resource || entry.resource.pageKey) return <Alert type="warning" title={translate("console.unavailableOrAccessDenied")}/>;
   const resource = entry.resource;
   return <ExtensionResourcesPage api={api} type={resource.type} types={[resource]}/>;
 }

@@ -5,9 +5,19 @@
   "description": "控制层共享主题、品牌和页面组件",
   "exports": {
     ".": "./src/index.ts",
+    "./i18n": "./src/i18n/index.ts",
     "./theme": "./src/theme.ts",
     "./brand": "./src/brand.ts"
   },
-  "dependencies": { "@ant-design/icons": "6.3.4", "@mothership/api": "workspace:*" },
-  "peerDependencies": { "react": "^19", "antd": "^6" }
+  "dependencies": {
+    "@ant-design/icons": "6.3.4",
+    "@mothership/api": "workspace:*",
+    "dayjs": "^1.11.23",
+    "i18next": "^27.2.13",
+    "react-i18next": "^18.0.3"
+  },
+  "peerDependencies": {
+    "react": "^19",
+    "antd": "^6"
+  }
 }

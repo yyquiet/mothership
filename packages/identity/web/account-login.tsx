@@ -1,3 +1,4 @@
+import { errorMessage, translatedText, useT } from "@mothership/ui/i18n";
 import { Alert, Form, Input } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { WorkDrawer } from "@mothership/ui";
@@ -7,24 +8,25 @@ export function AccountLoginDrawer({ api, onClose, onSignedIn }: {
   api: <T>(path: string, method?: string, data?: unknown) => Promise<T>;
   onClose: () => void; onSignedIn: () => Promise<void>;
 }) {
+  const t = useT();
   const [form] = Form.useForm<{ email: string; password: string }>();
   const signIn = useMutation({ mutationFn: async (values: { email: string; password: string }) => {
     await api("/api/auth/sign-in/email", "POST", values);
     await onSignedIn();
     onClose();
   } });
-  return <WorkDrawer open title="添加账号" onClose={onClose} onSubmit={() => form.submit()} submitText="登录并切换"
+  return <WorkDrawer open title={t("common.addAccount")} onClose={onClose} onSubmit={() => form.submit()} submitText={t("identity.signInAndSwitch")}
     submitting={signIn.isPending}>
-    <Alert type="info" title="现有账号保持登录" description="添加成功后会切换到新账号，之后可以在右上角快速切回。最多保留 5 个账号。"/>
-    <Form form={form} name="add-account" layout="vertical" disabled={signIn.isPending} onFinish={values => signIn.mutate(values)}>
-      <Form.Item name="email" label="工作邮箱" rules={[{ required: true, message: "请输入工作邮箱" }, { type: "email", message: "请输入有效邮箱" }]}>
+    <Alert type="info" title={t("identity.otherAccountsStaySignedIn")} description={t("identity.youllSwitchToTheNewAccount")}/>
+    <Form form={form} name="add-account" noValidate layout="vertical" disabled={signIn.isPending} onFinish={values => signIn.mutate(values)}>
+      <Form.Item name="email" label={t("identity.workEmail")} rules={[{ required: true, message: translatedText("identity.enterYourWorkEmail") }, { type: "email", message: translatedText("identity.enterAValidEmail") }]}>
         <Input type="email" autoComplete="username" placeholder="name@company.com"/>
       </Form.Item>
-      <Form.Item name="password" label="密码" rules={[{ required: true, message: "请输入密码" }]}>
-        <Input.Password autoComplete="current-password" placeholder="请输入密码"/>
+      <Form.Item name="password" label={t("identity.password")} rules={[{ required: true, message: translatedText("identity.enterYourPassword") }]}>
+        <Input.Password autoComplete="current-password" placeholder={t("identity.enterYourPassword")}/>
       </Form.Item>
-      {signIn.error && <Alert type="error" role="alert" title="登录未成功" description={"status" in signIn.error && signIn.error.status === 401
-        ? "邮箱或密码不正确，请检查后重试。" : signIn.error.message}/>}
+      {signIn.error && <Alert type="error" role="alert" title={t("identity.signInFailed")} description={"status" in signIn.error && signIn.error.status === 401
+        ? t("identity.incorrectEmailOrPasswordCheckAnd") : errorMessage(signIn.error)}/>}
     </Form>
   </WorkDrawer>;
 }

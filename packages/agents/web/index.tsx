@@ -1,3 +1,4 @@
+import { errorMessage, useT } from "@mothership/ui/i18n";
 import { usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Empty, Input, Space, Table, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -25,6 +26,7 @@ function canEdit(entry: AgentEntry, catalog: AgentDependencyCatalog) {
 
 /** Administers platform Agent configurations, immutable versions and organization grants. */
 export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omit<ResourcePageProps, "api">>) {
+  const t = useT();
   const permissions = usePermissions();
   const client = useQueryClient();
   const entries = useQuery({ queryKey: [path], queryFn: () => api<AgentEntry[]>(path) });
@@ -98,32 +100,32 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
   const selectedDraftPins = selected?.draft?.definition.pins ?? (selectedVersion && toAgentDraft(selectedVersion.definition, catalog).pins);
   const hasUpdates = !!dependencyUpdates(selectedDraftPins, catalog).length;
   return <section className="ms-page">
-    <PageHeader title="定制 Agent" description="定义职责和指令，组合 Skill、MCP、知识库和扩展资源。运行时沿用 DSH 当前选择的模型。"
-      extra={permissions["agent.write"] && <Button type="primary" onClick={() => setEditing({})}>新建 Agent</Button>}/>
+    <PageHeader title={t("common.customAgents")} description={t("agents.defineInstructionsAndCombineSkillsMcp")}
+      extra={permissions["agent.write"] && <Button type="primary" onClick={() => setEditing({})}>{t("agents.createAgent")}</Button>}/>
     <Space wrap className="ms-toolbar">
-      <Input.Search aria-label="搜索 Agent" placeholder="搜索名称、标识、用途" allowClear
+      <Input.Search aria-label={t("agents.searchAgents")} placeholder={t("agents.searchNameKeyOrPurpose")} allowClear
         value={search} onChange={(event) => setSearch(event.target.value)} className="agent-search"/>
-      <Typography.Text type="secondary">模型不进入 Agent 配置。</Typography.Text>
+      <Typography.Text type="secondary">{t("agents.modelSelectionIsManagedInDsh")}</Typography.Text>
     </Space>
-    {fail && <Alert type="error" showIcon title={fail.message} className="ms-section-error"
-      action={<Button size="small" onClick={() => void Promise.all([entries.refetch(), reloadCatalog()])}>重试</Button>}/>}
+    {fail && <Alert type="error" showIcon title={errorMessage(fail)} className="ms-section-error"
+      action={<Button size="small" onClick={() => void Promise.all([entries.refetch(), reloadCatalog()])}>{t("common.retry")}</Button>}/>}
     <Table<AgentEntry> rowKey="id" scroll={{ x: 970 }} dataSource={matches} loading={entries.isPending}
-      locale={{ emptyText: <Empty description={term ? "没有匹配的 Agent" : "暂无定制 Agent"}/> }} columns={[
-        { title: "名称 / 标识", width: 220, render: (_, entry) => <div>
+      locale={{ emptyText: <Empty description={term ? t("agents.noMatchingAgents") : t("agents.noCustomAgentsYet")}/> }} columns={[
+        { title: t("common.nameAndKey"), width: 220, render: (_, entry) => <div>
           <Button type="link" className="agent-name-link" onClick={() => show(entry.id)}>{entry.name}</Button>
           <div className="ms-cell-note">{entry.key}</div>
         </div> },
-        { title: "资源组合", width: 172, render: (_, entry) => {
+        { title: t("agents.resources"), width: 172, render: (_, entry) => {
           const definition = currentAgentVersion(entry)?.definition ?? entry.draft?.definition;
-          return `${definition?.skills?.length ?? 0} Skill · ${definition?.mcp?.length ?? 0} MCP · ${definition?.knowledge?.length ?? 0} 知识库` +
-            (definition?.extensionResources?.length ? ` · ${definition.extensionResources.length} 扩展资源` : "");
+          return t("agents.resourceCounts", { value: definition?.skills?.length ?? 0, value2: definition?.mcp?.length ?? 0, value3: definition?.knowledge?.length ?? 0 }) +
+            (definition?.extensionResources?.length ? t("agents.extensionCount", { value: definition.extensionResources.length }) : "");
         } },
-        { title: "使用授权", width: 130, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
-        { title: "当前版本", width: 92, render: (_, entry) => {
+        { title: t("common.access"), width: 130, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
+        { title: t("common.currentVersion"), width: 92, render: (_, entry) => {
           const version = currentAgentVersion(entry);
           return version ? `v${version.number}` : "—";
         } },
-        { title: "状态", render: (_, entry) => {
+        { title: t("common.status"), render: (_, entry) => {
           const version = currentAgentVersion(entry);
           const refs = version?.definition ?? {
             skills: Object.values(entry.draft?.definition.pins?.skills ?? {}),
@@ -134,20 +136,20 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
           const pins = version ? toAgentDraft(version.definition, catalog).pins : entry.draft?.definition.pins;
           const issues = findUnavailableDependencies(refs, catalog);
           return <Space size={4} wrap>
-            {version ? <Tag color={version.withdrawnAt ? "error" : "success"}>{version.withdrawnAt ? "当前版本已撤回" : "已发布"}</Tag>
-              : <Tag>未发布</Tag>}
-            {entry.draft && <Tag color="warning">{version ? "有待发布草稿" : "草稿"}</Tag>}
-            {!entry.enabled && <Tag color="warning">已停用</Tag>}
-            {!!issues.length && <Tag color="error">依赖不可用</Tag>}
-            {!!dependencyUpdates(pins, catalog).length && <Tag color="warning">依赖可更新</Tag>}
+            {version ? <Tag color={version.withdrawnAt ? "error" : "success"}>{version.withdrawnAt ? t("common.currentVersionWithdrawn") : t("common.published2")}</Tag>
+              : <Tag>{t("common.unpublished")}</Tag>}
+            {entry.draft && <Tag color="warning">{version ? t("common.unpublishedDraftAvailable") : t("common.draft")}</Tag>}
+            {!entry.enabled && <Tag color="warning">{t("common.disabled")}</Tag>}
+            {!!issues.length && <Tag color="error">{t("agents.dependencyUnavailable")}</Tag>}
+            {!!dependencyUpdates(pins, catalog).length && <Tag color="warning">{t("agents.updatesAvailable")}</Tag>}
           </Space>;
         } },
-        { title: "操作", fixed: "right", width: 170, render: (_, entry) => <Space size={8} wrap>
-          <Button type="link" onClick={() => show(entry.id)}>查看</Button>
-          {permissions["agent.write"] && <Button type="link" disabled={!canEdit(entry, catalog)} onClick={() => setEditing({ entry })}>编辑</Button>}
-          {permissions["agent.grant"] && <Button type="link" onClick={() => setGrant(entry)}>授权</Button>}
-          {permissions["agent.enable"] && <Button type="link" danger={entry.enabled} onClick={() => setPending({ entry, action: { type: "enabled", enabled: !entry.enabled } })}>{entry.enabled ? "停用" : "启用"}</Button>}
-          {permissions["agent.write"] && <Button type="link" danger onClick={() => setPending({ entry, action: { type: "delete" } })}>删除</Button>}
+        { title: t("common.actions"), fixed: "right", width: 170, render: (_, entry) => <Space size={8} wrap>
+          <Button type="link" onClick={() => show(entry.id)}>{t("common.view")}</Button>
+          {permissions["agent.write"] && <Button type="link" disabled={!canEdit(entry, catalog)} onClick={() => setEditing({ entry })}>{t("common.edit")}</Button>}
+          {permissions["agent.grant"] && <Button type="link" onClick={() => setGrant(entry)}>{t("common.access2")}</Button>}
+          {permissions["agent.enable"] && <Button type="link" danger={entry.enabled} onClick={() => setPending({ entry, action: { type: "enabled", enabled: !entry.enabled } })}>{entry.enabled ? t("common.disable") : t("common.enable")}</Button>}
+          {permissions["agent.write"] && <Button type="link" danger onClick={() => setPending({ entry, action: { type: "delete" } })}>{t("common.delete")}</Button>}
         </Space> },
       ]}/>
     {selected && <AgentDetails open={!editing && pending?.action.type !== "history" && !grant} key={selected.id} api={api} entry={selected} catalog={catalog} selectedId={selection} tab={tab}
@@ -159,7 +161,7 @@ export function AgentsPage({ api }: Pick<ResourcePageProps, "api"> & Partial<Omi
       reloadCatalog={reloadCatalog} onClose={() => setEditing(undefined)} onSaved={saveEditor}/>}
     <OrganizationGrantDrawer checkDependencies api={api} path={path} entry={grant} open={!!grant}
       checkImpact={(current, organizationIds, userIds) => api<ResourceDependencyImpact[]>(path + "/" + current.id + "/impact", "POST", { organizationIds, userIds, revision: current.revision })} onClose={() => setGrant(undefined)} onSaved={refresh}/>
-    {pending?.action.type === "history" && <WorkDrawer open title={`操作记录 · ${pending.entry.name}`} footer={null} onClose={() => setPending(undefined)}>
+    {pending?.action.type === "history" && <WorkDrawer open title={t("common.activity", { name: pending.entry.name })} footer={null} onClose={() => setPending(undefined)}>
       <ResourceHistory api={api} path={path} resourceId={pending.entry.id}/>
     </WorkDrawer>}
     {pending && pending.action.type !== "history" && <AgentActionModal api={api} path={path} {...pending} catalog={catalog}

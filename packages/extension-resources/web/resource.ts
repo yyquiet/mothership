@@ -1,3 +1,4 @@
+import { translate } from "@mothership/ui/i18n";
 import type { BrowserApi } from "@mothership/ui";
 import type { ResourceDependencyImpact, ResourceImpactProposal, SystemResourceEntry } from "@mothership/publications/contracts";
 import type { ResourceDefinition, ResourceType } from "../contracts";
@@ -34,9 +35,9 @@ export function contentRows(entry: Entry) {
   const candidate = draft?.definition;
   const fields = { ...published?.fields, ...candidate?.fields };
   return [
-    { key: "name", label: "名称", published: release?.name, draft: draft?.name },
-    { key: "tool", label: "只读工具", published: published && published.tool + " · 协议 " + published.protocol,
-      draft: candidate && candidate.tool + " · 协议 " + candidate.protocol },
+    { key: "name", label: translate("common.name"), published: release?.name, draft: draft?.name },
+    { key: "tool", label: translate("extensionResources.readOnlyTools"), published: published && published.tool + translate("extensionResources.protocol") + published.protocol,
+      draft: candidate && candidate.tool + translate("extensionResources.protocol") + candidate.protocol },
     ...Object.entries(fields).map(([key, label]) => ({
       key: "field." + key, label, published: published?.values[key], draft: candidate?.values[key],
     })),

@@ -1,3 +1,4 @@
+import { MessageError } from "@mothership/ui/i18n";
 import type { SystemResourceEntry } from "@mothership/publications/contracts";
 import { httpAuthMode, privateMcpField, type McpAuth, type McpConfigInput, type McpConnection, type McpField, type McpFieldEdits, type McpPublishedConfig } from "../contracts";
 
@@ -60,7 +61,7 @@ export function configInput(values: Fields, prior?: McpConnection): McpConfigInp
   if (values.transport === "http") return { transport: "http", description: values.description, url: values.url, clearMissingQuery: values.clearMissingQuery, auth: values.auth,
     bearer: values.auth !== "bearer" || values.dropBearer ? null : values.bearer, headers: edits(values.headers), query: edits(values.query) };
   const preserve = prior?.transport === "stdio" && prior.argsSensitive !== false && prior.argumentCount > 0;
-  if (!values.argsSensitive && preserve && !values.args && !values.dropArgs) throw new Error("转为普通参数前，请重新输入参数或明确移除原参数。");
+  if (!values.argsSensitive && preserve && !values.args && !values.dropArgs) throw new MessageError("mcp.reEnterOrRemoveThisParameter");
   return { transport: "stdio", description: values.description, environment: values.environment ?? "default",
     image: values.image, command: values.command ?? "", argsSensitive: !!values.argsSensitive,
     args: values.dropArgs ? [] : values.args ? values.args.split(/\r?\n/) : values.argsSensitive ? undefined : [], env: edits(values.env) };

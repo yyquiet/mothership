@@ -1,4 +1,5 @@
-import { createElement as h, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { msg, displayLocale, subscribeLocale } from "../../locale.mjs";
+import { useSyncExternalStore, createElement as h, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button, Feedback, runtimeStatus, useMarketView } from "../view.mjs";
 
 /** Keep the native action row compact; the browser's top layer prevents clipping by its scroll containers. */
@@ -32,9 +33,9 @@ function EnterpriseTag({ children }) {
     onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget)) hide(); },
   },
   h("button", { ref: trigger, type: "button", className: "mp-tag mp-enterprise-tag", "aria-controls": id,
-    "aria-haspopup": "dialog", "aria-expanded": open, onMouseEnter: show, onClick: show }, "企业插件"),
-  h("div", { ref: panel, id, popover: "auto", role: "dialog", "aria-label": "企业插件信息", className: "mp-enterprise-info" },
-    h("strong", null, "企业插件"), children));
+    "aria-haspopup": "dialog", "aria-expanded": open, onMouseEnter: show, onClick: show }, msg("enterprisePlugins")),
+  h("div", { ref: panel, id, popover: "auto", role: "dialog", "aria-label": msg("enterprisePluginDetails"), className: "mp-enterprise-info" },
+    h("strong", null, msg("enterprisePlugins")), children));
 }
 
 /** Read-only management facts; exceptional recovery stays inside the information panel. */
@@ -44,21 +45,22 @@ function EnterpriseFacts({ row, actions, refresh }) {
     (!["done", "restored", "failed"].includes(row.phase) || row.reason === "runtime-unavailable");
   return h("div", null,
     h("dl", null,
-      h("div", null, h("dt", null, "管理方式"), h("dd", null, "企业受管")),
-      h("div", null, h("dt", null, "平台授权"), h("dd", null, { allowed: "平台已授权", denied: "平台已撤权" }[row.policy] ?? "暂时无法确认")),
-      h("div", null, h("dt", null, "插件开关"), h("dd", null, enabled === true ? "已开启" : enabled === false ? "已关闭" : "暂时无法确认")),
-      h("div", null, h("dt", null, "组件状态"), h("dd", null, runtimeStatus(row))),
-      row.runningVia?.length > 0 && h("div", null, h("dt", null, "组件使用方"), h("dd", null,
+      h("div", null, h("dt", null, msg("management")), h("dd", null, msg("enterpriseManaged"))),
+      h("div", null, h("dt", null, msg("platformAccess")), h("dd", null, { allowed: msg("platformAccessGranted"), denied: msg("platformAccessRevoked") }[row.policy] ?? msg("cannotConfirmYet"))),
+      h("div", null, h("dt", null, msg("pluginSwitch")), h("dd", null, enabled === true ? msg("enabled") : enabled === false ? msg("disabled") : msg("cannotConfirmYet"))),
+      h("div", null, h("dt", null, msg("componentStatus")), h("dd", null, runtimeStatus(row))),
+      row.runningVia?.length > 0 && h("div", null, h("dt", null, msg("usedBy2")), h("dd", null,
         h("ul", null, row.runningVia.map(name => h("li", { key: name }, name))))),
     ),
     resumable && actions.Continue
       ? h(actions.Continue, { installation: { ...row, resumable: true }, refresh })
       : row.manualEnableRequired && actions.Controls && h(actions.Controls, { installation: row, refresh, recoveryOnly: true }),
-    h("p", { className: "mp-enterprise-help" }, "启停和卸载请使用页面上的原生操作。"));
+    h("p", { className: "mp-enterprise-help" }, msg("useTheNativeControlsOnThisPage")));
 }
 
 /** Only the Host ledger may identify an enterprise bundle, including one removed from the catalog. */
 export function InstalledActions({ subject, actions, connection }) {
+  useSyncExternalStore(subscribeLocale, displayLocale);
   const resolve = useCallback(async (signal) => {
     const result = await actions.resolveManaged(subject.pkg, signal);
     if (result !== null && (!result || typeof result.observed !== "string" || typeof result.policy !== "string"))
@@ -90,8 +92,8 @@ export function InstalledActions({ subject, actions, connection }) {
     content = h(
       "div",
       { role: "status" },
-      "企业管理状态暂时无法读取。",
-      h(Button, { onClick: refresh }, "重试"),
+      msg("enterpriseManagementStatusUnavailable"),
+      h(Button, { onClick: refresh }, msg("retry")),
     );
   else if (snapshot.list?.status !== "ready")
     content = h(

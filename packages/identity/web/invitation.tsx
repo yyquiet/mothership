@@ -1,3 +1,5 @@
+import { roleDisplayName } from "./user-management-types";
+import { MessageError, errorMessage, translatedText, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Card, Form, Input, Spin, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -17,6 +19,7 @@ type JoinInput = { name?: string; password?: string };
 
 /** Validates one invitation and keeps its form and mutation state isolated from other links. */
 function InvitationContent({ api, token }: { api: Api; token: string }) {
+  const t = useT();
   const brand = useBrand();
   const client = useQueryClient();
   const [accepted, setAccepted] = useState<"created" | "joined">();
@@ -42,7 +45,7 @@ function InvitationContent({ api, token }: { api: Api; token: string }) {
   }
   const join = useMutation({
     mutationFn: async (input: JoinInput) => {
-      if (!info) throw new Error("邀请信息尚未加载，请稍后重试。");
+      if (!info) throw new MessageError("identity.invitationStillLoadingTryAgainLater");
       if (info.hasAccount && !matchingAccount) {
         await sessionAction("/api/auth/sign-in/email", { email: info.email, password: input.password });
       }
@@ -63,61 +66,61 @@ function InvitationContent({ api, token }: { api: Api; token: string }) {
     onSettled: async () => { await Promise.all([client.invalidateQueries({ queryKey: ["me"] }), client.invalidateQueries({ queryKey: ["account-sessions"] })]); },
   });
   const issue = join.error && "status" in join.error && join.error.status === 401
-    ? "密码不正确，请检查后重试。" : join.error?.message;
+    ? t("identity.incorrectPasswordTryAgain") : errorMessage(join.error);
 
   let content;
   if (accepted) content = <Alert type="success" title={accepted === "created"
-    ? organization ? "账号已创建并加入组织" : "账号已创建" : organization ? "已加入组织" : "账号已注册"}
-    description={accepted === "created" ? `${organization ? "" : "当前尚未加入组织。"}请使用受邀邮箱和刚设置的密码登录。` : undefined}
-    action={<Button href="/">{accepted === "created" ? "前往登录" : "进入平台"}</Button>}/>;
-  else if (!token || preview.error) content = <Alert type="warning" title="邀请不可用"
-    description={preview.error?.message ?? "邀请链接无效，请联系组织管理员。"} action={<Button href="/">前往登录</Button>}/>;
-  else if (preview.isPending || actor.isPending) content = <Spin aria-label="正在加载邀请"/>;
-  else if (actor.error) content = <Alert type="error" title="无法确认登录状态" description={actor.error.message}
-    action={<Button onClick={() => void actor.refetch()}>重试</Button>}/>;
+    ? organization ? t("identity.accountCreatedAndOrganizationJoined") : t("identity.accountCreated") : organization ? t("identity.organizationJoined") : t("identity.accountRegistered")}
+    description={accepted === "created" ? t(organization ? "identity.signInAfterRegistration" : "identity.signInWithoutOrganization") : undefined}
+    action={<Button href="/">{accepted === "created" ? t("identity.goToSignIn") : t("identity.enterPlatform")}</Button>}/>;
+  else if (!token || preview.error) content = <Alert type="warning" title={t("identity.invitationUnavailable")}
+    description={errorMessage(preview.error) ?? t("identity.invalidInvitationLinkContactYourOrganization")} action={<Button href="/">{t("identity.goToSignIn")}</Button>}/>;
+  else if (preview.isPending || actor.isPending) content = <Spin aria-label={t("identity.loadingInvitation")}/>;
+  else if (actor.error) content = <Alert type="error" title={t("identity.couldNotVerifySignInStatus")} description={errorMessage(actor.error)}
+    action={<Button onClick={() => void actor.refetch()}>{t("common.retry")}</Button>}/>;
   else if (info) content = <>
-    <Typography.Title level={4} style={{ overflowWrap: "anywhere" }}>{organization ? `加入 ${organization.name}` : `创建 ${brand.name} 账号`}</Typography.Title>
-    <Typography.Paragraph type="secondary">受邀邮箱：{info.email}
-      {organization && <><br/>组织内角色：{info.roleName ?? info.role}</>}
+    <Typography.Title level={4} style={{ overflowWrap: "anywhere" }}>{organization ? t("identity.join", { name: organization.name }) : t("identity.createAAccount", { name: brand.name })}</Typography.Title>
+    <Typography.Paragraph type="secondary">{t("identity.invitedEmail")}{info.email}
+      {organization && <><br/>{t("identity.organizationRole")}{roleDisplayName(info.role, info.roleName)}</>}
     </Typography.Paragraph>
     {!matchingAccount && (actor.data || invitedAccount) ? <>
-      <Alert type="info" title={actor.data ? "当前登录账号与受邀邮箱不一致" : "受邀账号已保留登录"}
-        description={`${actor.data ? `当前账号：${actor.data.email}。` : ""}现有账号会保留，可稍后切回。请选择受邀邮箱继续。`}/>
-      {chooseAccount.error && <Alert type="error" role="alert" title={chooseAccount.error.message}/>}
-      {accounts.error && <Alert type="error" title={accounts.error.message} action={<Button onClick={() => void accounts.refetch()}>重试</Button>}/>}
+      <Alert type="info" title={actor.data ? t("identity.signedInAccountDiffersFromThe") : t("identity.invitedAccountAlreadySignedIn")}
+        description={t("identity.yourExistingAccountStaysSignedIn", { value: actor.data ? t("identity.currentAccount", { email: actor.data.email }) : "" })}/>
+      {chooseAccount.error && <Alert type="error" role="alert" title={errorMessage(chooseAccount.error)}/>}
+      {accounts.error && <Alert type="error" title={errorMessage(accounts.error)} action={<Button onClick={() => void accounts.refetch()}>{t("common.retry")}</Button>}/>}
       <Button block onClick={() => chooseAccount.mutate()} loading={chooseAccount.isPending} disabled={accounts.isPending || accounts.isError}>
-        {invitedAccount ? "切换为受邀账号" : "使用受邀邮箱继续"}
+        {invitedAccount ? t("identity.switchToInvitedAccount") : t("identity.continueWithInvitedEmail")}
       </Button>
     </> : info.memberStatus ? <Alert type={info.memberStatus === "active" ? "info" : "warning"}
-      title={info.memberStatus === "active" ? "该账号已在组织中，无需再次加入" : "该账号在组织中已停用"}
-      description={info.memberStatus === "inactive" ? "请联系组织管理员在成员列表中恢复访问。" : undefined}
-      action={<Button href="/">前往平台</Button>}/> : !organization && info.hasAccount ? <Alert type="info"
-      title="该邮箱已注册，无需再次创建账号" description="请使用已有账号登录平台。"
-      action={<Button href="/">{matchingAccount ? "进入平台" : "前往登录"}</Button>}/> :
+      title={info.memberStatus === "active" ? t("identity.alreadyAMemberOfThisOrganization") : t("identity.accountDisabledInThisOrganization")}
+      description={info.memberStatus === "inactive" ? t("identity.contactYourOrganizationAdministratorToRestore") : undefined}
+      action={<Button href="/">{t("identity.goToPlatform")}</Button>}/> : !organization && info.hasAccount ? <Alert type="info"
+      title={t("identity.thisEmailIsAlreadyRegistered")} description={t("identity.signInWithYourExistingAccount")}
+      action={<Button href="/">{matchingAccount ? t("identity.enterPlatform") : t("identity.goToSignIn")}</Button>}/> :
     <Form<JoinInput> key={`${info.hasAccount}-${actor.data?.userId ?? "guest"}`} name="accept-invitation"
       layout="vertical" disabled={join.isPending} onFinish={(values) => join.mutate(values)}>
-      <Typography.Title level={5}>{!info.hasAccount ? organization ? "创建账号并加入" : "创建账号"
-        : matchingAccount ? "确认加入组织" : "登录后加入"}</Typography.Title>
-      <Typography.Paragraph type="secondary">{!info.hasAccount ? organization ? "该邮箱尚未注册，请填写姓名并设置登录密码。"
-        : "填写姓名并设置登录密码。注册后可登录平台，加入组织后使用工作台。"
-        : matchingAccount ? "已登录受邀账号，确认后即可加入组织。" : "该邮箱已有账号，请使用原密码登录并加入组织。"}</Typography.Paragraph>
-      {!info.hasAccount && <Form.Item name="name" label="姓名" rules={[{ required: true, whitespace: true, message: "请输入姓名" }]}>
+      <Typography.Title level={5}>{!info.hasAccount ? organization ? t("identity.createAccountAndJoin") : t("identity.createAccount")
+        : matchingAccount ? t("identity.confirmMembership") : t("identity.signInToJoin")}</Typography.Title>
+      <Typography.Paragraph type="secondary">{!info.hasAccount ? organization ? t("identity.enterYourNameAndSetA")
+        : t("identity.enterYourNameAndSetA2")
+        : matchingAccount ? t("identity.signedInWithTheInvitedAccount") : t("identity.thisEmailIsRegisteredSignIn")}</Typography.Paragraph>
+      {!info.hasAccount && <Form.Item name="name" label={t("identity.name")} rules={[{ required: true, whitespace: true, message: translatedText("identity.enterAName") }]}>
         <Input maxLength={120} autoComplete="name"/>
       </Form.Item>}
-      {!matchingAccount && <Form.Item name="password" label={info.hasAccount ? "密码" : "设置密码"} rules={[
-        { required: true, message: info.hasAccount ? "请输入登录密码" : "请设置登录密码" },
-        ...(!info.hasAccount ? [{ min: 8, max: 128, message: "密码长度应为 8 至 128 个字符" }] : []),
+      {!matchingAccount && <Form.Item name="password" label={info.hasAccount ? t("identity.password") : t("identity.setPassword")} rules={[
+        { required: true, message: translatedText(info.hasAccount ? "identity.enterYourPassword2" : "identity.setAPassword") },
+        ...(!info.hasAccount ? [{ min: 8, max: 128, message: translatedText("identity.use8To128Characters") }] : []),
       ]}>
         <Input.Password autoComplete={info.hasAccount ? "current-password" : "new-password"}/>
       </Form.Item>}
-      {issue && <Alert type="error" role="alert" title={organization ? "加入未成功" : "注册未成功"} description={issue}/>}
+      {issue && <Alert type="error" role="alert" title={organization ? t("identity.couldNotJoin") : t("identity.registrationFailed")} description={issue}/>}
       <Button type="primary" htmlType="submit" loading={join.isPending} block>
-        {!info.hasAccount ? organization ? "创建账号并加入" : "创建账号" : matchingAccount ? "加入组织" : "登录并加入"}
+        {!info.hasAccount ? organization ? t("identity.createAccountAndJoin") : t("identity.createAccount") : matchingAccount ? t("identity.joinOrganization") : t("identity.signInAndJoin")}
       </Button>
     </Form>}
   </>;
   return <main className="auth-page"><header className="auth-brand"><Brand/></header>
-    <Card className="auth" title={info ? organization ? "接受组织邀请" : "接受注册邀请" : "接受邀请"}>{content}</Card>
+    <Card className="auth" title={info ? organization ? t("identity.acceptOrganizationInvitation") : t("identity.acceptRegistrationInvitation") : t("identity.acceptInvitation")}>{content}</Card>
   </main>;
 }
 

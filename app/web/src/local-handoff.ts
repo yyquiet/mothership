@@ -1,7 +1,8 @@
+import { MessageError } from "@mothership/ui/i18n";
 import { ApiError, type RequestApi } from "./api";
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/;
-export const unconfirmed = "暂时无法确认连接，请检查平台连接后重试。";
+export const unconfirmed = "console.localConnectionUnconfirmed";
 
 /** A stale console or platform must never turn a direct launch into a relay navigation. */
 export function localOperation(result: { url: string; operationId?: string }, expectedOriginId?: string): string {
@@ -12,7 +13,7 @@ export function localOperation(result: { url: string; operationId?: string }, ex
       (expectedOriginId && expectedOriginId !== originId) || url.pathname !== "/_handoff" || !url.hash ||
       [...url.searchParams.keys()].some(key => key !== "returnTo") || url.searchParams.getAll("returnTo").length > 1 ||
       !result.operationId || !uuid.test(result.operationId)) {
-    throw new Error("本机打开地址不可用，请刷新工作台后重试。");
+    throw new MessageError("console.invalidLocalAddress");
   }
   return result.operationId;
 }
@@ -57,5 +58,5 @@ export async function waitForLocalHandoff(api: RequestApi, path: string, operati
   } catch (error) {
     if (error instanceof ApiError && error.status < 500) throw error;
   }
-  throw new Error(unconfirmed);
+  throw new MessageError(unconfirmed);
 }

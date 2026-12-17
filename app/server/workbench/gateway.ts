@@ -378,7 +378,7 @@ export function createWorkbench(options: {
         if ((origin && origin !== external(hostLabel).origin) || request.headers.get("sec-fetch-site") === "cross-site" && url.pathname !== "/_handoff")
           return reject(403, "Invalid origin");
         if (url.pathname === "/_handoff") {
-          if (request.method === "GET") return handoffPage(url.searchParams.get("returnTo"));
+          if (request.method === "GET") return handoffPage(url.searchParams.get("returnTo"), url.searchParams.get("lang") === "en");
           if (request.method !== "POST" || origin !== external(hostLabel).origin)
             return new Response("Invalid request", { status: 403 });
           const contentLength = Number(request.headers.get("content-length"));
@@ -760,13 +760,13 @@ function waitForOpen(socket: WebSocket) {
   });
 }
 
-function handoffPage(returnTo: string | null) {
+function handoffPage(returnTo: string | null, english: boolean) {
   const destination = JSON.stringify(workbenchReturnPath(returnTo)).replace(/</g, "\\u003c");
-  return new Response(`<!doctype html><meta charset="utf-8"><title>进入工作台</title><p id="state">正在连接工作台…</p>
+  return new Response(`<!doctype html><html lang="${english ? "en" : "zh-CN"}"><meta charset="utf-8"><title>${english ? "Open workspace" : "进入工作台"}</title><p id="state">${english ? "Connecting to workspace…" : "正在连接工作台…"}</p>
 <script>const ticket=location.hash.slice(1);const destination=${destination}; history.replaceState(null,"",location.pathname);
 (async()=>{const response=await fetch("/_handoff",{method:"POST",body:ticket});
-if(response.ok){try{sessionStorage.setItem(${JSON.stringify(dshWorkbenchContextKey)},response.headers.get("X-Mothership-Workbench-Context")||"null")}catch{}location.replace(destination)} else state.textContent="登录链接已过期，请返回 Mothership 重试。"})()
-.catch(()=>{state.textContent="无法连接工作台，请返回 Mothership 重试。"});</script>`, {
+if(response.ok){try{sessionStorage.setItem("mothership:handoff-language","${english ? "en" : "zh"}");sessionStorage.setItem(${JSON.stringify(dshWorkbenchContextKey)},response.headers.get("X-Mothership-Workbench-Context")||"null")}catch{}location.replace(destination)} else state.textContent="${english ? "Sign-in link expired. Try again from Mothership." : "登录链接已过期，请返回 Mothership 重试。"}"})()
+.catch(()=>{state.textContent="${english ? "Connection failed. Try again from Mothership." : "无法连接工作台，请返回 Mothership 重试。"}"});</script>`, {
     headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
       "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" },
   });

@@ -3,10 +3,12 @@ import { App } from "antd";
 import { readApiData } from "@mothership/api/client";
 import { ThemeProvider } from "@mothership/ui";
 import { brandIcon, createBrandStore } from "@mothership/ui/brand";
-import zhCN from "antd/locale/zh_CN";
+import { startLanguageSync, useLanguage } from "@mothership/ui/i18n";
+import type { Brand } from "@mothership/ui/brand";
 import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useRouterState } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { InvitationPage } from "@mothership/identity/web";
+import { startWorkbenchLanguages } from "./workbench-language";
 import { Console } from "./console";
 import { isPage, paths, type Page } from "./console-navigation";
 import { request } from "./api";
@@ -32,12 +34,23 @@ const pages = paths.map(path => createRoute({
 }));
 const router = createRouter({ routeTree: rootRoute.addChildren([inviteRoute, extensionRoute, resourceRoute, ...pages]) });
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+const stopLanguageSync = startLanguageSync();
+const stopWorkbenchLanguages = startWorkbenchLanguages();
+if (import.meta.hot) import.meta.hot.dispose(() => { stopWorkbenchLanguages(); stopLanguageSync(); });
+
 const root = createRoot(document.getElementById("root")!);
 const appearance = createBrandStore(async signal => readApiData(await request.raw("/api/console-extensions/appearance", {
   signal, cache: "no-store", redirect: "error",
 })));
 const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')!;
 let previousTitle: string | undefined;
+function ConsoleRoot({ brand }: { brand: Brand }) {
+  const { locale } = useLanguage();
+  return <ThemeProvider locale={locale} brand={brand}>
+    <App><QueryClientProvider client={client}><RouterProvider router={router}/></QueryClientProvider></App>
+  </ThemeProvider>;
+}
+
 appearance.subscribe(() => {
   const brand = appearance.getSnapshot();
   const title = brand.title ?? brand.name;
@@ -45,8 +58,6 @@ appearance.subscribe(() => {
   if (previousTitle !== title) document.title = previousTitle = title;
   icon.type = brand.favicon || brand.logo ? "image/png" : "image/svg+xml";
   icon.href = brandIcon(brand);
-  root.render(<ThemeProvider locale={zhCN} brand={brand}>
-    <App><QueryClientProvider client={client}><RouterProvider router={router}/></QueryClientProvider></App>
-  </ThemeProvider>);
+  root.render(<ConsoleRoot brand={brand}/>);
 });
 appearance.start();

@@ -1,3 +1,4 @@
+import { installLocale, msg } from "../locale.mjs";
 import { createElement as h } from "react";
 import { createResourceViewerApi } from "./api.mjs";
 import { createResourceViewerState } from "./state.mjs";
@@ -5,10 +6,11 @@ import { resourceStyles } from "./styles.mjs";
 import { ResourcePanel, ResourceIcon } from "./view.mjs";
 
 const panelId = "mothership-resources";
-export const inject = ["slots", "layout", "connection"];
+export const inject = ["locale", "slots", "layout", "connection"];
 
 /** Registers the resource panel within DSH's navigation, renderer, and connection lifetimes. */
 export function apply(ctx) {
+  installLocale(ctx, "mothership.resources");
   const viewer = createResourceViewerState({ api: createResourceViewerApi() });
   const navigation = { category: "model", query: "", breakdown: false, scroll: 0 };
   const leave = () => ctx.layout.selectPanel(null);
@@ -40,6 +42,6 @@ export function apply(ctx) {
 
   ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: panelId },
     () => h(ResourcePanel, { viewer, navigation, leave })));
-  ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({ name: "sidebar.panellist", id: panelId, order: 20, label: "资源与用量" },
+  ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({ name: "sidebar.panellist", id: panelId, order: 20, label: () => msg("resourcesUsage") },
     ({ size }) => h(ResourceIcon, { name: "layers", size })));
 }

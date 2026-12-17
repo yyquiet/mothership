@@ -53,7 +53,9 @@ button, input, textarea, select { font: inherit; }
 
 @media (prefers-reduced-motion: reduce) {
   .ant-drawer-content-wrapper, .ant-drawer-mask, .ant-modal, .ant-modal-mask,
-  .ant-select-dropdown, .ant-btn { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+  .ant-btn { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+  /* Select measures its popup offscreen. Never transition the temporary inset coordinates. */
+  .ant-select-dropdown { transition: none !important; animation-duration: .01ms !important; }
 }
 
 @media (max-width: 760px) {
@@ -71,6 +73,12 @@ button, input, textarea, select { font: inherit; }
 
 .ms-cell-note { display: block; color: var(--ms-muted); font-size: 12px; font-weight: normal; line-height: 1.6; }
 .ms-full-width { width: 100%; }
+@media (max-width: 600px) {
+  .ms-calendar-popup :is(.ant-picker-date-panel, .ant-picker-month-panel, .ant-picker-year-panel, .ant-picker-decade-panel) { max-width: calc(100vw - 64px); }
+  .ms-calendar-popup .ant-picker-datetime-panel { flex-direction: column; }
+  .ms-calendar-popup .ant-picker-datetime-panel .ant-picker-time-panel .ant-picker-content { height: 120px; }
+  .ms-calendar-popup .ant-picker-panel-container { max-height: calc(100dvh - 24px); overflow-y: auto; }
+}
 .ms-row-actions { min-width: 0; border: 0; padding: 0; margin: 0; }
 .ms-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 12px; }
 .ms-form-grid .ant-input-number { width: 100%; }

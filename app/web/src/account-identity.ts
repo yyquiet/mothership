@@ -1,3 +1,4 @@
+import { errorMessage, translatedText, useT } from "@mothership/ui/i18n";
 import { useEffect, useRef, useState } from "react";
 import { App } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,6 +14,7 @@ export type AccountActor = { userId: string; email: string; name: string; permis
 
 /** Holds an old tab's unsaved view until it can accept the browser's newly authenticated identity. */
 export function useAccountIdentity(recoverOnStartup = false) {
+  const t = useT();
   const client = useQueryClient(), navigate = useNavigate();
   const { message } = App.useApp();
   const { requestLeave } = usePageLeaveGuard();
@@ -47,10 +49,10 @@ export function useAccountIdentity(recoverOnStartup = false) {
     if (deciding.current || manual.current) return;
     deciding.current = true;
     try {
-      if (await requestLeave({ title: "登录账号已在其他标签页变更", content: "本页还有未保存的输入。继续切换将放弃这些输入；也可以先保留本页，查看并复制内容。原账号页面不能继续提交。",
-        okText: "放弃修改并切换", cancelText: "保留本页输入" })) await refresh();
+      if (await requestLeave({ title: translatedText("console.accountChangedInAnotherTab"), content: translatedText("console.switchingWillDiscardUnsavedInputYou"),
+        okText: translatedText("console.discardAndSwitch"), cancelText: translatedText("console.keepMyInput") })) await refresh();
     }
-    catch (error) { void message.error(error instanceof Error ? error.message : "账号同步失败，请重试。"); }
+    catch (error) { void message.error(error instanceof Error ? errorMessage(error) : t("console.couldNotSyncAccountsTryAgain")); }
     finally { deciding.current = false; }
   }
   useEffect(() => subscribeAccountChanges(synchronizer.changed), [synchronizer]);

@@ -54,8 +54,9 @@ function returnPath(value, origin) {
   return "/";
 }
 
-function handoffPage(destination) {
-  return `<!doctype html><meta charset="utf-8"><title>进入本地工作台</title><p id="state">正在连接工作台…</p>
+function handoffPage(destination, english) {
+  return `<!doctype html><html lang="${english ? "en" : "zh-CN"}"><meta charset="utf-8"><title>${english ? "Open local workspace" : "进入本地工作台"}</title>
+<p id="state">${english ? "Connecting to workspace…" : "正在连接工作台…"}</p>
 <script>
 const ticket=location.hash.slice(1);
 history.replaceState(null,"",location.pathname);
@@ -68,9 +69,9 @@ history.replaceState(null,"",location.pathname);
   let response=await confirm().catch(()=>null);
   if(!response||response.status===503)response=await confirm();
   if(!response.ok)throw Error();
-  try{sessionStorage.setItem("mothership:workbench-context",response.headers.get("X-Mothership-Workbench-Context"))}catch{}
+  try{sessionStorage.setItem("mothership:handoff-language","${english ? "en" : "zh"}");sessionStorage.setItem("mothership:workbench-context",response.headers.get("X-Mothership-Workbench-Context"))}catch{}
   location.replace(${JSON.stringify(destination).replace(/</g, "\\u003c")});
-})().catch(()=>{document.getElementById("state").textContent="无法连接本地工作台，请返回 Mothership 重试。"});
+})().catch(()=>{document.getElementById("state").textContent="${english ? "Could not connect to the local workspace. Try again from Mothership." : "无法连接本地工作台，请返回 Mothership 重试。"}"});
 </script>`;
 }
 
@@ -168,10 +169,11 @@ export async function startDirect({ identity, request, target }) {
     if (!scope) return end(403);
     const { origin, loginRef } = scope;
     if (page) {
-      const path = returnPath(new URL(req.url, origin).searchParams.get("returnTo"), origin);
+      const params = new URL(req.url, origin).searchParams;
+      const path = returnPath(params.get("returnTo"), origin);
       return res.writeHead(200, { ...noStore, "Content-Type": "text/html; charset=utf-8",
         "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" })
-        .end(handoffPage(path));
+        .end(handoffPage(path, params.get("lang") === "en"));
     }
     const length = Number(req.headers["content-length"] ?? 0);
     const chunked = req.headers["transfer-encoding"] !== undefined;

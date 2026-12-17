@@ -1,3 +1,4 @@
+import { useT } from "@mothership/ui/i18n";
 import { useQueryClient } from "@tanstack/react-query";
 import { OrganizationGrantDrawer } from "@mothership/publications/web";
 import type { OrganizationIds, ResourceDependencyImpact } from "@mothership/publications/contracts";
@@ -9,9 +10,10 @@ import { isGrantReduction, knowledgeName, knowledgePath } from "./view";
 export function KnowledgeGrantDrawer({ api, entry, onClose, configured, serviceReady }: {
   api: BrowserApi; entry: KnowledgeEntry; onClose: () => void; configured: boolean; serviceReady: boolean;
 }) {
+  const t = useT();
   const client = useQueryClient();
-  const disabledReason = (next: OrganizationIds, users: string[]) => !configured ? "知识库模块未启用，暂不能修改授权。"
-    : !serviceReady && !isGrantReduction(entry.organizationIds, next, entry.userIds, users) ? "服务未就绪，只能收窄现有使用授权。" : undefined;
+  const disabledReason = (next: OrganizationIds, users: string[]) => !configured ? t("knowledge.knowledgeModuleDisabledAccessCannotBe")
+    : !serviceReady && !isGrantReduction(entry.organizationIds, next, entry.userIds, users) ? t("knowledge.serviceNotReadyYouCanOnly") : undefined;
   return <OrganizationGrantDrawer api={api} path={knowledgePath} open entry={{ ...entry, name: knowledgeName(entry) }} onClose={onClose}
     disabledReason={disabledReason}
     checkImpact={(current, organizationIds, userIds) => api<ResourceDependencyImpact[]>(`${knowledgePath}/${current.id}/impact`, "POST", { organizationIds, userIds, revision: current.revision })}

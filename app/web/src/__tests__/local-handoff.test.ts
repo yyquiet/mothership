@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { MessageError } from "@mothership/ui/i18n";
 import { ApiError, type RequestApi } from "../api";
 import { localOperation, refreshForLocalRetry, unconfirmed, waitForLocalHandoff } from "../local-handoff";
 
@@ -67,5 +68,5 @@ test("a stalled poll cannot override confirmation, and an unavailable platform i
   const results = Promise.allSettled([run(true), run(false)]);
   timeout.mockRestore();
   deadline.abort();
-  expect(await results).toEqual([{ status: "fulfilled", value: "confirmed" }, { status: "rejected", reason: new Error(unconfirmed) }]);
+  expect(await results).toEqual([{ status: "fulfilled", value: "confirmed" }, { status: "rejected", reason: new MessageError(unconfirmed) }]);
 });

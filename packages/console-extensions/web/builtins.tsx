@@ -1,22 +1,23 @@
+import { translate, useT } from "@mothership/ui/i18n";
 import { Badge, Tag } from "antd";
 import { LockOutlined, SettingOutlined } from "@mothership/ui";
 import type { Builtin } from "../contracts";
 const labels: Record<string, [string, string]> = {
-  identity: ["身份与会话", "账号登录、会话验证和退出"],
-  "organization-management": ["组织与成员", "用户、邀请、组织和访问管理"],
-  cloud: ["云端工作台", "分配实例并管理云端工作台连接"],
-  local: ["本地工作台", "通过本地启动器连接成员设备上的工作台"],
-  scheduler: ["调度中心", "管理内置模块与企业扩展的定时任务和执行记录"],
-  models: ["模型网关", "管理模型接入、额度和用量"],
-  skills: ["Skill", "管理技能版本、交付与授权"],
-  mcp: ["MCP", "托管企业工具与服务"],
-  knowledge: ["知识库", "管理知识库内容与访问范围"],
-  "knowledge-native": ["原生知识库接入", "为工作台提供知识检索"],
-  "console-extensions": ["控制台扩展", "安装企业扩展，管理激活与恢复"],
-  "extension-resources": ["扩展资源服务", "为插件声明的资源提供版本、授权与调用能力"],
-  agents: ["定制 Agent", "发布 Agent 并管理固定资源依赖"],
-  dsh: ["DSH 集成", "连接原生工作台与控制台"],
-  plugins: ["DSH 插件中心", "审核、发布和授权工作台插件"],
+  get identity(): [string, string] { return [translate("extensions.identityAndSessions"), translate("extensions.signInVerifySessionsAndSign")]; },
+  get "organization-management"(): [string, string] { return [translate("extensions.organizationsAndMembers"), translate("extensions.manageUsersInvitationsOrganizationsAndAccess")]; },
+  get cloud(): [string, string] { return [translate("common.cloudWorkspace"), translate("extensions.assignInstancesAndManageCloudWorkspace")]; },
+  get local(): [string, string] { return [translate("extensions.localWorkspace"), translate("extensions.connectToWorkspacesOnMemberDevices")]; },
+  get scheduler(): [string, string] { return [translate("common.scheduler"), translate("extensions.manageScheduledTasksAndRunHistory")]; },
+  get models(): [string, string] { return [translate("common.modelGateway"), translate("extensions.manageModelsBudgetsAndUsage")]; },
+  get skills(): [string, string] { return ["Skill", translate("extensions.manageSkillVersionsDeliveryAndAccess")]; },
+  get mcp(): [string, string] { return ["MCP", translate("extensions.hostEnterpriseToolsAndServices")]; },
+  get knowledge(): [string, string] { return [translate("common.knowledgeBases"), translate("extensions.manageKnowledgeAndAccess")]; },
+  get "knowledge-native"(): [string, string] { return [translate("extensions.nativeKnowledgeIntegration"), translate("extensions.provideKnowledgeRetrievalForWorkspaces")]; },
+  get "console-extensions"(): [string, string] { return [translate("common.consoleExtensions"), translate("extensions.installActivateAndRecoverEnterpriseExtensions")]; },
+  get "extension-resources"(): [string, string] { return [translate("extensions.extensionResourceService"), translate("extensions.versionAuthorizeAndInvokeResourcesDeclared")]; },
+  get agents(): [string, string] { return [translate("common.customAgents"), translate("extensions.publishAgentsAndManagePinnedDependencies")]; },
+  get dsh(): [string, string] { return [translate("extensions.dshIntegration"), translate("extensions.connectNativeWorkspacesToTheConsole")]; },
+  get plugins(): [string, string] { return [translate("extensions.dshPluginCenter"), translate("extensions.reviewPublishAndAuthorizeWorkspacePlugins")]; },
 };
 /** Prefer the host key as a fallback when a newer module is present. */
 export function builtinName(key: string) {
@@ -24,6 +25,7 @@ export function builtinName(key: string) {
 }
 /** Read-only inventory. Conditional modules are switched at deployment time. */
 export function BuiltinRow({ item }: { item: Builtin }) {
+  const t = useT();
   const { key, conditional, configured } = item;
   return (
     <article className="console-ext-row">
@@ -35,16 +37,16 @@ export function BuiltinRow({ item }: { item: Builtin }) {
         {conditional && (
           <small>
             {key === "cloud"
-              ? "由沙盒集群配置控制"
+              ? t("extensions.controlledBySandboxClusterSettings")
               : key === "local"
-                ? "由本地工作台发布目录和域名配置控制"
-                : key === "scheduler" ? "由调度中心部署开关控制" : "由知识库服务配置控制"}
+                ? t("extensions.controlledByLocalWorkspaceReleaseDirectory")
+                : key === "scheduler" ? t("extensions.controlledBySchedulerDeploymentSettings") : t("extensions.controlledByKnowledgeServiceSettings")}
           </small>
         )}
       </div>
       <div className="console-ext-ops">
-        <Badge status={configured ? "success" : "default"} text={configured ? "运行中" : "未配置"} />
-        <Tag>{conditional ? "由部署配置控制" : "系统必需"}</Tag>
+        <Badge status={configured ? "success" : "default"} text={configured ? t("common.running") : t("common.notConfigured")} />
+        <Tag>{conditional ? t("extensions.controlledByDeploymentSettings") : t("extensions.required")}</Tag>
       </div>
     </article>
   );

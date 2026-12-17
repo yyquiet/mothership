@@ -20,7 +20,7 @@ export function sourceDirectoryLabel(value: string | null): string {
 }
 
 /** Produces independent informational states, never a distribution or authorization decision. */
-export function pluginSourceNotices(source: PluginSourceCode): { state: string; label: string; kind: "default" | "warning" | "success"; detail: string }[] {
+export function pluginSourceNotices(source: PluginSourceCode): { state: Exclude<PluginSourceCode["git"], "available"> | "dirty" | "unknown" | PluginSourceCode["push"]; label: string; kind: "default" | "warning" | "success"; detail: string }[] {
   const base = {
     "not-installed": ["未识别到 Git 信息", "未识别到 Git 信息，不影响本次投稿。"],
     "not-repository": ["未关联 Git", "没有识别到本地 Git 仓库，可继续投稿。"],

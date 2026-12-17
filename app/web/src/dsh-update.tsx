@@ -1,7 +1,8 @@
+import { useIssue, useT } from "@mothership/ui/i18n";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Modal } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { dshUpdateAvailable, dshUpdateInProgress, dshUpdateOutcome, dshUpdateWarning, type DshUpdateStatus, type DshUpdateRequest } from "@mothership/dsh-integration/contracts";
+import { dshUpdateAvailable, dshUpdateInProgress, dshUpdateOutcomeKey, type DshUpdateStatus, type DshUpdateRequest } from "@mothership/dsh-integration/contracts";
 import { ApiError, type RequestApi } from "./api";
 import { newWorkbenchRequestId } from "./local-workbench-api";
 
@@ -11,17 +12,19 @@ function inProgress(status: DshUpdateStatus | undefined) {
 
 /** Shows only the first six characters without using them as artifact identity. */
 export function DshUpdateDigest({ from, to }: { from: string; to: string }) {
-  return <code dir="ltr" title={from + " → " + to} aria-label={`当前 ${from.slice(0, 6)}，更新到 ${to.slice(0, 6)}`}>
+  const t = useT();
+  return <code dir="ltr" title={from + " → " + to} aria-label={t("console.runtimeUpdate", { value: from.slice(0, 6), value2: to.slice(0, 6) })}>
     {from.slice(0, 6)} → {to.slice(0, 6)}
   </code>;
 }
 
 /** Owns the member-facing update request and observes its outcome through the same instance. */
 export function useDshUpdate(api: RequestApi, url: string | undefined, workspaceRevision: string | number | undefined, localName?: string) {
+  const t = useT();
   const local = localName !== undefined;
   const [confirmation, setConfirmation] = useState<DshUpdateStatus>();
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useIssue();
   const [checkingOperation, setCheckingOperation] = useState<string>();
   const request = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -54,7 +57,8 @@ export function useDshUpdate(api: RequestApi, url: string | undefined, workspace
   const hasUpdate = dshUpdateAvailable(status);
   const sameConfirmation = hasUpdate && !!confirmation && status.instanceId === confirmation.instanceId &&
     status.runningSha256 === confirmation.runningSha256 && status.recommendedSha256 === confirmation.recommendedSha256;
-  const outcome = status && dshUpdateOutcome(status, local ? "local" : "cloud");
+  const outcomeKey = status && dshUpdateOutcomeKey(status, local ? "local" : "cloud");
+  const outcome = outcomeKey && t(`console.${outcomeKey}`);
   useEffect(() => {
     // A status poll may finish before the POST times out. Keep its ID until the POST has settled.
     if (pending || !checkingOperation) return;
@@ -65,7 +69,7 @@ export function useDshUpdate(api: RequestApi, url: string | undefined, workspace
     }
     const timer = setTimeout(() => {
       setCheckingOperation(undefined);
-      setError("暂时无法确认操作结果，请检查工作台状态。");
+      setError("console.couldNotConfirmTheResultCheck");
     }, 5000);
     return () => clearTimeout(timer);
   }, [pending, checkingOperation, status?.operation?.requestId]);
@@ -84,7 +88,7 @@ export function useDshUpdate(api: RequestApi, url: string | undefined, workspace
         ? target.dsh !== "failed" || !target.compatible || !target.recoveryAllowed || inProgress(target) || target.instanceId !== status?.instanceId ||
           target.recommendedSha256 !== status.recommendedSha256 || target.runningSha256 !== status.runningSha256
         : !sameConfirmation)) {
-        setError("工作台状态已变化，请检查后重新确认。");
+        setError("console.workspaceStatusChangedCheckAndConfirm");
         return;
       }
       const body: DshUpdateRequest = {
@@ -99,9 +103,9 @@ export function useDshUpdate(api: RequestApi, url: string | undefined, workspace
       if (!controller.signal.aborted) {
         if (reason instanceof ApiError && reason.status < 500) {
           setCheckingOperation(undefined);
-          setError([401, 403, 404].includes(reason.status) ? "工作台访问已失效。" : "工作台状态已变化，请检查后重新确认。");
+          setError([401, 403, 404].includes(reason.status) ? "console.workspaceAccessExpired" : "console.workspaceStatusChangedCheckAndConfirm");
         } else if (!submitted) {
-          setError("暂时无法检查工作台状态，请稍后重试。");
+          setError("console.couldNotCheckWorkspaceStatusTry");
         }
       }
     } finally {
@@ -113,31 +117,31 @@ export function useDshUpdate(api: RequestApi, url: string | undefined, workspace
   }
 
   const feedback = <>
-    {hasUpdate && <p className="workbench-update-note">有新版本 <DshUpdateDigest from={status.runningSha256} to={status.recommendedSha256}/></p>}
-    {preparing && <p className="workbench-card-detail" role="status">正在准备运行包…</p>}
+    {hasUpdate && <p className="workbench-update-note">{t("console.updateAvailable")} <DshUpdateDigest from={status.runningSha256} to={status.recommendedSha256}/></p>}
+    {preparing && <p className="workbench-card-detail" role="status">{t("console.preparingRuntime")}</p>}
     {restarting && <p className="workbench-card-detail" role="status">
-      {rollingBack ? "启动失败，正在回退到上一个运行包…" : "正在重启 DSH，连接会短暂断开…"}
+      {rollingBack ? t("console.startupFailedRestoringThePreviousRuntime") : t("console.restartingDshExpectABriefInterruption")}
     </p>}
-    {starting && !progress && <p className="workbench-card-detail" role="status">正在准备 DSH…</p>}
-    {!pending && checkingOperation && !progress && !outcome && <p role="status">正在确认操作结果…</p>}
+    {starting && !progress && <p className="workbench-card-detail" role="status">{t("console.preparingDsh")}</p>}
+    {!pending && checkingOperation && !progress && !outcome && <p role="status">{t("console.checkingTheResult")}</p>}
     {!progress && (error || outcome) && <Alert type={failed ? "error" : "warning"} title={error ?? outcome}
-      description={canRecover ? "工作台文件和开发工具已保留。可重新检查并启动当前推荐的运行包。" : undefined}/>}
+      description={canRecover ? t("console.yourFilesAndToolsAreSafe") : undefined}/>}
     {url && unreachable && !checkingOperation && !progress &&
-      <Alert type="warning" title="暂时无法检查 DSH 状态，请检查工作台连接。"/>}
+      <Alert type="warning" title={t("console.couldNotCheckDshStatusCheck")}/>}
   </>;
   return {
     hasUpdate, canRecover, starting, restarting, failed, progress, dsh: status?.dsh, pending: pending || !!checkingOperation,
     feedback,
     confirm: () => { if (hasUpdate && !pending && !checkingOperation) setConfirmation(status); },
     recover: () => { if (canRecover && !checkingOperation) void submit("recovery"); },
-    dialog: confirmation && confirmation.runningSha256 && <Modal open title="更新并重启 DSH？" width={400}
-      okText="更新并重启" cancelText="取消" closable={false}
+    dialog: confirmation && confirmation.runningSha256 && <Modal open title={t("console.updateAndRestartDsh")} width={400}
+      okText={t("console.updateAndRestart")} cancelText={t("common.cancel")} closable={false}
       cancelButtonProps={{ autoInsertSpace: false }}
       onCancel={() => setConfirmation(undefined)} onOk={() => void submit(confirmation)} okButtonProps={{ disabled: !sameConfirmation || pending }}>
-      <p className="workbench-card-detail">{local ? `本地工作台运行包 · ${localName}` : "云端工作台运行包"}</p>
+      <p className="workbench-card-detail">{local ? t("console.localWorkspaceRuntime", { localName }) : t("console.cloudWorkspaceRuntime")}</p>
       <p><DshUpdateDigest from={confirmation.runningSha256} to={confirmation.recommendedSha256}/></p>
-      <p>{dshUpdateWarning}</p>
-      {!sameConfirmation && <p role="alert">工作台状态已变化，请关闭后重新检查。</p>}
+      <p>{t("console.runtimeWarning")}</p>
+      {!sameConfirmation && <p role="alert">{t("console.workspaceStatusChangedCloseAndCheck")}</p>}
     </Modal>,
   };
 }

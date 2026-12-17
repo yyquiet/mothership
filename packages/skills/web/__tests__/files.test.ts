@@ -5,7 +5,7 @@ test("Skill file search preserves every parent and displays only the original fi
   const { root, directories, hasFiles } = buildFileTree("docs", [
     { path: "SKILL.md", size: 10 }, { path: "references/process/quality/checklist.md", size: 8 },
     { path: "references/notes.txt", size: 4 },
-  ], "CHECKLIST");
+  ], "CHECKLIST", "en-US");
   expect(hasFiles).toBe(true);
   expect(directories).toEqual(["", "references", "references/process", "references/process/quality"]);
   expect(root.children?.[0]?.children?.[0]?.children?.[0]?.children).toEqual([

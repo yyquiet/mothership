@@ -1,3 +1,4 @@
+import { useT } from "@mothership/ui/i18n";
 import { Tag, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import Markdown from "react-markdown";
@@ -9,8 +10,9 @@ import { dependencyKinds, dependencyLabels, uncoveredOrganizations, type AgentDe
 
 /** Displays a read-only rendering without fetching embedded images. */
 export function InstructionPreview({ instructions }: { instructions?: string }) {
+  const t = useT();
   return <div className="ms-version agent-instructions">
-    {instructions?.trim() ? <Markdown skipHtml disallowedElements={["img"]}>{instructions}</Markdown> : "尚未输入系统指令"}
+    {instructions?.trim() ? <Markdown skipHtml disallowedElements={["img"]}>{instructions}</Markdown> : t("agents.noInstructionsYet")}
   </div>;
 }
 
@@ -18,11 +20,12 @@ export function InstructionPreview({ instructions }: { instructions?: string }) 
 export function DependencyMeta({ api, kind, resource, version, grants }: {
   api: ResourcePageProps["api"]; kind: DependencyKind; resource: DependencyResource; version?: DependencyVersion; grants: OrganizationIds;
 }) {
+  const t = useT();
   const definition = version?.definition;
-  const metadata = kind === "extensionResources" ? definition?.type : kind === "knowledge" ? "配置与资料由上游提供" : !definition ? undefined : kind === "skills"
-    ? `${(definition.files?.length ?? 0) + (definition.format === 1 ? 0 : 1)} 个文件`
-    : definition.transport === "http" ? `HTTP · ${definition.tools?.length ?? 0} 个工具`
-      : definition.transport === "stdio" ? `stdio · ${definition.tools?.length ?? 0} 个工具` : undefined;
+  const metadata = kind === "extensionResources" ? definition?.type : kind === "knowledge" ? t("agents.configurationAndContentProvidedUpstream") : !definition ? undefined : kind === "skills"
+    ? t("agents.fileCount", { count: (definition.files?.length ?? 0) + (definition.format === 1 ? 0 : 1) })
+    : definition.transport === "http" ? t("agents.httpToolCount", { count: definition.tools?.length ?? 0 })
+      : definition.transport === "stdio" ? t("agents.stdioToolCount", { count: definition.tools?.length ?? 0 }) : undefined;
   const hasFutureGap = grants === null && resource.organizationIds !== null;
   const directory = useQuery({
     queryKey: ["organizations"], enabled: hasFutureGap,
@@ -36,12 +39,12 @@ export function DependencyMeta({ api, kind, resource, version, grants }: {
       {metadata && <> · {metadata}</>}
     </Typography.Text>
     {!!missing?.length && <Typography.Text type="danger" className="agent-choice-meta">
-      未覆盖 · <OrganizationScope api={api} organizationIds={missing}/>
+      {t("agents.missingAccess")} <OrganizationScope api={api} organizationIds={missing}/>
     </Typography.Text>}
     {missing === null && <Typography.Text type="secondary" className="agent-choice-meta">
-      {directory.isError ? "当前缺失组织暂不可核对" : "正在核对当前缺失组织"}
+      {directory.isError ? t("agents.cannotCheckOrganizationsWithMissingAccess") : t("agents.checkingOrganizationsWithMissingAccess")}
     </Typography.Text>}
-    {hasFutureGap && <Typography.Text type="danger" className="agent-choice-meta">以后新增的组织也需要获得依赖授权。</Typography.Text>}
+    {hasFutureGap && <Typography.Text type="danger" className="agent-choice-meta">{t("agents.newOrganizationsAlsoNeedAccessTo")}</Typography.Text>}
   </>;
 }
 
@@ -49,6 +52,7 @@ export function DependencyMeta({ api, kind, resource, version, grants }: {
 export function DependencyChanges({ previousPins, pins, catalog }: {
   previousPins?: AgentDraft["previousPins"]; pins: AgentPins; catalog: AgentDependencyCatalog;
 }) {
+  const t = useT();
   const rows = dependencyKinds.flatMap((kind) => Object.entries(pins[kind] ?? {}).flatMap(([id, versionId]) => {
     const previous = previousPins?.[kind]?.[id];
     if (!previous || previous === versionId) return [];
@@ -59,5 +63,5 @@ export function DependencyChanges({ previousPins, pins, catalog }: {
       old: old ? `v${old.number}` : previous, next: next ? `v${next.number}` : versionId }];
   }));
   return rows.length ? <ul className="agent-change-list">{rows.map((row) =>
-    <li key={row.key}>{row.name} <Tag>{row.old} → {row.next}</Tag></li>)}</ul> : <>所选依赖暂无可用后继版本。</>;
+    <li key={row.key}>{row.name} <Tag>{row.old} → {row.next}</Tag></li>)}</ul> : <>{t("agents.noUpdatesAvailableForTheSelected")}</>;
 }

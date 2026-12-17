@@ -1,3 +1,4 @@
+import { errorMessage, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Input, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -15,6 +16,7 @@ type Summary = { versionId: string; sessions: number; state: McpTestReport["stat
 
 /** Lists platform-managed MCP services and opens independent configuration and grant editors. */
 export function McpPage({ api }: Pick<ResourcePageProps, "api">) {
+  const t = useT();
   const permissions = usePermissions();
   const client = useQueryClient();
   const entries = useQuery({ queryKey: [path], queryFn: () => api<McpEntry[]>(path) });
@@ -45,32 +47,32 @@ export function McpPage({ api }: Pick<ResourcePageProps, "api">) {
     void client.invalidateQueries({ queryKey: [path] });
   };
   return <section className="ms-page">
-    <PageHeader title="MCP" description="在线配置 HTTP 或 stdio 服务，验证工具发现后发布。"
-      extra={permissions["mcp.write"] && <Button type="primary" onClick={() => setEditor({})}>新增 MCP</Button>}/>
-    <Space wrap className="ms-toolbar"><Input.Search aria-label="搜索 MCP" placeholder="搜索名称、标识、工具" allowClear value={search} onChange={e => setSearch(e.target.value)}/>
-      <Typography.Text type="secondary">连接和服务凭据由平台统一托管。</Typography.Text></Space>
-    {entries.error && <Alert type="error" showIcon title={entries.error.message} action={<Button onClick={() => void entries.refetch()}>重试</Button>}/>}
+    <PageHeader title="MCP" description={t("mcp.configureHttpOrStdioServicesVerify")}
+      extra={permissions["mcp.write"] && <Button type="primary" onClick={() => setEditor({})}>{t("mcp.addMcp")}</Button>}/>
+    <Space wrap className="ms-toolbar"><Input.Search aria-label={t("mcp.searchMcp")} placeholder={t("mcp.searchNameKeyOrTool")} allowClear value={search} onChange={e => setSearch(e.target.value)}/>
+      <Typography.Text type="secondary">{t("mcp.thePlatformManagesConnectionsAndCredentials")}</Typography.Text></Space>
+    {entries.error && <Alert type="error" showIcon title={errorMessage(entries.error)} action={<Button onClick={() => void entries.refetch()}>{t("common.retry")}</Button>}/>}
     <Table<McpEntry> rowKey="id" dataSource={visible} scroll={{ x: 880 }} loading={entries.isPending}
-      locale={{ emptyText: search ? "没有匹配的 MCP" : "暂无 MCP" }} columns={[
-        { title: "名称 / 标识", width: 188, render: (_, entry) => <div className="ms-mcp-name"><Button type="link"
+      locale={{ emptyText: search ? t("mcp.noMatchingMcpServices") : t("mcp.noMcpServices") }} columns={[
+        { title: t("common.nameAndKey"), width: 188, render: (_, entry) => <div className="ms-mcp-name"><Button type="link"
           onClick={() => select({ id: entry.id, draft: false, generation: 0 })}>{entry.name}</Button><Typography.Text type="secondary">{entry.key}</Typography.Text></div> },
-        { title: "连接类型", width: 84, render: (_, entry) => {
+        { title: t("mcp.connectionType"), width: 84, render: (_, entry) => {
           const state = currentMcpVersion(entry)?.definition ?? entry.draft?.definition;
-          return state?.transport === "http" ? "HTTP" : state?.transport === "stdio" ? "stdio" : "待配置";
+          return state?.transport === "http" ? "HTTP" : state?.transport === "stdio" ? "stdio" : t("mcp.needsSetup");
         } },
-        { title: "工具", width: 75, render: (_, entry) => currentMcpVersion(entry) ? `${currentMcpVersion(entry)!.definition.tools.length} 个` : "待发布" },
-        { title: "使用授权", width: 115, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
-        { title: "发布 / 运行", width: 200, render: (_, entry) => {
+        { title: t("mcp.tools2"), width: 75, render: (_, entry) => currentMcpVersion(entry) ? t("mcp.totalCount", { value: currentMcpVersion(entry)!.definition.tools.length }) : t("common.pendingRelease") },
+        { title: t("common.access"), width: 115, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
+        { title: t("mcp.releaseRuntime"), width: 200, render: (_, entry) => {
           const current = currentMcpVersion(entry), runtime = current && stats.get(current.id);
-          return <Space wrap size={4}>{current ? <Tag color={current.withdrawnAt ? "warning" : "success"}>{current.withdrawnAt ? "已撤回" : "当前发布"} v{current.number}</Tag> : <Tag>未发布</Tag>}
-            {entry.draft && <Tag color="warning">有草稿</Tag>}{!entry.enabled && <Tag>已停用</Tag>}
-            {current && (runtime ? runtimeLabel(runtime.state, runtime.sessions) : <Tag>运行状态未检查</Tag>)}</Space>;
+          return <Space wrap size={4}>{current ? <Tag color={current.withdrawnAt ? "warning" : "success"}>{current.withdrawnAt ? t("common.withdrawn") : t("common.currentRelease")} v{current.number}</Tag> : <Tag>{t("common.unpublished")}</Tag>}
+            {entry.draft && <Tag color="warning">{t("mcp.draftAvailable")}</Tag>}{!entry.enabled && <Tag>{t("common.disabled")}</Tag>}
+            {current && (runtime ? runtimeLabel(runtime.state, runtime.sessions) : <Tag>{t("mcp.runtimeUnchecked")}</Tag>)}</Space>;
         } },
-        { title: "操作", width: 165, fixed: "right", render: (_, entry) => <Space size={8} wrap>
-          <Button type="link" onClick={() => select({ id: entry.id, draft: false, generation: 0 })}>查看</Button>
-          {permissions["mcp.write"] && <Button type="link" onClick={() => setEditor({ entry })}>编辑</Button>}{permissions["mcp.grant"] && <Button type="link" onClick={() => setGrantId(entry.id)}>授权</Button>}
-          {permissions["mcp.enable"] && <Button type="link" danger={entry.enabled} onClick={() => ask(entry, "toggle")}>{entry.enabled ? "停用" : "启用"}</Button>}
-          {permissions["mcp.write"] && <Button type="link" danger onClick={() => ask(entry, "delete")}>删除</Button>}
+        { title: t("common.actions"), width: 165, fixed: "right", render: (_, entry) => <Space size={8} wrap>
+          <Button type="link" onClick={() => select({ id: entry.id, draft: false, generation: 0 })}>{t("common.view")}</Button>
+          {permissions["mcp.write"] && <Button type="link" onClick={() => setEditor({ entry })}>{t("common.edit")}</Button>}{permissions["mcp.grant"] && <Button type="link" onClick={() => setGrantId(entry.id)}>{t("common.access2")}</Button>}
+          {permissions["mcp.enable"] && <Button type="link" danger={entry.enabled} onClick={() => ask(entry, "toggle")}>{entry.enabled ? t("common.disable") : t("common.enable")}</Button>}
+          {permissions["mcp.write"] && <Button type="link" danger onClick={() => ask(entry, "delete")}>{t("common.delete")}</Button>}
         </Space> },
       ]}/>
     {selected && show && <McpDetail open={!editor && !grantId} key={selected.id} generation={show.generation} api={api} entry={selected} previewDraft={show.draft} close={() => select(undefined)}

@@ -8,6 +8,8 @@ Mothership 是基于原生 DeepSeek Harness 的企业 Agent 控制层。改动�
 - 功能包的 `src/index.ts` 只装配和导出。HTTP 放 `routes/`，业务规则放 `services/`，自有数据的读写放 `repositories/`；按实际职责建目录。详见[服务端分层](docs/developer/development.md#server-layers)。
 - 跨包只通过公开入口调用，禁止引用别包内部路径或直接读写别包表。前端不能导入服务端模块。优先复用现有组件和维护良好的依赖，避免为未来产品版本预建框架。
 - 控制层所有页面遵循[界面规范](docs/developer/ui-guidelines.md)，统一使用 `@mothership/ui` 的共享主题（默认深绿、暖白，支持部署级品牌）、品牌与页面组件。颜色只在 `packages/ui/src/theme.ts` 定义，CSS 用 `--ms-*`，组件用语义状态。不在功能页创建私有主题。界面改动运行 `bun run check:ui` 并检查桌面、手机和浮层。DSH 仅由 `dsh-integration` 的外观插件映射共享主题与品牌，保留上游结构、交互和折叠按钮。独立 Cluster 运维页保持上游样式。
+- **国际化是界面开发的必交项。** 新增或修改控制台、内置功能和 DSH 企业界面时，同步提供简体中文和英文。导航、状态、按钮、占位符、校验、错误、通知、弹窗、空态和无障碍标签等可见文案禁止硬编码。控制台通过 `@mothership/ui/i18n` 的 `useT()` 或 `translate()` 在渲染或调用时翻译，同步维护 `zh-CN`、`en-US` 词典。禁止在模块初始化时缓存译文。翻译内置角色和枚举，保留用户输入、自定义名称、品牌及业务标识原文。详见[控制台国际化](docs/developer/ui-guidelines.md#控制台国际化)。
+- DSH 企业界面通过 `dsh-integration` 复用原生 Locale 服务和 `zh`、`en` 词典，遵循[工作台语言](packages/dsh-integration/README.md#工作台语言)约定。复用[浏览器语言偏好与双向同步](docs/arch/architecture.md#控制台与工作台语言同步)，不新增偏好存储键、数据库字段或接口。界面改动运行 `bun run check:i18n`（已纳入 `bun run typecheck`），实测中英文即时切换、桌面和手机布局及浮层，确认长文案不遮挡操作，路由、输入和筛选保持不变。
 - 控制台二次确认统一垂直居中。业务弹窗继承共享 `ThemeProvider` 的居中默认值。
 - Mothership 的资源表统一以 `id` 为主键，API 用同一个 `id` 定位和返回资源。业务唯一字段和外部系统 ID 单独保存。详见[资源 ID 规范](docs/developer/development.md#resource-ids)。
 - 新增或修改 HTTP 接口及调用方时，必须遵循 [HTTP API 契约](docs/developer/development.md#http-api)。自有接口采用 REST 风格，控制台用 `/api/...`，独立升级的控制台扩展、DSH 和本地启动器用 `/api/v1/...`，第三方预留 `/api/open/v1/...`。普通 JSON 通过 `@mothership/api` 统一处理成功、分页、字符串错误码和请求追踪，禁止自行包装。协议例外须明确范围、理由并补测试。

@@ -314,11 +314,11 @@ export function createResourceViewerState({
       const applicable = current?.access === "direct" && current.current && current.preference && current.preference.revision <= result.preference.revision;
       const resources = snapshot.catalog.resources.map(resource => resource.id === id && applicable ? { ...resource, preference: result.preference } : resource);
       publish({ catalog: { ...snapshot.catalog, resources },
-        preferenceNotice: applicable ? "偏好已保存，工作台将自动同步；定制 Agent 不受影响。" : "目录已有更新结果，已保留最新选择与授权范围。" });
+        preferenceNotice: applicable ? "preferenceSavedTheWorkspaceWillSyncAutomatically" : "theCatalogHasChangedYourLatestChoices" });
       readCatalog(refreshUsage);
     }, error => {
       publish({ preferencePending: null, preferenceError: error.status === 409
-        ? "偏好已在其他页面变化，正在刷新目录，请核对后重试。" : "未能确认保存结果，请刷新目录后重试。" });
+        ? "yourPreferenceChangedElsewhereRefreshingTheCatalog" : "couldNotConfirmTheSaveRefreshThe" });
       if (error.status === 409) { cancel("catalog"); readCatalog(); }
     });
   }

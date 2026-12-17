@@ -19,7 +19,7 @@ mothership/
 │   ├── extension-resources/        # 各扩展资源类型的独立管理页、发布与只读工具
 │   ├── identity/                   # 登录、邀请、组织与成员关系
 │   ├── authorization/              # 角色配置、权限判定与资源授权
-│   ├── ui/                         # 共享主题、品牌、页面组件与基础样式
+│   ├── ui/                         # 共享主题、品牌、国际化、页面组件与基础样式
 │   ├── sandboxes/                  # 云端沙盒分配、生命周期、归属检查
 │   ├── workbenches/                # 本地工作台登记、设备身份、在线状态
 │   ├── local-workbench-launcher/   # 独立发布的原生启动器及三端引导
@@ -46,6 +46,8 @@ mothership/
 ├── CLAUDE.md                       # 协作规则正文
 └── AGENTS.md → CLAUDE.md
 ```
+
+控制台国际化由 `@mothership/ui/i18n` 统一管理语言注册、翻译资源、浏览器偏好和错误提示。应用入口在渲染前确定语言，同步文档语言和共享主题组件的 Ant Design 语言包。内置功能通过公开入口读取当前语言，外部扩展声明和部署品牌由提供方维护。新增语言与文案的约定见[界面规范](../developer/ui-guidelines.md#控制台国际化)。
 
 自有 HTTP 接口按调用方的发布周期划分。控制台与控制层同步发布，使用无版本号的 `/api/...`。控制台扩展操作与静态模块、DSH 运行时、工作台浏览器扩展和本地启动器可独立升级，使用 `/api/v1/...`。第三方开放接口预留 `/api/open/v1/...`。
 
@@ -100,6 +102,12 @@ mothership/
 - Cluster 保持业务无关。工作台目录、数据清理、内置容量与租期策略由 `sandboxes` 经通用 API 适配，不进入 Cluster 的表、任务或专用接口。具体约束见[独立基础服务边界](../developer/development.md#independent-services)。
 
 资源草稿、组织与个人授权、文件制品、MCP 托管与 Agent 固定依赖见[系统资源](system-resources.md)。模型的凭据和费用边界见[模型网关](model-gateway.md)，可选知识服务与数据归属见[知识库](knowledge.md)。模块装配、服务端分层、资源 ID 和测试约定见[开发规范](../developer/development.md)，运行配置见[部署与运维](../operations/deployment.md)。
+
+## 控制台与工作台语言同步
+
+登录页和登录后的控制台顶栏提供语言选择器。登录页、邀请页和控制台共用当前浏览器、当前控制台源的 `localStorage["mothership:language"]`。同源标签页通过 `storage` 事件更新。语言不随登录、退出、切换组织或账号重置，不写入控制层数据库。
+
+控制台从已验证的工作台交接地址获得目标源。交接页将中英文提示暂存到工作台的 `sessionStorage`，外观插件读取后等原生设置就绪再应用。由控制台打开的独立工作台标签页通过 `postMessage` 双向传递中英文选择，核对源、窗口与一次连接的随机标识，保持 `opener` 为空。标签页刷新时进行有界握手，正常运行不轮询。消息不包含登录凭据或交接票据。关闭启动页后，工作台沿用 DSH 原生设置，重新从控制台打开可恢复连接。见[工作台语言](../../packages/dsh-integration/README.md#工作台语言)。
 
 ## 邀请与成员
 

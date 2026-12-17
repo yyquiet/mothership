@@ -1,3 +1,4 @@
+import { translate, translatedText, useT } from "./i18n";
 import { Button, Drawer, Form, Modal, type ButtonProps, type DrawerProps } from "antd";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePageLeaveRegistration } from "./page-leave-guard";
@@ -21,8 +22,9 @@ type WorkDrawerProps = Omit<DrawerProps, "onClose" | "footer" | "extra"> & {
 };
 
 /** Shared work surface: fixed actions, responsive width, and explicit dismissal of unsaved input. */
-export function WorkDrawer({ onClose, onSubmit, submitText = "保存", submitting = false, submitButtonProps, cancelButtonProps,
+export function WorkDrawer({ onClose, onSubmit, submitText = translate("common.save"), submitting = false, submitButtonProps, cancelButtonProps,
   dirty, navigationDirty, navigationConfirming, footer, extra, children, size = 560, className, styles, ...props }: WorkDrawerProps) {
+  const t = useT();
   const [formDirty, setFormDirty] = useState(false);
   const [closing, setClosing] = useState(false);
   const [modal, holder] = Modal.useModal();
@@ -35,12 +37,12 @@ export function WorkDrawer({ onClose, onSubmit, submitText = "保存", submittin
     if (!(dirty ?? formDirty)) return onClose();
     confirming.current = true;
     setClosing(true);
-    modal.confirm({ title: "放弃本次未保存的修改？", content: "关闭后，本次尚未保存的输入将丢失。",
-      okText: "放弃修改", cancelText: "继续编辑", okButtonProps: { danger: true }, onOk: onClose,
+    modal.confirm({ title: translatedText("common.discardUnsavedChanges"), content: translatedText("common.closingDiscardsUnsavedInput"),
+      okText: translatedText("common.discardChanges"), cancelText: translatedText("common.keepEditing"), okButtonProps: { danger: true }, onOk: onClose,
       afterClose: () => { confirming.current = false; setClosing(false); } });
   }
   const actions = footer === undefined ? <>
-    <Button {...cancelButtonProps} disabled={submitting || cancelButtonProps?.disabled} onClick={close}>取消</Button>
+    <Button {...cancelButtonProps} disabled={submitting || cancelButtonProps?.disabled} onClick={close}>{t("common.cancel")}</Button>
     <Button type="primary" {...submitButtonProps} loading={submitting} onClick={onSubmit}>{submitText}</Button>
   </> : typeof footer === "function" ? footer(close) : footer;
   return <>

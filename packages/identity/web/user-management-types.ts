@@ -1,11 +1,25 @@
+import { defaultText, translate, type MessageKey } from "@mothership/ui/i18n";
+
 /** Browser-only request boundary for identity administration. */
 export type IdentityApi = <T>(path: string, method?: string, data?: unknown) => Promise<T>;
 
 /** Role names and permitted choices come from the active server configuration. */
 export type RoleOption = { key: string; name: string };
 
+const roleLabels = new Map<string, MessageKey>([
+  ["platform_admin", "identity.systemAdministrator"],
+  ["admin", "identity.organizationAdministrator"],
+  ["member", "identity.regularMember"],
+]);
+
+/** Translate only shipped labels. Deployments can rename built-ins or reuse their names for custom roles. */
+export function roleDisplayName(key: string | null, name?: string | null) {
+  const message = key && roleLabels.get(key);
+  return message && name === defaultText(message) ? translate(message) : name ?? key;
+}
+
 /** Ant Design options for single-role assignments. */
-export const roleOptions = (roles: RoleOption[]) => roles.map(({ key, name }) => ({ value: key, label: name }));
+export const roleOptions = (roles: RoleOption[]) => roles.map(({ key, name }) => ({ value: key, label: roleDisplayName(key, name) }));
 
 /** An organization available to the system administrator, including suspended organizations. */
 export type ManagementOrganization = { id: string; name: string; active: boolean; inviteRoles?: RoleOption[] };

@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 
 const execute = promisify(execFile);
 const session = "console-permissions-" + crypto.randomUUID();
-const browser = async (...args) => (await execute("agent-browser", ["--session", session, ...args], { timeout: 30_000 })).stdout.trim();
+const browser = async (...args) => (await execute("agent-browser", ["--session", session, "--init-script", "app/web/src/__tests__/chinese-browser.js", ...args], { timeout: 30_000 })).stdout.trim();
 const wait = text => browser("wait", "--text", text);
 const check = async expression => assert.equal(await browser("eval", expression), "true", expression);
 // 授权预览返回后按钮仍可能正在切换加载状态；抽屉移动时也不能按旧坐标点击。

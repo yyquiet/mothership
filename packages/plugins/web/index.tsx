@@ -1,4 +1,5 @@
-import { pluginComponentCount } from "../components";
+import { errorMessage, useT } from "@mothership/ui/i18n";
+import { pluginComponentCount } from "./localization";
 import { Alert, Button, Empty, Select, Space, Spin, Table, Tabs, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -16,19 +17,21 @@ type Overlay = { type: "review" | "detail"; id: string } | { type: "history" | "
 type DirectoryRow = { id: string; name: string };
 
 function PublicationHistoryDrawer({ api, entries, onClose }: { api: BrowserApi; entries: PluginEntry[]; onClose: () => void }) {
+  const t = useT();
   const [selected, setSelected] = useState<string>();
   const id = selected ?? entries[0]?.id;
-  return <WorkDrawer open title="操作记录" size={680} onClose={onClose} footer={null}>
+  return <WorkDrawer open title={t("common.activityLog")} size={680} onClose={onClose} footer={null}>
     {id ? <Space orientation="vertical" size={16} className="ms-full-width">
-      <Select className="ms-full-width" aria-label="选择插件查看发布记录" value={id} onChange={setSelected}
+      <Select className="ms-full-width" aria-label={t("plugins.selectAPluginToViewReleases")} value={id} onChange={setSelected}
         options={entries.map(entry => ({ value: entry.id, label: entry.name }))}/>
       <ResourceHistory api={api} path={pluginPath} resourceId={id}/>
-    </Space> : <Empty description="暂无插件发布记录"/>}
+    </Space> : <Empty description={t("plugins.noPluginReleases")}/>}
   </WorkDrawer>;
 }
 
 /** Platform plugin publication management. The caller supplies the current account and query scope. */
 export function PluginsPage({ api }: { api: BrowserApi }) {
+  const t = useT();
   const permissions = usePermissions();
   const canUpload = canUploadPlugins(permissions);
   const plugins = pluginAdminApi(api);
@@ -54,11 +57,11 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
     .map(row => [row.publishedVersionId, row.authorId]));
   const namesByUser = new Map(users.data?.map(({ id, name }) => [id, name]));
   const namesByOrganization = new Map(organizations.data?.map(({ id, name }) => [id, name]));
-  const authorName = (id: string) => namesByUser.get(id) || (users.isFetching ? "加载作者…" : "未知作者");
-  const organizationName = (id: string) => namesByOrganization.get(id) || (organizations.isPending ? "加载来源组织…" : "未知组织");
+  const authorName = (id: string) => namesByUser.get(id) || (users.isFetching ? t("plugins.loadingAuthor") : t("plugins.unknownAuthor"));
+  const organizationName = (id: string) => namesByOrganization.get(id) || (organizations.isPending ? t("plugins.loadingSourceOrganization") : t("plugins.unknownOrganization"));
   function releaseAuthor(entry: PluginEntry) {
     const id = authorsByVersion.get(entry.currentVersionId);
-    return id ? authorName(id) : "未知";
+    return id ? authorName(id) : t("common.unknown");
   }
   const close = () => setOverlay(undefined);
   const openUpload = () => setOverlay({ type: "upload" });
@@ -83,66 +86,66 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
   }
 
   return <section className="ms-page">
-    <PageHeader title="插件中心" description="平台范围 · 全部组织" extra={<Space wrap>
-      <Button disabled={entries.isPending || entries.isError} onClick={() => setOverlay({ type: "history" })}>操作记录</Button>
-      {canUpload && <Button type="primary" icon={<ArrowUpOutlined/>} onClick={openUpload}>上传插件</Button>}
+    <PageHeader title={t("common.pluginCenter")} description={t("common.platformAllOrganizations")} extra={<Space wrap>
+      <Button disabled={entries.isPending || entries.isError} onClick={() => setOverlay({ type: "history" })}>{t("common.activityLog")}</Button>
+      {canUpload && <Button type="primary" icon={<ArrowUpOutlined/>} onClick={openUpload}>{t("plugins.uploadPlugin")}</Button>}
     </Space>}/>
-    {(users.error || organizations.error) && <Alert type="warning" showIcon title="作者或组织名称读取失败"
-      action={<Button onClick={() => { if (users.error) void users.refetch(); if (organizations.error) void organizations.refetch(); }}>重试</Button>}/>}
-    {submissions.error && <Alert type="error" showIcon title="投稿列表读取失败" description={submissions.error.message}
-      action={<Button loading={submissions.isFetching} onClick={() => void submissions.refetch()}>重试</Button>}/>}
+    {(users.error || organizations.error) && <Alert type="warning" showIcon title={t("plugins.couldNotLoadAuthorOrOrganization")}
+      action={<Button onClick={() => { if (users.error) void users.refetch(); if (organizations.error) void organizations.refetch(); }}>{t("common.retry")}</Button>}/>}
+    {submissions.error && <Alert type="error" showIcon title={t("plugins.couldNotLoadSubmissions")} description={errorMessage(submissions.error)}
+      action={<Button loading={submissions.isFetching} onClick={() => void submissions.refetch()}>{t("common.retry")}</Button>}/>}
     <Tabs activeKey={tab} onChange={setTab} items={[
-      { key: "published", label: "已发布插件", children: <div className="plugin-list-panel">
-        <Typography.Text type="secondary">每行管理一个整包。使用授权作用于整个 Bundle 的全部组件及可用版本。</Typography.Text>
-        <p className="plugin-scroll-hint ms-cell-note">表格可左右滑动，操作固定在右侧。</p>
-        {entries.error && <Alert type="error" showIcon title="已发布插件读取失败" description={entries.error.message}
-          action={<Button loading={entries.isFetching} onClick={() => void entries.refetch()}>重试</Button>}/>}
+      { key: "published", label: t("plugins.publishedPlugins"), children: <div className="plugin-list-panel">
+        <Typography.Text type="secondary">{t("plugins.eachRowManagesAnEntireBundle")}</Typography.Text>
+        <p className="plugin-scroll-hint ms-cell-note">{t("plugins.scrollHorizontallyActionsStayOnThe")}</p>
+        {entries.error && <Alert type="error" showIcon title={t("plugins.couldNotLoadPublishedPlugins")} description={errorMessage(entries.error)}
+          action={<Button loading={entries.isFetching} onClick={() => void entries.refetch()}>{t("common.retry")}</Button>}/>}
         <Table<PluginEntry> className="plugin-directory-table" rowKey="id" dataSource={entries.data} loading={entries.isFetching} tableLayout="fixed" scroll={{ x: 1200 }} pagination={{ hideOnSinglePage: true }}
-          locale={{ emptyText: entries.isError ? "列表读取失败" : <Empty description="还没有已发布插件"><Space wrap>
-            {canUpload && <Button type="link" onClick={openUpload}>上传插件包</Button>}
-            {permissions["plugin.review"] && <Button onClick={() => setTab("pending")}>查看待审核</Button>}
+          locale={{ emptyText: entries.isError ? t("common.couldNotLoadList") : <Empty description={t("plugins.noPublishedPluginsYet")}><Space wrap>
+            {canUpload && <Button type="link" onClick={openUpload}>{t("plugins.uploadPackage")}</Button>}
+            {permissions["plugin.review"] && <Button onClick={() => setTab("pending")}>{t("plugins.viewQueue")}</Button>}
           </Space></Empty> }}
           columns={[
-            { title: "插件", width: 280, render: (_, entry) => <div className="plugin-table-identity">
+            { title: t("plugins.plugin"), width: 280, render: (_, entry) => <div className="plugin-table-identity">
               <Button type="link" className="plugin-name-link" onClick={() => openDetail(entry.id)}>{entry.name}</Button>
               <small className="ms-cell-note plugin-break">{currentPluginVersion(entry)?.definition.packageName}</small>
             </div> },
-            { title: "当前发布", width: 148, render: (_, entry) => {
+            { title: t("common.currentRelease"), width: 148, render: (_, entry) => {
               const version = currentPluginVersion(entry);
               return version ? <><strong>v{version.definition.packageVersion}</strong>
-                <small className="ms-cell-note">{version.definition.adminUpload ? "管理员上传" : "投稿作者 · " + releaseAuthor(entry)}</small></> : "—";
+                <small className="ms-cell-note">{version.definition.adminUpload ? t("plugins.administratorUpload") : t("plugins.author") + releaseAuthor(entry)}</small></> : "—";
             } },
-            { title: "包含组件", width: 100, render: (_, entry) => <Button type="link" onClick={() => openDetail(entry.id)}>{pluginComponentCount(currentPluginVersion(entry)?.definition.components)}</Button> },
-            { title: "上架状态", width: 150, render: (_, entry) => <PluginPublicationStatus entry={entry}/> },
-            { title: "使用授权", width: 136, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
-            { title: "发布时间", width: 120, render: (_, entry) => <TableDateTime value={currentPluginVersion(entry)?.publishedAt}/> },
-            { title: "操作", width: 144, fixed: "right", render: (_, entry) => <Space size={8} wrap>
-              <Button type="link" onClick={() => openDetail(entry.id)}>查看</Button>
-              {permissions["plugin.grant"] && <Button type="link" disabled={!canChangeList} onClick={() => setGrant(entry)}>授权</Button>}
+            { title: t("plugins.components"), width: 100, render: (_, entry) => <Button type="link" onClick={() => openDetail(entry.id)}>{pluginComponentCount(currentPluginVersion(entry)?.definition.components)}</Button> },
+            { title: t("plugins.listingStatus"), width: 150, render: (_, entry) => <PluginPublicationStatus entry={entry}/> },
+            { title: t("common.access"), width: 136, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
+            { title: t("common.published"), width: 120, render: (_, entry) => <TableDateTime value={currentPluginVersion(entry)?.publishedAt}/> },
+            { title: t("common.actions"), width: 144, fixed: "right", render: (_, entry) => <Space size={8} wrap>
+              <Button type="link" onClick={() => openDetail(entry.id)}>{t("common.view")}</Button>
+              {permissions["plugin.grant"] && <Button type="link" disabled={!canChangeList} onClick={() => setGrant(entry)}>{t("common.access2")}</Button>}
               {permissions["plugin.enable"] && <Button type="link" danger={entry.enabled} disabled={!canChangeList}
                 onClick={() => setConfirmation({ entry, action: { type: entry.enabled ? "disable" : "enable" } })}>
-                {entry.enabled ? "停用" : "上架"}
+                {entry.enabled ? t("common.disable") : t("plugins.list")}
               </Button>}
             </Space> },
           ]}/>
-        {Boolean(entries.data?.length) && <Typography.Text type="secondary">明确失权后，受管插件在工作台下一次成功同步时停用，已安装文件保留。</Typography.Text>}
+        {Boolean(entries.data?.length) && <Typography.Text type="secondary">{t("plugins.afterConfirmedAccessLossManagedPlugins")}</Typography.Text>}
       </div> },
-      ...(permissions["plugin.review"] ? [{ key: "pending", label: <Space size={6}>待审核{pending.length > 0 && <Tag color="warning">{pending.length}</Tag>}</Space>,
+      ...(permissions["plugin.review"] ? [{ key: "pending", label: <Space size={6}>{t("plugins.pendingReview")}{pending.length > 0 && <Tag color="warning">{pending.length}</Tag>}</Space>,
         children: <div className="plugin-list-panel">
-          <Typography.Text type="secondary">成员从工作台提交的插件在这里逐版审核。管理员直接发布的版本不进入此列表。</Typography.Text>
-          <p className="plugin-scroll-hint ms-cell-note">表格可左右滑动，操作固定在右侧。</p>
+          <Typography.Text type="secondary">{t("plugins.reviewMemberSubmissionsByVersionDirect")}</Typography.Text>
+          <p className="plugin-scroll-hint ms-cell-note">{t("plugins.scrollHorizontallyActionsStayOnThe")}</p>
           <Table<PluginSubmission> className="plugin-directory-table" rowKey="id" dataSource={pending} loading={submissions.isFetching} tableLayout="fixed" scroll={{ x: 1100 }}
-            pagination={{ hideOnSinglePage: true }} locale={{ emptyText: submissions.error ? "列表读取失败" : <Empty description="当前没有待审投稿"/> }}
+            pagination={{ hideOnSinglePage: true }} locale={{ emptyText: submissions.error ? t("common.couldNotLoadList") : <Empty description={t("plugins.noPendingSubmissions")}/> }}
             columns={[
-              { title: "投稿插件", width: 280, render: (_, row) => <div className="plugin-table-identity"><strong>{row.name}</strong><small className="ms-cell-note plugin-break">{row.packageName}</small></div> },
-              { title: "版本", width: 112, render: (_, row) => <><strong>v{row.packageVersion}</strong>
-                <small className="ms-cell-note">{row.resourceId ? "更新已有插件" : "首次上架"}</small></> },
-              { title: "包含组件", width: 100, render: (_, row) => pluginComponentCount(row.definition.components) },
-              { title: "作者 / 来源", width: 164, render: (_, row) => <>{authorName(row.authorId)}
-                <small className="ms-cell-note">{organizationName(row.source.organizationId)} · 托管 DSH</small></> },
-              { title: "检查结果", width: 122, render: () => <Tag color="success">整包检查通过</Tag> },
-              { title: "投稿时间", width: 120, render: (_, row) => <TableDateTime value={row.submittedAt}/> },
-              { title: "操作", width: 100, fixed: "right", render: (_, row) => <Button type="link" onClick={() => openReview(row.id)}>审阅投稿</Button> },
+              { title: t("plugins.submittedPlugin"), width: 280, render: (_, row) => <div className="plugin-table-identity"><strong>{row.name}</strong><small className="ms-cell-note plugin-break">{row.packageName}</small></div> },
+              { title: t("common.version"), width: 112, render: (_, row) => <><strong>v{row.packageVersion}</strong>
+                <small className="ms-cell-note">{row.resourceId ? t("plugins.updateExistingPlugin") : t("plugins.firstListing")}</small></> },
+              { title: t("plugins.components"), width: 100, render: (_, row) => pluginComponentCount(row.definition.components) },
+              { title: t("plugins.authorSource"), width: 164, render: (_, row) => <>{authorName(row.authorId)}
+                <small className="ms-cell-note">{organizationName(row.source.organizationId)} {t("plugins.managedDsh")}</small></> },
+              { title: t("plugins.checkResult"), width: 122, render: () => <Tag color="success">{t("plugins.packagePassedChecks")}</Tag> },
+              { title: t("plugins.submitted"), width: 120, render: (_, row) => <TableDateTime value={row.submittedAt}/> },
+              { title: t("common.actions"), width: 100, fixed: "right", render: (_, row) => <Button type="link" onClick={() => openReview(row.id)}>{t("plugins.reviewSubmission")}</Button> },
             ]}/>
         </div> }] : []),
     ]}/>
@@ -152,20 +155,20 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
       organizationName={organizationName} onClose={close} onChanged={refreshLists} onPublished={() => { close(); setTab("published"); }}/>}
     {overlay?.type === "detail" && (shown ? <PluginDetailDrawer open={grant === undefined} key={overlay.id} api={api} entry={shown}
       author={releaseAuthor(shown)} onClose={close}
-      readNotice={detail.error ? <Alert type="error" showIcon title="插件详情刷新失败" description={detail.error.message}
-        action={<Button loading={detail.isFetching} onClick={() => void detail.refetch()}>重试</Button>}/>
-        : detail.isFetching && <Alert type="info" showIcon title="正在读取最新插件详情"/>}
-      actions={permissions["plugin.grant"] && <Button disabled={!canChangeDetail} onClick={() => setGrant(shown)}>使用授权</Button>}
+      readNotice={detail.error ? <Alert type="error" showIcon title={t("plugins.couldNotRefreshPluginDetails")} description={errorMessage(detail.error)}
+        action={<Button loading={detail.isFetching} onClick={() => void detail.refetch()}>{t("common.retry")}</Button>}/>
+        : detail.isFetching && <Alert type="info" showIcon title={t("plugins.loadingLatestPluginDetails")}/>}
+      actions={permissions["plugin.grant"] && <Button disabled={!canChangeDetail} onClick={() => setGrant(shown)}>{t("common.access")}</Button>}
       versionActions={version => permissions["plugin.publish"] && <Button type="link" danger={!version.withdrawnAt} disabled={!canChangeDetail}
         onClick={() => setConfirmation({ entry: shown, action: { type: version.withdrawnAt ? "restore" : "withdraw", version } })}>
-        {version.withdrawnAt ? "恢复版本" : "下架版本"}
+        {version.withdrawnAt ? t("common.restoreVersion") : t("plugins.unlistVersion")}
       </Button>}/>
-      : <WorkDrawer open title="资源详情" size={1080} footer={null} onClose={close}>
-        {detail.isError ? <Alert type="error" showIcon title="插件详情读取失败" description={detail.error.message}
-          action={<Button loading={detail.isFetching} onClick={() => void detail.refetch()}>重试</Button>}/> : <Spin aria-label="加载插件详情"/>}
+      : <WorkDrawer open title={t("common.resourceDetails")} size={1080} footer={null} onClose={close}>
+        {detail.isError ? <Alert type="error" showIcon title={t("plugins.couldNotLoadPluginDetails")} description={errorMessage(detail.error)}
+          action={<Button loading={detail.isFetching} onClick={() => void detail.refetch()}>{t("common.retry")}</Button>}/> : <Spin aria-label={t("plugins.loadPluginDetails")}/>}
       </WorkDrawer>)}
     {overlay?.type === "history" && <PublicationHistoryDrawer api={api} entries={entries.data ?? []} onClose={close}/>}
-    <OrganizationGrantDrawer checkDependencies api={api} path="/api/plugins" entry={grant} open={grant !== undefined} onClose={closeGrant} onSaved={refreshSavedGrant} description={<Alert type="info" showIcon title="整包授权" description={`授权涵盖该 Bundle 的全部组件（当前发布：${pluginComponentCount(grant ? currentPluginVersion(grant)?.definition.components : undefined)}），并作用于全部可用版本。固定企业资源仍需独立授权。`}/>}/>
+    <OrganizationGrantDrawer checkDependencies api={api} path="/api/plugins" entry={grant} open={grant !== undefined} onClose={closeGrant} onSaved={refreshSavedGrant} description={<Alert type="info" showIcon title={t("plugins.bundleAccess")} description={t("plugins.grantsCoverAllBundleComponentsCurrent", { value: pluginComponentCount(grant ? currentPluginVersion(grant)?.definition.components : undefined) })}/>}/>
     {confirmation && <PluginAvailabilityDialog api={api} {...confirmation} refresh={refresh} onClose={() => setConfirmation(undefined)}/>}
   </section>;
 }

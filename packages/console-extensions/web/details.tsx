@@ -1,21 +1,23 @@
+import { translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Card, Space, Tag, Typography } from "antd";
 import { WorkDrawer } from "@mothership/ui";
 import { slotDefinitions, type Candidate, type Installation } from "../contracts";
-import { destinations, manifestOf, navigationChanges } from "./management";
+import { destinations, manifestOf, navigationChanges, slotTitle } from "./management";
 
 /** A reviewed upload includes the same revisions that the server inspected. */
 export type Change = { current?: Installation; candidate?: Candidate; file?: File; undo?: boolean };
 
 /** Counts never imply a zero impact when the caller cannot inspect dependencies. */
 export function Impact({ item }: { item: Installation }) {
+  const t = useT();
   const i = item.impact;
   return (
     <Space orientation="vertical" size={6} className="ms-full-width">
       {i && (
         <>
           <div>
-            资源 {i.resources ?? "未知"}　版本 {i.versions ?? "未知"}　授权 {i.grants ?? "未知"}　Agent 引用{" "}
-            {i.references ?? "未知"}
+            {t("extensions.resources")} {i.resources ?? t("common.unknown")}　{t("common.version")} {i.versions ?? t("common.unknown")}　{t("common.access2")} {i.grants ?? t("common.unknown")}　{t("extensions.agentReferences")}{" "}
+            {i.references ?? t("common.unknown")}
           </div>
           {i.referenceLabels?.map((name, n) => (
             <Typography.Text type="secondary" key={n}>
@@ -23,7 +25,7 @@ export function Impact({ item }: { item: Installation }) {
             </Typography.Text>
           ))}
           {(i.resources === null || i.references === null) && (
-            <Alert type="warning" showIcon title="无法核实完整影响，请检查权限和服务状态" />
+            <Alert type="warning" showIcon title={t("extensions.cannotVerifyFullImpactCheckAccess")} />
           )}
         </>
       )}
@@ -31,15 +33,15 @@ export function Impact({ item }: { item: Installation }) {
         <Alert
           type="warning"
           showIcon
-          title={`关联 ${item.bindings} 个知识库`}
-          description="目录来源失效时保留权限限制，受限成员可能失去访问权。"
+          title={t("extensions.linkedKnowledgeBases", { bindings: item.bindings })}
+          description={t("extensions.restrictionsPersistIfTheDirectorySource")}
         />
       )}
       {manifestOf(item)?.appearance && (
-        <Typography.Text type="secondary">未启用其他品牌时，停用后控制台和工作台恢复默认外观。</Typography.Text>
+        <Typography.Text type="secondary">{t("extensions.ifNoOtherBrandIsActive")}</Typography.Text>
       )}
       {!item.bindings && !i && !manifestOf(item)?.appearance && (
-        <Typography.Text type="secondary">没有关联的企业资源或目录策略。</Typography.Text>
+        <Typography.Text type="secondary">{t("extensions.noLinkedEnterpriseResourcesOrDirectory")}</Typography.Text>
       )}
     </Space>
   );
@@ -61,50 +63,51 @@ export function ExtensionDetails({
   choose: (c: Change) => void;
   disabled: boolean;
 }) {
+  const t = useT();
   const manifest = manifestOf(item);
   return (
-    <WorkDrawer open title={"扩展详情 · " + item.key} size={580} onClose={onClose} footer={null}>
+    <WorkDrawer open title={t("extensions.extensionDetails") + item.key} size={580} onClose={onClose} footer={null}>
       <Space orientation="vertical" size={16} className="ms-full-width">
         {item.uninstalled && (
           <Alert
             type="info"
             showIcon
-            title="已卸载 · 保留数据"
-            description="重新上传可信安装包并通过配置与协议校验后，方可恢复使用。"
+            title={t("extensions.uninstalledDataRetained")}
+            description={t("extensions.uploadATrustedPackageAndVerify")}
           />
         )}
-        {item.failure && <Alert type="error" showIcon title="加载诊断" description={item.failure} />}
-        <strong>关联资源与影响</strong>
+        {item.failure && <Alert type="error" showIcon title={t("extensions.loadDiagnostics")} description={item.failure} />}
+        <strong>{t("extensions.linkedResourcesAndImpact")}</strong>
         <Impact item={item} />
         {manifest?.requires.includes("models") && models}
         {manifest?.schedules && <div>
-          <strong>定时任务 · {manifest.schedules.length}</strong>
-          {openSchedules && <Button type="link" onClick={() => openSchedules(item.id)}>前往调度中心</Button>}
-          {manifest.schedules.map(task => <div key={task.key}>{task.title} · 默认 {task.cron}（北京时间）</div>)}
+          <strong>{t("extensions.scheduledTasks")} {manifest.schedules.length}</strong>
+          {openSchedules && <Button type="link" onClick={() => openSchedules(item.id)}>{t("extensions.openScheduler")}</Button>}
+          {manifest.schedules.map(task => <div key={task.key}>{task.title} {t("extensions.default")} {task.cron}{t("common.beijingTime")}</div>)}
         </div>}
-        <strong>{item.running ? "生效入口" : "声明入口（未加载）"}</strong>
+        <strong>{item.running ? t("extensions.activeEntries") : t("extensions.declaredEntriesUnloaded")}</strong>
         {[...destinations(manifest)].map(([key, location]) => (
           <span key={key}>{location}</span>
         ))}
-        {!destinations(manifest).size && <Typography.Text type="secondary">无独立页面或页签</Typography.Text>}
-        <strong>版本记录</strong>
+        {!destinations(manifest).size && <Typography.Text type="secondary">{t("extensions.noStandalonePagesOrTabs")}</Typography.Text>}
+        <strong>{t("common.versionHistory2")}</strong>
         {item.history.map((h) => (
           <Card size="small" key={h.digest}>
             <Space wrap>
               <strong>v{h.manifest.version}</strong>
-              {h.digest === item.running && <Tag color="success">当前版本</Tag>}
-              {h.digest === item.desired && h.digest !== item.running && <Tag>期望版本</Tag>}
-              {!h.available && <Tag>安装包不可用</Tag>}
+              {h.digest === item.running && <Tag color="success">{t("common.currentVersion")}</Tag>}
+              {h.digest === item.desired && h.digest !== item.running && <Tag>{t("extensions.targetVersion")}</Tag>}
+              {!h.available && <Tag>{t("extensions.packageUnavailable")}</Tag>}
             </Space>
             <div>
-              作者　{h.manifest.author ?? "未提供"}　·　SDK {h.manifest.sdk}
+              {t("extensions.author")}　{h.manifest.author ?? t("extensions.notProvided")}　·　SDK {h.manifest.sdk}
             </div>
             <Typography.Paragraph className="console-ext-break" copyable>
               SHA-256 {h.digest}
             </Typography.Paragraph>
             {!item.uninstalled && h.available && item.desired !== h.digest && (
               <Button disabled={disabled} onClick={() => choose({ current: item, candidate: h })}>
-                选择 v{h.manifest.version}
+                {t("extensions.selectV")}{h.manifest.version}
               </Button>
             )}
           </Card>
@@ -116,15 +119,16 @@ export function ExtensionDetails({
 
 /** Preview menu and access changes before the server stores or selects a package. */
 export function Review({ current, candidate }: Change) {
+  const t = useT();
   const previous = current?.history.find((v) => v.digest === current.running)?.manifest;
   const manifest = candidate?.manifest;
   const changes = navigationChanges(previous, manifest);
   function details(m: NonNullable<typeof manifest>) {
-    const audiences = { authenticated: "已登录账号", organization: "当前组织成员",
-      organizationAdmin: "当前组织扩展管理员", platform: "平台" };
+    const audiences = { authenticated: t("common.signedInAccounts"), organization: t("extensions.membersOfThisOrganization"),
+      organizationAdmin: t("extensions.extensionAdministratorsInThisOrganization"), platform: t("extensions.platform") };
     const entries = [
-      ...m.pages.map(page => ({ ...page, name: (page.area === "work" ? "工作区" : "管理区") + " / " + page.title })),
-      ...m.slots.map(slot => ({ ...slot, name: slotDefinitions[slot.at].title + " / " + slot.title })),
+      ...m.pages.map(page => ({ ...page, name: (page.area === "work" ? t("common.workspace") : t("extensions.administration")) + " / " + page.title })),
+      ...m.slots.map(slot => ({ ...slot, name: slotTitle(slot.at) + " / " + slot.title })),
       ...m.operations.map(op => ({ ...op, name: op.method + " " + op.key })),
     ];
     return (
@@ -132,13 +136,13 @@ export function Review({ current, candidate }: Change) {
         <strong>
           {m.key} · {m.version}
         </strong>
-        　作者自述 {m.author ?? "未提供"}
-        {m.requires.includes("storage") && <div>文件存储：可访问本扩展各版本共用的业务文件。</div>}
+        　{t("extensions.authorStatement")} {m.author ?? t("extensions.notProvided")}
+        {m.requires.includes("storage") && <div>{t("extensions.fileStorageAccessIncludesBusinessFiles")}</div>}
         {m.schedules?.map(task => <div key={task.key} className="console-ext-break">
-          后台任务：{task.title}（{task.key}）· {task.cron} 北京时间 · {task.timeoutSeconds ?? 600} 秒 ·
-          {current?.uninstalled || task.enabled === false ? "默认暂停" : "默认启用"}
+          {t("extensions.backgroundTasks")}{t("common.labeledValue", { label: task.title, value: task.key })}· {task.cron} {t("extensions.beijingTime")} {task.timeoutSeconds ?? 600} {t("extensions.sec")}
+          {current?.uninstalled || task.enabled === false ? t("extensions.pausedByDefault") : t("extensions.enabledByDefault")}
         </div>)}
-        {m.schedules && <div>任务无需账号在线，可读取本包配置和声明的密钥。已有计划覆盖优先。</div>}
+        {m.schedules && <div>{t("extensions.tasksCanRunWithoutSignedIn")}</div>}
         {entries.map(entry => {
           const access = entry.access ?? "platform";
           const permissions = new Set<string>();
@@ -147,29 +151,29 @@ export function Review({ current, candidate }: Change) {
           if ("at" in entry) for (const action of slotDefinitions[entry.at].permissions) permissions.add(action);
           for (const action of entry.requires) permissions.add(action);
           return <div key={`${"at" in entry ? entry.at : "method" in entry ? entry.method : "page"}:${entry.key}`} className="console-ext-break">
-            {entry.name}：{[audiences[access], ...permissions].join("、")}
+            {entry.name}{t("common.colon")}{[audiences[access], ...permissions].join(translate("common.listSeparator"))}
           </div>;
         })}
-          {m.requires.includes("models") && <Alert type="warning" showIcon title="请求模型调用能力" description="需在模型网关单独授权并设置扩展预算。卸载会撤销授权并清零预算。"/>}
+          {m.requires.includes("models") && <Alert type="warning" showIcon title={t("extensions.requestsModelAccess")} description={t("extensions.grantAccessAndSetABudget")}/>}
         <div>
-          配置字段　
+          {t("extensions.configurationFields")}　
           {Object.entries(m.config)
             .map(([k, v]) => k + " (" + v + ")")
-            .join("、") || "无"}
+            .join(translate("common.listSeparator")) || t("common.none")}
         </div>
         <div>
-          贡献　
+          {t("extensions.contributions")}　
           {[
-            m.directory && "企业目录",
-            m.knowledgePolicy && "组策略",
-            m.appearance && "实例品牌",
+            m.directory && t("common.enterpriseDirectories"),
+            m.knowledgePolicy && t("extensions.groupPolicy"),
+            m.appearance && t("extensions.instanceBranding"),
             ...(m.schedules ?? []).map(v => v.title),
             ...m.resources.map((v) => v.title),
             ...m.pages.map((v) => v.title),
             ...m.slots.map((v) => v.title),
           ]
             .filter(Boolean)
-            .join("、") || "API"}
+            .join(translate("common.listSeparator")) || "API"}
         </div>
       </div>
     );
@@ -177,22 +181,22 @@ export function Review({ current, candidate }: Change) {
   return (
     <Space orientation="vertical" className="ms-full-width">
       {current?.uninstalled && manifest && (
-        <Alert type="warning" showIcon title="重新安装将继承原有业务文件和配置"
-          description="扩展标识相同不代表作者相同。请核实安装包来源和摘要，确认可以信任新版本访问原有数据。" />
+        <Alert type="warning" showIcon title={t("extensions.reinstallingReusesExistingFilesAndSettings")}
+          description={t("extensions.differentAuthorsCanUseTheSame")} />
       )}
       {previous && (
-        <Card size="small" title="当前生效">
+        <Card size="small" title={t("extensions.activeNow")}>
           {details(previous)}
         </Card>
       )}
       {manifest && (
-        <Card size="small" title="重启后生效">
+        <Card size="small" title={t("extensions.afterRestart")}>
           {details(manifest)}
           <Typography.Paragraph copyable>SHA-256 {candidate!.digest}</Typography.Paragraph>
         </Card>
       )}
       {!!changes.length && (
-        <Card size="small" title="导航变更">
+        <Card size="small" title={t("extensions.navigationChanges")}>
           {changes.map((v, i) => (
             <div key={i}>{v}</div>
           ))}
@@ -200,16 +204,16 @@ export function Review({ current, candidate }: Change) {
       )}
       {current && <Impact item={current} />}
       {previous && manifest && previous.author !== manifest.author && (
-        <Alert type="warning" title="作者信息发生变化，请重新核实来源。" />
+        <Alert type="warning" title={t("extensions.authorChangedVerifyTheSourceAgain")} />
       )}
       <Alert
         type="warning"
         showIcon
-        title={manifest ? "仅安装已独立核实来源和摘要的包" : "重启后停止提供此扩展的所有能力"}
+        title={manifest ? t("extensions.onlyInstallPackagesWithIndependentlyVerified") : t("extensions.allExtensionFeaturesWillStopAfter")}
         description={
           manifest
-            ? "服务端代码拥有控制层进程权限。同源页面可访问当前登录账号的数据。摘要无法证明作者身份。"
-            : "保留配置和历史版本，可重新选择。"
+            ? t("extensions.serverCodeRunsWithControlPlane")
+            : t("extensions.settingsAndVersionHistoryAreRetained")
         }
       />
     </Space>

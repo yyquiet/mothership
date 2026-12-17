@@ -1,3 +1,4 @@
+import { msg, displayLocale } from "../../locale.mjs";
 import { createElement as h, useLayoutEffect, useRef, useState } from "react";
 import { newRequestId } from "@mothership/api/client";
 import { installationError, resultText } from "../install-actions.mjs";
@@ -56,29 +57,29 @@ export function InstallFacts({ row, installed, versions, loading }) {
     h(
       "dl",
       { className: "mp-install-facts" },
-      h("dt", null, oldId ? "版本变更" : "安装版本"),
+      h("dt", null, oldId ? msg("versionChange") : msg("installVersion")),
       h(
         "dd",
         null,
-        oldId ? (loading ? "正在读取旧版本" : old ? "v" + old.packageVersion : "旧版本未知") + " → " : "",
+        oldId ? (loading ? msg("loadingPreviousVersion") : old ? "v" + old.packageVersion : msg("unknownPreviousVersion")) + " → " : "",
         "v" + row.packageVersion,
       ),
-      h("dt", null, "组织范围"),
-      h("dd", null, "当前工作台组织"),
-      h("dt", null, "发布来源"),
-      h("dd", null, "企业插件中心 · 企业审核通过"),
-      h("dt", null, "离线运行依赖"),
+      h("dt", null, msg("organizationScope")),
+      h("dd", null, msg("currentWorkspaceOrganization")),
+      h("dt", null, msg("publishedBy")),
+      h("dd", null, msg("enterprisePluginCenterApproved")),
+      h("dt", null, msg("offlineRuntimeDependencies")),
       h(
         "dd",
         null,
         bundled.length
-          ? "已随包交付 · " + bundled.map((dep) => dep.name + "@" + dep.version).join("、")
-          : "无第三方随包依赖",
+          ? msg("bundled") + bundled.map((dep) => dep.name + "@" + dep.version).join(displayLocale().startsWith("zh") ? "、" : ", ")
+          : msg("noBundledThirdPartyDependencies"),
       ),
     ),
-    h("p", null, "安装时重新验权并校验制品摘要，不执行安装脚本。"),
-    installed?.ownership === "reconfirm" && h("p", null, "本地安装与原记录有变化，来源仍指向同一企业归档。确认后将核验旧版归档，并用新版替换当前安装。"),
-    oldId && h("p", null, "更新将保留配置及用户数据。若新版激活失败，仅在旧版仍获授权且可用时尝试恢复旧版。"),
+    h("p", null, msg("accessAndArtifactDigestAreVerifiedAgain")),
+    installed?.ownership === "reconfirm" && h("p", null, msg("reconfirmEnterpriseArchive")),
+    oldId && h("p", null, msg("updatesPreserveSettingsAndUserDataIf")),
   );
 }
 
@@ -100,7 +101,7 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
     const request = new AbortController();
     active.current = request;
     setPhase("checking");
-    let stage = "复核版本";
+    let stage = () => msg("verifyVersion");
     try {
       const result = await installVersion({
         api,
@@ -111,26 +112,26 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
         operationId,
         signal: request.signal,
         onDispatch: () => {
-          stage = "等待工作台回执";
-          setMessage("正在等待工作台回执…");
+          stage = () => msg("awaitingWorkspaceReceipt");
+          setMessage(() => () => msg("waitingForWorkspaceReceipt"));
           setPhase("dispatch");
         },
-        onProgress: (text) => {
+        onProgress: (text, format) => {
           if (text && !request.signal.aborted) {
-            stage = text;
-            setMessage(text);
+            stage = format ?? (() => text);
+            setMessage(() => stage);
           }
         },
       });
       if (!request.signal.aborted) {
         if (result?.observed) {
-          setMessage(resultText(result));
+          setMessage(() => () => resultText(result));
           setPhase("complete");
         } else done();
       }
     } catch (error) {
       if (!request.signal.aborted) {
-        setMessage(installationError(error?.error) + " " + stage + " · 操作编号 " + operationId);
+        setMessage(() => () => installationError(error?.error) + " " + stage() + msg("operationID") + operationId);
         setPhase("error");
         if (error?.terminal === true || error?.error === "restored" || error?.error === "restore-failed")
           setOperationId(newRequestId());
@@ -148,19 +149,19 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
   return h(
     Dialog,
     {
-      title: oldId ? "确认更新插件" : "安装到当前工作台",
+      title: oldId ? msg("confirmPluginUpdate") : msg("installInThisWorkspace"),
       close: dismiss,
       confirm: true,
       busy: pending,
       footer:
         phase === "complete"
-          ? h(Button, { onClick: done, primary: true }, "完成")
+          ? h(Button, { onClick: done, primary: true }, msg("done"))
           : [
-              h(Button, { key: "cancel", onClick: dismiss, disabled: pending }, "取消"),
+              h(Button, { key: "cancel", onClick: dismiss, disabled: pending }, msg("cancel")),
               h(
                 Button,
                 { key: "submit", onClick: commit, primary: true, disabled: pending || loadingHistory },
-                phase === "error" ? "重试" : oldId ? "确认更新" : "确认安装",
+                phase === "error" ? msg("retry") : oldId ? msg("confirmUpdate") : msg("confirmInstallation"),
               ),
             ],
     },
@@ -170,6 +171,6 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
       versions: versions ?? snapshot.installHistory?.data,
       loading: loadingHistory,
     }),
-    phase !== "idle" && h("p", { role: "status" }, phase === "checking" ? "正在重新检查版本…" : message),
+    phase !== "idle" && h("p", { role: "status" }, phase === "checking" ? msg("recheckingVersion") : message && message()),
   );
 }

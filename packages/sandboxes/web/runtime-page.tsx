@@ -1,3 +1,4 @@
+import { errorMessage, useT } from "@mothership/ui/i18n";
 import { useState } from "react";
 import { Alert, Button, Descriptions, Input, Modal, Select, Space } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -17,6 +18,7 @@ export function RuntimePage({ api, kind = "workspace" }: { api: Api; kind?: Runt
 
 /** Navigates from scoped pools to nodes and managed instances. */
 function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
+  const t = useT();
   const permissions = usePermissions();
   const view = runtimePages[kind], base = view.base;
   const client = useQueryClient();
@@ -25,7 +27,7 @@ function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
   const [editor, edit] = useState<Editor>();
   const [confirm, ask] = useState<Confirm>();
   const [detail, setDetail] = useState<Instance>();
-  const [notice, setNotice] = useState<string>();
+  const [notice, setNotice] = useState<{ name: string; healthy: boolean }>();
   const [search, setSearch] = useState("");
   const [tagFilter, setTagFilter] = useState<string>();
   const pools = useQuery({ queryKey: [base,"pools"], queryFn: () => api<Pool[]>(base + "/pools"), refetchInterval: 15000 });
@@ -41,7 +43,7 @@ function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
       api<Pool | RuntimeNode | null>(path,action === "delete" ? "DELETE" : "PATCH",action === "toggle" ? { active: !item.active } : undefined);
   }, onSuccess: async (result, variables) => {
     ask(undefined);
-    setNotice(variables.action === "check" && result && "healthy" in result ? result.name + (result.healthy ? " · 连接正常" : " · 连接异常") : undefined);
+    setNotice(variables.action === "check" && result && "healthy" in result ? { name: result.name, healthy: result.healthy } : undefined);
     await refresh();
   } });
   function openPool(id?: string) { setPool(id); setNode(undefined); setNotice(undefined); mutation.reset(); }
@@ -66,36 +68,36 @@ function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
     [p.name,...p.tags].join(" ").toLowerCase().includes(search.toLowerCase()));
   return <section className="ms-page">
     <PageHeader title={node?.name ?? pool?.name ?? view.title}
-      description={node ? "查看当前节点的实例与分配容量。" : pool ? modeText[pool.mode] + "。默认 " + leaseText(pool.defaultLeaseSeconds) + "，最长 " + leaseText(pool.maxLeaseSeconds) + "。" : view.description}
-      extra={node ? <Button onClick={() => setNode(undefined)}>返回节点</Button> : pool ? pool.active && permissions["node.manage"] && <Button type="primary" onClick={() => edit({ kind:"node",pool })}>接入节点</Button> :
-        <Space wrap>{firstPool && permissions["node.manage"] && <Button onClick={() => edit({ kind:"node",pool:firstPool })}>接入节点</Button>}{permissions["pool.manage"] && <Button type="primary" onClick={() => edit({ kind:"pool" })}>新建资源池</Button>}</Space>}/>
-    {poolId && <Space wrap aria-label={view.title + "导航"}><Button type="link" onClick={() => openPool()}>{view.title}</Button> / {nodeId ?
+      description={node ? t("sandboxes.viewInstancesAndAllocatedCapacityOn") : pool ? t("sandboxes.poolLeaseSummary", { mode: modeText[pool.mode], lease: leaseText(pool.defaultLeaseSeconds), maximum: leaseText(pool.maxLeaseSeconds) }) : view.description}
+      extra={node ? <Button onClick={() => setNode(undefined)}>{t("sandboxes.backToNodes")}</Button> : pool ? pool.active && permissions["node.manage"] && <Button type="primary" onClick={() => edit({ kind:"node",pool })}>{t("sandboxes.connectNode")}</Button> :
+        <Space wrap>{firstPool && permissions["node.manage"] && <Button onClick={() => edit({ kind:"node",pool:firstPool })}>{t("sandboxes.connectNode")}</Button>}{permissions["pool.manage"] && <Button type="primary" onClick={() => edit({ kind:"pool" })}>{t("sandboxes.newPool")}</Button>}</Space>}/>
+    {poolId && <Space wrap aria-label={t("common.fieldLabel", { group: view.title, field: t("sandboxes.navigation") })}><Button type="link" onClick={() => openPool()}>{view.title}</Button> / {nodeId ?
       <><Button type="link" onClick={() => setNode(undefined)}>{pool?.name ?? poolId}</Button> / {node?.name ?? nodeId}</> : pool?.name ?? poolId}</Space>}
-    {error && <Alert type="error" title={error.message}/>}
-    {notice && <Alert type="info" title={notice} closable/>}
-    {pool && !pool.active && <Alert type="warning" title="资源池已暂停新分配，已有实例继续运行。"/>}
+    {error && <Alert type="error" title={errorMessage(error)}/>}
+    {notice && <Alert type="info" title={notice.name + (notice.healthy ? t("sandboxes.connected") : t("sandboxes.connectionFailed"))} closable/>}
+    {pool && !pool.active && <Alert type="warning" title={t("sandboxes.poolPausedForNewAllocationsExisting")}/>}
     {nodeId ? <>{node && <Alert type="info" title={modeText[node.mode]} description={<Capacity item={node}/>}/>}
       <InstanceTable kind={kind} data={instances.data} loading={instances.isPending} onView={setDetail}/></> :
-      poolId && pool ? <>{pool.protected && <Alert type="info" title="内置资源可修改配置及启停新分配，但不能删除。"/>}
+      poolId && pool ? <>{pool.protected && <Alert type="info" title={t("sandboxes.configureBuiltInResourcesAndToggle")}/>}
         <NodeTable pool={pool} data={nodes.data} loading={nodes.isPending} onView={n => setNode(n.id)} onAction={act} busy={mutation.isPending}/></> :
-        <><div className="ms-toolbar"><Input aria-label="搜索资源池" placeholder="搜索资源池名称、标签" allowClear value={search} onChange={e => setSearch(e.target.value)} style={{ width:260,maxWidth:"100%" }}/>
-          <Select aria-label="筛选标签" placeholder="全部标签" allowClear value={tagFilter} onChange={setTagFilter} style={{ minWidth:160,maxWidth:"100%" }} options={tags.map(value => ({ value,label:value }))}/></div>
+        <><div className="ms-toolbar"><Input aria-label={t("sandboxes.searchPools")} placeholder={t("sandboxes.searchPoolNamesOrTags")} allowClear value={search} onChange={e => setSearch(e.target.value)} style={{ width:260,maxWidth:"100%" }}/>
+          <Select aria-label={t("sandboxes.filterTags")} placeholder={t("sandboxes.allTags")} allowClear value={tagFilter} onChange={setTagFilter} style={{ minWidth:160,maxWidth:"100%" }} options={tags.map(value => ({ value,label:value }))}/></div>
           <PoolTable data={filteredPools} loading={pools.isPending} onView={p => openPool(p.id)} onAction={act} busy={mutation.isPending}/></>}
     {editor?.kind === "pool" && <PoolForm api={api} kind={kind} pool={editor.pool} onClose={() => edit(undefined)} onSaved={poolSaved}/>}
     {editor?.kind === "node" && <NodeForm api={api} kind={kind} pools={pools.data ?? []} initialPool={editor.pool} node={editor.node} onClose={() => edit(undefined)} onSaved={done}/>}
-    {confirm && <Modal open title={confirm.action === "delete" ? "移除资源" : confirm.item.active ? "暂停新分配" : "恢复新分配"} okText="确认" okButtonProps={{ danger:confirm.action === "delete" }}
+    {confirm && <Modal open title={confirm.action === "delete" ? t("sandboxes.removeResource") : confirm.item.active ? t("sandboxes.pauseAllocations") : t("sandboxes.resumeAllocations")} okText={t("common.confirm")} okButtonProps={{ danger:confirm.action === "delete" }}
       onOk={() => mutation.mutate(confirm)} confirmLoading={mutation.isPending} onCancel={() => { if (!mutation.isPending) { ask(undefined); mutation.reset(); } }}>
-      <p>{confirm.item.name} · {confirm.action === "delete" ? "仅可移除没有节点、工作台数据或实例引用的普通资源。" :
-        confirm.item.active ? "暂停接受新的实例分配，已有实例按原租期继续运行。" : "恢复接受新的实例分配。"}</p>
-      {mutation.error && <Alert type="error" title={mutation.error.message}/>}
+      <p>{confirm.item.name} · {confirm.action === "delete" ? t("sandboxes.onlyRemoveNonBuiltInResources") :
+        confirm.item.active ? t("sandboxes.pauseNewAllocationsExistingLeasesContinue") : t("sandboxes.acceptNewInstanceAllocations")}</p>
+      {mutation.error && <Alert type="error" title={errorMessage(mutation.error)}/>}
     </Modal>}
-    {detail && <WorkDrawer footer={null} open title="实例详情" size="min(450px,100vw)" onClose={() => setDetail(undefined)}>
+    {detail && <WorkDrawer footer={null} open title={t("sandboxes.instanceDetails")} size="min(450px,100vw)" onClose={() => setDetail(undefined)}>
       <Descriptions column={1} size="small" items={Object.entries({
-        实例标识:detail.id, 状态:instanceStateText(detail.state), 资源池:pool?.name, 节点:node?.name, 到期时间:dateText(detail.expiresAt),
-        ...(kind === "workspace" ? { 工作台:detail.workspaceId ?? "未关联工作台" } : {}),
-        ...(detail.instanceId ? { Cluster分配标识:detail.instanceId, 原生实例:detail.providerId ?? "待确认" } : {}),
-        ...(detail.workspaceId ? { 组织:detail.organizationId, 成员:detail.member?.name ?? detail.memberId, 邮箱:detail.member?.email } : {}),
-        CPU:(detail.resources?.cpu ?? "未知") + " 核", 内存:(detail.resources?.memoryMb ?? "未知") + " MiB", 存储预留:(detail.resources?.diskGb ?? "未知") + " GiB",
+        [t("sandboxes.instanceId")]:detail.id, [t("common.status")]:instanceStateText(detail.state), [t("sandboxes.pool")]:pool?.name, [t("sandboxes.node")]:node?.name, [t("sandboxes.expires")]:dateText(detail.expiresAt),
+        ...(kind === "workspace" ? { [t("common.workspace2")]:detail.workspaceId ?? t("sandboxes.noLinkedWorkspace") } : {}),
+        ...(detail.instanceId ? { [t("sandboxes.clusterId")]:detail.instanceId, [t("sandboxes.nativeInstance")]:detail.providerId ?? t("sandboxes.unconfirmed") } : {}),
+        ...(detail.workspaceId ? { [t("common.organization")]:detail.organizationId, [t("common.member")]:detail.member?.name ?? detail.memberId, [t("identity.email")]:detail.member?.email } : {}),
+        CPU:(detail.resources?.cpu ?? t("common.unknown")) + t("sandboxes.cores2"), [t("sandboxes.memory")]:(detail.resources?.memoryMb ?? t("common.unknown")) + " MiB", [t("sandboxes.reservedStorage")]:(detail.resources?.diskGb ?? t("common.unknown")) + " GiB",
       }).map(([label,children]) => ({ key:label,label,children }))}/>
     </WorkDrawer>}
   </section>;

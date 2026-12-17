@@ -1,3 +1,4 @@
+import { useT } from "@mothership/ui/i18n";
 import { useEffect, useRef } from "react";
 import { Button, Menu, Segmented, type MenuProps } from "antd";
 import { Brand, ApartmentOutlined, TeamOutlined, CloudServerOutlined, ApiOutlined, ReadOutlined, LinkOutlined,
@@ -25,6 +26,7 @@ type SidebarProps = {
 
 /** Renders separate task areas with controlled, independently collapsible navigation groups. */
 export function ConsoleSidebar({ access, current, preferences, mobile = false, onPage, onMode, onGroups, onToggle }: SidebarProps) {
+  const t = useT();
   const item = (page: Page) => {
     const info = pageInfo(page, access);
     return { key: page, label: <span title={info.label}>{info.label}</span>, icon: navigationIcon(info.icon) };
@@ -50,22 +52,22 @@ export function ConsoleSidebar({ access, current, preferences, mobile = false, o
       const runtime = group.pages.findIndex(page => page === "/runtime" || page === "/sandbox-resources");
       return { key, icon: navigationIcon(info.icon),
         label: <span className="sidebar-group-label"><span title={info.title}>{info.title}</span>
-          {active && <span className="sidebar-current-dot" aria-label="包含当前页面"/>}</span>,
+          {active && <span className="sidebar-current-dot" aria-label={t("console.containsTheCurrentPage")}/>}</span>,
         children: runtime < 0 ? group.pages.map(item) : [
           ...group.pages.slice(0, runtime).map(item),
-          { type: "group" as const, label: "运行资源", children: group.pages.slice(runtime).map(item) },
+          { type: "group" as const, label: t("console.runtimeResources"), children: group.pages.slice(runtime).map(item) },
         ] };
     });
   return <>
     {!mobile && <div className="sidebar-brand"><div className="sidebar-brand-row"><Brand/>
       <Button id="console-sidebar-collapse" className="sidebar-collapse" type="text" size="small" icon={<MenuFoldOutlined/>}
-        aria-label="隐藏侧边栏" title="隐藏侧边栏" aria-controls="console-sidebar" aria-expanded={true} onClick={onToggle}/>
-    </div><span>企业 Agent 平台</span></div>}
-    {management.length ? <Segmented className="console-mode-switch" block value={mode} aria-label="切换工作与管理"
-      options={[{ value: "work", label: <span><ArrowUpOutlined/>工作</span> },
-        { value: "manage", label: <span><SafetyOutlined/>管理</span> }]} onChange={value => onMode(value as ConsoleMode)}/>
-      : <div className="sidebar-work-label"><ArrowUpOutlined/>工作区</div>}
-    <nav ref={nav} className="sidebar-navigation" aria-label={mode === "work" ? "工作区导航" : "管理区导航"}>
+        aria-label={t("console.hideSidebar")} title={t("console.hideSidebar")} aria-controls="console-sidebar" aria-expanded={true} onClick={onToggle}/>
+    </div><span>{t("console.enterpriseAgentPlatform")}</span></div>}
+    {management.length ? <Segmented className="console-mode-switch" block value={mode} aria-label={t("console.switchBetweenWorkAndAdministration")}
+      options={[{ value: "work", label: <span><ArrowUpOutlined/>{t("console.work")}</span> },
+        { value: "manage", label: <span><SafetyOutlined/>{t("console.admin")}</span> }]} onChange={value => onMode(value as ConsoleMode)}/>
+      : <div className="sidebar-work-label"><ArrowUpOutlined/>{t("common.workspace")}</div>}
+    <nav ref={nav} className="sidebar-navigation" aria-label={mode === "work" ? t("console.workspaceNavigation") : t("console.adminNavigation")}>
       <Menu theme="dark" mode="inline" inlineIndent={18} items={items} selectedKeys={[current]} openKeys={open}
         onOpenChange={keys => onGroups([...preferences.openGroups.filter(key => key.startsWith("work:") !== (mode === "work")),
           ...keys as NavigationGroup[]])} onClick={({ key }) => onPage(key as Page)}/>

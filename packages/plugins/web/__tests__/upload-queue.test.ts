@@ -1,3 +1,4 @@
+import { currentLanguage, errorMessage, selectLanguage } from "@mothership/ui/i18n";
 import { expect, test } from "bun:test";
 import { ApiError } from "@mothership/api/client";
 import type { PluginApprovalReply, PluginDirectPublishInput, PluginUploadPreview } from "../../contracts";
@@ -151,4 +152,35 @@ test("default titles respect the 120-character limit without splitting Unicode c
   await inspectPlugins(async () => data, [item("notes")], row => rows.push(row), "zh-CN");
   expect(rows[0].name).toBe("🐋".repeat(120));
   expect(uploadSelection(rows).canPublish).toBe(true);
+});
+
+test("a rejected package follows the chosen language without another inspection", async () => {
+  const previous = currentLanguage();
+  const results: UploadItem[] = [];
+  await inspectPlugins(async () => { throw new Error("unexpected upload"); }, [item("empty", "empty.zip")], row => results.push(row));
+  try {
+    selectLanguage("zh-CN");
+    expect(results[0].issue).toContain("请选择非空");
+    selectLanguage("en-US");
+    expect(results[0].issue).toContain("nonempty .tgz");
+  } finally {
+    selectLanguage(previous);
+  }
+});
+
+test("only the direct upload flow attributes ADMIN_REQUIRED to direct publication", async () => {
+  const previous = currentLanguage();
+  const denied = new ApiError(403, "没有操作权限", "ADMIN_REQUIRED");
+  const results: UploadItem[] = [];
+  await inspectPlugins(async () => { throw denied; }, [item("bundle")], row => results.push(row));
+  try {
+    selectLanguage("zh-CN");
+    expect(errorMessage(denied)).toBe("当前账号没有执行此插件操作的权限。");
+    expect(results[0].issue).toContain("直接发布");
+    selectLanguage("en-US");
+    expect(errorMessage(denied)).toBe("You do not have permission to perform this plugin action.");
+    expect(results[0].issue).toContain("publish plugins directly");
+  } finally {
+    selectLanguage(previous);
+  }
 });

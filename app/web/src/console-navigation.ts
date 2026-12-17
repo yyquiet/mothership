@@ -1,3 +1,4 @@
+import { translate } from "@mothership/ui/i18n";
 import type { CatalogItem } from "@mothership/console-extensions/contracts";
 import type { ResourceType } from "@mothership/extension-resources/contracts";
 import type { Permissions } from "@mothership/ui";
@@ -13,10 +14,10 @@ export const paths = Object.keys(entries) as BasePage[];
 /** The working area and administration have independent destinations. */
 export type ConsoleMode = "work" | "manage";
 const groups = {
-  organization: { key: "organization", title: "组织与访问", icon: "ApartmentOutlined", order: 100 },
-  resources: { key: "resources", title: "资源管理", icon: "FolderOutlined", order: 200 },
-  system: { key: "system", title: "系统管理", icon: "SettingOutlined", order: 300 },
-  extensions: { key: "extensions", title: "控制台扩展", icon: "AppstoreOutlined", order: 400 },
+  organization: { key: "organization", get title() { return translate("common.organizationAndAccess"); }, icon: "ApartmentOutlined", order: 100 },
+  resources: { key: "resources", get title() { return translate("common.resources"); }, icon: "FolderOutlined", order: 200 },
+  system: { key: "system", get title() { return translate("console.system"); }, icon: "SettingOutlined", order: 300 },
+  extensions: { key: "extensions", get title() { return translate("common.consoleExtensions"); }, icon: "AppstoreOutlined", order: 400 },
 };
 /** Prefixing external group keys keeps legacy preferences unambiguous. */
 export type NavigationGroup = keyof typeof groups | `custom:${string}` | `work:${string}`;

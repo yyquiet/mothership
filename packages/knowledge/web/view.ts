@@ -1,3 +1,4 @@
+import { MessageError, errorMessage, translate } from "@mothership/ui/i18n";
 import type { BrowserApi } from "@mothership/ui";
 import type { KnowledgeEntry, KnowledgeSource, KnowledgeTextDraft } from "../contracts";
 
@@ -20,8 +21,8 @@ export function basicPatch(entry: KnowledgeEntry, values: BasicValues, revision 
 
 /** Explains why an upstream library cannot be selected for this operation. */
 export function sourceUnavailableReason(source: KnowledgeSource, mode: "associate" | "create") {
-  if (!source.supported) return source.unsupportedReason ?? `${source.type} 类型暂不支持`;
-  if (mode === "associate" && source.linkedResourceId) return "已关联";
+  if (!source.supported) return source.unsupportedReason ?? translate("knowledge.unsupportedType", { type: source.type });
+  if (mode === "associate" && source.linkedResourceId) return translate("knowledge.linked");
 }
 
 /** Organization filtering affects granted audiences, never ownership or the API scope. */
@@ -34,7 +35,7 @@ export function filteredEntries(entries: KnowledgeEntry[], search: string, organ
 /** Runs independent native writes and retains each request ID so failed items can be safely resumed. */
 export async function runBatch<T, Result = unknown>(items: BatchItem<T>[], execute: (item: BatchItem<T>) => Promise<Result>,
   update?: (items: BatchItem<T>[]) => void, shouldWait?: (result: Result) => boolean): Promise<BatchItem<T>[]> {
-  const result = items.map(item => ({ ...item }));
+  const result = [...items];
   for (let index = 0; index < result.length; index++) {
     const item = result[index]!;
     if (item.state === "waiting") break;
@@ -45,7 +46,10 @@ export async function runBatch<T, Result = unknown>(items: BatchItem<T>[], execu
       const response = await execute(result[index]!);
       result[index] = { ...item, state: shouldWait?.(response) ? "waiting" : "succeeded", error: undefined };
     } catch (error) {
-      result[index] = { ...item, state: "failed", error: error instanceof Error ? error.message : "操作失败，请重试" };
+      result[index] = {
+        ...item, state: "failed",
+        get error() { return error instanceof Error ? errorMessage(error) : translate("knowledge.actionFailedTryAgain"); },
+      };
     }
     update?.([...result]);
     if (result[index]!.state === "waiting") break;
@@ -63,8 +67,8 @@ export function byteSize(size?: number) {
 
 /** States the actual read/write boundary rather than pretending an unreachable library is empty. */
 export function upstreamProblem(entry: KnowledgeEntry) {
-  if (entry.upstreamStatus === "missing") return "上游库不存在；可解除平台关联，平台不会自动创建同名空库。";
-  if (entry.upstreamStatus === "unavailable") return entry.upstreamMessage ?? "无法读取 WeKnora；资料数量与配置暂不可用。";
+  if (entry.upstreamStatus === "missing") return translate("knowledge.upstreamLibraryMissingYouCanUnlink");
+  if (entry.upstreamStatus === "unavailable") return entry.upstreamMessage ?? translate("knowledge.weknoraUnavailableCannotReadCountsOr");
 }
 
 /** Keeps empty filters out of both the document query key and its request. */
@@ -91,7 +95,7 @@ export function textUpdate(values: { title: string; content: string }, requestId
 export async function editableText(api: BrowserApi, resourceId: string, documentId: string): Promise<KnowledgeTextDraft> {
   const draft = await api<KnowledgeTextDraft>(`${knowledgePath}/${resourceId}/documents/${documentId}/text`);
   if (draft?.document?.id !== documentId || draft.document.source !== "text" || typeof draft.content !== "string" || !draft.stamp) {
-    throw new Error("未取得带版本标记的可编辑原文，请在 WeKnora 核实此资料。");
+    throw new MessageError("knowledge.couldNotLoadAVersionedEditable");
   }
   return draft;
 }

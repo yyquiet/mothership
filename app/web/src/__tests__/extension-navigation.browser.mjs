@@ -6,7 +6,7 @@ import { success, failure } from "./api-fixture.ts";
 
 const run = promisify(execFile);
 const session = "ms-nav-" + crypto.randomUUID();
-const browser = (...args) => run("agent-browser", ["--session", session, ...args], { timeout: 20000 });
+const browser = (...args) => run("agent-browser", ["--session", session, "--init-script", "app/web/src/__tests__/chinese-browser.js", ...args], { timeout: 20000 });
 const evaluate = async code => JSON.parse((await browser("--json", "eval", code)).stdout).data.result;
 const wait = code => browser("wait", "--fn", code);
 const waitText = text => browser("wait", "--text", text);
@@ -112,6 +112,7 @@ const open = path => browser("open", server.url.origin + path);
 const selected = title => wait(`document.querySelector(".shell-sidebar .ant-menu-item-selected")?.innerText.includes(${JSON.stringify(title)})`);
 const clickPage = (title, scope = ".shell-sidebar") => browser("click", `${scope} .sidebar-navigation [title="${title}"]`);
 try {
+  await browser("set", "media", "light", "reduced-motion");
   await open("/extensions/install/settings");
   await viewport(1440);
   await waitText("日志内容");
@@ -135,14 +136,19 @@ try {
   await browser("press", "Escape");
   await wait("!document.querySelector('.ant-modal-mask')");
   await browser("click", ".ms-appearance-switcher");
-  await browser("find", "text", "深色", "click", "--exact");
+  await browser("wait", ".ant-dropdown-menu");
+  await browser("eval", 'document.querySelector(`[data-menu-id$="-dark"]`).click()');
   await browser("wait", "html[data-ms-theme=dark]");
   for (const width of [1280, 768, 390, 320]) {
     await viewport(width);
     await fits();
   }
+  await browser("reload");
+  await waitText("测试来源");
+  await browser("wait", "#console-sidebar-expand");
   await browser("click", "#console-sidebar-expand");
   await browser("wait", ".mobile-navigation .sidebar-navigation");
+  await wait(`document.querySelector('.mobile-navigation .sidebar-navigation [title="审计日志"]')?.getBoundingClientRect().left >= 0`);
   await clickPage("审计日志", ".mobile-navigation");
   await waitText("审计内容");
   await wait("!document.querySelector('.mobile-navigation .ant-drawer-mask')");

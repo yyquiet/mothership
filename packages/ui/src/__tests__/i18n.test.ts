@@ -1,0 +1,151 @@
+import { afterEach, expect, test } from "bun:test";
+import { ApiError, ApiProtocolError } from "@mothership/api/client";
+import { errorMessage } from "../i18n/errors";
+import { createTranslations, defaultLanguage, languages, resolveLanguage, translate, translations } from "../i18n/registry";
+import chinese from "../i18n/locales/zh-CN";
+import english from "../i18n/locales/en-US";
+
+afterEach(async () => { await translations.changeLanguage(defaultLanguage); });
+
+test("explicit preference wins, invalid storage falls back to browser preferences and then Chinese", () => {
+  expect(resolveLanguage("zh-CN", ["en-US"])).toBe("zh-CN");
+  expect(resolveLanguage("en-US", ["zh-CN"])).toBe("en-US");
+  expect(resolveLanguage("unknown", ["en-GB"])).toBe("en-US");
+  expect(resolveLanguage(null, ["de", "en"])).toBe("en-US");
+  expect(resolveLanguage(null, ["fr-FR"])).toBe("zh-CN");
+  expect(resolveLanguage(null, [])).toBe("zh-CN");
+});
+
+test("registering a partial third language translates existing keys and falls back per message", () => {
+  const packs = [...languages, {
+    code: "fr-FR", name: "Français", locale: languages[0].locale,
+    messages: { identity: { welcomeBack: "Bon retour", password: "" } },
+  }];
+  const instance = createTranslations(packs, resolveLanguage(null, ["fr-CA"], packs));
+  expect(instance.t("identity.welcomeBack")).toBe("Bon retour");
+  expect(instance.t("identity.password")).toBe("密码");
+  expect(instance.t("common.cancel")).toBe("取消");
+  expect(instance.t("errors.PERMISSION_DENIED")).toBe("没有操作权限");
+});
+
+test("shipping catalogs have matching nonempty messages and interpolation variables", () => {
+  const params = (value: string) => (value.match(/{{\w+}}/g) ?? []).sort();
+  expect(Object.keys(english).sort()).toEqual(Object.keys(chinese).sort());
+  for (const module of Object.keys(chinese) as (keyof typeof chinese)[]) {
+    const zh: Record<string, string> = chinese[module];
+    const en: Record<string, string> = english[module];
+    for (const [key, value] of Object.entries(zh)) {
+      expect(value.trim(), module + "." + key).toBeTruthy();
+      expect(en[key]?.trim(), module + "." + key).toBeTruthy();
+    }
+    for (const [key, value] of Object.entries(en)) {
+      const base = key.replace(/_one$/, "");
+      expect(Object.hasOwn(zh, base), module + "." + key).toBe(true);
+      expect(params(value), module + "." + key).toEqual(params(zh[base]));
+      expect(value, module + "." + key).not.toMatch(/[一-龥]/);
+    }
+  }
+});
+
+test("invitation messages stand alone and retry counts only describe successful items", () => {
+  const en = createTranslations(languages, "en-US");
+  expect(en.t("identity.signInAfterRegistration")).toBe("Sign in with your invited email and new password.");
+  expect(en.t("identity.signInWithoutOrganization")).toBe("You haven’t joined an organization yet. Sign in with your invited email and new password.");
+  expect(en.t("skills.keptSuccessfulItemsShowingNewResults", { count: 1 })).toBe("Kept 1 successful item. Showing new results for failed items only.");
+  expect(en.t("skills.keptSuccessfulItemsShowingNewResults", { count: 2 })).toBe("Kept 2 successful items. Showing new results for failed items only.");
+});
+
+test("pending extension changes use the count and the active language", async () => {
+  expect(translate("extensions.pendingRestarts", { count: 1 })).toBe("1 项变更待重启");
+  await translations.changeLanguage("en-US");
+  expect(translate("extensions.pendingRestarts", { count: 1 })).toBe("1 change pending restart");
+  expect(translate("extensions.pendingRestarts", { count: 2 })).toBe("2 changes pending restart");
+});
+
+test("live language changes reformat errors and preserve specific server messages", async () => {
+  const error = new ApiError(409, "账号已变更", "ACCOUNT_CHANGED", "unit-test");
+  expect(errorMessage(error)).toContain("其他标签页");
+  await translations.changeLanguage("en-US");
+  expect(errorMessage(error)).toContain("another tab");
+  expect(error.requestId).toBe("unit-test");
+  expect(errorMessage(new ApiError(403, "没有操作权限", "PERMISSION_DENIED"))).toBe("Permission denied");
+  expect(errorMessage(new ApiError(409, "邀请已过期", "CONFLICT"))).toBe("邀请已过期");
+  expect(errorMessage(new ApiError(409, "Unknown detail", "NEW_CODE"))).toBe("Unknown detail");
+  expect(errorMessage(new ApiProtocolError(200))).toContain("Invalid API response (200)");
+  expect(errorMessage(new TypeError("Failed to fetch"))).toContain("Network request failed");
+  expect(translate("identity.userCount", { count: 1 })).toBe("1 user");
+  expect(translate("identity.userCount", { count: 2 })).toBe("2 users");
+  expect(translate("console.continueAs", { account: "Ada & Lee" })).toBe("Continue as Ada & Lee");
+});
+
+test("missing auth messages use the current language and preserve known error codes", async () => {
+  const gateway = new ApiError(502, "");
+  const unknown = new ApiError(503, "", "UNKNOWN_AUTH_FAILURE");
+  const denied = new ApiError(403, "", "PERMISSION_DENIED");
+  expect(errorMessage(gateway)).toBe("请求失败 (502)");
+  expect(errorMessage(unknown)).toBe("请求失败 (503)");
+  expect(errorMessage(denied)).toBe("没有操作权限");
+  await translations.changeLanguage("en-US");
+  expect(errorMessage(gateway)).toBe("Request failed (502)");
+  expect(errorMessage(unknown)).toBe("Request failed (503)");
+  expect(errorMessage(denied)).toBe("Permission denied");
+});
+
+test("plugin review distinguishes publication failures by status in both languages", async () => {
+  const failure = (status: number, message: string) => new ApiError(status, message, "PUBLICATION_CONFLICT");
+  const denied = failure(403, "没有操作权限");
+  const changed = failure(409, "资源状态已变化");
+  const invalid = failure(422, "请求参数无效");
+  const unavailable = failure(503, "服务暂不可用");
+  const specific = failure(503, "Dependency catalog unavailable");
+  expect(errorMessage(denied)).toBe("没有操作权限");
+  expect(errorMessage(changed)).toBe("发布状态已变化，请重新检查并确认。");
+  expect(errorMessage(invalid)).toBe("发布检查未通过，请核对固定依赖版本和插件信息。");
+  expect(errorMessage(unavailable)).toBe("服务暂不可用");
+  expect(errorMessage(specific)).toBe(specific.message);
+  await translations.changeLanguage("en-US");
+  expect(errorMessage(denied)).toBe("Permission denied");
+  expect(errorMessage(changed)).toBe("Publication status changed. Check and confirm again.");
+  expect(errorMessage(invalid)).toBe("Publication check failed. Verify pinned dependencies and plugin details.");
+  expect(errorMessage(unavailable)).toBe("Service temporarily unavailable");
+  expect(errorMessage(specific)).toBe(specific.message);
+});
+
+test("storage restrictions do not block switching within a tab", async () => {
+  const { selectLanguage, startLanguageSync } = await import("../i18n");
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const element = { lang: "" };
+  const browser = new EventTarget();
+  Object.defineProperty(browser, "localStorage", { get() { throw new Error("Storage disabled"); } });
+  Object.defineProperty(globalThis, "window", { configurable: true, value: browser });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { documentElement: element } });
+  try {
+    const stop = startLanguageSync();
+    selectLanguage("en-US");
+    expect(translate("common.cancel")).toBe("Cancel");
+    expect(element.lang).toBe("en-US");
+    selectLanguage("invalid");
+    expect(element.lang).toBe("en-US");
+    stop();
+  } finally {
+    if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
+    else Reflect.deleteProperty(globalThis, "document");
+  }
+});
+
+test("shared business codes retain actionable details when the translation is broader", async () => {
+  const message = "原数据节点的存储预留不足或实例资源未知。";
+  const error = new ApiError(409, message, "NO_ELIGIBLE_NODE");
+  expect(errorMessage(error)).toBe(message);
+  const processing = new ApiError(409, "Native text is still processing", "MAINTENANCE");
+  expect(errorMessage(processing)).toContain("知识库正在维护");
+  expect(errorMessage(processing)).toContain(processing.message);
+  await translations.changeLanguage("en-US");
+  expect(errorMessage(error)).toContain("No eligible node");
+  expect(errorMessage(error)).toContain(message);
+  const detail = "Identify the actual created document";
+  expect(errorMessage(new ApiError(409, detail, "OPERATION_UNKNOWN"))).toContain(detail);
+});
