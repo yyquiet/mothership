@@ -21,6 +21,7 @@ const reasons = {
   "stale-operation": "授权状态已变化，请刷新后重新操作。",
   "runtime-unavailable": "平台暂时不可用，请稍后重试。",
   "receipt-pending": "工作台操作已记录，回报暂未确认。请重试以同步回执。",
+  "local-changed": "本地插件已变化或无法升级，请刷新后重新确认。",
   "personal-conflict": "同名插件属于个人安装，无法替换。",
   "native-failed": "原生插件管理器未能应用更改。",
   "archive-integrity": "制品大小或摘要不符，请重新下载。",

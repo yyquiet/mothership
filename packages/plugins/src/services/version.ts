@@ -19,3 +19,13 @@ export function comparePluginVersions(left: string, right: string): number {
   }
   return leftParts.length - rightParts.length;
 }
+
+/** Native inventories may contain missing or non-SemVer versions. Only offer a provable upgrade. */
+export function isPluginUpgrade(installed: unknown, target: string): boolean {
+  if (typeof installed !== "string") return false;
+  try {
+    return comparePluginVersions(target, installed) > 0;
+  } catch {
+    return false;
+  }
+}

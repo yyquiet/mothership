@@ -1048,3 +1048,73 @@ for (const reason of ["archive-integrity", "native-failed"]) {
     expect(await f.service.install({ ...target, operationId })).toMatchObject({ operationId, phase: "done" });
   });
 }
+
+async function relinkedEnterprise() {
+  const f = await fixture();
+  const old = f.publish();
+  await f.service.install(old);
+  const archive = f.source().slice(5);
+  f.personal(archive);
+  const [report] = await f.service.observations();
+  expect(report).toMatchObject({ ownership: "reconfirm", observed: "unknown", versionId: old.versionId });
+  const input = { ...f.publish("1.2.2"), reconfirmIdentity: report.nativeIdentity };
+  f.calls.length = 0;
+  return { f, input, old, archive };
+}
+
+test("relinked enterprise archives require explicit confirmation, preserve the switch and become managed again", async () => {
+  const { f, input } = await relinkedEnterprise();
+  expect(await f.service.resolveManaged(f.packageName)).toBeNull();
+  await expect(f.service.install({ ...input, reconfirmIdentity: undefined })).rejects.toThrow("personal-conflict");
+  f.selection(false);
+  await f.service.install(input);
+  await f.service.install(input);
+  expect(f.calls).toEqual(["remove", "install:1.2.2"]);
+  expect(await f.service.resolveManaged(f.packageName)).toMatchObject({ versionId: input.versionId, userEnabled: false });
+  expect((await f.service.observations())[0].ownership).toBe("managed");
+  await expect(f.service.install({ ...input, reconfirmIdentity: undefined })).rejects.toThrow("operation-conflict");
+});
+
+test.each(["1.0.0", "0.9.9", "1.0.0+build", "invalid"])("reconfirmation rejects non-upgrade %s", async version => {
+  const { f, input } = await relinkedEnterprise();
+  await expect(f.service.install({ ...input, ...f.publish(version) })).rejects.toThrow("local-changed");
+  expect(f.calls).toEqual([]);
+});
+
+test.each(["reinstall", "denied", "corrupt", "retired", "personal"])("reconfirmation leaves the old installation alone on %s", async reason => {
+  const { f, input, archive } = await relinkedEnterprise();
+  if (reason === "corrupt") await writeFile(archive, "bad");
+  if (reason === "retired") await f.ledger.retire((await f.ledger.get(f.resourceId)).active.archiveId);
+  if (reason === "personal") {
+    f.personal();
+    const [report] = await f.service.observations();
+    expect(report.ownership).toBe("unmatched");
+    input.reconfirmIdentity = report.nativeIdentity;
+  }
+  f.beforeExact = () => {
+    f.beforeExact = () => {
+      if (reason === "reinstall") f.personal(archive);
+      if (reason === "denied") f.denied = input.versionId;
+    };
+  };
+  await expect(f.service.install(input)).rejects.toThrow();
+  expect(f.calls).toEqual([]);
+  expect(await f.service.resolveManaged(f.packageName)).toBeNull();
+});
+
+test("a confirmed enterprise upgrade recovers the authorized previous archive after activation failure", async () => {
+  const { f, input, old } = await relinkedEnterprise();
+  f.failEnable = ["1.2.2"];
+  await expect(f.service.install(input)).rejects.toThrow("restored");
+  expect(await f.service.resolveManaged(f.packageName)).toMatchObject({ versionId: old.versionId, observed: "running" });
+});
+
+test("confirmed enterprise upgrade resumes a lost removal receipt without removing twice", async () => {
+  const { f, input } = await relinkedEnterprise();
+  f.lostRemove = true;
+  await expect(f.service.install(input)).rejects.toThrow("outcome-unknown");
+  const host = f.reboot();
+  expect((await host.observations())[0]).toMatchObject({ resumable: true, resumeAction: "update" });
+  expect(await host.resume({ resourceId: f.resourceId, operationId: input.operationId })).toMatchObject({ phase: "done" });
+  expect(f.calls).toEqual(["off", "remove", "install:1.2.2", "on"]);
+});

@@ -36,6 +36,7 @@ for (const allowOld of [true, false]) {
   let host = f.reopen();
   const calls = [],
     diagnostics = [];
+  let upgrade;
   let installFailure = "restore-failed";
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -55,6 +56,8 @@ for (const allowOld of [true, false]) {
           return Response.json({ ok: true, value: { ok: await host.inventory() } });
         if (input.method === "observations")
           return Response.json({ ok: true, value: { ok: await host.observations() } });
+        if (input.method === "install" && input.resourceId === upgrade?.resourceId)
+          return Response.json({ ok: true, value: { ok: await host.install(input) } });
         if (["toggle", "install"].includes(input.method)) {
           diagnostics.push(input.operationId);
           const error = input.method === "install" ? installFailure : "receipt-pending";
@@ -102,6 +105,34 @@ for (const allowOld of [true, false]) {
   assert.equal((await fresh.ledger.get(fresh.resourceId)).phase, "done");
   console.log("PASS browser continued original install from its catalog card");
 
+  for (const relink of [false, true]) {
+    const fixture = await installerFixture(await mkdtemp(join(root, "upgrade-")), { packageName: "receipt-example" });
+    const old = fixture.publish("1.2.0");
+    host = fixture.service;
+    await host.install(old);
+    if (relink) fixture.personal(fixture.source().slice(5), "1.2.0");
+    upgrade = { ...fixture.publish("1.2.2"), previous: old.versionId };
+    const click = name => cli("find", "role", "button", "click", "--name", name, "--exact");
+    await cli("set", "viewport", relink ? "390" : "1280", relink ? "844" : "900");
+    await cli("open", server.url.href + "?view=upgrade&relink=" + relink + "#" + encodeURIComponent(JSON.stringify(upgrade)));
+    await cli("wait", "--text", "升级到 v1.2.2");
+    await cli("screenshot", join(output, relink ? "relink.png" : "upgrade.png"));
+    if (relink) {
+      await click("查看详情");
+      await cli("wait", "--text", "版本详情");
+    }
+    await cli("eval", "(document.querySelector('.mp-drawer[open]') ?? document).querySelector('.mp-primary').click()");
+    await cli("wait", "--text", "v1.2.0 → v1.2.2");
+    if (relink) await cli("wait", "--text", "核验旧版归档");
+    await cli("screenshot", join(output, relink ? "relink-confirm.png" : "upgrade-confirm.png"));
+    await click("确认更新");
+    await cli("wait", "--text", "完成");
+    await click("完成");
+    await cli("wait", "--text", "本地 v1.2.2");
+    assert.equal((await host.resolveManaged(fixture.packageName)).versionId, upgrade.versionId);
+    console.log("PASS browser enterprise upgrade", relink ? "relinked detail" : "card");
+  }
+  await cli("set", "viewport", "1280", "900");
   for (const mode of ["history-slow", "history-stale", "history-missing", "history-denied"]) {
     await cli("open", server.url.href + "?view=" + mode);
     await cli("wait", "350");

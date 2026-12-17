@@ -59,9 +59,10 @@ const ledger = (snap) => {
   });
 };
 
-function catalogInventory(items, receipts = [], status = "ready") {
+function catalogInventory(items, receipts = [], status = "ready", observationStatus) {
   const listing = { rows: [row, { ...other, packageName: "composed-root" }], receipts };
   snapshot = { list: { status: "ready", data: listing }, inventory: { status, data: { listing, items } } };
+  if (observationStatus) snapshot.observations = { status: observationStatus };
   return render(Catalog, { api: {}, connection: {}, actions: { install() {} } });
 }
 
@@ -435,4 +436,43 @@ test("aggregate recheck discards the React event and classified fallback guidanc
   const info=authorIssueDescription({scope:"source",projectId:"workspace/a",code:"missing-entry",location:"dist/host.mjs"});
   expect(info.location).toBe("dist/host.mjs");
   expect(info.copyText).toContain("dist/host.mjs");
+});
+
+test("a relinked enterprise archive needs confirmation tied to the current native link", async () => {
+  const local = { packageName: row.packageName, packageVersion: "1.0.7", nativeIdentity: "new-link", enabled: true, running: true, observed: "running" };
+  const installed = { ...receipt, ...local, observed: "unknown", ownership: "reconfirm", policy: "allowed" };
+  const html = catalogInventory([local], [installed]);
+  expect(html).toContain("升级到 v1.2.0");
+  expect(html).toContain("企业安装记录已变化");
+  expect(html).not.toContain("中管理此插件");
+  const confirm = render(InstallConfirm, { row, snapshot: {}, installed, versions: history });
+  for (const text of ["v1.0.7 → v1.2.0", "核验旧版归档", "确认更新"]) expect(confirm).toContain(text);
+  let request;
+  await installVersion({ row, installed, state: createMarketState(), signal: new AbortController().signal,
+    api: { version: async () => ({ ...row, current: true }) }, actions: { install: input => { request = input; } }, operationId: "op" });
+  expect(request).toEqual({ resourceId, versionId, sha256: row.definition.sha256, operationId: "op", reconfirmIdentity: local.nativeIdentity });
+  for (const patch of [{ ownership: "unmatched" }, { nativeIdentity: "stale" }, { resumable: true }])
+    expect(catalogInventory([local], [{ ...installed, ...patch }])).not.toContain("升级到");
+});
+
+test("managed upgrades require a newer version and no pending restart", () => {
+  const local = { packageName: row.packageName, packageVersion: "1.2.0-rc.3", nativeIdentity: "instance", observed: "running" };
+  const managed = { ...receipt, ...local, policy: "allowed" };
+  expect(catalogInventory([local], [managed])).toContain("升级到 v1.2.0");
+  expect(catalogInventory([local], [{ ...managed, observed: "restart-required" }])).not.toContain("升级到");
+  for (const observed of ["failed", "unknown"])
+    expect(catalogInventory([local], [{ ...managed, ownership: "managed", observed }])).toContain("升级到");
+  for (const packageVersion of ["1.2.0", "1.10.0", "1.2.0+local", "invalid", null])
+    expect(catalogInventory([{ ...local, packageVersion }], [{ ...managed, packageVersion }])).not.toContain("升级到");
+});
+
+
+test("transient Host observation failures never direct a local enterprise user to personal management", () => {
+  const local = { packageName: row.packageName, packageVersion: "1.0.0", observed: "running", running: true, enabled: true };
+  for (const status of ["loading", "error", "unavailable"]) {
+    const html = catalogInventory([local], [], "ready", status);
+    expect(html).toContain("核对企业安装记录");
+    expect(html).not.toContain("中管理此插件");
+    expect(html).not.toContain("升级到");
+  }
 });
