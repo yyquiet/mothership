@@ -1,3 +1,4 @@
+import { MessageError } from "@mothership/ui/i18n";
 import type { QueryClient } from "@tanstack/react-query";
 import type { Organization } from "@mothership/identity/web";
 
@@ -7,7 +8,7 @@ export async function prepareOrganizationSelection(client: QueryClient, id: stri
   const organizations = await load();
   if (!isCurrent()) return;
   const target = organizations.find(item => item.id === id && item.active);
-  if (!target) throw new Error("目标组织已停用或不再可访问。");
+  if (!target) throw new MessageError("console.targetOrganizationDisabledOrInaccessible");
   if (!await requestLeave() || !isCurrent()) return;
   await client.cancelQueries({ queryKey: ["organizations"], exact: true });
   if (!isCurrent()) return;

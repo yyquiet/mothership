@@ -1,3 +1,4 @@
+import { errorMessage, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Input, Space, Table, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -12,16 +13,18 @@ import { SkillUploadDrawer } from "./upload";
 import "./skills.css";
 
 function ReleaseStatus({ entry }: { entry: SkillEntry }) {
+  const t = useT();
   const version = currentSkillVersion(entry);
   return <Space wrap size={4}>
-    {version ? <Tag color={version.withdrawnAt ? "error" : "success"}>{version.withdrawnAt ? "当前版本已撤回" : "已发布"}</Tag> : <Tag color="warning">待发布</Tag>}
-    {!entry.enabled && <Tag>已停用</Tag>}
-    {version && entry.draft && <Tag color="warning">有待发布草稿</Tag>}
+    {version ? <Tag color={version.withdrawnAt ? "error" : "success"}>{version.withdrawnAt ? t("common.currentVersionWithdrawn") : t("common.published2")}</Tag> : <Tag color="warning">{t("common.pendingRelease")}</Tag>}
+    {!entry.enabled && <Tag>{t("common.disabled")}</Tag>}
+    {version && entry.draft && <Tag color="warning">{t("common.unpublishedDraftAvailable")}</Tag>}
   </Space>;
 }
 
 /** Lists platform Skills and opens their file viewer, upload and independent grant controls. */
 export function SkillsPage({ api }: { api: SkillApi }) {
+  const t = useT();
   const permissions = usePermissions();
   const client = useQueryClient();
   const [search, setSearch] = useState("");
@@ -40,33 +43,33 @@ export function SkillsPage({ api }: { api: SkillApi }) {
   const noteKey = pending ? `${pending.entry.id}:${pending.entry.draft?.revision ?? ""}` : "";
 
   return <section className="ms-page">
-    <PageHeader title="Skill" description="上传完整文件夹；查看文件包与版本；授权独立管理。"
-      extra={permissions["skill.write"] && <Button type="primary" onClick={() => setUpload(true)}>上传 Skill</Button>}/>
+    <PageHeader title="Skill" description={t("skills.uploadFoldersAndReviewPackagesAnd")}
+      extra={permissions["skill.write"] && <Button type="primary" onClick={() => setUpload(true)}>{t("skills.uploadSkill")}</Button>}/>
     <div className="ms-toolbar">
-      <Input aria-label="搜索 Skill" placeholder="搜索名称、标识" allowClear value={search}
+      <Input aria-label={t("skills.searchSkills")} placeholder={t("common.searchByNameOrKey")} allowClear value={search}
         onChange={(event) => setSearch(event.target.value)} className="skill-search"/>
-      <Typography.Text type="secondary">新资源默认无授权，查看与发布不受授权限制。</Typography.Text>
+      <Typography.Text type="secondary">{t("skills.newResourcesStartWithNoGrants2")}</Typography.Text>
     </div>
-    {entries.error && <Alert type="error" showIcon title={entries.error.message} action={<Button onClick={() => void entries.refetch()}>重试</Button>}/>}
+    {entries.error && <Alert type="error" showIcon title={errorMessage(entries.error)} action={<Button onClick={() => void entries.refetch()}>{t("common.retry")}</Button>}/>}
     <Table<SkillEntry> rowKey="id" dataSource={visible} loading={entries.isPending} scroll={{ x: 820 }}
-      locale={{ emptyText: entries.isError ? "列表读取失败" : filter ? "没有匹配的 Skill" : "暂无 Skill" }} pagination={{ hideOnSinglePage: true }} columns={[
-        { title: "名称 / 标识", render: (_, entry) => <>
+      locale={{ emptyText: entries.isError ? t("common.couldNotLoadList") : filter ? t("skills.noMatchingSkills") : t("skills.noSkillsYet") }} pagination={{ hideOnSinglePage: true }} columns={[
+        { title: t("common.nameAndKey"), render: (_, entry) => <>
           <Button type="link" className="skill-name-link" onClick={() => setView({ id: entry.id, tab: "files" })}>{entry.name}</Button>
           <small className="ms-cell-note skill-break">{entry.key}</small>
         </> },
-        { title: "当前版本", width: 100, render: (_, entry) => { const release = currentSkillVersion(entry); return release ? `v${release.number}` : "—"; } },
-        { title: "文件", width: 142, render: (_, entry) => {
+        { title: t("common.currentVersion"), width: 100, render: (_, entry) => { const release = currentSkillVersion(entry); return release ? `v${release.number}` : "—"; } },
+        { title: t("common.file"), width: 142, render: (_, entry) => {
           const files = skillVersionFiles(entry, currentSkillVersion(entry));
-          return files.length ? `${files.length} 个 · ${byteSize(skillFileBytes(files))}` : "—";
+          return files.length ? t("skills.itemSummary", { count: files.length, value2: byteSize(skillFileBytes(files)) }) : "—";
         } },
-        { title: "使用授权", width: 134, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
-        { title: "发布状态", width: 144, render: (_, entry) => <ReleaseStatus entry={entry}/> },
-        { title: "操作", width: 181, fixed: "right", render: (_, entry) => <Space size={8} wrap>
-          <Button type="link" onClick={() => setView({ id: entry.id, tab: "files" })}>查看</Button>
-          {permissions["skill.write"] && <Button type="link" onClick={() => setUpload(entry)}>上传覆盖</Button>}
-          {permissions["skill.grant"] && <Button type="link" onClick={() => setGrant(entry)}>授权</Button>}
-          {permissions["skill.enable"] && <Button type="link" danger={entry.enabled} onClick={() => setPending({ entry, action: { type: entry.enabled ? "disable" : "enable" } })}>{entry.enabled ? "停用" : "启用"}</Button>}
-          {permissions["skill.write"] && <Button type="link" danger onClick={() => setPending({ entry, action: { type: "delete" } })}>删除</Button>}
+        { title: t("common.access"), width: 134, render: (_, entry) => <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
+        { title: t("common.publicationStatus"), width: 144, render: (_, entry) => <ReleaseStatus entry={entry}/> },
+        { title: t("common.actions"), width: 181, fixed: "right", render: (_, entry) => <Space size={8} wrap>
+          <Button type="link" onClick={() => setView({ id: entry.id, tab: "files" })}>{t("common.view")}</Button>
+          {permissions["skill.write"] && <Button type="link" onClick={() => setUpload(entry)}>{t("skills.uploadReplacement")}</Button>}
+          {permissions["skill.grant"] && <Button type="link" onClick={() => setGrant(entry)}>{t("common.access2")}</Button>}
+          {permissions["skill.enable"] && <Button type="link" danger={entry.enabled} onClick={() => setPending({ entry, action: { type: entry.enabled ? "disable" : "enable" } })}>{entry.enabled ? t("common.disable") : t("common.enable")}</Button>}
+          {permissions["skill.write"] && <Button type="link" danger onClick={() => setPending({ entry, action: { type: "delete" } })}>{t("common.delete")}</Button>}
         </Space> },
       ]}/>
     {shown && view && <SkillDrawer open={!upload && !grant} key={shown.id} api={api} entry={shown} tab={view.tab} selectedId={view.version}

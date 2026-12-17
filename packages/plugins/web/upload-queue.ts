@@ -1,3 +1,4 @@
+import { errorMessage, translate } from "@mothership/ui/i18n";
 import { pluginDisplayFields } from "./localization";
 import { ApiError, newRequestId } from "@mothership/api/client";
 import type { PluginDirectPublishInput, PluginUploadPreview } from "../contracts";
@@ -19,42 +20,12 @@ export type UploadItem = {
     | { status: "failed"; message: string; input: PluginDirectPublishInput; recovery: "verify" | "retry" | "recheck" };
 };
 
-const reasons = new Map(Object.entries({
-  ADMIN_REQUIRED: "当前账号没有直接发布插件的权限。",
-  DEPENDENCY_SERVICE_UNAVAILABLE: "依赖服务暂不可用，请稍后重试。",
-  PLUGIN_DEPENDENCY_UNAVAILABLE: "固定依赖版本不可用，请核对插件引用的企业资源。",
-  SUBMISSION_CONFLICT: "同名插件已有待审核投稿，请先处理该投稿。",
-  VERSION_NOT_NEW: "版本号必须高于已发布版本，请更新版本号后重新打包。",
-  RESOURCE_REVISION_CHANGED: "插件信息已变化，请重新检查并确认。",
-  PUBLICATION_CONFLICT: "发布状态已变化，请重新检查并确认。",
-  UPLOAD_CLOSED: "该上传已关闭，请核对已发布版本。",
-  UPLOAD_EXPIRED: "上传预览已过期，请重新检查。",
-  UPLOAD_NOT_FOUND: "未找到上传预览，请重新检查。",
-  INVALID_ARCHIVE: "无法读取插件包，请使用有效的 .tgz 文件。",
-  ARCHIVE_LIMIT: "插件包大小、文件大小或文件数量超过部署限制。",
-  ARCHIVE_PATH: "包内文件路径不符合分发要求。",
-  ARCHIVE_TYPE: "包内包含不支持的文件类型。",
-  MANIFEST: "插件清单无效，请检查 package.json。",
-  MISSING_ENTRY: "缺少插件入口文件，请重新构建并打包。",
-  INSTALL_SCRIPT: "插件包不能包含安装脚本。",
-  SENSITIVE_FILE: "请移除包内敏感文件后重新打包。",
-  DSH_VERSION: "插件与当前 DSH 版本不兼容。",
-  OPEN_DEPENDENCY: "运行依赖检查未通过，请核对依赖声明及随包文件。",
-  RESERVED: "包名或组件标识被系统保留。",
-  STORAGE_UNAVAILABLE: "存储服务暂不可用，请重试。",
-  ARCHIVE_MISMATCH: "插件包内容校验失败，请重新检查。",
-  ARCHIVE_METADATA_INVALID: "插件包中的名称或描述无效，请核对清单。",
-  INVALID_PACKAGE: "请选择有效的 .tgz 插件包。",
-  ARTIFACT_CHANGED: "插件包内容已变化，请重新检查。",
-  RESOURCE_UNAVAILABLE: "无法读取当前插件，请刷新列表后重试。",
-}));
 
 function failure(error: unknown) {
-  if (!(error instanceof ApiError)) return "未收到有效响应，请重试。";
-  if (error.status === 403) return "当前账号没有直接发布插件的权限。";
-  if (error.code === "PUBLICATION_CONFLICT" && error.status === 422) return "发布检查未通过，请核对固定依赖版本和插件信息。";
+  if (!(error instanceof ApiError)) return translate("plugins.invalidResponseTryAgain");
+  if (error.status === 403 && error.code === "ADMIN_REQUIRED") return translate("plugins.directPublishDenied");
   const location = error.details && typeof error.details === "object" && "location" in error.details && error.details.location;
-  return (reasons.get(error.code ?? "") ?? error.message) + (typeof location === "string" ? " · " + location : "");
+  return errorMessage(error) + (typeof location === "string" ? " · " + location : "");
 }
 
 /** Three workers share one iterator. Each file settles independently, in its original list slot. */
@@ -70,14 +41,14 @@ export function inspectPlugins(
   upload: UploadApi["upload"], items: UploadItem[], update: (item: UploadItem) => void, language?: string,
 ) {
   return processItems(items, async item => {
-    if (!/\.tgz$/i.test(item.file.name) || !item.file.size) return update({ ...item, issue: "请选择非空的 .tgz 文件。" });
+    if (!/\.tgz$/i.test(item.file.name) || !item.file.size) return update({ ...item, get issue() { return translate("plugins.chooseANonemptyTgzFile"); } });
     try {
       const preview = await upload(item.file);
       const title = preview.current ? undefined : pluginDisplayFields(preview.definition, language).title;
       const suggested = title ? Array.from(title.trim()).slice(0, 120).join("") : preview.name;
       update({ ...item, preview, name: item.name || suggested, checked: true });
     } catch (error) {
-      update({ ...item, issue: failure(error) });
+      update({ ...item, get issue() { return failure(error); } });
     }
   });
 }
@@ -120,7 +91,7 @@ export function publishPlugins(publish: UploadApi["publishUpload"], items: Uploa
     } catch (error) {
       const recovery = !(error instanceof ApiError) || error.status >= 500 ? "verify"
         : [408, 425, 429].includes(error.status) ? "retry" : "recheck";
-      update({ ...item, result: { status: "failed", input, recovery, message: failure(error) } });
+      update({ ...item, result: { status: "failed", input, recovery, get message() { return failure(error); } } });
     }
   });
 }
@@ -129,7 +100,8 @@ export function publishPlugins(publish: UploadApi["publishUpload"], items: Uploa
 export function remainingUploads(items: UploadItem[]): UploadItem[] {
   return items.filter(item => item.result?.status !== "published").map(item => {
     if (item.result?.status !== "failed") return item;
-    const { recovery, input, message } = item.result;
-    return { ...item, result: undefined, retryInput: recovery === "verify" ? input : undefined, issue: recovery === "recheck" ? message : undefined };
+    const { result } = item;
+    const { recovery, input } = result;
+    return { ...item, result: undefined, retryInput: recovery === "verify" ? input : undefined, get issue() { return recovery === "recheck" ? result.message : undefined; } };
   });
 }

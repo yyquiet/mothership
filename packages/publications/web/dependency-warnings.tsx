@@ -1,3 +1,4 @@
+import { errorMessage, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Spin } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import type { BrowserApi } from "@mothership/ui";
@@ -10,13 +11,14 @@ export function useGrantCheck(api: BrowserApi, path: string, revision: number, e
 
 /** Authorization differences are advisory. Structural errors still fail the server check. */
 export function DependencyWarnings({ warnings, check }: { warnings?: string[]; check?: ReturnType<typeof useGrantCheck> }) {
+  const t = useT();
   if (check?.isFetching) return <Spin size="small"/>;
-  if (check?.error) return <Alert type="error" showIcon title={check.error.message}
-    action={<Button onClick={() => void check.refetch()}>重试</Button>}/>;
+  if (check?.error) return <Alert type="error" showIcon title={errorMessage(check.error)}
+    action={<Button onClick={() => void check.refetch()}>{t("common.retry")}</Button>}/>;
   const issues = check?.data?.dependencyWarnings ?? warnings;
   if (!issues?.length) return null;
-  return <Alert type="warning" showIcon title="部分使用者缺少依赖授权" description={<>
+  return <Alert type="warning" showIcon title={t("publications.someUsersLackDependencyAccess")} description={<>
     <ul>{issues.map(issue => <li key={issue}>{issue}</li>)}</ul>
-    可以继续操作。只有同时获得全部固定依赖授权的用户才能在对应组织使用，不会自动补授权限。
+    {t("publications.youCanContinueUsersNeedGrants")}
   </>}/>;
 }

@@ -17,13 +17,15 @@
     "@types/bun": "^1.4.5",
     "@types/react": "19.3.0",
     "esbuild": "0.25.12",
+    "rolldown": "1.2.19",
     "typescript": "^7.0.2"
   },
   "scripts": {
     "dev": "bun --watch app/server/main.ts",
     "start": "bun app/server/main.ts",
     "test": "bun test app packages/api packages/authorization packages/publications packages/ui packages/identity packages/knowledge packages/models packages/skills packages/mcp packages/sandboxes packages/agents packages/dsh-integration packages/oss packages/plugins packages/workbenches packages/local-workbench-launcher packages/console-extensions packages/console-sdk packages/extension-resources packages/scheduler",
-    "typecheck": "bun run check:ui && bun run check:api && tsc",
+    "typecheck": "bun run check:ui && bun run check:api && bun run check:i18n && tsc",
+    "check:i18n": "bun test packages/ui/src/__tests__/i18n.test.ts app/web/src/__tests__/i18n.test.ts packages/identity/web/__tests__/role-labels.test.ts packages/dsh-integration/__tests__/language-sync.test.mjs app/web/src/__tests__/workbench-language.test.ts",
     "check:api": "bun test app/server/__tests__/api-contract.test.ts app/server/__tests__/api-inventory.test.ts packages/api",
     "check:ui": "bun scripts/check-ui-theme.ts",
     "db:generate": "bun run --cwd app db:generate",

@@ -1,3 +1,4 @@
+import { MessageError } from "@mothership/ui/i18n";
 type Command = {
   platform: string;
   workbench: string;
@@ -12,7 +13,7 @@ export function localWorkbenchCommand(input: Command): string {
   const { platform, workbench, os, action } = input;
   if (!/^https?:\/\/[a-z\d.:[\]-]+$/.test(platform) || new URL(platform).origin !== platform ||
       !uuid.test(workbench) || (action === "pair" && (!uuid.test(input.pairing) || !pairingCode.test(input.code))))
-    throw new Error("平台地址或配对凭据无效，无法生成连接命令。");
+    throw new MessageError("console.invalidPlatformAddressOrPairingCredentials");
 
   const download = platform + "/downloads/local-workbench/v1/bootstrap";
   if (os === "windows") {

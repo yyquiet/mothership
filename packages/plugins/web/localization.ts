@@ -1,3 +1,4 @@
+import { translate } from "@mothership/ui/i18n";
 import type { PluginDefinition } from "../contracts";
 
 /** The console declares its language on the document. Without one, use the browser preference. */
@@ -15,4 +16,9 @@ export function pluginDisplayFields(definition: PluginDefinition, language = con
     title: active?.title ?? localized?.en?.title,
     description: active?.description ?? localized?.en?.description ?? definition.description,
   };
+}
+
+export function pluginComponentCount(value: PluginDefinition["components"]) {
+  if (!value) return translate("common.unknown");
+  return translate(value.complete ? "plugins.inventoryCount" : "plugins.identifiedCount", { count: value.items.length });
 }

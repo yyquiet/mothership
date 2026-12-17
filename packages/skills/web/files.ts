@@ -24,7 +24,7 @@ export function displayFiles(definition: SkillDefinition, name: string): Display
 }
 
 /** Keeps matched files in their original directory hierarchy. */
-export function buildFileTree(name: string, files: DisplayFile[], search: string) {
+export function buildFileTree(name: string, files: DisplayFile[], search: string, language: string) {
   const root: FileTreeNode = { key: "", title: name, isLeaf: false, children: [] };
   const directories = new Map([["", root]]);
   const filter = search.trim().normalize("NFC").toLowerCase();
@@ -47,8 +47,9 @@ export function buildFileTree(name: string, files: DisplayFile[], search: string
       }
     }
   }
+  const collator = new Intl.Collator(language);
   for (const directory of directories.values())
-    directory.children!.sort((a, b) => Number(a.isLeaf) - Number(b.isLeaf) || a.title.localeCompare(b.title, "zh-CN"));
+    directory.children!.sort((a, b) => Number(a.isLeaf) - Number(b.isLeaf) || collator.compare(a.title, b.title));
   return { root, directories: [...directories.keys()], hasFiles: !!root.children?.length };
 }
 

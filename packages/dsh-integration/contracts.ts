@@ -240,29 +240,52 @@ export function dshUpdateAvailable(status: DshUpdateStatus | null | undefined): 
     status.runningSha256 !== status.recommendedSha256 && !dshUpdateInProgress(status.operation?.phase);
 }
 
+const updateDescriptions = {
+  runtimeReleaseTooOld: "平台提供的运行包版本过旧或发布序号重复，请联系管理员重新发布。",
+  runtimeUpgradeLauncher: "当前工作台底座与运行包不兼容。请在「我的工作台」打开「管理」，在原电脑依次执行停止和启动命令，升级启动器。",
+  runtimeIncompatibleRuntime: "当前工作台底座与运行包不兼容，请联系管理员检查底座。",
+  runtimeDownloadFailed: "运行包下载失败",
+  runtimeIntegrityFailed: "运行包校验失败",
+  runtimeRollbackFailed: "运行包回退失败",
+  runtimeStopFailed: "无法停止原工作台进程",
+  runtimeInterrupted: "更新已中断，工作台未恢复",
+  runtimeReleaseChanged: "推荐运行包已变化，请重新检查",
+  runtimeIncompatibleBase: "工作台底座与运行包不兼容，请联系管理员检查底座",
+  runtimeStartFailed: "DSH 启动失败",
+  runtimeRolledBack: "更新未完成，已回退到上一个运行包。当前工作台仍可使用。",
+  runtimeInterruptedReady: "更新已中断，当前工作台仍可使用。",
+  runtimeFailedReady: "更新未完成，当前工作台仍可使用。",
+};
+
 /** Describe the observed result, including a successful fallback after an unsuccessful update. */
-export function dshUpdateOutcome(status: DshUpdateStatus, source: "cloud" | "local" = "cloud"): string | undefined {
+export function dshUpdateOutcomeKey(status: DshUpdateStatus, source: "cloud" | "local" = "cloud"): keyof typeof updateDescriptions | undefined {
   if (source === "local" && !status.compatible && status.lastError === "RELEASE_CHANGED")
-    return "平台提供的运行包版本过旧或发布序号重复，请联系管理员重新发布。";
+    return "runtimeReleaseTooOld";
   if (source === "local" && (!status.compatible || (status.dsh === "failed" && status.lastError === "INCOMPATIBLE_BASE")))
-    return "当前工作台底座与运行包不兼容。请在「我的工作台」打开「管理」，在原电脑依次执行停止和启动命令，升级启动器。";
-  if (!status.compatible) return "当前工作台底座与运行包不兼容，请联系管理员检查底座。";
+    return "runtimeUpgradeLauncher";
+  if (!status.compatible) return "runtimeIncompatibleRuntime";
   const { phase, errorCode } = status.operation ?? {};
   if (dshUpdateInProgress(phase)) return;
   if (status.dsh === "failed") {
     switch (status.lastError ?? errorCode) {
-      case "DOWNLOAD_FAILED": return "运行包下载失败";
-      case "INTEGRITY_FAILED": return "运行包校验失败";
-      case "ROLLBACK_FAILED": return "运行包回退失败";
-      case "STOP_FAILED": return "无法停止原工作台进程";
-      case "INTERRUPTED": return "更新已中断，工作台未恢复";
-      case "RELEASE_CHANGED": return "推荐运行包已变化，请重新检查";
-      case "INCOMPATIBLE_BASE": return "工作台底座与运行包不兼容，请联系管理员检查底座";
-      default: return "DSH 启动失败";
+      case "DOWNLOAD_FAILED": return "runtimeDownloadFailed";
+      case "INTEGRITY_FAILED": return "runtimeIntegrityFailed";
+      case "ROLLBACK_FAILED": return "runtimeRollbackFailed";
+      case "STOP_FAILED": return "runtimeStopFailed";
+      case "INTERRUPTED": return "runtimeInterrupted";
+      case "RELEASE_CHANGED": return "runtimeReleaseChanged";
+      case "INCOMPATIBLE_BASE": return "runtimeIncompatibleBase";
+      default: return "runtimeStartFailed";
     }
   }
   if (status.dsh !== "ready") return;
-  if (phase === "rolledBack") return "更新未完成，已回退到上一个运行包。当前工作台仍可使用。";
+  if (phase === "rolledBack") return "runtimeRolledBack";
   if (phase === "failed") return errorCode === "INTERRUPTED"
-    ? "更新已中断，当前工作台仍可使用。" : "更新未完成，当前工作台仍可使用。";
+    ? "runtimeInterruptedReady" : "runtimeFailedReady";
+}
+
+/** The native DSH surface keeps its existing descriptions. */
+export function dshUpdateOutcome(status: DshUpdateStatus, source: "cloud" | "local" = "cloud"): string | undefined {
+  const key = dshUpdateOutcomeKey(status, source);
+  return key && updateDescriptions[key];
 }

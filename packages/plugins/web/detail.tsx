@@ -1,3 +1,4 @@
+import { translate, useT } from "@mothership/ui/i18n";
 import { PluginComponentsView } from "./components";
 import { useQuery } from "@tanstack/react-query";
 import type { PluginReceiptReply } from "../contracts";
@@ -11,20 +12,22 @@ import { currentPluginVersion, pluginAdminApi, type PluginEntry, type PluginVers
 import { PluginSourceCodeView } from "./source-code";
 
 const receiptStatus = {
-  running: "运行中", disabled: "已停用", missing: "未安装", failed: "失败",
-  unknown: "状态未知", "restart-required": "需要重启",
+  get running() { return translate("common.running"); }, get disabled() { return translate("common.disabled"); }, get missing() { return translate("plugins.notInstalled"); }, get failed() { return translate("common.failed"); },
+  get unknown() { return translate("plugins.statusUnknown"); }, get "restart-required"() { return translate("plugins.restartRequired"); },
 };
 
 /** Reflects the resource switch and current version withdrawal as separate signals. */
 export function PluginPublicationStatus({ entry }: { entry: PluginEntry }) {
+  const t = useT();
   return <Space wrap size={4}>
-    {currentPluginVersion(entry)?.withdrawnAt && <Tag color="error">当前版本已下架</Tag>}
-    <Tag color={entry.enabled ? "success" : "default"}>{entry.enabled ? "已启用" : "已停用"}</Tag>
+    {currentPluginVersion(entry)?.withdrawnAt && <Tag color="error">{t("plugins.currentVersionUnlisted")}</Tag>}
+    <Tag color={entry.enabled ? "success" : "default"}>{entry.enabled ? t("common.enabled") : t("common.disabled")}</Tag>
   </Space>;
 }
 
 /** Keeps one immutable version's inventory and file navigation inside the resource detail. */
 function VersionFiles({ api, entry, version, initialPath }: { api: BrowserApi; entry: PluginEntry; version: PluginVersion; initialPath?: string }) {
+  const t = useT();
   const [tab, setTab] = useState(initialPath ? "files" : "components");
   const [path, setPath] = useState<string | undefined>(initialPath);
   const sources = useQuery({
@@ -33,13 +36,13 @@ function VersionFiles({ api, entry, version, initialPath }: { api: BrowserApi; e
     queryFn: ({ signal }) => pluginAdminApi(api).sourceCode(entry.id, version.id, signal),
   });
   return <div className="plugin-version-content">
-    <Typography.Text strong>v{version.definition.packageVersion} · 冻结内容</Typography.Text>
-    <Tabs aria-label={`v${version.definition.packageVersion} 版本内容`} activeKey={tab} onChange={setTab} items={[
-      { key: "components", label: "包含组件", children: <PluginComponentsView definition={version.definition} onFile={file => { setPath(file); setTab("files"); }}/> },
-      { key: "files", label: "包内文件", children: <PluginFiles api={api} files={version.definition.files} target={{ resourceId: entry.id, versionId: version.id }} packageVersion={version.definition.packageVersion} path={path} onSelect={setPath}/> },
-      { key: "source-code", label: "源码来源", children: sources.isError
-        ? <Alert type="error" title="源码来源读取失败" action={<Button onClick={() => void sources.refetch()}>重试</Button>}/>
-        : sources.isPending ? <Typography.Text>正在读取源码来源…</Typography.Text> : <PluginSourceCodeView sources={sources.data}/> },
+    <Typography.Text strong>v{version.definition.packageVersion} {t("plugins.frozenContent")}</Typography.Text>
+    <Tabs aria-label={t("plugins.versionContent", { packageVersion: version.definition.packageVersion })} activeKey={tab} onChange={setTab} items={[
+      { key: "components", label: t("plugins.components"), children: <PluginComponentsView definition={version.definition} onFile={file => { setPath(file); setTab("files"); }}/> },
+      { key: "files", label: t("plugins.packageFiles"), children: <PluginFiles api={api} files={version.definition.files} target={{ resourceId: entry.id, versionId: version.id }} packageVersion={version.definition.packageVersion} path={path} onSelect={setPath}/> },
+      { key: "source-code", label: t("plugins.sourceProvenance"), children: sources.isError
+        ? <Alert type="error" title={t("plugins.couldNotLoadSourceInformation")} action={<Button onClick={() => void sources.refetch()}>{t("common.retry")}</Button>}/>
+        : sources.isPending ? <Typography.Text>{t("plugins.loadingSourceInformation")}</Typography.Text> : <PluginSourceCodeView sources={sources.data}/> },
     ]}/>
   </div>;
 }
@@ -49,6 +52,7 @@ export function PluginDetailDrawer({ api, entry, author, open, onClose, actions,
   api: BrowserApi; entry: PluginEntry; author?: string; open: boolean; onClose: () => void;
   actions?: ReactNode; versionActions?: (version: PluginVersion) => ReactNode; readNotice?: ReactNode;
 }) {
+  const t = useT();
   const [filesVersion, setFilesVersion] = useState<string>();
   const [componentFile, setComponentFile] = useState<{ path: string; request: number }>();
   const content = useRef<HTMLDivElement>(null);
@@ -67,48 +71,48 @@ export function PluginDetailDrawer({ api, entry, author, open, onClose, actions,
       {readNotice}
       {description && <Typography.Paragraph>{description}</Typography.Paragraph>}
       <Descriptions column={1} size="small" items={[
-        { key: "version", label: "当前发布", children: current ? `v${current.definition.packageVersion}` : "—" },
-        current?.definition.adminUpload ? { key: "author", label: "版本来源", children: "管理员上传" }
-          : { key: "author", label: "投稿作者", children: author ?? "未知" },
-        { key: "scope", label: "使用授权", children: <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
+        { key: "version", label: t("common.currentRelease"), children: current ? `v${current.definition.packageVersion}` : "—" },
+        current?.definition.adminUpload ? { key: "author", label: t("plugins.versionSource"), children: t("plugins.administratorUpload") }
+          : { key: "author", label: t("plugins.submittedBy"), children: author ?? t("common.unknown") },
+        { key: "scope", label: t("common.access"), children: <OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/> },
       ]}/>
-      {current && <PluginComponentsView title="当前发布包含的组件" definition={current.definition} onFile={path => {
+      {current && <PluginComponentsView title={t("plugins.componentsInCurrentRelease")} definition={current.definition} onFile={path => {
         setFilesVersion(current.id);
         // Repeat navigation must reopen the file tab even when its path has not changed.
         setComponentFile(previous => ({ path, request: (previous?.request ?? 0) + 1 }));
       } }/>}
-      <section aria-label="工作台最近回执">
-        <Typography.Title level={5}>工作台最近回执</Typography.Title>
-        {receipts.isError ? <Alert type="error" title="回执读取失败" action={<Button onClick={() => void receipts.refetch()}>重试</Button>}/> :
-          receipts.isPending ? <Typography.Text>正在读取回执…</Typography.Text> :
-          !receipts.data.length ? <div className="ms-resource-reference"><Typography.Text type="secondary">暂无工作台回报，安装状态未知。</Typography.Text></div> :
+      <section aria-label={t("plugins.latestWorkspaceReport")}>
+        <Typography.Title level={5}>{t("plugins.latestWorkspaceReport")}</Typography.Title>
+        {receipts.isError ? <Alert type="error" title={t("plugins.couldNotLoadReport")} action={<Button onClick={() => void receipts.refetch()}>{t("common.retry")}</Button>}/> :
+          receipts.isPending ? <Typography.Text>{t("plugins.loadingReport")}</Typography.Text> :
+          !receipts.data.length ? <div className="ms-resource-reference"><Typography.Text type="secondary">{t("plugins.noWorkspaceReportYetInstallationStatus")}</Typography.Text></div> :
           <div className="ms-resource-references">{receipts.data.map(row => <article key={row.id} className="ms-resource-reference">
-            <strong>工作台 {row.workspaceId}</strong>
-            <p>工作台上报 · {entry.versions.find(v => v.id === row.versionId)?.definition.packageVersion ?? row.versionId ?? "版本未知"} ·
+            <strong>{t("common.workspace2")} {row.workspaceId}</strong>
+            <p>{t("plugins.workspaceReport")} {entry.versions.find(v => v.id === row.versionId)?.definition.packageVersion ?? row.versionId ?? t("plugins.versionUnknown")} ·
               {receiptStatus[row.observed]}</p>
             {row.observedAt && <TableDateTime value={row.observedAt}/>}
           </article>)}</div>}
       </section>
-      <section aria-label="版本记录">
-        <Typography.Title level={5}>版本记录</Typography.Title>
+      <section aria-label={t("common.versionHistory2")}>
+        <Typography.Title level={5}>{t("common.versionHistory2")}</Typography.Title>
         {entry.versions.length ? <div className="ms-resource-references">{entry.versions.map(version => <article className="ms-resource-reference plugin-version-card" key={version.id}>
           <div className="ms-toolbar plugin-version-header">
             <Space wrap size={8}>
               <Typography.Text strong>v{version.definition.packageVersion}</Typography.Text>
-              {version.id === entry.currentVersionId && <Tag>当前发布</Tag>}
-              {version.withdrawnAt ? <Tag color="error">已下架</Tag> : <Tag color="success">{version.definition.adminUpload ? "管理员上传" : "已审核"}</Tag>}
+              {version.id === entry.currentVersionId && <Tag>{t("common.currentRelease")}</Tag>}
+              {version.withdrawnAt ? <Tag color="error">{t("plugins.unlisted")}</Tag> : <Tag color="success">{version.definition.adminUpload ? t("plugins.administratorUpload") : t("plugins.reviewed")}</Tag>}
             </Space>
             <Space wrap size={8}><Button type="link" aria-expanded={filesVersion === version.id}
               onClick={() => (setComponentFile(undefined), setFilesVersion(previous => previous === version.id ? undefined : version.id))}>
-              {filesVersion === version.id ? "收起内容" : "查看内容"}
+              {filesVersion === version.id ? t("plugins.hideContent") : t("common.viewContent")}
             </Button>{versionActions?.(version)}</Space>
           </div>
           <TableDateTime value={version.publishedAt}/>
           {version.notes && <p className="plugin-multiline">{version.notes}</p>}
           {filesVersion === version.id && <div ref={content}><VersionFiles key={version.id + ":" + (componentFile?.request ?? 0)} api={api} entry={entry} version={version} initialPath={componentFile?.path}/></div>}
-        </article>)}</div> : <Empty description="暂无发布版本"/>}
+        </article>)}</div> : <Empty description={t("plugins.noReleasesYet")}/>}
       </section>
-      <Typography.Text type="secondary">版本更新由工作台用户主动选择。旧版仍获授权且可用时可以继续使用。</Typography.Text>
+      <Typography.Text type="secondary">{t("plugins.workspaceUsersChooseWhenToUpdate")}</Typography.Text>
     </Space>
   </SystemResourceDrawer>;
 }

@@ -7,9 +7,14 @@ import { success, failure, page } from "./api-fixture.ts";
 
 const execute = promisify(execFile);
 const session = "knowledge-documents-" + crypto.randomUUID();
-const browser = (...args) => execute("agent-browser", ["--session", session, ...args], { timeout: 30_000 });
+const browser = (...args) => execute("agent-browser", ["--session", session, "--init-script", "app/web/src/__tests__/chinese-browser.js", ...args], { timeout: 30_000 });
 const wait = text => browser("wait", "--text", text);
-const click = name => browser("find", "role", "button", "click", "--name", name, "--exact");
+async function click(name) {
+  await browser("wait", "--fn", '!document.querySelector(".ant-drawer-content-wrapper[class*=motion], .ant-drawer-content-wrapper[class*=enter]")');
+  await browser("eval", `[...document.querySelectorAll("button")].find(button =>
+    button.textContent.trim() === ${JSON.stringify(name)} && button.getClientRects().length)?.scrollIntoView({ block: "center", behavior: "instant" })`);
+  await browser("find", "role", "button", "click", "--name", name, "--exact");
+}
 const actor = { userId: "writer", email: "writer@example.test", name: "资料管理员",
   permissions: { "knowledge.read": "all", "knowledge.write": "all" } };
 const library = { id: "library", name: "测试知识库", upstreamStatus: "ready", enabled: true,
@@ -22,6 +27,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   const { pathname, searchParams } = new URL(request.url);
   if (pathname === "/health") return Response.json({});
   if (pathname === "/api/me") return success(actor);
+  if (pathname === "/api/console-extensions/catalog") return success([]);
   if (pathname === "/api/account-sessions") return success([{ ...actor, id: actor.userId }]);
   if (pathname === "/api/organizations") return success([]);
   if (pathname === "/api/knowledge/service") return success({ configured: true, state: "ready" });
@@ -50,6 +56,7 @@ try {
   await browser("set", "media", "light", "reduced-motion");
   await browser("open", server.url.origin + "/knowledge");
   await wait("测试知识库");
+  await browser("wait", '.knowledge-search input[aria-label="搜索知识库"]');
   await click("管理资料");
   await wait("资料编号 20");
   await browser("eval", 'document.querySelector(".ant-drawer .ant-pagination-item-2 a").click()');
@@ -65,7 +72,9 @@ try {
   })()`);
   await click("开始处理");
   await wait("接口响应格式错误");
-  await click("仅重试失败项");
+  // Ant Design can retain a leaving spinner under reduced motion. Check the button's actual loading state.
+  await browser("wait", "--fn", '[...document.querySelectorAll("button")].some(b => b.textContent.includes("仅重试失败项") && !b.classList.contains("ant-btn-loading") && !b.disabled)');
+  await browser("find", "role", "button", "click", "--name", "仅重试失败项");
   await wait("资料已接收，等待处理结果");
   assert.equal(uploads.length, 2);
   assert.match(uploads[0].id, /^[\da-f-]{36}$/i);

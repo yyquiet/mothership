@@ -1,3 +1,4 @@
+import { currentLanguage, errorMessage, translate, useIssue, useT } from "@mothership/ui/i18n";
 import { type ComponentRef, useEffect, useRef, useState } from "react";
 import { Alert, Button, Form, Input, Modal, Radio, Space, Typography } from "antd";
 import { WorkDrawer } from "@mothership/ui";
@@ -12,10 +13,11 @@ export const osNames = { macos: "macOS", windows: "Windows", linux: "Linux" } sa
 const detectedOS = (): TargetOS => /windows/i.test(navigator.userAgent) ? "windows" : /mac/i.test(navigator.userAgent) ? "macos" : "linux";
 
 /** Displays a selectable terminal command with clipboard feedback. */
-export function WorkbenchCommandText({ command, label = "终端命令", copyLabel = "复制命令" }: {
+export function WorkbenchCommandText({ command, label = translate("console.terminalCommand"), copyLabel = translate("console.copyCommand") }: {
   command: string; label?: string; copyLabel?: string;
 }) {
-  const [copied, setCopied] = useState<string>();
+  const t = useT();
+  const [copyResult, setCopyResult] = useState<"copied" | "manual">();
   const field = useRef<ComponentRef<typeof Input.TextArea>>(null);
   async function copyCommand() {
     let success = false;
@@ -31,14 +33,16 @@ export function WorkbenchCommandText({ command, label = "终端命令", copyLabe
     } catch {
       field.current?.focus({ cursor: "all" });
     }
-    setCopied(success ? "已复制" : "请手动复制已选中的命令。");
+    setCopyResult(success ? "copied" : "manual");
   }
   return <Space orientation="vertical" style={{ width: "100%" }}>
     <Input.TextArea ref={field} readOnly aria-label={label} value={command} autoSize={{ minRows: 3, maxRows: 7 }}
       style={{ fontFamily: "monospace", overflowWrap: "anywhere" }} onFocus={event => event.currentTarget.select()}/>
     <Space wrap>
       <Button onClick={copyCommand}>{copyLabel}</Button>
-      <Typography.Text type="secondary" role="status">{copied}</Typography.Text>
+      <Typography.Text type="secondary" role="status">
+        {copyResult && t(copyResult === "copied" ? "common.copied" : "console.copyTheSelectedCommandManually")}
+      </Typography.Text>
     </Space>
   </Space>;
 }
@@ -48,10 +52,11 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
   intent: SetupIntent; items: LocalWorkbench[]; base: string; api: RequestApi;
   onClose: () => void; onSave: (item: LocalWorkbench) => Promise<void>;
 }) {
+  const t = useT();
   const original = intent.kind === "create" ? undefined : intent.item;
   const [os, setOS] = useState<TargetOS>(() => original?.targetOS ?? detectedOS());
   const [name, setName] = useState("");
-  const [issue, setIssue] = useState<string>();
+  const [issue, setIssue] = useIssue();
   const [confirm, setConfirm] = useState(false);
   const [pending, setPending] = useState(false);
   const [issuance, setIssuance] = useState<PairingIssuance>();
@@ -73,7 +78,7 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
   const paired = !!issuance && !!latest && latest.bindingGeneration > issuance.pairing.expectedGeneration;
   const expired = issuance && (issuance.pairing.status === "expired" || Date.parse(issuance.pairing.expiresAt) <= now);
   const superseded = !!issuance && !!latest && latest.pairing?.id !== issuance.pairing.id && !paired;
-  const title = resume ? "原机恢复" : intent.kind === "rebind" ? "重新绑定本地工作台" : "连接本地 DSH";
+  const title = resume ? t("console.restoreOnOriginalDevice") : intent.kind === "rebind" ? t("console.rebindLocalWorkspace") : t("console.connectLocalDsh");
   const fresh = !issuance && intent.kind === "create";
   const trimmedName = name.trim();
   const nameLength = [...trimmedName].length;
@@ -90,7 +95,7 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
       command = localWorkbenchCommand({ platform: location.origin, workbench: issuance.workbench.id,
         os: issuance.pairing.targetOS, action: "pair", pairing: issuance.pairing.id, code });
     }
-  } catch (error) { commandError = (error as Error).message; }
+  } catch (error) { commandError = errorMessage(error as Error); }
 
   async function issueCode() {
     if (submitting.current || generationChanged || (fresh && !nameValid)) return;
@@ -115,7 +120,7 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
       }
     } catch (error) {
       if (error instanceof ApiError && error.status < 500) attempt.current = undefined;
-      if (!signal.aborted) { setIssue((error as Error).message); setConfirm(false); }
+      if (!signal.aborted) { setIssue(error as Error); setConfirm(false); }
     } finally {
       submitting.current = false;
       if (!signal.aborted) setPending(false);
@@ -133,8 +138,8 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
   return <>
     <WorkDrawer open title={title} submitting={pending} navigationConfirming={confirm}
       dirty={!commandView && (name !== "" || os !== (original?.targetOS ?? detectedOS()))} onClose={onClose}
-      footer={finish ? close => <Button onClick={close}>返回工作台</Button> : undefined}
-      submitText={commandView ? "刷新连接命令" : expectedGeneration > 0 ? "继续" : "生成连接命令"}
+      footer={finish ? close => <Button onClick={close}>{t("console.backToWorkspace2")}</Button> : undefined}
+      submitText={commandView ? t("console.refreshCommand") : expectedGeneration > 0 ? t("console.continue") : t("console.generateCommand")}
       submitButtonProps={{ disabled: generationChanged || (fresh && !nameValid) }}
       onSubmit={submit}>
       <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
@@ -142,44 +147,47 @@ export function LocalWorkbenchSetup({ intent, items, base, api, onClose, onSave 
         {commandError && <Alert type="error" title={commandError}/>}
         {commandView ? <>
           <Typography.Title level={4}>{workbench?.name}</Typography.Title>
-          {paired ? <Alert type="success" title="设备已绑定" description="回到工作台查看 DSH 就绪状态。"/> :
-            superseded ? <Alert type="warning" title="此配对码已被替换，请刷新连接命令。"/> :
-            expired ? <Alert type="warning" title="配对码已过期，请刷新连接命令。"/> :
-            !resume && !issuance?.code ? <Alert type="info" title="此配对码已签发，请刷新以获取新命令。"/> : null}
+          {paired ? <Alert type="success" title={t("console.devicePaired")} description={t("console.returnToTheWorkspaceToCheck")}/> :
+            superseded ? <Alert type="warning" title={t("console.pairingCodeReplacedRefreshTheCommand")}/> :
+            expired ? <Alert type="warning" title={t("console.pairingCodeExpiredRefreshTheCommand")}/> :
+            !resume && !issuance?.code ? <Alert type="info" title={t("console.pairingCodeAlreadyIssuedRefreshFor")}/> : null}
           {command && <>
             <Typography.Paragraph>
-              在{resume ? "原" : "目标"}电脑打开 {((resume ? workbench?.targetOS : issuance?.pairing.targetOS) === "windows") ? "PowerShell" : "终端"}，粘贴并执行命令。
+              {t("console.pairDevice", {
+                computer: resume ? t("console.original") : t("console.target"),
+                terminal: (resume ? workbench?.targetOS : issuance?.pairing.targetOS) === "windows" ? "PowerShell" : t("console.terminal"),
+              })}
             </Typography.Paragraph>
             <WorkbenchCommandText key={issuance?.pairing.id ?? "resume"} command={command}/>
-            {resume ? <Typography.Text type="secondary">如果本机身份文件已清除，请从这张卡片重新绑定。</Typography.Text> :
-              <Typography.Text type="secondary">配对有效期至 {new Date(issuance!.pairing.expiresAt).toLocaleString("zh-CN")}，命令仅供本次绑定，请勿转发。</Typography.Text>}
+            {resume ? <Typography.Text type="secondary">{t("console.ifTheLocalIdentityFileWas")}</Typography.Text> :
+              <Typography.Text type="secondary">{t("console.pairingExpiry", { expires: new Date(issuance!.pairing.expiresAt).toLocaleString(currentLanguage()) })}</Typography.Text>}
           </>}
         </> : <>
           {original && <Typography.Text strong>{original.name}</Typography.Text>}
-          {generationChanged ? <Alert type="warning" title="绑定已变化，请关闭抽屉并从当前卡片重新操作。"/> :
-            <Typography.Text type="secondary">{expectedGeneration > 0 ? "选择新电脑的操作系统。" :
-              "在要运行 DSH 的电脑上执行命令，绑定后可从工作台打开。"}
+          {generationChanged ? <Alert type="warning" title={t("console.bindingChangedCloseThisPanelAnd")}/> :
+            <Typography.Text type="secondary">{expectedGeneration > 0 ? t("console.selectTheNewComputersOperatingSystem") :
+              t("console.runTheCommandOnTheComputer")}
             </Typography.Text>}
-          {intent.kind === "pair" && original?.pairing?.status === "issued" && <Alert type="info" title="生成新命令后，之前的命令将失效。"/>}
+          {intent.kind === "pair" && original?.pairing?.status === "issued" && <Alert type="info" title={t("console.generatingANewCommandInvalidatesThe")}/>}
           <Form layout="vertical" disabled={pending} onFinish={submit}>
-            {fresh && <Form.Item label="工作台名称" htmlFor="local-workbench-name"
+            {fresh && <Form.Item label={t("console.workspaceName")} htmlFor="local-workbench-name"
               validateStatus={name && !nameValid ? "error" : undefined}
-              help={name && !nameValid ? "请输入 1 至 60 个字符的名称。" : undefined}>
-              <Input id="local-workbench-name" placeholder="例如，开发 MacBook" value={name}
+              help={name && !nameValid ? t("console.enterANameWith160") : undefined}>
+              <Input id="local-workbench-name" placeholder={t("console.eGDevelopmentMacbook")} value={name}
                 onChange={event => setName(event.target.value)}/>
             </Form.Item>}
-            <Form.Item label="目标系统" htmlFor="local-workbench-os">
-              <Radio.Group id="local-workbench-os" aria-label="目标系统" value={os} onChange={event => setOS(event.target.value)}
+            <Form.Item label={t("console.targetSystem")} htmlFor="local-workbench-os">
+              <Radio.Group id="local-workbench-os" aria-label={t("console.targetSystem")} value={os} onChange={event => setOS(event.target.value)}
                 options={Object.entries(osNames).map(([value, label]) => ({ value, label }))}/>
             </Form.Item>
           </Form>
         </>}
       </Space>
     </WorkDrawer>
-    {confirm && <Modal open title={`为「${workbench?.name}」重新绑定？`} confirmLoading={pending}
-      okText="确认重新绑定" cancelText="返回" okButtonProps={{ danger: true }} closable={!pending} keyboard={!pending}
+    {confirm && <Modal open title={t("console.rebind", { name: workbench?.name })} confirmLoading={pending}
+      okText={t("console.confirmRebinding")} cancelText={t("console.back")} okButtonProps={{ danger: true }} closable={!pending} keyboard={!pending}
       mask={{ closable: !pending }} onOk={() => void issueCode()} onCancel={() => { if (!pending) setConfirm(false); }}>
-      新电脑完成配对后，旧设备和已打开的页面将失去平台访问权。项目文件和历史会话需要从原电脑或备份恢复。
+      {t("console.afterPairingTheOldDeviceAnd")}
     </Modal>}
   </>;
 }

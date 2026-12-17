@@ -11,3 +11,4 @@ export { DependencyImpactList, OrganizationGrantDrawer, resourceScopeLabel } fro
 export type { OrganizationGrantEntry } from "./organization-grant";
 export { OrganizationScope, PublicationSummary, ResourceHistory, ResourceReferenceList, SystemResourceDrawer } from "./resource-detail";
 export { DependencyWarnings, useGrantCheck } from "./dependency-warnings";
+export { referenceLabel } from "./reference-label";

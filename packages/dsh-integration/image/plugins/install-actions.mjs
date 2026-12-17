@@ -1,48 +1,49 @@
+import { msg } from "../locale.mjs";
 import { createElement as h, useEffect, useState } from "react";
 import { newRequestId } from "@mothership/api/client";
 import { dshPluginInstallMethod } from "../../contracts.ts";
 import { Button, installationStatus } from "./view.mjs";
 
 const phases = {
-  checking: "重新检查工作台和版本",
-  downloading: "下载并校验制品",
-  prepared: "恢复材料已准备",
-  disabling: "关闭旧版本",
-  removing: "替换旧版本",
-  installing: "原生安装中",
-  staged: "已安装，正在复核授权",
-  activating: "原生启用中",
-  uncertain: "原生结果未知，等待核对",
-  restored: "已恢复旧版本",
-  failed: "操作失败",
-  done: "已收到工作台回执",
+  get checking() { return msg("recheckingWorkspaceAndVersion"); },
+  get downloading() { return msg("downloadingAndVerifyingArtifact"); },
+  get prepared() { return msg("recoveryFilesReady"); },
+  get disabling() { return msg("disablingPreviousVersion"); },
+  get removing() { return msg("replacingPreviousVersion"); },
+  get installing() { return msg("installingInDSH"); },
+  get staged() { return msg("installedVerifyingAccess"); },
+  get activating() { return msg("enablingInDSH"); },
+  get uncertain() { return msg("awaitingConfirmationFromDSH"); },
+  get restored() { return msg("previousVersionRestored"); },
+  get failed() { return msg("operationFailed"); },
+  get done() { return msg("workspaceReceiptReceived"); },
 };
 const reasons = {
-  "stale-operation": "授权状态已变化，请刷新后重新操作。",
-  "runtime-unavailable": "平台暂时不可用，请稍后重试。",
-  "receipt-pending": "工作台操作已记录，回报暂未确认。请重试以同步回执。",
-  "local-changed": "本地插件已变化或无法升级，请刷新后重新确认。",
-  "personal-conflict": "同名插件属于个人安装，无法替换。",
-  "native-failed": "原生插件管理器未能应用更改。",
-  "archive-integrity": "制品大小或摘要不符，请重新下载。",
-  "outcome-unknown": "未收到原生结果，重试将先核对工作台。",
-  restored: "新版未能应用，已恢复旧版本。",
-  "restore-failed": "新版未能应用，旧版本也未恢复，请检查授权及工作台状态。",
-  busy: "工作台正执行其他插件操作，请稍后重试。",
-  "restart-required": "工作台有待重启的更改，请手动重启。",
-  "reconcile-required": "先重试上一次操作，核对工作台结果。",
+  get "stale-operation"() { return msg("permissionsChangedRefreshAndTryAgain"); },
+  get "runtime-unavailable"() { return msg("platformUnavailableTryAgainLater"); },
+  get "receipt-pending"() { return msg("workspaceActionRecordedRetryToSyncThe"); },
+  get "local-changed"() { return msg("localPluginChanged"); },
+  get "personal-conflict"() { return msg("aPersonalPluginWithThisNameCannot"); },
+  get "native-failed"() { return msg("theNativePluginManagerCouldNotApply"); },
+  get "archive-integrity"() { return msg("artifactSizeOrDigestMismatchDownloadIt"); },
+  get "outcome-unknown"() { return msg("noResponseFromDSHRetryingWillCheck"); },
+  get restored() { return msg("updateFailedPreviousVersionRestored"); },
+  get "restore-failed"() { return msg("updateAndRecoveryFailedCheckPermissionsAnd"); },
+  get busy() { return msg("anotherPluginOperationIsRunningTryAgain"); },
+  get "restart-required"() { return msg("changesArePendingRestartTheWorkspaceManually"); },
+  get "reconcile-required"() { return msg("retryTheLastOperationToVerifyIts"); },
 };
 /** Presents only known Host error categories in member-facing UI. */
-export const installationError = (code) => reasons[code] ?? "操作未得到成功回执，请重试。";
+export const installationError = (code) => reasons[code] ?? msg("noSuccessReceiptReceivedTryAgain");
 /** Describes the observed running state alongside a saved change waiting for restart. */
 function resultText(row) {
   if ((row.policy === "denied" || row.manualEnableRequired) && row.observed === "restart-required" && row.running)
-    return "当前仍在运行，需要显式重启才能完成停用。请手动重启工作台。";
+    return msg("stillRunningRestartTheWorkspaceManuallyTo");
   if (row.observed === "restart-required")
     return (
-      (row.recovering ? "恢复旧版本的更改已保存。" : "") +
-      (row.running ? "当前插件仍在运行。" : "当前插件尚未运行。") +
-      "请手动重启工作台以应用更改。"
+      (row.recovering ? msg("changesToRestoreThePreviousVersionHave") : "") +
+      (row.running ? msg("thisPluginIsStillRunning") : msg("thisPluginIsNotRunningYet")) +
+      msg("restartTheWorkspaceManuallyToApplyChanges")
     );
   return installationStatus(row);
 }
@@ -106,11 +107,11 @@ export function createInstallActions(connection, api) {
       setBusy(true);
       try {
         const row = await resume(installation);
-        setMessage(resultText(row));
+        setMessage(() => () => resultText(row));
         setWaitingRestart(row.phase === "waiting-restart");
         setFinished(row.phase !== "waiting-restart");
       } catch (error) {
-        setMessage(installationError(error?.error) + " 核对工作台 · 操作编号 " + installation.operationId);
+        setMessage(() => () => installationError(error?.error) + msg("checkWorkspaceOperationID") + installation.operationId);
         setFinished(error?.error === "restored");
       } finally {
         setBusy(false);
@@ -119,17 +120,17 @@ export function createInstallActions(connection, api) {
     return h(
       "div",
       null,
-      message && h("p", { role: "status" }, message),
+      message && h("p", { role: "status" }, message()),
       h(
         Button,
         { primary: !!label, disabled: busy, onClick: finished ? refresh : check },
         finished
-          ? "完成"
+          ? msg("done")
           : busy
-            ? "正在核对…"
+            ? msg("checking")
             : installation.resumable && !restart
-              ? label ?? "核对上次操作"
-              : "核对重启结果",
+              ? label ?? msg("checkLastOperation")
+              : msg("checkRestartResult"),
       ),
     );
   }
@@ -150,7 +151,7 @@ export function createInstallActions(connection, api) {
         setRow(await memberToggle(row));
         void refresh();
       } catch (e) {
-        setError(installationError(e.error) + " 更改启停 · 操作编号 " + e.operationId);
+        setError(() => () => installationError(e.error) + msg("togglePluginOperationID") + e.operationId);
       } finally {
         setBusy(false);
       }
@@ -158,15 +159,15 @@ export function createInstallActions(connection, api) {
     return h(
       "div",
       null,
-      (error || row.observed === "restart-required") && h("p", { role: "status" }, error || resultText(row)),
+      (error || row.observed === "restart-required") && h("p", { role: "status" }, error ? error() : resultText(row)),
       row.manualEnableRequired &&
         row.observed === "disabled" &&
         row.policy === "allowed" &&
-        h("p", { role: "status" }, "授权已恢复，插件保持关闭。可手动开启。"),
+        h("p", { role: "status" }, msg("accessRestoredThePluginRemainsDisabledUntil")),
       row.policy === "denied" &&
         row.native?.application === "overridden" &&
         row.observed !== "disabled" &&
-        h("p", { role: "status" }, "更高优先级的原生配置仍在生效，工作台将重试停用。"),
+        h("p", { role: "status" }, msg("aHigherPriorityDSHSettingIsStill")),
       row.phase === "waiting-restart" || (row.recovering && row.phase !== "failed")
         ? h(Continue, { installation: row, refresh })
         : row.policy !== "denied" &&
@@ -175,7 +176,7 @@ export function createInstallActions(connection, api) {
             h(
               Button,
               { onClick: toggle, disabled: busy },
-              busy ? "等待回执…" : recoveryOnly ? "确认恢复使用" : row.userEnabled && !row.manualEnableRequired ? "关闭企业插件" : "开启企业插件",
+              busy ? msg("waitingForReceipt") : recoveryOnly ? msg("confirmReactivation") : row.userEnabled && !row.manualEnableRequired ? msg("disableEnterprisePlugin") : msg("enableEnterprisePlugin"),
             ),
     );
   }
@@ -198,7 +199,7 @@ export function createInstallActions(connection, api) {
         checking = true;
         try {
           const row = await invoke("status", input, signal);
-          if (row && !signal.aborted) onProgress?.(phases[row.phase]);
+          if (row && !signal.aborted) onProgress?.(phases[row.phase], () => phases[row.phase]);
         } catch {
           /* The mutation's final receipt settles this dialog. */
         } finally {

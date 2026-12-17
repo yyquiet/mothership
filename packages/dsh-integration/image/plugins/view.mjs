@@ -1,3 +1,4 @@
+import { msg, displayLocale } from "../locale.mjs";
 import { createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ResourceIcon } from "../resources/view.mjs";
 import { createMarketState } from "./state.mjs";
@@ -58,20 +59,20 @@ export function useMarketView(connection, load) {
 /** Keeps request failures distinct from a confirmed empty list; reads may be retried in place. */
 export function Feedback({ result, denied, retry }) {
   const message = denied
-    ? "工作台访问已失效，请重新进入工作台。"
+    ? msg("accessExpiredReopenTheWorkspace")
     : ({
-        loading: "正在读取…",
-        unavailable: "内容已下架或当前工作台无权访问。",
-        error: "读取失败，请稍后重试。",
-      }[result?.status] ?? "正在等待工作台连接。");
+        loading: msg("loading"),
+        unavailable: msg("removedOrInaccessibleToThisWorkspace"),
+        error: msg("couldNotLoadTryAgainLater"),
+      }[result?.status] ?? msg("waitingForTheWorkspaceToConnect"));
   return h(
     "div",
     { className: "mp-feedback", role: "status" },
     message,
     denied && typeof window !== "undefined" && window.__MOTHERSHIP_APPEARANCE__?.consoleUrl && h(Button, {
       onClick: () => window.dispatchEvent(new Event(dshWorkbenchReconnectEvent)),
-    }, "重新连接"),
-    !denied && ["error", "unavailable"].includes(result?.status) && h(Button, { onClick: retry }, "重试"),
+    }, msg("reconnect")),
+    !denied && ["error", "unavailable"].includes(result?.status) && h(Button, { onClick: retry }, msg("retry")),
   );
 }
 
@@ -135,7 +136,7 @@ export function Dialog({ title, subtitle, close, busy, confirm, children, footer
         "header",
         null,
         h("div", { className: "mp-dialog-heading" }, h("h2", null, title), subtitle && h("p", null, subtitle)),
-        h(Button, { disabled: busy, onClick: close, "aria-label": "关闭" }, h(ResourceIcon, { name: "close" })),
+        h(Button, { disabled: busy, onClick: close, "aria-label": msg("close") }, h(ResourceIcon, { name: "close" })),
       ),
       headerContent,
       h("section", { className: "mp-body" }, children),
@@ -146,37 +147,37 @@ export function Dialog({ title, subtitle, close, busy, confirm, children, footer
 
 /** Human-readable labels for immutable version availability and last observed installation reports. */
 export const reasonLabel = {
-  allowed: "可用",
-  withdrawn: "已下架",
-  unavailable: "版本不可用",
-  organization: "组织未获授权",
-  dependency: "企业资源依赖不可用",
-  identity: "工作台身份失效",
+  get allowed() { return msg("available"); },
+  get withdrawn() { return msg("unlisted"); },
+  get unavailable() { return msg("versionUnavailable"); },
+  get organization() { return msg("organizationNotAuthorized"); },
+  get dependency() { return msg("enterpriseDependencyUnavailable"); },
+  get identity() { return msg("workspaceIdentityExpired"); },
 };
 const observedLabel = {
-  missing: "未安装",
-  disabled: "已停用",
-  running: "运行中",
-  "restart-required": "需要重启",
-  failed: "失败",
-  unknown: "运行状态待确认",
+  get missing() { return msg("notInstalled"); },
+  get disabled() { return msg("disabled2"); },
+  get running() { return msg("running2"); },
+  get "restart-required"() { return msg("restartRequired"); },
+  get failed() { return msg("failed"); },
+  get unknown() { return msg("statusUnconfirmed"); },
 };
 
 /** A saved native switch and a live component can disagree when another Bundle or override uses that component. */
 export function runtimeStatus(report) {
   if (report.observed === "unknown") {
     const enabled = report.nativeEnabled ?? report.enabled;
-    if (enabled === false && report.running && report.runningVia?.length) return "本插件已关闭 · 组件由其他插件使用中";
-    if (enabled === false && report.running) return "已关闭，组件仍在运行";
-    if (enabled === true && !report.running) return "已开启，组件尚未运行";
+    if (enabled === false && report.running && report.runningVia?.length) return msg("pluginDisabledComponentsInUseByOther");
+    if (enabled === false && report.running) return msg("disabledComponentsStillRunning");
+    if (enabled === true && !report.running) return msg("enabledComponentsNotRunning");
   }
-  return observedLabel[report.observed] ?? "运行状态待确认";
+  return observedLabel[report.observed] ?? msg("statusUnconfirmed");
 }
 
 /** Reports platform policy and the observed runtime outcome independently. */
 export function installationStatus(report) {
   const policy =
-    { denied: "平台已撤权", allowed: "平台已授权", unknown: "平台策略未知" }[report.policy] ?? "平台策略未知";
+    { denied: msg("platformAccessRevoked"), allowed: msg("platformAccessGranted"), unknown: msg("platformPolicyUnknown") }[report.policy] ?? msg("platformPolicyUnknown");
   return policy + " · " + runtimeStatus(report);
 }
 
@@ -184,5 +185,5 @@ export function installationStatus(report) {
 export function pluginDate(value, withTime = false) {
   const date = new Date(value);
   const options = { timeZone: "Asia/Shanghai" };
-  return withTime ? date.toLocaleString("zh-CN", options) : date.toLocaleDateString("zh-CN", options);
+  return withTime ? date.toLocaleString(displayLocale(), options) : date.toLocaleDateString(displayLocale(), options);
 }

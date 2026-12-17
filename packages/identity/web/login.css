@@ -133,3 +133,8 @@
 }
 .login-account-options { margin-bottom: 24px; }
 .login-account-options .ant-space { width: 100%; }
+
+.login-language { position: absolute; top: 16px; right: 22px; min-width: 118px; }
+@media (max-width: 760px) {
+  .login-panel { padding-top: 68px; }
+}

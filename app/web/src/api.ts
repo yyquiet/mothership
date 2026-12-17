@@ -13,8 +13,9 @@ const changesAccount = (path: string, method: string) => method !== "GET" && (pa
 async function checkAuth(response: Response) {
   if (response.ok) return response;
   const body = await response.json().catch(() => null);
-  throw new ApiError(response.status, typeof body?.message === "string" ? body.message :
-    typeof body?.error === "string" ? body.error : `请求失败 (${response.status})`, typeof body?.code === "string" ? body.code : undefined);
+  // Keep a missing server explanation empty so the UI can translate the fallback at render time.
+  const message = [body?.message, body?.error].find(value => typeof value === "string" && value.trim());
+  throw new ApiError(response.status, message ?? "", typeof body?.code === "string" ? body.code : undefined);
 }
 
 function browserApi(accountId?: string): BrowserApi {

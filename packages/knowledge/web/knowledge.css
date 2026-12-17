@@ -15,7 +15,6 @@
 .knowledge-batch { display: grid; gap: 8px; width: 100%; }
 .knowledge-batch-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; border: 1px solid var(--ms-divider); border-radius: 9px; padding: 12px; }
 .knowledge-batch-item > .ant-typography { grid-column: 1 / -1; }
-.knowledge-file-input { display: block; width: 100%; margin-block-start: 12px; padding: 12px; border: 1px solid var(--ms-border); border-radius: 9px; background: var(--ms-paper); color: var(--ms-ink); }
 .knowledge-item-error { color: var(--ms-muted); overflow-wrap: anywhere; font-size: 12px; }
 .knowledge-history-entry { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 16px; padding-block: 12px; border-block-end: 1px solid var(--ms-divider); }
 .knowledge-organizations { display: grid; gap: 12px; }

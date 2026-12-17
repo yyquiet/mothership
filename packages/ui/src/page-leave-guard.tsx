@@ -1,25 +1,27 @@
+import { translatedText, useT } from "./i18n";
 import { Modal, message } from "antd";
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { createPageLeaveRegistry, type PageLeaveRegistry, type PageLeaveState } from "./page-leave";
 
-type LeavePrompt = { title?: string; content?: string; okText?: string; cancelText?: string };
+type LeavePrompt = { title?: ReactNode; content?: ReactNode; okText?: ReactNode; cancelText?: ReactNode };
 type PageLeaveContextValue = { registry: PageLeaveRegistry; requestLeave: (prompt?: LeavePrompt) => Promise<boolean> };
 const PageLeaveContext = createContext<PageLeaveContextValue | null>(null);
 
 /** Protects application transitions and hard reloads while work surfaces have unsaved or pending work. */
 export function PageLeaveProvider({ children }: { children: ReactNode }) {
+  const t = useT();
   const [registry] = useState(createPageLeaveRegistry);
   const [modal, modalHolder] = Modal.useModal();
   const [messages, messageHolder] = message.useMessage();
   const requestLeave = useCallback(async (prompt?: LeavePrompt) => {
     if (registry.status().pending) {
-      void messages.warning("正在提交，请等待完成后再离开。");
+      void messages.warning(t("common.submittingWaitBeforeLeaving"));
       return false;
     }
     return registry.request(() => new Promise<boolean>(resolve => {
       let allowed = false;
-      modal.confirm({ title: prompt?.title ?? "放弃本次未保存的修改？", content: prompt?.content ?? "离开后，本次尚未保存的输入将丢失。",
-        okText: prompt?.okText ?? "放弃修改并离开", cancelText: prompt?.cancelText ?? "继续编辑", okButtonProps: { danger: true },
+      modal.confirm({ title: prompt?.title ?? translatedText("common.discardUnsavedChanges"), content: prompt?.content ?? translatedText("common.leavingDiscardsUnsavedInput"),
+        okText: prompt?.okText ?? translatedText("common.discardAndLeave"), cancelText: prompt?.cancelText ?? translatedText("common.keepEditing"), okButtonProps: { danger: true },
         onOk: () => { allowed = true; }, onCancel: () => { allowed = false; },
         // Keep the shared lock until the closing dialog is gone, including its exit animation.
         afterClose: () => resolve(allowed) });

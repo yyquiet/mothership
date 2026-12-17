@@ -1,3 +1,4 @@
+import { errorMessage, translatedText, useT } from "@mothership/ui/i18n";
 import { useState } from "react";
 import { App, Button, Dropdown, Spin, type MenuProps } from "antd";
 import { useQuery } from "@tanstack/react-query";
@@ -14,10 +15,11 @@ export function AccountMenu({ actor, api, mobile, onChanged, onPrepare, onSettin
   mobile: boolean; onSettings: (kind: "name" | "password") => void;
   actions: NonNullable<MenuProps["items"]>;
 }) {
+  const t = useT();
   const { message, modal } = App.useApp();
   const { requestLeave } = usePageLeaveGuard();
   const [working, setWorking] = useState(false), [adding, setAdding] = useState(false);
-  const [open, setOpen] = useState(false), [settingsView, setSettingsView] = useState(false);
+  const [open, setOpen] = useState(false), [settingsOpen, setSettingsOpen] = useState(false);
   const sessions = useQuery({ queryKey: ["account-sessions"], queryFn: () => api<AccountSession[]>("/api/account-sessions") });
   const { data: versionLabel } = useQuery({ queryKey: ["/health"], queryFn: async ({ signal }) => {
     const response = await fetch("/health", { signal, credentials: "omit" });
@@ -31,50 +33,51 @@ export function AccountMenu({ actor, api, mobile, onChanged, onPrepare, onSettin
     if (working || !await requestLeave()) return;
     setWorking(true);
     try { await api(path, method, method === "POST" ? {} : undefined); await onChanged(); }
-    catch (error) { void message.error(error instanceof Error ? error.message : "账号操作失败，请重试。"); void sessions.refetch(); }
+    catch (error) { void message.error(error instanceof Error ? errorMessage(error) : t("console.accountActionFailedTryAgain")); void sessions.refetch(); }
     finally { setWorking(false); }
   }
   async function confirmSignOut(session?: AccountSession) {
-    const label = session ? "退出当前账号" : "退出全部账号";
-    const confirmed = await modal.confirm({ title: `${label}？`,
-      content: session ? `将退出「${session.name || session.email}」，本浏览器中的其他账号仍保持登录。`
-        : "这会退出本浏览器中已登录的所有账号。继续使用控制台时，需要重新登录。",
-      okText: label, cancelText: "取消", okButtonProps: { danger: true }, focusable: { autoFocusButton: "cancel" } });
+    const confirmed = await modal.confirm({
+      title: translatedText(session ? "console.confirmSignOut" : "console.confirmSignOutAll"),
+      content: session ? translatedText("console.signOutOfOtherAccountsIn", { email: session.name || session.email })
+        : translatedText("console.thisWillSignOutAllAccounts"),
+      okText: translatedText(session ? "console.signOutOfThisAccount" : "console.signOutOfAllAccounts"),
+      cancelText: translatedText("common.cancel"), okButtonProps: { danger: true }, focusable: { autoFocusButton: "cancel" } });
     if (!confirmed) return;
     if (session) await change(`/api/account-sessions/${session.id}`, "DELETE");
     else await change("/api/auth/sign-out", "POST");
   }
   const current = sessions.data?.find(session => session.userId === actor.userId);
   const settingsItems: MenuProps["items"] = [
-    { key: "name", label: "修改姓名", icon: <UserOutlined/> },
-    { key: "password", label: "修改密码", icon: <LockOutlined/> },
+    { key: "name", label: t("common.changeName"), icon: <UserOutlined/> },
+    { key: "password", label: t("common.changePassword"), icon: <LockOutlined/> },
   ];
-  const items: MenuProps["items"] = mobile && settingsView ? [
-    { key: "back", label: "返回账号菜单", icon: <LeftOutlined/> },
+  const items: MenuProps["items"] = mobile && settingsOpen ? [
+    { key: "back", label: t("console.backToAccountMenu"), icon: <LeftOutlined/> },
     { type: "divider" },
     ...settingsItems,
   ] : [
-    { type: "group", label: "已登录账号", children: sessions.isError ? [{ key: "retry", label: "账号列表加载失败，点击重试" }]
-      : sessions.isPending ? [{ key: "loading", label: "正在读取账号…", disabled: true }]
+    { type: "group", label: t("common.signedInAccounts"), children: sessions.isError ? [{ key: "retry", label: t("console.couldNotLoadAccountsClickTo") }]
+      : sessions.isPending ? [{ key: "loading", label: t("console.loadingAccounts"), disabled: true }]
       : sessions.data.map(session => ({ key: `account:${session.id}`, disabled: working,
         label: <div className="account-option"><span><strong>{session.name || session.email}</strong><small>{session.email}</small></span>
-          {session.userId === actor.userId && <CheckOutlined className="account-current" aria-label="当前账号"/>}</div> })) },
+          {session.userId === actor.userId && <CheckOutlined className="account-current" aria-label={t("console.currentAccount")}/>}</div> })) },
     { type: "divider" },
-    { key: "add", label: (sessions.data?.length ?? 0) >= 5 ? "已保留 5 个账号，请先退出一个" : "添加账号", icon: <UserOutlined/>,
+    { key: "add", label: (sessions.data?.length ?? 0) >= 5 ? t("console.text5AccountsSavedSignOutOf") : t("common.addAccount"), icon: <UserOutlined/>,
       disabled: working || sessions.isPending || sessions.isError || (sessions.data?.length ?? 0) >= 5 },
-    { key: "settings", label: "设置", icon: <SettingOutlined/>, disabled: working,
+    { key: "settings", label: t("common.settings"), icon: <SettingOutlined/>, disabled: working,
       ...(mobile ? { extra: <RightOutlined/>, "aria-haspopup": true } : { children: settingsItems }) },
-    ...(actions.length ? [{ type: "group" as const, label: "扩展", children: actions }] : []),
+    ...(actions.length ? [{ type: "group" as const, label: t("common.extensions"), children: actions }] : []),
     { type: "divider" },
-    { key: "current-out", label: "退出当前账号", icon: <LogoutOutlined/>, danger: true, disabled: working || !current },
-    { key: "all-out", label: "退出全部账号", icon: <LogoutOutlined/>, danger: true, disabled: working },
+    { key: "current-out", label: t("console.signOutOfThisAccount"), icon: <LogoutOutlined/>, danger: true, disabled: working || !current },
+    { key: "all-out", label: t("console.signOutOfAllAccounts"), icon: <LogoutOutlined/>, danger: true, disabled: working },
     ...(versionLabel ? [{ type: "divider" as const }, { type: "group" as const, key: "version",
-      label: <div className="account-menu-version"><span>系统版本</span><span>{versionLabel}</span></div> }] : []),
+      label: <div className="account-menu-version"><span>{t("console.systemVersion")}</span><span>{versionLabel}</span></div> }] : []),
   ];
   async function select(key: string) {
     if (working) return;
-    if (key === "settings") { setSettingsView(true); return; }
-    if (key === "back") { setSettingsView(false); return; }
+    if (key === "settings") { setSettingsOpen(true); return; }
+    if (key === "back") { setSettingsOpen(false); return; }
     setOpen(false);
     if (key === `account:${current?.id}`) return;
     if (key === "retry") { void sessions.refetch(); return; }
@@ -92,10 +95,10 @@ export function AccountMenu({ actor, api, mobile, onChanged, onPrepare, onSettin
         // Mobile settings navigate within this popup; only leaf actions dismiss it.
         if (info.source === "menu") return;
         setOpen(next);
-        if (next) { setSettingsView(false); void sessions.refetch(); }
+        if (next) { setSettingsOpen(false); void sessions.refetch(); }
       }} styles={{ root: { maxWidth: "calc(100vw - 32px)" }, menu: { maxHeight: "75dvh", overflowY: "auto" } }}>
       <Button className="account-switcher" type="text" icon={<UserOutlined/>} loading={working} disabled={working}
-        aria-label="账号与切换" title={`${actor.name} (${actor.email})`}>
+        aria-label={t("console.accountMenu")} title={`${actor.name} (${actor.email})`}>
         <span className="account-switcher-name">{actor.name || actor.email}</span>
       </Button>
     </Dropdown>

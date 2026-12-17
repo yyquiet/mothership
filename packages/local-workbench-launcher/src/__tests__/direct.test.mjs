@@ -108,6 +108,11 @@ if (process.versions.bun) {
     const { send, open, confirm, origin, state } = await setup(t);
     const page = await body(await send("/_handoff?returnTo=%2Fhistory%23anchor", { "Sec-Fetch-Site": "cross-site" }));
     assert.match(page.toString(), /history.replaceState.*[\s\S]*post\("\/_handoff",ticket\).*?[\s\S]*location.replace\("\/history#anchor"\)/);
+    assert.ok(page.toString().includes('sessionStorage.setItem("mothership:handoff-language","zh")'));
+    const english = (await body(await send("/_handoff?lang=en&returnTo=%2Fhistory%23anchor"))).toString();
+    assert.ok(english.includes('sessionStorage.setItem("mothership:handoff-language","en")'));
+    assert.ok(english.includes('location.replace("/history#anchor")'));
+    assert.match(english, /Could not connect to the local workspace/);
     for (const value of ["//elsewhere.test", "/%2felsewhere.test", "/api/v1/workbench/connection", "/?token=bad", "/_handoff"]) {
       assert.match((await body(await send("/_handoff?returnTo=" + encodeURIComponent(value)))).toString(), /location.replace\("\/"\)/);
     }

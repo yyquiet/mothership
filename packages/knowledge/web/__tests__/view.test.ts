@@ -1,3 +1,5 @@
+import { currentLanguage, selectLanguage } from "@mothership/ui/i18n";
+import { ApiError } from "@mothership/api/client";
 import { describe, expect, test } from "bun:test";
 import type { KnowledgeEntry, KnowledgeSource } from "../../contracts";
 import type { BrowserApi } from "@mothership/ui";
@@ -92,4 +94,18 @@ describe("knowledge management view behavior", () => {
     expect(resolutionPayload(7, "abandon", " actual-new-document ")).toEqual({ revision: 7, decision: "abandon", upstreamId: "actual-new-document" });
     expect(resolutionPayload(7, "abandon", "  ")).toEqual({ revision: 7, decision: "abandon" });
   });
+});
+
+test("stored batch failures use the current language without replaying the request", async () => {
+  const previous = currentLanguage();
+  const [result] = await runBatch([{ id: "file", label: "File", value: "file", requestId: "request", state: "queued" }],
+    async () => { throw new ApiError(409, "账号已变更", "ACCOUNT_CHANGED"); });
+  try {
+    selectLanguage("en-US");
+    expect(result.error).toContain("another tab");
+    selectLanguage("zh-CN");
+    expect(result.error).toContain("其他标签页");
+  } finally {
+    selectLanguage(previous);
+  }
 });

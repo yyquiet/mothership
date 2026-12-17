@@ -1,9 +1,10 @@
+import { errorMessage, useT } from "@mothership/ui/i18n";
 import { businessPages, memberPages } from "./business-pages";
 import { useExtensionNavigation } from "./extension-navigation";
 import { extensionSlots } from "@mothership/console-extensions/web";
 import type { KnowledgeServiceStatus } from "@mothership/knowledge/contracts";
 import { Alert, App, Button, Drawer, Dropdown, Layout, Space, Spin } from "antd";
-import { PermissionContext, Brand, ApartmentOutlined, AppearanceSwitcher, MenuOutlined, UserOutlined,
+import { PermissionContext, Brand, ApartmentOutlined, AppearanceSwitcher, LanguageSwitcher, MenuOutlined, UserOutlined,
   AppstoreOutlined, MenuUnfoldOutlined, WorkDrawer, useBrand, usePageLeaveGuard } from "@mothership/ui";
 import { useBlocker, useNavigate, useRouterState } from "@tanstack/react-router";
 import { readWorkbenchReconnect, type WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
@@ -26,16 +27,17 @@ import { useAccountIdentity, type AccountActor as Actor } from "./account-identi
 type AccountNotice = { name?: string; accept: () => Promise<void> };
 
 function Login({ onChanged }: { onChanged: () => Promise<void> }) {
+  const t = useT();
   const sessions = useQuery({ queryKey: ["account-sessions"], queryFn: () => request<{ id: string; name: string; email: string }[]>("/api/account-sessions") });
   const activate = useMutation({ mutationFn: async (id: string) => {
     await request(`/api/account-sessions/${id}/activate`, "POST", {});
     await onChanged();
   } });
   return <LoginPage api={request} onSignedIn={onChanged} busy={activate.isPending} accountOptions={sessions.data?.length ? <Space orientation="vertical">
-    <span>选择已登录账号</span>
+    <span>{t("console.chooseASignedInAccount")}</span>
     {sessions.data.map(session => <Button key={session.id} block icon={<UserOutlined/>} title={session.email}
-      disabled={activate.isPending} onClick={() => activate.mutate(session.id)}>以 {session.name || session.email} 继续</Button>)}
-    {activate.error && <Alert type="error" title={activate.error.message} action={<Button onClick={() => void sessions.refetch()}>重试</Button>}/>}
+      disabled={activate.isPending} onClick={() => activate.mutate(session.id)}>{t("console.continueAs", { account: session.name || session.email })}</Button>)}
+    {activate.error && <Alert type="error" title={errorMessage(activate.error)} action={<Button onClick={() => void sessions.refetch()}>{t("common.retry")}</Button>}/>}
   </Space> : undefined}/>;
 }
 
@@ -47,10 +49,11 @@ function initialPreferences(userId: string) {
 
 /** Authenticates before loading account-scoped layout preferences. */
 export function Console({ page }: { page: Page }) {
+  const t = useT();
   const identity = useAccountIdentity(page === "/console-extensions");
   const search = useRouterState({ select: state => state.location.searchStr });
   const reconnect = page === "/workbench" ? readWorkbenchReconnect(search) : null;
-  if (identity.actor === undefined) return identity.error ? <Alert type="error" title="无法读取登录信息，请刷新重试。"/> : <Spin fullscreen/>;
+  if (identity.actor === undefined) return identity.error ? <Alert type="error" title={t("console.couldNotLoadSignInInformation")}/> : <Spin fullscreen/>;
   if (!identity.actor) return <Login onChanged={identity.signIn}/>;
   return <AccountConsole key={JSON.stringify([identity.actor.userId, identity.actor.permissions, identity.actor.platformRoles])} actor={identity.actor} page={page} onChanged={reconnect ? identity.signIn : identity.refresh} reconnect={reconnect}
     notice={identity.blocked ? { name: identity.nextName, accept: identity.acceptObserved } : undefined}/>;
@@ -74,6 +77,7 @@ function AccountConsole({ actor, page, onChanged, notice, reconnect }: { actor: 
 function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconnect }: {
   actor: Actor; page: Page; authentication: QueryClient; onChanged: () => Promise<void>; notice?: AccountNotice; reconnect: WorkbenchReconnect | null;
 }) {
+  const t = useT();
   const client = useQueryClient();
   const api = useMemo(() => forAccount(actor.userId), [actor.userId]);
   const navigate = useNavigate();
@@ -132,7 +136,7 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
   useEffect(() => {
     if (organizations.isPending || extensions.loading || extensions.error) return;
     if (page !== current) {
-      if (current === "/workbench") void message.info("页面已停用或无权访问，已进入工作区。");
+      if (current === "/workbench") void message.info(t("console.pageUnavailableOrAccessDeniedYoure"));
       // A revoked permission cannot leave a forbidden route active behind a discard prompt.
       void navigate({ to: current, replace: true, ignoreBlocker: true });
       return;
@@ -174,7 +178,7 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
         void navigate({ to: next, replace: true, ignoreBlocker: true });
       }
     } catch (error) {
-      if (isCurrent()) void message.error(`切换组织失败，当前组织与输入已保留。${error instanceof Error ? error.message : "请重试。"}`);
+      if (isCurrent()) void message.error(t("console.couldNotSwitchOrganizationsYourCurrent", { value: error instanceof Error ? errorMessage(error) : t("console.tryAgain") }));
     } finally {
       switchLock.current = false;
       if (mounted.current) setSwitching(false);
@@ -197,7 +201,7 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
   if (extensions.loading || page !== current || organizations.isPending && (scope === "organization" || page !== basePage(page))) return <Spin fullscreen/>;
   const sidebarProps = { access, current, preferences, onPage: goTo, onMode: changeMode, onToggle: toggleSidebar,
     onGroups: (openGroups: NavigationPreferences["openGroups"]) => updatePreferences(previous => ({ ...previous, openGroups })) };
-  const toggleLabel = mobile ? "打开导航" : preferences.sidebarHidden ? "显示侧边栏" : "隐藏侧边栏";
+  const toggleLabel = mobile ? t("console.openNavigation") : preferences.sidebarHidden ? t("console.showSidebar") : t("console.hideSidebar");
   return <Layout className={["shell", preferences.sidebarHidden ? "sidebar-hidden" : ""].join(" ")}>
     <Layout.Sider id="console-sidebar" className="shell-sidebar" width={240}><ConsoleSidebar {...sidebarProps}/></Layout.Sider>
     <Drawer rootClassName="mobile-navigation" title={<Brand/>} placement="left" open={menuOpen} onClose={() => setMenuOpen(false)} size={268}>
@@ -212,15 +216,16 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
           loading={switching || organizations.isPending}
           disabled={switching || organizations.isPending || organizations.isError} onChange={changeOrganization}/>
           : <span className="header-scope">{scope === "personal" ? <UserOutlined/> : <ApartmentOutlined/>}
-            {scope === "personal" ? "个人范围 · 本人" : "平台范围 · 全部组织"}</span>}
+            {scope === "personal" ? t("console.personalMe") : t("common.platformAllOrganizations")}</span>}
         <span className="header-breadcrumb"><span>/</span><strong title={info.label}>{info.label}</strong></span>
       </div><div className="header-actions">
         {header.length === 1 ? <Button className="extension-action" type="text" icon={navigationIcon(header[0].icon ?? "AppstoreOutlined")}
           title={header[0].label} aria-label={header[0].label} onClick={() => setActionKey(header[0].key)}/> : header.length > 1 &&
           <Dropdown trigger={["click"]} placement="bottomRight" menu={{ items: header.map(menuItem) }}
             styles={{ menu: { maxHeight: "75dvh", overflowY: "auto" } }}>
-            <Button className="extension-action" type="text" icon={<AppstoreOutlined/>} aria-label="扩展快捷操作" title="扩展快捷操作"/>
+            <Button className="extension-action" type="text" icon={<AppstoreOutlined/>} aria-label={t("console.extensionShortcuts")} title={t("console.extensionShortcuts")}/>
           </Dropdown>}
+        <LanguageSwitcher variant="menu" className="header-language"/>
         <AppearanceSwitcher/>
         <AccountMenu actor={actor} api={accountApi} mobile={mobile} actions={account.map(menuItem)} onChanged={onChanged} onPrepare={() => {
           setNameOpen(false); setPasswordOpen(false); setContentEpoch(value => value + 1);
@@ -229,35 +234,35 @@ function ConsoleLayout({ actor, page, authentication, onChanged, notice, reconne
       {active && <WorkDrawer key={active.key} open title={active.label} footer={null} onClose={() => setActionKey(undefined)}>
         {active.children}
       </WorkDrawer>}
-      {notice && <Alert className="account-change-notice" type="warning" showIcon title="当前登录账号已变更"
-        description={`本页未保存的输入仍保留；当前登录${notice.name ? `为「${notice.name}」` : "已失效"}，原账号页面不能继续提交。确认后将进入当前账号。`}
-        action={<Button onClick={() => void notice.accept()}>继续切换</Button>}/>}
+      {notice && <Alert className="account-change-notice" type="warning" showIcon title={t("console.activeAccountChanged")}
+        description={t("console.accountChangedNotice", { value: notice.name ? t("console.newAccount", { name: notice.name }) : t("console.sessionExpired") })}
+        action={<Button onClick={() => void notice.accept()}>{t("console.continueSwitching")}</Button>}/>}
       {passwordOpen && <ChangePasswordDrawer api={accountApi} onClose={() => setPasswordOpen(false)}/>}
       {nameOpen && <ChangeNameDrawer api={accountApi} name={actor.name} onClose={() => setNameOpen(false)}/>}
-      <div className="shell-intro"><span className="shell-eyebrow">{mode === "manage" ? "管理控制台" : "工作区"} · {scope === "platform" ? "平台范围" : scope === "personal" ? "个人范围" : org?.name ?? "团队与组织"}</span><p>{"description" in info ? info.description : info.resource?.description ?? info.label}</p></div>
+      <div className="shell-intro"><span className="shell-eyebrow">{mode === "manage" ? t("console.adminConsole") : t("common.workspace")} · {scope === "platform" ? t("console.platform") : scope === "personal" ? t("console.personal") : org?.name ?? t("console.teamsAndOrganizations")}</span><p>{"description" in info ? info.description : info.resource?.description ?? info.label}</p></div>
       <PermissionContext.Provider value={scope === "organization" ? permissions : actor.permissions ?? {}}>
       <Layout.Content className="content" key={JSON.stringify([scope, scope === "organization" && [org?.id, org?.memberId, org?.permissions, org?.inviteRoles, org?.assignableRoles], contentEpoch])}>
-        {extensions.schedulerWarning && <Alert type="warning" showIcon title="调度状态刷新失败，暂时显示上次的状态。"
-          action={<Button onClick={extensions.retry}>重试</Button>}/>}
-        {scope === "organization" && current !== "/organizations" && organizations.error && <Alert type="error" title={organizations.error.message}
-          action={<Button onClick={() => void organizations.refetch()} loading={organizations.isFetching}>重试</Button>}/>}
-        {reconnect && actor.userId !== reconnect.userId ? <Alert type="warning" title="请切换回原工作台账号"
-          description="当前登录账号与这个工作台不一致，请在右上角切换账号后重新连接。" action={<Button href="/workbench">返回工作区</Button>}/> :
-          extensions.error ? <Alert type="error" title={current === "/scheduler" ? "无法加载调度中心" : "无法加载扩展导航"} description={extensions.error.message}
-            action={<Space wrap><Button onClick={extensions.retry}>重试</Button><Button onClick={() => goTo("/workbench")}>返回工作区</Button></Space>}/> :
+        {extensions.schedulerWarning && <Alert type="warning" showIcon title={t("console.couldNotRefreshSchedulerStatusShowing")}
+          action={<Button onClick={extensions.retry}>{t("common.retry")}</Button>}/>}
+        {scope === "organization" && current !== "/organizations" && organizations.error && <Alert type="error" title={errorMessage(organizations.error)}
+          action={<Button onClick={() => void organizations.refetch()} loading={organizations.isFetching}>{t("common.retry")}</Button>}/>}
+        {reconnect && actor.userId !== reconnect.userId ? <Alert type="warning" title={t("console.switchBackToTheOriginalAccount")}
+          description={t("console.thisAccountDoesNotMatchThe")} action={<Button href="/workbench">{t("console.backToWorkspace")}</Button>}/> :
+          extensions.error ? <Alert type="error" title={current === "/scheduler" ? t("console.couldNotLoadScheduler") : t("console.couldNotLoadExtensionNavigation")} description={errorMessage(extensions.error)}
+            action={<Space wrap><Button onClick={extensions.retry}>{t("common.retry")}</Button><Button onClick={() => goTo("/workbench")}>{t("console.backToWorkspace")}</Button></Space>}/> :
           render ? render({ api:accountApi, actor, organizations:organizations.data ?? [], path:current, catalog:extensions.catalog,
             schedulerOwner: current === "/scheduler" ? new URLSearchParams(search).get("installation") ?? undefined : undefined,
             openSchedules: access.schedulerEnabled ? installation => void navigate({ to: "/scheduler", search: { installation } }) : undefined,
             dynamic:extensions.access.dynamic, onPage:goTo }) :
-          current === "/organizations" ? organizations.isPending ? <Spin/> : organizations.error ? <Alert type="error" title={organizations.error.message}
-            action={<Button onClick={() => void organizations.refetch()} loading={organizations.isFetching}>重试</Button>}/>
+          current === "/organizations" ? organizations.isPending ? <Spin/> : organizations.error ? <Alert type="error" title={errorMessage(organizations.error)}
+            action={<Button onClick={() => void organizations.refetch()} loading={organizations.isFetching}>{t("common.retry")}</Button>}/>
             : <OrganizationsPage api={accountApi} organizations={scope === "platform" ? organizations.data ?? [] : org ? [org] : []}/> :
-          reconnect && !org && !organizations.isPending && !organizations.error ? <Alert type="warning" title="原工作台组织已不可访问"
-            action={<Button href="/workbench">返回工作区</Button>}/> :
-          !org ? organizations.error ? null : <Alert type="info" title={organizations.data?.length ? "请选择组织" : "暂未加入组织"}
-            description={organizations.data?.length ? "请选择一个组织，进入对应工作空间。" : "联系组织管理员获取加入邀请后，即可使用工作台；姓名和密码可在右上角账号设置中修改。"}/> :
-          !org.active && current !== "/members" ? <Alert type="warning" title="当前组织已停用"/> :
-          current === "/workbench" && org.memberId === null ? <Alert type="warning" title="需要组织成员身份" description="请切换到已加入的组织。"/> :
+          reconnect && !org && !organizations.isPending && !organizations.error ? <Alert type="warning" title={t("console.workspaceOrganizationIsNoLongerAccessible")}
+            action={<Button href="/workbench">{t("console.backToWorkspace")}</Button>}/> :
+          !org ? organizations.error ? null : <Alert type="info" title={organizations.data?.length ? t("console.selectAnOrganization") : t("console.noOrganizationYet")}
+            description={organizations.data?.length ? t("console.chooseAnOrganizationToEnterIts") : t("console.askAnAdministratorForAnInvitation")}/> :
+          !org.active && current !== "/members" ? <Alert type="warning" title={t("console.organizationDisabled")}/> :
+          current === "/workbench" && org.memberId === null ? <Alert type="warning" title={t("console.membershipRequired")} description={t("console.switchToAnOrganizationYouBelong")}/> :
           memberPages[current as keyof typeof memberPages]({ org, api:accountApi, reconnect, enterAfterStart:!admin && !!permissions["workspace.open"],
             workspaces:memberWorkspaces.isSuccess ? memberWorkspaces.data.map(w => ({ memberId:w.memberId, status:workspaceStatus(w), persistent:w.persistent })) : undefined })}
       </Layout.Content>

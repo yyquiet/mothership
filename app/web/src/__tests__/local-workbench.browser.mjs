@@ -9,8 +9,13 @@ import { workbenchReconnectUrl } from "../../../../packages/dsh-integration/cont
 
 const run = promisify(execFile);
 const session = "local-workbenches-" + crypto.randomUUID();
-const browser = (...args) => run("agent-browser", ["--ignore-https-errors", "--session", session, ...args], { timeout: 30000 });
-const click = name => browser("find", "role", "button", "click", "--name", name, "--exact");
+const browser = (...args) => run("agent-browser", ["--ignore-https-errors", "--session", session, "--init-script", "app/web/src/__tests__/chinese-browser.js", ...args], { timeout: 30000 });
+async function click(name) {
+  await browser("wait", "--fn", '!document.querySelector(".ant-drawer-content-wrapper[class*=motion], .ant-drawer-content-wrapper[class*=enter]")');
+  await browser("eval", `[...document.querySelectorAll("button")].find(button =>
+    button.textContent.trim() === ${JSON.stringify(name)} && button.getClientRects().length)?.scrollIntoView({ block: "center", behavior: "instant" })`);
+  await browser("find", "role", "button", "click", "--name", name, "--exact");
+}
 const wait = phrase => browser("wait", "--text", phrase);
 const drawerClosed = () => browser("wait", "--fn", "!document.querySelector('.ms-work-drawer')");
 const modalAccept = async () => {
@@ -25,7 +30,7 @@ const modalAccept = async () => {
   await browser("click", selector);
 };
 const accountId = crypto.randomUUID(), organizationId = crypto.randomUUID(), originId = crypto.randomUUID();
-const account = { userId: accountId, email: "local-browser@example.test", name: "测试成员", platformAdmin: false, permissions: {} };
+const account = { userId: accountId, email: "local-browser@example.test", name: "测试成员", platformAdmin: false, platformRoles: [], permissions: {} };
 const item = (name, targetOS, state) => ({
   id: crypto.randomUUID(), source: "local", name, targetOS, lastSeenAt: new Date().toISOString(),
   bindingGeneration: 1, pairing: null, connectionState: state === "unknown" ? "offline" : "online", dshState: state,
@@ -212,10 +217,26 @@ try {
   await browser("wait", "--fn", "!document.querySelector('.workbench-open .anticon-loading')");
   assert(!(await browser("snapshot")).stdout.includes(warning));
   confirmation = "confirmed";
-  await click("在本机打开");
-  await browser("tab", "t4");
+  async function switchLanguage(code) {
+    await browser("tab", "new", server.url.origin + "/api/organizations");
+    await browser("eval", `localStorage.setItem("mothership:language", ${JSON.stringify(code)})`);
+    await browser("tab", "close");
+    await browser("tab", "t1");
+    await browser("wait", "--fn", `document.documentElement.lang === ${JSON.stringify(code)}`);
+  }
+  await switchLanguage("en-US");
+  await wait("Open locally");
+  await browser("set", "viewport", "320", "640");
+  await browser("focus", openButton + ":not(.ant-btn-primary)");
+  await waitForHint("Only on the computer running this workspace");
+  assert.equal((await browser("eval", "document.documentElement.scrollWidth <= innerWidth")).stdout.trim(), "true");
+  await browser("set", "viewport", "1440", "900");
+  await click("Open locally");
+  await browser("tab", "t5");
   await wait("本机工作台夹具");
+  assert.equal((await browser("eval", 'new URL(location.href).searchParams.get("lang") === "en"')).stdout.trim(), "true");
   await browser("tab", "t1");
+  await switchLanguage("zh-CN");
   await browser("wait", "--fn", "!document.querySelector('.workbench-card .ant-btn-loading')");
   assert.equal(receipts.at(-1), "GET");
   assert.deepEqual(calls.splice(0), [direct, null, direct]);
@@ -232,6 +253,7 @@ try {
 
   await click("连接本地 DSH");
   await browser("fill", "#local-workbench-name", "新本地工作台");
+  await browser("wait", ".ant-drawer-content-wrapper:not([class*=enter]):not([class*=motion]) #local-workbench-os");
   await browser("click", '#local-workbench-os label:has(input[value="windows"])');
   await click("生成连接命令");
   await wait("复制命令");
@@ -253,6 +275,14 @@ try {
   await click("复制命令");
   assert.equal((await browser("eval", `window.copiedCommand === document.querySelector('textarea[aria-label="终端命令"]').value`)).stdout.trim(), "true");
   await wait("已复制");
+  async function checkCopyFeedback(english, chinese) {
+    for (const [code, text] of [["en-US", english], ["zh-CN", chinese]]) {
+      await switchLanguage(code);
+      await browser("wait", "--fn", `document.querySelector('.ant-drawer [role=status]')?.textContent === ${JSON.stringify(text)}`);
+    }
+    assert.equal(await readCommand(), command);
+  }
+  await checkCopyFeedback("Copied", "已复制");
   await browser("eval", `(() => {
     if (navigator.clipboard) navigator.clipboard.writeText = async () => { throw new DOMException("Denied", "NotAllowedError"); };
     document.execCommand = () => false;
@@ -263,6 +293,7 @@ try {
     const field = document.activeElement;
     return field.tagName === "TEXTAREA" && field.selectionStart === 0 && field.selectionEnd === field.value.length;
   })()`)).stdout.trim(), "true");
+  await checkCopyFeedback("Copy the selected command manually.", "请手动复制已选中的命令。");
   await browser("eval", "delete window.copiedCommand; delete navigator.clipboard; delete document.execCommand");
   await click("返回工作台");
   await drawerClosed();
@@ -287,6 +318,8 @@ try {
   await wait("管理本地工作台");
   await click("换机重新绑定");
   await browser("wait", "--fn", "document.querySelectorAll('.ms-work-drawer').length === 1");
+  await browser("wait", ".ant-drawer-content-wrapper:not([class*=motion]):not([class*=enter]) .ms-work-drawer-footer button:last-child");
+  await browser("scrollintoview", ".ms-work-drawer-footer button:last-child");
   await browser("click", ".ms-work-drawer-footer button:last-child");
   await modalAccept();
   await wait("复制命令");

@@ -4,7 +4,9 @@ RUN npm install --no-save esbuild@0.25.12
 COPY packages/ui/package.json /build/node_modules/@mothership/ui/package.json
 COPY packages/ui/src /build/node_modules/@mothership/ui/src/
 COPY packages/dsh-integration/contracts.ts /build/packages/dsh-integration/contracts.ts
-COPY packages/dsh-integration/image/api.mjs /build/packages/dsh-integration/image/api.mjs
+COPY packages/dsh-integration/language-sync.ts /build/packages/dsh-integration/language-sync.ts
+COPY packages/dsh-integration/image/api.mjs packages/dsh-integration/image/locale.mjs /build/packages/dsh-integration/image/
+COPY packages/dsh-integration/image/locales /build/packages/dsh-integration/image/locales/
 COPY packages/dsh-integration/image/appearance /build/packages/dsh-integration/image/appearance/
 RUN node packages/dsh-integration/image/appearance/build.mjs /opt/mothership/appearance
 COPY packages/dsh-integration/image/build/client.mjs /build/packages/dsh-integration/image/build/client.mjs

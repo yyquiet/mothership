@@ -1,3 +1,4 @@
+import { defaultText, errorMessage, translate, type MessageKey, useIssue, useT } from "@mothership/ui/i18n";
 import { WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Checkbox, Collapse, Empty, Space, Table, Tag, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
@@ -22,17 +23,24 @@ type InspectionRow = { key: string; name: string } & ({ item: Package } | { erro
 type ResultRow = { name: string; result: SkillImportResult };
 
 function Diff({ diff }: { diff: Package["diff"] }) {
+  const t = useT();
   return <ul className="skill-diff">
     {([
-      ["新增", "success", diff.added], ["修改", "warning", diff.changed], ["删除", "error", diff.removed],
+      [t("common.added"), "success", diff.added], [t("common.edit2"), "warning", diff.changed], [t("common.delete"), "error", diff.removed],
     ] as const).flatMap(([label, color, paths]) => paths.map((path) => <li key={path}><Tag color={color}>{label}</Tag><code>{path}</code></li>))}
   </ul>;
 }
 
-const resultsText = { created: "已创建草稿", updated: "已覆盖草稿", unchanged: "内容相同", failed: "导入失败" } as const;
+const resultsText = {
+  get created() { return translate("skills.draftCreated"); },
+  get updated() { return translate("skills.draftReplaced"); },
+  get unchanged() { return translate("skills.identicalContent"); },
+  get failed() { return translate("skills.importFailed"); }
+} as const;
 
 /** Inspects complete folders or ZIPs and imports only explicitly selected packages as drafts. */
 export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onImported, onOpen }: Props) {
+  const t = useT();
   const directory = useRef<HTMLInputElement>(null);
   const archive = useRef<HTMLInputElement>(null);
   const [selection, setSelection] = useState<string[]>([]);
@@ -42,7 +50,7 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
   const [showResults, setShowResults] = useState(false);
   const [reading, setReading] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [readError, setReadError] = useState<string>();
+  const [readError, setReadError] = useIssue();
   const [retryNames, setRetryNames] = useState<string[]>();
   const inspect = useMutation({
     mutationFn: async ({ files }: { files: SkillUploadFile[]; names?: string[] }) => {
@@ -89,13 +97,13 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
   const firstDraft = results.find(({ result }) => result.status === "created" || result.status === "updated");
   const mustReinspect = save.isError || failed.some(({ result }) => result.status === "failed" && result.reinspectionRequired);
   const canInspect = source.length > 0;
-  const error = readError ?? inspect.error?.message ?? save.error?.message;
+  const error = readError ?? errorMessage(inspect.error) ?? errorMessage(save.error);
   const rows: InspectionRow[] = [
     ...(preview?.packages.map((item) => ({ key: item.id, name: item.name, item })) ?? []),
     ...(preview?.failures.map(({ name, error }, index) => ({ key: `invalid:${index}`, name, error })) ?? []),
   ];
 
-  function choose(files: SkillUploadFile[], message?: string) {
+  function choose(files: SkillUploadFile[], message?: MessageKey) {
     setRetryNames(undefined);
     setPreview(undefined);
     setResults([]);
@@ -113,9 +121,9 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
     setReadError(undefined);
     try {
       const files = await readSkillDrop(Array.from(event.dataTransfer.items), Array.from(event.dataTransfer.files));
-      choose(files, files.length ? undefined : "没有读取到文件。请选择完整文件夹或 ZIP。");
+      choose(files, files.length ? undefined : "skills.noFilesFoundSelectAFull");
     }
-    catch { setReadError("无法读取拖入的文件夹。请使用选择文件夹或选择 ZIP。"); }
+    catch { setReadError("skills.couldNotReadDroppedFolderUse"); }
     finally { setReading(false); }
   }
   function retry() {
@@ -130,77 +138,77 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
     onOpen(result.resourceId, result.status !== "unchanged");
   }
 
-  return <WorkDrawer open submitting={busy} dirty={source.length > 0 && !showResults} title={target ? "上传覆盖 · " + target.name : "上传 Skill · 单个或批量"}
+  return <WorkDrawer open submitting={busy} dirty={source.length > 0 && !showResults} title={target ? t("skills.replacePackage") + target.name : t("skills.uploadOneOrMoreSkills")}
     size={900} onClose={onClose} footer={(close) => [
-      <Button key="close" disabled={busy} onClick={close}>{showResults ? "完成" : "取消"}</Button>,
+      <Button key="close" disabled={busy} onClick={close}>{showResults ? t("common.done") : t("common.cancel")}</Button>,
       ...(!showResults && preview ? [
         <Button key="import" type="primary" disabled={!selection.length || inspect.isPending} loading={save.isPending}
-          onClick={() => save.mutate({ uploadId: preview.uploadId, ids: selection })}>导入所选为草稿（{selection.length}）</Button>,
+          onClick={() => save.mutate({ uploadId: preview.uploadId, ids: selection })}>{t("skills.importDrafts", { count: selection.length })}</Button>,
       ] : !showResults && canInspect ? [
-        <Button key="inspect" type="primary" disabled={reading} loading={inspect.isPending} onClick={() => inspect.mutate({ files: source })}>上传并检查</Button>,
+        <Button key="inspect" type="primary" disabled={reading} loading={inspect.isPending} onClick={() => inspect.mutate({ files: source })}>{t("skills.uploadAndCheck")}</Button>,
       ] : []),
       ...(showResults && failed.length ? [<Button key="retry" disabled={reading} loading={inspect.isPending || save.isPending}
-        onClick={retry}>{mustReinspect ? "仅复查失败项" : "仅重试失败项"}</Button>] : []),
+        onClick={retry}>{mustReinspect ? t("skills.recheckFailedOnly") : t("common.retryFailedItemsOnly")}</Button>] : []),
       ...(showResults && firstDraft ? [<Button key="open" type="primary" disabled={busy}
-        onClick={() => openResult(firstDraft.result)}>查看已导入草稿</Button>] : []),
+        onClick={() => openResult(firstDraft.result)}>{t("skills.viewImportedDrafts")}</Button>] : []),
     ]}>
     <Space orientation="vertical" className="ms-full-width" size={16}>
       <input hidden type="file" ref={(node) => { directory.current = node; node?.setAttribute("webkitdirectory", ""); }}
         onChange={(event) => { const files = selectedSkillFiles(Array.from(event.target.files ?? [])); if (files.length) choose(files); event.target.value = ""; }}/>
       <input hidden type="file" ref={archive} accept=".zip,application/zip"
         onChange={(event) => { const files = selectedSkillFiles(Array.from(event.target.files ?? [])); if (files.length) choose(files); event.target.value = ""; }}/>
-      {!preview && !showResults && <div className="skill-dropzone" data-dragging={dragging} aria-label="拖放 Skill 文件夹或 ZIP"
+      {!preview && !showResults && <div className="skill-dropzone" data-dragging={dragging} aria-label={t("skills.dropSkillFoldersOrZips")}
         onDragOver={(event) => { event.preventDefault(); if (!busy) setDragging(true); }}
         onDragLeave={(event) => { if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDragging(false); }}
         onDrop={(event) => { void drop(event); }}>
         <span className="skill-drop-mark" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
           <path d="M12 16V4m-5 5 5-5 5 5M4 15v5h16v-5" strokeLinecap="round" strokeLinejoin="round"/></svg></span>
-        <Typography.Text strong>拖入 Skill 文件夹或 ZIP</Typography.Text>
-        <Typography.Text type="secondary">{target ? `仅接受制品名为 ${skillArtifactName(target.key, target.id)} 的一个完整包。` : "支持单个 Skill 或包含多个 Skill 的父目录。"} 每包根目录必须有 SKILL.md。</Typography.Text>
+        <Typography.Text strong>{t("skills.dragSkillFoldersOrZipsHere")}</Typography.Text>
+        <Typography.Text type="secondary">{target ? t("skills.onlyOneCompletePackageNamedIs", { value: skillArtifactName(target.key, target.id) }) : t("skills.selectASkillOrAParent")} {t("skills.eachPackageRequiresSkillMdAt")}</Typography.Text>
         <Space wrap>
-          <Button disabled={busy} onClick={() => directory.current?.click()}>选择文件夹</Button>
-          <Button disabled={busy} onClick={() => archive.current?.click()}>选择 ZIP</Button>
+          <Button disabled={busy} onClick={() => directory.current?.click()}>{t("skills.chooseFolder")}</Button>
+          <Button disabled={busy} onClick={() => archive.current?.click()}>{t("skills.chooseZip")}</Button>
         </Space>
-        {canInspect && <Typography.Text className="skill-break">{source[0]!.path.split("/")[0]} · {source.length} 个文件 · {byteSize(source.reduce((sum, { file }) => sum + file.size, 0))}</Typography.Text>}
+        {canInspect && <Typography.Text className="skill-break">{source[0]!.path.split("/")[0]} · {source.length} {t("common.files")} {byteSize(source.reduce((sum, { file }) => sum + file.size, 0))}</Typography.Text>}
       </div>}
-      {!preview && !showResults && <Collapse ghost items={[{ key: "limits", label: "查看上传格式和大小限制", children: <Typography.Text type="secondary">
-        每次最多 50 个 Skill、200 MiB，每包最多 1,000 个文件、50 MiB，单文件最多 20 MiB。ZIP 按解压后大小计算。禁止越界路径、符号链接和路径冲突。
+      {!preview && !showResults && <Collapse ghost items={[{ key: "limits", label: t("skills.viewUploadFormatsAndLimits"), children: <Typography.Text type="secondary">
+        {t("skills.upTo50SkillsAnd200")}
       </Typography.Text> }]}/>}
-      {error && <Alert type="error" showIcon title={error} action={target && error.includes("批量上传") ? <Button size="small" onClick={onUseBatch}>去批量上传</Button> : undefined}/>}
+      {error && <Alert type="error" showIcon title={error} action={target && inspect.error?.message.includes(defaultText("skills.bulkUpload")) ? <Button size="small" onClick={onUseBatch}>{t("skills.goToBulkUpload")}</Button> : undefined}/>}
       {showResults && <>
-        <div className="skill-section-heading"><Typography.Title level={5}>导入结果</Typography.Title><Typography.Text type="secondary">{successful.length} 个成功 · {failed.length} 个失败</Typography.Text></div>
+        <div className="skill-section-heading"><Typography.Title level={5}>{t("skills.importResults")}</Typography.Title><Typography.Text type="secondary">{successful.length} {t("skills.succeeded")} {failed.length} {t("common.failed2")}</Typography.Text></div>
         <Table<ResultRow> rowKey="name" size="small" pagination={false} dataSource={results} scroll={{ x: 550 }} columns={[
-          { title: "Skill / 标识", dataIndex: "name", width: 165 },
-          { title: "结果", width: 130, render: (_, { result }) => <Tag color={result.status === "failed" ? "error" : result.status === "unchanged" ? "default" : "success"}>{resultsText[result.status]}</Tag> },
-          { title: "说明", render: (_, { result }) => result.status === "failed" ? <span className="skill-break">{result.error}{result.reinspectionRequired && "。重新检查后，请核对新差异再导入。"}</span> :
-            <span>{result.status === "created" ? "新资源默认无授权，尚未发布。" : result.status === "updated" ? "当前发布和授权保持原状。" : "没有写入新的草稿。"} <Button type="link" size="small" onClick={() => openResult(result)}>{result.status === "unchanged" ? "查看资源" : "查看草稿"}</Button></span> },
+          { title: t("skills.skillKey"), dataIndex: "name", width: 165 },
+          { title: t("skills.result"), width: 130, render: (_, { result }) => <Tag color={result.status === "failed" ? "error" : result.status === "unchanged" ? "default" : "success"}>{resultsText[result.status]}</Tag> },
+          { title: t("common.notes"), render: (_, { result }) => result.status === "failed" ? <span className="skill-break">{result.error}{result.reinspectionRequired && t("skills.reviewTheNewDiffAfterRechecking")}</span> :
+            <span>{result.status === "created" ? t("skills.newResourcesStartUnpublishedWithNo") : result.status === "updated" ? t("skills.currentReleaseAndGrantsRetained") : t("skills.noNewDraftsWritten")} <Button type="link" size="small" onClick={() => openResult(result)}>{result.status === "unchanged" ? t("skills.viewResource") : t("common.viewDraft")}</Button></span> },
         ]}/>
       </>}
       {preview && !showResults && <>
-        <div className="skill-section-heading"><Typography.Title level={5}>{retryNames ? "复查失败项" : "识别结果"}</Typography.Title>
-          <Space wrap><Typography.Text type="secondary">已选 {selection.length} 个可导入的 Skill</Typography.Text>
-            <Button size="small" disabled={busy} onClick={() => choose([])}>重新选择</Button></Space></div>
-        {retryNames && <Alert type="info" showIcon title={`已保留 ${successful.length} 个成功项。这次只显示失败项的新检查结果。`}/>}
+        <div className="skill-section-heading"><Typography.Title level={5}>{retryNames ? t("skills.recheckFailures") : t("skills.inspectionResults")}</Typography.Title>
+          <Space wrap><Typography.Text type="secondary">{t("common.selected")} {selection.length} {t("skills.skillsReadyToImport")}</Typography.Text>
+            <Button size="small" disabled={busy} onClick={() => choose([])}>{t("skills.reselect")}</Button></Space></div>
+        {retryNames && <Alert type="info" showIcon title={t("skills.keptSuccessfulItemsShowingNewResults", { count: successful.length })}/>}
         {preview.packages.some(({ existing, unchanged }) => existing && !unchanged) &&
-          <Alert type="warning" showIcon title="覆盖会替换整个草稿包" description="新包缺少的旧文件将在草稿中删除。当前发布、历史版本和授权不受影响。"/>}
+          <Alert type="warning" showIcon title={t("skills.replacementOverwritesTheEntireDraftPackage")} description={t("skills.filesMissingFromTheNewPackage")}/>}
         <Table<InspectionRow> rowKey="key" size="small" pagination={false} dataSource={rows} scroll={{ x: 760 }}
-          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有可导入的 Skill"/> }} columns={[
-            { title: "导入", width: 70, render: (_, row) => <Checkbox aria-label={`导入 ${row.name}`} disabled={busy || !("item" in row) || row.item.unchanged}
+          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("skills.noSkillsToImport")}/> }} columns={[
+            { title: t("skills.import"), width: 70, render: (_, row) => <Checkbox aria-label={t("skills.import2", { name: row.name })} disabled={busy || !("item" in row) || row.item.unchanged}
               checked={selection.includes(row.key)} onChange={(event) => setSelection((chosen) => event.target.checked ? [...chosen, row.key] : chosen.filter((id) => id !== row.key))}/> },
-            { title: "名称 / 标识", width: 145, render: (_, { name }) => <Typography.Text strong className="skill-break">{name}</Typography.Text> },
-            { title: "文件", width: 105, render: (_, row) => "item" in row ? `${row.item.manifest.files.length} 个 · ${byteSize(row.item.manifest.totalBytes)}` : "—" },
-            { title: "处理方式", width: 147, render: (_, row) => "item" in row ? <>
-              <Tag color={row.item.unchanged ? "default" : row.item.existing ? "warning" : "success"}>{row.item.unchanged ? "内容相同" : row.item.existing ? "覆盖已有草稿" : "新建资源"}</Tag>
-              {!row.item.unchanged && <small className="ms-cell-note">{row.item.existing?.hasDraft ? "将替换待发布内容" : row.item.existing ? "写入新的草稿" : "默认无授权"}</small>}
-            </> : "不导入" },
-            { title: "校验 / 文件差异", render: (_, row) => "item" in row ? <>
-              <Tag color="success">校验通过</Tag>
+            { title: t("common.nameAndKey"), width: 145, render: (_, { name }) => <Typography.Text strong className="skill-break">{name}</Typography.Text> },
+            { title: t("common.file"), width: 105, render: (_, row) => "item" in row ? t("skills.itemSummary", { count: row.item.manifest.files.length, value2: byteSize(row.item.manifest.totalBytes) }) : "—" },
+            { title: t("skills.action"), width: 147, render: (_, row) => "item" in row ? <>
+              <Tag color={row.item.unchanged ? "default" : row.item.existing ? "warning" : "success"}>{row.item.unchanged ? t("skills.identicalContent") : row.item.existing ? t("skills.replaceExistingDraft") : t("skills.newResource")}</Tag>
+              {!row.item.unchanged && <small className="ms-cell-note">{row.item.existing?.hasDraft ? t("skills.replacesPendingContent") : row.item.existing ? t("skills.writeNewDraft") : t("skills.noGrantsByDefault")}</small>}
+            </> : t("skills.skipImport") },
+            { title: t("skills.validationFileChanges"), render: (_, row) => "item" in row ? <>
+              <Tag color="success">{t("skills.validated")}</Tag>
               {!row.item.unchanged && <Collapse className="skill-diff-panel" ghost items={[{ key: row.key,
-                label: `新增 ${row.item.diff.added.length} · 修改 ${row.item.diff.changed.length} · 删除 ${row.item.diff.removed.length}`, children: <Diff diff={row.item.diff}/> }]}
+                label: t("skills.addedModifiedDeleted", { value: row.item.diff.added.length, value2: row.item.diff.changed.length, value3: row.item.diff.removed.length }), children: <Diff diff={row.item.diff}/> }]}
                 defaultActiveKey={rows.length === 1 && !!row.item.existing ? [row.key] : []}/>}
-            </> : <><Tag color="error">校验失败</Tag><div className="skill-break">{row.error}</div><small className="ms-cell-note">修正源文件后重新上传。</small></> },
+            </> : <><Tag color="error">{t("skills.validationFailed")}</Tag><div className="skill-break">{row.error}</div><small className="ms-cell-note">{t("skills.fixTheSourceFilesAndUpload")}</small></> },
           ]}/>
-        {save.isError && <Button disabled={busy} onClick={() => inspect.mutate({ files: source, names: retryNames })}>重新检查差异</Button>}
+        {save.isError && <Button disabled={busy} onClick={() => inspect.mutate({ files: source, names: retryNames })}>{t("skills.recheckChanges")}</Button>}
       </>}
     </Space>
   </WorkDrawer>;

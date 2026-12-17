@@ -1,3 +1,4 @@
+import { currentLanguage, errorMessage, translate, translatedText, useT } from "@mothership/ui/i18n";
 import { usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Descriptions, Dropdown, Grid, Select, Space, Table, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -17,35 +18,36 @@ type VersionRow = { id: string; version?: Version };
 
 /** Runtime state is independent of the release pointer and of candidate test results. */
 export function runtimeLabel(state?: McpTestReport["state"] | null, sessions = 0) {
-  if (state === "running") return <Tag color="processing">正在诊断</Tag>;
-  if (sessions) return <Tag color="success">运行中 · {sessions} 个会话</Tag>;
-  if (state === "failed") return <Tag color="error">连接异常</Tag>;
-  if (state === "passed") return <Tag color="success">最近连接正常</Tag>;
-  return <Tag>按需启动 · 无会话</Tag>;
+  if (state === "running") return <Tag color="processing">{translate("mcp.runningDiagnostics")}</Tag>;
+  if (sessions) return <Tag color="success">{translate("mcp.running")} {sessions} {translate("mcp.sessions")}</Tag>;
+  if (state === "failed") return <Tag color="error">{translate("common.connectionError")}</Tag>;
+  if (state === "passed") return <Tag color="success">{translate("mcp.lastConnectionSuccessful")}</Tag>;
+  return <Tag>{translate("mcp.onDemandNoSessions")}</Tag>;
 }
 
 function Runtime({ version, current, report, sessions, busy, onCheck, onStop, picker }: {
   version: Version; current: boolean; report?: McpTestReport | null; sessions?: number; busy: boolean;
   onCheck: () => void; onStop: () => void; picker: React.ReactNode;
 }) {
+  const t = useT();
   const permissions = usePermissions();
   const stdio = version.definition.transport === "stdio";
   return <div className="ms-mcp-stack">
-    <Alert type="info" showIcon title="运行会话按组织、工作台和 MCP 版本隔离。每个 stdio 会话使用独立的平台工具沙盒。"/>
-    <Space wrap>{picker}{permissions["mcp.test"] && <Button onClick={onCheck} loading={busy} disabled={version.definition.transport === "unconfigured"}>{stdio ? "启动诊断 / 重新连接" : "检查连接"}</Button>}
-      {permissions["mcp.enable"] && <Button disabled={!sessions} onClick={onStop}>结束此版本运行会话</Button>}</Space>
-    <div className="ms-resource-summary"><div>发布<strong>{version.withdrawnAt ? "已撤回" : current ? "当前发布" : "历史版本"} v{version.number}</strong></div>
-      <div>运行<strong>{runtimeLabel(busy ? "running" : report?.state, sessions)}</strong></div><div>当前会话<strong>{sessions ?? "—"}</strong></div></div>
+    <Alert type="info" showIcon title={t("mcp.sessionsAreIsolatedByOrganizationWorkspace")}/>
+    <Space wrap>{picker}{permissions["mcp.test"] && <Button onClick={onCheck} loading={busy} disabled={version.definition.transport === "unconfigured"}>{stdio ? t("mcp.runDiagnosticsReconnect") : t("common.checkConnection")}</Button>}
+      {permissions["mcp.enable"] && <Button disabled={!sessions} onClick={onStop}>{t("mcp.endSessionsForThisVersion")}</Button>}</Space>
+    <div className="ms-resource-summary"><div>{t("common.publish2")}<strong>{version.withdrawnAt ? t("common.withdrawn") : current ? t("common.currentRelease") : t("common.versionHistory")} v{version.number}</strong></div>
+      <div>{t("mcp.runtime2")}<strong>{runtimeLabel(busy ? "running" : report?.state, sessions)}</strong></div><div>{t("mcp.currentSessions")}<strong>{sessions ?? "—"}</strong></div></div>
     <Descriptions column={1} items={[
-      { key: "check", label: "最近检查", children: report ? new Date(report.updatedAt).toLocaleString() : "尚未检查" },
-      { key: "scope", label: "隔离边界", children: "无需挂载成员 DSH 工作目录，诊断实例使用完毕后回收。" },
-      { key: "retry", label: "重试状态", children: `${report?.retries ?? 0} 次诊断重试；不会自动重放业务工具调用。` },
-      ...(stdio ? [{ key: "exit", label: "最近退出码", children: report?.process?.exitCode ?? "尚未收到退出码" }] : []),
-      { key: "stop", label: "停止影响", children: "结束所选版本的现有会话。仍获授权的新请求可以重新连接。" },
+      { key: "check", label: t("mcp.lastCheck"), children: report ? new Date(report.updatedAt).toLocaleString(currentLanguage()) : t("mcp.unchecked") },
+      { key: "scope", label: t("mcp.isolation"), children: t("mcp.diagnosticInstancesRunWithoutMountingMember") },
+      { key: "retry", label: t("mcp.retryStatus"), children: t("mcp.diagnosticRetriesToolCallsAreNever", { value: report?.retries ?? 0 }) },
+      ...(stdio ? [{ key: "exit", label: t("mcp.lastExitCode"), children: report?.process?.exitCode ?? t("mcp.noExitCodeYet") }] : []),
+      { key: "stop", label: t("mcp.impactOfStopping"), children: t("mcp.endExistingSessionsForThisVersion") },
     ]}/>
     {report && <TestStages result={report} running={busy}/>}
-    {stdio && <section><Typography.Title level={5}>诊断记录 / 脱敏 stderr</Typography.Title>
-      <pre className="ms-mcp-wrap">{report?.process?.stderr.join("\n") || "暂无进程错误记录。"}</pre></section>}
+    {stdio && <section><Typography.Title level={5}>{t("mcp.diagnosticsRedactedStderr")}</Typography.Title>
+      <pre className="ms-mcp-wrap">{report?.process?.stderr.join("\n") || t("mcp.noProcessErrorsRecorded")}</pre></section>}
   </div>;
 }
 
@@ -53,6 +55,7 @@ function Runtime({ version, current, report, sessions, busy, onCheck, onStop, pi
 export function McpDetail({ api, entry, previewDraft, generation, close, edit, grant, open = true }: { api: Api; entry: McpEntry; previewDraft: boolean; generation: number;
   open?: boolean; close: () => void; edit: () => void; grant: () => void;
 }) {
+  const t = useT();
   const permissions = usePermissions();
   const client = useQueryClient();
   const screens = Grid.useBreakpoint();
@@ -66,7 +69,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
   const draft = choice === "draft" && entry.draft || (!current && entry.draft) || undefined;
   const version = draft ? undefined : entry.versions.find(item => item.id === choice) ?? current;
   const config = draft?.definition ?? version?.definition;
-  const versionName = draft ? "候选草稿" : version ? `${current?.id === version.id ? "当前发布" : "历史版本"} v${version.number}` : "未发布";
+  const versionName = draft ? t("mcp.candidateDraft") : version ? `${current?.id === version.id ? t("common.currentRelease") : t("common.versionHistory")} v${version.number}` : t("common.unpublished");
   const candidate = useQuery({ queryKey: [path, entry.id, "candidate", entry.draft?.revision], enabled: !!entry.draft,
     queryFn: () => api<McpTestReport | null>(resource + "/test"), refetchInterval: q => q.state.data?.state === "running" ? 1000 : false });
   const candidateResult = entry.draft && candidate.data?.revision === entry.draft.revision ? candidate.data : null;
@@ -95,77 +98,77 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
     if (!version) { edit(); return; }
     setTab("runtime"); check.mutate(version.id);
   };
-  const refView = refs.error ? <Alert type="error" title={refs.error.message}/> :
-    refs.data ? <ResourceReferenceList api={api} references={refs.data}/> : <Typography.Text>正在读取引用…</Typography.Text>;
-  const options = [...(entry.draft ? [{ value: "draft", label: "候选草稿" }] : []),
-    ...entry.versions.map(item => ({ value: item.id, label: `v${item.number} · ${item.withdrawnAt ? "已撤回" : item.id === current?.id ? "当前发布" : "历史版本"}` }))];
-  const picker = <Select aria-label="选择预览版本" value={draft ? "draft" : version?.id} options={options} onChange={select} style={{ minWidth: 160 }}/>;
+  const refView = refs.error ? <Alert type="error" title={errorMessage(refs.error)}/> :
+    refs.data ? <ResourceReferenceList api={api} references={refs.data}/> : <Typography.Text>{t("common.loadingReferences")}</Typography.Text>;
+  const options = [...(entry.draft ? [{ value: "draft", label: t("mcp.candidateDraft") }] : []),
+    ...entry.versions.map(item => ({ value: item.id, label: `v${item.number} · ${item.withdrawnAt ? t("common.withdrawn") : item.id === current?.id ? t("common.currentRelease") : t("common.versionHistory")}` }))];
+  const picker = <Select aria-label={t("mcp.selectPreviewVersion")} value={draft ? "draft" : version?.id} options={options} onChange={select} style={{ minWidth: 160 }}/>;
   const busy = (check.isPending && check.variables === version?.id) || diagnostic.data?.state === "running";
   const versions: VersionRow[] = [...entry.draft ? [{ id: "draft" }] : [], ...entry.versions.map(version => ({ id: version.id, version }))];
-  const checks = passed ? `候选修订 ${entry.draft?.revision} 已通过握手和工具发现，发现 ${candidateResult.tools.length} 个工具。` : "请先在配置弹窗测试当前候选。";
+  const checks = passed ? t("mcp.revisionPassedHandshakeAndDiscoveryTools", { revision: entry.draft?.revision, value: candidateResult.tools.length }) : t("mcp.testTheCurrentCandidateInSettings");
   return <SystemResourceDrawer open={open && !history && !toolOpen} title={draft?.name ?? version?.name ?? entry.name} subtitle={(config && "description" in config && config.description) || entry.key}
-    status={<Space wrap><Tag color={draft ? "warning" : version?.withdrawnAt ? "error" : "success"}>{versionName}{version?.withdrawnAt ? " · 已撤回" : ""}</Tag>
-      {!entry.enabled && <Tag>已停用</Tag>}</Space>}
-    actions={<Space wrap>{permissions["mcp.write"] && <Button onClick={edit}>编辑配置</Button>}{permissions["mcp.test"] && <Button loading={busy} disabled={version?.definition.transport === "unconfigured"} onClick={checkVersion}>检查连接</Button>}
-      <Dropdown trigger={["click"]} menu={{ items: [...(permissions["mcp.enable"] ? [{ key: "toggle", label: entry.enabled ? "停用资源" : "启用资源" }] : []), ...(permissions["mcp.write"] ? [{ key: "delete", label: "删除 MCP", danger: true }] : []), { key: "history", label: "操作记录" }], onClick: ({ key }) => {
+    status={<Space wrap><Tag color={draft ? "warning" : version?.withdrawnAt ? "error" : "success"}>{versionName}{version?.withdrawnAt ? t("mcp.withdrawn") : ""}</Tag>
+      {!entry.enabled && <Tag>{t("common.disabled")}</Tag>}</Space>}
+    actions={<Space wrap>{permissions["mcp.write"] && <Button onClick={edit}>{t("common.editSettings")}</Button>}{permissions["mcp.test"] && <Button loading={busy} disabled={version?.definition.transport === "unconfigured"} onClick={checkVersion}>{t("common.checkConnection")}</Button>}
+      <Dropdown trigger={["click"]} menu={{ items: [...(permissions["mcp.enable"] ? [{ key: "toggle", label: entry.enabled ? t("common.disableResource") : t("common.enableResource") }] : []), ...(permissions["mcp.write"] ? [{ key: "delete", label: t("mcp.deleteMcp2"), danger: true }] : []), { key: "history", label: t("common.activityLog") }], onClick: ({ key }) => {
         if (key === "history") setHistory(true);
         else if (key === "delete" || key === "toggle") ask(mcpLifecycleConfirmation(entry, key));
-      } }}><Button>更多</Button></Dropdown></Space>} onClose={close}>
+      } }}><Button>{t("common.more")}</Button></Dropdown></Space>} onClose={close}>
     <Tabs activeKey={tab} onChange={setTab} items={[
-      { key: "config", label: "连接配置", children: <div className="ms-mcp-stack">{picker}
-        {entry.draft && <Alert type={draft ? "warning" : "info"} showIcon title={draft ? `正在查看候选草稿，线上为${current ? " v" + current.number : "尚未发布"}。` : "另有待发布候选，当前展示已发布连接。"}
-          action={<Button type="link" disabled={!!draft && !current} onClick={() => select(draft ? current?.id : "draft")}>{draft ? "查看当前发布" : "查看草稿"}</Button>}/>}
-        {credentials.data?.state === "unavailable" && <Alert type="error" showIcon title="此版本的私密配置已撤销或不可用。复制后需重新填写，恢复版本不会恢复密钥。"/>}
-        {credentials.data?.state === "replaced" && <Alert type="warning" showIcon title="此版本的部分敏感值已在当前发布中更换或移除。复制时需要重新填写，原测试只保留为历史记录。"/>}
-        {config && <ConnectionDetails config={config}/>}<section><Typography.Title level={5}>最近测试</Typography.Title>
-          {draft ? candidateResult ? <TestStages result={candidateResult}/> : <Tag color="warning">候选未测试</Tag> :
-            version?.definition.transport === "unconfigured" ? <Tag>历史版本未记录测试结果</Tag> : <Tag color="success">发布时连接、初始化与工具发现通过</Tag>}
-          <p>连接检查只进行握手和工具发现。已发布版本可在「运行与诊断」查看最近的连接结果。</p></section></div> },
-      { key: "tools", label: `工具 · ${tools.length}`, children: <ToolList tools={tools} onOpenChange={setToolOpen}/> },
-      { key: "runtime", label: "运行与诊断", children: version ? <div className="ms-mcp-stack">
+      { key: "config", label: t("mcp.connectionSettings"), children: <div className="ms-mcp-stack">{picker}
+        {entry.draft && <Alert type={draft ? "warning" : "info"} showIcon title={draft ? t("mcp.previewingTheCandidateLiveVersion", { value: current ? " v" + current.number : t("common.notYetPublished") }) : t("mcp.showingThePublishedConnectionAnotherCandidate")}
+          action={<Button type="link" disabled={!!draft && !current} onClick={() => select(draft ? current?.id : "draft")}>{draft ? t("common.viewCurrentRelease") : t("common.viewDraft")}</Button>}/>}
+        {credentials.data?.state === "unavailable" && <Alert type="error" showIcon title={t("mcp.secretsForThisVersionAreRevoked")}/>}
+        {credentials.data?.state === "replaced" && <Alert type="warning" showIcon title={t("mcp.someSecretsWereReplacedOrRemoved")}/>}
+        {config && <ConnectionDetails config={config}/>}<section><Typography.Title level={5}>{t("common.lastTest")}</Typography.Title>
+          {draft ? candidateResult ? <TestStages result={candidateResult}/> : <Tag color="warning">{t("mcp.candidateUntested")}</Tag> :
+            version?.definition.transport === "unconfigured" ? <Tag>{t("mcp.noRecordedTestForThisVersion")}</Tag> : <Tag color="success">{t("mcp.connectionInitializationAndDiscoveryPassedAt")}</Tag>}
+          <p>{t("mcp.checksCoverHandshakeAndDiscoveryOnly")}</p></section></div> },
+      { key: "tools", label: t("mcp.tools", { value: tools.length }), children: <ToolList tools={tools} onOpenChange={setToolOpen}/> },
+      { key: "runtime", label: t("mcp.runtimeAndDiagnostics"), children: version ? <div className="ms-mcp-stack">
         {(diagnostic.error ?? sessions.error ?? (check.variables === version.id ? check.error : null)) && <Alert type="error"
-          title={(diagnostic.error ?? sessions.error ?? check.error)?.message}/>}
+          title={errorMessage(diagnostic.error ?? sessions.error ?? check.error)}/>}
         <Runtime version={version} current={version.id === current?.id} report={diagnostic.data} sessions={sessions.data?.sessions} busy={busy}
-          picker={picker} onCheck={checkVersion} onStop={() => ask({ title: `结束运行会话 · v${version.number}`, stop: version.id,
-            text: `将结束 v${version.number} 的现有运行会话（当前 ${sessions.data?.sessions ?? 0} 个）。正在使用的任务可能中断，仍获授权的新请求可以重新连接。`,
+          picker={picker} onCheck={checkVersion} onStop={() => ask({ title: translatedText("mcp.endSessionsV", { number: version.number }), stop: version.id,
+            text: translatedText("mcp.endAllSessionsForVActive", { number: version.number, value: sessions.data?.sessions ?? 0 }),
             url: versionPath + "/sessions", method: "DELETE" })}/></div> :
-          <div className="ms-mcp-stack">{picker}<Alert type="info" title="候选草稿使用配置弹窗中的测试，不参与发布版本运行统计。"/></div> },
-      { key: "versions", label: "版本与草稿", children: <div className="ms-mcp-stack">
-        <Alert type="info" showIcon title="查看版本不会切换线上连接。复制的候选需重新测试并发布。"/>
+          <div className="ms-mcp-stack">{picker}<Alert type="info" title={t("mcp.testCandidatesInSettingsPublishedRuntime")}/></div> },
+      { key: "versions", label: t("common.versionsAndDrafts"), children: <div className="ms-mcp-stack">
+        <Alert type="info" showIcon title={t("mcp.viewingVersionsKeepsTheLiveConnection")}/>
         <Table<VersionRow> rowKey="id" pagination={false} dataSource={versions} scroll={{ x: 850 }} columns={[
-          { title: "版本 / 状态", width: 115, render: (_, row) => row.version ? <div>v{row.version.number}<div><Tag>{row.version.withdrawnAt ? "已撤回" : row.id === current?.id ? "当前发布" : "历史版本"}</Tag></div></div> : <Tag color="warning">待发布草稿</Tag> },
-          { title: "内容摘要", width: 140, render: (_, row) => row.version ? `${row.version.definition.transport.toUpperCase()} · ${row.version.definition.tools.length} 个工具` : <>{entry.draft?.definition.transport.toUpperCase()} · {passed ? "测试通过" : "待测试"}</> },
-          { title: "更新说明", width: 145, render: (_, row) => row.version?.notes || "—" },
-          { title: "引用 / 发布时间", width: 142, render: (_, row) => row.version ? <div>
-            {refs.data && <Typography.Text type="secondary">{refs.data.filter(ref => ref.dependencyVersionIds?.includes(row.id)).length} 个固定引用</Typography.Text>}
-            <TableDateTime value={row.version.publishedAt}/></div> : "尚未发布" },
-          { title: "操作", width: screens.sm ? 220 : 116, fixed: "right", render: (_, row) => <Space wrap size={8}>
-            <Button type="link" onClick={() => { select(row.id); setTab("config"); }}>查看内容</Button>
+          { title: t("common.versionStatus"), width: 115, render: (_, row) => row.version ? <div>v{row.version.number}<div><Tag>{row.version.withdrawnAt ? t("common.withdrawn") : row.id === current?.id ? t("common.currentRelease") : t("common.versionHistory")}</Tag></div></div> : <Tag color="warning">{t("common.pendingDraft")}</Tag> },
+          { title: t("common.summary"), width: 140, render: (_, row) => row.version ? t("mcp.toolCount", { value: row.version.definition.transport.toUpperCase(), count: row.version.definition.tools.length }) : <>{entry.draft?.definition.transport.toUpperCase()} · {passed ? t("mcp.testPassed") : t("mcp.awaitingTest")}</> },
+          { title: t("common.releaseNotes"), width: 145, render: (_, row) => row.version?.notes || "—" },
+          { title: t("common.referencesPublished"), width: 142, render: (_, row) => row.version ? <div>
+            {refs.data && <Typography.Text type="secondary">{refs.data.filter(ref => ref.dependencyVersionIds?.includes(row.id)).length} {t("mcp.pinnedReferences")}</Typography.Text>}
+            <TableDateTime value={row.version.publishedAt}/></div> : t("common.notYetPublished") },
+          { title: t("common.actions"), width: screens.sm ? 220 : 116, fixed: "right", render: (_, row) => <Space wrap size={8}>
+            <Button type="link" onClick={() => { select(row.id); setTab("config"); }}>{t("common.viewContent")}</Button>
             {row.version ? <>{permissions["mcp.write"] && <Button type="link" disabled={!!row.version.withdrawnAt || row.version.definition.transport === "unconfigured"} onClick={() => ask({
-              title: `复制 v${row.version!.number} 为草稿`, text: "复制后必须重新测试。已更换或移除的历史私密值需要重新填写。", copy: true,
-              url: resource + "/versions/" + row.id + "/copy-draft", method: "POST" })}>复制为草稿</Button>}
+              title: translatedText("mcp.copyVToDraft", { number: row.version!.number }), text: translatedText("mcp.retestAfterCopyingReEnterAny"), copy: true,
+              url: resource + "/versions/" + row.id + "/copy-draft", method: "POST" })}>{t("common.copyToDraft")}</Button>}
               {permissions["mcp.publish"] && <Button type="link" danger={!row.version.withdrawnAt} onClick={() => { const restored = !!row.version!.withdrawnAt;
-                ask({ title: (restored ? "恢复" : "撤回") + " v" + row.version!.number, text: restored ? "恢复此版本的可用性，不切换当前发布或更换凭据。" : "成员将无法继续使用此版本。",
+                ask({ title: <>{translatedText(restored ? "common.restore" : "common.withdraw")} v{row.version!.number}</>, text: restored ? translatedText("mcp.restoreAvailabilityWhileKeepingTheCurrent") : translatedText("mcp.membersWillLoseAccessToThis"),
                   proposal: restored ? undefined : { withdrawnVersionId: row.id }, url: resource + "/versions/" + row.id + (restored ? "/restore" : ""), method: restored ? "POST" : "DELETE" }); }}>
-                {row.version.withdrawnAt ? "恢复版本" : "撤回版本"}</Button>}</> : <>
-              {permissions["mcp.publish"] && <Button type="link" onClick={() => ask({ title: "检查并发布 MCP", publish: true, text: "确认候选修订、使用授权和发布影响。", url: resource + "/publish", method: "POST" })}>检查并发布</Button>}
-              {permissions["mcp.write"] && <Button type="link" danger onClick={() => ask({ title: entry.versions.length ? "丢弃草稿" : "删除未发布资源", remove: true,
+                {row.version.withdrawnAt ? t("common.restoreVersion") : t("common.withdrawVersion")}</Button>}</> : <>
+              {permissions["mcp.publish"] && <Button type="link" onClick={() => ask({ title: translatedText("mcp.checkAndPublishMcp"), publish: true, text: translatedText("mcp.verifyCandidateRevisionGrantsAndRelease"), url: resource + "/publish", method: "POST" })}>{t("common.checkAndPublish")}</Button>}
+              {permissions["mcp.write"] && <Button type="link" danger onClick={() => ask({ title: entry.versions.length ? translatedText("common.discardDraft") : translatedText("common.deleteUnpublishedResource"), remove: true,
                 deleteResource: !entry.versions.length,
-                text: entry.versions.length ? "丢弃本次候选配置，保留发布版本。" : "删除此资源、候选配置及服务凭据，并结束连接测试；此操作无法恢复。",
+                text: entry.versions.length ? translatedText("mcp.discardThisCandidateAndKeepPublished") : translatedText("mcp.permanentlyDeleteThisResourceCandidateAnd"),
                 url: resource + (entry.versions.length ? "/draft" : ""), method: "DELETE" })}>
-                {entry.versions.length ? "丢弃草稿" : "删除未发布资源"}</Button>}</>}</Space> },
-        ]}/><Typography.Title level={5}>版本引用</Typography.Title>{refView}</div> },
-      { key: "access", label: "授权与引用", children: <div className="ms-mcp-stack"><Descriptions column={1} items={[
-        { key: "scope", label: "使用授权", children: <Space wrap><OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/>{permissions["mcp.grant"] && <Button type="link" onClick={grant}>修改授权</Button>}</Space> },
-        { key: "policy", label: "默认规则", children: "新资源默认无授权。全部组织包含以后新增的启用组织。" },
-        { key: "state", label: "资源状态", children: <Tag color={entry.enabled ? "success" : "default"}>{entry.enabled ? "已启用" : "已停用"}</Tag> },
-        { key: "impact", label: "撤权影响", children: "收窄授权前会列出受影响的组织、用户和受影响的固定引用。" },
-      ]}/><Typography.Title level={5}>当前引用{refs.data ? " · " + refs.data.length : ""}</Typography.Title>{refView}</div> },
+                {entry.versions.length ? t("common.discardDraft") : t("common.deleteUnpublishedResource")}</Button>}</>}</Space> },
+        ]}/><Typography.Title level={5}>{t("mcp.versionReferences")}</Typography.Title>{refView}</div> },
+      { key: "access", label: t("common.accessAndReferences"), children: <div className="ms-mcp-stack"><Descriptions column={1} items={[
+        { key: "scope", label: t("common.access"), children: <Space wrap><OrganizationScope api={api} organizationIds={entry.organizationIds} userIds={entry.userIds}/>{permissions["mcp.grant"] && <Button type="link" onClick={grant}>{t("common.editAccess")}</Button>}</Space> },
+        { key: "policy", label: t("common.defaultRules"), children: t("common.newResourcesStartWithNoGrants") },
+        { key: "state", label: t("common.resourceStatus"), children: <Tag color={entry.enabled ? "success" : "default"}>{entry.enabled ? t("common.enabled") : t("common.disabled")}</Tag> },
+        { key: "impact", label: t("common.revocationImpact"), children: t("mcp.reviewAffectedOrganizationsUsersAndPinned") },
+      ]}/><Typography.Title level={5}>{t("common.currentReferences")}{refs.data ? " · " + refs.data.length : ""}</Typography.Title>{refView}</div> },
     ]}/>
     {action && <McpActionDialog api={api} entry={entry} action={action}
       publication={{ notes, setNotes, checks, canPublish: passed, edit: () => { confirm(undefined); edit(); } }}
       working={change.isPending} error={change.error} onConfirm={() => change.mutate(action)} onClose={() => confirm(undefined)}/>}
-    <WorkDrawer open={history} title="操作记录" onClose={() => setHistory(false)} footer={<Button onClick={() => setHistory(false)}>关闭</Button>}>
+    <WorkDrawer open={history} title={t("common.activityLog")} onClose={() => setHistory(false)} footer={<Button onClick={() => setHistory(false)}>{t("common.close")}</Button>}>
       {history && <ResourceHistory api={api} path={path} resourceId={entry.id}/>}</WorkDrawer>
   </SystemResourceDrawer>;
 }

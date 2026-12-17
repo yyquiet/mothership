@@ -1,4 +1,5 @@
-import { createElement as h, useCallback, useLayoutEffect, useState } from "react";
+import { msg, displayLocale, subscribeLocale } from "../../locale.mjs";
+import { useSyncExternalStore, createElement as h, useCallback, useLayoutEffect, useState } from "react";
 import { isPluginUpgrade } from "@mothership/plugins/version";
 import { ResourceIcon } from "../../resources/view.mjs";
 import { Button, Dialog, Empty, Feedback, installationStatus, pluginDate, reasonLabel, runtimeStatus, useMarketView } from "../view.mjs";
@@ -8,25 +9,25 @@ import { InstallConfirm, installedVersion } from "./confirm.mjs";
 /** Enterprise receipts identify managed ownership; only the native inventory decides package presence. */
 function localInstallation(row, inventory, listing, report, observationStatus) {
   if (inventory?.status !== "ready" || inventory.data?.listing !== listing)
-    return { badge: "状态待确认", label: inventory?.status === "error" ? "暂时无法读取本地安装状态，请刷新重试。" : "正在读取本地安装状态…" };
+    return { badge: msg("statusUnconfirmed2"), label: inventory?.status === "error" ? msg("couldNotReadLocalInstallationStatusRefresh") : msg("loadingLocalInstallationStatus") };
   const local = inventory.data.items.find(pkg => pkg.packageName === row.packageName);
-  if (!local) return { badge: "未安装", label: "未安装", canInstall: !report?.resumable };
+  if (!local) return { badge: msg("notInstalled"), label: msg("notInstalled"), canInstall: !report?.resumable };
   const managed = local.nativeIdentity && report?.nativeIdentity === local.nativeIdentity && installedVersion(report) &&
     report.packageName === local.packageName && report.packageVersion === local.packageVersion ? report : null;
   const update = managed && managed.versionId !== row.versionId && isPluginUpgrade(local.packageVersion, row.packageVersion) &&
     !managed.resumable && managed.observed !== "restart-required";
-  let hint = local.runningVia?.length ? "组件使用方：" + local.runningVia.join("、") : null;
-  if (managed?.ownership === "reconfirm") hint = "企业安装记录已变化，升级时需重新确认。";
+  let hint = local.runningVia?.length ? msg("usedBy") + local.runningVia.join(displayLocale().startsWith("zh") ? "、" : ", ") : null;
+  if (managed?.ownership === "reconfirm") hint = msg("enterpriseRecordChanged");
   else if (!managed && !hint) {
-    if (observationStatus === "loading") hint = "正在核对企业安装记录…";
-    else if (observationStatus === "error" || observationStatus === "unavailable") hint = "暂时无法核对企业安装记录，请刷新重试。";
-    else hint = "请在“已安装”中管理此插件。";
+    if (observationStatus === "loading") hint = msg("checkingEnterpriseRecord");
+    else if (observationStatus === "error" || observationStatus === "unavailable") hint = msg("enterpriseRecordUnavailable");
+    else hint = msg("manageThisPluginUnderInstalled");
   }
   const status = managed ? installationStatus({ ...managed, ...local, nativeEnabled: local.enabled,
     observed: managed.observed === "restart-required" ? "restart-required" : local.observed }) : runtimeStatus(local);
   return {
-    badge: update ? "有新版本" : "已安装",
-    label: "本地 " + (local.packageVersion ? "v" + local.packageVersion : "版本待确认") + " · " + status,
+    badge: update ? msg("upgradeAvailable") : msg("installed"),
+    label: msg("local") + (local.packageVersion ? "v" + local.packageVersion : msg("versionUnconfirmed")) + " · " + status,
     managed,
     canInstall: !!update,
     hint,
@@ -72,14 +73,14 @@ function Detail({ api, state, snapshot, item, selected, setSelected, position, l
         h(
           Button,
           { primary: true, onClick: () => setConfirm({ row: exact, installed }) },
-          (installedVersion(installed) ? "升级到" : "安装") + " v" + exact.packageVersion,
+          (installedVersion(installed) ? msg("updateTo") : msg("install")) + " v" + exact.packageVersion,
         ),
     },
     h("p", { className: "mp-package" }, item.packageName),
-    h("p", null, "本地安装 · ", local.label),
+    h("p", null, msg("localInstallation"), local.label),
     local.hint && h("p", null, local.hint),
-    h("p", null, "使用范围 · 当前工作台组织"),
-    h("h3", null, "版本记录"),
+    h("p", null, msg("scopeCurrentWorkspaceOrganization")),
+    h("h3", null, msg("versionHistory")),
     history?.status !== "ready"
       ? h(Feedback, { result: history, retry: readHistory })
       : h(
@@ -94,8 +95,8 @@ function Detail({ api, state, snapshot, item, selected, setSelected, position, l
                 { onClick: () => setSelected(version.versionId), "aria-pressed": selected === version.versionId },
                 "v" + version.packageVersion,
               ),
-              h("span", null, version.current ? "当前发布 · " : "", reasonLabel[version.reason]),
-              h("p", null, version.notes || "无更新说明"),
+              h("span", null, version.current ? msg("currentRelease2") : "", reasonLabel[version.reason]),
+              h("p", null, version.notes || msg("noReleaseNotes")),
             ),
           ),
         ),
@@ -106,10 +107,10 @@ function Detail({ api, state, snapshot, item, selected, setSelected, position, l
           ? h(
               "section",
               null,
-              h("h3", null, "版本详情"),
+              h("h3", null, msg("versionDetails")),
               h("p", null, exact.definition.description),
-              h("p", null, "兼容 DSH · ", exact.definition.dshRange),
-              h("p", null, "发布时间 · ", pluginDate(exact.publishedAt)),
+              h("p", null, msg("compatibleDSH"), exact.definition.dshRange),
+              h("p", null, msg("published2"), pluginDate(exact.publishedAt)),
             )
           : h(Feedback, { result: snapshot.detail, retry: () => load(selectedMeta) })),
     confirm &&
@@ -129,6 +130,7 @@ function Detail({ api, state, snapshot, item, selected, setSelected, position, l
 
 /** The enterprise tab matches catalog roots against native packages; component presence never implies Bundle presence. */
 export function Catalog({ api, connection, actions }) {
+  useSyncExternalStore(subscribeLocale, displayLocale);
   const load = useCallback(
     async (signal) => {
       return { rows: await api.catalog(signal), receipts: [] };
@@ -232,14 +234,14 @@ export function Catalog({ api, connection, actions }) {
         h(ResourceIcon, { name: "search", size: 16 }),
         h("input", {
           type: "search",
-          "aria-label": "搜索企业插件",
-          placeholder: "搜索企业插件",
+          "aria-label": msg("searchEnterprisePlugins"),
+          placeholder: msg("searchEnterprisePlugins"),
           value: search,
           onChange: (event) => setSearch(event.target.value),
         }),
       ),
-      h("span", null, rows.length, " 个可用插件"),
-      h(Button, { onClick: refresh }, "刷新"),
+      h("span", null, rows.length, msg(rows.length === 1 ? "oneAvailablePlugin" : "availablePlugins")),
+      h(Button, { onClick: refresh }, msg("refresh")),
     ),
     h(
       "div",
@@ -255,12 +257,12 @@ export function Catalog({ api, connection, actions }) {
             { className: "mp-heading" },
             h("span", { className: "mp-icon" }, h(ResourceIcon, { name: "layers", size: 25 })),
             h("div", null, h("h3", null, row.name), h("div", { className: "mp-package" }, row.packageName)),
-            h("span", { className: "mp-tag" + (installation.badge === "有新版本" ? " mp-tag-warning" : installation.badge === "已安装" ? " mp-tag-success" : "") }, installation.badge),
+            h("span", { className: "mp-tag" + (installation.badge === msg("upgradeAvailable") ? " mp-tag-warning" : installation.badge === msg("installed") ? " mp-tag-success" : "") }, installation.badge),
           ),
           h("p", { className: "mp-description" }, row.definition.description),
-          h("div", { className: "mp-meta" }, h("span", null, "v", row.packageVersion), h("span", null, "兼容 DSH ", row.definition.dshRange)),
+          h("div", { className: "mp-meta" }, h("span", null, "v", row.packageVersion), h("span", null, msg("compatibleDSH2"), row.definition.dshRange)),
           h("p", { className: "mp-receipt" }, pending
-            ? pending.resumeAction === "install" ? "上次安装未完成" : "上次更新未完成"
+            ? pending.resumeAction === "install" ? msg("incompleteInstall") : msg("incompleteUpdate")
             : installation.label),
           installation.hint && h("p", { className: "mp-receipt" }, installation.hint),
           h(
@@ -269,17 +271,17 @@ export function Catalog({ api, connection, actions }) {
             h(Button, { link: true, onClick: () => {
               position.current = null;
               setSelection({ resourceId: row.resourceId, versionId: row.versionId, selected: row.versionId });
-            } }, "查看详情"),
+            } }, msg("viewDetails")),
             pending && actions?.Continue && h(actions.Continue, {
               key: pending.operationId, installation: pending, refresh,
-              label: pending.resumeAction === "install" ? "继续安装" : "继续更新",
+              label: pending.resumeAction === "install" ? msg("continueInstall") : msg("continueUpdate"),
             }),
             actions?.install &&
               installation.canInstall &&
               h(
                 Button,
                 { primary: true, onClick: () => setInstallTarget({ row, installed: installation.managed }) },
-                installation.managed ? "升级到 v" + row.packageVersion : "安装",
+                installation.managed ? msg("updateTo") + " v" + row.packageVersion : msg("install"),
               ),
           ),
         );
@@ -295,17 +297,17 @@ export function Catalog({ api, connection, actions }) {
             null,
             (result.data.rows.find((r) => r.resourceId === report.resourceId)?.name ??
               report.packageName ??
-              "企业插件") + (report.observed === "restart-required" ? " · 等待重启" : " · 上次操作待核对"),
+              msg("enterprisePlugins")) + (report.observed === "restart-required" ? msg("restartPending") : msg("lastOperationUnconfirmed")),
           ),
           report.policy === "denied" && !report.resumable
-            ? h("span", null, "请手动重启工作台以完成停用。")
+            ? h("span", null, msg("restartTheWorkspaceManuallyToFinishDisabling"))
             : h(actions.Continue, { installation: report, refresh }),
         ),
       ),
-    snapshot.versionUnavailable && h("p", { role: "status" }, "所选版本已下架或不可用，请刷新目录。"),
-    !rows.length && h(Empty, { title: search ? "没有匹配的插件" : "暂无可安装的企业插件" },
-      search ? "没有匹配的企业插件，换一个关键词试试。" : "当前工作台暂无可用企业插件。仅展示当前组织获授权、已上架且版本可用的插件。"),
-    h("p", { className: "mp-legend" }, "来自企业插件中心。安装与激活前会再次检查当前组织和版本权限。"),
+    snapshot.versionUnavailable && h("p", { role: "status" }, msg("versionUnlistedOrUnavailableRefreshTheCatalog")),
+    !rows.length && h(Empty, { title: search ? msg("noMatchingPlugins2") : msg("noEnterprisePluginsAvailable") },
+      search ? msg("noMatchingEnterprisePluginsTryAnotherKeyword") : msg("onlyAvailableVersionsOfListedPluginsAuthorized")),
+    h("p", { className: "mp-legend" }, msg("fromTheEnterprisePluginCenterOrganizationAnd")),
     installTarget &&
       h(InstallConfirm, {
         api,

@@ -1,3 +1,4 @@
+import { errorMessage, translatedText, useT } from "@mothership/ui/i18n";
 import { WorkDrawer } from "@mothership/ui";
 import { Alert, Form, Input } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -8,6 +9,7 @@ export function ChangeNameDrawer({ api, name, onClose }: {
   name: string;
   onClose: () => void;
 }) {
+  const t = useT();
   const client = useQueryClient();
   const change = useMutation({
     mutationFn: ({ name }: { name: string }) => api("/api/me", "PATCH", { name: name.trim() }),
@@ -20,15 +22,15 @@ export function ChangeNameDrawer({ api, name, onClose }: {
       onClose();
     },
   });
-  return <WorkDrawer open title="修改姓名" onClose={onClose} submitText="保存" submitting={change.isPending}
+  return <WorkDrawer open title={t("common.changeName")} onClose={onClose} submitText={t("common.save")} submitting={change.isPending}
     submitButtonProps={{ form: "change-name", htmlType: "submit" }} cancelButtonProps={{ disabled: change.isPending }}
     closable={!change.isPending} mask={{ closable: !change.isPending }} keyboard={!change.isPending}>
     <Form<{ name: string }> id="change-name" name="change-name" layout="vertical" initialValues={{ name }}
       disabled={change.isPending} onFinish={(values) => change.mutate(values)}>
-      <Form.Item name="name" label="姓名" rules={[{ required: true, whitespace: true, message: "请输入姓名" }]}>
+      <Form.Item name="name" label={t("identity.name")} rules={[{ required: true, whitespace: true, message: translatedText("identity.enterAName") }]}>
         <Input maxLength={120} autoComplete="name" autoFocus/>
       </Form.Item>
-      {change.error && <Alert type="error" role="alert" title="修改未成功" description={change.error.message}/>}
+      {change.error && <Alert type="error" role="alert" title={t("identity.updateFailed")} description={errorMessage(change.error)}/>}
     </Form>
   </WorkDrawer>;
 }

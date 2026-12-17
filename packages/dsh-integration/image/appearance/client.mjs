@@ -1,3 +1,5 @@
+import { syncWorkbenchLanguage } from "./language.mjs";
+import { installLocale, msg, displayLocale, subscribeLocale } from "../locale.mjs";
 import { createElement as h, useEffect, useState, useSyncExternalStore } from "react";
 import { brandMarkPaths, brandIcon, createBrandStore, defaultBrand } from "@mothership/ui/brand";
 import { nativeAppearance, bootMarker, packageId } from "./palette.mjs";
@@ -7,7 +9,7 @@ import { apiData } from "../api.mjs";
 import { AccountMenu, glyph } from "./account-menu.mjs";
 import { dshWorkbenchAppearancePath, dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchReconnectEvent, readWorkbenchContext, workbenchReconnectUrl } from "../../contracts.ts";
 
-export const inject = ["slots", "theme", "connection"];
+export const inject = ["locale", "configForms", "slots", "theme", "connection"];
 
 /** Uses the native sidebar geometry for both collapsed and expanded recovery actions. */
 function RecoveryAction({ recovery, wide, reconnect, hasTarget, name = defaultBrand.name }) {
@@ -20,18 +22,18 @@ function RecoveryAction({ recovery, wide, reconnect, hasTarget, name = defaultBr
     return () => window.removeEventListener("pageshow", restored);
   }, []);
   const targetKnown = hasTarget();
-  const action = targetKnown ? "重新连接工作台" : `返回 ${name} 控制台`;
+  const action = targetKnown ? msg("reconnectWorkspace") : msg("returnToTheConsole", { v0: name });
   const showReconnect = ["denied", "exhausted", "error"].includes(snapshot.status);
-  const message = { undefined: "正在连接工作台…", denied: "工作台访问已失效", exhausted: "自动重连失败", paused: "等待联网或返回页面", error: "工作台连接不可用" }[snapshot.status]
-    ?? (snapshot.status === "connecting" ? `正在重新连接${snapshot.attempt ? `（第 ${snapshot.attempt} 次）` : ""}…` : "");
+  const message = { undefined: msg("connectingToWorkspace"), denied: msg("workspaceAccessExpired"), exhausted: msg("reconnectionFailed"), paused: msg("waitingForAConnectionOrForYou"), error: msg("workspaceConnectionUnavailable") }[snapshot.status]
+    ?? (snapshot.status === "connecting" ? msg("reconnecting", { v0: snapshot.attempt ? msg("attempt", { v0: snapshot.attempt }) : "" }) : "");
   if (opening) return h("div", { className: "ms-dsh-recovery" },
-    h("span", { className: "ms-dsh-recovery-status", role: "status", "aria-label": "正在重新连接工作台" },
-      wide ? "正在重新连接…" : "…"));
+    h("span", { className: "ms-dsh-recovery-status", role: "status", "aria-label": msg("reconnectingToWorkspace") },
+      wide ? msg("reconnecting2") : "…"));
   return h("div", { className: "ms-dsh-recovery", hidden: !message },
     !showReconnect && wide && message && h("span", { className: "ms-dsh-recovery-status", role: "status" }, message),
     showReconnect && h("button", { type: "button", className: "ms-dsh-console-link", onClick: () => { setOpening(true); reconnect(); },
-      title: message ? `${message}，点击${action}` : action, "aria-label": action },
-      glyph("offline", "ms-dsh-offline-icon"), wide && (targetKnown ? "重新连接" : "返回控制台"), wide && glyph("arrow", "ms-dsh-end-icon")));
+      title: message ? msg("select", { v0: message, v1: action }) : action, "aria-label": action },
+      glyph("offline", "ms-dsh-offline-icon"), wide && (targetKnown ? msg("reconnect") : msg("returnToConsole")), wide && glyph("arrow", "ms-dsh-end-icon")));
 }
 
 /** Uses the shared vector while retaining DSH's requested mark geometry. */
@@ -43,6 +45,7 @@ function BrandMark({ size, className, logo }) {
 
 /** Decorates the original Web client; all native navigation and session behavior stay owned by DSH. */
 export function apply(ctx) {
+  installLocale(ctx, "mothership.appearance");
   const account = createWorkbenchAccount();
   const appearance = createBrandStore(async signal => {
     const response = await fetch(dshWorkbenchAppearancePath, { credentials: "same-origin", cache: "no-store", redirect: "error", signal });
@@ -57,6 +60,7 @@ export function apply(ctx) {
   }
   let recoveryProps;
   if (consoleUrl) {
+    if (ctx.configForms && ctx.locale) ctx.effect(() => syncWorkbenchLanguage(ctx, consoleUrl));
     let context = null;
     const hostLabel = location.hostname.split(".")[0];
     const target = value => {
@@ -108,10 +112,12 @@ export function apply(ctx) {
     };
     const stopTitle = appearance.subscribe(updateTitle);
     updateTitle();
-    const unsubscribe = account.subscribe(() => {
+    const updateAccount = () => {
       const identity = account.getSnapshot();
-      title.setName(identity && (identity.name || identity.email), identity?.workbench?.name);
-    });
+      title.setName(identity && (identity.name || identity.email), identity?.workbench?.source === "cloud" ? msg("cloudWorkspace") : identity?.workbench?.name);
+    };
+    const unsubscribe = account.subscribe(updateAccount);
+    const stopLanguage = subscribeLocale(updateAccount);
     const refresh = () => { if (document.visibilityState !== "hidden") void account.refresh(); };
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
@@ -121,6 +127,7 @@ export function apply(ctx) {
       document.removeEventListener("visibilitychange", refresh);
       unsubscribe();
       stopTitle();
+      stopLanguage();
       title.dispose();
       account.dispose();
     };
@@ -178,6 +185,7 @@ export function apply(ctx) {
 
   ctx.slots.inject("sidebar.footer.action", () => ctx.slots.register({ name: "sidebar.footer.action", id: packageId },
     ({ wide }) => {
+      useSyncExternalStore(subscribeLocale, displayLocale);
       const { name } = useBrand();
       return h("div", { className: "ms-dsh-footer" },
         recoveryProps && h(RecoveryAction, { ...recoveryProps, wide, name }), h(AccountMenu, { account, wide, consoleUrl, connection: ctx.connection.state }));

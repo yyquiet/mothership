@@ -1,5 +1,6 @@
+import { errorMessage, translate, useT } from "@mothership/ui/i18n";
 import { DependencyWarnings, useGrantCheck } from "@mothership/publications/web";
-import { pluginComponentCount } from "../components";
+import { pluginComponentCount } from "./localization";
 import { Alert, Descriptions, Modal, Space, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { useRef } from "react";
@@ -7,16 +8,33 @@ import { usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
 import { currentPluginVersion, pluginAdminApi, type PluginAvailabilityAction, type PluginEntry } from "./resource";
 
 const messages = {
-  enable: { title: "上架插件", confirm: "确认上架", impact: "保持当前使用授权。先前被平台停用的安装不会自动开启。" },
-  disable: { title: "停用插件", confirm: "确认停用", impact: "停止分发；工作台成功同步后停用受管安装，保留数据。" },
-  withdraw: { title: "下架版本", confirm: "确认下架", impact: "对应安装在成功同步后停用。下架当前版本不自动回退到旧版。" },
-  restore: { title: "恢复版本", confirm: "恢复版本", impact: "恢复版本不会自动切换当前发布，也不会自动启用工作台安装。" },
+  enable: {
+  get title() { return translate("plugins.listPlugin"); },
+  get confirm() { return translate("plugins.confirmListing"); },
+  get impact() { return translate("plugins.keepExistingGrantsPreviouslyDisabledInstallations"); }
+},
+  disable: {
+  get title() { return translate("plugins.disablePlugin"); },
+  get confirm() { return translate("common.confirmDisable"); },
+  get impact() { return translate("plugins.stopDistributionAndDisableManagedInstallations"); }
+},
+  withdraw: {
+  get title() { return translate("plugins.unlistVersion"); },
+  get confirm() { return translate("plugins.confirmUnlisting"); },
+  get impact() { return translate("plugins.matchingInstallationsAreDisabledOnThe"); }
+},
+  restore: {
+  get title() { return translate("common.restoreVersion"); },
+  get confirm() { return translate("common.restoreVersion"); },
+  get impact() { return translate("plugins.restoringKeepsTheCurrentReleaseAnd"); }
+},
 } as const;
 
 /** Confirms and applies an availability change with the snapshot shown when the action was opened. */
 export function PluginAvailabilityDialog({ api, entry, action, refresh, onClose }: {
   api: BrowserApi; entry: PluginEntry; action: PluginAvailabilityAction; refresh: () => Promise<void>; onClose: () => void;
 }) {
+  const t = useT();
   const submitting = useRef(false);
   const recheck = action.type === "enable" || action.type === "restore";
   const grants = useGrantCheck(api, "/api/plugins/" + entry.id, entry.revision, recheck, action.type === "restore" ? action.version.id : undefined);
@@ -41,18 +59,18 @@ export function PluginAvailabilityDialog({ api, entry, action, refresh, onClose 
 
   return <Modal open width={560} title={`${message.title} · ${entry.name}${version}`}
     closable={!pending} keyboard={!pending} mask={{ closable: !pending }} onCancel={() => { if (!submitting.current) onClose(); }}
-    okText={error && !conflict ? "重试" : message.confirm} cancelText="取消" confirmLoading={pending}
+    okText={error && !conflict ? t("common.retry") : message.confirm} cancelText={t("common.cancel")} confirmLoading={pending}
     cancelButtonProps={{ disabled: pending }} okButtonProps={{ danger: action.type === "disable" || action.type === "withdraw", disabled: !!conflict || blocked }}
     onOk={confirm}>
     <Space orientation="vertical" size={12} className="ms-full-width plugin-break">
       <Descriptions size="small" column={1} items={[
-        { key: "target", label: "作用对象", children: "整个 Bundle 及其包含组件" },
-        { key: "components", label: "组件数量", children: pluginComponentCount(("version" in action ? action.version : currentPluginVersion(entry))?.definition.components) },
+        { key: "target", label: t("plugins.appliesTo"), children: t("plugins.entireBundleAndAllComponents") },
+        { key: "components", label: t("plugins.componentCount"), children: pluginComponentCount(("version" in action ? action.version : currentPluginVersion(entry))?.definition.components) },
       ]}/>
       {recheck && <DependencyWarnings check={grants}/>}
       <Typography.Text type="secondary">{message.impact}</Typography.Text>
-      {error && <Alert type={conflict ? "warning" : "error"} showIcon title={conflict ? "插件状态已变化" : "操作未完成"}
-        description={conflict ? "请关闭后重新打开，核对最新状态再提交。" : error.message}/>}
+      {error && <Alert type={conflict ? "warning" : "error"} showIcon title={conflict ? t("plugins.pluginStatusChanged") : t("plugins.actionIncomplete")}
+        description={conflict ? t("plugins.closeAndReopenToReviewThe") : errorMessage(error)}/>}
     </Space>
   </Modal>;
 }

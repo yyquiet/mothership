@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const session = "cloud-dsh-update-" + crypto.randomUUID();
-const browser = (...args) => run("agent-browser", ["--session", session, ...args], { timeout: 30000 });
+const browser = (...args) => run("agent-browser", ["--session", session, "--init-script", "app/web/src/__tests__/chinese-browser.js", ...args], { timeout: 30000 });
 const check = async expression => assert.equal((await browser("eval", expression)).stdout.trim(), "true");
 const wait = text => browser("wait", "--text", text);
 const click = name => browser("find", "role", "button", "click", "--name", name, "--exact");
@@ -36,6 +36,7 @@ let localEnabled = true, relayAvailable = true, finishAfter = 0, localOnly = fal
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const { pathname } = new URL(request.url);
   if (pathname === "/api/me") return success(account);
+  if (pathname === "/api/console-extensions/catalog") return success([]);
   if (pathname === "/api/account-sessions") return success([{ ...account, id: account.userId }]);
   if (pathname === "/api/organizations") return success([{ id: organizationId, name: "更新测试", active: true, role: "member", permissions: { "workspace.read": "self", "workspace.start": "self", "workspace.open": "self", "workbench.manage": "self" } }]);
   if (pathname === base + "/sandboxes/mine") return success(localOnly ? null : workspace);
@@ -98,11 +99,13 @@ try {
   await click("更新并重启");
   await checkConfirmation();
   await click("取消");
+  await browser("wait", "--fn", '!document.querySelector(".ant-modal-mask")');
   assert.equal(posts.length, 0);
   await browser("set", "viewport", "390", "844");
   await check("document.documentElement.scrollWidth === innerWidth");
   await click("更新并重启");
   await checkConfirmation();
+  await browser("wait", "--fn", '!document.getAnimations().some(a => a.playState === "running" && a.effect.getTiming().iterations !== Infinity)');
   await browser("click", ".ant-modal-footer button:last-child");
   await wait("正在重启 DSH");
   await browser("wait", "--fn", "!document.body.innerText.includes('有新版本') && [...document.querySelectorAll('button')].some(b => b.textContent === '打开 DSH 工作台' && !b.disabled)");
@@ -172,10 +175,12 @@ try {
   await checkConfirmation("本地");
   await check("document.querySelector('.ant-modal').innerText.includes('测试电脑')");
   await click("取消");
+  await browser("wait", "--fn", '!document.querySelector(".ant-modal-mask")');
   assert.equal(posts.length, 2);
   await browser("set", "viewport", "1440", "900");
   await click("更新并重启");
   await checkConfirmation("本地");
+  await browser("wait", "--fn", '!document.getAnimations().some(a => a.playState === "running" && a.effect.getTiming().iterations !== Infinity)');
   await browser("click", ".ant-modal-footer button:last-child");
   await wait("正在确认操作结果");
   await check("![...document.querySelectorAll('button')].some(b => b.textContent === '打开 DSH 工作台' && !b.disabled)");

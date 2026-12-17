@@ -1,3 +1,4 @@
+import { MessageError, translate, useT } from "@mothership/ui/i18n";
 import * as React from "react";
 import { Alert, Button, Card, Form, Input, Space, Spin, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
@@ -39,13 +40,14 @@ class Boundary extends React.Component<React.PropsWithChildren, { failed: boolea
     return { failed: true };
   }
   render() {
-    return this.state.failed ? <Alert type="error" title="扩展渲染失败，请刷新页面或联系管理员。" /> : this.props.children;
+    return this.state.failed ? <Alert type="error" title={translate("extensions.extensionFailedToRenderRefreshOr")} /> : this.props.children;
   }
 }
 
 function Entry({ api, item, name, source, context }: {
   api: BrowserApi; item: CatalogItem; name: string; source: "pages" | "slots"; context?: SlotProps[keyof SlotProps];
 }) {
+  const t = useT();
   // 只在安装或授权信息变化时重新注册；宿主重绘产生的新参数对象不能重置组件状态。
   const [View, setView] = React.useState<React.ElementType | null>();
   React.useEffect(() => {
@@ -57,7 +59,7 @@ function Entry({ api, item, name, source, context }: {
       if (controller.signal.aborted) return;
       function target(key: string, streaming: boolean, signal?: AbortSignal) {
         const operation = item.operations.find(o => o.key === key);
-        if (!operation || !!operation.stream !== streaming) throw Error("操作不可用或调用方式不匹配");
+        if (!operation || !!operation.stream !== streaming) throw new MessageError("extensions.actionUnavailableOrInvocationMismatch");
         const organization = operation.access === "organization" || operation.access === "organizationAdmin";
         const path = scoped(base + "/operations/" + key + (streaming ? "/stream" : ""), organization ? item.organizationId : undefined);
         return { path, method: operation.method, signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal };
@@ -79,7 +81,7 @@ function Entry({ api, item, name, source, context }: {
         },
       });
       const component = views[source]?.[name];
-      if (!component) throw Error("声明与模块不匹配");
+      if (!component) throw new MessageError("extensions.declarationAndModuleMismatch");
       setView(() => component);
     };
     void load().catch(() => {
@@ -88,7 +90,7 @@ function Entry({ api, item, name, source, context }: {
     return () => controller.abort();
   }, [api, item, name, source]);
   if (View === undefined) return <Spin />;
-  if (!View) return <Alert type="error" title="入口加载失败，请检查扩展版本并刷新页面。" />;
+  if (!View) return <Alert type="error" title={t("extensions.couldNotLoadEntryCheckThe")} />;
   return <Boundary><View {...context} /></Boundary>;
 }
 
@@ -106,10 +108,11 @@ export function ExtensionView({
   loading: boolean;
   resourceType?: string;
 }) {
+  const t = useT();
   const pages = items.flatMap((item) => item.pages.filter(page => page.resourceType === resourceType).map((page) => ({ item, page, url: extensionPath(item.id, page.key) })));
   const match = pages.find((p) => p.url === path);
   if (loading) return <Spin />;
-  if (!match) return <Alert type="warning" title="扩展页面未启用或无权查看"/>;
+  if (!match) return <Alert type="warning" title={t("extensions.extensionPageDisabledOrInaccessible")}/>;
   return <Entry key={path + match.item.generation + (match.item.organizationId ?? "")} api={api} item={match.item} source="pages" name={match.page.key} />;
 }
 

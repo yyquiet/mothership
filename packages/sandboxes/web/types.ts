@@ -1,3 +1,4 @@
+import { currentLanguage, translate } from "@mothership/ui/i18n";
 /** Same-origin control-plane API with authenticated session cookies. */
 export type Api = <T>(path: string, method?: string, value?: unknown) => Promise<T>;
 /** Per-workspace CPU cores, MiB of memory and GiB of reserved storage. */
@@ -35,37 +36,38 @@ export type Instance = {
   resources: { [K in keyof Resources]: number | null } | null;
 };
 
-export const operationLabels = { start: "正在启动", stop: "正在停止", restart: "正在重启", retain: "正在停止并保留", delete: "正在移除并清理数据" };
-export const stateLabels: Record<string, string> = { assigned: "已分配", starting: "启动中", ready: "运行中", stopping: "停止中", stopped: "已停止", failed: "失败", expired: "已到期" };
+export const operationLabels = { get start() { return translate("sandboxes.startingUp"); }, get stop() { return translate("common.stopping"); }, get restart() { return translate("common.restarting"); }, get retain() { return translate("sandboxes.stoppingAndRetaining"); }, get delete() { return translate("sandboxes.removingAndCleaningData"); } };
+export const stateLabels: Record<string, string> = { get assigned() { return translate("sandboxes.assigned"); }, get starting() { return translate("sandboxes.starting"); }, get ready() { return translate("common.running"); }, get stopping() { return translate("common.stopping2"); }, get stopped() { return translate("sandboxes.stopped"); }, get failed() { return translate("common.failed"); }, get expired() { return translate("common.expired"); } };
 /** Prefer the committed operation over the last observed runtime state. */
 export function workspaceStatus(w: Workspace) {
-  if (w.operation) return operationLabels[w.operation] + (w.error ? " · 待重试" : "");
-  if (w.retained) return "已保留";
-  if (expired(w)) return "已到期";
+  if (w.operation) return operationLabels[w.operation] + (w.error ? translate("sandboxes.retryPending") : "");
+  if (w.retained) return translate("common.retained");
+  if (expired(w)) return translate("common.expired");
   return stateLabels[w.state] ?? w.state;
 }
 /** Check logical expiry between worker updates and honor observed native expiry. */
 export function expired(w: Workspace) { return w.state === "expired" || (!!w.expiresAt && Date.parse(w.expiresAt) <= Date.now()); }
 /** Display an optional wire timestamp in the administrator's local time. */
-export function dateText(value: string | null) { return value ? new Date(value).toLocaleString() : "—"; }
+export function dateText(value: string | null) { return value ? new Date(value).toLocaleString(currentLanguage()) : "—"; }
 /** Preserve short custom lease policies as well as the three-year preset. */
 export function leaseText(seconds: number) {
-  if (seconds === 94608000) return "3 年";
-  if (seconds % 86400 === 0) return seconds / 86400 + " 天";
-  if (seconds % 60 === 0) return seconds / 60 + " 分钟";
-  return seconds + " 秒";
+  if (seconds === 94608000) return translate("sandboxes.text3Years");
+  if (seconds % 86400 === 0) return translate("sandboxes.leaseDays", { count: seconds / 86400 });
+  if (seconds % 60 === 0) return translate("sandboxes.leaseMinutes", { count: seconds / 60 });
+  return translate("sandboxes.leaseSeconds", { count: seconds });
 }
-export const modeText = { count: "数量模式 · 支持超卖", resources: "资源模式 · 按配额分配" };
+export const modeText = { get count() { return translate("sandboxes.countOvercommitAllowed"); }, get resources() { return translate("sandboxes.resourcesQuotaBased"); } };
 
 /** Describes allocation state without claiming that the DSH application is ready. */
 export function instanceStateText(state: string | null) {
-  return ({ active:"已分配", creating:"创建中", uncertain:"创建待确认", releasing:"回收中", released:"已释放", expired:"已到期", failed:"失败" } as Record<string,string>)[state ?? ""] ?? state ?? "未知";
+  return ({ active:translate("sandboxes.assigned"), creating:translate("sandboxes.creating"), uncertain:translate("sandboxes.creationUnconfirmed"), releasing:translate("sandboxes.reclaiming"), released:translate("sandboxes.released"), expired:translate("common.expired"), failed:translate("common.failed") } as Record<string,string>)[state ?? ""] ?? state ?? translate("common.unknown");
 }
 
 /** Give scheduling guidance only for an authoritative admission error. */
 export function admissionHelp(error: unknown, pool: Pool | undefined, assigned: boolean) {
   if (!(error instanceof Error) || !("code" in error) || error.code !== "NO_ELIGIBLE_NODE") return undefined;
-  const scope = assigned ? "原数据节点" : "所选资源池中的节点";
-  const capacity = pool?.mode === "count" ? "可用实例名额" : pool?.mode === "resources" ? "同一节点可用的 CPU、内存及存储预留" : "可用容量";
-  return "请核对" + scope + "的连接、调度状态与清单完整性，并检查" + capacity + "。";
+  const scope = translate(assigned ? "sandboxes.originalDataNode" : "sandboxes.nodesInSelectedPool");
+  const capacity = translate(pool?.mode === "count" ? "sandboxes.availableInstanceSlots"
+    : pool?.mode === "resources" ? "sandboxes.cpuMemoryAndReservedStorageAvailable" : "sandboxes.availableCapacity");
+  return translate("sandboxes.admissionChecks", { scope, capacity });
 }

@@ -1,3 +1,4 @@
+import { useT } from "@mothership/ui/i18n";
 import { Button, Tabs } from "antd";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -14,18 +15,19 @@ export { MyModelUsagePage, WorkbenchModelQuota } from "./usage";
 
 /** The system administrator's entry point does not depend on an active organization. */
 export function ModelsPage({ api }: GatewayPageProps) {
+  const t = useT();
   const permissions = usePermissions();
   const [tab, setTab] = useState(permissions["model.read"] ? "models" : permissions["budget.read"] ? "quotas" : "usage");
   const [creating, setCreating] = useState(false);
   const listing = useQuery({ queryKey: [modelsPath], enabled: !!permissions["model.read"], queryFn: ({ signal }) => api<ModelList>(modelsPath, "GET", undefined, signal) });
   return <section className="ms-page model-gateway">
-    <PageHeader title="模型网关" description="统一接入企业模型、管理个人和扩展预算并查看平台用量。"
-      extra={tab === "models" && permissions["model.create"] && <Button type="primary" disabled={listing.data?.configured !== true} onClick={() => setCreating(true)}>接入模型</Button>}/>
+    <PageHeader title={t("common.modelGateway")} description={t("models.connectModelsManagePersonalAndExtension")}
+      extra={tab === "models" && permissions["model.create"] && <Button type="primary" disabled={listing.data?.configured !== true} onClick={() => setCreating(true)}>{t("models.connectModel")}</Button>}/>
     <Tabs activeKey={tab} onChange={setTab} items={[
-      ...(permissions["model.read"] ? [{ key: "models", label: "模型接入", children: <ModelAccess api={api} listing={listing}/> }] : []),
-      ...(permissions["budget.read"] ? [{ key: "quotas", label: "个人配额", children: <PersonalQuotas api={api}/> }] : []),
-      ...(permissions["budget.read"] ? [{ key: "extensions", label: "扩展预算", children: <ExtensionQuotas api={api}/> }] : []),
-      ...(permissions["usage.read"] ? [{ key: "usage", label: "用量记录", children: <AdminUsage api={api}/> }] : []),
+      ...(permissions["model.read"] ? [{ key: "models", label: t("models.models"), children: <ModelAccess api={api} listing={listing}/> }] : []),
+      ...(permissions["budget.read"] ? [{ key: "quotas", label: t("models.personalQuotas"), children: <PersonalQuotas api={api}/> }] : []),
+      ...(permissions["budget.read"] ? [{ key: "extensions", label: t("models.extensionBudgets"), children: <ExtensionQuotas api={api}/> }] : []),
+      ...(permissions["usage.read"] ? [{ key: "usage", label: t("models.usageRecords"), children: <AdminUsage api={api}/> }] : []),
     ]}/>
     {creating && <ModelEditor api={api} close={() => setCreating(false)}/>}
   </section>;

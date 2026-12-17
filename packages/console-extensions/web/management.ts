@@ -1,15 +1,25 @@
+import { translate } from "@mothership/ui/i18n";
 import { newRequestId } from "@mothership/api/client";
 import type { Manifest } from "@mothership/console-sdk";
-import { slotDefinitions, type Installation, type Summary } from "../contracts";
+import { type slotDefinitions, type Installation, type Summary } from "../contracts";
+
+export function slotTitle(at: keyof typeof slotDefinitions) {
+  const titles = {
+    "knowledge.detail.tabs": "knowledge.knowledgeBaseDetails",
+    "header.actions": "extensions.headerSlot",
+    "account.menu": "extensions.accountSlot",
+  } as const;
+  return translate(titles[at]);
+}
 
 /** Management endpoint shared with the recovery checker. */
 export const path = "/api/console-extensions";
 
 /** A digest refers to immutable bytes, including after archival. */
 export function version(item: Installation, digest: string | null) {
-  if (!digest) return "停用";
+  if (!digest) return translate("common.disable");
   const value = item.history.find((h) => h.digest === digest);
-  return value ? "v" + value.manifest.version : "未知版本";
+  return value ? "v" + value.manifest.version : translate("extensions.unknownVersion");
 }
 
 /** Prefer the active manifest when presenting the impact of a pending change. */
@@ -23,11 +33,11 @@ export function manifestOf(row: Installation) {
 
 /** A pending disable must not be confused with a confirmed stop. */
 export function intent(row: Installation) {
-  if (row.cleanupPending) return "清理未完成";
-  if (row.uninstalled) return "已卸载";
-  if (row.failure) return "未生效";
-  if (row.desired === row.running) return row.running ? "运行中" : "已停用";
-  return !row.desired ? "待停用" : row.running ? "待切换版本" : "待启用";
+  if (row.cleanupPending) return translate("extensions.cleanupIncomplete");
+  if (row.uninstalled) return translate("extensions.uninstalled");
+  if (row.failure) return translate("extensions.inactive");
+  if (row.desired === row.running) return row.running ? translate("common.running") : translate("common.disabled");
+  return !row.desired ? translate("extensions.pendingDisable") : row.running ? translate("extensions.pendingVersionChange") : translate("extensions.pendingEnable");
 }
 
 /** Compare by stable declaration key. A move preserves the URL and the installation identity. */
@@ -35,23 +45,23 @@ export function destinations(manifest?: Manifest) {
   const items = new Map<string, string>();
   if (!manifest) return items;
   const groups = new Map([
-    ["extensions", "控制台扩展"],
-    ["resources", "资源管理"],
-    ["organization", "组织与访问"],
+    ["extensions", translate("common.consoleExtensions")],
+    ["resources", translate("common.resources")],
+    ["organization", translate("common.organizationAndAccess")],
   ]);
   for (const g of manifest.groups ?? []) groups.set(g.key, g.title);
   function location(group: string | null, title: string) {
     return group === null ? title : groups.get(group) + " / " + title;
   }
-  if (manifest.directory) items.set("directory", "组织与访问 / 企业目录");
+  if (manifest.directory) items.set("directory", translate("extensions.organizationAndAccessEnterpriseDirectories"));
   for (const item of manifest.resources)
     items.set("resource." + item.key, location(item.group === undefined ? "resources" : item.group, item.title));
   for (const item of manifest.pages) {
     if (!manifest.resources.some((r) => r.pageKey === item.key))
-      items.set("page." + item.key, item.area === "work" ? "工作区 / " + location(item.group ?? null, item.title)
+      items.set("page." + item.key, item.area === "work" ? translate("extensions.workspace") + location(item.group ?? null, item.title)
         : location(item.group === undefined ? "extensions" : item.group, item.title));
   }
-  for (const item of manifest.slots) items.set("slot." + item.key, slotDefinitions[item.at].title + " / " + item.title);
+  for (const item of manifest.slots) items.set("slot." + item.key, slotTitle(item.at) + " / " + item.title);
   return items;
 }
 
@@ -62,10 +72,10 @@ export function navigationChanges(from?: Manifest, to?: Manifest) {
   const changes: string[] = [];
   for (const [key, location] of before) {
     const next = after.get(key);
-    if (!next) changes.push("移除　" + location);
-    else if (location !== next) changes.push("移动　" + location + " → " + next);
+    if (!next) changes.push(translate("extensions.remove") + location);
+    else if (location !== next) changes.push(translate("extensions.move") + location + " → " + next);
   }
-  for (const [key, location] of after) if (!before.has(key)) changes.push("新增　" + location);
+  for (const [key, location] of after) if (!before.has(key)) changes.push(translate("extensions.add") + location);
   return changes;
 }
 

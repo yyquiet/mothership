@@ -1,3 +1,4 @@
+import { msg } from "../locale.mjs";
 import { createElement as h, useId, useRef, useState, useSyncExternalStore } from "react";
 import { RestartDialog } from "./restart.mjs";
 
@@ -27,8 +28,8 @@ export function AccountMenu({ account, wide, consoleUrl, connection }) {
   const id = useId();
   const name = identity?.name || identity?.email;
   const device = identity?.workbench;
-  const kind = device?.source === "local" ? "本地电脑" : "云端";
-  const deviceLabel = device && `${kind} ${device.name}`;
+  const kind = device?.source === "local" ? msg("localComputer") : msg("cloud");
+  const deviceLabel = device?.source === "cloud" ? msg("cloudWorkspace") : device && `${kind} ${device.name}`;
   if (!identity && !consoleUrl && !target) return null;
   const position = () => {
     const anchor = trigger.current.closest(".ms-dsh-footer").getBoundingClientRect();
@@ -38,20 +39,20 @@ export function AccountMenu({ account, wide, consoleUrl, connection }) {
   };
   return h("div", { className: "ms-dsh-account" },
     h("button", { className: "ms-dsh-console-link ms-dsh-account-trigger", type: "button", ref: trigger, popoverTarget: id, onClick: position,
-      title: identity ? [name, identity.email, identity.organizationName, deviceLabel].filter(Boolean).join("\n") : "工作台账号",
-      "aria-label": (name || "工作台账号") + "，账号菜单" },
+      title: identity ? [name, identity.email, identity.organizationName, deviceLabel].filter(Boolean).join("\n") : msg("workspaceAccount"),
+      "aria-label": (name || msg("workspaceAccount")) + msg("accountMenu") },
       h("span", { className: "ms-dsh-avatar", "aria-hidden": true }, name ? Array.from(name)[0].toLocaleUpperCase() : glyph("user")),
       wide && h("span", { className: "ms-dsh-account-lines" },
-        h("span", { className: "ms-dsh-account-name" }, name || "工作台账号"),
+        h("span", { className: "ms-dsh-account-name" }, name || msg("workspaceAccount")),
         device && h("span", { className: "ms-dsh-workbench-label" }, glyph(device.source),
-          h("span", { className: "ms-dsh-workbench-kind" }, kind),
-          h("span", { className: "ms-dsh-workbench-name" }, device.name))),
+          device.source === "local" && h("span", { className: "ms-dsh-workbench-kind" }, kind),
+          h("span", { className: "ms-dsh-workbench-name" }, device.source === "cloud" ? deviceLabel : device.name))),
       wide && glyph("chevron", "ms-dsh-end-icon")),
     h("div", { popover: "auto", id, ref: popup, className: "ms-dsh-account-menu" },
       identity?.organizationName && h("div", { className: "ms-dsh-menu-org" }, identity.organizationName),
       consoleUrl && h("a", { href: consoleUrl, target: "_blank", rel: "noopener noreferrer", onClick: () => popup.current.hidePopover() },
-        glyph("console"), "打开控制台", glyph("external", "ms-dsh-end-icon")),
+        glyph("console"), msg("openConsole"), glyph("external", "ms-dsh-end-icon")),
       h("button", { type: "button", className: "ms-dsh-restart", disabled: !identity?.binding || connectionState !== "connected",
-        onClick: () => { popup.current.hidePopover(); setTarget(identity); } }, glyph("restart"), "重启 DSH")),
+        onClick: () => { popup.current.hidePopover(); setTarget(identity); } }, glyph("restart"), msg("restartDSH"))),
     target && h(RestartDialog, { target, consoleUrl, onClose: () => { setTarget(null); trigger.current?.focus(); } }));
 }

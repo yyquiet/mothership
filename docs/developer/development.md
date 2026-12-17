@@ -16,7 +16,9 @@ bun run typecheck
 bun run --cwd app build:web
 ```
 
-`typecheck` 包含 `check:ui` 和 `check:api`。接口变更须完成 [HTTP API 契约](#http-api) 中的验收。修改界面时还需检查桌面、手机、下拉框、抽屉和弹窗；详细尺寸和检查范围见界面规范。
+`typecheck` 包含 `check:ui`、`check:api` 和 `check:i18n`。接口变更须完成 [HTTP API 契约](#http-api) 中的验收。
+
+新增或修改控制台、内置功能和 DSH 企业界面时，同一次改动交付中英文文案和受影响的回归测试。可单独运行 `bun run check:i18n` 检查硬编码、词典、默认角色、语言选择与双端同步。按[国际化验收](ui-guidelines.md#国际化验收)在实际页面切换语言，检查桌面、手机、下拉框、抽屉和弹窗，确认已输入的内容和业务操作不受影响。
 
 数据库集成测试需要单独的空白 PostgreSQL 测试库；测试会写入账号、组织和资源，禁止指向开发或生产业务库。先迁移测试库，再运行：
 

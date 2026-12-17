@@ -1,3 +1,4 @@
+import { installLocale, msg } from "../locale.mjs";
 import { createElement as h } from "react";
 import { newRequestId } from "@mothership/api/client";
 import { publicCompositionIssues, publicPluginDiagnostic } from "@mothership/plugins/diagnostics";
@@ -50,11 +51,11 @@ export function registerMarket(ctx, { actions, AuthorForm, api = createMarketApi
     return () => node.remove();
   });
   for (const [id, label, component] of [
-    ["catalog", "企业插件", Catalog],
-    ["submissions", "我的投稿", Submissions],
+    ["catalog", () => msg("enterprisePlugins"), Catalog],
+    ["submissions", () => msg("mySubmissions"), Submissions],
   ]) {
     ctx.slots.inject("plugins.tab", () =>
-      ctx.slots.register({ name: "plugins.tab", id: packageName + "/" + id, label: () => label }, () =>
+      ctx.slots.register({ name: "plugins.tab", id: packageName + "/" + id, label }, () =>
         h(component, { api, connection: ctx.connection, actions, AuthorForm, authorDraft }),
       ),
     );
@@ -70,6 +71,7 @@ export function registerMarket(ctx, { actions, AuthorForm, api = createMarketApi
 
 /** Native entry. Package and installation adapters are wired here by the managed image. */
 export function apply(ctx) {
+  installLocale(ctx, "mothership.plugins");
   const remote = async (binding, method, args, signal) => {
     signal?.throwIfAborted();
     const requestId = newRequestId();

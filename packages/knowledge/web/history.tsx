@@ -1,3 +1,4 @@
+import { errorMessage, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Empty, Space, Spin, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { OrganizationScope } from "@mothership/publications/web";
@@ -11,21 +12,22 @@ import { knowledgePath } from "./view";
 export function KnowledgeHistory({ api, resourceId, configured, onNative, nativeDisabled }: {
   api: BrowserApi; resourceId: string; configured: boolean; onNative: NativeAction; nativeDisabled: boolean;
 }) {
+  const t = useT();
   const events = useQuery({ queryKey: [knowledgePath, resourceId, "events"], staleTime: 0,
     queryFn: () => api<SystemPublicationEvent[]>(`${knowledgePath}/${resourceId}/events`) });
-  const names: Record<string, string> = { create: "建立知识库关联", saveDraft: "更新基础资料", sourceUpdate: "发起上游修改或恢复核实", organizations: "调整使用授权",
-    enabled: "调整平台访问", delete: "解除关联", publish: "更新平台接入", withdraw: "撤回平台接入", restore: "恢复平台接入" };
+  const names: Record<string, string> = { create: t("knowledge.linkKnowledgeBase"), saveDraft: t("knowledge.updateBasicDetails"), sourceUpdate: t("knowledge.requestUpstreamChangeOrRecoveryCheck"), organizations: t("common.changeGrants"),
+    enabled: t("knowledge.changePlatformAccess"), delete: t("knowledge.unlink"), publish: t("knowledge.updatePlatformIntegration"), withdraw: t("knowledge.withdrawPlatformIntegration"), restore: t("knowledge.restorePlatformIntegration") };
   return <Space orientation="vertical" size={16} className="ms-full-width">
     <KnowledgeOperations api={api} resourceId={resourceId} configured={configured} onNative={onNative} nativeDisabled={nativeDisabled}/>
-    <Typography.Title level={5}>平台管理记录</Typography.Title>
-    <Typography.Paragraph type="secondary">记录通过 Mothership 发起的平台操作；WeKnora 中的直接修改请在原生后台查看。</Typography.Paragraph>
-    {events.isPending ? <Spin/> : events.error ? <Alert type="error" showIcon title={events.error.message}
-      action={<Button onClick={() => void events.refetch()}>重试</Button>}/> : !events.data?.length ? <Empty description="暂无操作记录"/>
+    <Typography.Title level={5}>{t("knowledge.platformActivity")}</Typography.Title>
+    <Typography.Paragraph type="secondary">{t("knowledge.operationsStartedInMothershipCheckWeknora")}</Typography.Paragraph>
+    {events.isPending ? <Spin/> : events.error ? <Alert type="error" showIcon title={errorMessage(events.error)}
+      action={<Button onClick={() => void events.refetch()}>{t("common.retry")}</Button>}/> : !events.data?.length ? <Empty description={t("common.noActivityYet")}/>
       : events.data.map(event => <div key={event.id} className="knowledge-history-entry">
         <TableDateTime value={event.at}/><div>
-          <strong>{event.operation === "enabled" && event.details?.enabled !== undefined ? event.details.enabled ? "启用平台访问" : "停用平台访问" : names[event.operation] ?? event.operation}</strong>
-          <div className="ms-cell-note">{event.details?.actorEmail ?? `用户 ID：${event.userId}`}</div>
-          {event.details && "organizationIds" in event.details && <div>调整后授权：<OrganizationScope api={api} organizationIds={event.details.organizationIds ?? null} userIds={event.details.userIds} expanded/></div>}
+          <strong>{event.operation === "enabled" && event.details?.enabled !== undefined ? event.details.enabled ? t("knowledge.enablePlatformAccess") : t("knowledge.disablePlatformAccess") : names[event.operation] ?? event.operation}</strong>
+          <div className="ms-cell-note">{event.details?.actorEmail ?? t("common.userId", { userId: event.userId })}</div>
+          {event.details && "organizationIds" in event.details && <div>{t("common.updatedAccess")}<OrganizationScope api={api} organizationIds={event.details.organizationIds ?? null} userIds={event.details.userIds} expanded/></div>}
         </div>
       </div>)}
   </Space>;

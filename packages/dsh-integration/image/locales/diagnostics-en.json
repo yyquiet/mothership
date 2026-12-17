@@ -1,0 +1,20 @@
+{
+  "invalid-patch-module": ["Unsupported component entry", "The patch name cannot be a relative path, absolute path or URL.", "Use a package name or public export such as @scope/plugin/host-driver. Export the built file in package.json and rebuild the bundle."],
+  "composition-root-name-conflict": ["Bundle name conflicts with a source module", "Automatic composition requires a distinct package name.", "Rename the bundle or submit a complete existing bundle when updating the original plugin."],
+  "composition-package-conflict": ["Conflicting copies of a module", "Sources include different versions or contents for the same module.", "Align versions and build output or keep one source. Use an existing bundle for custom layouts."],
+  "composition-resource-conflict": ["Conflicting resource versions", "A bundle cannot pin multiple versions of one enterprise resource.", "Align the versions in mothership.dependencies and recheck the bundle. Resource access is checked separately."],
+  "composition-config-conflict": ["Conflicting settings", "Multiple sources override the same setting without a defined order.", "Align settings or remove conflicting sources. Use an existing bundle to control override order."],
+  "composition-unsupported": ["Automatic composition unavailable", "The native declarations cannot be selected or moved safely.", "Use unique entry IDs and static declarations. Submit complex dynamic declarations in an existing bundle."],
+  "bundle-duplicate-entry": ["Duplicate component ID", "DSH cannot identify a component uniquely in the bundle.", "Check the source patches, assign unique IDs and rebuild the bundle."],
+  "client-native-import": ["Unsupported dynamic import", "Browser import() bypasses the DSH module loader, preventing dependency checks.", "Build a native asynchronous chunk, load it with require.async('./client.viewer.js') and include it in the package."],
+  "dynamic-module-request": ["Unknown module target", "The module expression cannot be resolved statically.", "Use an explicit module name or path. Use native DSH chunks for lazy loading and include runtime dependencies."],
+  "missing-file": ["Missing file", "A referenced file is missing from the published package.", "Build the entry or chunk, check files and exports in package.json, then include the file."],
+  "undeclared-dependency": ["Undeclared module", "The referenced module has no runtime or host dependency declaration.", "Bundle dependencies and declare DSH modules in peerDependencies using supported public entries."],
+  "unbundled-dependency": ["Dependency not bundled", "A runtime dependency is missing from the bundle declaration.", "List runtime dependencies in bundledDependencies or bundleDependencies and include their node_modules files."],
+  "invalid-bundled-declaration": ["Invalid bundled dependencies", "The declaration is malformed or includes undeclared packages.", "Check bundledDependencies or bundleDependencies and remove entries absent from dependencies or optionalDependencies."],
+  "missing-dependency": ["Missing runtime dependency", "The package lacks required dependency files.", "Add the dependency to bundledDependencies or bundleDependencies and include its node_modules files."],
+  "dependency-version": ["Dependency version mismatch", "A bundled or host dependency falls outside the range in package.json.", "Align versions and ranges. Host dependencies must match the current DSH image."],
+  "host-module-unavailable": ["Host module unavailable", "This DSH image does not provide the requested module or entry.", "Use a supported public DSH entry and bundle third-party dependencies."],
+  "client-module-unavailable": ["Client module unavailable", "The module is unavailable in the current DSH client or its declared loading graph.", "Check dsh.client inject, external and module references. Build plugin code as a native client or async chunk."],
+  "unsupported-module-loader": ["Unsupported module loader usage", "The distribution checker cannot verify this loader invocation.", "Use require or require.async from the native factory with a literal module name. Do not pass the loader as data."]
+}

@@ -1,3 +1,4 @@
+import { msg } from "../locale.mjs";
 import { newRequestId } from "@mothership/api/client";
 
 /** One frozen user confirmation. A lost response retains its original key, token and claimed object until resolved. */
@@ -11,7 +12,7 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
     size: preview.size,
     ...structuredClone(fields),
   };
-  let stage = "创建上传意图";
+  let stage = "createUploadIntent";
   let id,
     token,
     issued = false;
@@ -37,13 +38,13 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
     signal?.throwIfAborted();
     const step = (label) => {
       stage = label;
-      progress(label);
+      progress(msg(label), label);
     };
     if (!id) {
-      step("创建上传意图");
+      step("createUploadIntent");
       await issue(signal);
     }
-    step("核对上传意图");
+    step("checkUploadIntent");
     let state = await api.uploadStatus(id, signal);
     if (state.status === "ready") return receipt(state);
     if (state.status === "expired") throw { status: 410 };
@@ -51,16 +52,16 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
     if (!token) {
       // First 201 was lost. A claimed intent can only be polled; a fresh credential requires confirmed abandonment.
       if (state.claimed) throw { status: 409 };
-      step("关闭原上传意图");
+      step("closePreviousUploadIntent");
       await api.abandon(id, signal);
       id = undefined;
       body.idempotencyKey = newRequestId();
-      step("创建上传意图");
+      step("createUploadIntent");
       state = await issue(signal);
       if (!token || state.status !== "uploading") throw { status: 409 };
     }
     signal?.throwIfAborted();
-    step(state.claimed ? "正在核对原上传回执" : "上传并重新校验包摘要");
+    step(state.claimed ? "checkingPreviousUploadReceipt" : "uploadAndVerifyThePackageDigest");
     const result = await remote(
       state.claimed ? "reconcile" : "upload",
       {
@@ -75,7 +76,7 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
       token = undefined;
       return result;
     }
-    step("冻结投稿，进入待审核");
+    step("finalizeSubmissionForReview");
     const verified = await api.uploadStatus(id, signal);
     if (verified.status !== "ready" || verified.submissionId !== result.submissionId) throw { status: 503 };
     token = undefined;
@@ -105,7 +106,7 @@ export function createSubmissionAttempt({ api, remote, preview, fields }) {
       return body.idempotencyKey;
     },
     get stage() {
-      return stage;
+      return msg(stage);
     },
   };
 }

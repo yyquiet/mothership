@@ -1,3 +1,4 @@
+import { currentLanguage, translate } from "@mothership/ui/i18n";
 import { isModelTestVerified } from "../contracts";
 import type { BudgetPeriod, ExtensionOption, GatewayModel, GatewaySettings, OrganizationOption, QuotaAccount, UsageReport } from "../contracts";
 
@@ -45,21 +46,21 @@ export interface UsageFilter {
 }
 
 export const gatewayTimeZone = "Asia/Shanghai";
-const moneyFormat = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const modelPriceFormat = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", maximumFractionDigits: 8 });
-const countFormat = new Intl.NumberFormat("zh-CN");
+const moneyFormat = () => new Intl.NumberFormat(currentLanguage(), { style: "currency", currency: "CNY", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const modelPriceFormat = () => new Intl.NumberFormat(currentLanguage(), { style: "currency", currency: "CNY", maximumFractionDigits: 8 });
+const countFormat = () => new Intl.NumberFormat(currentLanguage());
 const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: gatewayTimeZone, year: "numeric", month: "2-digit", day: "2-digit" });
-const gatewayTimeFormat = new Intl.DateTimeFormat("zh-CN", {
+const gatewayTimeFormat = () => new Intl.DateTimeFormat(currentLanguage(), {
   timeZone: gatewayTimeZone, year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 });
 
 /** The platform displays RMB at the configured 1:1 numeric convention, without foreign exchange. */
-export const currency = (amount: number) => moneyFormat.format(amount);
+export const currency = (amount: number) => moneyFormat().format(amount);
 /** Per-million model prices retain sub-cent precision independently of usage totals. */
-export const modelPrice = (amount: number) => modelPriceFormat.format(amount);
-export const count = (amount: number) => countFormat.format(amount);
+export const modelPrice = (amount: number) => modelPriceFormat().format(amount);
+export const count = (amount: number) => countFormat().format(amount);
 export const gatewayDay = (date = new Date()) => dayFormat.format(date);
-export const gatewayTime = (date: string) => Number.isFinite(Date.parse(date)) ? gatewayTimeFormat.format(new Date(date)) : "—";
+export const gatewayTime = (date: string) => Number.isFinite(Date.parse(date)) ? gatewayTimeFormat().format(new Date(date)) : "—";
 
 /** Avoid replacing the serving revision until the candidate has a successful connection test. */
 export function canEnableCandidate(model: GatewayModel) {
@@ -91,12 +92,12 @@ export function previewQuota(account: QuotaAccount, operation: "budget" | "reset
 
 /** A failed credential sync takes precedence over the configured access policy. */
 export function quotaAccess(account: QuotaAccount) {
-  if (account.syncError) return { label: "同步失败", color: "error" };
-  if (account.paused) return { label: "已暂停", color: "default" };
-  if (account.budget <= 0) return { label: account.configuredBudget === null ? "预算未配置" : "禁止调用", color: "default" };
-  if (account.remaining <= 0) return { label: "额度耗尽", color: "error" };
-  if (account.used / account.budget >= 0.8) return { label: "接近额度", color: "warning" };
-  return { label: "正常", color: "success" };
+  if (account.syncError) return { label: translate("models.syncFailed"), color: "error" };
+  if (account.paused) return { label: translate("models.paused"), color: "default" };
+  if (account.budget <= 0) return { label: account.configuredBudget === null ? translate("models.budgetMissing") : translate("models.callsBlocked"), color: "default" };
+  if (account.remaining <= 0) return { label: translate("models.budgetExhausted"), color: "error" };
+  if (account.used / account.budget >= 0.8) return { label: translate("models.nearLimit"), color: "warning" };
+  return { label: translate("models.normal"), color: "success" };
 }
 
 function isCalendarDay(value?: string): value is string {
@@ -108,9 +109,9 @@ function isCalendarDay(value?: string): value is string {
 /** Report dates are inclusive calendar days in the gateway's time zone. */
 export function validateUsageDates(filter: UsageFilter, today = gatewayDay()) {
   if (filter.period === "cycle") return;
-  if (!isCalendarDay(filter.from) || !isCalendarDay(filter.to)) return "请选择有效的开始日期和结束日期。";
-  if (filter.from > filter.to) return "开始日期不能晚于结束日期。";
-  if (filter.to > today) return "结束日期不能晚于今天。";
+  if (!isCalendarDay(filter.from) || !isCalendarDay(filter.to)) return translate("models.chooseValidStartAndEndDates");
+  if (filter.from > filter.to) return translate("models.startDateMustPrecedeOrEqual");
+  if (filter.to > today) return translate("models.endDateCannotBeInThe");
 }
 
 /** Only time parameters are accepted by the signed-in account's report endpoint. */

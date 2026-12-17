@@ -1,3 +1,4 @@
+import { errorMessage, translate, useIssue, useT } from "@mothership/ui/i18n";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Space, Spin } from "antd";
 import { usePermissions, ExportOutlined, PageHeader } from "@mothership/ui";
@@ -9,31 +10,32 @@ import { ApiError, request as defaultRequest, type RequestApi } from "./api";
 import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
 import { useWorkbenchCatalog } from "./local-workbench-api";
 import { LocalWorkbenchList } from "./local-workbenches";
-import { WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
+import { localizedHandoff, openWorkbenchTab, WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
 import type { SetupIntent } from "./local-workbench-setup";
 import { useDshUpdate } from "./dsh-update";
 
 function cloudCardStatus(item: Workspace | null | undefined, loading: boolean, unavailable: boolean): WorkbenchCardStatus {
-  if (loading) return { tone: "info", label: "正在加载", detail: "正在获取云端工作台状态。" };
-  if (unavailable) return { tone: "warning", label: "状态不可用", detail: "暂时无法获取云端工作台状态。" };
-  if (!item) return { label: "未分配", detail: "管理员尚未为你分配云端工作台。" };
-  if (expired(item)) return { tone: "warning", label: "已到期", detail: "请联系管理员延长期限。" };
+  if (loading) return { tone: "info", label: translate("console.loading"), detail: translate("console.checkingCloudWorkspaceStatus") };
+  if (unavailable) return { tone: "warning", label: translate("console.statusUnavailable"), detail: translate("console.couldNotGetCloudWorkspaceStatus") };
+  if (!item) return { label: translate("common.unassigned"), detail: translate("console.anAdministratorHasNotAssignedYou") };
+  if (expired(item)) return { tone: "warning", label: translate("common.expired"), detail: translate("console.contactAnAdministratorToExtendAccess") };
   if (item.operation && (item.operation !== "start" || item.error))
-    return { tone: item.error ? "error" : "info", label: workspaceStatus(item), detail: item.error ?? "正在更新工作台状态。" };
+    return { tone: item.error ? "error" : "info", label: workspaceStatus(item), detail: item.error ?? translate("console.updatingWorkspaceStatus") };
   if (item.operation === "start" || item.state === "starting")
-    return { tone: "info", label: "正在准备", detail: "正在准备工作台。" };
-  if (item.state === "stopping") return { tone: "info", label: "正在停止", detail: "工作台正在停止。" };
-  if (item.retained) return { label: "已保留", detail: "计算资源已释放，数据仍保留。" };
-  if (item.state === "failed") return { tone: "error", label: "启动失败", detail: item.error ?? "上次启动失败，可再次尝试。" };
-  if (item.error) return { tone: "error", label: "工作台异常", detail: item.error };
-  if (item.state === "ready") return { tone: "success", label: "可打开", detail: "由组织分配，已准备就绪。" };
-  return { label: workspaceStatus(item), detail: "启动后可进入工作台。" };
+    return { tone: "info", label: translate("console.preparing"), detail: translate("console.preparingWorkspace") };
+  if (item.state === "stopping") return { tone: "info", label: translate("common.stopping"), detail: translate("console.workspaceIsStopping") };
+  if (item.retained) return { label: translate("common.retained"), detail: translate("console.computeReleasedDataRetained") };
+  if (item.state === "failed") return { tone: "error", label: translate("common.startupFailed"), detail: item.error ?? translate("console.lastStartupFailedYouCanRetry") };
+  if (item.error) return { tone: "error", label: translate("console.workspaceError"), detail: item.error };
+  if (item.state === "ready") return { tone: "success", label: translate("console.ready"), detail: translate("console.assignedByYourOrganizationAndReady") };
+  return { label: workspaceStatus(item), detail: translate("console.startTheWorkspaceToEnter") };
 }
 
 /** Keeps workspace launch explicit, optionally completing a member's handoff after startup. */
 export function Workbench({ organizationId, enterAfterStart = false, api = defaultRequest, reconnect = null }: {
   organizationId: string; enterAfterStart?: boolean; api?: RequestApi; reconnect?: WorkbenchReconnect | null;
 }) {
+  const t = useT();
   const base = `/api/organizations/${organizationId}/sandboxes`;
   const localBase = `/api/organizations/${organizationId}/workbenches`;
   const permissions = usePermissions();
@@ -52,14 +54,14 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
   const [target, setTarget] = useState<string>();
   const [denied, setDenied] = useState<ApiError>();
   const access = useRef(new AbortController());
-  const launchTab = useRef<Window | null>(null);
+  const launch = useRef<ReturnType<typeof openWorkbenchTab>>(null);
   function closeLaunchTab() {
-    launchTab.current?.close();
-    launchTab.current = null;
+    launch.current?.tab.close();
+    launch.current = null;
   }
   useEffect(() => () => { access.current.abort(); closeLaunchTab(); }, []);
   const [attempted, setAttempted] = useState<Set<string>>(new Set());
-  const [issue, setIssue] = useState<string>();
+  const [issue, setIssue] = useIssue();
   const [retries, setRetries] = useState(0);
   const [waiting, setWaiting] = useState(false);
   const reconnectAttempted = useRef(false);
@@ -108,7 +110,7 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
       client.setQueryData(["mine", organizationId], result);
       return workspace.refetch();
     },
-    onError: (error, { signal }) => { if (!signal.aborted && !rejectAccess(error)) { closeLaunchTab(); setTarget(undefined); setIssue(error.message); } },
+    onError: (error, { signal }) => { if (!signal.aborted && !rejectAccess(error)) { closeLaunchTab(); setTarget(undefined); setIssue(error); } },
   });
   const connect = useMutation({
     mutationFn: ({ id, signal }: { id: string; signal: AbortSignal }) => api<{ url: string }>(base + "/" + id + "/connect", "POST",
@@ -116,7 +118,7 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     onError: (error, { id, signal }) => {
       if (signal.aborted || rejectAccess(error)) return;
       if (target === id && error instanceof ApiError && error.status === 425 && retries < 15) setWaiting(true);
-      else { closeLaunchTab(); setTarget(undefined); setIssue(error.message); }
+      else { closeLaunchTab(); setTarget(undefined); setIssue(error); }
     },
   });
   function handoff(id: string) {
@@ -125,11 +127,11 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
       const current = client.getQueryData<Workspace | null>(["mine", organizationId]);
       if (signal.aborted || current?.id !== id || current.state !== "ready" || current.operation || current.retained || expired(current)) {
         closeLaunchTab();
-      } else if (launchTab.current) {
-        if (!launchTab.current.closed) launchTab.current.location.replace(url);
-        launchTab.current = null;
+      } else if (launch.current) {
+        if (!launch.current.tab.closed) launch.current.tab.location.replace(localizedHandoff(url, launch.current));
+        launch.current = null;
       } else if (reconnect) {
-        location.replace(url);
+        location.replace(localizedHandoff(url));
       }
       setTarget(undefined);
     } });
@@ -140,21 +142,16 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
   useEffect(() => {
     if (!canOpen || !reconnect || localReconnect || membershipRequired || reconnectAttempted.current || !workspace.isSuccess || denied) return;
     reconnectAttempted.current = true;
-    if (item?.id !== reconnect.workspaceId) { setIssue("原工作台已不可访问，请返回工作区重新确认。"); return; }
+    if (item?.id !== reconnect.workspaceId) { setIssue("console.workspaceNoLongerAccessibleReturnTo"); return; }
     if (item.state === "ready" && !item.operation && !item.retained && !expired(item)) setTarget(item.id);
-    else setIssue("工作台尚未就绪，请确认状态后重新进入。");
+    else setIssue("console.workspaceNotReadyCheckStatusAnd");
   }, [reconnect, localReconnect, membershipRequired, workspace.isSuccess, item, denied]);
   /** Records the member's explicit request before starting or waiting for their workspace. */
   const enter = () => {
     if (!item || access.current.signal.aborted) return;
-    if (launchTab.current && !launchTab.current.closed) { launchTab.current.focus(); return; }
-    // Reserve the tab during the click. Waiting for startup or a handoff ticket consumes browser user activation.
-    const tab = window.open("about:blank", "_blank");
-    if (!tab) { setIssue("浏览器已拦截新标签页，请允许弹出窗口后重试。"); return; }
-    tab.opener = null;
-    tab.document.title = "正在打开 DSH 工作台";
-    tab.document.body.textContent = "正在连接 DSH 工作台…";
-    launchTab.current = tab;
+    if (launch.current && !launch.current.tab.closed) { launch.current.tab.focus(); return; }
+    launch.current = openWorkbenchTab();
+    if (!launch.current) { setIssue("console.popUpBlockedAllowPopUps"); return; }
     setIssue(undefined);
     setRetries(0);
     setAttempted(new Set());
@@ -188,60 +185,60 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     setAttempted((previous) => new Set([...previous, operation]));
   }, [item, target, attempted, command, connect]);
   function content() {
-    if (membershipRequired) return <Alert type="warning" title="需要组织成员身份"
-      description="请切换到已加入的组织，或联系组织管理员开通或恢复成员资格。"/>;
+    if (membershipRequired) return <Alert type="warning" title={t("console.membershipRequired")}
+      description={t("console.switchToAnOrganizationYouBelong2")}/>;
     if (denied) return null;
     if (workspace.isPending || command.isPending || connect.isPending || waiting) return <Spin/>;
-    if (!item) return localEnabled || workspace.error ? null : <Alert type="info" title="管理员尚未为你分配工作台"/>;
+    if (!item) return localEnabled || workspace.error ? null : <Alert type="info" title={t("console.noWorkspaceAssignedYet")}/>;
     if (item.operation && (item.operation !== "start" || item.error))
       return localEnabled ? null : <Alert type={item.error ? "error" : "info"} title={workspaceStatus(item)} description={item.error}/>;
-    if (expired(item)) return localEnabled && !item.error ? null : <Alert type="warning" title="工作台已到期，请联系管理员延长期限" description={item.error}/>;
+    if (expired(item)) return localEnabled && !item.error ? null : <Alert type="warning" title={t("console.workspaceExpiredContactAnAdministratorTo")} description={item.error}/>;
     if (item.error && (item.state !== "failed" || !item.persistent || !item.poolId))
       return localEnabled ? null : <Alert type="error" title={item.error}/>;
     const start = enterAfterStart ? enter : () => command.mutate({ id: item.id, signal: access.current.signal });
-    if (item.retained && !item.operation) return canStart && <Button type="primary" onClick={start}>恢复工作台</Button>;
+    if (item.retained && !item.operation) return canStart && <Button type="primary" onClick={start}>{t("console.restoreWorkspace")}</Button>;
     if (item.state === "ready" && !item.operation) {
       if (!canOpen) return null;
       if (update.failed) return update.canRecover
-        ? <Button type="primary" onClick={update.recover} loading={update.pending}>重新检查并启动</Button>
+        ? <Button type="primary" onClick={update.recover} loading={update.pending}>{t("console.checkAndStart")}</Button>
         : null;
       const open = <Button type="primary" disabled={update.starting || update.restarting} icon={localEnabled ? undefined : <ExportOutlined aria-hidden="true"/>}
-        iconPlacement="end" onClick={enter}>打开 DSH 工作台</Button>;
+        iconPlacement="end" onClick={enter}>{t("console.openDshWorkspace")}</Button>;
       if (!update.hasUpdate) return open;
-      const apply = <Button disabled={update.pending} onClick={update.confirm}>更新并重启</Button>;
+      const apply = <Button disabled={update.pending} onClick={update.confirm}>{t("console.updateAndRestart")}</Button>;
       return localEnabled ? <>{open}{apply}</> : <Space wrap size={10}>{open}{apply}</Space>;
     }
-    if (item.operation === "start" || item.state === "starting") return <>{!localEnabled && <Alert type="info" title="正在准备工作台"/>}
-      {enterAfterStart && !target && <Button type="primary" icon={localEnabled ? undefined : <ExportOutlined aria-hidden="true"/>} iconPlacement="end" onClick={enter}>打开 DSH 工作台</Button>}</>;
-    if (item.state === "stopping") return localEnabled ? null : <Alert type="info" title="工作台正在停止"/>;
+    if (item.operation === "start" || item.state === "starting") return <>{!localEnabled && <Alert type="info" title={t("console.preparingWorkspace2")}/>}
+      {enterAfterStart && !target && <Button type="primary" icon={localEnabled ? undefined : <ExportOutlined aria-hidden="true"/>} iconPlacement="end" onClick={enter}>{t("console.openDshWorkspace")}</Button>}</>;
+    if (item.state === "stopping") return localEnabled ? null : <Alert type="info" title={t("console.stoppingWorkspace")}/>;
     return canStart && <Button type={enterAfterStart ? "primary" : "default"} onClick={start}>
-      {item.state === "failed" ? "重试启动" : enterAfterStart ? "打开 DSH 工作台" : "启动工作台"}</Button>;
+      {item.state === "failed" ? t("common.retryStartup") : enterAfterStart ? t("console.openDshWorkspace") : t("console.startWorkspace")}</Button>;
   }
   const warning = item?.error && !item.operation && (item.state === "failed" && item.persistent && item.poolId);
   const assignmentAbsent = noCloudAssignment && denied?.status === 404;
   const feedback = <>
     {warning && !localEnabled && <Alert type="warning" title={item?.error}/>}
     {!membershipRequired && !(assignmentAbsent && !issue) && (denied || issue || workspace.error) &&
-      <Alert type="error" title={denied?.message || issue || workspace.error?.message}/>}
+      <Alert type="error" title={errorMessage(denied) || issue || errorMessage(workspace.error)}/>}
     {update.feedback}
   </>;
   const cloudStatus: WorkbenchCardStatus = update.failed
-    ? { tone: "error", label: "启动失败", detail: "" }
-    : update.starting || update.restarting ? { tone: "info", label: update.restarting ? "正在重启" : "正在准备", detail: "" }
+    ? { tone: "error", label: t("common.startupFailed"), detail: "" }
+    : update.starting || update.restarting ? { tone: "info", label: update.restarting ? t("common.restarting") : t("console.preparing"), detail: "" }
       : cloudCardStatus(item, workspace.isPending, !assignmentAbsent && !!(denied || workspace.error));
   return <div className="workbench-stack">
-    {localEnabled && <PageHeader title="我的工作台" extra={<Button type="primary"
-      onClick={() => setSetup({ kind: "create" })}>连接本地 DSH</Button>}/>}
-    {!canRead && !canManageLocal && <Alert type="info" title="当前角色没有工作台访问权限"/>}
+    {localEnabled && <PageHeader title={t("console.myWorkspace")} extra={<Button type="primary"
+      onClick={() => setSetup({ kind: "create" })}>{t("console.connectLocalDsh")}</Button>}/>}
+    {!canRead && !canManageLocal && <Alert type="info" title={t("console.yourRoleDoesNotHaveWorkspace")}/>}
     <div className="workbench-grid">
-      {canRead && (localEnabled ? <WorkbenchCard source="cloud" name="云端工作台"
+      {canRead && (localEnabled ? <WorkbenchCard source="cloud" name={t("common.cloudWorkspace")}
         status={cloudStatus}
         actions={content()}>{feedback}</WorkbenchCard>
-        : <Card title="我的工作台" className="workbench"><Space orientation="vertical">{feedback}{content()}</Space></Card>)}
+        : <Card title={t("console.myWorkspace")} className="workbench"><Space orientation="vertical">{feedback}{content()}</Space></Card>)}
       {canManageLocal && !membershipRequired && (localEnabled || catalog.error || localReconnect) && <LocalWorkbenchList base={localBase} api={api} catalog={catalog}
         intent={setup} setIntent={setSetup} reconnect={localReconnect}/>}
     </div>
-    <WorkbenchModelQuota api={api} extra={<Link to="/model-usage">查看我的用量</Link>}/>
+    <WorkbenchModelQuota api={api} extra={<Link to="/model-usage">{t("console.viewMyUsage")}</Link>}/>
     {update.dialog}
   </div>;
 }
