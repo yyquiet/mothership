@@ -13,6 +13,7 @@ import { createLogger } from "../logging/logger";
 import type { ClusterConfig } from "../types";
 import type { AllocationService } from "./allocation-service";
 import { COUNT_ATTEMPT_METADATA_KEY, type CountRecoveryService } from "./count-recovery-service";
+import { nativeCreateError } from "./native-create-error";
 import { type NativeResources, nativeResources } from "./native-resources";
 import { errorKind as safeErrorKind } from "./request-error";
 import { isManaged, LifecycleError } from "./resource-allocation";
@@ -41,6 +42,9 @@ export class ProxyError extends Error {
   }
 }
 
+/** Once the node request is in flight, a lost response cannot prove rejection. */
+class NodeTransportError extends ProxyError {}
+
 export class ProxyService {
   private readonly client: OpenSandboxHttpClient;
 
@@ -61,7 +65,7 @@ export class ProxyService {
 
   private readonly resolver?: ServerTargetResolver;
 
-  /** Failed management creates release their reservation; native leftovers are handled by reconciliation. */
+  /** Only conditional v1 creates own a count reservation and its recovery metadata. */
   async proxy(request: Request, path: string, serverId?: string, sandboxId?: string): Promise<Response> {
     const create = sandboxId && isSandboxCreateRequest(request.method, path);
     const conditional = create && request.headers.get("if-none-match") === "*";
@@ -104,13 +108,22 @@ export class ProxyService {
         }
         return response;
       }
-      this.allocations.finishCountCreate(original, true);
-      response.headers.set(createRejectedHeader, "true");
+      // Preserve the original native body. Only the two documented Docker errors disambiguate a 500.
+      const rejected =
+        response.status === 500 && !response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream")
+          ? await nativeCreateError(response.clone()).then(
+              (failure) => failure.definitive,
+              () => false,
+            )
+          : response.status >= 400 && response.status < 500 && ![408, 499].includes(response.status);
+      this.allocations.finishCountCreate(original, rejected);
+      if (rejected) response.headers.set(createRejectedHeader, "true");
       return response;
     } catch (error) {
       recordRequestError(request, error);
-      this.allocations.finishCountCreate(original, true);
-      if (error instanceof ProxyError) return error.response(true);
+      const rejected = error instanceof ProxyError && !(error instanceof NodeTransportError);
+      this.allocations.finishCountCreate(original, rejected);
+      if (error instanceof ProxyError) return error.response(rejected);
       throw error;
     } finally {
       complete?.();
@@ -237,7 +250,13 @@ export class ProxyService {
       if (managed?.allocationMode === "count" && response.ok && isSandboxCreateRequest(request.method, path)) {
         try {
           const result: unknown = await response.clone().json();
-          if (result && typeof result === "object" && "id" in result && typeof result.id === "string") {
+          if (
+            result &&
+            typeof result === "object" &&
+            "id" in result &&
+            typeof result.id === "string" &&
+            result.id.trim()
+          ) {
             let resources: NativeResources | undefined;
             try {
               resources = nativeResources(await createSnapshot?.json());
@@ -260,7 +279,7 @@ export class ProxyService {
     } catch (error) {
       if (error instanceof SandboxVolumeRewriteError)
         throw new ProxyError(400, error.message, "PROXY_ERROR", { reason: "INVALID_VOLUME" });
-      throw new ProxyError(
+      throw new NodeTransportError(
         error instanceof DOMException && error.name === "TimeoutError" ? 504 : 502,
         "OpenSandbox Server request failed",
         "PROXY_ERROR",

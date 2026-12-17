@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ClusterApiError, type ClusterClient } from "./api/client";
-import { LocalError } from "./api/errors";
+import { creationRejected, LocalError } from "./api/errors";
 import type { Pool, Resources, SandboxInput } from "./api/types";
 import { Editor, Field, Select, Textarea } from "./components";
 import { t } from "./i18n";
@@ -88,12 +88,7 @@ export function SandboxEditor({
           await client.createSandbox(poolId, pool.schedulingMode, input);
           saved();
         } catch (error) {
-          const rejected =
-            error instanceof ClusterApiError &&
-            (error.createRejected ||
-              (pool.schedulingMode === "resources" &&
-                ((error.status >= 400 && error.status < 500 && ![408, 499].includes(error.status)) ||
-                  error.code === "CREATE_FAILED")));
+          const rejected = creationRejected(error, pool.schedulingMode);
           if (rejected) setAttempted(false);
           saved();
           if (

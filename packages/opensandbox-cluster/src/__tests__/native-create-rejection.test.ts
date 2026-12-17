@@ -22,11 +22,11 @@ test("keeps only the reviewed native reason and status", async () => {
   ).toMatchObject({ message: "native create HTTP 503", definitive: false });
 });
 
-// 管理创建遇到任何节点错误均清理绑定，原生代理调用仍保留由调用方释放的绑定。
+// 仅明确拒绝才清理管理绑定，原生代理调用仍保留由调用方释放的绑定。
 test.each([
   { code: "DOCKER::SANDBOX_START_FAILED", message: cpuRejection },
   { code: "DOCKER::SANDBOX_START_FAILED", message: 'could not select device driver "" with capabilities: [[gpu]]' },
-  { code: "UNKNOWN", message: "unexpected native failure" },
+  { code: "DOCKER::SANDBOX_IMAGE_PULL_FAILED", message: "pull failed" },
 ])("count management rolls back $code and permits a corrected retry", async (failure) => {
   let rejected = true;
   const f = fixture(async () =>

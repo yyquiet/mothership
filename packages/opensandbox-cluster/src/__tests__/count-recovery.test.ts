@@ -23,13 +23,18 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-function fixture(remote: (url: URL, init?: RequestInit) => Promise<Response>, databasePath = ":memory:") {
+function fixture(
+  remote: (url: URL, init?: RequestInit) => Promise<Response>,
+  databasePath = ":memory:",
+  timeoutMs = 120000,
+) {
   const handle = createDatabase(databasePath);
   handles.push(handle);
   migrateConnection(handle.db, handle.sqlite);
   const config = loadConfig({
     SERVER_API_KEY_ENCRYPTION_KEY: "0".repeat(32),
     CLUSTER_SERVICE_API_KEY: "count-recovery-test",
+    PROXY_RESPONSE_TIMEOUT_MS: String(timeoutMs),
     FRP_TOKEN: "test",
     FRP_PUBLIC_ADDRESS: "localhost",
   });
@@ -86,6 +91,77 @@ function discovered(attemptId: string, id = "native") {
     pagination: { totalItems: 1, hasNextPage: false },
   });
 }
+
+test("a real node timeout after committing a count create retains the slot and recovers the same ID", async () => {
+  let posts = 0;
+  let attempt = "";
+  const node = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (request.method === "GET") return discovered(attempt);
+      posts++;
+      const body = (await request.json()) as { metadata: Record<string, string> };
+      attempt = body.metadata[COUNT_ATTEMPT_METADATA_KEY]!;
+      await Bun.sleep(600);
+      return Response.json({ id: "native" }, { status: 202 });
+    },
+  });
+  try {
+    const f = fixture((url, init) => fetch(new URL(url.pathname + url.search, node.url), init), ":memory:", 150);
+    f.servers.update("n", { max_sandboxes: 1 });
+    const binding = f.allocate();
+    const result = await f.create(binding.allocation_etag);
+    expect(result.status).toBe(504);
+    expect(result.headers.has("X-Cluster-Create-Rejected")).toBeFalse();
+    expect(attempt).toBeTruthy();
+    expect(f.row()).toMatchObject({ state: "uncertain", attemptId: attempt });
+    expect(f.servers.findById("n")?.currentSandboxes).toBe(1);
+    expect(() => f.allocate()).toThrow();
+    expect(() => f.allocations.allocate("p", "different", true)).toThrow();
+    new PoolService(f.db).create({ id: "other", name: "Other" });
+    f.servers.create({
+      id: "other-node",
+      pool_id: "other",
+      name: "Other node",
+      base_url: "http://other.invalid",
+      workspace_root: "/workspace",
+      api_key: "fixture",
+      max_sandboxes: 1,
+    });
+    f.db.update(opensandboxServer).set({ healthStatus: "healthy" }).where(eq(opensandboxServer.id, "other-node")).run();
+    expect(f.allocations.allocate("other", "another", true).server_id).toBe("other-node");
+    expect((await f.create(binding.allocation_etag)).status).toBe(409);
+    expect((await f.create(binding.allocation_etag, false)).status).toBe(409);
+    await f.recovery.reconcileDue();
+    expect(f.row()).toMatchObject({ state: "active", providerSandboxId: "native", attemptId: attempt });
+    expect(posts).toBe(1);
+  } finally {
+    await node.stop(true);
+  }
+});
+
+test.each(["native", "", "   "])("native 202 keeps its original response and checks the returned ID %j", async (id) => {
+  const f = fixture(async () => Response.json({ id }, { status: 202 }));
+  const response = await f.create(f.allocate().allocation_etag);
+  expect(response.status).toBe(202);
+  expect(await response.json()).toEqual({ id });
+  expect(f.row()).toMatchObject(
+    id.trim() ? { state: "active", providerSandboxId: id } : { state: "uncertain", providerSandboxId: null },
+  );
+});
+
+test.each([
+  408, 499, 500, 502, 503, 504,
+])("count HTTP %i preserves native bytes and unresolved binding", async (status) => {
+  const bytes = '{"code":"UNKNOWN","message":"node diagnostic"}';
+  const f = fixture(async () => new Response(bytes, { status }));
+  const response = await f.create(f.allocate().allocation_etag);
+  expect(response.status).toBe(status);
+  expect(await response.text()).toBe(bytes);
+  expect(response.headers.has("X-Cluster-Create-Rejected")).toBeFalse();
+  expect(f.row()).toMatchObject({ state: "uncertain", providerSandboxId: null });
+});
 
 async function until(predicate: () => boolean) {
   for (let i = 0; i < 100 && !predicate(); i++) await Bun.sleep(1);

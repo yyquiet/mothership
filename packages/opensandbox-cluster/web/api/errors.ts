@@ -58,6 +58,19 @@ export class ClusterApiError extends Error {
 
 export type Failure = LocalError | ClusterApiError;
 
+/** Older proxies also sent the rejection header after losing a node response. */
+export function creationRejected(error: unknown, mode: string) {
+  if (!(error instanceof ClusterApiError)) return false;
+  const refused = error.status >= 400 && error.status < 500 && ![408, 499].includes(error.status);
+  if (mode === "resources") return error.createRejected || refused || error.code === "CREATE_FAILED";
+  return (
+    error.createRejected &&
+    (refused ||
+      (error.native && error.status === 500 && error.code === "CREATE_FAILED") ||
+      (!error.native && error.status === 503 && error.code === "PROXY_ERROR"))
+  );
+}
+
 // Only reviewed literal diagnostics may be shown from older servers. Never infer a code or retry from text.
 const published = new Set([
   "invalid cluster service credentials",

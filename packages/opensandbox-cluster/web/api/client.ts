@@ -77,12 +77,11 @@ export class ClusterClient {
     }
     if (
       options.creation &&
-      (response.status === 202 ||
-        !result ||
+      (!result ||
         typeof result !== "object" ||
         (options.creation === "resources"
-          ? !("state" in result) || result.state !== "active"
-          : !("id" in result) || typeof result.id !== "string" || !result.id))
+          ? response.status === 202 || !("state" in result) || result.state !== "active"
+          : !("id" in result) || typeof result.id !== "string" || !result.id.trim()))
     )
       throw new LocalError("CREATE_UNKNOWN", id);
     return result as T;
@@ -104,7 +103,7 @@ export class ClusterClient {
     return { ...result, trace };
   }
 
-  /** Count management reserves first; the server clears failed creates and exposes leftovers via node reconciliation. */
+  /** Count mode reserves first. A native 202 with an ID confirms creation, unlike a managed 202. */
   async createSandbox(poolId: string, mode: string, input: SandboxInput) {
     if (mode === "resources")
       return this.request(`/api/v2/pools/${encodeURIComponent(poolId)}/sandboxes`, {

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { problemBody, publicParams, reasons } from "../../error-contract";
 import { ClusterClient } from "../api/client";
-import { ClusterApiError, failure, LocalError, readFailure } from "../api/errors";
+import { ClusterApiError, creationRejected, failure, LocalError, readFailure } from "../api/errors";
 import english from "../en-US.json";
 import { diagnostic, messages, describe as summary } from "../errors";
 import { browserLanguage, setLanguage } from "../i18n";
@@ -146,6 +146,38 @@ test("a count allocation rejection preserves its reason and trace and never send
     requestId: id,
   });
   expect(calls).toEqual(["/api/v1/pools/p/sandboxes/s/allocate"]);
+});
+test("a native count 202 confirms the ID, while missing IDs and legacy timeouts stay unconfirmed", async () => {
+  const proxy = "/api/v1/sandboxes/s/proxy";
+  let result = Response.json({ id: "native" }, { status: 202 });
+  const client = new ClusterClient(
+    () => "test",
+    () => {},
+    async (path) =>
+      path.endsWith("/allocate") ? Response.json({ proxy_url: proxy, allocation_etag: "original" }) : result,
+  );
+  const create = () =>
+    client.createSandbox("p", "count", {
+      sandbox_id: "s",
+      sandbox: { image: { uri: "a" } },
+      resources: { cpu: 1, gpuCount: 0, diskGb: 1, memoryMb: 1 },
+    });
+  expect(await create()).toEqual({ id: "native" });
+  result = Response.json({}, { status: 202, headers: { "X-Request-Id": id } });
+  const missing = (await create().catch(failure)) as LocalError;
+  expect(missing).toMatchObject({ code: "CREATE_UNKNOWN", requestId: id });
+  expect(summary(missing)).toContain("勿重复创建");
+  setLanguage("en-US");
+  expect(summary(missing)).toContain("Do not submit again");
+  for (const status of [408, 499, 500, 502, 503, 504]) {
+    result = new Response(null, { status, headers: { "X-Cluster-Create-Rejected": "true" } });
+    expect(creationRejected(await create().catch(failure), "count")).toBeFalse();
+  }
+  result = Response.json(
+    { code: "DOCKER::SANDBOX_START_FAILED" },
+    { status: 500, headers: { "X-Cluster-Create-Rejected": "true" } },
+  );
+  expect(creationRejected(await create().catch(failure), "count")).toBeTrue();
 });
 test("an uncertain receipt keeps its real trace and never triggers a retry", async () => {
   let calls = 0;

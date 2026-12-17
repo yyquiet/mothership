@@ -40,7 +40,7 @@ Cluster 不拥有工作台、组织、成员、数据目录约定、业务清理
 | --- | --- | --- |
 | 池、节点、隧道、数量分配 | 保留 HTTP 状态及原有 error.code、error.message。通过 error.details.params.reason 区分配置、容量、占用与连接问题。隧道冲突仍为 409 和 INVALID_REQUEST。健康检查仍返回节点记录，lastErrorCode 根据观察状态产生，lastError 只保留安全摘要 | src/__tests__/business-errors.test.ts、tunnel-config-service.test.ts |
 | v2 创建、租期、回收及历史清理 | LEASE_LIMIT 的 limit 为池最大租期秒数。CREATE_FAILED 和 NODE_REQUEST_FAILED 可带 400–599 的 upstreamStatus。节点启动与拉取失败仅公开审核过的原因。202 和 uncertain 保留预留并对账，禁止重放。列表及详情的 failure_code 按当前状态和是否有失败记录生成。清理核对回执，重复清理返回 204 | managed-lifecycle.test.ts、native-create-rejection.test.ts、business-errors.test.ts |
-| v1 条件创建 | 保留 If-None-Match、If-Match 和 X-Cluster-Create-Rejected。服务端收到原生失败响应或转发异常并清理本次绑定后，拒绝头仅说明绑定已清理，节点残留仍需核对。浏览器丢失回执时不主动解绑或重发。已成功但未关联的创建按 attempt 元数据恢复 | sandbox-management.test.ts、count-recovery.test.ts、web/__tests__/client.test.ts |
+| v1 条件创建 | 保留 If-None-Match、If-Match。仅转发前拒绝或节点明确拒绝时释放绑定并返回 X-Cluster-Create-Rejected。转发超时、断连及无法判定的响应保留预留，按 attempt 元数据对账，不重发。原生 202 携带有效 id 时已确认创建，运行状态另查。旧版代理的超时拒绝头不能证明创建失败 | sandbox-management.test.ts、count-recovery.test.ts、web/__tests__/client.test.ts |
 | HTTP 原生代理、WebSocket、FRP、下载 | 代理自有错误带 X-Cluster-Error: true，节点不能设置该头和创建拒绝头。透传原生响应字节、状态与流，保留 ETag。WebSocket 握手拒绝增加码，升级后保留帧与关闭码。FRP 保留 reject、reject_reason、unchange。TOML、gzip 和健康探针保持原格式 | node-admin-proxy.test.ts、http-stream-proxy.test.ts、websocket-proxy.test.ts、frp-plugin-service.test.ts、skill-downloads.test.ts |
 
 [Web 客户端](web/api/errors.ts) 只消费当前来源允许的信号。旧代理无来源标记时按节点失败展示，节点 401 不清除 Cluster 登录。缺参时使用完整摘要，未知码只保留审核过的原文。详情显示可用的 HTTP 状态、码和本次 X-Request-Id，历史记录不借用查询编号。API 与 FRP 日志省略正文和异常堆栈。禁止将异常、原生命令、凭据或环境变量写入诊断。
