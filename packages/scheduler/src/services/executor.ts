@@ -1,3 +1,4 @@
+import { outcome, SchedulerError, type RunResult } from "./errors";
 import type { Run, Source, Trigger } from "../../contracts";
 import type { Reinstall, Repository } from "../repositories/schedules";
 
@@ -18,9 +19,6 @@ export interface Provider {
     key: string; title: string; cron: string; enabled?: boolean; timeoutSeconds?: number;
     execute(context: Execution): Promise<void> | void;
   }[];
-}
-export class SchedulerError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
 }
 type Slot = {
   run: Run;
@@ -50,13 +48,13 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
     });
     return item.saving;
   }
-  function cancel(slot: Slot, outcome: "timeout" | "cancelled") {
+  function cancel(slot: Slot, target: "timeout" | "cancelled") {
     if (slot.settled || slot.outcome) return;
-    slot.outcome = outcome;
+    slot.outcome = target;
     slot.controller.abort();
     // 先撤销能力；入库前发出的停止不能先于 INSERT 写入取消状态。
-    const reason = outcome === "timeout" ? "已超时，等待退出" : "等待退出";
-    slot.cancelling = slot.saved.then(() => repo.finish(slot.run.id, "cancelling", reason, null))
+    const waiting = outcome(target === "timeout" ? "SCHEDULER_TIMEOUT_PENDING" : "SCHEDULER_CANCELLING");
+    slot.cancelling = slot.saved.then(() => repo.finish(slot.run.id, waiting, null))
       .catch(() => console.warn("调度取消状态保存失败"));
   }
   async function execute(slot: Slot, seconds: number, handler: Provider["tasks"][number]["execute"]) {
@@ -75,9 +73,10 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
     }
     const finishedAt = new Date().toISOString();
     await slot.cancelling;
-    const status = slot.outcome ?? (failed ? "failed" : "success");
-    const reason = { failed: "任务执行失败，请检查配置与授权", timeout: "超过执行时限", cancelled: "已取消", success: null };
-    const result: Pending["result"] = [run.id, status, reason[status], finishedAt];
+    const final: RunResult = slot.outcome === "timeout" ? outcome("SCHEDULER_TIMEOUT")
+      : slot.outcome === "cancelled" ? outcome("SCHEDULER_CANCELLED")
+      : failed ? outcome("SCHEDULER_FAILED") : { status: "success", reason: null, reasonCode: null };
+    const result: Pending["result"] = [run.id, final, finishedAt];
     try {
       await repo.finish(...result);
     } catch {
@@ -94,11 +93,11 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
       return slot ? { id: slot.run.id, status: slot.outcome ? "cancelling" as const : "running" as const } : null;
     },
     async launch(run: Run, seconds: number, handler: Provider["tasks"][number]["execute"]) {
-      if (closed) throw new SchedulerError(409, "调度中心正在关闭");
+      if (closed) throw new SchedulerError(409, "调度中心正在关闭", "SCHEDULER_CLOSING");
       if (slots.has(run.taskId) || slots.size >= 4) {
-        const reason = slots.has(run.taskId) ? "同一任务正在执行" : "并发任务已达上限";
-        if (run.trigger === "manual") throw new SchedulerError(409, reason);
-        await repo.insert({ ...run, startedAt: null, finishedAt: new Date().toISOString(), status: "skipped", reason });
+        const conflict = outcome(slots.has(run.taskId) ? "SCHEDULER_TASK_BUSY" : "SCHEDULER_CONCURRENCY_LIMIT");
+        if (run.trigger === "manual") throw new SchedulerError(409, conflict.reason, conflict.reasonCode);
+        await repo.insert({ ...run, startedAt: null, finishedAt: new Date().toISOString(), ...conflict });
         return;
       }
       const saved = repo.insert(run);
@@ -112,7 +111,7 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
     },
     stop(id: string, runId?: string) {
       const slot = slots.get(id);
-      if (runId && (!slot || slot.run.id !== runId || slot.settled)) throw new SchedulerError(409, "本次运行已结束，请刷新");
+      if (runId && (!slot || slot.run.id !== runId || slot.settled)) throw new SchedulerError(409, "本次运行已结束，请刷新", "SCHEDULER_RUN_ENDED");
       if (slot) cancel(slot, "cancelled");
     },
     async close() {

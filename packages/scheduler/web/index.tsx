@@ -1,8 +1,8 @@
-import { errorMessage, translate, translatedText, type MessageKey, useT } from "@mothership/ui/i18n";
+import { translate, translatedText, type MessageKey, useT } from "@mothership/ui/i18n";
 import { useState } from "react";
 import { Alert, App, Button, Card, Col, Empty, Form, Input, InputNumber, Row, Select, Space, Statistic, Switch, Table, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PageHeader, ReloadOutlined, SearchOutlined, TableDateTime, WorkDrawer, usePermissions, type BrowserApi } from "@mothership/ui";
+import { FailureText, PageHeader, ReloadOutlined, SearchOutlined, TableDateTime, WorkDrawer, usePermissions, type BrowserApi } from "@mothership/ui";
 import { statuses, type Overview, type Overrides, type Plan, type Run, type Source, type Status, type Task } from "../contracts";
 
 const path = "/api/scheduler";
@@ -61,7 +61,7 @@ function Settings({ task, close, save, pending, error }: {
       <Typography.Paragraph type="secondary">{t("scheduler.defaultSchedule")}{defaults.enabled ? t("common.enable") : t("scheduler.pause")} · {defaults.cron} · {t("scheduler.timeoutDuration", { count: defaults.timeoutSeconds })}</Typography.Paragraph>
       <Button disabled={pending} onClick={reset}>{t("scheduler.restoreDefaults")}</Button>
     </Form>
-    {error && <Alert type="error" title={errorMessage(error)}/>}
+    {error && <Alert type="error" title={<FailureText failure={error}/>}/>}
   </WorkDrawer>;
 }
 
@@ -98,7 +98,6 @@ export function SchedulerPage({ api, initialOwner }: { api: BrowserApi; initialO
       edit(undefined);
       void message.success(action === "run" ? t("scheduler.executionStarted") : action === "stop" ? t("scheduler.stopRequested") : t("scheduler.scheduleSaved"));
     },
-    onError(error) { if (!editing) void message.error(errorMessage(error)); },
     onSettled: refresh,
   });
   function confirm(task: Task, action: "run" | "stop" | "toggle") {
@@ -118,9 +117,14 @@ export function SchedulerPage({ api, initialOwner }: { api: BrowserApi; initialO
   return <div className="ms-page">
     <PageHeader title={t("common.scheduler")} description={t("scheduler.schedulesUseBeijingTimeHistoryUses")}
       extra={<Button icon={<ReloadOutlined/>} loading={overview.isFetching || records.isFetching} onClick={() => void refresh()}>{t("common.refresh")}</Button>}/>
-    {error && <Alert type="error" showIcon title={errorMessage(error)}/>}
+    {error && <Alert type="error" showIcon title={<FailureText failure={error}/>}/>}
+    {!editing && change.error && <Alert type="error" showIcon closable onClose={() => change.reset()}
+      title={<FailureText failure={change.error}/>}/>}
     {!!overview.data?.unavailable.length && <Alert type="warning" showIcon title={t("scheduler.someExtensionTasksFailedToRegister")}
-      description={t("scheduler.checkDeclarationsAndDatabaseThenRestart", { value: overview.data.unavailable.join(translate("common.listSeparator")) })}/>}
+      description={overview.data.registrationFailures?.length
+        ? overview.data.registrationFailures.map((failure, index) =>
+          <div key={index}><strong>{failure.owner}</strong> · <FailureText failure={failure}/></div>)
+        : t("scheduler.checkDeclarationsAndDatabaseThenRestart", { value: overview.data.unavailable.join(translate("common.listSeparator")) })}/>}
     <Row gutter={[12, 12]}>{[t("scheduler.allTasks"), t("scheduler.running"), t("scheduler.succeededToday"), t("scheduler.failedToday")].map((title, i) =>
       <Col key={title} xs={12} md={6}><Card size="small"><Statistic title={title} value={overview.data ?
         [tasks.length, tasks.filter(t => t.active).length, overview.data.success, overview.data.failed][i] : "—"}/></Card></Col>)}</Row>
@@ -141,7 +145,7 @@ export function SchedulerPage({ api, initialOwner }: { api: BrowserApi; initialO
         setOwner(undefined); setSource(undefined); setStatus(undefined); setTask(undefined); setQuery(""); setPage(1);
       }}>{t("scheduler.clearFilters")}</Button>}
     </div>
-    {history ? <Table<Run> rowKey="id" loading={records.isPending} dataSource={records.data?.data} scroll={{ x: 1150 }}
+    {history ? <Table<Run> rowKey="id" loading={records.isPending} dataSource={records.data?.data} scroll={{ x: 1250 }}
       pagination={{ current: page, total: records.data?.pagination.total, pageSize: 20, showSizeChanger: false, onChange: setPage }}
       locale={{ emptyText: t("scheduler.noMatchingRecordsInTheLast") }} columns={[
         { title: t("common.task"), render: (_, row) => name(row), width: 175 }, { title: t("scheduler.module"), render: (_, row) => owner(row), width: 165 },
@@ -150,7 +154,10 @@ export function SchedulerPage({ api, initialOwner }: { api: BrowserApi; initialO
         { title: t("scheduler.scheduled"), render: (_, row) => <TableDateTime value={row.scheduledAt}/>, width: 130 },
         { title: t("scheduler.startTime"), render: (_, row) => <TableDateTime value={row.startedAt}/>, width: 130 },
         { title: t("scheduler.endTime"), render: (_, row) => <TableDateTime value={row.finishedAt}/>, width: 130 },
-        { title: t("common.notes"), render: (_, row) => row.reason ?? "—" },
+        { title: t("common.notes"), render: (_, row) => row.reason
+          ? <><FailureText failure={{ code: row.reasonCode, message: row.reason }}/>
+            <div><Typography.Text type="secondary" copyable={{ text: row.id }}>{t("scheduler.runId")} <bdi>{row.id}</bdi></Typography.Text></div></>
+          : "—" },
       ]}/> : <Table<Task> rowKey="id" loading={overview.isPending} dataSource={visible} scroll={{ x: 1030 }}
       pagination={{ current: page, pageSize: 20, showSizeChanger: false, onChange: setPage }}
       locale={{ emptyText: <Empty description={tasks.length ? t("scheduler.noMatchingTasks") : t("scheduler.noScheduledTasksYetEnableAn")}/> }}
@@ -167,7 +174,7 @@ export function SchedulerPage({ api, initialOwner }: { api: BrowserApi; initialO
           <Button type="link" onClick={() => tab(true, row.id)}>{t("scheduler.history")}</Button>
         </Space> },
       ]}/>}
-    {editing && <Settings task={editing} close={() => edit(undefined)} pending={change.isPending} error={change.error}
+    {editing && <Settings task={editing} close={() => { change.reset(); edit(undefined); }} pending={change.isPending} error={change.error}
       save={plan => change.mutate({ task: editing, plan })}/>}
   </div>;
 }

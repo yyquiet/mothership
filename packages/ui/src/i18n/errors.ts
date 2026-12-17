@@ -58,6 +58,8 @@ export function failureMessage(error: PublicFailure): string {
     if (error.status === 422) return translate("plugins.publicationCheckFailedVerifyPinnedDependencies");
     return fallback && original === fallback[1] ? translate(`errors.${fallback[0]}`) : message;
   }
+  if ((error.status === 401 && error.code === "UNAUTHENTICATED") ||
+      (error.status === 403 && error.code === "PERMISSION_DENIED")) return translate(`errors.${error.code}`);
   if (fallback?.[0] === error.code && original && original !== fallback[1] && original !== error.code) return original;
   const key = `errors.${error.code}`;
   if (!translations.exists(key)) return message;

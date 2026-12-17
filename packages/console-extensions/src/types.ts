@@ -51,12 +51,4 @@ export interface Dependencies {
 }
 /** 请求内的成员身份只由 identity 按会话账号和目标组织解析。 */
 export type ExtensionActor = Actor & { member?: ExtensionMember };
-/** Only host-authored messages cross the HTTP boundary. */
-export class ExtensionError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+export { ExtensionError } from "./errors";

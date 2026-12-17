@@ -5,6 +5,7 @@ import type { Contribution, Invocation } from "@mothership/console-sdk/server";
 import { can } from "@mothership/authorization";
 import { slotDefinitions } from "../../contracts";
 import type { Row, installations } from "../repositories/installations";
+import { loadError } from "../errors";
 import { ExtensionError, type ExtensionActor, type Dependencies } from "../types";
 import { streamOperation } from "./stream";
 import { extensionStorage } from "./storage";
@@ -23,14 +24,14 @@ export function configuration(secret: string, row: Row, manifest: Manifest) {
     values = JSON.parse(Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]).toString());
   }
   for (const [name, kind] of Object.entries(manifest.config)) {
-    if (values[name] && values[name].kind !== kind) throw new ExtensionError(409, "配置字段类型变化，请改用新字段");
+    if (values[name] && values[name].kind !== kind) throw loadError(409, "EXTENSION_CONFIG_TYPE_CHANGED");
   }
   const visible = Object.entries(values).filter(([name]) => Object.hasOwn(manifest.config, name));
   return {
     // Reinstallation must account for every retained field, including empty secrets.
     validateRetained() {
       if (Object.keys(values).some((name) => !Object.hasOwn(manifest.config, name)))
-        throw new ExtensionError(409, "保留配置与新版本不兼容，请提供包含原配置字段的版本");
+        throw new ExtensionError(409, "保留配置与新版本不兼容，请提供包含原配置字段的版本", "EXTENSION_RETAINED_CONFIG_INCOMPATIBLE");
     },
     read: () => ({
       revision: row.configRevision,
@@ -42,7 +43,7 @@ export function configuration(secret: string, row: Row, manifest: Manifest) {
       const next = { ...values };
       for (const [name, value] of Object.entries(patch)) {
         if (!Object.hasOwn(manifest.config, name) || typeof value !== "string" || value.length > 8192)
-          throw new ExtensionError(422, "配置字段无效");
+          throw new ExtensionError(422, "配置字段无效", "EXTENSION_CONFIG_INVALID");
         next[name] = { kind: manifest.config[name], value };
       }
       const iv = randomBytes(12);
@@ -89,7 +90,7 @@ export function permitted(actor: ExtensionActor, item: Entry) {
 }
 
 function denyConfiguration(): never {
-  throw new ExtensionError(403, "只有平台操作可以访问安装配置");
+  throw new ExtensionError(403, "只有平台操作可以访问安装配置", "EXTENSION_CONFIG_ACCESS_DENIED");
 }
 
 // 只传递白名单字段，复制校验后的消息，防止处理器在异步等待期间改写请求。
@@ -104,10 +105,10 @@ export function modelAccess(chat: Dependencies["models"], row: Row, signal: Abor
   const parseChat = (input: unknown) => {
     signal.throwIfAborted();
     const parsed = chatInput.safeParse(input);
-    if (!parsed.success) throw new ExtensionError(422, "模型请求参数无效");
+    if (!parsed.success) throw new ExtensionError(422, "模型请求参数无效", "EXTENSION_MODEL_INPUT_INVALID");
     return parsed.data;
   };
-  const failed = () => new ExtensionError(503, "模型调用失败，请检查扩展授权、预算和模型状态");
+  const failed = () => new ExtensionError(503, "模型调用失败，请检查扩展授权、预算和模型状态", "EXTENSION_MODEL_FAILED");
   return {
     async chat(input) {
       const checked = parseChat(input);
@@ -138,9 +139,9 @@ export async function invoke(
   installationSignal?: AbortSignal,
 ) {
   const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
-  if (!op || !!op.stream !== !!stream) throw new ExtensionError(404, "操作不存在");
-  if (!permitted(actor, op)) throw new ExtensionError(403, "没有操作权限");
-  if (!valid(data, op.input)) throw new ExtensionError(422, "操作参数无效");
+  if (!op || !!op.stream !== !!stream) throw new ExtensionError(404, "操作不存在", "EXTENSION_OPERATION_NOT_FOUND");
+  if (!permitted(actor, op)) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
+  if (!valid(data, op.input)) throw new ExtensionError(422, "操作参数无效", "EXTENSION_OPERATION_INPUT_INVALID");
   const member = organizationEntry(op) ? actor.member : undefined;
   const config = (op.access ?? "platform") === "platform" ? configuration(deps.secret, row, manifest) : undefined;
   const chat = op.method === "POST" && manifest.requires.includes("models") ? deps.models : undefined;
@@ -160,13 +161,13 @@ export async function invoke(
       read: config?.read ?? denyConfiguration,
       async update(expected, patch) {
         signal.throwIfAborted();
-        if (!config || op.method !== "PUT") throw new ExtensionError(403, "只读操作");
+        if (!config || op.method !== "PUT") throw new ExtensionError(403, "只读操作", "EXTENSION_CONFIG_READ_ONLY");
         return repo.configure(row, actor.userId, config.seal(patch), expected);
       },
     },
   });
   if (stream) {
-    if (!row.desired) throw new ExtensionError(403, "扩展已停用");
+    if (!row.desired) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
     stream.track(signal);
     return streamOperation(work, value => valid(value, op.output), signal, lifetime, async () => {
       const current = await stream.principal();
@@ -176,8 +177,16 @@ export async function invoke(
     });
   }
   const { promise, reject } = Promise.withResolvers<never>();
-  signal.addEventListener("abort", () => reject(new ExtensionError(503, "操作已取消或超时")), { once: true });
-  const result = await Promise.race([work(), promise]).finally(() => lifetime.abort());
-  if (!valid(result, op.output)) throw new ExtensionError(502, "扩展返回格式无效");
-  return Object.fromEntries(Object.entries(result));
+  signal.addEventListener("abort", () => reject(new ExtensionError(503, "操作已取消或超时", "EXTENSION_OPERATION_ABORTED")), { once: true });
+  try {
+    const result = await Promise.race([work(), promise]).finally(() => lifetime.abort());
+    const snapshot = result && typeof result === "object" && !Array.isArray(result)
+      ? Object.fromEntries(Object.entries(result)) : null;
+    if (!valid(snapshot, op.output)) throw new ExtensionError(502, "扩展返回格式无效", "EXTENSION_OUTPUT_INVALID");
+    return snapshot;
+  } catch (error) {
+    // Provider exceptions can have their own status and code, even 401. Only host errors control the HTTP response.
+    if (error instanceof ExtensionError) throw error;
+    throw new ExtensionError(500, "服务内部错误", "INTERNAL_ERROR");
+  }
 }

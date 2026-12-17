@@ -25,6 +25,8 @@ export const parameterFields: Readonly<Record<string, readonly Field[]>> = {
   MODEL_TEST_RATE_LIMITED: ["upstreamStatus"],
   MODEL_TEST_REJECTED: ["upstreamStatus"],
   MODEL_TEST_UPSTREAM_FAILED: ["upstreamStatus"],
+  EXTENSION_PACKAGE_SIZE_LIMIT: ["maxBytes"],
+  EXTENSION_FILE_SIZE_LIMIT: ["maxBytes"],
   SKILL_PACKAGE_LIMIT: ["maxFiles", "maxBytes"],
   SKILL_BATCH_SIZE_LIMIT: ["maxBytes"],
   SKILL_ZIP_SIZE_LIMIT: ["maxBytes"],

@@ -13,6 +13,7 @@ export const installation = pgTable("console_extension", {
   running: text(),
   generation: uuid(),
   failure: text(),
+  failureCode: text("failure_code"),
   configRevision: integer("config_revision").default(0).notNull(),
   sealed: text(),
 });

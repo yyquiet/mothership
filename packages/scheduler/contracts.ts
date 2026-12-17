@@ -20,6 +20,7 @@ export interface Run {
   startedAt: string | null;
   finishedAt: string | null;
   reason: string | null;
+  reasonCode?: string | null;
 }
 export interface Task extends Plan {
   id: string;
@@ -39,6 +40,7 @@ export interface Task extends Plan {
 export interface Overview {
   tasks: Task[];
   unavailable: string[];
+  registrationFailures?: { owner: string; code: string; message: string }[];
   success: number;
   failed: number;
 }

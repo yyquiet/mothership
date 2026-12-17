@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { checkErrorCodes, httpErrors, parameterFields, parameterReasons, sharedReasons, wireCode } from "@mothership/api/contracts";
 import { agentErrorCodes } from "@mothership/agents";
+import { consoleExtensionErrorCodes } from "@mothership/console-extensions";
+import { schedulerErrorCodes } from "@mothership/scheduler";
 import { authorizationErrorCodes } from "@mothership/authorization";
 import { extensionResourceErrorCodes } from "@mothership/extension-resources";
 import { identityErrorCodes } from "@mothership/identity";
@@ -15,7 +17,7 @@ import { workbenchErrorCodes } from "@mothership/workbenches";
 import { updateErrorCodes } from "../workbench/cloud-update";
 
 export const businessReasons = {
-  agentErrorCodes, authorizationErrorCodes, extensionResourceErrorCodes, identityErrorCodes,
+  agentErrorCodes, authorizationErrorCodes, consoleExtensionErrorCodes, schedulerErrorCodes, extensionResourceErrorCodes, identityErrorCodes,
   knowledgeErrorCodes, mcpErrorCodes, modelErrorCodes, pluginErrorCodes, publicationErrorCodes, workspaceErrorCodes, skillErrorCodes,
   workbenchErrorCodes, updateErrorCodes,
 };

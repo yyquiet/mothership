@@ -1,8 +1,8 @@
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { translate, useT } from "@mothership/ui/i18n";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Modal, Space, Spin, Typography } from "antd";
 import { useQueryClient } from "@tanstack/react-query";
-import { ReloadOutlined, type BrowserApi } from "@mothership/ui";
+import { FailureText, ReloadOutlined, type BrowserApi } from "@mothership/ui";
 import type { Summary } from "../contracts";
 import { compareRestart, path, restartTicket, version } from "./management";
 
@@ -42,7 +42,7 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
   const [confirm, preview] = useState<Summary>();
   const [checking, check] = useState(false);
   const [timeout, expired] = useState(false);
-  const [note, notify] = useState<{ type: "error" | "success" | "warning"; text: () => string }>();
+  const [note, notify] = useState<{ type: "error" | "success" | "warning"; text: () => React.ReactNode }>();
   const submitting = useRef(false);
   const [attempt, retry] = useState(0);
   const mode = data?.restart.mode;
@@ -125,7 +125,7 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
       const status = (error as { status?: number })?.status;
       if (status && status >= 400 && status < 500) {
         remember(storageKey);
-        notify({ type: "error", text: () => error instanceof Error ? errorMessage(error) : t("extensions.restartRequestDenied") });
+        notify({ type: "error", text: () => error instanceof Error ? <FailureText failure={error} /> : t("extensions.restartRequestDenied") });
         void client.invalidateQueries({ queryKey: [path] });
       } else setTicket(target);
     } finally {

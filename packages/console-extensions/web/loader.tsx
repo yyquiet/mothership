@@ -1,4 +1,4 @@
-import { MessageError, translate, useT } from "@mothership/ui/i18n";
+import { MessageError, translatedText, useT } from "@mothership/ui/i18n";
 import * as React from "react";
 import { Alert, Button, Card, Form, Input, Space, Spin, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
@@ -40,7 +40,7 @@ class Boundary extends React.Component<React.PropsWithChildren, { failed: boolea
     return { failed: true };
   }
   render() {
-    return this.state.failed ? <Alert type="error" title={translate("extensions.extensionFailedToRenderRefreshOr")} /> : this.props.children;
+    return this.state.failed ? <Alert type="error" title={translatedText("extensions.extensionFailedToRenderRefreshOr")} /> : this.props.children;
   }
 }
 
@@ -49,7 +49,7 @@ function Entry({ api, item, name, source, context }: {
 }) {
   const t = useT();
   // 只在安装或授权信息变化时重新注册；宿主重绘产生的新参数对象不能重置组件状态。
-  const [View, setView] = React.useState<React.ElementType | null>();
+  const [View, setView] = React.useState<React.ElementType | MessageError>();
   React.useEffect(() => {
     const controller = new AbortController();
     const base = "/api/v1/extensions/" + item.id;
@@ -81,16 +81,19 @@ function Entry({ api, item, name, source, context }: {
         },
       });
       const component = views[source]?.[name];
-      if (!component) throw new MessageError("extensions.declarationAndModuleMismatch");
+      if (!component) {
+        setView(new MessageError("extensions.declarationAndModuleMismatch"));
+        return;
+      }
       setView(() => component);
     };
     void load().catch(() => {
-      if (!controller.signal.aborted) setView(null);
+      if (!controller.signal.aborted) setView(new MessageError("extensions.couldNotLoadEntryCheckThe"));
     });
     return () => controller.abort();
   }, [api, item, name, source]);
   if (View === undefined) return <Spin />;
-  if (!View) return <Alert type="error" title={t("extensions.couldNotLoadEntryCheckThe")} />;
+  if (View instanceof MessageError) return <Alert type="error" title={t(View.key)} />;
   return <Boundary><View {...context} /></Boundary>;
 }
 

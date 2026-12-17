@@ -3,39 +3,37 @@ import { permissionCatalog } from "@mothership/authorization";
 import { parseBrand } from "@mothership/ui/brand";
 import { resourceDeclarationSchema } from "@mothership/extension-resources";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
+import { loadError, safePackageMessage } from "../errors";
 import { ExtensionError } from "../types";
 import { organizationEntry } from "./operations";
 
 const path = (digest: string) => "console-extensions/" + digest + ".zip";
-const invalid = (message: string) => new ExtensionError(422, message);
 /** Parse without executing the plugin. The SDK validates structure and the host validates service contracts. */
 export function inspect(bytes: Uint8Array) {
   let archive;
   try {
     archive = unpack(bytes);
   } catch (error) {
-    const message =
-      error instanceof Error && /^(SDK |缺少扩展点 |入口必须|导航)/.test(error.message)
-        ? error.message
-        : "无效扩展包，请用对应 SDK 打包";
-    throw invalid(message);
+    const message = error instanceof Error && safePackageMessage(error.message)
+      ? error.message : "无效扩展包，请用对应 SDK 打包";
+    throw new ExtensionError(422, message, "EXTENSION_PACKAGE_INVALID");
   }
   const { manifest: m } = archive;
-  if (m.appearance && !parseBrand(m.appearance)) throw invalid("品牌配置无效");
-  if (m.directory && Object.keys(m.config).length) throw invalid("目录包不支持在线配置");
+  if (m.appearance && !parseBrand(m.appearance)) throw loadError(422, "EXTENSION_BRAND_INVALID");
+  if (m.directory && Object.keys(m.config).length) throw loadError(422, "EXTENSION_DIRECTORY_CONFIG_UNSUPPORTED");
   for (const declaration of m.resources)
-    if (!resourceDeclarationSchema.safeParse(declaration).success) throw invalid("无效的工具声明");
+    if (!resourceDeclarationSchema.safeParse(declaration).success) throw loadError(422, "EXTENSION_TOOL_INVALID");
   for (const item of [...m.pages, ...m.slots, ...m.operations]) {
     if (item.requires.some((k) => !permissionCatalog.some((p) => p.key === k && !p.requiresGrant &&
       (p.scopes.length === 1 || (organizationEntry(item) && p.scopes.includes("organization") && !p.scopes.includes("self"))))))
-      throw invalid("只允许当前范围内已登记且不依赖资源归属或授权的动作");
+      throw loadError(422, "EXTENSION_PERMISSION_INVALID");
   }
   return { ...archive, digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") };
 }
 
 /** Reject oversized or replaced objects before any module is evaluated. */
 export async function readArchive(store: ObjectStore | null, digest: string) {
-  if (!store) throw new ExtensionError(503, "未配置对象存储");
+  if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
   const { body, metadata } = await store.read(path(digest));
   const reader = body.getReader();
   const bytes = new Uint8Array(Math.min(maxBytes, metadata.size));
@@ -44,7 +42,7 @@ export async function readArchive(store: ObjectStore | null, digest: string) {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (offset + value.length > bytes.length) throw invalid("归档摘要不符");
+      if (offset + value.length > bytes.length) throw loadError(422, "EXTENSION_ARCHIVE_DIGEST_MISMATCH");
       bytes.set(value, offset);
       offset += value.length;
     }
@@ -52,14 +50,14 @@ export async function readArchive(store: ObjectStore | null, digest: string) {
     await reader.cancel();
   }
   if (offset !== metadata.size || new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== digest)
-    throw invalid("归档摘要不符");
+    throw loadError(422, "EXTENSION_ARCHIVE_DIGEST_MISMATCH");
   return inspect(bytes);
 }
 
 /** A confirmation names the exact bytes previously inspected by the administrator. */
 export async function saveArchive(store: ObjectStore | null, bytes: Uint8Array, digest: string) {
-  if (!store) throw new ExtensionError(503, "未配置对象存储");
-  if (new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== digest) throw invalid("确认摘要不匹配");
+  if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
+  if (new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== digest) throw new ExtensionError(422, "确认摘要不匹配", "EXTENSION_CONFIRMATION_MISMATCH");
   await store.put(path(digest), bytes, { size: bytes.length, contentType: "application/zip" });
   await readArchive(store, digest);
 }
@@ -74,16 +72,16 @@ export async function verifyOrRepairArchive(store: ObjectStore | null, bytes: Ui
       (error instanceof ExtensionError && error.status === 422)
     ) {
       await saveArchive(store, bytes, digest).catch(() => {
-        throw new ExtensionError(503, "恢复扩展包失败，请检查对象存储");
+        throw new ExtensionError(503, "恢复扩展包失败，请检查对象存储", "EXTENSION_ARCHIVE_REPAIR_FAILED");
       });
       return;
     }
-    throw new ExtensionError(503, "验证已有扩展包失败，请检查对象存储");
+    throw new ExtensionError(503, "验证已有扩展包失败，请检查对象存储", "EXTENSION_ARCHIVE_VERIFICATION_FAILED");
   }
 }
 
 /** ObjectStore deletion is idempotent, including a retry after an interrupted cleanup. */
 export async function removeArchive(store: ObjectStore | null, digest: string) {
-  if (!store) throw new ExtensionError(503, "未配置对象存储");
+  if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
   await store.delete(path(digest));
 }

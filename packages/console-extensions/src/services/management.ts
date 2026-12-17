@@ -7,7 +7,7 @@ import type { installations } from "../repositories/installations";
 import { ExtensionError, type Dependencies } from "../types";
 
 const confirmation = z.strictObject({ bootId: z.uuid(), requestId: z.uuid(), snapshot: z.string().regex(/^[a-f0-9]{64}$/) });
-const conflict = () => new ExtensionError(409, "控制台或扩展状态已变化，请刷新后重新确认");
+const conflict = () => new ExtensionError(409, "控制台或扩展状态已变化，请刷新后重新确认", "EXTENSION_RESTART_CONFLICT");
 const unknownImpact = { resources: null, versions: null, references: null, grants: null };
 
 /** One gate per host. Other deployment topologies never receive a process-exit callback. */
@@ -22,14 +22,17 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
     if (!row?.history.some((h) => h.manifest.resources.length)) return;
     const result = await deps.impact(actor, id).catch(() => unknownImpact);
     if (result.resources === null || result.references === null)
-      throw new ExtensionError(409, "无法核实关联资源和 Agent 引用，暂不能执行此操作");
+      throw new ExtensionError(409, "无法核实关联资源和 Agent 引用，暂不能执行此操作", "EXTENSION_IMPACT_UNAVAILABLE");
   }
   async function summary(actor: Actor): Promise<Summary> {
     const items = await repo.list();
     // Keep the recovery UI available if a dependent module cannot supply impact information.
     for (const item of items) {
       if (deps.impact && item.history.some((h) => h.manifest.resources.length)) {
-        item.impact = await deps.impact(actor, item.id).catch(() => unknownImpact);
+        const impact = await deps.impact(actor, item.id).catch(() => unknownImpact);
+        item.impact = impact.resources === null || impact.references === null
+          ? { ...impact, failure: { code: "EXTENSION_IMPACT_INCOMPLETE", message: "无法核实完整影响，请检查权限和服务状态" } }
+          : impact;
       }
     }
     const state = items.map(
@@ -93,11 +96,11 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
       }
     },
     async restart(actor: Actor, body: unknown) {
-      if (!can(actor, "extension.restart")) throw new ExtensionError(403, "没有重启权限");
+      if (!can(actor, "extension.restart")) throw new ExtensionError(403, "没有重启权限", "PERMISSION_DENIED");
       const input = confirmation.safeParse(body);
-      if (!input.success) throw new ExtensionError(422, "无效的重启确认");
+      if (!input.success) throw new ExtensionError(422, "无效的重启确认", "EXTENSION_RESTART_INVALID");
       const restart = deps.restart;
-      if (!restart || deps.safe) throw new ExtensionError(409, "此部署需要手动重启");
+      if (!restart || deps.safe) throw new ExtensionError(409, "此部署需要手动重启", "EXTENSION_MANUAL_RESTART_REQUIRED");
       if (input.data.bootId !== bootId || pending || writers || models.size) throw conflict();
       pending = true;
       try {
@@ -105,7 +108,7 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
         if (input.data.snapshot !== current.restart.snapshot) throw conflict();
         for (const row of current.items) {
           if (row.running !== row.desired && row.impact && (row.impact.resources === null || row.impact.references === null))
-            throw new ExtensionError(409, "无法核实变更影响，请检查权限和服务状态");
+            throw new ExtensionError(409, "无法核实变更影响，请检查权限和服务状态", "EXTENSION_RESTART_IMPACT_UNAVAILABLE");
         }
         await repo.auditRestart(actor.userId, input.data.requestId);
         // Return acceptance before the host drains the HTTP listener.

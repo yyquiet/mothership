@@ -27,6 +27,7 @@ export const run = pgTable("scheduler_run", {
   actorId: text("actor_id"),
   status: text().$type<Status>().notNull(),
   reason: text(),
+  reasonCode: text("reason_code"),
   scheduledAt: timestamp("scheduled_at", { withTimezone: true, mode: "string" }).notNull(),
   startedAt: timestamp("started_at", { withTimezone: true, mode: "string" }),
   finishedAt: timestamp("finished_at", { withTimezone: true, mode: "string" }),

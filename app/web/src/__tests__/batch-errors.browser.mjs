@@ -12,13 +12,14 @@ const wait = expression => browser("wait", "--fn", expression);
 const see = text => wait(`document.body.innerText.includes(${JSON.stringify(text)})`);
 async function click(label) {
   await see(label);
-  await wait("!document.getAnimations().some(a => a.playState === x27runningx27 && a.effect.getTiming().iterations !== Infinity)");
+  await wait("!document.getAnimations().some(a => a.playState === 'running' && a.effect.getTiming().iterations !== Infinity)");
   await browser("find", "role", "button", "click", "--name", label, "--exact");
 }
 const permissions = { "skill.read": "all", "skill.write": "all" };
 const actor = { userId: "operator", name: "Ada", email: "ada@example.test", permissions, platformRoles: [] };
 const submissions = [];
 const traces = [];
+const imports = [];
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
   if (request.method !== "GET") submissions.push(path);
@@ -29,11 +30,13 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   if (path === "/api/console-extensions/appearance") return success(null);
   if (path === "/api/console-extensions/catalog" || path === "/api/skills") return success([]);
   if (path === "/api/skills/inspect" || path === "/api/skills/import") {
+    const ids = path.endsWith("import") ? (await request.json()).selections.map(item => item.id) : [];
+    if (ids.length) imports.push(ids);
     const response = path.endsWith("inspect") ? success({ uploadId: "inspection",
       packages: ["first", "second"].map(id => ({ id, name: id, manifest: { files: ["SKILL.md"], totalBytes: 17 },
         unchanged: false, existing: null, diff: { added: ["SKILL.md"], changed: [], removed: [] } })),
       failures: [{ name: "oversize", code: "SKILL_FILE_SIZE_LIMIT", error: "安全原文", details: { params: { maxBytes: 7340032, lng: "zh-CN" } } }],
-    }) : success({ results: (await request.json()).selections.map(({ id }) =>
+    }) : success({ results: ids.map(id =>
       id === "first" ? { id, status: "created", resourceId: id } : { id, status: "failed", error: "保存失败", code: "SKILL_IMPORT_FAILED" }) });
     traces.push(response.headers.get("X-Request-Id"));
     return response;
@@ -65,6 +68,7 @@ try {
   })()`);
   await click("Upload and check");
   await see("Each file can be up to 7 MiB.");
+  await browser("eval", "document.querySelector('details.ms-failure-details summary').scrollIntoView({block:'center', inline:'center', behavior:'instant'})");
   await browser("click", "details.ms-failure-details summary");
   await see(traces[0]);
   await browser("set", "viewport", "375", "812");
@@ -74,17 +78,24 @@ try {
   await change("en-US");
   await click("Import selected as drafts (2)");
   await see("Skill import failed. Try again.");
+  await browser("eval", "document.querySelector('details.ms-failure-details summary').scrollIntoView({block:'center', inline:'center', behavior:'instant'})");
   await browser("click", "details.ms-failure-details summary");
   await see(traces[1]);
   await change("zh-CN");
   await see("Skill 导入失败，请重试");
   await change("en-US");
   await click("Retry failed items only");
-  await see(traces[2]);
+  await wait("!document.querySelector('details.ms-failure-details')?.textContent.includes(" + JSON.stringify(traces[1]) + ")");
+  assert.equal(traces.length, 3);
+  await wait("document.querySelector('details.ms-failure-details')?.textContent.includes(" + JSON.stringify(traces[2]) + ")");
   await see("first");
   assert.deepEqual(submissions, ["/api/skills/inspect", "/api/skills/import", "/api/skills/import"]);
   assert.equal(new Set(traces).size, 3);
+  assert.deepEqual(imports, [["first", "second"], ["second"]]);
   console.log("Skill partial failures, live translations and retry traces passed.");
+} catch (error) {
+  console.error(submissions, await browser("get", "text", "body").then(text => text.slice(-500)));
+  throw error;
 } finally {
   await browser("close").catch(() => {});
   server.stop(true);

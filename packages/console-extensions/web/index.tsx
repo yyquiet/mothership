@@ -1,10 +1,11 @@
-import { MessageError, errorMessage, useT } from "@mothership/ui/i18n";
+import { MessageError, failureMessage, useT } from "@mothership/ui/i18n";
 import { useRef, useState } from "react";
 import { Alert, App, Badge, Button, Empty, Input, Modal, Select, Space, Spin, Switch, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   ApiOutlined,
   ApartmentOutlined,
+  FailureText,
   LineChartOutlined,
   PageHeader,
   PlusOutlined,
@@ -44,6 +45,8 @@ function Contributions({ item }: { item: Installation }) {
   );
 }
 
+type Cleanup = { id: string; revision: number; cleanupPending: boolean; message?: string; code?: string };
+
 /** Only a verified disabled installation can be removed. Failed cleanup has its own retry action. */
 function Uninstall({
   item,
@@ -54,12 +57,12 @@ function Uninstall({
   item: Installation;
   api: BrowserApi;
   close: () => void;
-  saved: (pending: boolean) => void;
+  saved: (result: Cleanup, requestId: string) => void;
 }) {
   const t = useT();
   const remove = useMutation({
-    mutationFn: () => api<{ cleanupPending: boolean }>(path + "/" + item.id + "/uninstall", "POST", { revision: item.revision }),
-    onSuccess: (response) => saved(response.cleanupPending),
+    mutationFn: () => api.receipt<Cleanup>(path + "/" + item.id + "/uninstall", "POST", { revision: item.revision }),
+    onSuccess: ({ data, requestId }) => saved(data, requestId),
   });
   return (
     <Modal
@@ -76,7 +79,7 @@ function Uninstall({
       <Space orientation="vertical">
         <p>{t("extensions.allInstallationPackagesWillBeRemoved")}</p>
         <Impact item={item} />
-        {remove.error && <Alert type="error" showIcon title={errorMessage(remove.error)} />}
+        {remove.error && <Alert type="error" showIcon title={<FailureText failure={remove.error} />} />}
       </Space>
     </Modal>
   );
@@ -104,6 +107,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
   const input = useRef<HTMLInputElement>(null);
   const [change, setChange] = useState<Change>();
   const [uninstall, remove] = useState<Installation>();
+  const [cleanup, setCleanup] = useState<{ userId: string; result: Cleanup; requestId: string }>();
   const [detail, view] = useState<string>();
   const [archived, setArchived] = useState(initialArchived);
   const archive = (value: boolean) => {
@@ -120,6 +124,10 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
     retry: false,
   });
   const data = summary.data;
+  // The response can arrive before the new revision is visible in the list. Never attach a later GET's trace.
+  const pendingCleanup = cleanup?.userId === userId && data?.items.some(item =>
+    item.id === cleanup.result.id && (item.revision < cleanup.result.revision ||
+      (item.revision === cleanup.result.revision && item.cleanupPending)));
   const restart = useRestart(api, userId, data);
   const review = useMutation({
     mutationFn: async (file: File) => {
@@ -179,6 +187,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
     chooseTab(key);
     archive(false);
   }
+  const issue = summary.error ?? review.error;
   const disabled = restart.pending || save.isPending || review.isPending || !!summary.error;
   const built = tab === "builtin";
   const q = query.trim().toLowerCase();
@@ -231,14 +240,20 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
         }}
       />
       {restart.panel}
+      {pendingCleanup && cleanup && <Alert type="warning" showIcon closable onClose={() => setCleanup(undefined)}
+        title={<FailureText failure={{
+          code: cleanup.result.code,
+          message: cleanup.result.message ?? t("extensions.unloadedPackageCleanupIncompleteRetryCleanup"),
+          requestId: cleanup.requestId,
+        }} />} />}
       {summary.isPending && <Spin />}
       {data?.safe && <Alert type="warning" showIcon title={t("extensions.enterpriseExtensionsAreUnloadedInSafe")} />}
       {data && !data.storage && <Alert type="warning" title={t("extensions.configureObjectStorageToInstallExtensions")} />}
-      {(summary.error || review.error) && (
+      {issue && (
         <Alert
           type="error"
           showIcon
-          title={errorMessage(summary.error ?? review.error)}
+          title={<FailureText failure={issue} />}
           action={
             <Button
               onClick={() => {
@@ -320,7 +335,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                           {i.desired !== i.running && t("extensions.target") + version(i, i.desired)}
                         </small>
                         <Contributions item={i} />
-                        {failed && <Typography.Text type="danger">{i.failure}</Typography.Text>}
+                        {failed && <Typography.Text type="danger">{failureMessage({ code: i.failureCode, message: i.failure })}</Typography.Text>}
                       </div>
                       <div className="console-ext-ops">
                         <Badge
@@ -387,12 +402,12 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
           item={uninstall}
           api={api}
           close={() => remove(undefined)}
-          saved={(incomplete) => {
+          saved={(result, requestId) => {
             remove(undefined);
             archive(true);
             void summary.refetch();
-            if (incomplete) void message.warning(t("extensions.unloadedPackageCleanupIncompleteRetryCleanup"));
-            else void message.success(t("extensions.uninstalledFilesSettingsAndResourceData"));
+            setCleanup(result.cleanupPending ? { userId, result, requestId } : undefined);
+            if (!result.cleanupPending) void message.success(t("extensions.uninstalledFilesSettingsAndResourceData"));
           }}
         />
       )}
@@ -409,7 +424,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
           onOk={() => save.mutate(change)}
         >
           {change.undo ? <p>{t("extensions.undoKeepsTheCurrentRuntimeState")}</p> : <Review {...change} />}
-          {save.error && <Alert type="error" showIcon title={errorMessage(save.error)} />}
+          {save.error && <Alert type="error" showIcon title={<FailureText failure={save.error} />} />}
         </Modal>
       )}
     </section>

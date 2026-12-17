@@ -25,6 +25,7 @@ export type ExtensionImpact = {
   grants: number | null;
   references: number | null;
   referenceLabels?: string[];
+  failure?: { code: string; message: string };
 };
 /** Persisted intent is separate from the code activated by the last startup. */
 export type Installation = {
@@ -37,6 +38,7 @@ export type Installation = {
   uninstalled: boolean;
   cleanupPending: boolean;
   failure: string | null;
+  failureCode?: string | null;
   history: (Candidate & { available: boolean })[];
   bindings: number;
   impact?: ExtensionImpact;

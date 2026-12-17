@@ -37,8 +37,8 @@ test("二进制、空文件与缺失文件有不同语义，越界写入不能�
   expect(await storage.exists(path)).toBe(true);
   await storage.write(path, "中文");
   const limit = 16 * 1024 * 1024;
-  await expect(storage.write(path, "界".repeat(Math.ceil(limit / 3)))).rejects.toMatchObject({ status: 413 });
-  await expect(storage.write(path, new Uint8Array(limit + 1))).rejects.toMatchObject({ status: 413 });
+  await expect(storage.write(path, "界".repeat(Math.ceil(limit / 3)))).rejects.toMatchObject({ status: 413, code: "EXTENSION_FILE_SIZE_LIMIT", params: { maxBytes: limit } });
+  await expect(storage.write(path, new Uint8Array(limit + 1))).rejects.toMatchObject({ status: 413, code: "EXTENSION_FILE_SIZE_LIMIT", params: { maxBytes: limit } });
   expect(await storage.read(path)).toBe("中文");
   const data = new Uint8Array(limit);
   data[0] = 255;
@@ -47,7 +47,7 @@ test("二进制、空文件与缺失文件有不同语义，越界写入不能�
   const bytes = await storage.readBytes(path);
   expect(bytes?.length).toBe(limit);
   expect(bytes?.at(-1)).toBe(42);
-  await expect(storage.read(path)).rejects.toMatchObject({ status: 422 });
+  await expect(storage.read(path)).rejects.toMatchObject({ status: 422, code: "EXTENSION_FILE_ENCODING_INVALID" });
   await storage.delete(path);
   await storage.delete(path);
   expect(await storage.exists(path)).toBe(false);

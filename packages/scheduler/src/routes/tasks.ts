@@ -3,7 +3,7 @@ import { z } from "zod";
 import { can, type Permissions } from "@mothership/authorization";
 import { statuses } from "../../contracts";
 import type { Registry } from "../services/registry";
-import { SchedulerError } from "../services/executor";
+import { invalidTimeout, SchedulerError } from "../services/errors";
 
 const revision = z.int().positive();
 const settings = z.strictObject({ revision, enabled: z.boolean().nullable(), cron: z.string().trim().max(128).nullable(),
@@ -13,7 +13,10 @@ const history = z.strictObject({ source: z.enum(["builtin", "extension"]).option
   pageSize: z.coerce.number().int().min(1).max(100).default(20) });
 function parse<T>(schema: z.ZodType<T>, input: unknown) {
   const result = schema.safeParse(input);
-  if (!result.success) throw new SchedulerError(422, "调度参数无效，请检查任务、周期与执行时限");
+  if (!result.success) {
+    if (result.error.issues.every(issue => issue.path[0] === "timeoutSeconds")) throw invalidTimeout();
+    throw new SchedulerError(422, "调度参数无效，请检查任务、周期与执行时限", "SCHEDULER_INVALID_INPUT");
+  }
   return result.data;
 }
 export interface Access {
@@ -25,15 +28,15 @@ export interface Access {
 export function taskRoutes({ identity, origin, enabled }: Access, service: Registry) {
   async function actor(request: Request, action?: "scheduler.manage" | "scheduler.run") {
     const user = await identity.actor(request.headers);
-    if (!user) throw new SchedulerError(401, "请先登录");
+    if (!user) throw new SchedulerError(401, "请先登录", "UNAUTHENTICATED");
     if (!can(user, "scheduler.read") || (action && (!can(user, action) || request.headers.get("origin") !== origin)))
-      throw new SchedulerError(403, "无调度权限或请求来源无效");
+      throw new SchedulerError(403, "无调度权限或请求来源无效", "PERMISSION_DENIED");
     return user.userId;
   }
   const plugin = new Elysia({ name: "scheduler" })
     .onBeforeHandle(({ set }) => { set.headers["Cache-Control"] = "no-store"; })
     .onError(({ error, status }) => {
-      if (error instanceof SchedulerError) return status(error.status, { error: error.message });
+      if (error instanceof SchedulerError) return status(error.status, { error: error.message, code: error.code });
     })
     .get("/api/scheduler/status", async ({ request }) => {
       await actor(request);

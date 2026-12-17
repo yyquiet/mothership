@@ -1,0 +1,135 @@
+import { expect, test } from "bun:test";
+import type { Contribution } from "@mothership/console-sdk/server";
+import { ObjectStoreError } from "@mothership/oss";
+import { maxBytes, pack } from "@mothership/console-sdk";
+import { checkErrorCodes } from "@mothership/api/contracts";
+import { wrapApiResponse } from "@mothership/api/server";
+import { createConsoleExtensions, consoleExtensionErrorCodes } from "../../index";
+import { publicLoadFailure, type LoadFailure } from "../../errors";
+import type { Row } from "../../repositories/installations";
+import type { Dependencies } from "../../types";
+import { createRuntime } from "../runtime";
+import { inspect } from "../archive";
+import { invoke } from "../operations";
+
+const origin = "http://localhost";
+const actor = { userId: "admin", email: "test@example.test", platformAdmin: false, permissions: { "extension.manage": "all" } } as const;
+const deps: Dependencies = {
+  db: {} as Dependencies["db"], objectStore: null, origin, secret: "fixture",
+  identity: { actor: async () => actor, membership: async () => null },
+};
+
+test("扩展包检查保留路由状态、大小参数和请求编号，先校验权限", async () => {
+  checkErrorCodes({ consoleExtensionErrorCodes });
+  const host = createConsoleExtensions(deps);
+  const upload = async (source: string, file?: File) => {
+    const body = new FormData();
+    body.set("revision", "0");
+    if (file) body.set("file", file);
+    const request = new Request(origin + "/api/console-extensions/packages", { method: "POST", headers: { origin: source }, body });
+    const response = await wrapApiResponse(request, await host.plugin.handle(request));
+    const result = await response.json();
+    expect(result.requestId).toBe(response.headers.get("X-Request-Id"));
+    return { status: response.status, ...result.error };
+  };
+  try {
+    expect(await upload("http://other.test")).toMatchObject({ status: 403, code: "PERMISSION_DENIED" });
+    expect(await upload(origin)).toMatchObject({ status: 422, code: "EXTENSION_PACKAGE_SIZE_LIMIT", details: { params: { maxBytes } } });
+    const invalid = await upload(origin, new File(["private-input"], "private-name.zip"));
+    expect(invalid).toMatchObject({ status: 422, code: "EXTENSION_PACKAGE_INVALID" });
+    expect(JSON.stringify(invalid)).not.toContain("private");
+  } finally {
+    await host.close();
+  }
+});
+
+test("旧文本和未知码不反查原因，过期码与敏感数据不进入列表", () => {
+  for (const code of [null, "UNKNOWN", "EXTENSION_SAFE_MODE"]) {
+    expect(publicLoadFailure("归档读取失败", code)).toEqual({ failure: "归档读取失败", failureCode: null });
+  }
+  expect(publicLoadFailure(null, "EXTENSION_SAFE_MODE")).toEqual({ failure: null, failureCode: null });
+  for (const text of ["private-key", "SDK /private-key", "导航分组冲突 /private-key，请调整扩展版本"]) {
+    expect(publicLoadFailure(text, null).failure).not.toContain("private");
+  }
+});
+
+test("启动按宿主阶段归类，加载失败不会发布代次，正常包仍可激活", async () => {
+  const objects = new Map<string, Uint8Array>();
+  const rows: Row[] = [];
+  function add(key: string, options: Record<string, unknown> = {}, server?: string) {
+    const bytes = pack({ key, format: 1, directory: true, sdk: "^1", version: "1.0.0", ...options }, server);
+    const { digest } = inspect(bytes);
+    objects.set("console-extensions/" + digest + ".zip", bytes);
+    const row: Row = { key, id: key, desired: digest, generation: null, running: null, failure: null, failureCode: null,
+      revision: 1, configRevision: 0, sealed: null, uninstalled: false, cleanupDigests: [] };
+    rows.push(row);
+    return row;
+  }
+  add("legacy", { sdk: "1.0.0" });
+  add("bad-key").key = "different";
+  add("unreadable").desired = "0".repeat(64);
+  add("missing").desired = "1".repeat(64);
+  const corrupt = add("corrupt");
+  objects.set("console-extensions/" + corrupt.desired + ".zip", new Uint8Array([0]));
+  add("secret").sealed = "private-key";
+  for (const title of ["first", "second"]) add(title, { groups: [{ key: "common", title }] });
+  for (const name of ["brand", "other-brand"]) add(name, { appearance: { name } });
+  add("broken", { operations: [{ key: "read", method: "GET", output: {} }] },
+    'export function activate(){throw Error("private-plugin")}');
+  async function start(safe: boolean) {
+    const runtime = createRuntime({ ...deps, safe, objectStore: {
+      async read(key: string) {
+        const bytes = objects.get(key);
+        if (key.includes("1".repeat(64))) throw new ObjectStoreError("missing", "private-storage");
+        if (!bytes) throw Error("private-storage");
+        return { body: new Response(Buffer.from(bytes)).body!, metadata: { size: bytes.length, contentType: "application/zip" } };
+      },
+    } as Dependencies["objectStore"] });
+    // Stop at the publication boundary. No database or object storage writes.
+    runtime.repo.all = (() => Promise.resolve(rows)) as unknown as typeof runtime.repo.all;
+    let failures: ReadonlyMap<string, LoadFailure> = new Map();
+    let active: string[] = [];
+    runtime.repo.publish = async (_, published, errors) => {
+      failures = errors;
+      active = published.map(item => item.id);
+      for (const item of published) expect(item.generation).toBeTruthy();
+    };
+    try {
+      await runtime.start();
+      for (const { code, message } of failures.values()) {
+        expect(message).not.toContain("private");
+        expect(publicLoadFailure(message, code)).toEqual({ failure: message, failureCode: code });
+      }
+      return { active, codes: Object.fromEntries([...failures].map(([id, failure]) => [id, failure.code])) };
+    } finally {
+      await runtime.close();
+    }
+  }
+  expect(await start(true)).toEqual({ active: [], codes: Object.fromEntries(rows.map(row => [row.id, "EXTENSION_SAFE_MODE"])) });
+  expect(await start(false)).toEqual({ active: ["legacy", "brand"], codes: {
+    "bad-key": "EXTENSION_KEY_MISMATCH", unreadable: "EXTENSION_ARCHIVE_READ_FAILED",
+    missing: "EXTENSION_ARCHIVE_MISSING", corrupt: "EXTENSION_ARCHIVE_DIGEST_MISMATCH", secret: "EXTENSION_CONFIG_DECRYPT_FAILED",
+    first: "EXTENSION_GROUP_CONFLICT", second: "EXTENSION_GROUP_CONFLICT", "other-brand": "EXTENSION_BRAND_ACTIVE",
+    broken: "EXTENSION_ACTIVATION_FAILED",
+  } });
+});
+
+test("第三方异常不能伪造身份响应，配置能力的宿主错误仍返回原状态和原因", async () => {
+  const bytes = pack({ format: 1, key: "extension", sdk: "^1", version: "1.0.0",
+    operations: [{ key: "read", method: "GET", access: "authenticated", output: {} }],
+  }, "export function activate(){}");
+  const { manifest } = inspect(bytes);
+  const host = createRuntime(deps);
+  const request = new Request(origin);
+  const row = { id: crypto.randomUUID(), configRevision: 0 } as Row;
+  const call = (read: NonNullable<Contribution["handlers"]>[string]) =>
+    invoke(host.repo, deps, row, manifest, { handlers: { read } }, actor, request, "read", {}, () => {});
+  try {
+    await expect(call(() => { throw Object.assign(Error("private-provider"), { status: 401, code: "ACCOUNT_CHANGED" }); }))
+      .rejects.toMatchObject({ status: 500, code: "INTERNAL_ERROR", message: "服务内部错误" });
+    await expect(call(({ config }) => config.read())).rejects.toMatchObject({ status: 403, code: "EXTENSION_CONFIG_ACCESS_DENIED" });
+    await expect(call(() => ({ unexpected: "private-output" }))).rejects.toMatchObject({ status: 502, code: "EXTENSION_OUTPUT_INVALID" });
+  } finally {
+    await host.close();
+  }
+});
