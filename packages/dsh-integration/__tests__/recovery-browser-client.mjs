@@ -1,5 +1,7 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { themeVariables } from "@mothership/ui/theme";
+import { marketStyles } from "../image/plugins/styles.mjs";
 import { Catalog } from "../image/plugins/views/catalog.mjs";
 import { InstallConfirm } from "../image/plugins/views/confirm.mjs";
 import { createInstallActions } from "../image/plugins/install-actions.mjs";
@@ -27,6 +29,17 @@ const row = {
   userEnabled: true,
   observed: "running",
 };
+if (testView === "upgrade") {
+  const style = document.createElement("style");
+  style.textContent = themeVariables + marketStyles;
+  document.head.append(style);
+  const { resourceId, versionId, sha256, previous } = JSON.parse(decodeURIComponent(location.hash.slice(1)));
+  const current = { ...row, current: true, reason: "allowed", resourceId, versionId, packageVersion: "1.2.2",
+    definition: { ...row.definition, sha256, dshRange: "0.2.2-rc.5" } };
+  api.catalog = async () => [current];
+  api.version = async () => current;
+  api.history = async () => [current, { ...row, resourceId, versionId: previous, packageVersion: "1.2.0" }];
+}
 if (testView === "interrupted") {
   api.catalog = async () => [{ ...row, resourceId: location.hash.slice(1) }];
 }

@@ -13,6 +13,7 @@ const errors = new Set([
   "invalid-request",
   "stale-operation",
   "personal-conflict",
+  "local-changed",
   "operation-conflict",
   "native-failed",
   "outcome-unknown",

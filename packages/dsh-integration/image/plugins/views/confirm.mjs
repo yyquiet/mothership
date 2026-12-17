@@ -5,13 +5,14 @@ import { Button, Dialog } from "../view.mjs";
 
 /** Only a current native observation can identify the installed version for an update decision. */
 export function installedVersion(report) {
-  return report?.source === "host" && ["running", "disabled", "restart-required"].includes(report.observed)
+  return report?.source === "host" && (report.ownership === "managed" || report.ownership === "reconfirm" ||
+    (report.ownership === undefined && ["running", "disabled", "restart-required"].includes(report.observed)))
     ? (report.versionId ?? null)
     : null;
 }
 
 /** Rechecks the reviewed target and invalidates rejected views before any managed Host dispatch. */
-export async function installVersion({ api, actions, state, row, operationId, signal, onDispatch, onProgress }) {
+export async function installVersion({ api, actions, state, row, installed, operationId, signal, onDispatch, onProgress }) {
   try {
     const readSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
     const fresh = await api.version(row.resourceId, row.versionId, readSignal);
@@ -29,7 +30,10 @@ export async function installVersion({ api, actions, state, row, operationId, si
   onDispatch?.();
   try {
     return await actions.install(
-      { resourceId: row.resourceId, versionId: row.versionId, sha256: row.definition.sha256, operationId },
+      {
+        resourceId: row.resourceId, versionId: row.versionId, sha256: row.definition.sha256, operationId,
+        ...(installed?.ownership === "reconfirm" && { reconfirmIdentity: installed.nativeIdentity }),
+      },
       signal,
       onProgress,
     );
@@ -73,6 +77,7 @@ export function InstallFacts({ row, installed, versions, loading }) {
       ),
     ),
     h("p", null, "安装时重新验权并校验制品摘要，不执行安装脚本。"),
+    installed?.ownership === "reconfirm" && h("p", null, "本地安装与原记录有变化，来源仍指向同一企业归档。确认后将核验旧版归档，并用新版替换当前安装。"),
     oldId && h("p", null, "更新将保留配置及用户数据。若新版激活失败，仅在旧版仍获授权且可用时尝试恢复旧版。"),
   );
 }
@@ -102,6 +107,7 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
         actions,
         state,
         row,
+        installed,
         operationId,
         signal: request.signal,
         onDispatch: () => {
