@@ -268,3 +268,21 @@ test("SSE preserves a numeric usage-only frame but never accepts an error disgui
     }
   }
 });
+
+test("duplicate JSON keys cannot hide diagnostics in preserved completion bytes", async () => {
+  for (const body of [
+    '{"usage":{"prompt_tokens":"private-marker","prompt_tokens":3,"completion_tokens":1}}',
+    '{"choices":[{"error":"private-marker","err\\u006fr":null}]}',
+    '{"error":{"message":"private-marker"},"error":null,"choices":[]}',
+  ]) {
+    using server = withProxy(async (_, request) => (await request.json()).stream
+      ? new Response("data: " + body + "\n\ndata: [DONE]\n\n", { headers: { "Content-Type": "text/event-stream" } })
+      : new Response(body, { headers: { "Content-Type": "application/json" } }));
+    for (const stream of [true, false]) {
+      const response = await server.client.complete({ stream }, "fixture", AbortSignal.timeout(5000));
+      const text = await response.text();
+      expect(text).not.toContain("private-marker");
+      expect(text).toContain(stream ? "stream failed" : "upstream_error");
+    }
+  }
+});

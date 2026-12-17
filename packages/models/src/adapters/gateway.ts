@@ -120,6 +120,33 @@ function completionFailure(status: number, quota = false) {
     status === 429 ? "上游模型请求受限，请稍后重试。" : "上游模型调用失败。" } }, { status });
 }
 
+// JSON.parse keeps only the last occurrence of a key. Before forwarding the original
+// bytes, reject ambiguous objects, including names written with JSON escapes. The
+// parser already validated the grammar, so only object boundaries and strings matter.
+function parseCompletion(text: string): unknown {
+  const value: unknown = JSON.parse(text);
+  const objects: Set<string>[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "{") objects.push(new Set());
+    else if (text[i] === "}") objects.pop();
+    else if (text[i] === '"') {
+      const start = i;
+      let escaped = false;
+      while (text[++i] !== '"') {
+        if (text[i] === "\\") { escaped = true; i++; }
+      }
+      const end = i;
+      while (i + 1 < text.length && /\s/.test(text[i + 1]!)) i++;
+      if (text[i + 1] !== ":") continue;
+      const key = escaped ? JSON.parse(text.slice(start, end + 1)) as string : text.slice(start + 1, end);
+      const keys = objects.at(-1)!;
+      if (keys.has(key)) throw invalidResponse();
+      keys.add(key);
+    }
+  }
+  return value;
+}
+
 // Inspect only protocol fields. Content, reasoning and tool arguments may themselves describe errors.
 function completionEnvelope(value: unknown, streaming = false) {
   const result = object(value);
@@ -155,7 +182,7 @@ async function safeCompletion(response: Response): Promise<Response> {
         chunks.push(chunk);
       }
       const bytes = Buffer.concat(chunks, size);
-      const result = completionEnvelope(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+      const result = completionEnvelope(parseCompletion(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
       if (result !== "ok") return completionFailure(result === "error" ? response.status : 502);
       return new Response(bytes, { status: response.status, headers });
     } catch { return completionFailure(502); }
@@ -173,7 +200,7 @@ async function safeCompletion(response: Response): Promise<Response> {
         const frame = buffer.slice(0, delimiter.index);
         try {
           const data = sseData(frame);
-          if (/^event:\s*error\s*$/m.test(frame) || (data && data !== "[DONE]" && completionEnvelope(JSON.parse(data), true) !== "ok")) {
+          if (/^event:\s*error\s*$/m.test(frame) || (data && data !== "[DONE]" && completionEnvelope(parseCompletion(data), true) !== "ok")) {
             controller.enqueue(streamError);
             controller.terminate();
             return;
