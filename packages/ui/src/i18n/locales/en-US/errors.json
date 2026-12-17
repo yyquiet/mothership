@@ -1,4 +1,6 @@
 {
+  "EXTENSION_CONTRACT_INVALID": "Invalid extension contract",
+  "EXTENSION_CONFIG_INVALID": "Invalid configuration field",
   "ADMIN_REQUIRED": "You do not have permission to perform this plugin action.",
   "DEPENDENCY_SERVICE_UNAVAILABLE": "Dependency service unavailable. Retry later.",
   "PLUGIN_DEPENDENCY_UNAVAILABLE": "Pinned dependency unavailable. Check enterprise resource references.",

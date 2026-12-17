@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { resolve } from "node:path";
+import { unpack } from "@mothership/console-sdk";
+import { buildExtension } from "@mothership/console-sdk/build";
 import { success, failure } from "./api-fixture.ts";
 
 const run = promisify(execFile);
@@ -20,12 +22,13 @@ async function clickAction(title) {
 }
 const actor = { userId: crypto.randomUUID(), email: "admin@sample.test", name: "测试账号", platformRoles: [],
   permissions: { "extension.read": "all", "extension.manage": "all", "extensionResource.read": "all" } };
-const navigation = await Bun.file("examples/console-extensions/navigation/manifest.json").json();
+const example = async key => unpack(await buildExtension("examples/console-extensions/" + key)).manifest;
+const navigation = await example("navigation");
 const shortcuts = { ...navigation, id: "tools", generation: "two", digest: "tools", operations: [],
   pages: navigation.pages.filter(page => page.access === "authenticated") };
 const library = { id: "library", name: "测试知识库", upstreamStatus: "ready", enabled: true,
   organizationIds: [], userIds: [], versions: [], source: null };
-const langfuse = { ...await Bun.file("examples/console-extensions/langfuse/manifest.json").json(),
+const langfuse = { ...await example("langfuse"),
   id: "langfuse", generation: "one", digest: "legacy" };
 // 故意与旧包同键，验证跨包排序、同名页面隔离和挂载上下文。
 const inspector = { id: "inspector", key: "inspector", generation: "one", digest: "new", operations: [],
@@ -71,7 +74,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     return success({});
   }
   if (path === "/api/console-extensions") return success({
-    items: [], builtins: [], storage: true, safe: false, sdkVersion: "1.1.0",
+    items: [], builtins: [], storage: true, safe: false, contractVersion: "2.0.0",
     restart: { pending: false, mode: "automatic", bootId: String(restarts), snapshot: "test" },
   });
   if (path === "/api/console-extensions/appearance") return success(null);

@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { mismatch, type Contracts, type ConfigScope } from "@mothership/console-sdk";
 import { z } from "zod";
 import type { Manifest } from "@mothership/console-sdk";
 import type { Contribution, Invocation } from "@mothership/console-sdk/server";
@@ -7,67 +7,8 @@ import { slotDefinitions } from "../../contracts";
 import type { Row, installations } from "../repositories/installations";
 import { ExtensionError, type ExtensionActor, type Dependencies } from "../types";
 import { streamOperation } from "./stream";
-import { extensionStorage } from "./storage";
-
-type Values = Record<string, { kind: "secret" | "string"; value: string }>;
-/** Bind the ciphertext to its installation. Field classifications survive rollbacks. */
-export function configuration(secret: string, row: Row, manifest: Manifest) {
-  const key = createHash("sha256").update("console-extensions/v1\0").update(secret).digest();
-  const aad = Buffer.from(row.id);
-  let values: Values = {};
-  if (row.sealed) {
-    const data = Buffer.from(row.sealed, "base64");
-    const cipher = createDecipheriv("aes-256-gcm", key, data.subarray(0, 12));
-    cipher.setAAD(aad);
-    cipher.setAuthTag(data.subarray(12, 28));
-    values = JSON.parse(Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]).toString());
-  }
-  for (const [name, kind] of Object.entries(manifest.config)) {
-    if (values[name] && values[name].kind !== kind) throw new ExtensionError(409, "配置字段类型变化，请改用新字段");
-  }
-  const visible = Object.entries(values).filter(([name]) => Object.hasOwn(manifest.config, name));
-  return {
-    // Reinstallation must account for every retained field, including empty secrets.
-    validateRetained() {
-      if (Object.keys(values).some((name) => !Object.hasOwn(manifest.config, name)))
-        throw new ExtensionError(409, "保留配置与新版本不兼容，请提供包含原配置字段的版本");
-    },
-    read: () => ({
-      revision: row.configRevision,
-      values: Object.fromEntries(visible.filter(([, v]) => v.kind === "string").map(([k, v]) => [k, v.value])),
-      configured: visible.filter(([, v]) => v.value).map(([k]) => k),
-    }),
-    get: (name: string) => (manifest.config[name] === "secret" ? values[name]?.value : undefined),
-    seal(patch: Record<string, string>) {
-      const next = { ...values };
-      for (const [name, value] of Object.entries(patch)) {
-        if (!Object.hasOwn(manifest.config, name) || typeof value !== "string" || value.length > 8192)
-          throw new ExtensionError(422, "配置字段无效");
-        next[name] = { kind: manifest.config[name], value };
-      }
-      const iv = randomBytes(12);
-      const cipher = createCipheriv("aes-256-gcm", key, iv);
-      cipher.setAAD(aad);
-      const data = Buffer.concat([cipher.update(JSON.stringify(next)), cipher.final()]);
-      return Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64");
-    },
-  };
-}
-
-function valid(data: unknown, fields: Record<string, string>): data is Record<string, string | number | boolean> {
-  if (!data || typeof data !== "object" || Array.isArray(data)) return false;
-  const entries = Object.entries(data);
-  return (
-    entries.length === Object.keys(fields).length &&
-    entries.every(
-      ([k, v]) =>
-        Object.hasOwn(fields, k) &&
-        typeof v === fields[k] &&
-        (typeof v !== "string" || v.length <= 8192) &&
-        (typeof v !== "number" || Number.isFinite(v)),
-    )
-  );
-}
+import { storageFor } from "./storage";
+import { configuration, type Owner } from "./configuration";
 
 type Entry = { access?: Manifest["pages"][number]["access"]; requires: string[]; method?: string; at?: Manifest["slots"][number]["at"] };
 
@@ -89,7 +30,30 @@ export function permitted(actor: ExtensionActor, item: Entry) {
 }
 
 function denyConfiguration(): never {
-  throw new ExtensionError(403, "只有平台操作可以访问安装配置");
+  throw new ExtensionError(403, "无当前范围的配置权限");
+}
+
+/** 目标归属只取自本次已核验的身份。组织配置的编辑面仅开放给具备组织管理动作的成员。 */
+export function canConfigure(actor: ExtensionActor, scope: ConfigScope) {
+  if (scope === "platform") return can(actor, "extension.read") && can(actor, "extension.configure");
+  if (scope === "organization") return !!actor.member && can(actor.member, "organizationExtension.manage");
+  return true;
+}
+
+export async function settings(repo: ReturnType<typeof installations>, secret: string, row: Row, manifest: Manifest,
+  actor: ExtensionActor, scope: ConfigScope) {
+  const owner: Owner | undefined = scope === "platform" ? undefined : {
+    scope, id: scope === "user" ? actor.userId : actor.member?.organizationId ?? denyConfiguration(),
+  };
+  const config = configuration(secret, row, manifest, owner, owner && await repo.scoped(row, owner));
+  return {
+    ...config,
+    async update(expected: number, patch: Record<string, unknown>) {
+      if (!canConfigure(actor, scope)) denyConfiguration();
+      if (expected !== config.read().revision) throw new ExtensionError(409, "配置已变更，请刷新");
+      return repo.configure(row, actor.userId, config.seal(patch), expected, owner);
+    },
+  };
 }
 
 // 只传递白名单字段，复制校验后的消息，防止处理器在异步等待期间改写请求。
@@ -128,6 +92,7 @@ export async function invoke(
   deps: Pick<Dependencies, "secret" | "models" | "objectStore">,
   row: Row,
   manifest: Manifest,
+  contracts: Contracts,
   contribution: Contribution,
   actor: ExtensionActor,
   request: Request,
@@ -140,20 +105,22 @@ export async function invoke(
   const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
   if (!op || !!op.stream !== !!stream) throw new ExtensionError(404, "操作不存在");
   if (!permitted(actor, op)) throw new ExtensionError(403, "没有操作权限");
-  if (!valid(data, op.input)) throw new ExtensionError(422, "操作参数无效");
+  const contract = contracts.operations[key]!;
+  const failure = mismatch(contract.input, data, "input");
+  if (failure) throw new ExtensionError(422, "操作参数无效", failure, "EXTENSION_CONTRACT_INVALID");
   const member = organizationEntry(op) ? actor.member : undefined;
-  const config = (op.access ?? "platform") === "platform" ? configuration(deps.secret, row, manifest) : undefined;
-  const chat = op.method === "POST" && manifest.requires.includes("models") ? deps.models : undefined;
+  const scope = member ? "organization" : op.access === "authenticated" ? "user" : "platform";
+  const config = scope === "platform" || Object.values(manifest.config).some(f => f.scope === scope)
+    ? await settings(repo, deps.secret, row, manifest, actor, scope) : undefined;
+  const chat = op.method === "POST" && manifest.capabilities?.models ? deps.models : undefined;
   const lifetime = new AbortController();
   const signal = AbortSignal.any([request.signal, lifetime.signal, AbortSignal.timeout(stream ? 300_000 : chat ? 60_000 : 10_000), ...(installationSignal ? [installationSignal] : [])]);
   signal.throwIfAborted();
   const work = async () => contribution.handlers![key]({
     actor: { userId: actor.userId, ...(member && { organizationId: member.organizationId, memberId: member.id, generation: member.generation }) },
     signal,
-    ...(manifest.requires.includes("storage") && {
-      storage: extensionStorage(deps.objectStore, row.id, signal, op.method !== "GET"),
-    }),
-    input: data,
+    storage: storageFor(deps.objectStore, row.id, signal, op.method !== "GET", manifest, op.storage),
+    input: data as Record<string, unknown>,
     ...(chat && { models: modelAccess(chat, row, signal, retain) }),
     secrets: { get: config?.get ?? denyConfiguration },
     config: {
@@ -161,14 +128,14 @@ export async function invoke(
       async update(expected, patch) {
         signal.throwIfAborted();
         if (!config || op.method !== "PUT") throw new ExtensionError(403, "只读操作");
-        return repo.configure(row, actor.userId, config.seal(patch), expected);
+        return config.update(expected, patch);
       },
     },
   });
   if (stream) {
     if (!row.desired) throw new ExtensionError(403, "扩展已停用");
     stream.track(signal);
-    return streamOperation(work, value => valid(value, op.output), signal, lifetime, async () => {
+    return streamOperation(work, value => !mismatch(contract.output, value, "output"), signal, lifetime, async () => {
       const current = await stream.principal();
       return current.userId === actor.userId && permitted(current, op) &&
         (!member || (current.member?.id === member.id && current.member.generation === member.generation)) &&
@@ -178,6 +145,10 @@ export async function invoke(
   const { promise, reject } = Promise.withResolvers<never>();
   signal.addEventListener("abort", () => reject(new ExtensionError(503, "操作已取消或超时")), { once: true });
   const result = await Promise.race([work(), promise]).finally(() => lifetime.abort());
-  if (!valid(result, op.output)) throw new ExtensionError(502, "扩展返回格式无效");
-  return Object.fromEntries(Object.entries(result));
+  let snapshot: unknown;
+  try { snapshot = structuredClone(result); }
+  catch { throw new ExtensionError(502, "扩展返回格式无效", "output", "EXTENSION_CONTRACT_INVALID"); }
+  const invalid = mismatch(contract.output, snapshot, "output");
+  if (invalid) throw new ExtensionError(502, "扩展返回格式无效", invalid, "EXTENSION_CONTRACT_INVALID");
+  return snapshot;
 }

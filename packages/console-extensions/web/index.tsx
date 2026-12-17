@@ -378,10 +378,10 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
               <Empty description={q ? t("extensions.noMatchingExtensions") : archived ? t("extensions.noUninstallHistory") : t("extensions.noExtensionsInstalled")} />
             )}
           </div>
-          <Typography.Text type="secondary">{t("extensions.hostSdk")} {data.sdkVersion}　{t("extensions.enterpriseExtensionZipFilesUpTo")}</Typography.Text>
+          <Typography.Text type="secondary">{t("extensions.hostContract")} {data.contractVersion}　{t("extensions.enterpriseExtensionZipFilesUpTo")}</Typography.Text>
         </>
       )}
-      {selected && <ExtensionDetails item={selected} openSchedules={openSchedules} models={models?.(selected.id)} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}
+      {selected && <ExtensionDetails api={api} item={selected} openSchedules={openSchedules} models={models?.(selected.id)} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}
       {uninstall && (
         <Uninstall
           item={uninstall}
@@ -400,6 +400,8 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
         <Modal
           open
           title={change.undo ? t("extensions.undoPendingChanges") : change.candidate ? t("extensions.verifySourceAndChanges") : t("extensions.confirmDisabling") + change.current?.key}
+          width={680}
+          styles={{ body: { maxHeight: "min(68dvh, calc(100dvh - 180px))", overflowY: "auto" } }}
           okText={change.undo ? t("extensions.confirmUndo") : change.candidate ? t("extensions.trustAndApply") : t("common.confirmDisable")}
           confirmLoading={save.isPending}
           okButtonProps={{ disabled: restart.pending }}

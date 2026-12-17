@@ -1,3 +1,5 @@
+import type { Extension, InputOf, OperationOf, OutputOf } from "./declaration";
+
 /** 仅支持纯文本；模型 UUID 由管理员授权，身份、路由与费用归属由宿主决定。 */
 export interface ChatInput {
   modelId: string;
@@ -21,7 +23,7 @@ export interface ExtensionStorage {
 export interface Invocation {
   /** 仅组织操作携带服务端核实的组织、成员及加入代次，不能从 input 推断身份。 */
   actor: { userId: string; organizationId?: string; memberId?: string; generation?: string };
-  input: Record<string, string | number | boolean>;
+  input: Record<string, unknown>;
   signal: AbortSignal;
   /** 仅对声明 storage 的服务端操作开放，操作结束后失效。 */
   storage?: ExtensionStorage;
@@ -31,10 +33,10 @@ export interface Invocation {
     /** 只交付文本增量。取消后不再交付，已发出的模型请求仍可能继续生成并计费。 */
     stream(input: ChatInput): AsyncIterable<{ content: string }>;
   };
-  /** 仅平台操作可读取安装配置和密钥，只有 PUT 可以写入。 */
+  /** 操作仅获取其作用域的运行值，平台 PUT 可按修订写入。 */
   config: {
-    read(): { revision: number; values: Record<string, string>; configured: string[] };
-    update(expectedRevision: number, patch: Record<string, string>): Promise<number>;
+    read(): { revision: number; values: Record<string, unknown>; configured: string[]; pending: string[] };
+    update(expectedRevision: number, patch: Record<string, unknown>): Promise<number>;
   };
   secrets: { get(key: string): string | undefined };
 }
@@ -59,3 +61,9 @@ export interface Contribution {
 }
 /** Activation is registration only. Business operations run with a verified invocation. */
 export type Activate = (context: { installationId: string }) => Contribution | Promise<Contribution>;
+
+/** 处理器按声明键穷举，普通返回值与流式数据块分别约束。 */
+export type Handlers<T extends Extension> = {
+  [O in OperationOf<T> as O["key"]]: (request: Omit<Invocation, "input"> & { input: InputOf<O> }) =>
+    O extends { stream: true } ? AsyncIterable<OutputOf<O>> : OutputOf<O> | Promise<OutputOf<O>>;
+};

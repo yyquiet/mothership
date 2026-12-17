@@ -68,6 +68,12 @@
 .console-ext-ops .ant-btn-link {
   padding-inline: 0;
 }
+.console-ext-schema {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 32dvh;
+  overflow-y: auto;
+}
 .console-ext-break {
   overflow-wrap: anywhere;
 }

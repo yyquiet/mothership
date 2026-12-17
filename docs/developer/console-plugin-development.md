@@ -1,50 +1,42 @@
 # 开发 Mothership 控制台扩展
 
-目标是把企业定制留在独立仓库。本文对应 `@mothership/console-sdk` 1.1.0 和 Bun 1.4。先从[能力表](../arch/console-extensions.md)确认扩展点。需要在原生 DSH 中投稿应用时，改用 [DSH 插件开发 Skill](../../packages/dsh-integration/image/skills/mothership-plugin-development/SKILL.md)。
+## 从源码到上传
 
-可将 [mothership-console-plugin-development](../../skills/mothership-console-plugin-development/) 整个目录复制到企业仓库的 `.agents/skills/`，让编码助手按公开契约开发。无需安装 Mothership 服务端包。
-
-## 从空目录得到第一个包
-
-1. 在「管理 → 控制台扩展 → 扩展管理」确认宿主 SDK 版本。SDK 随源码提供，不假定 npm 公共仓库已有发布。平台维护者从对应版本的源码根目录执行一次以下命令，把生成的 `mothership-console-sdk-1.1.0.tgz` 交给企业开发者。
+在主仓根目录使用与部署配套的 Bun 和锁文件。包名 `@mothership/console-sdk` 仅供工作区引用，类型、构建器与宿主共同维护，不单独发布 SDK 或 CLI。不要在构建机导入不可信的声明文件。
 
 ```sh
 bun install --frozen-lockfile
-(cd packages/console-sdk && bun pm pack)
+bun run extension:pack examples/console-extensions/navigation /tmp/navigation.zip
 ```
 
-2. 在独立目录放入上面的 tgz，运行以下命令。纯品牌包只需一份清单。
+在「管理 → 控制台扩展 → 扩展管理 → 企业扩展」手动上传，核对 SHA-256、宿主契约、入口、用途、权限和接口。取消不写入；确认信任后按提示重启控制台，打开「工作 → 常用工具 → 快捷操作」。这是全部署变更，不是个人预览。修改后递增版本，重新构建上传，无需共享服务器目录或源码监听。旧包见[迁移与回退](../operations/console-extensions.md#从格式-1-迁移)。
 
-```sh
-bun init -y
-bun add ./mothership-console-sdk-1.1.0.tgz
-cat > manifest.json <<'JSON'
-{
-  "format": 1,
-  "key": "acme-brand",
-  "version": "1.0.0",
-  "sdk": "^1.1.0",
-  "appearance": { "name": "青屿协作", "preset": "ocean" }
-}
-JSON
-bun run ms-console-pack
-bun -e 'import {unpack} from "@mothership/console-sdk"; console.log(unpack(await Bun.file("extension.zip").bytes()).manifest.key)'
+## 声明与校验
+
+每个目录以 `extension.ts` 默认导出声明。最小纯声明包不需要代码入口：
+
+```ts
+import { defineExtension } from "@mothership/console-sdk";
+export default defineExtension({
+  key: "acme-brand", name: "企业品牌", version: "1.0.0", host: "^2",
+  contributes: { appearance: { name: "青屿协作", preset: "ocean" } },
+});
 ```
 
-3. 最后一条命令应打印 `acme-brand`。将 `extension.zip` 和打印的 SHA-256 分开核对。管理员按[安装步骤](../operations/console-extensions.md)确认并重启控制层。预期未登录页、已登录侧栏、浏览器标题和支持当前适配器的 DSH 更新为青屿品牌。停用后再次重启，应恢复默认外观。一次只启用一个品牌包。
-
-4. 要试用完整示例，在不同空目录安装同一 SDK，分别复制 [langfuse](../../examples/console-extensions/langfuse/)、[navigation](../../examples/console-extensions/navigation/) 或 [enterprise](../../examples/console-extensions/enterprise/) 目录里的文件，再执行 `bun run ms-console-pack`。企业样例包括品牌，测试前停用上面的最小包。
+- `key` 是安装标识对应的稳定包键，`version` 是包版本，`host` 是宿主契约 semver 范围。说明、作者和变更记录用 `description`、`author`、`changelog`。声明键用小写字母开头，允许小写字母、数字和短横线，最长 64 字符。换包键会产生不同安装 ID。
+- `entry.server`、`entry.web` 是相对源码路径。`contributes` 收纳页面、操作、任务、分组、挂载项、品牌、目录、策略和资源；不再重复列举扩展点。构建生成格式 2 的 `manifest.json` 和 `contracts.json`，按需加入独立 ESM `server.mjs`、`web.mjs`。禁止外部导入、远程脚本和自带 React。确定性无压缩 ZIP 上限 64 MiB（含头），不要手工重压。宿主不执行入口即可复核声明、契约、导出、权限目录、资源和品牌。
+- 用工作区导出的 `z` 写 `z.strictObject` 输入、输出。支持嵌套严格对象、数组、字符串、布尔、数字、整数、字符串枚举、可选字段、可空值、长度和包含端点的数值限制。禁止转换、非严格对象、自定义校验和异步校验。用 `Handlers<typeof extension>` 与 `WebHost<typeof extension>` 约束服务端处理器和前端调用；用 `import type` 引用声明。操作、流式数据块都按同一份接口检查。错误码 `EXTENSION_CONTRACT_INVALID` 或 `EXTENSION_CONFIG_INVALID` 的 `details.location` 指向声明、文件或字段，不含输入值。
+- `features` 按键声明名称、`requires` 与 `optional`，引用如 `features.search`、`models.answer`、`storage.docs`、`scheduler`、`services.audit`，禁止重复、未知引用和环。入口用 `feature` 引用功能。`services.provides` 声明本包命名空间或平台契约、精确版本及方法输入输出；`consumes` 声明契约、版本范围、方法名和可选性。仅支持声明校验，不代表已授权；服务绑定尚未开放，含服务的包在宿主预检时拒绝。功能开关、按用途绑定及计费不由本构建工具提供。
+- `locales` 以语言代码分组，使用 `name`、`description`、`pages.键`、`groups.键`、`slots.键`、`config.键` 等词条。页面组件内调用 `const text = useText()`，用 `text("help", "帮助")` 取得当前语言、zh-CN 或默认文案。不要单独保存语言或按语言重建组件。
 
 ## 稳定键、入口与信任
 
-- `format:1` 表示清单格式，`key` 是稳定包键，`version` 是包版本，`sdk` 是宿主必须满足的 semver 范围。`requires` 可声明 pages、operations、models、storage、schedules、knowledge.detail.tabs、directory、knowledge.policy、appearance、resources。声明键使用小写字母开头的小写字母、数字与短横线，最长 64 字符。相同类别不允许重名。换包键会产生不同安装 ID。
-- 只打包 `manifest.json` 和所需的 `server.mjs`、`web.mjs`。每个入口预先构建为独立 ESM 文件，不引入其他模块、自带 React 或依赖安装脚本。打包器生成确定性、无压缩 ZIP，整个文件（含 ZIP 头）最大 64 MiB。打包超过 4 MiB 的扩展时，打包端 SDK 和控制台都需更新到支持 64 MiB 的构建。宿主重新校验字节、权限、图片和资源约束。请勿用其他工具重压。
 - `activate({installationId})` 只登记服务端处理器，返回 `{handlers,resources,dispose}` 中需要的部分。名称与声明一一对应。初始化不要写业务数据，清理函数应能重复调用。异步初始化和普通操作限时 10 秒，声明 models 的非流式 POST 操作限时 60 秒，流式操作另计，调用外部服务要传递 signal，限制目标与返回体。同步死循环不受异步超时保护。
 - 服务端代码具有宿主进程权限，页面具有登录用户的同源访问能力。SDK 提供调用约定，不能隔离恶意包。禁止在清单、浏览器、工具参数、日志或成员沙盒中放密钥。敏感字段通过管理操作写入。先在独立测试实例审查代码和依赖。
 
 ## 定时任务
 
-清单使用 `"sdk":"^1.1.0"`，`requires` 加入 `schedules`。顶层 `schedules` 最多 10 项，例如 `[{"key":"daily-summary","title":"生成每日摘要","cron":"0 8 * * *","timeoutSeconds":600,"enabled":false}]`。服务端入口的处理器必须与声明一一对应。下面的示例还需要声明 `storage`，不需要业务页面或 POST 操作。
+声明 `capabilities.scheduler: { purpose: "生成日报" }`，`contributes.schedules` 最多 10 项，例如 `[{"key":"daily-summary","title":"生成每日摘要","cron":"0 8 * * *","timeoutSeconds":600,"enabled":false}]`。服务端入口的处理器必须与声明一一对应。下面的示例还需要声明文件空间并在任务上指定 `storage: "default"`，不需要业务页面或 POST 操作。
 
 ```js
 export function activate() {
@@ -66,7 +58,7 @@ export function activate() {
 
 ## 扩展文件存储
 
-清单顶层的 `requires` 加入 `"storage"`。宿主只在已授权的服务端操作和定时任务中提供 `storage`，不向页面提供存储地址或凭据。GET 只能读；写入和删除使用 POST 或 PUT。操作结束或取消后不要再使用该对象。不要把未经授权的文件路径直接交给客户端选择。
+在 `capabilities.storage` 按空间键声明用途和 `permissions`（read、write、delete），在操作或任务中用 `storage` 选择一个空间。`default` 继承原安装文件，其余空间相互隔离。宿主只在已授权的服务端操作和定时任务中提供 `storage`，不向页面提供存储地址或凭据。GET 只能读；写入和删除使用 POST 或 PUT。操作结束或取消后不要再使用该对象。不要把未经授权的文件路径直接交给客户端选择。
 
 ```js
 // 管理操作中保存文本和二进制。写入同名文件会覆盖原内容。
@@ -85,7 +77,7 @@ if (await storage.exists("index/v1/data.bin")) await storage.delete("index/v1/da
 
 ## 服务端文本对话
 
-在清单顶层填写 `"requires": ["operations", "models"]`，并声明 POST 操作，例如 `{"key":"ask","method":"POST","access":"authenticated","input":{"question":"string"},"output":{"answer":"string"}}`。平台管理员在「模型网关 → 模型接入 → 授权 → 指定扩展」选择安装实例，再到「扩展预算」设置正数月预算。模型 ID 是模型的 UUID，不是别名；由扩展自己的管理流程选择，不能让普通请求指定上游地址或密钥。
+在 `capabilities.models` 按用途声明如 `answer: { name: "问答", purpose: "回答文档问题", type: "chat", stream: true }`，并声明 POST 操作或任务。平台管理员在「模型网关 → 模型接入 → 授权 → 指定扩展」选择安装实例，再到「扩展预算」设置正数月预算。模型 ID 是模型的 UUID，不是别名；由扩展自己的管理流程选择，不能让普通请求指定上游地址或密钥。
 
 ```js
 // 在服务端 handlers 中注册。modelId 来自扩展维护的受信任设置。
@@ -99,7 +91,7 @@ const createAsk = modelId => async function ask({ models, input }) {
 
 ## 流式操作
 
-进度通知不需要模型授权。在 `operations` 中声明 `{"key":"answer","method":"POST","stream":true,"access":"authenticated","input":{"question":"string"},"output":{"kind":"string","text":"string"}}`。`output` 约束每一段，不能漏字段或多传字段。需要模型时再声明 `models` 并完成授权和预算设置。
+进度通知不需要模型授权。在 `contributes.operations` 中声明 `{ key: "answer", method: "POST", stream: true, access: "authenticated", input: z.strictObject({ question: z.string() }), output: z.strictObject({ kind: z.string(), text: z.string() }) }`。`output` 约束每一段，不能漏字段或多传字段。需要模型时再声明 `models` 并完成授权和预算设置。
 
 ```js
 // server.mjs：把异步生成器注册为 handlers.answer，modelId 由扩展确定。
@@ -125,7 +117,7 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 
 ## 选择菜单位置
 
-先试 [navigation 清单](../../examples/console-extensions/navigation/manifest.json)和[页面模块](../../examples/console-extensions/navigation/web.mjs)。管理区的「运行概览」位于新的「可观测性」分组，「审计日志」独立显示，「数据源」进入已有的资源管理分组。工作区的「常用工具 → 快捷操作」、顶栏「导航帮助」和账号菜单「账号帮助」对所有登录账号开放。新入口需配套使用同一源码构建的 SDK 和宿主，不以旧发布包的版本号判断支持情况。
+先试 [navigation 清单](../../examples/console-extensions/navigation/extension.ts)和[页面模块](../../examples/console-extensions/navigation/web.mjs)。管理区的「运行概览」位于新的「可观测性」分组，「审计日志」独立显示，「数据源」进入已有的资源管理分组。工作区的「常用工具 → 快捷操作」、顶栏「导航帮助」和账号菜单「账号帮助」对所有登录账号开放。以下为 `contributes` 片段。
 
 ```json
 {
@@ -140,7 +132,6 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 }
 ```
 
-- 原有 1.0.0 包不需要补写导航字段。使用这些新字段时建议声明 `"sdk": "^1.1.0"`，旧宿主无法解析它们。
 - 页面用 `area` 选位置：`work` 进入工作区，`manage` 或省略进入管理区。工作区省略 `group` 为一级入口，内置「我的工作台」「我的用量」的顺序是 10、20。管理区省略 `group` 时普通页进入控制台扩展、资源进入资源管理。显式 `null` 表示一级入口。内置组 `organization`、`resources`、`extensions` 仅限管理区。资源替换页仍限管理区平台权限。
 - 自定义分组只支持一级。每个使用方都要在自己的 `groups[]` 声明。键相同则标题、图标与顺序须完全一致，不能重定义内置分组。同标题不同键各自显示。组内无可见项时自动隐藏。
 - 分组、页面和资源可以使用 [SDK 允许的图标](../../packages/console-sdk/src/index.ts)与整数 `order`。数值小的靠前，省略时排在已排序项后，同值优先内置项，再按稳定键排列。用户管理、组织与访问、资源管理、控制台扩展的顺序分别为 50、100、200、400。运行资源块固定在业务资源后。
@@ -148,7 +139,7 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 
 ### 挂载点与访问范围
 
-在 `slots` 中用 `at` 选择挂载点，填写 `key`、`title`，按需设置 `icon`、整数 `order`、`access` 和 `requires`。三个位置都由 `web.mjs` 返回 `slots: { [key]: 组件 }`。同一位置按 `order` 升序排列，未填写的排在最后；相同顺序按包键、声明键排列。清单顶层 `requires` 声明用到的挂载点和 `groups` 等能力。
+在 `slots` 中用 `at` 选择挂载点，填写 `key`、`title`，按需设置 `icon`、整数 `order`、`access` 和 `requires`。三个位置都由 `web.mjs` 返回 `slots: { [key]: 组件 }`。同一位置按 `order` 升序排列，未填写的排在最后；相同顺序按包键、声明键排列。
 
 | `at` | 显示方式 | 组件参数与宿主限制 |
 | --- | --- | --- |
@@ -156,9 +147,9 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 | `account.menu` | 账号菜单的设置和退出之间，点击打开抽屉 | 无参数 |
 | `knowledge.detail.tabs` | 知识库详情的内置页签之后 | 仅 `{ knowledgeId }`，始终要求平台 `extension.read` 和 `knowledge.read` |
 
-挂载点的最低权限与下表的 `access` 同时生效。例如把知识库页签设为 `organizationAdmin` 会额外要求当前组织的管理权限，设为 `authenticated` 也不会对普通成员开放。旧页签无需修改或重新打包。组件可用 `@mothership/console-sdk/web` 的 `SlotProps` 标注参数。宿主在打开时加载，关闭抽屉、离开扩展页签或失去入口权限时卸载并取消在途调用。不要直接操作宿主 DOM。
+挂载点的最低权限与下表的 `access` 同时生效。例如把知识库页签设为 `organizationAdmin` 会额外要求当前组织的管理权限，设为 `authenticated` 也不会对普通成员开放。组件可用 `@mothership/console-sdk/web` 的 `SlotProps` 标注参数。宿主在打开时加载，关闭抽屉、离开扩展页签或失去入口权限时卸载并取消在途调用。不要直接操作宿主 DOM。
 
-页面、挂载项和服务端操作独立设置 `access`，不从页面继承权限。比如把 `search` 声明为 `{"key":"search","method":"POST","access":"authenticated","input":{"query":"string"},"output":{"matched":"boolean"}}`，页面可调用 `api.call("search", {query:"首页"})`。同包的后台配置 PUT 不声明 `access`，普通账号直接请求仍返回 403。
+页面、挂载项和服务端操作独立设置 `access`，不从页面继承权限。比如声明接受 query 字符串的 search 操作，页面可调用 `api.call("search", {query:"首页"})`。同包的后台配置 PUT 不声明 `access`，普通账号直接请求仍返回 403。
 
 | access | 服务端要求 | 场景 |
 | --- | --- | --- |
@@ -173,7 +164,7 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 
 | 业务需求 | 清单与责任 |
 | --- | --- |
-| 平台管理版本和授权 | 声明 `resources[]` 即生成独立列表、草稿、版本、授权及引用页。例如[报表模板](../../examples/console-extensions/enterprise/manifest.json) |
+| 平台管理版本和授权 | 声明 `resources[]` 即生成独立列表、草稿、版本、授权及引用页。例如[报表模板](../../examples/console-extensions/enterprise/extension.ts) |
 | 沿用平台资源，自定义界面 | 同包声明 `pages[]` 项和 `web.mjs` 组件，在对应资源上加 `"pageKey": "templates"` 指向该页面键。入口只显示一次，标题、位置与地址由资源决定 |
 | 保存即生效，无业务版本 | 只声明 `pages[]`，按需放入 `resources` 分组。通过下节的操作接口访问自有服务，服务端负责持久化、校验身份和授权。插件包仍需版本号 |
 
@@ -181,17 +172,20 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 
 ## 页面、知识库页签与配置
 
-参照 [清单](../../examples/console-extensions/langfuse/manifest.json)、[服务端](../../examples/console-extensions/langfuse/server.mjs)和[页面](../../examples/console-extensions/langfuse/web.mjs)。示例保存一个平台项目名和密钥，知识库页签展示配置状态。它不会访问 Langfuse。
+字段必须有 `title` 和 `type`。`scope` 为 platform（默认）、organization、user；按安装与实际归属分别加密和校验修订。平台需 `extension.read` 和 `extension.configure`，组织需当前组织的 `organizationExtension.manage`，个人只允许本人。宿主表单读取已保存值；`apply: "immediate"` 默认即时生效，`"restart"` 在下次激活生效，处理器只读运行值。后台任务只能读平台配置。secret 禁止默认值，只显示是否配置；JSON 仅放公开数据，不得嵌套密钥。普通登录操作只能读取自己的字段，组织操作只读取当前组织的字段。
+
+自定义配置页用 `register` 传入的 `config.canEdit(scope)`、`await config.read(scope)` 和 `await config.update(scope, revision, values)`。与自动表单共用接口，不能指定其他用户或组织。平台专用操作也可在处理器内按修订写入。
+参照 [清单](../../examples/console-extensions/langfuse/extension.ts)、[服务端](../../examples/console-extensions/langfuse/server.mjs)和[页面](../../examples/console-extensions/langfuse/web.mjs)。示例保存一个平台项目名和密钥，知识库页签展示配置状态。它不会访问 Langfuse。
 
 | 契约 | 用法 |
 | --- | --- |
 | `pages`、`slots` | 页面路径为 `/extensions/$id/$pageKey`。挂载项按 `at` 指定位置，参数由宿主提供，见[挂载点与访问范围](#挂载点与访问范围) |
-| `register({React,ui,api})` | 命名导出，返回按键索引的 pages 和 slots 组件。共享 Button、Input、Alert、Space、Card、Typography、Form。示例使用 React.createElement，保留宿主的明暗主题 |
-| `operations` | 每项包含 key、method、output，可选 input、access 和 requires。GET 不带输入，POST 接收业务输入，PUT 仅用于平台配置。input 和 output 是字段名到 string、number 或 boolean 的映射，所有声明字段必填，不允许额外字段，单个字符串最多 8192 字符 |
+| `register({React,ui,api,useText,config})` | 命名导出，返回按键索引的 pages 和 slots 组件。共享 Button、Input、Alert、Space、Card、Typography、Form。示例使用 React.createElement，保留宿主的明暗主题 |
+| `operations` | 每项包含 key、method、output，可选 input、access 和 requires。GET 不带输入，POST 接收业务输入，PUT 仅用于平台配置。input 和 output 使用严格 Zod 对象 |
 | `api.canCall(key)`、`api.call(key,input?,signal?)` | 分别用于入口展示和调用。宿主按声明选择方法、绑定账号和生效代次。卸载后取消请求，组件自行清理监听和定时器 |
 | `api.stream(key,input?,signal?)` | 消费声明为流式的 POST 操作，按段返回 `output` 对象，见[流式操作](#流式操作) |
 | `handlers[key]({actor,input,config,secrets,signal})` | 使用宿主验证的 actor，返回声明的业务对象。不要自行包装 HTTP 响应，也不能把页面传入的资源 ID 当成授权证明 |
-| `config` | 清单声明字段为 string 或 secret。`config.read()` 返回 revision、公开 values 和已填写字段名 configured。PUT 内调用 `await config.update(input.revision, patch)`，冲突重读后再提交。`secrets.get(key)` 仅供服务端使用 |
+| `config` | 字段类型为 string、number、boolean、secret、select、multiSelect 或 json。`config.read()` 返回 revision、公开 values 和已填写字段名 configured。PUT 内调用 `await config.update(input.revision, patch)`，冲突重读后再提交。`secrets.get(key)` 仅供服务端使用 |
 
 TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/console-sdk/web` 分别导入类型 Activate 和 Register。使用 `import type`，确保不会打包第二个运行时。
 
@@ -201,7 +195,7 @@ TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/consol
 
 ## 目录和知识库策略
 
-[企业清单](../../examples/console-extensions/enterprise/manifest.json) 用 `directory:true` 开启来源，`knowledgePolicy:true` 允许知识库选用其组或部门。目录包不声明在线 config。管理员在「组织与访问 → 企业目录」导入完整快照，示例如下。替换账号、组织、过期时间和修订。每次全量覆盖，漏掉的关系会被移除。
+[企业清单](../../examples/console-extensions/enterprise/extension.ts) 用 `directory:true` 开启来源，`knowledgePolicy:true` 允许知识库选用其组或部门。目录包不声明在线 config。管理员在「组织与访问 → 企业目录」导入完整快照，示例如下。替换账号、组织、过期时间和修订。每次全量覆盖，漏掉的关系会被移除。
 
 ```json
 {
@@ -236,4 +230,4 @@ TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/consol
 
 名称必填，最长 64 字符。title、loginHeading 最长 96 字符，loginCopy 最长 240 字符。preset 选 forest、ocean 或 plum，或单独指定 primary 为六位十六进制色值。logo、favicon 为 PNG data URL，各不超过 64 KiB 和 1024×1024，loginBackground 不超过 512 KiB 和 4096×4096。所有字段登录前可见。
 
-上线前检查未登录 401、无权直调 403、参数错误 422、升级后旧代次 409、停用并重启后 404。保留一份已验证的旧包和旧配置备份。用 `sdk:"^2.0.0"` 在 1.1.0 SDK 上打包应显示不兼容。核对接口变动后更新入口、范围和包版本，再做完整回归。主线允许破坏性升级，不承诺同时运行多代 SDK。
+上线前检查未登录 401、无权直调 403、参数错误 422、升级后旧代次 409、停用并重启后 404。保留一份已验证的旧包和旧配置备份。用 `host: "^1"` 在契约 2 上打包应显示不兼容。核对接口变动后更新入口、范围和包版本，再做完整回归。主线允许破坏性升级，不承诺同时运行多代契约。

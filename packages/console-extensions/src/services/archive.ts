@@ -1,4 +1,4 @@
-import { maxBytes, unpack } from "@mothership/console-sdk";
+import { ContractError, maxBytes, unpack } from "@mothership/console-sdk";
 import { permissionCatalog } from "@mothership/authorization";
 import { parseBrand } from "@mothership/ui/brand";
 import { resourceDeclarationSchema } from "@mothership/extension-resources";
@@ -14,21 +14,19 @@ export function inspect(bytes: Uint8Array) {
   try {
     archive = unpack(bytes);
   } catch (error) {
-    const message =
-      error instanceof Error && /^(SDK |缺少扩展点 |入口必须|导航)/.test(error.message)
-        ? error.message
-        : "无效扩展包，请用对应 SDK 打包";
-    throw invalid(message);
+    if (error instanceof ContractError) throw new ExtensionError(422, error.message, error.location, "EXTENSION_CONTRACT_INVALID");
+    throw new ExtensionError(422, "无效扩展包，请从源码重新构建", "extension.zip", "EXTENSION_CONTRACT_INVALID");
   }
   const { manifest: m } = archive;
-  if (m.appearance && !parseBrand(m.appearance)) throw invalid("品牌配置无效");
-  if (m.directory && Object.keys(m.config).length) throw invalid("目录包不支持在线配置");
-  for (const declaration of m.resources)
-    if (!resourceDeclarationSchema.safeParse(declaration).success) throw invalid("无效的工具声明");
+  const reject = (location: string, reason: string) => new ExtensionError(422, reason, location, "EXTENSION_CONTRACT_INVALID");
+  if (m.appearance && !parseBrand(m.appearance)) throw reject("appearance", "品牌配置无效");
+  if (m.directory && Object.keys(m.config).length) throw reject("config", "目录包不支持在线配置");
+  for (const { feature, ...declaration } of m.resources)
+    if (!resourceDeclarationSchema.safeParse(declaration).success) throw reject("resources." + declaration.key, "无效的工具声明");
   for (const item of [...m.pages, ...m.slots, ...m.operations]) {
     if (item.requires.some((k) => !permissionCatalog.some((p) => p.key === k && !p.requiresGrant &&
       (p.scopes.length === 1 || (organizationEntry(item) && p.scopes.includes("organization") && !p.scopes.includes("self"))))))
-      throw invalid("只允许当前范围内已登记且不依赖资源归属或授权的动作");
+      throw reject(item.key + ".requires", "只允许当前范围内已登记且不依赖资源归属或授权的动作");
   }
   return { ...archive, digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") };
 }

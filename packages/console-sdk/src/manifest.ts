@@ -1,42 +1,19 @@
 import { Cron } from "croner";
 import { z } from "zod";
-import { valid, satisfies } from "semver";
+import { satisfies } from "semver";
+import { key, label, version, definitions, checkDefinitions } from "./definitions";
+import { ContractError, safeField as field } from "./schema";
 
-/** Version tested by the runtime before importing code. */
-export const sdkVersion = "1.1.0";
-// 旧包可仅声明原有挂载点；新增字段不写默认值，避免重编码改变归档摘要。
-const legacySlot = "knowledge.detail.tabs";
-const slotPoints = [legacySlot, "header.actions", "account.menu"] as const;
-/** Named optional extension points, independent of the distribution version. */
-export const points = [
-  ...slotPoints,
-  "groups",
-  "directory",
-  "knowledge.policy",
-  "appearance",
-  "resources",
-  "pages",
-  "operations",
-  "models",
-  "storage",
-  "schedules",
-] as const;
-const key = z
-  .string()
-  .regex(/^[a-z][a-z0-9-]{0,63}$/)
-  .refine((k) => !Object.hasOwn(Object.prototype, k));
-const field = z
-  .string()
-  .regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/)
-  .refine((k) => !Object.hasOwn(Object.prototype, k) && k !== "prototype");
-const label = z.string().trim().min(1).max(120);
+/** 宿主支持的静态协议版本，不依赖构建工具的发布版本。 */
+export const contractVersion = "2.0.0";
+const slotPoints = ["knowledge.detail.tabs", "header.actions", "account.menu"] as const;
+const feature = key.optional();
 const permissions = z
   .array(z.string().regex(/^[a-zA-Z]+\.[a-zA-Z]+$/))
   .max(32)
   .default([]);
 const access = z.enum(["platform", "authenticated", "organization", "organizationAdmin"]).optional();
-const view = z.strictObject({ key, title: label, requires: permissions });
-const fields = z.record(field, z.enum(["string", "number", "boolean"]));
+const view = z.strictObject({ key, title: label, requires: permissions, feature });
 const icon = z.enum([
   "TeamOutlined",
   "ApartmentOutlined",
@@ -57,19 +34,16 @@ const icon = z.enum([
 ]);
 const ordering = { order: z.int().optional(), icon: icon.optional() };
 const navigation = { ...ordering, group: key.nullable().optional() };
-const schema = z.strictObject({
-  format: z.literal(1),
+export const manifestSchema = z.strictObject({
+  ...definitions,
+  format: z.literal(2),
   key,
-  version: z
-    .string()
-    .max(64)
-    .refine((v) => valid(v) === v),
-  sdk: z.string().min(1).max(128),
+  version,
+  host: z.string().trim().min(1).max(128),
   author: label.optional(),
-  requires: z.array(label).max(32).default([]),
-  config: z.record(field, z.enum(["string", "secret"])).default({}),
+  entry: z.strictObject({ server: z.literal("server.mjs").optional(), web: z.literal("web.mjs").optional() }),
   schedules: z.array(z.strictObject({
-    key, title: label, enabled: z.boolean().optional(), timeoutSeconds: z.int().min(1).max(3600).optional(),
+    key, title: label, feature, storage: key.optional(), enabled: z.boolean().optional(), timeoutSeconds: z.int().min(1).max(3600).optional(),
     cron: z.string().trim().max(128).refine(pattern => {
       if (!/^[\d*/, \-]+$/.test(pattern)) return false;
       try { return !!new Cron(pattern, { mode: "5-part", timezone: "Asia/Shanghai", domAndDow: false }).nextRun(); }
@@ -78,11 +52,10 @@ const schema = z.strictObject({
   })).min(1).max(10).optional(),
   operations: z
     .array(
-      z.strictObject({ key, method: z.enum(["GET", "POST", "PUT"]), requires: permissions, input: fields.default({}), output: fields, access, stream: z.literal(true).optional() }),
+      z.strictObject({ key, title: label.optional(), feature, storage: key.optional(), method: z.enum(["GET", "POST", "PUT"]), requires: permissions, contract: label, access, stream: z.literal(true).optional() }),
     )
     .max(64)
     .default([]),
-  // Omit absent fields entirely: re-encoding an older archive must preserve its digest.
   groups: z
     .array(z.strictObject({ key, title: label, ...ordering }))
     .max(32)
@@ -111,6 +84,7 @@ const schema = z.strictObject({
         title: label,
         ...navigation,
         pageKey: key.optional(),
+        feature,
         protocol: z.int().positive(),
         fields: z.record(field, label),
         inputs: z.record(field, label),
@@ -122,7 +96,7 @@ const schema = z.strictObject({
     .default([]),
 });
 /** Normalized declarations shared by the packer and host. */
-export type Manifest = z.infer<typeof schema>;
+export type Manifest = z.infer<typeof manifestSchema>;
 
 /** Check the complete desired set so a shared group never depends on installation order. */
 export function validateGroupSet(manifests: readonly Manifest[]) {
@@ -159,37 +133,40 @@ export function validateGroupSet(manifests: readonly Manifest[]) {
 }
 /** 打包与加载应用完全相同的声明、能力与入口约束。 */
 export function validateManifest(input: unknown, server?: string, web?: string): Manifest {
-  const m = schema.parse(input);
-  validateGroupSet([m]);
-  const usesNavigation =
-    m.groups !== undefined ||
-    [...m.pages, ...m.resources].some(
-      (e) => e.group !== undefined || e.order !== undefined || e.icon !== undefined || "pageKey" in e,
-    );
-  const usesEntryPoints = !!m.schedules || m.pages.some((p) => p.area !== undefined || p.access !== undefined) ||
-    m.slots.some((s) => s.at !== legacySlot || s.access !== undefined || s.order !== undefined || s.icon !== undefined) ||
-    m.operations.some((op) => op.method === "POST" || op.access !== undefined) ||
-    m.requires.some((point) => point === "models" || point === "storage" || point === "groups" || slotPoints.some(at => at !== legacySlot && at === point));
-  if (!satisfies(sdkVersion, m.sdk) && (usesEntryPoints || usesNavigation || !satisfies("1.0.0", m.sdk)))
-    throw Error(`SDK ` + m.sdk + " 与当前 " + sdkVersion + " 不兼容");
-  for (const point of m.requires) if (!points.some((p) => p === point)) throw Error("缺少扩展点 " + point);
-  if (m.requires.includes("schedules") !== !!m.schedules) throw Error("schedules 能力与任务声明必须同时提供");
-  if (m.requires.includes("models") && !m.schedules && !m.operations.some(op => op.method === "POST"))
-    throw Error("models 需要声明 POST 操作或定时任务");
-  if (m.requires.includes("storage") && !m.schedules && !m.operations.length) throw Error("storage 需要声明服务端操作或定时任务");
-  if (m.operations.some(op => op.stream && op.method !== "POST")) throw Error("流式操作仅支持 POST");
-  for (const group of [m.pages, m.slots, m.operations, m.resources, m.schedules ?? []]) {
-    if (new Set(group.map((item) => item.key)).size !== group.length) throw Error("声明键重复");
+  const parsed = manifestSchema.safeParse(input);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!;
+    throw new ContractError("manifest.json." + (issue.path.join(".") || "root"), "声明无效");
   }
-  if (m.knowledgePolicy && !m.directory) throw Error("策略缺少目录来源");
-  if (m.operations.some((o) => o.method === "GET" && Object.keys(o.input).length)) throw Error("GET 不接受输入");
-  if (m.operations.some((op) => op.method === "PUT" && (op.access ?? "platform") !== "platform"))
-    throw Error("PUT 配置操作仅支持平台权限，普通业务输入请用 POST");
-  if (
-    !!(m.operations.length || m.resources.length || m.schedules) !== !!server ||
-    !!(m.pages.length || m.slots.length) !== !!web ||
-    !(server || web || m.appearance || m.directory)
-  )
-    throw Error("清单与入口文件不匹配");
+  const m = parsed.data;
+  if (!satisfies(contractVersion, m.host)) throw new ContractError("host", "宿主契约版本不兼容");
+  checkDefinitions(m);
+  try { validateGroupSet([m]); }
+  catch (error) { throw new ContractError("manifest.json.groups", (error as Error).message); }
+  for (const kind of ["pages", "slots", "operations", "resources", "schedules"] as const) {
+    const keys = new Set<string>();
+    for (const item of m[kind] ?? []) {
+      if (keys.has(item.key)) throw new ContractError(`${kind}.${item.key}`, "声明键重复");
+      keys.add(item.key);
+      if (item.feature && !Object.hasOwn(m.features ?? {}, item.feature)) throw new ContractError(`${kind}.${item.key}.feature`, "功能未声明");
+    }
+  }
+  if (!!m.capabilities?.scheduler !== !!m.schedules) throw new ContractError("schedules", "调度能力与任务必须同时提供");
+  if (m.capabilities?.models && !m.schedules && !m.operations.some(op => op.method === "POST"))
+    throw new ContractError("capabilities.models", "模型需要 POST 操作或定时任务");
+  if (m.capabilities?.storage && !m.schedules && !m.operations.length) throw new ContractError("capabilities.storage", "文件需要服务端操作或定时任务");
+  for (const item of [...m.operations, ...(m.schedules ?? [])]) {
+    if (item.storage && !Object.hasOwn(m.capabilities?.storage ?? {}, item.storage)) throw new ContractError(item.key + ".storage", "未声明文件空间");
+  }
+  for (const op of m.operations) {
+    const path = `operations.${op.key}`;
+    if (op.stream && op.method !== "POST") throw new ContractError(path + ".stream", "流式操作仅支持 POST");
+    if (op.method === "PUT" && (op.access ?? "platform") !== "platform") throw new ContractError(path + ".access", "PUT 配置操作仅支持平台权限");
+    if (op.contract !== "operations." + op.key) throw new ContractError(path + ".contract", "操作契约引用不匹配");
+  }
+  if (m.knowledgePolicy && !m.directory) throw new ContractError("knowledgePolicy", "策略缺少目录来源");
+  const needsServer = !!(m.operations.length || m.resources.length || m.schedules || Object.keys(m.services?.provides ?? {}).length);
+  if (needsServer !== !!server || !!m.entry.server !== !!server || !!(m.pages.length || m.slots.length) !== !!web ||
+    !!m.entry.web !== !!web || !(server || web || m.appearance || m.directory)) throw new ContractError("entry", "清单与入口文件不匹配");
   return m;
 }

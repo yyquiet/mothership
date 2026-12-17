@@ -1,4 +1,6 @@
 {
+  "EXTENSION_CONTRACT_INVALID": "扩展契约无效",
+  "EXTENSION_CONFIG_INVALID": "配置字段无效",
   "ADMIN_REQUIRED": "当前账号没有执行此插件操作的权限。",
   "DEPENDENCY_SERVICE_UNAVAILABLE": "依赖服务暂不可用，请稍后重试。",
   "PLUGIN_DEPENDENCY_UNAVAILABLE": "固定依赖版本不可用，请核对插件引用的企业资源。",
