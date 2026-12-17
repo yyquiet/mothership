@@ -151,6 +151,7 @@ export function AdminUsage({ api }: GatewayPageProps) {
   return <section className="gateway-stack">
     <UsageFilters filter={filter} choices={choices} loading={report.isFetching} retry={() => void report.refetch()}/>
     {(quotas.error || models.error) && <Alert type="warning" showIcon title={t("models.someFilterOptionsUnavailable")}
+      description={errorMessage(quotas.error ?? models.error)}
       action={<Button size="small" onClick={() => { if (quotas.error) void quotas.refetch(); if (models.error) void models.refetch(); }}>{t("common.retry")}</Button>}/>}
     {report.error ? <ReportError error={report.error} retry={() => void report.refetch()}/> :
       report.data ? <UsageResults report={report.data} filter={filter.applied} choices={choices}/> : <Spin aria-label={t("models.loadingUsage")}/>}
@@ -197,7 +198,7 @@ export function MyModelUsagePage({ api }: GatewayPageProps) {
 export function WorkbenchModelQuota({ api, extra }: GatewayPageProps & { extra: ReactNode }) {
   const t = useT();
   const query = useMine(api);
-  if (query.error) return <Alert type="warning" showIcon title={t("models.enterpriseModelQuotaUnavailable")} action={extra}/>;
+  if (query.error) return <Alert type="warning" showIcon title={t("models.enterpriseModelQuotaUnavailable")} description={errorMessage(query.error)} action={extra}/>;
   if (!query.data) return <Card title={t("models.currentQuota")} size="small" extra={extra}><Spin aria-label={t("models.loadingEnterpriseModelQuota")}/></Card>;
   return <CurrentQuota account={query.data.quota} compact extra={extra}/>;
 }

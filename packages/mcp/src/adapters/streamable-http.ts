@@ -1,22 +1,31 @@
+import { mcpLimits, McpUpstreamError } from "../errors";
 import Ajv from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { LATEST_PROTOCOL_VERSION, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { ErrorCode, McpError, LATEST_PROTOCOL_VERSION, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { privateMcpField, type McpTestStage, type McpProcessReport } from "../../contracts";
 import { activeHttpConfig, type McpConfig } from "../definition";
 import type { createMcpSandboxLeases } from "./tool-sandbox";
 
-export class McpUpstreamError extends Error {
-  constructor(readonly stage: McpTestStage, message: string) { super(message); }
+const stageFailure = {
+  connection: "MCP_TEST_CONNECTION_FAILED",
+  initialize: "MCP_TEST_INITIALIZE_FAILED",
+  discovery: "MCP_TEST_DISCOVERY_FAILED",
+} as const;
+
+// A JSON-RPC error with the same numeric code is not an HTTP authentication challenge.
+function upstreamFailure(error: unknown, stage: McpTestStage, signal: AbortSignal) {
+  if (error instanceof McpUpstreamError) return error;
+  if (signal.aborted && signal.reason?.name !== "TimeoutError") return new McpUpstreamError(stage, "MCP_TEST_INTERRUPTED");
+  const status = error instanceof StreamableHTTPError ? error.code : undefined;
+  if (status === 401 || status === 403) return new McpUpstreamError(stage, "MCP_TEST_AUTH_FAILED", { upstreamStatus: status });
+  if (status === 429) return new McpUpstreamError(stage, "MCP_TEST_RATE_LIMITED", { upstreamStatus: status });
+  if (signal.aborted || status === 504 || status === 408 || error instanceof McpError && error.code === ErrorCode.RequestTimeout ||
+      error instanceof DOMException && error.name === "TimeoutError") return new McpUpstreamError(stage, "MCP_TEST_TIMEOUT");
+  return new McpUpstreamError(stage, stageFailure[stage]);
 }
-const stageMessage = {
-  connection: "无法连接 MCP 端点或启动工具沙盒。",
-  initialize: "MCP 初始化失败，请核对配置和服务凭据。",
-  discovery: "MCP 工具列表读取失败，请检查上游服务。",
-};
-const maxPages = 100, maxTools = 1000, maxToolBytes = 1_048_576;
 const requestTimeout = 60_000;
 type UpstreamFetch = (url: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
@@ -58,7 +67,7 @@ function upstreamFetch(fetcher: UpstreamFetch, onConnect: () => void): UpstreamF
   return async (url, init) => {
     // A slow SSE stream has its own lifetime. The deadline here only covers obtaining headers.
     const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), init?.method === "DELETE" ? 3000 : requestTimeout);
+    const timer = setTimeout(() => deadline.abort(new DOMException("MCP request timeout", "TimeoutError")), init?.method === "DELETE" ? 3000 : requestTimeout);
     const signal = init?.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;
     try {
       const response = await fetcher(url, { ...init, signal, redirect: "error" });
@@ -75,7 +84,7 @@ export async function connectMcp(config: McpConfig, leases: ReturnType<typeof cr
   let sandbox: Awaited<ReturnType<typeof leases.open>> | undefined;
   let transport: StreamableHTTPClientTransport | undefined;
   let closing: Promise<void> | undefined;
-  let disconnected = false, rejectedAuth = false;
+  let disconnected = false;
   let sessionId: string | undefined;
   let endpoint: URL | undefined;
   let fetcher: UpstreamFetch = fetch;
@@ -120,7 +129,6 @@ export async function connectMcp(config: McpConfig, leases: ReturnType<typeof cr
     transport = new StreamableHTTPClientTransport(endpoint, {
       requestInit: { headers }, fetch: async (url, init) => {
         const response = await request(url, init);
-        if (response.status === 401 || response.status === 403) rejectedAuth = true;
         sessionId = response.headers.get("Mcp-Session-Id") ?? sessionId;
         return response;
       },
@@ -130,10 +138,9 @@ export async function connectMcp(config: McpConfig, leases: ReturnType<typeof cr
     onStage("initialize");
     return { client, close, get disconnected() { return disconnected; }, expiresAt: sandbox?.expiresAt ?? null };
   } catch (error) {
+    const failure = upstreamFailure(error, stage, signal);
     await close().catch(() => undefined);
-    if (error instanceof McpUpstreamError) throw error;
-    if (rejectedAuth) throw new McpUpstreamError("initialize", "上游拒绝认证，请核对服务凭据与访问权限。");
-    throw new McpUpstreamError(stage, stageMessage[stage]);
+    throw failure;
   }
 }
 
@@ -141,25 +148,25 @@ export async function connectMcp(config: McpConfig, leases: ReturnType<typeof cr
 export async function discoverTools(client: Client, config: McpConfig, signal: AbortSignal) {
   const cursors = new Set<string>(), toolNames = new Set<string>(), tools: Tool[] = [];
   let cursor: string | undefined, bytes = 0;
-  for (let page = 0; page < maxPages; page++) {
-    const result = await client.listTools(cursor ? { cursor } : {}, { signal, timeout: requestTimeout }).catch(() => {
-      throw new McpUpstreamError("discovery", stageMessage.discovery);
+  for (let page = 0; page < mcpLimits.pages; page++) {
+    const result = await client.listTools(cursor ? { cursor } : {}, { signal, timeout: requestTimeout }).catch(error => {
+      throw upstreamFailure(error, "discovery", signal);
     });
     for (const tool of result.tools) {
-      if (toolNames.has(tool.name)) throw new McpUpstreamError("discovery", "MCP 工具列表包含重复名称。");
-      if (containsSecrets(config, tool)) throw new McpUpstreamError("discovery", "MCP 工具定义包含服务凭据。");
+      if (toolNames.has(tool.name)) throw new McpUpstreamError("discovery", "MCP_TEST_TOOL_DUPLICATE");
+      if (containsSecrets(config, tool)) throw new McpUpstreamError("discovery", "MCP_TEST_TOOL_SENSITIVE");
       bytes += Buffer.byteLength(JSON.stringify(tool));
-      if (tools.length >= maxTools || bytes > maxToolBytes)
-        throw new McpUpstreamError("discovery", "MCP 工具列表超过 1000 个工具或 1 MiB 的容量上限。");
+      if (tools.length >= mcpLimits.tools) throw new McpUpstreamError("discovery", "MCP_TEST_TOOL_LIMIT", { limit: mcpLimits.tools });
+      if (bytes > mcpLimits.toolBytes) throw new McpUpstreamError("discovery", "MCP_TEST_SIZE_LIMIT", { maxBytes: mcpLimits.toolBytes });
       try { toolValidator(tool); }
-      catch { throw new McpUpstreamError("discovery", "MCP 工具包含无效或不受支持的输入 Schema。"); }
+      catch { throw new McpUpstreamError("discovery", "MCP_TEST_TOOL_SCHEMA_INVALID"); }
       toolNames.add(tool.name);
       tools.push(tool);
     }
     cursor = result.nextCursor;
     if (cursor === undefined) return tools;
-    if (!cursor || cursors.has(cursor)) throw new McpUpstreamError("discovery", "MCP 工具列表返回重复或无效的分页游标。");
+    if (!cursor || cursors.has(cursor)) throw new McpUpstreamError("discovery", "MCP_TEST_CURSOR_INVALID");
     cursors.add(cursor);
   }
-  throw new McpUpstreamError("discovery", "MCP 工具列表超过 100 页的分页上限。");
+  throw new McpUpstreamError("discovery", "MCP_TEST_PAGE_LIMIT", { limit: mcpLimits.pages });
 }

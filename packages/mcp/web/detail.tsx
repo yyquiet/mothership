@@ -1,16 +1,21 @@
-import { currentLanguage, errorMessage, translate, translatedText, useT } from "@mothership/ui/i18n";
-import { usePermissions, WorkDrawer } from "@mothership/ui";
+import { type MessageKey, currentLanguage, errorMessage, translate, translatedText, useT } from "@mothership/ui/i18n";
+import { readReport, submitTest, type TestReport } from "./test-receipts";
+import { FailureText, usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Descriptions, Dropdown, Grid, Select, Space, Table, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import type { SystemVersion } from "@mothership/publications/contracts";
 import { OrganizationScope, ResourceHistory, ResourceReferenceList, SystemResourceDrawer, type ResourcePageProps } from "@mothership/publications/web";
 import { TableDateTime } from "@mothership/ui";
-import type { McpPublishedConfig, McpTestReport } from "../contracts";
+import { mcpProcessCategories, type McpPublishedConfig, type McpTestReport } from "../contracts";
 import { currentMcpVersion, type McpEntry } from "./config-fields";
 import { ConnectionDetails, TestStages, ToolList } from "./diagnostics";
 import { McpActionDialog, mcpLifecycleConfirmation, useMcpReferences, type McpConfirmation } from "./actions";
 
+// Fixed runner categories only. Never render arbitrary process output.
+const processLabels = new Map<string, MessageKey>([
+  [mcpProcessCategories.auth, "mcp.stderrAuth"], [mcpProcessCategories.missing, "mcp.stderrMissing"], [mcpProcessCategories.timeout, "mcp.stderrTimeout"],
+] as const);
 const path = "/api/mcp";
 type Api = ResourcePageProps["api"];
 type Version = SystemVersion<McpPublishedConfig>;
@@ -26,7 +31,7 @@ export function runtimeLabel(state?: McpTestReport["state"] | null, sessions = 0
 }
 
 function Runtime({ version, current, report, sessions, busy, onCheck, onStop, picker }: {
-  version: Version; current: boolean; report?: McpTestReport | null; sessions?: number; busy: boolean;
+  version: Version; current: boolean; report?: TestReport | null; sessions?: number; busy: boolean;
   onCheck: () => void; onStop: () => void; picker: React.ReactNode;
 }) {
   const t = useT();
@@ -47,7 +52,7 @@ function Runtime({ version, current, report, sessions, busy, onCheck, onStop, pi
     ]}/>
     {report && <TestStages result={report} running={busy}/>}
     {stdio && <section><Typography.Title level={5}>{t("mcp.diagnosticsRedactedStderr")}</Typography.Title>
-      <pre className="ms-mcp-wrap">{report?.process?.stderr.join("\n") || t("mcp.noProcessErrorsRecorded")}</pre></section>}
+      <pre className="ms-mcp-wrap">{report?.process?.stderr.map(item => t(processLabels.get(item) ?? "mcp.stderrOther")).join("\n") || t("mcp.noProcessErrorsRecorded")}</pre></section>}
   </div>;
 }
 
@@ -71,7 +76,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
   const config = draft?.definition ?? version?.definition;
   const versionName = draft ? t("mcp.candidateDraft") : version ? `${current?.id === version.id ? t("common.currentRelease") : t("common.versionHistory")} v${version.number}` : t("common.unpublished");
   const candidate = useQuery({ queryKey: [path, entry.id, "candidate", entry.draft?.revision], enabled: !!entry.draft,
-    queryFn: () => api<McpTestReport | null>(resource + "/test"), refetchInterval: q => q.state.data?.state === "running" ? 1000 : false });
+    queryFn: ({ queryKey, signal }) => readReport(client, queryKey, api, resource + "/test", signal), refetchInterval: q => q.state.data?.state === "running" ? 1000 : false });
   const candidateResult = entry.draft && candidate.data?.revision === entry.draft.revision ? candidate.data : null;
   const passed = candidateResult?.state === "passed", tools = version?.definition.tools ?? (draft && passed ? candidateResult.tools : []);
   const versionPath = resource + "/versions/" + version?.id;
@@ -80,10 +85,10 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
   const sessions = useQuery({ queryKey: [path, entry.id, version?.id, "sessions"], enabled: !!version && tab === "runtime",
     queryFn: () => api<{ sessions: number }>(versionPath + "/sessions"), refetchInterval: 5000 });
   const diagnostic = useQuery({ queryKey: [path, entry.id, version?.id, "diagnostic"], enabled: !!version && tab === "runtime",
-    queryFn: () => api<McpTestReport | null>(versionPath + "/diagnostic"), refetchInterval: q => q.state.data?.state === "running" ? 1000 : false });
-  const check = useMutation({ mutationFn: (id: string) => api<McpTestReport>(resource + "/versions/" + id + "/diagnostic", "POST"),
+    queryFn: ({ queryKey, signal }) => readReport(client, queryKey, api, versionPath + "/diagnostic", signal), refetchInterval: q => q.state.data?.state === "running" ? 1000 : false });
+  const check = useMutation({ mutationFn: (id: string) => submitTest(client, [path, entry.id, id, "diagnostic"], api, resource + "/versions/" + id + "/diagnostic"),
     onSettled: (_r, _e, id) => client.invalidateQueries({ queryKey: [path, entry.id, id] }),
-    onSuccess: (result, id) => { client.setQueryData([path, entry.id, id, "diagnostic"], result); void client.invalidateQueries({ queryKey: [path, "runtime-summary"] }); } });
+    onSuccess: () => { void client.invalidateQueries({ queryKey: [path, "runtime-summary"] }); } });
   const refs = useMcpReferences(api, entry.id, undefined, tab === "access" || tab === "versions");
   const change = useMutation({ mutationFn: (a: McpConfirmation) => api(a.url, a.method, a.stop ? undefined : { revision: a.revision, ...(a.enabled !== undefined ? { enabled: a.enabled } : {}), ...(a.publish ? { notes } : {}) }),
     onSuccess: async (_, a) => {
@@ -103,6 +108,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
   const options = [...(entry.draft ? [{ value: "draft", label: t("mcp.candidateDraft") }] : []),
     ...entry.versions.map(item => ({ value: item.id, label: `v${item.number} · ${item.withdrawnAt ? t("common.withdrawn") : item.id === current?.id ? t("common.currentRelease") : t("common.versionHistory")}` }))];
   const picker = <Select aria-label={t("mcp.selectPreviewVersion")} value={draft ? "draft" : version?.id} options={options} onChange={select} style={{ minWidth: 160 }}/>;
+  const diagnosticError = diagnostic.error ?? sessions.error ?? (check.variables === version?.id ? check.error : null);
   const busy = (check.isPending && check.variables === version?.id) || diagnostic.data?.state === "running";
   const versions: VersionRow[] = [...entry.draft ? [{ id: "draft" }] : [], ...entry.versions.map(version => ({ id: version.id, version }))];
   const checks = passed ? t("mcp.revisionPassedHandshakeAndDiscoveryTools", { revision: entry.draft?.revision, value: candidateResult.tools.length }) : t("mcp.testTheCurrentCandidateInSettings");
@@ -118,6 +124,8 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
       { key: "config", label: t("mcp.connectionSettings"), children: <div className="ms-mcp-stack">{picker}
         {entry.draft && <Alert type={draft ? "warning" : "info"} showIcon title={draft ? t("mcp.previewingTheCandidateLiveVersion", { value: current ? " v" + current.number : t("common.notYetPublished") }) : t("mcp.showingThePublishedConnectionAnotherCandidate")}
           action={<Button type="link" disabled={!!draft && !current} onClick={() => select(draft ? current?.id : "draft")}>{draft ? t("common.viewCurrentRelease") : t("common.viewDraft")}</Button>}/>}
+        {credentials.error && <Alert type="error" title={<FailureText failure={credentials.error}/>}/>}
+        {draft && candidate.error && <Alert type="error" title={<FailureText failure={candidate.error}/>}/>}
         {credentials.data?.state === "unavailable" && <Alert type="error" showIcon title={t("mcp.secretsForThisVersionAreRevoked")}/>}
         {credentials.data?.state === "replaced" && <Alert type="warning" showIcon title={t("mcp.someSecretsWereReplacedOrRemoved")}/>}
         {config && <ConnectionDetails config={config}/>}<section><Typography.Title level={5}>{t("common.lastTest")}</Typography.Title>
@@ -126,8 +134,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
           <p>{t("mcp.checksCoverHandshakeAndDiscoveryOnly")}</p></section></div> },
       { key: "tools", label: t("mcp.tools", { value: tools.length }), children: <ToolList tools={tools} onOpenChange={setToolOpen}/> },
       { key: "runtime", label: t("mcp.runtimeAndDiagnostics"), children: version ? <div className="ms-mcp-stack">
-        {(diagnostic.error ?? sessions.error ?? (check.variables === version.id ? check.error : null)) && <Alert type="error"
-          title={errorMessage(diagnostic.error ?? sessions.error ?? check.error)}/>}
+        {diagnosticError && <Alert type="error" title={<FailureText failure={diagnosticError}/>}/>}
         <Runtime version={version} current={version.id === current?.id} report={diagnostic.data} sessions={sessions.data?.sessions} busy={busy}
           picker={picker} onCheck={checkVersion} onStop={() => ask({ title: translatedText("mcp.endSessionsV", { number: version.number }), stop: version.id,
             text: translatedText("mcp.endAllSessionsForVActive", { number: version.number, value: sessions.data?.sessions ?? 0 }),

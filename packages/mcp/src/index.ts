@@ -6,6 +6,7 @@ import { createMcpRoutes, type McpDependencyImpact, type McpDependencyReferences
 import { createMcpService } from "./services/mcp";
 import { createMcpRuntime } from "./services/runtime";
 
+export { mcpErrorCodes } from "./errors";
 export type { McpDefinition } from "./definition";
 export type { McpDependencyImpact } from "./routes/mcp";
 export { projectMemberMcp } from "./services/member-view";

@@ -1,3 +1,5 @@
+import { publicModelError, publicTestResult } from "../test-results";
+import { modelMessages } from "../errors";
 import { can } from "@mothership/authorization";
 import { isModelTestVerified } from "../../contracts";
 import type { Actor } from "@mothership/identity";
@@ -30,7 +32,8 @@ export function publicModel(row: ModelRow): GatewayModel {
   return { id: row.id, name: row.name, alias: row.alias, config: row.config, hasApiKey: !!row.apiKey,
     enabled: row.enabled, organizationIds: row.organizationIds, userIds: row.userIds, extensionIds: row.extensionIds ?? [], grantRevision: row.grantRevision, revision: row.revision, activeRevision: row.activeRevision,
     testStatus: row.testedRevision === row.revision && isModelTestVerified(row.config, row.testResult) ? "verified" : row.testResult && !row.testResult.ok ? "failed" : "untested",
-    testedAt: row.testResult?.testedAt ?? null, lastError: row.lastError, testResult: row.testResult };
+    testedAt: row.testResult?.testedAt ?? null, lastError: row.lastError ? publicModelError(row.lastError) ?? modelMessages.MODEL_CONFIGURATION_FAILED : null,
+    testResult: row.testResult && publicTestResult(row.testResult) };
 }
 
 /** A write-only operator receives revision tokens without the provider settings or grant lists. */
@@ -41,10 +44,10 @@ function mutationResult(actor: Actor, row: ModelRow) {
 /** Validates provider-neutral model configuration at the management boundary. */
 export function validateModelConfig(config: GatewayModelConfig) {
   let url: URL;
-  try { url = new URL(config.baseURL); } catch { throw new GatewayError(422, "请输入有效的 API Base URL。"); }
+  try { url = new URL(config.baseURL); } catch { throw new GatewayError(422, "MODEL_URL_INVALID"); }
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash)
-    throw new GatewayError(422, "API 地址不可包含凭据、查询参数或片段。");
-  if (!config.model.trim() || /[\r\n\0]/.test(config.model)) throw new GatewayError(422, "请输入有效的上游模型 ID。");
+    throw new GatewayError(422, "MODEL_URL_UNSAFE");
+  if (!config.model.trim() || /[\r\n\0]/.test(config.model)) throw new GatewayError(422, "MODEL_PROVIDER_ID_INVALID");
   for (const cost of [config.inputCostPerMillion, config.outputCostPerMillion, config.cacheReadCostPerMillion, config.cacheWriteCostPerMillion])
     if (cost !== undefined) validMoney(cost);
   return { ...config, model: config.model.trim(), baseURL: url.href.replace(/\/$/, "") };
@@ -55,7 +58,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
   directory: GatewayDirectory, secrets: ReturnType<typeof modelSecrets>, refresh: () => Promise<void>, extensions?: GatewayManagement["extensions"]) {
   const requireModel = async (id: string) => {
     const row = await repository.model(id);
-    if (!row || row.deletedAt) throw new GatewayError(404, "模型不存在。");
+    if (!row || row.deletedAt) throw new GatewayError(404, "MODEL_NOT_FOUND");
     return row;
   };
   const scope = async (actor: Actor, ids: string[] | null) => {
@@ -63,7 +66,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
     const distinct = [...new Set(ids)];
     if (!distinct.length) return distinct;
     const known = new Set((await directory.organizations(actor)).map(org => org.id));
-    if (distinct.some(id => !known.has(id))) throw new GatewayError(422, "请选择有效组织。");
+    if (distinct.some(id => !known.has(id))) throw new GatewayError(422, "MODEL_ORGANIZATION_INVALID");
     return distinct;
   };
   const finishDeletion = async (row: ModelRow) => {
@@ -71,7 +74,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
     for (let revision = 1; revision <= row.revision; revision++) await client.deleteModel(`${row.id}-r${revision}`);
     await repository.updateModel(row.id, { deletionPending: false, lastError: null });
   };
-  const deletionMessage = "模型已从目录移除，网关清理尚未完成，将自动重试。历史用量保留。";
+  const deletionMessage = modelMessages.MODEL_CLEANUP_PENDING;
   return {
     requireModel,
     async list(actor: Actor) {
@@ -83,8 +86,8 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
           .map(({ id, key, installed, active, installationRevision }) => ({ id, key, installed, active, installationRevision })) };
     },
     async create(actor: Actor, input: CreateGatewayModel) {
-      if (!input.name.trim() || !input.apiKey.trim() || /[\r\n\0]/.test(input.apiKey)) throw new GatewayError(422, "请输入模型名称和有效密钥。");
-      if (/^(preview|demo)\//i.test(input.alias)) throw new GatewayError(422, "演示模型标识不可用于真实模型接入。");
+      if (!input.name.trim() || !input.apiKey.trim() || /[\r\n\0]/.test(input.apiKey)) throw new GatewayError(422, "MODEL_CREDENTIALS_REQUIRED");
+      if (/^(preview|demo)\//i.test(input.alias)) throw new GatewayError(422, "MODEL_DEMO_ALIAS");
       const config = validateModelConfig(input.config), organizationIds = await scope(actor, input.organizationIds === undefined ? [] : input.organizationIds);
       const userIds = [...new Set(input.userIds)];
       return repository.locked(["alias:" + input.alias], async tx => {
@@ -97,42 +100,45 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
     },
     async update(actor: Actor, id: string, input: ModelPatch) {
       if ((input.userIds !== undefined || input.extensionIds !== undefined) && input.organizationIds === undefined)
-        throw new GatewayError(422, "请同时提交组织和个人授权范围。");
+        throw new GatewayError(422, "MODEL_GRANT_INCOMPLETE");
       if (input.organizationIds !== undefined && [input.name, input.config, input.apiKey, input.enabled].some((value) => value !== undefined))
-        throw new GatewayError(422, "组织授权必须单独保存。请刷新页面后再编辑模型配置。");
+        throw new GatewayError(422, "MODEL_GRANT_SEPARATE");
       if (input.organizationIds !== undefined && input.grantRevision === undefined)
-        throw new GatewayError(422, "请提交当前授权修订。");
+        throw new GatewayError(422, "MODEL_GRANT_REVISION_REQUIRED");
       const ids = input.organizationIds === undefined ? undefined : await scope(actor, input.organizationIds);
       let result = await repository.locked(["model:" + id], async tx => {
         await tx.authorize(actor.userId, modelActions(input));
         const existing = ids !== undefined ? (await tx.model(id))?.extensionIds : undefined;
         const requested = [...new Set(input.extensionIds ?? existing)];
         const available = await tx.extensions(extensions, [...new Set([...requested, ...existing ?? []])]);
-        const row = await tx.model(id); if (!row || row.deletedAt) throw new GatewayError(404, "模型不存在。");
-        if (input.name !== undefined && !input.name.trim()) throw new GatewayError(422, "模型名称不能为空。");
-        if (input.enabled === true) throw new GatewayError(409, "请测试候选配置后显式启用模型。");
+        const row = await tx.model(id); if (!row || row.deletedAt) throw new GatewayError(404, "MODEL_NOT_FOUND");
+        if (input.name !== undefined && !input.name.trim()) throw new GatewayError(422, "MODEL_NAME_REQUIRED");
+        if (input.enabled === true) throw new GatewayError(409, "MODEL_ACTIVATION_REQUIRED");
         const changed = input.config !== undefined || !!input.apiKey;
-        if (input.apiKey && /[\r\n\0]/.test(input.apiKey)) throw new GatewayError(422, "密钥包含无效字符。");
+        if (input.apiKey && /[\r\n\0]/.test(input.apiKey)) throw new GatewayError(422, "MODEL_KEY_INVALID");
         if (ids !== undefined && row.grantRevision !== input.grantRevision)
-          throw new GatewayError(409, "模型授权已更改，请刷新后重新确认。");
+          throw new GatewayError(409, "MODEL_GRANT_CHANGED");
         // 仅修改组织或个人的调用方不提交扩展范围，沿用锁内读取的授权。
         if (input.extensionIds !== undefined) {
           const byId = new Map(available.map(item => [item.id, item]));
           for (const key of requested) {
             const item = byId.get(key);
             if (!item || input.extensionRevisions?.[key] === undefined)
-              throw new GatewayError(422, "请选择有效扩展并提交安装修订。");
+              throw new GatewayError(422, "MODEL_EXTENSION_REVISION_REQUIRED");
             if (item.installationRevision !== input.extensionRevisions[key])
-              throw new GatewayError(409, "扩展安装已变更，请刷新后重新确认授权。");
-            if (!item.installed && !existing?.includes(key)) throw new GatewayError(422, "请选择已安装且声明模型能力的扩展。");
+              throw new GatewayError(409, "MODEL_EXTENSION_GRANT_CHANGED");
+            if (!item.installed && !existing?.includes(key)) throw new GatewayError(422, "MODEL_EXTENSION_REQUIRED");
           }
         }
         const grants = ids === undefined ? undefined : { organizationIds: ids, userIds: [...new Set(input.userIds ?? row.userIds)],
           extensionIds: requested };
+        // Clear only the obsolete test summary. An independent sync failure must survive a candidate edit.
+        const testSummary = row.testResult?.checks.find(check => check.status === "failed")?.message;
         const updated = await tx.updateModel(id, { ...(input.name === undefined ? {} : { name: input.name.trim() }),
           ...(input.config ? { config: validateModelConfig(input.config) } : {}), ...(input.apiKey ? { apiKey: secrets.seal(input.apiKey) } : {}),
           ...(grants ? { grantRevision: row.grantRevision + 1 } : {}), ...(input.enabled === false ? { enabled: false } : {}),
-          ...(changed ? { revision: row.revision + 1, testedRevision: null, testResult: null } : {}) }, grants);
+          ...(changed ? { revision: row.revision + 1, testedRevision: null, testResult: null,
+            ...(testSummary && testSummary === row.lastError ? { lastError: null } : {}) } : {}) }, grants);
         await tx.audit(actor.userId, "model.update", [id], { enabled: updated.enabled, revision: updated.revision, ...grants });
         return updated;
       });
@@ -140,7 +146,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
         try {
           await refresh();
           if (result.lastError === syncMessage()) result = await repository.updateModel(id, { lastError: null });
-        } catch { await repository.updateModel(id, { lastError: syncMessage() }); throw new GatewayError(503, syncMessage()); }
+        } catch { await repository.updateModel(id, { lastError: syncMessage() }); throw new GatewayError(503, "MODEL_SYNC_FAILED"); }
       }
       return mutationResult(actor, result);
     },
@@ -153,17 +159,18 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
       } catch (error) {
         if (!(error instanceof GatewayError)) throw error;
         result = { ok: false, testedAt: new Date().toISOString(), checks: [
-          { id: "connection", status: "failed", message: error.message },
+          { id: "connection", status: "failed", code: error.code, message: error.message },
           { id: "completion", status: "skipped" }, { id: "stream", status: "skipped" }, { id: "usage", status: "skipped" },
         ] };
       }
+      result = publicTestResult(result);
       // A completed system call must remain traceable even if the candidate changed during the probe.
       await repository.audit(actor.userId, "model.test", [id], { revision: row.revision, ok: result.ok, testedAt: result.testedAt });
       await repository.locked(["model:" + id], async tx => {
         await tx.authorize(actor.userId, ["model.test"]);
         const current = await tx.model(id);
-        if (!current || current.deletedAt) throw new GatewayError(404, "模型不存在。");
-        if (current?.revision !== row.revision) throw new GatewayError(409, "配置已更改，请重新测试。");
+        if (!current || current.deletedAt) throw new GatewayError(404, "MODEL_NOT_FOUND");
+        if (current?.revision !== row.revision) throw new GatewayError(409, "MODEL_REVISION_CHANGED");
         await tx.updateModel(id, { testedRevision: row.revision, testResult: result,
           lastError: result.ok ? null : result.checks.find(check => check.status === "failed")?.message ?? "模型连接验证失败，请检查配置。" });
       });
@@ -173,13 +180,13 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
       const result = await repository.locked(["model:" + id], async tx => {
         await tx.authorize(actor.userId, ["model.enable"]);
         const row = await tx.model(id);
-        if (!row || row.deletedAt) throw new GatewayError(404, "模型不存在。");
-        if (row.testedRevision !== row.revision || !isModelTestVerified(row.config, row.testResult)) throw new GatewayError(409, "请先完成当前配置的连接、用量及声明能力测试。");
+        if (!row || row.deletedAt) throw new GatewayError(404, "MODEL_NOT_FOUND");
+        if (row.testedRevision !== row.revision || !isModelTestVerified(row.config, row.testResult)) throw new GatewayError(409, "MODEL_TEST_REQUIRED");
         await client.upsertModel({ id: `${id}-r${row.revision}`, alias: modelRoute({ id, activeRevision: row.revision }),
           config: row.config, apiKey: secrets.open(row.apiKey) });
         return tx.updateModel(id, { enabled: true, activeConfig: row.config, activeApiKey: row.apiKey, activeRevision: row.revision, lastError: null });
       });
-      try { await refresh(); } catch { await repository.updateModel(id, { lastError: syncMessage() }); throw new GatewayError(503, syncMessage()); }
+      try { await refresh(); } catch { await repository.updateModel(id, { lastError: syncMessage() }); throw new GatewayError(503, "MODEL_SYNC_FAILED"); }
       await repository.audit(actor.userId, "model.enable", [id], { revision: result.activeRevision });
       return mutationResult(actor, result);
     },
@@ -187,7 +194,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
       const row = await repository.locked(["model:" + id], async tx => {
         await tx.authorize(actor.userId, ["model.delete"]);
         const current = await tx.model(id);
-        if (!current) throw new GatewayError(404, "模型不存在。");
+        if (!current) throw new GatewayError(404, "MODEL_NOT_FOUND");
         if (current.deletedAt) return current;
         const removed = await tx.updateModel(id, { enabled: false, deletedAt: new Date(), deletionPending: true,
           apiKey: "", activeApiKey: null, lastError: null }, { organizationIds: [], userIds: [] });
@@ -199,7 +206,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
       const [, cleanup] = await Promise.allSettled([refresh(), finishDeletion(row)]);
       if (cleanup.status === "rejected") {
         await repository.updateModel(id, { lastError: deletionMessage });
-        throw new GatewayError(503, deletionMessage);
+        throw new GatewayError(503, "MODEL_CLEANUP_PENDING");
       }
       return { deleted: true };
     },
@@ -209,7 +216,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
         try { await finishDeletion(row); }
         catch { failed = true; await repository.updateModel(row.id, { lastError: deletionMessage }); }
       }
-      if (failed) throw new GatewayError(503, deletionMessage);
+      if (failed) throw new GatewayError(503, "MODEL_CLEANUP_PENDING");
     },
   };
 }

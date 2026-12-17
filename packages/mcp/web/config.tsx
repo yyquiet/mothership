@@ -1,11 +1,12 @@
 import { MessageError, errorMessage, requiredTextRules, translatedText, useT } from "@mothership/ui/i18n";
-import { usePermissions, WorkDrawer } from "@mothership/ui";
+import { FailureText, usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Checkbox, Form, Input, Modal, Radio, Select, Space, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { systemResourceKeyPattern } from "@mothership/publications/contracts";
 import type { ResourcePageProps } from "@mothership/publications/web";
-import { privateMcpField, type McpTestReport } from "../contracts";
+import { readReport, submitTest } from "./test-receipts";
+import { privateMcpField } from "../contracts";
 import { configFor, configInput, formValues, reconcileFields, type Fields, type McpEntry, type Row, type RowKind } from "./config-fields";
 import { ConnectionDetails, TestStages } from "./diagnostics";
 
@@ -70,7 +71,7 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
   const client = useQueryClient();
   const reportKey = [path, saved?.id, "candidate", saved?.draft?.revision];
   const report = useQuery({ queryKey: reportKey, enabled: !!saved?.draft,
-    queryFn: () => api<McpTestReport | null>(path + "/" + saved!.id + "/test"),
+    queryFn: ({ signal }) => readReport(client, reportKey, api, path + "/" + saved!.id + "/test", signal),
     refetchInterval: q => testing || q.state.data?.state === "running" ? 900 : false });
   function splitUrl() {
     const raw = form.getFieldValue("url");
@@ -105,8 +106,8 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
     if (test) {
       setTesting(true);
       try {
-        const result = await api<McpTestReport>(path + "/" + candidate!.id + "/test", "POST", { revision: candidate!.draft!.revision });
-        client.setQueryData([path, candidate!.id, "candidate", candidate!.draft!.revision], result);
+        const revision = candidate!.draft!.revision;
+        await submitTest(client, [path, candidate!.id, "candidate", revision], api, path + "/" + candidate!.id + "/test", revision);
       } finally { setTesting(false); }
     } else onPreview(candidate!);
   }, onError: error => {
@@ -136,6 +137,7 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
           <Typography.Text>{t("mcp.keepYourEditsAndLoadOther")}</Typography.Text>
           <Button onClick={acceptReview}>{t("mcp.reviewedKeepMyEdits")}</Button></> :
           <Button loading={reload.isPending} onClick={() => reload.mutate()}>{t("mcp.loadLatestSettings")}</Button>}
+        {submit.error && <FailureText failure={submit.error}/>}
         {reload.error && <Typography.Text type="danger">{errorMessage(reload.error)}</Typography.Text>}
       </Space>}/>}
     <div inert={working} aria-busy={working}><Form form={form} layout="vertical" disabled={working} initialValues={initial} onFinish={() => { if (!blocked) submit.mutate(false); }} onValuesChange={() => { setDirty(true); submit.reset(); setDuplicateParameters(false); }}>
@@ -175,8 +177,9 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
       </>}
       <Alert type="info" showIcon title={saved ? t("mcp.savingAndTestingUpdateOnlyThe") : t("mcp.newMcpServicesStartWithNo")}/>
       {dirty && result && <Alert type="warning" showIcon title={t("mcp.settingsChangedTestAgainBeforePublishing")}/>}
+      {!dirty && report.error && <Alert type="error" showIcon title={<FailureText failure={report.error}/>}/>}
       {!dirty && (result || testing) && <TestStages result={result} running={testing}/>}
-      {!conflict && submit.error instanceof Error && <Alert type="error" showIcon title={errorMessage(submit.error)}/>}
+      {!conflict && submit.error instanceof Error && <Alert type="error" showIcon title={<FailureText failure={submit.error}/>}/>}
     </Form></div>
   </WorkDrawer><Modal open={discard} title={t("mcp.discardUnsavedInput")} okText={t("mcp.discardInput")} cancelText={t("common.keepEditing")} onCancel={() => setDiscard(false)} onOk={onClose} afterClose={() => setClosing(false)}>
     {t("mcp.theLastSavedCandidateRemainsAvailable")}</Modal></>;

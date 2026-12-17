@@ -1,3 +1,6 @@
+import { GatewayError } from "../gateway-types";
+import { modelMessages } from "../errors";
+import { rejectedProbe } from "../test-results";
 import type { GatewayModelConfig, ModelTestResult } from "../../contracts";
 import { probeModel } from "./probe";
 
@@ -27,10 +30,23 @@ export interface LiteLlmClient {
 
 /** An upstream status and a local diagnostic safe to show without the upstream body. */
 export class GatewayUpstreamError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string,
+    readonly kind: "http" | "connection" | "timeout" | "invalid" | "pages" = "http") {
     super(message);
     this.name = "GatewayUpstreamError";
   }
+}
+
+/** Management and budget calls never use a provider status as a console HTTP status. */
+export function managementFailure(error: GatewayUpstreamError, syncing = false) {
+  const status = syncing ? 503 : error.status === 504 ? 504 : 502;
+  const code = error.kind === "pages" ? "MODEL_USAGE_PAGE_LIMIT" :
+    error.kind === "invalid" ? "MODEL_GATEWAY_INVALID_RESPONSE" :
+    error.status === 504 || error.status === 408 ? "MODEL_GATEWAY_TIMEOUT" :
+    error.status === 401 || error.status === 403 ? "MODEL_GATEWAY_AUTH_FAILED" :
+    error.status === 429 ? "MODEL_GATEWAY_RATE_LIMITED" :
+    error.status < 500 ? "MODEL_GATEWAY_REJECTED" : "MODEL_GATEWAY_FAILED";
+  return new GatewayError(status, code, syncing ? modelMessages.MODEL_SYNC_FAILED : undefined);
 }
 
 const managementTimeout = 15_000;
@@ -54,7 +70,7 @@ function count(value: unknown): value is number {
 }
 
 function invalidResponse(): GatewayUpstreamError {
-  return new GatewayUpstreamError(502, "LiteLLM returned invalid management data");
+  return new GatewayUpstreamError(502, "LiteLLM returned invalid management data", "invalid");
 }
 
 async function json(response: Response): Promise<Record<string, unknown>> {
@@ -70,7 +86,7 @@ async function discard(response: Response): Promise<void> {
 function modelPayload({ id, alias, apiKey, config }: ManagedModelInput) {
   const base = URL.parse(config.baseURL);
   if (!base || !["http:", "https:"].includes(base.protocol) || base.username || base.password || base.search || base.hash)
-    throw new GatewayUpstreamError(400, "Invalid model provider URL");
+    throw new GatewayUpstreamError(400, "Invalid model provider URL", "invalid");
   let path = base.pathname.replace(/\/+$/, "");
   if (config.protocol === "anthropic") {
     if (!path.endsWith("/v1/messages")) path += path.endsWith("/v1") ? "/messages" : "/v1/messages";
@@ -191,7 +207,7 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
         body: options.body ? JSON.stringify(options.body) : undefined,
       });
     } catch {
-      throw new GatewayUpstreamError(signal.aborted ? 504 : 502, "Could not reach LiteLLM");
+      throw new GatewayUpstreamError(signal.aborted ? 504 : 502, "Could not reach LiteLLM", signal.aborted ? "timeout" : "connection");
     }
   }
 
@@ -247,31 +263,32 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
         { id: "stream", status: "skipped" }, { id: "usage", status: "skipped" },
         ...(input.config.supportsTools ? [{ id: "tools" as const, status: "skipped" as const }, { id: "toolResult" as const, status: "skipped" as const }] : []),
       ];
-      const update = (id: ModelTestResult["checks"][number]["id"], passed: boolean, message: string) => {
-        const check = checks.find((item) => item.id === id)!;
-        check.status = passed ? "passed" : "failed";
-        check.message = passed ? undefined : message;
+      const fail = (failure: Pick<ModelTestResult["checks"][number], "code" | "message" | "details">) => {
+        checks[0] = { id: "connection", status: "failed", ...failure };
       };
+      let signal: AbortSignal | undefined;
       const id = crypto.randomUUID();
       const alias = `mothership-test-${id}`;
       try {
         await client.upsertModel({ ...input, id, alias });
         // Configuration validation uses LiteLLM's server-side system identity, independent of personal quotas.
-        const signal = AbortSignal.timeout(probeTimeout);
+        const deadline = AbortSignal.timeout(probeTimeout);
+        signal = deadline;
         await probeModel(input.config.supportsTools, async body => successful(await client.complete({ ...body, model: alias,
           metadata: { spend_logs_metadata: { mothershipPurpose: "model_connection_test", mothershipActorId: input.actorId,
-            mothershipModelId: input.id, mothershipModelRevision: input.revision } } }, key, signal)), checks);
+            mothershipModelId: input.id, mothershipModelRevision: input.revision } } }, key, deadline)), checks);
       } catch (error) {
-        const status = error instanceof GatewayUpstreamError ? error.status : undefined;
-        const message = status === 429 ? "系统测试请求受限（429），请检查网关系统预算或上游限流后重试。" :
-          status === 401 || status === 403 ? `鉴权失败（${status}），请检查网关配置和上游 API Key。` :
-          status === 400 || status === 422 ? `请求被拒绝（${status}），请检查上游协议、模型 ID 和请求参数。` :
-          status === 504 ? "连接或响应超时，请检查上游地址和网络后重试。" :
-          status ? `模型网关返回错误（${status}），请检查服务状态后重试。` : "无法完成模型请求，请检查网关和上游连接。";
-        update("connection", false, message);
+        if (error instanceof GatewayUpstreamError && error.kind === "http" && error.status >= 400 && error.status <= 599)
+          fail(rejectedProbe(error.status));
+        else {
+          const code = signal?.aborted || (error instanceof GatewayUpstreamError && error.kind === "timeout")
+            ? "MODEL_TEST_TIMEOUT" : "MODEL_TEST_CONNECTION_FAILED";
+          fail({ code, message: modelMessages[code] });
+        }
       } finally {
         const cleanup = await Promise.allSettled([client.deleteModel(id)]);
-        if (cleanup.some((entry) => entry.status === "rejected")) update("connection", false, "Could not remove temporary model test resources");
+        if (cleanup.some((entry) => entry.status === "rejected"))
+          fail({ code: "MODEL_TEST_CLEANUP_FAILED", message: modelMessages.MODEL_TEST_CLEANUP_FAILED });
       }
       return { ok: checks.every((check) => check.status === "passed"), checks, testedAt };
     },
@@ -308,7 +325,7 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
     async usage({ from, to, userId }) {
       const start = Date.parse(from);
       const end = Date.parse(to);
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) throw new GatewayUpstreamError(400, "Invalid usage time range");
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) throw new GatewayUpstreamError(400, "Invalid usage time range", "invalid");
       const query = new URLSearchParams({ start_date: timestampQuery(start), end_date: timestampQuery(Math.ceil(end / 1000) * 1000),
         page_size: String(pageSize), sort_by: "startTime", sort_order: "asc" });
       if (userId !== undefined) query.set("user_id", userId);
@@ -337,7 +354,7 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
         if (result.data.length === 0 && result.total_is_capped) return rows;
         if (result.data.length === 0 || (exactTotal !== undefined && seen.size > exactTotal)) throw invalidResponse();
       }
-      throw new GatewayUpstreamError(502, "LiteLLM usage exceeds the page limit; shorten the date range");
+      throw new GatewayUpstreamError(502, "LiteLLM usage exceeds the page limit; shorten the date range", "pages");
     },
     async complete(input, key, signal) {
       const response = await call("v1/chat/completions", { body: input, key, signal, timeoutMs: completionTimeout });

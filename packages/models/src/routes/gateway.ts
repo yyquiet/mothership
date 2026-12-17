@@ -1,3 +1,4 @@
+import { GatewayUpstreamError, managementFailure } from "../adapters/gateway";
 import { modelActions } from "../services/catalog";
 import { can } from "@mothership/authorization";
 import { Elysia, t } from "elysia";
@@ -23,18 +24,25 @@ const modelName = t.String({ minLength: 1, maxLength: 120 });
 export function createGatewayRoutes(identity: PublicationDependencies["identity"], access: ResourceAccess, service: ReturnType<typeof createManagedModelService>) {
   const actor = async (request: Request, ...actions: string[]) => {
     const current = await identity.actor(request.headers);
-    if (!current) throw new GatewayError(401, "请先登录。");
-    if (!actions.every(action => can(current, action))) throw new GatewayError(403, "无权执行该模型操作。");
+    if (!current) throw new GatewayError(401, "SIGN_IN_REQUIRED");
+    if (!actions.every(action => can(current, action))) throw new GatewayError(403, "MODEL_ACCESS_DENIED");
     return current;
   };
   const query = (request: Request) => Object.fromEntries(new URL(request.url).searchParams);
   const path = "/api/model-gateway";
   return new Elysia({ name: "mothership.models.system" })
-    .onError(({ error, status }) => {
+    .onError(({ error, status, request }) => {
       if (error instanceof GatewayInferenceError)
         return status(error.status, { error: { message: error.message, type: error.type, code: error.code } });
-      if (error instanceof GatewayError || error instanceof IdentityError)
-        return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
+      if (error instanceof IdentityError)
+        return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
+      // Chat completions keep their native body. Management calls never forward provider 401s.
+      if (new URL(request.url).pathname.startsWith("/api/v1/runtime/")) {
+        if (error instanceof GatewayError) return status(error.status, { error: error.message });
+        return;
+      }
+      const failure = error instanceof GatewayUpstreamError ? managementFailure(error) : error;
+      if (failure instanceof GatewayError) return status(failure.status, { error: failure.message, code: failure.code });
     })
     .get(path + "/models", async ({ request }) => ({ ...await service.catalog.list(await actor(request, "model.read")), configured: service.configured }))
     .post(path + "/models", async ({ request, body }) => service.catalog.create(await actor(request, ...modelActions(body, true)), body), {
@@ -48,7 +56,7 @@ export function createGatewayRoutes(identity: PublicationDependencies["identity"
     .patch(path + "/models/:id/organizations", async ({ request, params, body }) => {
       const current = await actor(request, "model.grant");
       if (Object.keys(body).some(field => !["organizationIds", "userIds", "extensionIds", "extensionRevisions", "grantRevision"].includes(field)))
-        throw new GatewayError(422, "授权请求只能包含授权范围和授权修订。");
+        throw new GatewayError(422, "MODEL_GRANT_INVALID");
       return service.catalog.update(current, params.id, body);
     }, {
       params: idParams, body: t.Object({ organizationIds: scope, userIds: t.Optional(users), extensionIds: t.Optional(t.Array(uuid, { maxItems: 1000 })),

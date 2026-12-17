@@ -1,11 +1,11 @@
 import { MessageError, currentLanguage, errorMessage, translate, translatedText, useT } from "@mothership/ui/i18n";
 import { OrganizationGrantDrawer, OrganizationScope, SystemResourceDrawer } from "@mothership/publications/web";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert, Button, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Typography } from "antd";
 import { useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { usePermissions, TableDateTime, WorkDrawer } from "@mothership/ui";
+import { FailureText, usePermissions, TableDateTime, WorkDrawer } from "@mothership/ui";
 import type { CreateGatewayModel, GatewayModel, GatewayModelConfig, ModelTestResult } from "../contracts";
-import { canEnableCandidate, modelPrice, type GatewayPageProps, type ModelList, modelsPath } from "./gateway-view";
+import { testRequestId, type TestReceipt, canEnableCandidate, modelPrice, type GatewayPageProps, type ModelList, modelsPath } from "./gateway-view";
 
 const protocolLabels = { get openai() { return translate("models.openaiCompatible"); }, anthropic: "Anthropic" };
 const testLabels = {
@@ -47,13 +47,22 @@ function CandidateTag({ model }: { model: GatewayModel }) {
   return <Tag color={model.testStatus === "failed" ? "error" : model.testStatus === "verified" ? "success" : "default"}>{testLabels[model.testStatus]}</Tag>;
 }
 
-function TestDetails({ result }: { result: ModelTestResult | null }) {
+function TestDetails({ model, requestId }: { model: GatewayModel; requestId?: string }) {
   const t = useT();
-  if (!result) return <Typography.Text type="secondary">{t("models.noTestResultsYet")}</Typography.Text>;
-  return <ul className="gateway-checklist">{result.checks.map(({ id, status, message }) => <li key={id}>
-    <Space size={8} wrap><strong>{checkLabels[id]}</strong><Tag color={checkStates[status].color}>{checkStates[status].label}</Tag></Space>
-    {message && <span className="ms-cell-note">{message}</span>}
-  </li>)}</ul>;
+  const result = model.testResult;
+  const first = result?.checks.find(check => check.status === "failed");
+  const failure = ({ code, message, details }: ModelTestResult["checks"][number]) => ({ code, message, details, requestId });
+  return <>
+    {model.lastError && model.lastError !== first?.message && <Alert type="error" showIcon
+      title={<FailureText failure={{ code: "MODEL_CONFIGURATION_FAILED", message: model.lastError }}/>}/>}
+    {first && <Alert type="error" showIcon title={checkLabels[first.id]} description={<FailureText failure={failure(first)}/>}/>}
+    {!result ? <Typography.Text type="secondary">{t("models.noTestResultsYet")}</Typography.Text> :
+      <ul className="gateway-checklist">{result.checks.map(check => <li key={check.id}>
+        <Space size={8} wrap><strong>{checkLabels[check.id]}</strong>
+          <Tag color={checkStates[check.status].color}>{checkStates[check.status].label}</Tag></Space>
+        {check.status === "failed" && check !== first && <div className="ms-cell-note"><FailureText failure={failure(check)}/></div>}
+      </li>)}</ul>}
+  </>;
 }
 
 /** Creates or edits a model candidate without changing its active configuration. */
@@ -142,15 +151,30 @@ export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQ
   const models = listing.data?.models ?? [];
   const details = models.find(({ id }) => id === detailsId);
   const configured = listing.data?.configured === true;
-  const change = useMutation({ mutationFn: async ({ action, model }: Decision): Promise<GatewayModel | ModelTestResult | { deleted: boolean }> => {
+  const [receipts, setReceipts] = useState<ReadonlyMap<string, TestReceipt>>(new Map());
+  useEffect(() => {
+    setReceipts(previous => {
+      const matching = new Map<string, TestReceipt>();
+      for (const model of listing.data?.models ?? []) {
+        const receipt = previous.get(model.id);
+        if (receipt && testRequestId(model, receipt)) matching.set(model.id, receipt);
+      }
+      return matching.size === previous.size ? previous : matching;
+    });
+  }, [listing.data]);
+  const change = useMutation({ mutationFn: async ({ action, model }: Decision) => {
     const path = `${modelsPath}/${model.id}`;
-    if (action === "test") return api<ModelTestResult>(`${path}/test`, "POST");
+    if (action === "test") return api.receipt<ModelTestResult>(`${path}/test`, "POST");
     if (action === "enable") return api<GatewayModel>(`${path}/enable`, "POST");
     if (action === "delete") return api<{ deleted: boolean }>(path, "DELETE");
     return api<GatewayModel>(path, "PATCH", { enabled: false });
-  }, onSuccess: (_, { action, model }) => {
+  }, onSuccess: (response, { action, model }) => {
     setDecision(undefined);
-    if (action === "test") setDetailsId(model.id);
+    if (action === "test" && "requestId" in response) {
+      const receipt = { id: model.id, revision: model.revision, testedAt: response.data.testedAt, requestId: response.requestId };
+      setReceipts(previous => new Map(previous).set(model.id, receipt));
+      setDetailsId(model.id);
+    }
     if (action === "delete" && detailsId === model.id) setDetailsId(undefined);
   }, onSettled: () => client.invalidateQueries({ queryKey: [modelsPath] }) });
   const ask = (action: Decision["action"], model: GatewayModel) => { change.reset(); setDecision({ action, model }); };
@@ -225,8 +249,7 @@ export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQ
         ]}/>
         <Typography.Title level={5} className="ms-subheading">{t("models.latestTestResults")}</Typography.Title>
         {details.testedAt && <Typography.Text type="secondary">{new Date(details.testedAt).toLocaleString(currentLanguage())}</Typography.Text>}
-        {details.lastError && <Alert type="error" showIcon title={details.lastError}/>}
-        <TestDetails result={details.testResult}/>
+        <TestDetails model={details} requestId={testRequestId(details, receipts.get(details.id))}/>
       </div>
     </SystemResourceDrawer>}
     {decision && <Modal open title={`${decisionLabel} · ${decision.model.name}`} okText={decisionLabel}
@@ -237,7 +260,7 @@ export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQ
           decision.action === "disable" ? t("models.workspacesAndAgentsWillLoseAccess") :
           decision.action === "delete" ? t("models.permanentlyDeleteAndImmediatelyDisableThis") :
             t("models.authorizedWorkspacesCanUseVerifiedV", { revision: decision.model.revision })}</Typography.Text>
-        {change.error && <Alert type="error" showIcon title={errorMessage(change.error)}/>}
+        {change.error && <Alert type="error" showIcon title={<FailureText failure={change.error}/>}/>}
       </div>
     </Modal>}
   </div>;

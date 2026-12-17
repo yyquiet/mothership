@@ -3,11 +3,11 @@ import { settlementResponse } from "../adapters/settlement";
 import type { Actor } from "@mothership/identity";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { ExtensionQuota } from "../../contracts";
-import type { LiteLlmClient } from "../adapters/gateway";
+import { GatewayUpstreamError, managementFailure, type LiteLlmClient } from "../adapters/gateway";
 import { GatewayError, type GatewayManagement } from "../gateway-types";
 import { createGatewayRepository } from "../repositories/gateway";
 import { modelRoute } from "./catalog";
-import { budgetPeriod, syncMessage, validMoney } from "./gateway-utils";
+import { budgetPeriod, validMoney } from "./gateway-utils";
 
 /** 与个人用户的 mothership: 前缀不重叠，账单只能由虚拟 Key 的持有人决定。 */
 export const extensionPrefix = "mothership-extension:";
@@ -20,10 +20,10 @@ type Chat = { modelId: string; messages: { role: string; content: string }[] };
 export function createExtensionModels(repository: Repository, client: LiteLlmClient, directory: GatewayManagement["extensions"]) {
   async function authorized(tx: Repository, id: string, generation: string, modelId: string) {
     const [instance] = await tx.extensions(directory, [id]);
-    if (!instance?.active || instance.generation !== generation) throw new GatewayError(403, "扩展未生效。");
+    if (!instance?.active || instance.generation !== generation) throw new GatewayError(403, "MODEL_EXTENSION_INACTIVE");
     const model = await tx.model(modelId);
     if (!model?.enabled || model.deletedAt || !model.activeConfig || !model.extensionIds?.includes(id))
-      throw new GatewayError(403, "扩展无权使用此模型。");
+      throw new GatewayError(403, "MODEL_EXTENSION_DENIED");
     return modelRoute(model);
   }
 
@@ -33,27 +33,27 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
     if (change) {
       await tx.authorize(change.actor.userId, [change.policy ? "budget.update" : "budget.reset"]);
       if (instance && instance.installationRevision !== change.installationRevision)
-        throw new GatewayError(409, "扩展安装已变更，请刷新后重新确认预算。");
+        throw new GatewayError(409, "MODEL_EXTENSION_INSTALL_CHANGED");
     }
-    if (!instance?.installed) throw new GatewayError(404, "扩展不存在或未声明模型能力。");
+    if (!instance?.installed) throw new GatewayError(404, "MODEL_EXTENSION_UNAVAILABLE");
     const period = budgetPeriod(), userId = extensionPrefix + id;
     const row = await tx.budgetFor(id, period.start);
     if (change && row.revision !== change.revision)
-      throw new GatewayError(409, "扩展预算已变更，请刷新后重新确认。");
+      throw new GatewayError(409, "MODEL_EXTENSION_BUDGET_CHANGED");
     const budget = change?.policy?.budget ?? Number(row.budget), paused = change?.policy?.paused ?? row.paused;
     let baseline = Number(row.spendBaseline), spend: number;
     const reset = row.periodStart.toISOString() !== period.start || (!!change && !change.policy);
     try {
       await client.setUser({ userId, budget: baseline + budget });
       spend = await client.userSpend(userId);
-      if (spend + 1e-8 < baseline) throw new GatewayError(503, "扩展消费低于已记录基线，请检查网关恢复状态。");
+      if (spend + 1e-8 < baseline) throw new GatewayError(503, "MODEL_EXTENSION_BASELINE_MISMATCH");
       if (reset) {
         baseline = spend;
         await client.setUser({ userId, budget: baseline + budget });
       }
     } catch (error) {
       if (error instanceof GatewayError) throw error;
-      throw new GatewayError(503, syncMessage());
+      throw error instanceof GatewayUpstreamError ? managementFailure(error, true) : new GatewayError(503, "MODEL_SYNC_FAILED");
     }
     const updated = reset || change ? await tx.updateBudget(row.id, { budget: String(budget), paused,
       spendBaseline: String(baseline), periodStart: new Date(period.start),
@@ -72,7 +72,8 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
       signal.throwIfAborted();
       const route = await authorized(tx, id, generation, input.modelId);
       const account = await allowance(tx, id);
-      if (account.paused || account.remaining <= 0) throw new GatewayError(403, "扩展预算不足或已暂停。");
+      if (account.paused) throw new GatewayError(403, "MODEL_EXTENSION_BUDGET_PAUSED");
+      if (account.remaining <= 0) throw new GatewayError(403, "MODEL_EXTENSION_BUDGET_EXHAUSTED");
       signal.throwIfAborted();
       const { key } = await client.createKey({ userId, models: [route], metadata, blocked: false }, stream ? "10m" : "2m");
       return { route, key };
@@ -81,7 +82,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
       signal.throwIfAborted();
       const current = await authorized(tx, id, generation, input.modelId);
       const budget = await tx.budgetFor(id, budgetPeriod().start);
-      if (current !== route || budget.paused || Number(budget.budget) <= 0) throw new GatewayError(403, "扩展调用权限已变化。");
+      if (current !== route || budget.paused || Number(budget.budget) <= 0) throw new GatewayError(403, "MODEL_EXTENSION_ACCESS_CHANGED");
       signal.throwIfAborted();
     });
     const release = () => client.deleteKey(key).catch(() => console.warn("扩展临时模型凭据清理失败，将自动过期"));
@@ -94,10 +95,12 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
     try {
       signal.throwIfAborted();
       const response = await client.complete(body, key, signal);
-      if (!response.ok) throw new GatewayError(502, "模型调用失败。");
-      const result = await response.json() as { choices?: { message?: { content?: unknown } }[] };
+      if (!response.ok) throw new GatewayError(502, "MODEL_CALL_FAILED");
+      const result = await response.json().catch(() => {
+        throw new GatewayError(502, "MODEL_RESPONSE_INVALID");
+      }) as { choices?: { message?: { content?: unknown } }[] };
       const content = result?.choices?.[0]?.message?.content;
-      if (typeof content !== "string" || content.length > 8192) throw new GatewayError(502, "模型返回格式无效。");
+      if (typeof content !== "string" || content.length > 8192) throw new GatewayError(502, "MODEL_RESPONSE_INVALID");
       await check();
       return { content };
     } finally {
@@ -129,7 +132,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
         const response = await client.complete({ ...body, stream_options: { include_usage: true } }, key, AbortSignal.timeout(600_000));
         if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
           await response.body?.cancel();
-          throw new GatewayError(502, "模型不支持流式响应。");
+          throw new GatewayError(502, "MODEL_STREAM_UNSUPPORTED");
         }
         settled = Promise.withResolvers<void>();
         const stream = settlementResponse(response, delivery, () => settled!.resolve());
@@ -138,23 +141,24 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
         let length = 0;
         for await (const { data, event } of events) {
           delivery.throwIfAborted();
-          if (event === "error") throw new GatewayError(502, "模型流异常。");
+          if (event === "error") throw new GatewayError(502, "MODEL_STREAM_FAILED");
           if (data === "[DONE]") {
             await check();
             delivery.throwIfAborted();
             return;
           }
-          const frame = JSON.parse(data);
-          if (frame?.error || !Array.isArray(frame?.choices)) throw new GatewayError(502, "模型流异常。");
+          let frame;
+          try { frame = JSON.parse(data); } catch { throw new GatewayError(502, "MODEL_STREAM_FAILED"); }
+          if (frame?.error || !Array.isArray(frame?.choices)) throw new GatewayError(502, "MODEL_STREAM_FAILED");
           const content = frame.choices[0]?.delta?.content;
           if (content == null || content === "") continue;
-          if (typeof content !== "string" || length + content.length > 8192) throw new GatewayError(502, "模型流内容无效。");
+          if (typeof content !== "string" || length + content.length > 8192) throw new GatewayError(502, "MODEL_STREAM_INVALID");
           if (!length) await check();
           delivery.throwIfAborted();
           length += content.length;
           yield { content };
         }
-        throw new GatewayError(502, "模型流提前结束。");
+        throw new GatewayError(502, "MODEL_STREAM_INCOMPLETE");
       } finally {
         stop();
         gate.abort();

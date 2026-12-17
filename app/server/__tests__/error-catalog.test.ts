@@ -5,6 +5,8 @@ import { authorizationErrorCodes } from "@mothership/authorization";
 import { extensionResourceErrorCodes } from "@mothership/extension-resources";
 import { identityErrorCodes } from "@mothership/identity";
 import { knowledgeErrorCodes } from "@mothership/knowledge";
+import { mcpErrorCodes } from "@mothership/mcp";
+import { modelErrorCodes } from "@mothership/models";
 import { pluginErrorCodes } from "@mothership/plugins";
 import { publicationErrorCodes } from "@mothership/publications";
 import { workspaceErrorCodes } from "@mothership/sandboxes";
@@ -14,7 +16,7 @@ import { updateErrorCodes } from "../workbench/cloud-update";
 
 export const businessReasons = {
   agentErrorCodes, authorizationErrorCodes, extensionResourceErrorCodes, identityErrorCodes,
-  knowledgeErrorCodes, pluginErrorCodes, publicationErrorCodes, workspaceErrorCodes, skillErrorCodes,
+  knowledgeErrorCodes, mcpErrorCodes, modelErrorCodes, pluginErrorCodes, publicationErrorCodes, workspaceErrorCodes, skillErrorCodes,
   workbenchErrorCodes, updateErrorCodes,
 };
 

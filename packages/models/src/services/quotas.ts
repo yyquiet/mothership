@@ -1,7 +1,8 @@
+import { publicModelError } from "../test-results";
 import type { Actor } from "@mothership/identity";
 import type { BudgetPeriod, QuotaAccount, QuotaAllowance } from "../../contracts";
-import type { LiteLlmClient } from "../adapters/gateway";
-import { GatewayError, type GatewayDirectory } from "../gateway-types";
+import { GatewayUpstreamError, managementFailure, type LiteLlmClient } from "../adapters/gateway";
+import { GatewayError, GatewayInferenceError, type GatewayDirectory } from "../gateway-types";
 import type { AccountRow, createGatewayRepository } from "../repositories/gateway";
 import { budgetPeriod, syncMessage, validMoney } from "./gateway-utils";
 
@@ -20,7 +21,7 @@ export function createGatewayQuotas(repository: Repository, client: LiteLlmClien
         await client.setUser({ userId, budget: Number(row.spendBaseline) + budget });
         const spend = await client.userSpend(userId);
         if (spend + 1e-8 < Number(row.spendBaseline))
-          throw new GatewayError(503, "网关消费计数与额度基线不一致，请管理员检查数据库恢复状态。");
+          throw new GatewayError(503, "MODEL_QUOTA_BASELINE_MISMATCH");
         if (row.periodStart.toISOString() !== period.start) {
           row = await tx.updateAccount(row.id, { periodStart: new Date(period.start), spendBaseline: String(spend), resetCount: 0, resetAt: null });
           await client.setUser({ userId, budget: spend + budget });
@@ -31,12 +32,13 @@ export function createGatewayQuotas(repository: Repository, client: LiteLlmClien
         const result = await run({ repository: tx, row, budget, used: Math.max(0, spend - Number(row.spendBaseline)), period, userId });
         return { result };
       } catch (error) {
+        if (error instanceof GatewayInferenceError) return { error };
         if (error instanceof GatewayError) {
           if (error.status === 503) await tx.updateAccount(row.id, { syncError: error.message });
           return { error };
         }
         await tx.updateAccount(row.id, { syncError: syncMessage() });
-        return { error: new GatewayError(503, syncMessage()) };
+        return { error: error instanceof GatewayUpstreamError ? managementFailure(error, true) : new GatewayError(503, "MODEL_SYNC_FAILED") };
       }
     });
     if ("error" in outcome) throw outcome.error;
@@ -45,12 +47,12 @@ export function createGatewayQuotas(repository: Repository, client: LiteLlmClien
   /** Retrieves the current budget and reset state without consulting spend logs. */
   async function allowance(accountId: string): Promise<QuotaAllowance> {
     const person = await directory.account(accountId);
-    if (!person) throw new GatewayError(404, "账号不存在。");
+    if (!person) throw new GatewayError(404, "MODEL_ACCOUNT_NOT_FOUND");
     return withAccount(accountId, async ({ row, budget, used, period }) => ({
       id: row.id, accountId, name: person.name, email: person.email, organizations: person.organizations,
       budget, configuredBudget: row.budget === null ? null : Number(row.budget), used, remaining: Math.max(0, budget - used),
       paused: row.paused, resetCount: row.resetCount, resetAt: row.resetAt?.toISOString() ?? null,
-      nextResetAt: period.nextResetAt, syncError: row.syncError,
+      nextResetAt: period.nextResetAt, syncError: row.syncError ? publicModelError(row.syncError) ?? syncMessage() : null,
     }));
   }
   async function dto(accountId: string, spent: number): Promise<QuotaAccount> {
@@ -73,7 +75,7 @@ export function createGatewayQuotas(repository: Repository, client: LiteLlmClien
       try { await withAccount(row.accountId, async () => undefined); await refresh(row.accountId); }
       catch { failed = true; await repository.updateAccount(row.id, { syncError: syncMessage() }); }
     }
-    if (failed) throw new GatewayError(503, "预算规则已保存，部分账号同步失败；请刷新并重试同步。");
+    if (failed) throw new GatewayError(503, "MODEL_QUOTA_SYNC_PARTIAL");
   }
   return {
     withAccount, allowance,
@@ -89,10 +91,10 @@ export function createGatewayQuotas(repository: Repository, client: LiteLlmClien
     },
     async mine(accountId: string) { const spend = await actualSpend(accountId); return dto(accountId, spend.get(accountId) ?? 0); },
     async update(actor: Actor, ids: string[], input: { budget?: number; paused?: boolean }) {
-      if (input.budget === undefined && input.paused === undefined) throw new GatewayError(422, "请指定预算或访问状态。");
+      if (input.budget === undefined && input.paused === undefined) throw new GatewayError(422, "MODEL_QUOTA_CHANGE_REQUIRED");
       if (input.budget !== undefined) validMoney(input.budget);
       const distinct = [...new Set(ids)], rows = await repository.accountsByIds(distinct);
-      if (!distinct.length || rows.length !== distinct.length) throw new GatewayError(404, "存在无效的配额账号，请刷新列表。");
+      if (!distinct.length || rows.length !== distinct.length) throw new GatewayError(404, "MODEL_QUOTA_INVALID");
       await repository.locked(rows.map(row => "account:" + row.accountId), async tx => {
         await tx.authorize(actor.userId, ["budget.update"]);
         for (const row of rows) await tx.updateAccount(row.id, { ...(input.budget === undefined ? {} : { budget: String(input.budget) }),
@@ -104,7 +106,7 @@ export function createGatewayQuotas(repository: Repository, client: LiteLlmClien
     },
     async reset(actor: Actor, ids: string[]) {
       const distinct = [...new Set(ids)], rows = await repository.accountsByIds(distinct);
-      if (!distinct.length || rows.length !== distinct.length) throw new GatewayError(404, "存在无效的配额账号，请刷新列表。");
+      if (!distinct.length || rows.length !== distinct.length) throw new GatewayError(404, "MODEL_QUOTA_INVALID");
       for (const row of rows) await withAccount(row.accountId, async context => {
         await context.repository.authorize(actor.userId, ["budget.reset"]);
         const spend = Number(context.row.spendBaseline) + context.used;

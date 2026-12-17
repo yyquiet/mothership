@@ -1,16 +1,17 @@
+import { McpOperationError, McpUpstreamError } from "../errors";
 import type { Actor } from "@mothership/identity";
-import { createSystemPublications, PublicationError, requirePublicationPermission, type ResourceScope, type SystemPublicationDependencies } from "@mothership/publications";
+import { createSystemPublications, requirePublicationPermission, type ResourceScope, type SystemPublicationDependencies } from "@mothership/publications";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { McpProcessReport, McpTestReport, McpTestStage, McpTestStages } from "../../contracts";
-import { connectMcp, discoverTools, McpUpstreamError } from "../adapters/streamable-http";
+import { connectMcp, discoverTools } from "../adapters/streamable-http";
 import type { createMcpSandboxLeases } from "../adapters/tool-sandbox";
 import { copyConfig, hasMissingValues, isManaged, prepareConfig, recoverPublicConfig, summarize, type McpConfig, type McpDefinition, type McpDraft, type McpStoredDraft } from "../definition";
 import type { createMcpRepository } from "../repositories/mcp";
 import { mcpSecrets } from "./secrets";
+import { testTimeout, timely } from "./reports";
 
-const testTimeout = 65_000;
-const missingConfig = () => new PublicationError(409, "MCP connection needs to be configured");
-const staleTest = () => new PublicationError(409, "MCP draft or test changed; reload and retry");
+const missingConfig = () => new McpOperationError(409, "MCP_CONFIG_REQUIRED");
+const staleTest = () => new McpOperationError(409, "MCP_TEST_CHANGED");
 const noop = () => undefined;
 
 /** Owns online configuration revisions, test attempts and platform/dependency queries. */
@@ -46,7 +47,7 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
     async prepareDraft(input, { resourceId, revision, entry, connection, operation }) {
       // The converter has created an independent untested encrypted row in this transaction.
       if (operation === "copyDraft" && "configId" in input) return input;
-      if (!("transport" in input)) throw new PublicationError(422, "MCP connection settings are invalid");
+      if (!("transport" in input)) throw new McpOperationError(422, "MCP_SETTINGS_INVALID");
       const candidate = entry?.draft?.definition;
       const active = entry?.versions.find(version => version.id === entry.currentVersionId)?.definition;
       const previousReference = candidate && "configId" in candidate ? candidate : isManaged(active) ? active : undefined;
@@ -57,7 +58,7 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
       if (!("configId" in draft)) throw missingConfig();
       const row = await repo.lock(draft.configId, connection);
       if (!row || row.resourceId !== resourceId || row.draftRevision !== revision || row.tested?.state !== "passed" ||
-        row.tested.revision !== revision) throw new PublicationError(409, "Test the current MCP draft successfully before publishing");
+        row.tested.revision !== revision) throw new McpOperationError(409, "MCP_TEST_REQUIRED");
       return { ...draft, tools: row.tested.tools };
     },
     async validateDelete({ entry, connection }) {
@@ -75,12 +76,12 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
 
   const entry = async (actor: Actor, id: string) => {
     const value = await store.get(actor, id);
-    if (!value) throw new PublicationError(404, "Resource not found");
+    if (!value) throw new McpOperationError(404, "MCP_RESOURCE_MISSING");
     return value;
   };
   const versionDefinition = async (actor: Actor, id: string, versionId: string) => {
     const version = (await entry(actor, id)).versions.find(version => version.id === versionId);
-    if (!version) throw new PublicationError(404, "Version not found");
+    if (!version) throw new McpOperationError(404, "MCP_VERSION_MISSING");
     if (!isManaged(version.definition)) throw missingConfig();
     return version.definition;
   };
@@ -107,17 +108,20 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
     let processReport: McpProcessReport | undefined;
     try {
       const config = secrets.open(configId, row.ciphertext);
-      if (hasMissingValues(config)) throw new McpUpstreamError("connection", "请重新填写缺失的服务凭据或参数，或明确移除该配置项。");
+      if (hasMissingValues(config)) throw new McpUpstreamError("connection", "MCP_TEST_CREDENTIALS_MISSING");
       connection = await connectMcp(config, leases, signal, advance, report => { processReport = report; });
       const tools = await discoverTools(connection.client, config, signal);
       stages.discovery = "passed";
       result = { ...report(), state: "passed", tools };
     } catch (error) {
-      const failed = error instanceof McpUpstreamError ? error : new McpUpstreamError("connection", "MCP 配置无法读取。");
+      const failed = error instanceof McpUpstreamError ? error : new McpUpstreamError("connection", "MCP_TEST_CONFIG_UNREADABLE");
       stages[failed.stage] = "failed";
-      result = { ...report(), state: "failed", message: failed.message };
+      result = { ...report(), state: "failed", message: failed.message, code: failed.code,
+        ...(failed.params ? { details: { params: failed.params } } : {}) };
     } finally { await connection?.close().catch(noop); }
     if (processReport) result.process = processReport;
+    // Use the same allowlist on write and on historical reads.
+    result = timely(result)!;
     await verify();
     if (!await writes || !await repo.report(configId, field, result, base.attemptId)) throw staleTest();
     return result;
@@ -130,12 +134,6 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
     runningTests.set(controller, { resourceId, promise });
     return promise;
   }
-  function timely(report: McpTestReport | null): McpTestReport | null {
-    if (report?.state !== "running" || Date.now() - Date.parse(report.updatedAt) < testTimeout + 30_000) return report;
-    const stage = (Object.keys(report.stages) as McpTestStage[]).find(key => report.stages[key] === "pending") ?? "discovery";
-    return { ...report, stages: { ...report.stages, [stage]: "failed" }, state: "failed", message: "MCP 测试已中断，请重试。" };
-  }
-
   const managed = <T extends { version: { definition: unknown } }>(item: T | null): T | null =>
     item && isManaged(item.version.definition) ? item : null;
   return {
@@ -174,7 +172,7 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
     async credentialStatus(actor: Actor, id: string, versionId: string) {
       const resource = await entry(actor, id);
       const version = resource.versions.find(item => item.id === versionId);
-      if (!version) throw new PublicationError(404, "Version not found");
+      if (!version) throw new McpOperationError(404, "MCP_VERSION_MISSING");
       if (!isManaged(version.definition)) return { state: "unconfigured" };
       const row = await repo.get(version.definition.configId);
       if (!row || row.resourceId !== id) return { state: "unavailable" };
@@ -186,7 +184,7 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
     },
     async diagnosticStatus(actor: Actor, id: string, versionId: string) {
       const item = (await entry(actor, id)).versions.find(version => version.id === versionId);
-      if (!item) throw new PublicationError(404, "Version not found");
+      if (!item) throw new McpOperationError(404, "MCP_VERSION_MISSING");
       return isManaged(item.definition) ? timely((await repo.get(item.definition.configId))?.diagnostic ?? null) : null;
     },
     async connection(definition: McpDefinition, resourceId: string) {

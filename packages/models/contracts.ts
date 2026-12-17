@@ -35,7 +35,8 @@ export interface GatewayModel {
 /** Connection tests report each executed capability separately, without leaking upstream errors. */
 export interface ModelTestResult {
   ok: boolean;
-  checks: { id: "connection" | "completion" | "stream" | "usage" | "tools" | "toolResult"; status: "passed" | "failed" | "skipped"; message?: string }[];
+  checks: { id: "connection" | "completion" | "stream" | "usage" | "tools" | "toolResult"; status: "passed" | "failed" | "skipped"; message?: string;
+    code?: string; details?: { params: { upstreamStatus: number } } }[];
   testedAt: string;
 }
 
@@ -100,6 +101,7 @@ export interface PersonalModelUsage {
   period: BudgetPeriod;
   report: UsageReport | null;
   errors: { quota?: string; report?: string };
+  errorCodes?: { quota?: string; report?: string };
 }
 
 /** Public model capabilities omit provider routing, configuration and all credentials. */

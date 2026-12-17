@@ -67,7 +67,7 @@ for (const mode of ["missing", "wrong-name", "bad-args"] as const) test(`tool ve
   using f = fixture(mode);
   const result = await f.client.testModel(model);
   expect(result.ok).toBe(false);
-  expect(result.checks).toContainEqual(expect.objectContaining({ id: "tools", status: "failed" }));
+  expect(result.checks).toContainEqual(expect.objectContaining({ id: "tools", status: "failed", code: "MODEL_TEST_TOOL_CALL_INVALID" }));
   expect(f.requests).toHaveLength(1);
   expect(f.deleted).toBe(1);
 });
@@ -77,6 +77,52 @@ test("tool-result verification rejects a response that does not use the returned
   const result = await f.client.testModel(model);
   expect(f.requests).toHaveLength(2);
   expect(result.ok).toBe(false);
-  expect(result.checks).toContainEqual(expect.objectContaining({ id: "toolResult", status: "failed" }));
+  expect(result.checks).toContainEqual(expect.objectContaining({ id: "toolResult", status: "failed", code: "MODEL_TEST_TOOL_RESULT_INVALID" }));
   expect(f.deleted).toBe(1);
+});
+
+for (const [status, code] of [
+  [401, "MODEL_TEST_AUTH_FAILED"], [403, "MODEL_TEST_AUTH_FAILED"], [429, "MODEL_TEST_RATE_LIMITED"],
+  [400, "MODEL_TEST_REJECTED"], [422, "MODEL_TEST_REJECTED"], [503, "MODEL_TEST_UPSTREAM_FAILED"], [504, "MODEL_TEST_TIMEOUT"],
+] as const) test(`test HTTP ${status} is a safe failed check, not a console HTTP error`, async () => {
+  let deletes = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === "/model/delete") deletes++;
+    if (path !== "/v1/chat/completions") return Response.json({});
+    return Response.json({ error: { code: "ACCOUNT_CHANGED", message: "provider-secret" } }, { status });
+  } });
+  try {
+    const result = await createLiteLlmClient({ baseURL: server.url, key: "test" }).testModel(model);
+    expect(result.ok).toBeFalse();
+    expect(result.checks[0]).toMatchObject({ id: "connection", status: "failed", code });
+    expect(result.checks[0]?.details).toEqual(status === 504 ? undefined : { params: { upstreamStatus: status } });
+    expect(result.checks.slice(1).every(check => check.status === "skipped" && !check.code)).toBeTrue();
+    expect(JSON.stringify(result)).not.toMatch(/provider-secret|ACCOUNT_CHANGED/);
+    expect(deletes).toBe(1);
+  } finally { await server.stop(true); }
+});
+
+test("cleanup failure replaces all details of an earlier HTTP failure", async () => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("secret", { status: 401 }) });
+  try {
+    const result = await createLiteLlmClient({ baseURL: server.url, key: "test" }).testModel(model);
+    expect(result.checks[0]?.code).toBe("MODEL_TEST_CLEANUP_FAILED");
+    expect(result.checks[0]?.details).toBeUndefined();
+    expect(JSON.stringify(result.checks)).not.toMatch(/secret|401/);
+  } finally { await server.stop(true); }
+});
+
+test("a truncated SSE error keeps independent completion, stream, usage and tool diagnostics", async () => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request =>
+    new URL(request.url).pathname === "/v1/chat/completions"
+      ? new Response(frame({ error: { message: "provider-secret" } }), { headers: { "content-type": "text/event-stream" } })
+      : Response.json({}) });
+  try {
+    const result = await createLiteLlmClient({ baseURL: server.url, key: "test" }).testModel(model);
+    expect(result.checks.map(check => check.code)).toEqual([undefined, "MODEL_TEST_COMPLETION_INVALID",
+      "MODEL_TEST_STREAM_FAILED", "MODEL_TEST_USAGE_MISSING", "MODEL_TEST_TOOL_CALL_INVALID", undefined]);
+    expect(result.checks.at(-1)?.status).toBe("skipped");
+    expect(JSON.stringify(result)).not.toContain("provider-secret");
+  } finally { await server.stop(true); }
 });

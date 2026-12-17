@@ -1,5 +1,5 @@
 import { errorMessage, translate, useT } from "@mothership/ui/i18n";
-import { usePermissions, WorkDrawer } from "@mothership/ui";
+import { FailureText, usePermissions, WorkDrawer } from "@mothership/ui";
 import { useState } from "react";
 import { Alert, Button, Descriptions, Input, InputNumber, Modal, Progress, Select, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -145,7 +145,7 @@ export function PersonalQuotas({ api }: GatewayPageProps) {
     <Typography.Text type="secondary">{t("models.quotaIsSharedAcrossOrganizationsIn")}</Typography.Text>
     <WorkDrawer footer={null} open={!!details} title={details ? t("models.personalQuota", { name: details.name }) : t("models.personalQuotas")} onClose={() => setDetailsId(undefined)}>
       {details && <div className="gateway-stack">
-        {details.syncError && <Alert type="error" showIcon title={t("models.accessSyncFailed")} description={details.syncError}
+        {details.syncError && <Alert type="error" showIcon title={t("models.accessSyncFailed")} description={<FailureText failure={{ code: "MODEL_SYNC_FAILED", message: details.syncError }}/>}
           action={permissions["budget.update"] && <Button size="small" onClick={() => ask({ kind: "retry", account: details })}>{t("models.retrySync")}</Button>}/>}
         <Descriptions column={1} size="small" items={[
           { key: "email", label: t("models.account"), children: details.email },

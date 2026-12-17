@@ -52,6 +52,7 @@ export function McpPage({ api }: Pick<ResourcePageProps, "api">) {
     <Space wrap className="ms-toolbar"><Input.Search aria-label={t("mcp.searchMcp")} placeholder={t("mcp.searchNameKeyOrTool")} allowClear value={search} onChange={e => setSearch(e.target.value)}/>
       <Typography.Text type="secondary">{t("mcp.thePlatformManagesConnectionsAndCredentials")}</Typography.Text></Space>
     {entries.error && <Alert type="error" showIcon title={errorMessage(entries.error)} action={<Button onClick={() => void entries.refetch()}>{t("common.retry")}</Button>}/>}
+    {summaries.error && <Alert type="warning" showIcon title={errorMessage(summaries.error)}/>}
     <Table<McpEntry> rowKey="id" dataSource={visible} scroll={{ x: 880 }} loading={entries.isPending}
       locale={{ emptyText: search ? t("mcp.noMatchingMcpServices") : t("mcp.noMcpServices") }} columns={[
         { title: t("common.nameAndKey"), width: 188, render: (_, entry) => <div className="ms-mcp-name"><Button type="link"
