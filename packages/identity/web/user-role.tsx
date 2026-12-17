@@ -1,7 +1,7 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { useT } from "@mothership/ui/i18n";
 import { Alert, Form, Select, Typography } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { WorkDrawer } from "@mothership/ui";
+import { FailureText, WorkDrawer } from "@mothership/ui";
 import { roleOptions, type RoleOption, type IdentityApi, type PlatformUser } from "./user-management-types";
 
 /** Replaces only the platform binding. Organization memberships keep their own roles. */
@@ -21,7 +21,7 @@ export function UserRoleDrawer({ user, roles, api, onClose }: {
       <Form.Item name="role" label={t("identity.systemRole")} extra={t("identity.regularUsersHaveNoPlatformRole")}>
         <Select options={[{ value: "", label: t("identity.regularUser") }, ...roleOptions(roles)]}/>
       </Form.Item>
-      {save.error && <Alert type="error" showIcon title={t("identity.updateFailed")} description={errorMessage(save.error)}/>}
+      {save.error && <Alert type="error" showIcon title={t("identity.updateFailed")} description={<FailureText failure={save.error}/>}/>}
     </Form>
   </WorkDrawer>;
 }

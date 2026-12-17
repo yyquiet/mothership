@@ -1,3 +1,4 @@
+import { accountSessionLimit } from "../../limits";
 import { betterAuth } from "better-auth";
 import { APIError, createAuthEndpoint, getSessionFromCtx } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
@@ -23,7 +24,7 @@ export function createAuthFactory({ baseURL, secret, oidc }: Omit<IdentityDepend
         code: "INVALID_EMAIL_OR_PASSWORD", message: "Invalid email or password",
       });
     } } } },
-    plugins: [...oidcPlugins, multiSession({ maximumSessions: 5 }), {
+    plugins: [...oidcPlugins, multiSession({ maximumSessions: accountSessionLimit }), {
       id: "mothership-active-account",
       endpoints: { deactivateAccount: createAuthEndpoint("/multi-session/deactivate", { method: "POST", requireHeaders: true }, async ctx => {
         // Invitation registration needs a guest context while retaining other accounts and open workbenches.

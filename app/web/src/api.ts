@@ -12,10 +12,37 @@ const changesAccount = (path: string, method: string) => method !== "GET" && (pa
 /** Better Auth owns its own status, credentials and error format. */
 async function checkAuth(response: Response) {
   if (response.ok) return response;
-  const body = await response.json().catch(() => null);
-  // Keep a missing server explanation empty so the UI can translate the fallback at render time.
-  const message = [body?.message, body?.error].find(value => typeof value === "string" && value.trim());
-  throw new ApiError(response.status, message ?? "", typeof body?.code === "string" ? body.code : undefined);
+  const json = /^application\/json(?:;|$)/i.test(response.headers.get("Content-Type") ?? "");
+  const body = json ? await response.json().catch(() => null) : null;
+  const { status } = response;
+  const code: unknown = body?.code;
+  // Platform prechecks use { error, code, params? }. Better Auth and OIDC own
+  // their native payloads and must not be able to signal a console account change.
+  const path = pathnameOf(response.url);
+  const login = path === "/api/auth/sign-in/email";
+  const sameOrigin = typeof location === "undefined" || (!!response.url && new URL(response.url).origin === location.origin);
+  if (sameOrigin && !response.redirected && typeof body?.error === "string" && !("message" in body)) {
+    if (login || path === "/api/auth/change-password" || path === "/api/auth/sign-out") {
+      if (status === 409 && code === "ACCOUNT_CHANGED") throw new ApiError(status, "", code);
+      if (status === 401 && code === "UNAUTHENTICATED") throw new ApiError(status, "", code);
+    }
+    if (login && status === 409 && code === "ACCOUNT_BUSY") throw new ApiError(status, "", code);
+    if (login && status === 415 && code === "ACCOUNT_LOGIN_JSON_REQUIRED") throw new ApiError(status, "", code);
+    if (login && status === 409 && code === "ACCOUNT_SESSION_LIMIT") {
+      const limit = body.params?.limit;
+      if (Number.isSafeInteger(limit) && limit > 0) throw new ApiError(status, "", code, undefined, { params: { limit } });
+    }
+  }
+  if (login && status === 400 && code === "INVALID_EMAIL") throw new ApiError(status, "", "ACCOUNT_EMAIL_INVALID");
+  if (login && status === 401 && (code === "INVALID_PASSWORD" || code === "INVALID_EMAIL_OR_PASSWORD"))
+    throw new ApiError(status, "Invalid credentials", code);
+  if (path === "/api/auth/change-password" && status === 400 &&
+      (code === "INVALID_PASSWORD" || code === "PASSWORD_TOO_SHORT" || code === "PASSWORD_TOO_LONG" || code === "CREDENTIAL_ACCOUNT_NOT_FOUND"))
+    throw new ApiError(status, "", code);
+  // Native error descriptions can contain values from the request. Translate only known states.
+  const fallback = status === 403 ? "PERMISSION_DENIED" : status === 429 ? "RATE_LIMITED"
+    : status === 400 ? "INVALID_REQUEST" : status === 422 ? "VALIDATION_FAILED" : undefined;
+  throw new ApiError(status, "", fallback);
 }
 
 function browserApi(accountId?: string): BrowserApi {

@@ -1,8 +1,8 @@
-import { errorMessage, translatedText, useT } from "@mothership/ui/i18n";
+import { translatedText, useT } from "@mothership/ui/i18n";
 import { useId } from "react";
 import { Alert, Button, Form, Input, Select, Typography } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { WorkDrawer } from "@mothership/ui";
+import { FailureText, WorkDrawer } from "@mothership/ui";
 import { roleOptions, type RoleOption, type IdentityApi } from "./user-management-types";
 
 /** Invites into the current organization without requiring the platform user directory. */
@@ -32,7 +32,7 @@ export function InviteMemberDrawer({ roles, api, organizationId, onClose }: {
         <Input maxLength={254}/>
       </Form.Item>
       <Form.Item name="role" label={t("identity.organizationRole2")} rules={[{ required: true, message: translatedText("common.required") }]}><Select options={roleOptions(roles)}/></Form.Item>
-      {invite.error && <Alert type="error" showIcon title={t("identity.couldNotCreateInvitation")} description={errorMessage(invite.error)}/>}
+      {invite.error && <Alert type="error" showIcon title={t("identity.couldNotCreateInvitation")} description={<FailureText failure={invite.error}/>}/>}
     </Form>}
   </WorkDrawer>;
 }

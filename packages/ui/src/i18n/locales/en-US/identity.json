@@ -43,7 +43,7 @@
   "confirmMappingsAndImport": "Confirm mappings and import",
   "reviewIdMappingsACompleteSnapshot": "Review ID mappings. A complete snapshot will replace revision {{revision}}",
   "omittedRelationshipsExpireImmediatelyImportingDoes": "Omitted relationships expire immediately. Importing does not create accounts, enroll members or grant roles. A failed sync freezes the source until you submit a valid newer revision.",
-  "chooseAJsonFileUpTo": "Choose a JSON file (up to 2 MiB) or paste the full snapshot",
+  "chooseAJsonFileUpTo": "Choose a JSON file (up to {{maxBytes}}) or paste the full snapshot",
   "checkFileSizeAndReadPermissions": "Check file size and read permissions",
   "fullDirectorySnapshot": "Full directory snapshot",
   "snapshotExpired": "Snapshot expired",
@@ -266,5 +266,9 @@
   "userCount_one": "{{count}} user",
   "invitationCount_one": "{{count}} invitation",
   "membershipCount": "Organizations ({{count}})",
-  "libraryCount": "Linked knowledge bases ({{count}})"
+  "libraryCount": "Linked knowledge bases ({{count}})",
+  "revokeAccepted": "This invitation was already accepted and can’t be revoked. Refresh the list.",
+  "revokeRevoked": "This invitation was already revoked. Refresh the list.",
+  "revokeExpired": "This invitation has expired and can’t be revoked. Refresh the list and send a new invitation if needed.",
+  "passwordUnavailable": "This account has no sign-in password. Contact your administrator."
 }

@@ -1,5 +1,6 @@
-import { MessageError, currentLanguage, errorMessage, useT } from "@mothership/ui/i18n";
-import { FileButton, WorkDrawer, usePermissions } from "@mothership/ui";
+import { directorySnapshotBytes } from "../limits";
+import { MessageError, currentLanguage, failureMessage, useT } from "@mothership/ui/i18n";
+import { FailureText, FileButton, WorkDrawer, usePermissions } from "@mothership/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Card, Input, Modal, Space, Tag, Typography } from "antd";
 import { useState } from "react";
@@ -19,7 +20,7 @@ export function EnterpriseGroups({ api, userId }: { api: IdentityApi; userId: st
   const t = useT();
   const groups = useQuery({ queryKey: ["enterprise-directories", "user", userId], staleTime: 0, refetchInterval: 30000,
     queryFn: () => api<Groups[]>(`/api/users/${encodeURIComponent(userId)}/enterprise-groups`) });
-  if (groups.error) return <Alert type="warning" title={t("identity.couldNotLoadEnterpriseDirectory")} action={<Button onClick={() => void groups.refetch()}>{t("common.retry")}</Button>}/>;
+  if (groups.error) return <Alert type="warning" title={t("identity.couldNotLoadEnterpriseDirectory")} description={<FailureText failure={groups.error}/>} action={<Button onClick={() => void groups.refetch()}>{t("common.retry")}</Button>}/>;
   if (!groups.data?.length) return null;
   return <Space orientation="vertical"><Typography.Title level={5}>{t("identity.departmentsAndGroups")}</Typography.Title>
     {groups.data.map(source => <div key={source.id}>
@@ -37,7 +38,7 @@ function DirectoryAction({ api, action: { source, operation }, onClose }: { api:
   const client = useQueryClient();
   const [input, setInput] = useState("");
   const [filename, setFilename] = useState("");
-  const [readFailed, setReadFailed] = useState(false);
+  const [readFailure, setReadFailure] = useState<"size" | "read">();
   const [reading, setReading] = useState(false);
   const mutation = useMutation({
     mutationFn: async () => {
@@ -50,7 +51,7 @@ function DirectoryAction({ api, action: { source, operation }, onClose }: { api:
     onSettled: async () => { await client.invalidateQueries({ queryKey: ["enterprise-directories"] }); },
     onSuccess: onClose,
   });
-  const failure = mutation.error && <Alert showIcon type="error" title={t("identity.actionFailed")} description={errorMessage(mutation.error)}/>;
+  const failure = mutation.error && <Alert showIcon type="error" title={t("identity.actionFailed")} description={<FailureText failure={mutation.error}/>}/>;
   if (operation === "freeze") return <Modal open title={t("identity.freezeDirectorySourceNow")} okText={t("identity.freeze")} cancelText={t("common.cancel")}
     okButtonProps={{ danger: true }} confirmLoading={mutation.isPending} cancelButtonProps={{ disabled: mutation.isPending }}
     onCancel={() => { if (!mutation.isPending) onClose(); }} onOk={() => { if (!mutation.isPending) mutation.mutate(); }}>
@@ -63,22 +64,25 @@ function DirectoryAction({ api, action: { source, operation }, onClose }: { api:
     <Space orientation="vertical" size={16} className="ms-full-width">
       <Alert showIcon type="warning" title={t("identity.reviewIdMappingsACompleteSnapshot", { revision: source.revision })}
         description={t("identity.omittedRelationshipsExpireImmediatelyImportingDoes")}/>
-      <Typography.Text>{t("identity.chooseAJsonFileUpTo")}</Typography.Text>
+      <Typography.Text>{t("identity.chooseAJsonFileUpTo", { maxBytes: directorySnapshotBytes / 1048576 + " MiB" })}</Typography.Text>
       <Space wrap><FileButton id="directory-file" label={t("common.chooseFile")} accept=".json,application/json" disabled={reading || mutation.isPending}
         onSelect={async ([file]) => {
           if (!file) return;
           setFilename(file.name);
-          setReadFailed(false); setInput(""); setReading(true);
+          setReadFailure(undefined); setInput(""); mutation.reset();
+          if (file.size > directorySnapshotBytes) { setReadFailure("size"); return; }
+          setReading(true);
           try {
-            if (file.size > 2 * 1024 * 1024) throw new Error();
             setInput(await file.text());
-          } catch { setReadFailed(true); }
+          } catch { setReadFailure("read"); }
           finally { setReading(false); }
         }}/>
         <Typography.Text style={{ overflowWrap: "anywhere" }}>{filename}</Typography.Text>
       </Space>
-      {readFailed && <Alert type="error" title={t("identity.checkFileSizeAndReadPermissions")}/>}
-      <Input.TextArea aria-label={t("identity.fullDirectorySnapshot")} rows={16} value={input} onChange={event => setInput(event.target.value)}
+      {readFailure && <Alert type="error" title={readFailure === "size"
+        ? failureMessage({ code: "DIRECTORY_SNAPSHOT_SIZE_LIMIT", details: { params: { maxBytes: directorySnapshotBytes } } })
+        : t("identity.checkFileSizeAndReadPermissions")}/>}
+      <Input.TextArea aria-label={t("identity.fullDirectorySnapshot")} rows={16} value={input} onChange={event => { setReadFailure(undefined); setInput(event.target.value); }}
         placeholder='{"revision":1,"expiresAt":"…","users":[],"departments":[],"groups":[]}' disabled={reading || mutation.isPending}/>
       {failure}
     </Space>
@@ -93,7 +97,7 @@ export function EnterpriseDirectories({ api }: { api: IdentityApi }) {
   const directories = useQuery({ queryKey: ["enterprise-directories"], enabled: !!permissions["extension.manage"],
     queryFn: () => api<Directory[]>(root), staleTime: 0, refetchInterval: 30000 });
   if (!permissions["extension.manage"]) return null;
-  if (directories.error) return <Alert type="error" title={t("identity.couldNotLoadEnterpriseDirectory")} description={errorMessage(directories.error)}
+  if (directories.error) return <Alert type="error" title={t("identity.couldNotLoadEnterpriseDirectory")} description={<FailureText failure={directories.error}/>}
     action={<Button onClick={() => void directories.refetch()}>{t("common.retry")}</Button>}/>;
   if (!directories.data?.length) return null;
   return <Space orientation="vertical" className="ms-full-width" size={16}>

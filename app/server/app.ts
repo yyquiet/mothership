@@ -36,7 +36,7 @@ export function createApp(...plugins: AnyElysia[]) {
       return result.body;
     })
     .onError(({ error, status, code }) => {
-      if (error instanceof IdentityError) return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
+      if (error instanceof IdentityError) return status(error.status, error.publicBody());
       if (code === "VALIDATION") return status(422, { error: "请求参数无效" });
       if (code === "PARSE") return status(400, { error: "请求格式错误" });
     })

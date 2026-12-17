@@ -1,9 +1,10 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { useT } from "@mothership/ui/i18n";
+import { invitationConflict, RevocationFailure } from "./invitation-failure";
 import { Alert, Button, Modal, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { roleDisplayName, type RoleOption } from "./user-management-types";
-import { PageHeader, usePermissions, type Permissions } from "@mothership/ui";
+import { FailureText, PageHeader, usePermissions, type Permissions } from "@mothership/ui";
 import { MemberActionModal, type MemberAction } from "./member-action";
 import { OrganizationEditorDrawer } from "./edit-organization";
 import { InviteMemberDrawer } from "./invite-member";
@@ -53,7 +54,7 @@ export function OrganizationsPage({ api, organizations }: {
       confirmLoading={update.isPending} closable={!update.isPending} keyboard={!update.isPending} mask={{ closable: !update.isPending }}
       cancelButtonProps={{ disabled: update.isPending }} okButtonProps={{ danger: changing.active }}>
       <Typography.Paragraph>{changing.active ? t("identity.membersWillLoseAccessToThis") : t("identity.membersRegainAccessBasedOnExisting")}</Typography.Paragraph>
-      {update.error && <Alert type="error" showIcon title={t("identity.actionUnsuccessful")} description={errorMessage(update.error)}/>}
+      {update.error && <Alert type="error" showIcon title={t("identity.actionUnsuccessful")} description={<FailureText failure={update.error}/>}/>}
     </Modal>}
   </section>;
 }
@@ -74,14 +75,17 @@ export function MembersPage({ api, organization, workspaces }: { api: Api; organ
   const members = useQuery({ queryKey: ["members", organizationId], enabled: !!permissions["member.read"], queryFn: () => api<Member[]>(base + "/members") });
   const invites = useQuery({ queryKey: ["invitations", organizationId], enabled: !!permissions["invitation.read"], queryFn: () => api<Invitation[]>(base + "/invitations") });
   const revoke = useMutation({ mutationFn: (id: string) => api(base + "/invitations/" + id, "DELETE"),
-    onSuccess: async () => { await client.invalidateQueries({ queryKey: ["invitations", organizationId] }); setRevoking(undefined); } });
+    onSuccess: async () => { await client.invalidateQueries({ queryKey: ["invitations", organizationId] }); setRevoking(undefined); },
+    onError: (error) => {
+      if (invitationConflict(error)) void client.invalidateQueries({ queryKey: ["invitations", organizationId] });
+    } });
   const admins = members.data?.filter(m => m.active && m.role === "admin");
   const soleAdmin = (m: Member) => admins?.length === 1 && admins[0]?.id === m.id;
   const issue = members.error ?? invites.error;
   return <section className="ms-page">
     <PageHeader title={t("common.members")} description={canManage ? t("identity.manageRolesAndAccessRestoreDisabled") : t("identity.viewMembersAndRolesInThis")}
       extra={!!permissions["invitation.create"] && inviteRoles.length > 0 && <Button type="primary" onClick={() => setInviting(true)}>{t("identity.inviteMember")}</Button>}/>
-    {issue && <Alert type="error" title={errorMessage(issue)}/>}
+    {issue && <Alert type="error" title={<FailureText failure={issue}/>}/>}
     {permissions["member.read"] && <Table rowKey="id" scroll={{ x: 760 }} loading={members.isPending} dataSource={members.data} columns={[
       { title: t("common.member"), dataIndex: "name" }, { title: t("identity.email"), dataIndex: "email" },
       { title: t("identity.role"), render: (_, row) => roleDisplayName(row.role, row.roleName) },
@@ -99,18 +103,18 @@ export function MembersPage({ api, organization, workspaces }: { api: Api; organ
     {permissions["invitation.read"] && <><Typography.Title className="ms-subheading" level={4}>{t("identity.invitations")}</Typography.Title>
     <Table rowKey="id" scroll={{ x: 460 }} loading={invites.isPending} dataSource={invites.data} columns={[
       { title: t("identity.email"), dataIndex: "email" }, { title: t("identity.role"), render: (_, row) => roleDisplayName(row.role, row.roleName) }, { title: t("common.status"), render: (_, row) =>
-        row.usedAt ? t("identity.accepted") : row.revokedAt ? t("common.withdrawn") : Date.parse(row.expiresAt) < Date.now() ? t("identity.expired") : t("identity.pending") },
-      ...(permissions["invitation.revoke"] ? [{ title: t("common.actions"), fixed: "right" as const, width: 96, render: (_: unknown, row: Invitation) => !row.usedAt && !row.revokedAt &&
+        row.usedAt ? t("identity.accepted") : row.revokedAt ? t("common.withdrawn") : Date.parse(row.expiresAt) <= Date.now() ? t("identity.expired") : t("identity.pending") },
+      ...(permissions["invitation.revoke"] ? [{ title: t("common.actions"), fixed: "right" as const, width: 96, render: (_: unknown, row: Invitation) => !row.usedAt && !row.revokedAt && Date.parse(row.expiresAt) > Date.now() &&
         <Button type="link" onClick={() => { revoke.reset(); setRevoking(row); }}>{t("common.withdraw")}</Button> }] : []),
     ]}/></>}
     {inviting && <InviteMemberDrawer roles={inviteRoles} api={api} organizationId={organizationId} onClose={() => setInviting(false)}/>}
     {editingRole && <MemberRoleDrawer roles={assignableRoles} api={api} organizationId={organizationId} member={editingRole} onClose={() => setEditingRole(undefined)}/>}
-    {revoking && <Modal open title={t("identity.revokeMemberInvitation")} okText={t("identity.confirmRevocation")} cancelText={t("common.cancel")} okButtonProps={{ danger: true }}
-      onOk={() => { if (!revoke.isPending) revoke.mutate(revoking.id); }} onCancel={() => { if (!revoke.isPending) setRevoking(undefined); }}
+    {revoking && <Modal open title={t("identity.revokeMemberInvitation")} okText={t("identity.confirmRevocation")} cancelText={t("common.cancel")} okButtonProps={{ danger: true, disabled: !!invitationConflict(revoke.error) }}
+      onOk={() => { if (!revoke.isPending && !invitationConflict(revoke.error)) revoke.mutate(revoking.id); }} onCancel={() => { if (!revoke.isPending) setRevoking(undefined); }}
       confirmLoading={revoke.isPending} closable={!revoke.isPending} keyboard={!revoke.isPending} mask={{ closable: !revoke.isPending }}
       cancelButtonProps={{ disabled: revoke.isPending }}>
       <Typography.Paragraph>{t("identity.revokePrompt", { email: revoking.email })} {t("identity.revokeConsequence")}</Typography.Paragraph>
-      {revoke.error && <Alert type="error" showIcon title={t("identity.revocationFailed")} description={errorMessage(revoke.error)}/>}
+      {revoke.error && <Alert type="error" showIcon title={t("identity.revocationFailed")} description={<RevocationFailure error={revoke.error}/>}/>}
     </Modal>}
   </section>;
 }

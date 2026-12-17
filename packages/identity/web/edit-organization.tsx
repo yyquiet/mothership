@@ -1,5 +1,5 @@
-import { errorMessage, translatedText, useT } from "@mothership/ui/i18n";
-import { WorkDrawer } from "@mothership/ui";
+import { translatedText, useT } from "@mothership/ui/i18n";
+import { FailureText, WorkDrawer } from "@mothership/ui";
 import { Alert, Form, Input } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { Organization } from "./index";
@@ -27,7 +27,7 @@ export function OrganizationEditorDrawer({ api, organization, onClose }: {
       <Form.Item name="name" label={t("identity.organizationName")} rules={[{ required: true, whitespace: true, message: translatedText("identity.enterAnOrganizationName") }]}>
         <Input maxLength={120} autoFocus/>
       </Form.Item>
-      {rename.error && <Alert type="error" role="alert" title={t("identity.updateFailed")} description={errorMessage(rename.error)}/>}
+      {rename.error && <Alert type="error" role="alert" title={t("identity.updateFailed")} description={<FailureText failure={rename.error}/>}/>}
     </Form>
   </WorkDrawer>;
 }

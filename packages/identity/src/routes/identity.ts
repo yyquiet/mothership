@@ -16,13 +16,13 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
   sessions: ReturnType<typeof createAccountSessionService>, oidc?: ReturnType<typeof createOidcService>) {
   const actor = async (request: Request) => {
     const current = await service.actor(request.headers);
-    if (!current) throw new IdentityError(401, "Sign in required");
+    if (!current) throw new IdentityError(401, "请重新登录", "UNAUTHENTICATED");
     return current;
   };
   const expectedActor = async (request: Request) => { if (request.headers.has("X-Mothership-Account")) await actor(request); };
   const core = new Elysia({ name: "mothership.identity" })
     .onError(({ error, status }) => {
-      if (error instanceof IdentityError) return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
+      if (error instanceof IdentityError) return status(error.status, error.publicBody());
     })
     .all("/api/auth/*", async ({ request, status }) => {
       const protocolResponse = await oidc?.handle(request);
@@ -32,7 +32,7 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
       if (!(
         (request.method === "POST" && ["/api/auth/sign-in/email", "/api/auth/sign-out", "/api/auth/change-password"].includes(path)) ||
         (request.method === "GET" && path === "/api/auth/get-session")
-      )) return status(404, { error: "Not found" });
+      )) return status(404, { error: "Not found", code: "NOT_FOUND" });
       if (request.method === "POST") await expectedActor(request);
       if (path === "/api/auth/sign-in/email") return sessions.signIn(request);
       if (path === "/api/auth/change-password") return service.changePassword(await actor(request), request);
@@ -52,7 +52,7 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
     });
   const administration = new Elysia({ name: "mothership.identity.administration" })
     .onError(({ error, status }) => {
-      if (error instanceof IdentityError) return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
+      if (error instanceof IdentityError) return status(error.status, error.publicBody());
     })
     .get("/api/grant-subjects", async ({ request }) => service.grantSubjects(await actor(request)))
     .get("/api/users", async ({ request }) => service.listUsers(await actor(request)))

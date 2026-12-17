@@ -25,7 +25,7 @@ export function AccountLoginDrawer({ api, onClose, onSignedIn }: {
       <Form.Item name="password" label={t("identity.password")} rules={[{ required: true, message: translatedText("identity.enterYourPassword") }]}>
         <Input.Password autoComplete="current-password" placeholder={t("identity.enterYourPassword")}/>
       </Form.Item>
-      {signIn.error && <Alert type="error" role="alert" title={t("identity.signInFailed")} description={"status" in signIn.error && signIn.error.status === 401
+      {signIn.error && <Alert type="error" role="alert" title={t("identity.signInFailed")} description={"status" in signIn.error && signIn.error.status === 401 && !("code" in signIn.error && signIn.error.code === "UNAUTHENTICATED")
         ? t("identity.incorrectEmailOrPasswordCheckAnd") : errorMessage(signIn.error)}/>}
     </Form>
   </WorkDrawer>;

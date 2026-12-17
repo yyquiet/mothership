@@ -11,12 +11,14 @@ export type FailureParams = Partial<Record<Field, number>> & { reason?: string }
 
 export const parameterFields: Readonly<Record<string, readonly Field[]>> = {
   KNOWLEDGE_SIZE_LIMIT: ["maxBytes"],
+  ACCOUNT_SESSION_LIMIT: ["limit"],
+  DIRECTORY_RELATION_LIMIT: ["limit"],
+  DIRECTORY_SNAPSHOT_SIZE_LIMIT: ["maxBytes"],
   SKILL_PACKAGE_LIMIT: ["maxFiles", "maxBytes"],
   SKILL_BATCH_SIZE_LIMIT: ["maxBytes"],
   SKILL_ZIP_SIZE_LIMIT: ["maxBytes"],
   SKILL_BATCH_LIMIT: ["limit"],
   SKILL_FILE_SIZE_LIMIT: ["maxBytes"],
-  MODEL_TEST_AUTH_FAILED: ["upstreamStatus"],
 };
 
 /** A subtype refines a published reason without changing recovery decisions. */

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { ApiError, ApiProtocolError } from "@mothership/api/client";
-import { errorMessage } from "../i18n/errors";
+import { errorMessage, failureMessage } from "../i18n/errors";
 import { createTranslations, defaultLanguage, languages, resolveLanguage, translate, translations } from "../i18n/registry";
 import chinese from "../i18n/locales/zh-CN";
 import english from "../i18n/locales/en-US";
@@ -148,4 +148,30 @@ test("shared business codes retain actionable details when the translation is br
   expect(errorMessage(error)).toContain(message);
   const detail = "Identify the actual created document";
   expect(errorMessage(new ApiError(409, detail, "OPERATION_UNKNOWN"))).toContain(detail);
+});
+
+test("record and API errors interpolate only the registered fields at render time", async () => {
+  const record = { code: "SKILL_PACKAGE_LIMIT", message: "safe", details: { params: {
+    maxFiles: 1000, maxBytes: 50 * 1024 ** 2, lng: "zh-CN", defaultValue: "secret", interpolation: { prefix: "x" },
+  } } };
+  const api = new ApiError(413, "safe", "SKILL_BATCH_LIMIT", "batch", { params: { limit: 27, lng: "zh-CN" } });
+  expect(failureMessage(record)).toContain("50 MiB");
+  expect(errorMessage(api)).toContain("27 个");
+  await translations.changeLanguage("en-US");
+  expect(failureMessage(record)).toBe("Each Skill can contain up to 1,000 files totaling up to 50 MiB.");
+  expect(errorMessage(api)).toBe("You can upload up to 27 skills at a time.");
+  expect(failureMessage({ ...record, details: { params: { maxFiles: 10 } } })).toBe("safe");
+  expect(failureMessage({ ...record, details: { params: { maxFiles: 10, maxBytes: { token: "secret" } } } })).toBe("safe");
+  expect(failureMessage({ message: "legacy detail" })).toBe("legacy detail");
+  expect(failureMessage({ code: "NEW_CODE", message: "legacy detail" })).toBe("legacy detail");
+  expect(errorMessage(new ApiError(500, "secret", "SKILL_BATCH_LIMIT"))).not.toContain("secret");
+});
+
+test("structured subtypes preserve the primary code and avoid mixing old-language text", async () => {
+  const error = new ApiError(409, "原节点", "NO_ELIGIBLE_NODE", "trace", { params: { reason: "NODE_COMPUTE" } });
+  expect(errorMessage(error)).toContain("计算容量");
+  await translations.changeLanguage("en-US");
+  expect(errorMessage(error)).toContain("compute capacity");
+  expect(errorMessage(error)).not.toContain("原节点");
+  expect(error.code).toBe("NO_ELIGIBLE_NODE");
 });

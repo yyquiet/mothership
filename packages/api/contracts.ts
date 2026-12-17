@@ -46,7 +46,7 @@ export const httpErrors = {
   504: ["GATEWAY_TIMEOUT", "上游服务超时"],
 } as const;
 
-const sharedReasons = ["IDEMPOTENCY_CONFLICT", "SIGN_IN_REQUIRED", "OPERATION_BUSY", "BUSY"] as const;
+export const sharedReasons = ["IDEMPOTENCY_CONFLICT", "SIGN_IN_REQUIRED", "OPERATION_BUSY", "BUSY"] as const;
 
 /** Shared reasons may be used by any feature without a second registration. */
 export type CommonErrorCode = (typeof httpErrors)[keyof typeof httpErrors][0] | typeof sharedReasons[number];
