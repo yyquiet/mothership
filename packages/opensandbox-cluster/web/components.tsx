@@ -1,5 +1,7 @@
 import { type ComponentProps, type ReactNode, useId, useState } from "react";
-import { t } from "./i18n";
+import { type Failure, failure } from "./api/errors";
+import { describe, diagnostic } from "./errors";
+import { stateLabel, t } from "./i18n";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
@@ -30,15 +32,29 @@ export function Select(props: ComponentProps<"select">) {
     />
   );
 }
+export function ErrorText({ error }: { error: Failure }) {
+  const detail = diagnostic(error);
+  return (
+    <div className="min-w-0 [overflow-wrap:anywhere]">
+      {describe(error)}
+      {detail && (
+        <details>
+          <summary className="cursor-pointer">{t("查看错误详情")}</summary>
+          <code className="text-xs">{detail}</code>
+        </details>
+      )}
+    </div>
+  );
+}
 /** Consistent inline network feedback with an explicit retry action. */
-export function Feedback({ loading, error, retry }: { loading?: boolean; error?: string; retry?: () => void }) {
+export function Feedback({ loading, error, retry }: { loading?: boolean; error?: Failure; retry?: () => void }) {
   if (error)
     return (
       <div
         role="alert"
         className="flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800"
       >
-        <span className="min-w-0 break-words">{error}</span>
+        <ErrorText error={error} />
         {retry && (
           <Button variant="outline" size="sm" onClick={retry}>
             {t("重试")}
@@ -58,16 +74,18 @@ export function Editor({
   description,
   close,
   save,
+  submitted = false,
   children,
 }: {
   title: string;
   description?: string;
   close: () => void;
   save: () => Promise<void>;
+  submitted?: boolean;
   children: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<Failure>();
   return (
     <Dialog
       open
@@ -89,14 +107,14 @@ export function Editor({
           className="grid gap-4"
           onSubmit={async (event) => {
             event.preventDefault();
-            if (busy) return;
+            if (busy || submitted) return;
             setBusy(true);
-            setError("");
+            setError(undefined);
             try {
               await save();
               close();
             } catch (cause) {
-              setError(cause instanceof Error ? cause.message : t("操作失败"));
+              setError(failure(cause));
             } finally {
               setBusy(false);
             }
@@ -110,7 +128,7 @@ export function Editor({
             <Button variant="outline" disabled={busy} onClick={close}>
               {t("取消")}
             </Button>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy || submitted}>
               {busy ? t("处理中…") : t("确认")}
             </Button>
           </div>
@@ -120,7 +138,17 @@ export function Editor({
   );
 }
 /** Read-only details use escaped text and never render server data as HTML. */
-export function Details({ title, value, close }: { title: string; value: unknown; close: () => void }) {
+export function Details({
+  title,
+  value,
+  close,
+  error,
+}: {
+  error?: Failure;
+  title: string;
+  value: unknown;
+  close: () => void;
+}) {
   return (
     <Dialog
       open
@@ -133,6 +161,7 @@ export function Details({ title, value, close }: { title: string; value: unknown
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{t("当前接口返回的详情")}</DialogDescription>
         </DialogHeader>
+        <Feedback error={error} />
         <pre className="overflow-auto rounded-lg bg-muted p-4 text-xs leading-relaxed">
           {JSON.stringify(value, null, 2)}
         </pre>
@@ -147,7 +176,7 @@ export function Status({ value }: { value: string }) {
     <span
       className={`inline-flex rounded-full px-2 py-1 text-xs ${good ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}
     >
-      {value}
+      {stateLabel(value)}
     </span>
   );
 }

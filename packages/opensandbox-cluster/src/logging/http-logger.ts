@@ -1,4 +1,5 @@
 import { ElysiaCustomStatusResponse, StatusMap, ValidationError } from "elysia";
+import { isClusterCode, publicParams } from "../../error-contract";
 import { type BodyPreview, previewBody, previewValue } from "./body-preview";
 import { createLogger, requestAls } from "./logger";
 import { redactLogValue } from "./redact";
@@ -13,6 +14,7 @@ interface RequestState {
   startedAt: number;
   request: Record<string, unknown>;
   pending: Promise<void>;
+  restricted: boolean;
   response?: Promise<BodyPreview>;
 }
 interface ResponseContext {
@@ -56,15 +58,28 @@ export function createRequestLogging(secrets: readonly string[], sink: HttpLogSi
       requestAls.enterWith({ requestId: id });
       set.headers["X-Request-Id"] = id;
       const url = new URL(request.url);
+      // Never clone native streams or capture API inputs, arbitrary node bodies or FRP metadata.
+      const restricted =
+        url.pathname.startsWith("/api/") ||
+        url.pathname.startsWith("/skills/") ||
+        url.pathname.startsWith("/internal/frp/");
       const summary = {
         method: request.method,
-        path: url.pathname.replace(/(\/internal\/frp\/plugin\/)[^/]+/, "$1[REDACTED]"),
-        search: Object.fromEntries(url.searchParams),
+        path: url.pathname
+          .replace(/(\/internal\/frp\/plugin\/)[^/]+/, "$1[REDACTED]")
+          .replace(/(\/api\/v1\/(?:servers|sandboxes)\/[^/]+\/proxy)\/.*/, "$1/[REDACTED]"),
+        search: restricted ? undefined : Object.fromEntries(url.searchParams),
         mime: request.headers.get("content-type"),
       };
-      const state: RequestState = { id, startedAt: performance.now(), request: summary, pending: Promise.resolve() };
+      const state: RequestState = {
+        id,
+        startedAt: performance.now(),
+        request: summary,
+        restricted,
+        pending: Promise.resolve(),
+      };
       states.set(request, state);
-      state.pending = previewBody(request).then((preview) => {
+      state.pending = (restricted ? Promise.resolve({ omitted: "private" }) : previewBody(request)).then((preview) => {
         sink.info("HTTP request", clean({ requestId: id, request: { ...summary, ...preview } }));
       });
     },
@@ -72,7 +87,11 @@ export function createRequestLogging(secrets: readonly string[], sink: HttpLogSi
       const state = states.get(request);
       if (!state) return;
       const result = responseValue(value);
-      state.response = result instanceof Response ? previewBody(result) : Promise.resolve(previewValue(result));
+      state.response = state.restricted
+        ? Promise.resolve(safeResponse(result))
+        : result instanceof Response
+          ? previewBody(result)
+          : Promise.resolve(previewValue(result));
     },
     async finish({ request, responseValue: value, set, error }: ResponseContext): Promise<void> {
       const state = states.get(request);
@@ -90,13 +109,17 @@ export function createRequestLogging(secrets: readonly string[], sink: HttpLogSi
               : (setStatus ?? 200);
       await state.pending;
       const preview = await (state.response ??
-        (result instanceof Response ? previewBody(result) : previewValue(result)));
+        (state.restricted
+          ? safeResponse(result)
+          : result instanceof Response
+            ? previewBody(result)
+            : previewValue(result)));
       const failure = failures.get(request) ?? error;
       const fields = clean({
         requestId: state.id,
         request: state.request,
         response: { status, durationMs: elapsed, ...preview },
-        ...(failure ? { error: describeError(failure, secrets) } : {}),
+        ...(failure ? { error: state.restricted ? privateError(failure) : describeError(failure, secrets) } : {}),
       });
       if (status >= 400 || failure) sink.error("HTTP response", fields);
       else sink.info("HTTP response", fields);
@@ -104,4 +127,25 @@ export function createRequestLogging(secrets: readonly string[], sink: HttpLogSi
       failures.delete(request);
     },
   };
+}
+
+/** Keep known machine identifiers only. Native Response bodies are never inspected. */
+function safeResponse(value: unknown): BodyPreview {
+  if (value && typeof value === "object" && "error" in value) {
+    const error = value.error;
+    if (error && typeof error === "object" && "code" in error && isClusterCode(error.code)) {
+      const params =
+        "details" in error && error.details && typeof error.details === "object" && "params" in error.details
+          ? publicParams(error.code, error.details.params)
+          : undefined;
+      return { data: { code: error.code, params } };
+    }
+  }
+  return { omitted: "private" };
+}
+
+function privateError(value: unknown) {
+  if (value && typeof value === "object" && "code" in value && isClusterCode(value.code))
+    return { type: "request failed", code: value.code };
+  return { type: "request failed" };
 }

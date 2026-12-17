@@ -31,3 +31,20 @@ Cluster 是独立进程，使用自己的 Bun 锁文件和 SQLite。从此目录
 原生 HTTP 代理对 `text/event-stream` 响应取消服务器空闲超时，并在收到响应头后取消上游响应总时限，避免无事件时重复断连。收到响应头前仍受响应时限保护，普通 HTTP 保持原有响应时限和取消语义；事件流调用方断开会取消上游请求。
 
 Cluster 不拥有工作台、组织、成员、数据目录约定、业务清理状态或应用内置资源策略；这些由消费方持有，并通过上述通用能力实现。独立服务的测试也不使用消费方的目录或镜像约定。
+
+## 独立错误契约与运维端语言
+
+新增可见失败时先查 [error-contract.ts](error-contract.ts)。服务与 Web 各自构建此纯数据和校验入口，Dockerfile 的两个阶段都要复制它。复用已有大写下划线码，处理建议不同才增加码或按码登记的 reason。服务与客户端均通过 publicParams 逐字段投影。新字段均为可选，不改 SQLite，不将文本用于身份判断、重试或状态恢复。
+
+| 入口 | 公开信号与处理 | 回归用例 |
+| --- | --- | --- |
+| 池、节点、隧道、数量分配 | 保留 HTTP 状态及原有 error.code、error.message。通过 error.details.params.reason 区分配置、容量、占用与连接问题。隧道冲突仍为 409 和 INVALID_REQUEST。健康检查仍返回节点记录，lastErrorCode 根据观察状态产生，lastError 只保留安全摘要 | src/__tests__/business-errors.test.ts、tunnel-config-service.test.ts |
+| v2 创建、租期、回收及历史清理 | LEASE_LIMIT 的 limit 为池最大租期秒数。CREATE_FAILED 和 NODE_REQUEST_FAILED 可带 400–599 的 upstreamStatus。节点启动与拉取失败仅公开审核过的原因。202 和 uncertain 保留预留并对账，禁止重放。列表及详情的 failure_code 按当前状态和是否有失败记录生成。清理核对回执，重复清理返回 204 | managed-lifecycle.test.ts、native-create-rejection.test.ts、business-errors.test.ts |
+| v1 条件创建 | 保留 If-None-Match、If-Match 和 X-Cluster-Create-Rejected。服务端收到原生失败响应或转发异常并清理本次绑定后，拒绝头仅说明绑定已清理，节点残留仍需核对。浏览器丢失回执时不主动解绑或重发。已成功但未关联的创建按 attempt 元数据恢复 | sandbox-management.test.ts、count-recovery.test.ts、web/__tests__/client.test.ts |
+| HTTP 原生代理、WebSocket、FRP、下载 | 代理自有错误带 X-Cluster-Error: true，节点不能设置该头和创建拒绝头。透传原生响应字节、状态与流，保留 ETag。WebSocket 握手拒绝增加码，升级后保留帧与关闭码。FRP 保留 reject、reject_reason、unchange。TOML、gzip 和健康探针保持原格式 | node-admin-proxy.test.ts、http-stream-proxy.test.ts、websocket-proxy.test.ts、frp-plugin-service.test.ts、skill-downloads.test.ts |
+
+[Web 客户端](web/api/errors.ts) 只消费当前来源允许的信号。旧代理无来源标记时按节点失败展示，节点 401 不清除 Cluster 登录。缺参时使用完整摘要，未知码只保留审核过的原文。详情显示可用的 HTTP 状态、码和本次 X-Request-Id，历史记录不借用查询编号。API 与 FRP 日志省略正文和异常堆栈。禁止将异常、原生命令、凭据或环境变量写入诊断。
+
+[错误模板](web/errors.ts) 每个键同时维护中文和英文。普通中文文案使用 [t](web/i18n.ts)，英文维护在 [en-US.json](web/en-US.json)。浏览器首次按偏好顺序选择支持的语言，默认中文。登录页、顶栏和弹窗可独立切换，同源标签通过 opensandbox-cluster-language 同步。保存结构化错误，渲染时翻译，语言不得影响查询依赖、表单值或请求次数。
+
+在本目录运行 `bun install --frozen-lockfile`、`bun run precheck`。检查包含前后端类型、码表、双语模板、参数、旧响应及协议测试。另在装有 agent-browser 的环境执行 `NODE_ENV=test bun web/__tests__/errors.browser.mjs`，使用构建产物、回环服务、内存 SQLite 和模拟节点，验证桌面、手机、弹窗、跨标签、在途请求、错误编号、输入和筛选保留及防重复创建。真实部署、节点和控制层适配须分别验收。

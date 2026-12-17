@@ -11,7 +11,7 @@ test("browser connection loss does not independently release a count allocation"
       calls.push(`${init?.method ?? "GET"} ${path}`);
       if (String(path).endsWith("/allocate")) {
         expect(new Headers(init?.headers).get("if-none-match")).toBe("*");
-        return Response.json({ proxy_url: "/api/v1/sandboxes/job/proxy" });
+        return Response.json({ proxy_url: "/api/v1/sandboxes/job/proxy", allocation_etag: "snapshot" });
       }
       throw new Error("network unavailable");
     },
@@ -71,7 +71,7 @@ test("handles raw responses and clears authentication on 401", async () => {
     },
   );
   expect(await client.request("/empty", { method: "DELETE" })).toBeUndefined();
-  await expect(client.request("/no")).rejects.toThrow("invalid");
+  await expect(client.request("/no")).rejects.toMatchObject({ code: "UNAUTHORIZED", status: 401 });
   expect(loggedOut).toBe(true);
 });
 // OpenSandbox 的暂停和恢复可能以 200 空响应表示成功，不能强行解析 JSON。
@@ -84,7 +84,7 @@ test("accepts empty 200 pause and resume responses", async () => {
   expect(await client.request("/pause", { method: "POST" })).toBeUndefined();
   expect(await client.request("/resume", { method: "POST" })).toBeUndefined();
 });
-// 节点返回的镜像拉取错误应直接显示原因，而不是只显示 HTTP 500。
+// 节点的镜像拉取错误只保留可翻译的原因，不复述原生错误文本。
 test("surfaces native structured creation errors", async () => {
   const client = new ClusterClient(
     () => "test",
@@ -92,7 +92,11 @@ test("surfaces native structured creation errors", async () => {
     async () =>
       Response.json({ code: "DOCKER::SANDBOX_IMAGE_PULL_FAILED", message: "image does not exist" }, { status: 500 }),
   );
-  await expect(client.request("/create", { method: "POST" })).rejects.toThrow("image does not exist");
+  await expect(client.request("/api/v1/sandboxes/job/proxy/v1/sandboxes", { method: "POST" })).rejects.toMatchObject({
+    code: "CREATE_FAILED",
+    params: { reason: "IMAGE_PULL" },
+    message: "HTTP 500",
+  });
 });
 // 数量分配明确拒绝时没有发送创建，修正池或 ID 后仍应允许重试。
 test("allocation rejection allows the count form to retry", async () => {

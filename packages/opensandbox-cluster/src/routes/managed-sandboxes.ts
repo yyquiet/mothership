@@ -1,4 +1,5 @@
 import { Elysia, t } from "elysia";
+import { problemBody } from "../../error-contract";
 import {
   managedErrorResponses,
   managedHeaders,
@@ -21,19 +22,24 @@ export function createManagedRoutes(
     .onBeforeHandle(({ request, set }) => {
       if (!isValidClusterApiKey(request, config)) {
         set.status = 401;
-        return { error: { code: "UNAUTHORIZED", message: "invalid cluster service credentials" } };
+        return problemBody("UNAUTHORIZED", "invalid cluster service credentials");
       }
     })
     .onError(({ error, code, set }) => {
-      const known = error instanceof LifecycleError;
-      const invalid = code === "VALIDATION" || error instanceof SandboxVolumeRewriteError;
-      set.status = known ? error.status : invalid ? 400 : 500;
-      return {
-        error: {
-          code: known ? error.code : invalid ? "INVALID_REQUEST" : "INTERNAL_ERROR",
-          message: known ? error.message : invalid ? "invalid request" : "internal Cluster error",
-        },
-      };
+      if (error instanceof LifecycleError) {
+        set.status = error.status;
+        return problemBody(error.code, error.message, error.params);
+      }
+      if (code === "VALIDATION" || code === "PARSE") {
+        set.status = 400;
+        return problemBody("INVALID_REQUEST", "invalid request");
+      }
+      if (error instanceof SandboxVolumeRewriteError) {
+        set.status = 400;
+        return problemBody("INVALID_REQUEST", "invalid workspace volume", { reason: "INVALID_VOLUME" });
+      }
+      set.status = 500;
+      return problemBody("INTERNAL_ERROR", "internal Cluster error");
     })
     .post(
       "/api/v2/pools/:poolId/sandboxes",
@@ -95,7 +101,7 @@ export function createManagedRoutes(
       "/api/v2/sandboxes/:sandboxId",
       ({ params }) => {
         const row = lifecycle.find(params.sandboxId);
-        if (!row) throw new LifecycleError("NOT_FOUND", 404, "allocation not found");
+        if (!row) throw new LifecycleError("NOT_FOUND", 404, "allocation not found", { reason: "ALLOCATION_MISSING" });
         return row;
       },
       {
@@ -182,5 +188,5 @@ export function createManagedRoutes(
 /** Lifecycle-history mutations are reserved for non-browser service callers. */
 function requireServiceRequest(request: Request) {
   if (request.headers.has("origin") || [...request.headers.keys()].some((name) => name.startsWith("sec-fetch-")))
-    throw new LifecycleError("FORBIDDEN", 403, "service request required");
+    throw new LifecycleError("FORBIDDEN", 403, "service request required", { reason: "SERVICE_ONLY" });
 }

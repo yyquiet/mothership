@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import type { ClusterCode, ErrorParams } from "../../error-contract";
 import type { ClusterDatabase } from "../db/client";
 import { opensandboxServer, type SandboxBinding, sandboxBinding, sandboxPool } from "../db/schema";
 import { BindingRepository } from "../repositories/binding-repository";
@@ -8,9 +9,10 @@ import { ServerTargetResolver } from "./server-target-resolver";
 /** Domain errors carry the independent Cluster HTTP contract. */
 export class LifecycleError extends Error {
   constructor(
-    readonly code: string,
+    readonly code: ClusterCode,
     readonly status: number,
     message: string,
+    readonly params?: ErrorParams,
   ) {
     super(message);
   }
@@ -66,8 +68,9 @@ export function reserve(
     return existing;
   }
   const pool = db.select().from(sandboxPool).where(eq(sandboxPool.id, poolId)).get();
-  if (!pool) throw new LifecycleError("NOT_FOUND", 404, "pool not found");
-  if (pool.status !== "active") throw new LifecycleError("INVALID_REQUEST", 400, "active pool required");
+  if (!pool) throw new LifecycleError("NOT_FOUND", 404, "pool not found", { reason: "POOL_MISSING" });
+  if (pool.status !== "active")
+    throw new LifecycleError("INVALID_REQUEST", 400, "active pool required", { reason: "POOL_INACTIVE" });
   const seconds = lease ?? pool.defaultLeaseSeconds;
   if (
     seconds === null ||
@@ -76,7 +79,14 @@ export function reserve(
     (pool.maxLeaseSeconds !== null && seconds > pool.maxLeaseSeconds) ||
     Date.now() + seconds * 1000 > 8640000000000000
   )
-    throw new LifecycleError("INVALID_REQUEST", 400, "invalid lease_seconds");
+    throw new LifecycleError(
+      "INVALID_REQUEST",
+      400,
+      "invalid lease_seconds",
+      pool.maxLeaseSeconds !== null && seconds !== null && seconds > pool.maxLeaseSeconds
+        ? { reason: "LEASE_LIMIT", limit: pool.maxLeaseSeconds }
+        : { reason: "LEASE_INVALID" },
+    );
   const resolver = new ServerTargetResolver(db, config);
   const nodes = db
     .select()
@@ -112,7 +122,10 @@ export function reserve(
     })
     .sort((a, b) => a.score - b.score || a.server.id.localeCompare(b.server.id));
   const server = nodes[0]?.server;
-  if (!server) throw new LifecycleError("NO_CAPACITY", 409, "no node has sufficient resources");
+  if (!server)
+    throw new LifecycleError("NO_CAPACITY", 409, "no node has sufficient resources", {
+      reason: pool.schedulingMode === "count" ? "NO_SLOT" : "NO_RESOURCES",
+    });
   const now = Date.now();
   return db
     .insert(sandboxBinding)

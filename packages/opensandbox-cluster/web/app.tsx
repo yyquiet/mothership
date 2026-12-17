@@ -1,12 +1,16 @@
 import { Link, useSearch } from "@tanstack/react-router";
 import { Boxes, Layers3, LogOut, Server as ServerIcon, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { healthDiagnostic } from "../error-contract";
 import { PoolEditor, ServerEditor } from "./admin-editors";
 import { ClusterClient } from "./api/client";
+import { type Failure, failure, LocalError } from "./api/errors";
 import type { Pool, Server } from "./api/types";
 import { Button, Details, Feedback, Field, Status } from "./components";
+import { describe, serverFailure } from "./errors";
 import { PoolManual, ServerManual } from "./help";
-import { t } from "./i18n";
+import { t, useLanguage } from "./i18n";
+import { LanguageSwitch } from "./language";
 import { NodeReconciliation } from "./node-reconciliation";
 import { Sandboxes } from "./sandboxes";
 import { clearSession, readSession, saveSession } from "./session";
@@ -14,40 +18,57 @@ import { useData } from "./use-data";
 
 /** Restore the verified browser session without extending its one-day lifetime. */
 export function App() {
+  useLanguage();
+  const [expired, setExpired] = useState(false);
   const [session, setSession] = useState(() => readSession(localStorage));
   const logout = useCallback(() => {
     clearSession(localStorage);
     setSession(undefined);
   }, []);
+  const expire = useCallback(() => {
+    setExpired(true);
+    logout();
+  }, [logout]);
   useEffect(() => {
     if (!session) return;
-    const timer = setTimeout(logout, Math.max(0, session.expiresAt - Date.now()));
+    const timer = setTimeout(expire, Math.max(0, session.expiresAt - Date.now()));
     return () => clearTimeout(timer);
-  }, [session, logout]);
+  }, [session, expire]);
   const client = useMemo(
     () =>
       new ClusterClient(() => {
         if (!session || session.expiresAt <= Date.now()) {
-          logout();
-          throw new Error(t("登录已过期，请重新输入密钥"));
+          expire();
+          throw new LocalError("SESSION_EXPIRED");
         }
         return session.key;
-      }, logout),
-    [session, logout],
+      }, expire),
+    [session, expire],
   );
   return session ? (
     <Console client={client} logout={logout} />
   ) : (
-    <Login login={(key) => setSession(saveSession(localStorage, key))} />
+    <Login
+      expired={expired}
+      login={(key) => {
+        setExpired(false);
+        setSession(saveSession(localStorage, key));
+      }}
+    />
   );
 }
-function Login({ login }: { login: (key: string) => void }) {
+function Login({ login, expired }: { expired: boolean; login: (key: string) => void }) {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<Failure | undefined>(() =>
+    expired ? new LocalError("SESSION_EXPIRED") : undefined,
+  );
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-50 px-5">
       <div className="w-full max-w-sm rounded-2xl border bg-white p-8 shadow-sm">
+        <div className="float-right">
+          <LanguageSwitch />
+        </div>
         <div className="mb-6 flex size-11 items-center justify-center rounded-xl bg-slate-900 text-white">
           <Boxes aria-hidden size={24} />
         </div>
@@ -59,7 +80,7 @@ function Login({ login }: { login: (key: string) => void }) {
             event.preventDefault();
             if (busy) return;
             setBusy(true);
-            setError("");
+            setError(undefined);
             const candidate = key.trim();
             try {
               await new ClusterClient(
@@ -68,7 +89,7 @@ function Login({ login }: { login: (key: string) => void }) {
               ).request("/api/v1/pools");
               login(candidate);
             } catch (cause) {
-              setError(cause instanceof Error ? cause.message : t("登录失败"));
+              setError(failure(cause));
             } finally {
               setBusy(false);
             }
@@ -105,20 +126,20 @@ function Console({ client, logout }: { client: ClusterClient; logout: () => void
   const [editor, setEditor] = useState<{ kind: "pool"; item?: Pool } | { kind: "server"; item?: Server }>();
   const [details, setDetails] = useState<unknown>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<Failure>();
   const [message, setMessage] = useState("");
   const refresh = () => setVersion((v) => v + 1);
-  const action = async (operation: () => Promise<unknown>, success = t("操作完成")) => {
+  const action = async (operation: () => Promise<unknown>, success = "操作完成") => {
     if (busy) return;
     setBusy(true);
-    setError("");
+    setError(undefined);
     setMessage("");
     try {
       await operation();
       setMessage(success);
       refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("操作失败"));
+      setError(failure(cause));
     } finally {
       setBusy(false);
     }
@@ -128,7 +149,7 @@ function Console({ client, logout }: { client: ClusterClient; logout: () => void
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="border-b bg-white">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-5">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-5 py-5">
           <div className="flex items-center gap-3">
             <span className="flex size-9 items-center justify-center rounded-lg bg-slate-900 text-white">
               <Boxes size={21} aria-hidden />
@@ -138,14 +159,21 @@ function Console({ client, logout }: { client: ClusterClient; logout: () => void
               <p className="text-xs text-muted-foreground">{t("集群管理")}</p>
             </div>
           </div>
-          <Button variant="ghost" onClick={logout}>
-            <LogOut size={16} aria-hidden />
-            {t("退出")}
-          </Button>
+          <div className="flex items-center gap-2">
+            <LanguageSwitch />
+            <Button variant="ghost" onClick={logout}>
+              <LogOut size={16} aria-hidden />
+              {t("退出")}
+            </Button>
+          </div>
         </div>
       </header>
-      <main className="mx-auto grid max-w-7xl gap-6 px-5 py-7">
-        <div role="tablist" aria-label={t("管理资源")} className="flex w-fit gap-1 rounded-xl border bg-white p-1">
+      <main className="mx-auto grid grid-cols-1 max-w-7xl gap-6 px-5 py-7">
+        <div
+          role="tablist"
+          aria-label={t("管理资源")}
+          className="flex w-fit max-w-full flex-wrap gap-1 rounded-xl border bg-white p-1"
+        >
           {(["pools", "servers", "sandboxes"] as const).map((value) => {
             const Icon = icons[value];
             return (
@@ -159,7 +187,7 @@ function Console({ client, logout }: { client: ClusterClient; logout: () => void
                 variant={tab === value ? "default" : "ghost"}
                 onClick={() => {
                   refresh();
-                  setError("");
+                  setError(undefined);
                   setMessage("");
                 }}
               >
@@ -171,11 +199,11 @@ function Console({ client, logout }: { client: ClusterClient; logout: () => void
             );
           })}
         </div>
-        <div role="tabpanel" id="resource-panel" aria-labelledby={`tab-${tab}`} className="grid gap-5">
+        <div role="tabpanel" id="resource-panel" aria-labelledby={`tab-${tab}`} className="grid grid-cols-1 gap-5">
           <Feedback error={error} />
           {message && (
             <p role="status" className="text-sm text-emerald-700">
-              {message}
+              {t(message)}
             </p>
           )}
           {tab === "sandboxes" ? (
@@ -323,11 +351,22 @@ function Console({ client, logout }: { client: ClusterClient; logout: () => void
                               <div className="flex flex-wrap gap-1">
                                 <Status value={server.status} />
                                 <Status value={server.healthStatus} />
+                                {serverFailure(server) && (
+                                  <span className="min-w-36 text-xs text-red-700">
+                                    {describe(serverFailure(server)!)}
+                                  </span>
+                                )}
                               </div>
                             </td>
                             <td className="px-4 py-3">
                               <div className="flex min-w-56 flex-wrap gap-1">
-                                <Button variant="ghost" size="sm" onClick={() => setDetails(server)}>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() =>
+                                    setDetails({ ...server, lastError: healthDiagnostic(server.lastError) })
+                                  }
+                                >
                                   {t("详情")}
                                 </Button>
                                 <Button variant="ghost" size="sm" onClick={() => setReconciliation(server)}>
@@ -365,11 +404,14 @@ function Console({ client, logout }: { client: ClusterClient; logout: () => void
                                   size="sm"
                                   disabled={busy}
                                   onClick={() =>
-                                    action(() =>
-                                      client.request(`/api/v1/servers/${encodeURIComponent(server.id)}/health-check`, {
-                                        method: "POST",
-                                      }),
-                                    )
+                                    action(async () => {
+                                      const result = await client.checkHealth(server.id);
+                                      const problem = serverFailure(result);
+                                      if (problem) {
+                                        refresh();
+                                        throw new LocalError(problem.code, result.trace);
+                                      }
+                                    })
                                   }
                                 >
                                   {t("健康检查")}

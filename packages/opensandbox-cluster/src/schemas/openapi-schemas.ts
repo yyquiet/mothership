@@ -50,7 +50,29 @@ export const clusterOpenApiSchemas: Schema = {
   Error: {
     type: "object",
     required: ["error"],
-    properties: { error: { type: "object", required: ["code", "message"], properties: { code: text, message: text } } },
+    properties: {
+      error: {
+        type: "object",
+        required: ["code", "message"],
+        properties: {
+          code: text,
+          message: text,
+          details: {
+            type: "object",
+            properties: {
+              params: {
+                type: "object",
+                properties: {
+                  reason: text,
+                  limit: { type: "integer", minimum: 60 },
+                  upstreamStatus: { type: "integer", minimum: 400, maximum: 599 },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
   },
   PoolInput: { type: "object", required: ["id", "name"], properties: poolInput },
   PoolUpdate: { type: "object", properties: poolUpdate },
@@ -83,6 +105,7 @@ export const clusterOpenApiSchemas: Schema = {
       healthStatus: text,
       lastHealthAt: nullableNumber,
       lastError: nullableText,
+      lastErrorCode: text,
       maxSandboxes: nullableNumber,
       cpuCapacity: nullableNumber,
       memoryCapacityMb: nullableNumber,
@@ -106,6 +129,7 @@ export const clusterOpenApiSchemas: Schema = {
       proxy_url: text,
       allocation_mode: text,
       allocation_etag: text,
+      failure_code: text,
       provider_sandbox_id: nullableText,
       state: text,
       expires_at: nullableNumber,

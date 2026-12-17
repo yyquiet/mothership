@@ -1,5 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { and, eq, inArray, isNull } from "drizzle-orm";
+import type { Reason } from "../../error-contract";
+import { failureFields } from "../../error-contract";
 import type { ClusterDatabase } from "../db/client";
 import { opensandboxServer, opensandboxTunnelConnection, sandboxBinding, sandboxPool } from "../db/schema";
 import { BindingRepository } from "../repositories/binding-repository";
@@ -12,6 +14,12 @@ import { SchedulerLock } from "./scheduler-lock";
 
 export class AllocationError extends Error {
   readonly code = "NO_CAPACITY";
+  constructor(
+    message: string,
+    readonly reason: Reason,
+  ) {
+    super(message);
+  }
 }
 
 export class AllocationService {
@@ -31,7 +39,7 @@ export class AllocationService {
   /** Read node budgets and retained nonterminal reservations. */
   serverResources(id: string) {
     const server = this.db.select().from(opensandboxServer).where(eq(opensandboxServer.id, id)).get();
-    if (!server) throw new LifecycleError("NOT_FOUND", 404, "server not found");
+    if (!server) throw new LifecycleError("NOT_FOUND", 404, "server not found", { reason: "SERVER_MISSING" });
     const budget = capacity(server),
       used = allocated(this.db, id);
     return {
@@ -57,7 +65,7 @@ export class AllocationService {
   /** Aggregate per-node views without using pool totals for admission. */
   poolResources(poolId: string) {
     if (!this.db.select().from(sandboxPool).where(eq(sandboxPool.id, poolId)).get())
-      throw new LifecycleError("NOT_FOUND", 404, "pool not found");
+      throw new LifecycleError("NOT_FOUND", 404, "pool not found", { reason: "POOL_MISSING" });
     return {
       pool_id: poolId,
       servers: this.db
@@ -73,14 +81,16 @@ export class AllocationService {
       const existing = this.bindings.findBySandboxId(sandboxId);
       if (existing) {
         if (requireNew) throw new LifecycleError("ALLOCATION_EXISTS", 409, "sandbox allocation already exists");
-        if (existing.poolId !== poolId) throw new AllocationError("sandbox is already allocated in another pool");
+        if (existing.poolId !== poolId)
+          throw new AllocationError("sandbox is already allocated in another pool", "OTHER_POOL");
         return this.response(existing.sandboxId, existing.poolId, existing.serverId);
       }
 
       const pool = this.db.select().from(sandboxPool).where(eq(sandboxPool.id, poolId)).get();
-      if (!pool) throw new Error("pool not found");
-      if (pool.status !== "active") throw new AllocationError("pool is not active");
-      if (pool.schedulingMode !== "count") throw new AllocationError("resource pools require v2 managed create");
+      if (!pool) throw new LifecycleError("NOT_FOUND", 404, "pool not found", { reason: "POOL_MISSING" });
+      if (pool.status !== "active") throw new AllocationError("pool is not active", "POOL_INACTIVE");
+      if (pool.schedulingMode !== "count")
+        throw new AllocationError("resource pools require v2 managed create", "RESOURCE_POOL");
       const connections = new Map(
         this.db
           .select()
@@ -112,7 +122,7 @@ export class AllocationService {
         );
 
       const selected = servers[0]?.server;
-      if (!selected) throw new AllocationError("pool has no available OpenSandbox Server");
+      if (!selected) throw new AllocationError("pool has no available OpenSandbox Server", "NO_SLOT");
       const binding = this.bindings.insert({
         sandboxId,
         poolId,
@@ -204,6 +214,7 @@ export class AllocationService {
           allocation_mode: binding.allocationMode,
           allocation_etag: this.etag(binding),
           provider_sandbox_id: binding.providerSandboxId,
+          ...failureFields(binding.state, !!binding.lastError),
           state: binding.state,
           expires_at: binding.expiresAt,
         }
@@ -216,7 +227,7 @@ export class AllocationService {
         const current = this.bindings.findBySandboxId(sandboxId);
         if (!current || isManaged(current) || this.etag(current) !== expectedEtag)
           throw new LifecycleError("ALLOCATION_CHANGED", 409, "allocation changed; refresh before releasing");
-        return this.bindings.deleteBySandboxId(sandboxId);
+        return this.deleteCountBinding(sandboxId);
       });
     }
     const binding = this.binding(sandboxId);
@@ -224,7 +235,12 @@ export class AllocationService {
       if (!this.lifecycle) throw new Error("lifecycle unavailable");
       return this.lifecycle.release(sandboxId);
     }
-    return this.lock.run(() => this.bindings.deleteBySandboxId(sandboxId));
+    return this.lock.run(() => this.deleteCountBinding(sandboxId));
+  }
+
+  private deleteCountBinding(id: string) {
+    const row = this.bindings.deleteBySandboxId(id);
+    return row?.lastError ? { ...row, lastError: "native count association unresolved" } : row;
   }
 
   private etag(binding: typeof sandboxBinding.$inferSelect) {

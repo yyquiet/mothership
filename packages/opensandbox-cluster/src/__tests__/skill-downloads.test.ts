@@ -40,3 +40,10 @@ test("rejects unknown skills and traversal requests", async () => {
     expect((await app.handle(new Request(`http://cluster/skills/${name}/download`))).status).toBe(404);
   }
 });
+test("archive assembly failures do not expose local paths or send a partial download", async () => {
+  const app = createSkillDownloadRoutes("/missing/private-marker");
+  const response = await app.handle(new Request("http://cluster/skills/deploy-opensandbox-node/download"));
+  expect(response.status).toBe(500);
+  expect(response.headers.has("content-disposition")).toBeFalse();
+  expect(await response.json()).toEqual({ error: { code: "INTERNAL_ERROR", message: "skill archive unavailable" } });
+});

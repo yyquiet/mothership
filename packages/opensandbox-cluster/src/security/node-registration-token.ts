@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { RequestError } from "../services/request-error";
 
 const TOKEN_VERSION = "osn1";
 
@@ -8,9 +9,12 @@ export interface GeneratedNodeToken {
   prefix: string;
 }
 
+export function validateRegistrationId(serverId: string) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(serverId)) throw new RequestError("invalid server id", "SERVER_ID");
+}
 /** Creates a scoped token whose server id is recoverable without storing plaintext metadata. */
 export function createNodeRegistrationToken(serverId: string): GeneratedNodeToken {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(serverId)) throw new Error("invalid server id");
+  validateRegistrationId(serverId);
   const secretBytes = new Uint8Array(32);
   crypto.getRandomValues(secretBytes);
   const value = `${TOKEN_VERSION}.${encode(serverId)}.${Buffer.from(secretBytes).toString("base64url")}`;

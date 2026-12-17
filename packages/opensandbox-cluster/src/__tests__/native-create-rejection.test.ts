@@ -11,11 +11,15 @@ const startFailure = (message = cpuRejection) =>
   Response.json({ code: "DOCKER::SANDBOX_START_FAILED", message }, { status: 500 });
 
 // 错误文案只用于诊断。
-test("extracts structured native diagnostics", async () => {
-  expect(await nativeCreateError(startFailure())).toMatchObject({ message: expect.stringContaining("Range of CPUs") });
+test("keeps only the reviewed native reason and status", async () => {
+  expect(await nativeCreateError(startFailure())).toMatchObject({
+    message: "sandbox start failed",
+    reason: "START_FAILED",
+    definitive: true,
+  });
   expect(
     await nativeCreateError(Response.json({ detail: { code: "UNKNOWN", message: "new failure" } }, { status: 503 })),
-  ).toMatchObject({ message: "new failure" });
+  ).toMatchObject({ message: "native create HTTP 503", definitive: false });
 });
 
 // 管理创建遇到任何节点错误均清理绑定，原生代理调用仍保留由调用方释放的绑定。

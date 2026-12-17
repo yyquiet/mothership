@@ -46,7 +46,7 @@ function fixture() {
       <>
         {result.loading && <p>loading</p>}
         {result.data && <button>{result.data.id}</button>}
-        {result.error && <p role="alert">{result.error}</p>}
+        {result.error && <p role="alert">{result.error.message}</p>}
       </>
     );
   }
@@ -174,7 +174,7 @@ function allocation(id: string): Allocation {
     state: "active",
     provider_sandbox_id: id,
     expires_at: null,
-    proxy_url: `/proxy/${id}`,
+    proxy_url: `/api/v1/sandboxes/${id}/proxy`,
     resources: null,
     created_at: 0,
   };
@@ -195,7 +195,7 @@ function statusFixture() {
       <>
         {items.map((item) => (
           <button key={item.sandbox_id}>
-            {item.sandbox_id}:{status(item).state}:{status(item).error}
+            {item.sandbox_id}:{status(item).state}:{status(item).error?.message}
           </button>
         ))}
       </>
@@ -246,7 +246,7 @@ test("native state refresh preserves content and recovers from query failure", a
     expect(f.container.textContent).toContain("Running");
     await f.respond(1, Response.json({ error: { message: "offline" } }, { status: 503 }));
     expect(f.container.querySelector("button")).toBe(row);
-    expect(f.container.textContent).toContain("Running:offline");
+    expect(f.container.textContent).toContain("Running:HTTP 503");
     await f.render([allocation("a")], 2);
     await f.respond(2, Response.json({ status: { state: "Paused" } }));
     expect(f.container.textContent).toContain("Paused");

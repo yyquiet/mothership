@@ -1,6 +1,7 @@
 import { Elysia } from "elysia";
+import { problemBody } from "../../error-contract";
 import { isValidClusterApiKey } from "../security/api-auth";
-import { ConflictError } from "../services/pool-service";
+import { adminFailure } from "../services/request-error";
 import type { TunnelConfigService } from "../services/tunnel-config-service";
 import type { ClusterConfig } from "../types";
 
@@ -9,14 +10,10 @@ export function createTunnelRoutes(config: ClusterConfig, tunnels: TunnelConfigS
     .onBeforeHandle(({ request, set }) => {
       if (!isValidClusterApiKey(request, config)) {
         set.status = 401;
-        return { error: { code: "UNAUTHORIZED", message: "invalid cluster service credentials" } };
+        return problemBody("UNAUTHORIZED", "invalid cluster service credentials");
       }
     })
-    .onError(({ error, set }) => {
-      if (error instanceof ConflictError) set.status = 409;
-      else set.status = error instanceof Error && error.message.includes("not found") ? 404 : 400;
-      return { error: { code: "INVALID_REQUEST", message: error instanceof Error ? error.message : "request failed" } };
-    })
+    .onError(({ error, set }) => adminFailure(error, set, true))
     .put("/servers/:serverId/tunnel", ({ params }) => tunnels.prepare(params.serverId))
     .get("/servers/:serverId/tunnel/frpc.toml", async ({ params, set }) => {
       const result = await tunnels.downloadFrpcToml(params.serverId);

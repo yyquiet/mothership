@@ -21,6 +21,7 @@ export interface Server {
   status: string;
   healthStatus: string;
   lastError: string | null;
+  lastErrorCode?: string;
   maxSandboxes: number | null;
   currentSandboxes: number;
   cpuCapacity: number | null;
@@ -44,6 +45,7 @@ export interface Allocation {
   allocation_mode: "count" | "resources";
   allocation_etag: string;
   state: string;
+  failure_code?: string;
   provider_sandbox_id: string | null;
   expires_at: number | null;
   proxy_url: string;
