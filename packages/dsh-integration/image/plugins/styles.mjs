@@ -72,6 +72,7 @@ export const marketStyles = `
 .ms-plugin-market .mp-foot>small { margin-inline-end:auto; }
 /* A definite width lets narrow cards keep usable controls without the minimum height widening the grid. */
 .ms-plugin-market .mp-catalog-card { width:100%; aspect-ratio:5/3; min-width:0; min-height:260px; display:flex; flex-direction:column; padding:20px; overflow:hidden; }
+.ms-plugin-market .mp-catalog-card:has(.mp-foot [role="status"]) { aspect-ratio:auto; }
 .ms-plugin-market .mp-catalog-card .mp-heading { flex:none; flex-wrap:nowrap; gap:12px; }
 .ms-plugin-market .mp-catalog-card .mp-heading>div { flex:1; }
 .ms-plugin-market .mp-catalog-card .mp-icon { width:44px; height:44px; }

@@ -1,4 +1,5 @@
 import { policyForReply, policyRequests } from "./plugin-policy.mjs";
+import { isPluginUpgrade } from "@mothership/plugins/version";
 import { randomUUID } from "node:crypto";
 import { archiveLimit, validDigest, validId } from "./plugin-ledger.mjs";
 
@@ -103,6 +104,17 @@ function holdDisabled(row, previousPolicy) {
 
 function archives(row) {
   return [row?.active, row?.target, row?.previous].filter(Boolean);
+}
+
+// The first checkpoint predates the download. Read the same saved intent as resume, never infer it from inventory.
+function pendingInstallAction(row) {
+  if (row.recovering || row.phase === "waiting-restart" || row.observed === "restart-required") return;
+  try {
+    const [mode] = JSON.parse(row.signature);
+    if (mode === "install") return row.previous ? "update" : "install";
+  } catch {
+    // An unreadable intent must not hide the other observations or offer a new install.
+  }
 }
 
 function output(row) {
@@ -211,6 +223,14 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     if (!(await sourceMatches(pkg, bundle))) return false;
     if (!bundle.identity) fail("outcome-unknown");
     return bundle.identity === (await fingerprint(pkg.name));
+  }
+  /** The browser can confirm a changed link, never supply the fingerprint or select a different archive. */
+  async function confirmedLink(pkg, bundle, token) {
+    if (!bundle?.identity || !(await sourceMatches(pkg, bundle)) || (await nativeIdentity(pkg)) !== token)
+      fail("local-changed");
+    const instance = nativeInstances.get(pkg.name);
+    if (instance?.token !== token) fail("local-changed");
+    return instance.identity;
   }
   async function scope() {
     const { workspaceId, instanceId } = await readRuntime(() => runtime.context());
@@ -327,17 +347,18 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     if (row.active?.versionId === bundle.versionId) row.policy = "allowed";
     return exact.definition;
   }
+  /** Ownership is independent of whether the installed code currently runs. */
   async function observe(row, pkg) {
     if (!(await owned(pkg, row.active))) {
       row.observed = pkg ? "unknown" : "missing";
       row.running = false;
-      return;
+      return false;
     }
     row.running = live(pkg);
-    if (row.observed === "restart-required" && row.process === bootId) return;
+    if (row.observed === "restart-required" && row.process === bootId) return true;
     if (pkg.error || pkg.rows?.some((row) => row.fiberPhase === "failed")) {
       row.observed = "failed";
-      return;
+      return true;
     }
     row.observed = pkg.enabled
       ? row.running || (!pkg.rows?.length && row.appliedArchive === row.active.archiveId)
@@ -346,6 +367,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       : row.running
         ? "unknown"
         : "disabled";
+    return true;
   }
   async function change(row, phase, invoke, policySync = false) {
     // Background enforcement has its own checkpoint and must preserve a member's resumable operation.
@@ -537,6 +559,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
     if (
       !validId(input?.operationId) ||
       !validId(input?.resourceId) ||
+      (mode === "install" && input.reconfirmIdentity !== undefined && !validId(input.reconfirmIdentity)) ||
       (mode === "toggle" &&
         input.enableEpoch !== undefined &&
         (!input.enabled || !validEnableEpoch(input.enableEpoch))) ||
@@ -556,17 +579,20 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
         fail("stale-operation");
       if (mode === "resume") {
         if (!previousOp) fail("reconcile-required");
-        const [savedMode, versionId, value] = JSON.parse(row.signature);
+        const [savedMode, versionId, value, reconfirmIdentity] = JSON.parse(row.signature);
         // The original durable signature supplies the only target. A terminal failure requires a fresh decision.
         if (row.phase === "failed" && row.reason !== "runtime-unavailable") fail("reconcile-required");
         mode = savedMode;
         input = {
           ...input,
           versionId,
-          ...(mode === "install" ? { sha256: value } : { enabled: value, enableEpoch: row.operationEnableEpoch }),
+          ...(mode === "install" ? { sha256: value, reconfirmIdentity } : { enabled: value, enableEpoch: row.operationEnableEpoch }),
         };
       }
-      const signature = JSON.stringify([mode, input.versionId, mode === "install" ? input.sha256 : input.enabled]);
+      const reconfirm = mode === "install" && input.reconfirmIdentity;
+      const intent = [mode, input.versionId, mode === "install" ? input.sha256 : input.enabled];
+      if (reconfirm) intent.push(reconfirm);
+      const signature = JSON.stringify(intent);
       if (previousOp && row.signature !== signature) fail("operation-conflict");
       if (mode === "install" && previousOp && row.phase === "failed" && terminalInstall(row)) {
         acknowledge(row);
@@ -622,7 +648,8 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           if (row.signature !== signature) fail("reconcile-required");
         }
         const pkg = row.active && (await getPackage(row.active.packageName));
-        if (pkg && !(await owned(pkg, row.active))) fail("personal-conflict");
+        if (reconfirm) await confirmedLink(pkg, row.active, reconfirm);
+        else if (pkg && !(await owned(pkg, row.active))) fail("personal-conflict");
         if (
           pkg &&
           ["done", "restored"].includes(row.phase) &&
@@ -650,7 +677,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
       if (row.recovering) return await recover(row, complete);
       let displaced = false;
       try {
-        if (interrupted) displaced = await replacementDisplacedOld(row);
+        if (interrupted && (!reconfirm || row.replacing)) displaced = await replacementDisplacedOld(row);
         if (mode === "toggle") {
           if (row.active?.versionId !== input.versionId) fail("not-managed");
           if (input.enabled && row.manualEnableRequired) await authorize(row, row.active);
@@ -667,7 +694,13 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
         if (!namePattern.test(definition.packageName) || typeof definition.packageVersion !== "string")
           fail("version-unavailable");
         const pkg = await getPackage(definition.packageName);
-        if (pkg && !(await owned(pkg, row.active)) && !(await owned(pkg, row.target))) fail("personal-conflict");
+        // A relinked enterprise archive is eligible only for an explicitly confirmed upgrade.
+        // Leave the old ownership untouched until both archives and the current grant have been checked.
+        const relink = reconfirm && !row.replacing;
+        if (relink) {
+          await confirmedLink(pkg, row.previous, reconfirm);
+          if (!isPluginUpgrade(pkg.version, definition.packageVersion)) fail("local-changed");
+        } else if (pkg && !(await owned(pkg, row.active)) && !(await owned(pkg, row.target))) fail("personal-conflict");
         if (row.active?.versionId === input.versionId && (await owned(pkg, row.active)) && !row.target) {
           await observe(row, pkg);
           return await complete(row, "done");
@@ -684,10 +717,16 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           };
           await save(row, "prepared");
         }
-        if (row.previous && pkg && (await owned(pkg, row.previous)) && !(await owned(pkg, row.target))) {
+        if (row.previous && pkg && (relink || await owned(pkg, row.previous)) && !(await owned(pkg, row.target))) {
           await ledger.verify(row.previous);
           await ledger.verify(row.target);
           await authorize(row, row.target, true);
+          if (relink) {
+            const current = await getPackage(row.previous.packageName);
+            const identity = await confirmedLink(current, row.previous, reconfirm);
+            row.previous = { ...row.previous, identity };
+            row.active = row.previous;
+          }
           row.replacing = true;
           if (!(await remove(row, row.previous))) return await complete(row, "waiting-restart");
         }
@@ -892,20 +931,23 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
         const name = row.active?.packageName ?? row.target?.packageName ?? row.previous?.packageName;
         const pkg = name && await getPackage(name);
         const instance = await nativeIdentity(pkg);
-        if (name) await observe(row, pkg);
+        const managed = name && await observe(row, pkg);
+        const reconfirm = !managed && instance && row.active?.identity && await sourceMatches(pkg, row.active);
         const latest = await ledger.get(row.resourceId);
         if (latest?.id !== row.id || latest.generation !== row.generation) fail("busy");
+        const resumable = !!row.operationId &&
+          (!["done", "restored", "failed"].includes(row.phase) || row.reason === "runtime-unavailable");
         result.push({
           ...output(row),
           packageName: name,
           packageVersion: row.active?.packageVersion,
           nativeEnabled: pkg?.enabled,
           nativeIdentity: instance,
+          ownership: managed ? "managed" : reconfirm ? "reconfirm" : "unmatched",
           runningVia: pkg?.runningVia ?? [],
           source: "host",
-          resumable:
-            !!row.operationId &&
-            (!["done", "restored", "failed"].includes(row.phase) || row.reason === "runtime-unavailable"),
+          resumable,
+          resumeAction: resumable ? pendingInstallAction(row) : undefined,
         });
       }
       if ((await scope()) !== workspaceId) fail("stale-operation");

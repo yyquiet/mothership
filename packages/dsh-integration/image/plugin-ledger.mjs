@@ -66,7 +66,8 @@ async function atomic(dir, parent, name, bytes) {
     await handle.writeFile(bytes);
     await handle.sync();
     await rename(tmp, target);
-    await parent.sync();
+    // Windows cannot flush the read-only directory handle. The file itself is synced before rename.
+    if (process.platform !== "win32") await parent.sync();
   } finally {
     await handle.close();
     await unlink(tmp).catch((e) => {
@@ -76,7 +77,7 @@ async function atomic(dir, parent, name, bytes) {
 }
 
 /** Stores immutable random-source archives and atomic per-resource journals under the persistent managed home. */
-export function createLedger(home = "/data/home") {
+export function createLedger(home = process.env.DSH_HOME || "/data/home") {
   const access = (fn) =>
     within(home, (parent) => child(parent, "mothership", (scope) => child(scope, "plugins", fn)));
   const source = (id) => join(home, "mothership", "plugins", checkedId(id) + ".tgz");

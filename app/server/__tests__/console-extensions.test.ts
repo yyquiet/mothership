@@ -463,12 +463,12 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const spend = new Map<string, number>();
   const usageUsers: (string | null)[] = [];
   let deleted = 0, restarts = 0;
-  const restarted = Promise.withResolvers<void>();
+  let restarted = Promise.withResolvers<void>();
   let blockedDelete: Record<"arrived" | "gate" | "done", ReturnType<typeof Promise.withResolvers<void>>> | undefined;
   const streams = new Map<number, ReadableStreamDefaultController<Uint8Array>>();
   const encoder = new TextEncoder();
   const delta = (content: string) => encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content, reasoning_content: "private" } }] })}\r\n\r\n`);
-  const released = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+  const released = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
   function settle(index: number) {
     const stream = streams.get(index)!;
     stream.enqueue(delta("好"));
@@ -536,7 +536,10 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
     await host.start();
     app = createApp(host.plugin, models.plugin);
   }
-  const bytes = pack({ format: 1, key: "chat-test", version: "1.0.0", sdk: "^1.1.0", requires: ["models"],
+  const taskModelId = crypto.randomUUID();
+  const streamModelId = crypto.randomUUID();
+  const bytes = pack({ format: 1, key: "chat-test", version: "1.0.0", sdk: "^1.1.0", requires: ["models", "storage", "schedules"],
+    schedules: [{ key: "daily", title: "每日摘要", cron: "0 2 * * *" }, { key: "first", title: "只读首段", cron: "0 3 * * *" }],
     pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }], operations: [
       { key: "ask", method: "POST", access: "authenticated", input: { id: "string", extra: "boolean" }, output: { content: "string" } },
       { key: "live", method: "POST", stream: true, access: "authenticated", input: { id: "string" }, output: { content: "string" } },
@@ -548,7 +551,17 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
         yield* models.stream({modelId:input.id,messages:[{role:"user",content:"你好"}]});
       },
       info: ({models}) => ({exposed: !!models})
-    } } }`, "export function register(){return {pages:{home:()=>null}}}");
+    }, schedules: { async daily({models,storage,actor}) {
+      if (actor) throw Error("不应借用用户身份");
+      const {content}=await models.chat({modelId:"${taskModelId}",messages:[{role:"user",content:"每日摘要"}]});
+      await storage.write("summary",content);
+    }, async first({models}) {
+      for await (const part of models.stream({modelId:"${streamModelId}",messages:[{role:"user",content:"预览"}]})) {
+        if (part.content !== "你") throw Error("首段不符");
+        return;
+      }
+      throw Error("没有首段");
+    } }} }`, "export function register(){return {pages:{home:()=>null}}}");
   async function install(revision: number) {
     const form = new FormData();
     form.set("file", new File([Buffer.from(bytes)], "extension.zip"));
@@ -566,7 +579,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const get = async (path: string) => (await (await request(app, "/api/model-gateway/" + path, { cookie })).json()).data;
   const config = { protocol: "openai" as const, baseURL: "https://fixture.invalid", model: "chat", contextWindow: 4096,
     inputCostPerMillion: 1, outputCostPerMillion: 2, supportsTools: false, supportsImages: false };
-  const [model] = await db.insert(gatewayModel).values({ id: crypto.randomUUID(), name: "模型", alias: "sample", apiKey: "sealed", enabled: true,
+  const [model] = await db.insert(gatewayModel).values({ id: taskModelId, name: "模型", alias: "sample", apiKey: "sealed", enabled: true,
     config, activeConfig: config, activeRevision: 1 }).returning();
   const ask = (extra = false) => request(app, operations + "ask", { cookie: member, headers, body: { id: model.id, extra } });
   const live = (path = "live/stream", generation = headers, modelId = model.id) => request(app, operations + path, {
@@ -609,7 +622,11 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
     body: { organizationIds: [], extensionIds: [id], grantRevision: 1 } })).status).toBe(422);
   expect((await grant(1, [id])).status).toBe(200);
   expect(await models.workspaceCatalog(scope)).toEqual([]);
+  const [provider] = await host.schedules();
+  const daily = async () => provider.tasks[0].execute({ trigger: "scheduled", runId: crypto.randomUUID(),
+    scheduledAt: new Date().toISOString(), signal: new AbortController().signal });
   expect((await get("extension-quotas"))[0]).toMatchObject({ id, budget: 0, remaining: 0 });
+  await expect(daily()).rejects.toThrow("模型调用失败");
   expect((await ask()).status).toBe(503);
   expect((await adjustOK(2, true)).paused).toBe(true);
   expect((await ask()).status).toBe(503);
@@ -673,6 +690,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   settle(3);
   await released[2].promise;
   expect((await get("extension-quotas"))[0].used).toBe(6);
+  await expect(daily()).rejects.toThrow("模型调用失败");
   // 两个管理员基于同一份预算修订交错保存：旧表单不能覆盖暂停状态，也不能恢复模型调用。
   const concurrent = (await get("extension-quotas"))[0] as ExtensionQuota;
   expect(concurrent.revision).toBe(policyRevision);
@@ -690,19 +708,24 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   policyRevision = ((await resetAfterPause.json()).data as ExtensionQuota).revision;
   expect((await grant(6, [id])).status).toBe(200);
   // 未授权模型的 grantRevision 不会随卸载递增，不能只靠模型修订拒绝旧确认。
-  const [other] = await db.insert(gatewayModel).values({ id: crypto.randomUUID(), name: "另一模型", alias: "other", apiKey: "sealed",
+  const [other] = await db.insert(gatewayModel).values({ id: streamModelId, name: "另一模型", alias: "other", apiKey: "sealed",
     enabled: true, config, activeConfig: config, activeRevision: 1 }).returning();
   const staleGrant = () => grant(other.grantRevision, [id], [], cookie, opened, other.id);
+  await daily();
+  expect(calls[4]).toMatchObject({ user, messages: [{ role: "user", content: "每日摘要" }] });
+  const summary = await deps.objectStore.read(`console-extension-data/${id}/summary`);
+  expect(await new Response(summary.body).text()).toBe("已回答");
   const disabled = await request(app, base + "/chat-test/selection", { cookie, method: "PUT", body: { digest: null, revision: 1 } });
   expect(disabled.status).toBe(200);
   expect((await disabled.json()).data.revision).toBe(2);
   expect((await ask()).status).toBe(503);
-  expect(calls).toHaveLength(4);
+  await expect(daily()).rejects.toThrow("扩展已停用");
+  expect(calls).toHaveLength(5);
   await restart();
   expect((await ask()).status).toBe(404);
   expect((await get("extension-quotas"))[0]).toMatchObject({ active: false, budget: 20 });
   expect((await request(app, `${base}/${id}/uninstall`, { cookie, body: { revision: 2 } })).status).toBe(200);
-  expect((await get("usage?extensionId=" + id)).totals.spend).toBe(8);
+  expect((await get("usage?extensionId=" + id)).totals.spend).toBe(10);
   expect(await install(3)).toBe(id);
   const reinstalled = await get("models");
   expect(reinstalled.models).toContainEqual(expect.objectContaining({ id: model.id, extensionIds: [], grantRevision: 8 }));
@@ -726,43 +749,55 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
     headers: { "X-Mothership-Generation": current.generation }, body: { id, extra: false } });
   expect((await askAgain(model.id)).status).toBe(503);
   expect((await askAgain(other.id)).status).toBe(200);
-  expect(calls).toHaveLength(5);
-  expect(deleted).toBe(5);
-  // 客户端取消只停止交付；后台结算和临时 Key 清理完成前仍不能受控重启。
-  blockedDelete = { arrived: Promise.withResolvers<void>(), gate: Promise.withResolvers<void>(), done: Promise.withResolvers<void>() };
-  try {
-    const pendingStream = await begin(other.id);
-    await pendingStream.cancel();
-    expect((await pendingStream.read()).done).toBe(true);
-    const restartBody = async () => {
-      const { bootId, snapshot } = ((await (await request(app, base, { cookie })).json()).data as {
-        restart: { bootId: string; snapshot: string };
-      }).restart;
-      return { bootId, snapshot, requestId: crypto.randomUUID() };
-    };
-    const attempt = (body: { bootId: string; snapshot: string; requestId: string }) =>
-      request(app, base + "/restart", { cookie, method: "POST", body });
-    const confirmation = await restartBody();
-    expect((await attempt(confirmation)).status).toBe(409);
-    settle(5);
-    await blockedDelete.arrived.promise;
-    expect(deleted).toBe(5);
-    expect((await attempt(confirmation)).status).toBe(409);
-    blockedDelete.gate.resolve();
-    await blockedDelete.done.promise;
-    let accepted: Response | undefined;
-    for (let attemptIndex = 0; attemptIndex < 20; attemptIndex++) {
-      accepted = await attempt(confirmation);
-      if (accepted.status === 200) break;
-      await Bun.sleep(10);
+  expect(calls).toHaveLength(6);
+  expect(deleted).toBe(6);
+  // 客户端取消与定时任务提前结束都只停止交付。分别在尾帧和临时 Key 删除处阻塞。
+  for (const source of ["http", "scheduled"]) {
+    if (source === "scheduled") {
+      restarted = Promise.withResolvers<void>();
+      await restart();
     }
-    expect(accepted?.status).toBe(200);
-    await restarted.promise;
-    expect(restarts).toBe(1);
-    expect(deleted).toBe(6);
-  } finally {
-    blockedDelete?.gate.resolve();
+    const index = calls.length;
+    const [currentProvider] = await host.schedules();
+    const first = () => currentProvider.tasks[1].execute({ trigger: "scheduled", runId: crypto.randomUUID(),
+      scheduledAt: new Date().toISOString(), signal: new AbortController().signal });
+    blockedDelete = { arrived: Promise.withResolvers<void>(), gate: Promise.withResolvers<void>(), done: Promise.withResolvers<void>() };
+    try {
+      if (source === "http") {
+        const pendingStream = await begin(other.id);
+        await pendingStream.cancel();
+        expect((await pendingStream.read()).done).toBe(true);
+      } else {
+        await first();
+      }
+      expect(calls).toHaveLength(index + 1);
+      const { bootId, snapshot } = (await (await request(app, base, { cookie })).json()).data.restart;
+      const attempt = () => request(app, base + "/restart", { cookie, method: "POST",
+        body: { bootId, snapshot, requestId: crypto.randomUUID() } });
+      expect((await attempt()).status).toBe(409);
+      settle(index);
+      await blockedDelete.arrived.promise;
+      expect(deleted).toBe(index);
+      expect((await attempt()).status).toBe(409);
+      blockedDelete.gate.resolve();
+      await blockedDelete.done.promise;
+      let accepted: Response | undefined;
+      for (let i = 0; i < 20; i++) {
+        accepted = await attempt();
+        if (accepted.status === 200) break;
+        await Bun.sleep(10);
+      }
+      expect(accepted?.status).toBe(200);
+      // 一旦接受重启，不能在退出前抢跑另一次模型请求。
+      await expect(first()).rejects.toThrow("模型调用失败");
+      expect(calls).toHaveLength(index + 1);
+      await restarted.promise;
+      expect(deleted).toBe(index + 1);
+    } finally {
+      blockedDelete.gate.resolve();
+    }
   }
+  expect(restarts).toBe(2);
 }, 25000);
 
 test.skipIf(!url)("扩展不再声明 models 后历史授权可保留或撤销，但不能新增且回退后恢复可用", async () => {

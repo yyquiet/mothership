@@ -98,8 +98,8 @@ const chatInput = z.strictObject({
   messages: z.array(z.strictObject({ role: z.enum(["system", "user", "assistant"]), content: z.string().min(1).max(8192) })).min(1).max(32),
 });
 
-/** 模型调用的授权、预算和取消信号均绑定当前安装及运行代次。 */
-function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal, retain?: (work: Promise<unknown>) => void): Invocation["models"] {
+/** 用户调用与调度任务复用同一输入校验、预算归属、代次和撤销信号；模型生命周期单独计入重启等待。 */
+export function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal, retain: (work: Promise<unknown>) => void): Invocation["models"] {
   if (!chat) return;
   const parseChat = (input: unknown) => {
     signal.throwIfAborted();
@@ -133,9 +133,9 @@ export async function invoke(
   request: Request,
   key: string,
   data: unknown,
+  retain: (work: Promise<unknown>) => void,
   stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void },
   installationSignal?: AbortSignal,
-  retain?: (work: Promise<unknown>) => void,
 ) {
   const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
   if (!op || !!op.stream !== !!stream) throw new ExtensionError(404, "操作不存在");

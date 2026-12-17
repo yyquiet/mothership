@@ -1,45 +1,17 @@
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import { acquireLock, readRecord, writePrivate } from "../instance/storage.mjs";
-import { encoded, PlatformError, platformClient, proof } from "../transport/platform.mjs";
+import { platformClient } from "../transport/platform.mjs";
 import { runControl } from "../transport/control.mjs";
+import { createCredentialRenewal } from "./credential.mjs";
 import { startDirect } from "./direct.mjs";
 import { startLocalControl } from "./local-control.mjs";
 import { createSupervisorRuntime } from "./runtime-process.mjs";
 
 const dshEntry = fileURLToPath(new URL("../../node_modules/@deepseek-ai/dsh/lib/bin.js", import.meta.url));
 const launcherPackage = fileURLToPath(new URL("../../package.json", import.meta.url));
-
-async function credential({ identity, call, path, signal, issued, revoked }) {
-  let retry = 1000;
-  while (!signal.aborted) {
-    try {
-      const grant = await call("/runtime-tokens", await proof(identity.platformOrigin, call, "runtime", identity));
-      const expires = Date.parse(grant.expiresAt);
-      if (grant.tokenType !== "Bearer" || grant.instanceId !== identity.instanceId ||
-          !grant.accessToken?.startsWith("lwr1.") || !encoded(grant.accessToken.slice(5), 32) || !(expires > Date.now()))
-        throw new Error("Invalid runtime credential.");
-      await writePrivate(path, { tokenType: grant.tokenType, accessToken: grant.accessToken,
-        expiresAt: grant.expiresAt, instanceId: grant.instanceId });
-      issued();
-      retry = 1000;
-      await sleep(Math.max(1000, expires - Date.now() - 60_000), undefined, { signal });
-    } catch (error) {
-      if (signal.aborted) break;
-      if (error instanceof PlatformError && (error.status === 403 || error.code === "GENERATION_CHANGED")) {
-        revoked();
-        break;
-      }
-      const token = await readRecord(path).catch(() => null);
-      if (token && !(Date.parse(token.expiresAt) > Date.now())) await unlink(path).catch(() => {});
-      await sleep(retry, undefined, { signal }).catch(() => {});
-      retry = Math.min(30_000, retry * 2);
-    }
-  }
-}
 
 /** Runs one exclusive, detachable workbench supervisor and owns its cleanup. */
 export async function supervise(path, identity) {
@@ -113,6 +85,9 @@ export async function supervise(path, identity) {
       await writePrivate(operationFile, records.map(({ id, result, diagnosticCode }) => ({ id, result, diagnosticCode })));
       reply(receipt.result, receipt.diagnosticCode);
     };
+    renewal = createCredentialRenewal({ identity, call, path: credentialFile, signal, revoked, issued: () => {
+      startup ??= dsh.start().catch(() => {});
+    } });
     control = runControl({ WebSocket, identity, call, dsh, launcherVersion: metadata.version,
       dshVersion: metadata.dependencies["@deepseek-ai/dsh"], signal, restart, directPort: direct?.port,
       subscribe: (notify, request) => {
@@ -125,13 +100,11 @@ export async function supervise(path, identity) {
           }
         };
       }, changed: change => {
+        if (change.connected && !status.connected) renewal.connected();
         status = { ...status, ...change, connected: !signal.aborted && !!change.connected };
         if (change.revoked) revoked();
       },
     }).then(() => { if (!signal.aborted) shutdown(); });
-    renewal = credential({ identity, call, path: credentialFile, signal, revoked, issued: () => {
-      startup ??= dsh.start().catch(() => {});
-    } });
     await new Promise(resolve => {
       if (signal.aborted) resolve();
       else signal.addEventListener("abort", resolve, { once: true });
@@ -140,7 +113,7 @@ export async function supervise(path, identity) {
     shutdown();
     try {
       await Promise.all([direct?.close(), dsh?.stop()]);
-      await Promise.allSettled([control, renewal, startup]);
+      await Promise.allSettled([control, renewal?.done, startup]);
     } finally {
       await unlink(credentialFile).catch(() => {});
       await closeLocal?.();

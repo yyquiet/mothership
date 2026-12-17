@@ -6,6 +6,9 @@ on:
       - packages/local-workbench-launcher/bootstrap/bootstrap.ps1
       - packages/local-workbench-launcher/src/__tests__/windows-bootstrap.ps1
       - packages/local-workbench-launcher/src/__tests__/windows-runtime.mjs
+      - packages/local-workbench-launcher/src/__tests__/credential.test.mjs
+      - packages/local-workbench-launcher/src/supervisor/credential.mjs
+      - packages/local-workbench-launcher/src/supervisor/run.mjs
       - packages/local-workbench-launcher/src/install/node-assets.mjs
       - packages/local-workbench-launcher/src/install/runtime-*.mjs
       - .github/workflows/windows-bootstrap.yml
@@ -38,3 +41,5 @@ jobs:
           package-manager-cache: false
       - name: Signed runtime on long Windows paths
         run: node packages/local-workbench-launcher/src/__tests__/windows-runtime.mjs
+      - name: Runtime credential renewal on reconnect
+        run: node --test packages/local-workbench-launcher/src/__tests__/credential.test.mjs

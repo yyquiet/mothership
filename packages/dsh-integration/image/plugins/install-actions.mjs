@@ -21,6 +21,7 @@ const reasons = {
   "stale-operation": "授权状态已变化，请刷新后重新操作。",
   "runtime-unavailable": "平台暂时不可用，请稍后重试。",
   "receipt-pending": "工作台操作已记录，回报暂未确认。请重试以同步回执。",
+  "local-changed": "本地插件已变化或无法升级，请刷新后重新确认。",
   "personal-conflict": "同名插件属于个人安装，无法替换。",
   "native-failed": "原生插件管理器未能应用更改。",
   "archive-integrity": "制品大小或摘要不符，请重新下载。",
@@ -93,17 +94,20 @@ export function createInstallActions(connection, api) {
     }
   }
   const resume = ({ resourceId, operationId }, signal) => invoke("resume", { resourceId, operationId }, signal);
-  /** Reuse the saved operation after a member explicitly restarts the workspace. */
-  function Continue({ installation, refresh }) {
+  /** Resume the saved operation without creating another install or changing its target. */
+  function Continue({ installation, refresh, label }) {
     const [message, setMessage] = useState(""),
       [busy, setBusy] = useState(false),
-      [finished, setFinished] = useState(false);
+      [finished, setFinished] = useState(false),
+      [waitingRestart, setWaitingRestart] = useState(false);
+    const restart = waitingRestart || installation.observed === "restart-required" || installation.phase === "waiting-restart";
     async function check() {
       if (busy) return;
       setBusy(true);
       try {
         const row = await resume(installation);
         setMessage(resultText(row));
+        setWaitingRestart(row.phase === "waiting-restart");
         setFinished(row.phase !== "waiting-restart");
       } catch (error) {
         setMessage(installationError(error?.error) + " 核对工作台 · 操作编号 " + installation.operationId);
@@ -118,13 +122,13 @@ export function createInstallActions(connection, api) {
       message && h("p", { role: "status" }, message),
       h(
         Button,
-        { disabled: busy, onClick: finished ? refresh : check },
+        { primary: !!label, disabled: busy, onClick: finished ? refresh : check },
         finished
           ? "完成"
           : busy
             ? "正在核对…"
-            : installation.resumable && installation.observed !== "restart-required"
-              ? "核对上次操作"
+            : installation.resumable && !restart
+              ? label ?? "核对上次操作"
               : "核对重启结果",
       ),
     );

@@ -81,9 +81,10 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
   const target = { ...scope, workspaceSource: "local" as const, workspaceId: id };
   const resource = crypto.randomUUID();
   const manifest = workspaceManifest(manifestAccess("fixture", null, module.runtime), preferences, resource);
-  const firstToken = (await (await request(app, path + "/runtime-tokens", {
-    body: await proof("runtime", { bindingGeneration: current.bindingGeneration }),
-  })).json()).data.accessToken;
+  const issue = async (bindingGeneration: number) => request(app, path + "/runtime-tokens", {
+    body: await proof("runtime", { bindingGeneration }),
+  });
+  const firstToken = (await (await issue(current.bindingGeneration)).json()).data.accessToken;
   expect((await (await manifest(firstToken)).json()).data.mcp).toHaveLength(1);
   await preferences.set(target, resource, false, 0, async () => true);
   expect((await (await manifest(firstToken)).json()).data.mcp).toEqual([]);
@@ -98,6 +99,7 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
   const next = await redeem((await replacement.json()).data as typeof first);
   expect(next.instanceId).not.toBe(current.instanceId);
   expect((await manifest(firstToken)).status).toBe(403);
+  expect((await issue(current.bindingGeneration)).status).toBe(401);
   expect(device.signal.aborted).toBe(true);
   expect(await module.catalog.resolveOrigin(current.instanceId)).toBeNull();
   const frames: Array<{ operationId: string }> = [];
@@ -128,7 +130,7 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
   expect((await terminal.json()).data).toMatchObject({ id: operation.id, status: "succeeded" });
   expect(frames).toHaveLength(1);
 
-  const issued = await request(app, path + "/runtime-tokens", { body: await proof("runtime", { bindingGeneration: next.bindingGeneration }) });
+  const issued = await issue(next.bindingGeneration);
   expect(issued.status).toBe(200);
   const { accessToken } = (await issued.json()).data as { accessToken: string };
   expect((await (await manifest(accessToken)).json()).data.mcp).toEqual([]);
@@ -139,6 +141,7 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
   const update = (active: boolean) => request(app, organization, { method: "PATCH", cookie: admin, body: { active } });
   expect((await update(false)).status).toBe(200);
   expect(replacementDevice.signal.aborted).toBe(true);
+  expect((await issue(next.bindingGeneration)).status).toBe(403);
   expect(await module.runtime.scope(reference!)).toBeNull();
   expect((await update(true)).status).toBe(200);
   expect(await module.runtime.scope(reference!)).toBeNull();
@@ -157,6 +160,7 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
     expect(await result.json()).toEqual({ data: null, requestId: result.headers.get("X-Request-Id") });
   }
   expect(await module.catalog.resolveOrigin(next.instanceId)).toBeNull();
+  expect((await issue(next.bindingGeneration)).status).toBe(401);
   await expect(write()).rejects.toMatchObject({ status: 403 });
   expect((await preferences.list(target)).size).toBe(0);
   module.close();

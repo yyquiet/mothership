@@ -50,6 +50,13 @@
       "when": 1797329867844,
       "tag": "0006_extension_budget_revision",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797337319495,
+      "tag": "0007_scheduler",
+      "breakpoints": true
     }
   ]
 }

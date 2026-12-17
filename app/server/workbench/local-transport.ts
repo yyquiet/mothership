@@ -339,10 +339,21 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
       let channel: Channel;
       let output: ReadableStreamDefaultController<Uint8Array> | undefined;
       let responseStarted = false, responseBodyAllowed = false;
+      let credit: number | undefined;
       let bodyReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       const head = Promise.withResolvers<Response>();
       const body = new ReadableStream<Uint8Array>({
         start(controller) { output = controller; },
+        pull(controller) {
+          if (credit === undefined || channel.closed) return;
+          // Free queue space also covers frames still in flight. Only return consumed bytes, in batches.
+          const bytes = (controller.desiredSize ?? 0) - credit;
+          if (bytes < httpBufferLimit / 2) return;
+          credit += bytes;
+          // An early HTTP response can overlap upload. Leave the socket drain waiter to the uploader.
+          if (!current(device) || !channel.socket?.sendText(JSON.stringify({ type: "responseCredit", bytes })))
+            finish(channel, new RelayError(502, "Local response credit delivery failed"));
+        },
         cancel() { finish(channel, new RelayError(499, "Request cancelled"), "client_closed"); },
       }, { highWaterMark: httpBufferLimit, size: bytes => bytes?.byteLength ?? 0 });
       try {
@@ -350,7 +361,7 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
           opened() {
             const upload = async () => {
               await send(channel, JSON.stringify({ type: "requestHead", method: request.method, pathAndQuery: url.pathname + url.search,
-                headers: Array.from(headers) }));
+                headers: Array.from(headers), responseWindow: httpBufferLimit }));
               if (typeof payload === "string") await sendBytes(channel, new TextEncoder().encode(payload));
               else if (payload) {
                 bodyReader = payload.getReader();
@@ -373,8 +384,10 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
           },
           receive(frame) {
             if (typeof frame !== "string") {
-              if (!responseBodyAllowed || frame.byteLength > blockSize || (output?.desiredSize ?? 0) < frame.byteLength)
+              if (!responseBodyAllowed || !frame.byteLength || frame.byteLength > blockSize ||
+                  (output?.desiredSize ?? 0) < frame.byteLength || credit !== undefined && frame.byteLength > credit)
                 throw new RelayError(502, "Local HTTP response exceeded its buffer budget or sent invalid data");
+              if (credit !== undefined) credit -= frame.byteLength;
               output!.enqueue(Uint8Array.from(frame));
               return;
             }
@@ -382,6 +395,10 @@ export function createLocalTransport(options: LocalDeviceTransportOptions, platf
             if (!responseStarted && input.type === "responseHead" && typeof input.status === "number" &&
                 Number.isInteger(input.status) && input.status >= 200 && input.status <= 599) {
               const headers = responseHeaders(input.headers);
+              // Older runtimes ignore the offer and cannot accept additional control frames.
+              if (input.responseWindow !== undefined && input.responseWindow !== httpBufferLimit)
+                throw new RelayError(502, "Invalid local HTTP response window");
+              if (input.responseWindow === httpBufferLimit) credit = httpBufferLimit;
               responseBodyAllowed = request.method !== "HEAD" && !noBody.has(input.status);
               const response = new Response(responseBodyAllowed ? body : null, { status: input.status, headers });
               responseStarted = true;

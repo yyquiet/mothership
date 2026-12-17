@@ -3,11 +3,14 @@ import { isDeepStrictEqual } from "node:util";
 import { Context } from "@deepseek-ai/cordis";
 import type { Activate, Contribution } from "@mothership/console-sdk/server";
 import type { ResourceRegistry } from "@mothership/extension-resources";
+import type { Provider } from "@mothership/scheduler";
 import type { CatalogItem } from "../../contracts";
 import { installations, type Row } from "../repositories/installations";
 import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
 import { readArchive } from "./archive";
-import { configuration, permitted, invoke, organizationEntry } from "./operations";
+import { extensionStorage } from "./storage";
+import { configuration, permitted, invoke, organizationEntry, modelAccess } from "./operations";
+import { management } from "./management";
 
 type Archive = Awaited<ReturnType<typeof readArchive>>;
 type Live = Archive & {
@@ -56,7 +59,8 @@ async function activateLive(context: Context, row: Row, archive: Archive, genera
             console.warn("Extension cleanup failed: %s", row.key);
           }
         });
-        if (api && matches(archive.manifest.operations, api.handlers) && matches(archive.manifest.resources, api.resources))
+        if (api && matches(archive.manifest.operations, api.handlers) && matches(archive.manifest.resources, api.resources) &&
+            matches(archive.manifest.schedules ?? [], api.schedules))
           contribution = api;
       } catch {
         /* Third-party errors can include secrets. Only report the stage. */
@@ -75,6 +79,7 @@ async function activateLive(context: Context, row: Row, archive: Archive, genera
 /** Stage on boot, atomically switch durable generations and policy sources, then publish. */
 export function createRuntime(deps: Dependencies) {
   const repo = installations(deps.db, deps);
+  const manage = management(deps, repo);
   const context = new Context();
   const live = new Map<string, Live>();
   let hasOrganizationEntries = false;
@@ -188,14 +193,57 @@ export function createRuntime(deps: Dependencies) {
       operations,
     };
   }
+  async function scheduleProvider(item: Live, row: Row): Promise<Provider | undefined> {
+    const { manifest, id } = item;
+    if (!manifest.schedules?.length) return;
+    return {
+      source: "extension",
+      ownerId: id,
+      owner: manifest.key,
+      version: manifest.version,
+      reinstall: await repo.latestReinstall(id),
+      tasks: manifest.schedules.map(task => ({
+        ...task,
+        async execute(context) {
+          const currentRow = (await repo.all()).find((entry) => entry.id === id);
+          if (!currentRow || !currentRow.desired || currentRow.running !== item.digest || currentRow.generation !== item.generation ||
+              live.get(id) !== item) throw new ExtensionError(409, "扩展已停用");
+          const signal = AbortSignal.any([context.signal, item.abort.signal]);
+          signal.throwIfAborted();
+          const config = configuration(deps.secret, currentRow, manifest);
+          await item.contribution.schedules![task.key]({
+            ...context,
+            signal,
+            installationId: id,
+            scheduleKey: task.key,
+            config: { read() { signal.throwIfAborted(); return config.read(); } },
+            secrets: { get(name) { signal.throwIfAborted(); return config.get(name); } },
+            ...(manifest.requires.includes("storage") && { storage: extensionStorage(deps.objectStore, id, signal, true) }),
+            ...(manifest.requires.includes("models") && { models: modelAccess(deps.models, currentRow, signal, manage.retain) }),
+          });
+        },
+      })),
+    };
+  }
+
   return {
     start,
+    manage,
     repo,
     registry,
+    async schedules(): Promise<Provider[]> {
+      const providers: Provider[] = [];
+      for (const { row, item } of await current()) {
+        const provider = await scheduleProvider(item, row);
+        if (provider) providers.push(provider);
+      }
+      return providers;
+    },
     hasOrganizationEntries: () => hasOrganizationEntries,
     async close() {
       for (const item of live.values()) item.abort.abort();
       live.clear();
+      await manage.drainModels();
       await context.fiber.dispose();
     },
     async hasDirectory() {
@@ -221,11 +269,10 @@ export function createRuntime(deps: Dependencies) {
       });
     },
     async call(actor: ExtensionActor, request: Request, id: string, operation: string, input: unknown,
-      stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void },
-      retain?: (work: Promise<unknown>) => void) {
+      stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void }) {
       const { row, item } = await find(id);
       if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面");
-      return invoke(repo, deps, row, item.manifest, item.contribution, actor, request, operation, input, stream, item.abort.signal, retain);
+      return invoke(repo, deps, row, item.manifest, item.contribution, actor, request, operation, input, manage.retain, stream, item.abort.signal);
     },
   };
 }

@@ -31,11 +31,11 @@ export async function installerFixture(root, options = {}) {
         await received.promise;
       return reports.findLast((report) => report.resourceId === resourceId && report.generation === generation);
     },
-    personal(source = "/personal.tgz") {
+    personal(source = "/personal.tgz", version = "1.0.0") {
       linkId++;
       bundle = {
         name: packageName,
-        version: "1.0.0",
+        version,
         installed: true,
         availability: "profile",
         enabled: true,

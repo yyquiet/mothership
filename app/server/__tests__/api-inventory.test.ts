@@ -1,3 +1,4 @@
+import { createScheduler } from "@mothership/scheduler";
 import { createConsoleExtensions } from "@mothership/console-extensions";
 import { createExtensionResourcesModule } from "@mothership/extension-resources";
 import { checkErrorCodes } from "@mothership/api/contracts";
@@ -90,7 +91,8 @@ test("assembled feature routes have a documented transport and version", async (
   const gateway = createWorkbench({ identity, cluster, workspaces: sandboxes.service,
     domain: "test.local", port: 0, secure: false, relaySecret: secret });
   try {
-    const app = createApp(extensions.plugin, types.plugin, identity.plugin, models.plugin, skills.plugin, mcp.plugin, agents.plugin,
+    const scheduler = createScheduler({ db, identity, origin: baseURL, enabled: true });
+    const app = createApp(scheduler.plugin, extensions.plugin, types.plugin, identity.plugin, models.plugin, skills.plugin, mcp.plugin, agents.plugin,
       knowledge.plugin, native, manifest, plugins.plugin, local.plugin, sandboxes.plugin, gateway.plugin);
     const spec = await (await app.handle(new Request(baseURL + "/openapi/json"))).json();
     const seen = new Set<string>();

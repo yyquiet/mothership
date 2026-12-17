@@ -7,14 +7,17 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createDshResourceViewer } from "@mothership/dsh-integration";
+import { createDshIntegration, createDshResourceViewer } from "@mothership/dsh-integration";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
 import { createPluginsModule } from "@mothership/plugins";
+import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createWorkbenchesModule, releaseRoutes } from "@mothership/workbenches";
 import { dshUpdateInProgress, type DshUpdateStatus } from "@mothership/dsh-integration/contracts";
 import { openDatabase } from "../db/database";
 import { createApp } from "../app";
 import { createWorkbench } from "../workbench/gateway";
+import { localPluginRuntime } from "../workbench/local-runtime";
+import { manifestAccess } from "../workbench/manifest-access";
 import { enterpriseFixture } from "./enterprise-fixture";
 import { temporaryDatabase } from "./temporary-database";
 
@@ -89,7 +92,8 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
   const port = probe.port!;
   await probe.stop(true);
   const plugins = createPluginsModule({ db: isolated.db, identity, compatibility: pluginCompatibility,
-    objectStore: null, resolveRuntime: async () => null, verifyUploadProof: async () => false });
+    objectStore: null, verifyUploadProof: async () => false,
+    ...localPluginRuntime(local, { resolveRuntime: async () => null, lockReceiptWorkspace: async () => false }) });
   const viewer = createDshResourceViewer({ identity, agents: { roster: async () => [] }, mcp: { current: async () => [] },
     skills: { current: async () => [], previewVersion: async () => { throw Error("No skill"); } },
     models: { workspaceCatalog: async () => [], personalUsage: async () => { throw Error("No usage"); } } });
@@ -106,8 +110,20 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     domain: "localhost", secure: false, relaySecret: "isolated-integration-secret", port });
   const listener = gateway.start({ hostname: "127.0.0.1", port });
   const transport = `http://127.0.0.1:${listener.port}`;
-  const app = createApp(local.plugin, ...(releases ? [releases.plugin] : []));
   let channels = 0;
+  let modelId = crypto.randomUUID();
+  let grants = 0;
+  const resources = createDshIntegration({
+    access: manifestAccess("fixture", null, local.runtime),
+    models: { current: async () => [{
+      resource: { id: modelId, key: "example", name: "Example", kind: "model" as const,
+        organizationId: scope.organizationId, updatedAt: new Date() },
+      version: { id: modelId, resourceId: modelId, number: 1, publishedAt: new Date(), withdrawnAt: null,
+        definition: { alias: "example", contextWindow: 64000, baseURL: "https://model.example", apiKey: "fixture" } },
+    }] },
+    skills: { current: async () => [] }, mcp: { current: async () => [] }, agents: { roster: async () => [] },
+  });
+  const app = createApp(local.plugin, ...(releases ? [releases.plugin, resources, plugins.plugin] : []));
   server.on("upgrade", (request, socket, head) => {
     if (request.url?.startsWith("/api/v1/local-workbenches/data/")) channels++;
     const upstream = connect(listener.port!, "127.0.0.1");
@@ -130,6 +146,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
       method: request.method, headers: new Headers(request.headers as Record<string, string>),
       ...(bytes.byteLength ? { body: bytes } : {}),
     }));
+    if (request.url === "/api/v1/local-workbenches/runtime-tokens" && output.ok) grants++;
     response.writeHead(output.status, Object.fromEntries(output.headers));
     response.end(Buffer.from(await output.arrayBuffer()));
   });
@@ -242,15 +259,32 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     const html = await native.text();
     expect(html).toContain("@deepseek-ai/dsh-client-ui-directory-picker-browse");
     expect(html).not.toContain("@deepseek-ai/dsh-client-ui-directory-picker-native");
-    const method = "directoryPicker/list";
-    const listing = await fetch(transport + "/api/" + method, {
-      method: "POST", headers: { ...authenticated, "Content-Type": "application/json" },
-      body: JSON.stringify({ type: "client-request", rpcId: crypto.randomUUID(), method, payload: { args: { path: project } } }),
-    });
-    expect(listing.status).toBe(200);
-    expect((await listing.json()).result).toMatchObject({
-      ok: true, value: { entries: [{ path: childDirectory }] },
-    });
+    async function rpc(method: string, args: object = {}) {
+      const response = await fetch(transport + "/api/" + method, {
+        method: "POST", headers: { ...authenticated, "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "client-request", rpcId: crypto.randomUUID(), method, payload: { args } }),
+      });
+      expect(response.status).toBe(200);
+      const { result } = await response.json();
+      expect(result.ok, method).toBe(true);
+      return result.value;
+    }
+    expect(await rpc("directoryPicker/list", { path: project })).toMatchObject({ entries: [{ path: childDirectory }] });
+    if (releases) {
+      expect(html).toContain("@mothership/dsh-plugins");
+      const until = Date.now() + 12_000;
+      const hasModel = async () => (await rpc("session/modelCatalog")).groups.some(
+        (group: { id: string }) => group.id === "enterprise-" + modelId);
+      while (!await hasModel() && Date.now() < until) await Bun.sleep(250);
+      expect(await hasModel()).toBe(true);
+      const catalog = await fetch(transport + pluginBrowserPath + "/catalog", { headers: authenticated });
+      expect(catalog.status).toBe(200);
+      const binding = catalog.headers.get(pluginBrowserBindingHeader);
+      expect(binding).toBeTruthy();
+      await catalog.body?.cancel();
+      const inventory = await rpc("mothershipPluginInstall/invoke", { input: { method: "inventory", binding } });
+      expect(inventory.ok).toBeArray();
+    }
     return handoff.hostname;
   }
   try {
@@ -263,6 +297,13 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     const localPort = await openDirect();
     let expected: string | null = null;
     if (releases) {
+      expect(grants).toBe(1);
+      // Simulate process shutdown while the device grant is fresh. A different model rules out cached results.
+      local.close();
+      modelId = crypto.randomUUID();
+      expect(await open()).toBe(original);
+      expect(await openDirect()).toBe(localPort);
+      expect(grants).toBe(2);
       const before = await diagnostic();
       expect(before.compatible).toBe(true);
       expect(before.runningSha256).not.toBe(before.recommendedSha256);
@@ -286,6 +327,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
       expect((await confirm()).status).toBe(200);
       expect(await open()).toBe(original);
       expect(await openDirect()).toBe(localPort);
+      expect(grants).toBe(2);
     }
     await run("stop");
     for (let i = 0; i < 100 && local.connections.current(id); i++) await Bun.sleep(50);

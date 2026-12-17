@@ -64,3 +64,21 @@ test("文件存储要求兼容的 SDK 和服务端操作", () => {
   const operation = { key: "read", method: "GET", output: { value: "string" } };
   expect(() => pack({ ...input, sdk: "1.0.0", operations: [operation] }, "export function activate(){}")).toThrow("SDK");
 });
+
+test("定时任务可独立使用受控能力，拒绝多余入口、秒级计划、重名及越界声明", () => {
+  const task = { key: "daily", title: "日报", cron: "0 8 * * 1-5" };
+  const data = { ...manifest, requires: ["schedules", "models", "storage"], schedules: [task] };
+  const server = "export function activate(){return {schedules:{daily(){}}}}";
+  expect(unpack(pack(data, server)).manifest.schedules).toEqual([task]);
+  expect(() => pack({ ...data, sdk: "1.0.0" }, server)).toThrow("SDK");
+  expect(() => pack(data)).toThrow("入口");
+  expect(() => pack({ ...data, requires: [] }, server)).toThrow("schedules");
+  expect(() => pack({ ...manifest, requires: ["schedules"] }, server)).toThrow("schedules");
+  const missingCapability = zipSync({ "manifest.json": strToU8(JSON.stringify({ ...data, requires: [] })),
+    "server.mjs": strToU8(server) }, { level: 0 });
+  expect(() => unpack(missingCapability)).toThrow("schedules");
+  for (const schedules of [[task, task], [{ ...task, cron: "* * * * * *" }], [{ ...task, cron: "70 2 * * *" }],
+    [{ ...task, timeoutSeconds: 3601 }], Array.from({ length: 11 }, (_, i) => ({ ...task, key: "task" + i }))]) {
+    expect(() => pack({ ...data, schedules }, server)).toThrow();
+  }
+});

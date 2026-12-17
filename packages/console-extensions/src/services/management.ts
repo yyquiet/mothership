@@ -15,6 +15,7 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
   const bootId = crypto.randomUUID();
   let pending = false,
     writers = 0;
+  const models = new Set<Promise<unknown>>();
   async function checkImpact(actor: Actor, id: string) {
     if (!deps.impact) return;
     const row = (await repo.list()).find((entry) => entry.id === id);
@@ -71,11 +72,16 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
       writers++;
       signal.addEventListener("abort", () => { writers--; }, { once: true });
     },
-    // 模型结算和临时 Key 清理可能晚于 SSE 交付；已发出的工作仍需阻止受控重启。
+    // 两条入口在请求上游前同步登记；取消交付不会提前释放结算与凭据清理。
     retain(work: Promise<unknown>) {
-      writers++;
-      const release = () => { writers--; };
-      void Promise.resolve(work).then(release, release);
+      if (pending) throw conflict();
+      models.add(work);
+      const release = () => { models.delete(work); };
+      void work.then(release, release);
+    },
+    async drainModels() {
+      pending = true;
+      await Promise.allSettled(models);
     },
     async write<T>(fn: () => Promise<T>) {
       if (pending) throw conflict();
@@ -92,7 +98,7 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
       if (!input.success) throw new ExtensionError(422, "无效的重启确认");
       const restart = deps.restart;
       if (!restart || deps.safe) throw new ExtensionError(409, "此部署需要手动重启");
-      if (input.data.bootId !== bootId || pending || writers) throw conflict();
+      if (input.data.bootId !== bootId || pending || writers || models.size) throw conflict();
       pending = true;
       try {
         const current = await summary(actor);

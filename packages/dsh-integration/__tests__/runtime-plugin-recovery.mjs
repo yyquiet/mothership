@@ -33,9 +33,10 @@ for (const allowOld of [true, false]) {
   await assert.rejects(f.service.install(candidate), /outcome-unknown/);
   assert.equal(f.source(), undefined);
   f.withdrawn = new Set([candidate.versionId, ...(allowOld ? [] : [old.versionId])]);
-  const host = f.reopen(),
-    calls = [],
+  let host = f.reopen();
+  const calls = [],
     diagnostics = [];
+  let upgrade;
   let installFailure = "restore-failed";
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -51,8 +52,12 @@ for (const allowOld of [true, false]) {
       if (path !== "/rpc" || req.method !== "POST") return new Response(null, { status: 404 });
       const input = await req.json();
       try {
+        if (input.method === "inventory")
+          return Response.json({ ok: true, value: { ok: await host.inventory() } });
         if (input.method === "observations")
           return Response.json({ ok: true, value: { ok: await host.observations() } });
+        if (input.method === "install" && input.resourceId === upgrade?.resourceId)
+          return Response.json({ ok: true, value: { ok: await host.install(input) } });
         if (["toggle", "install"].includes(input.method)) {
           diagnostics.push(input.operationId);
           const error = input.method === "install" ? installFailure : "receipt-pending";
@@ -85,6 +90,49 @@ for (const allowOld of [true, false]) {
   assert.equal(!!f.source(), allowOld);
   console.log("PASS browser member recovery", saved.phase, "original operation", candidate.operationId);
   if (!allowOld) continue;
+  const fresh = await installerFixture(await mkdtemp(join(root, "interrupted-")), { packageName: "receipt-example" });
+  const install = fresh.publish();
+  fresh.beforeExact = () => { throw Object.assign(Error("temporary"), { status: 503 }); };
+  await assert.rejects(fresh.service.install(install), { code: "runtime-unavailable" });
+  host = fresh.reboot();
+  await cli("open", server.url.href + "?view=interrupted#" + fresh.resourceId);
+  await cli("wait", "--text", "继续安装");
+  await cli("find", "role", "button", "click", "--name", "继续安装", "--exact");
+  await cli("wait", "--fn", "Array.from(document.querySelectorAll('article button')).some(b => b.textContent === '完成')");
+  await cli("find", "role", "button", "click", "--name", "完成", "--exact");
+  await cli("wait", "--text", "已安装");
+  assert.deepEqual(calls.slice(1), [[fresh.resourceId, install.operationId]]);
+  assert.equal((await fresh.ledger.get(fresh.resourceId)).phase, "done");
+  console.log("PASS browser continued original install from its catalog card");
+
+  for (const relink of [false, true]) {
+    const fixture = await installerFixture(await mkdtemp(join(root, "upgrade-")), { packageName: "receipt-example" });
+    const old = fixture.publish("1.2.0");
+    host = fixture.service;
+    await host.install(old);
+    if (relink) fixture.personal(fixture.source().slice(5), "1.2.0");
+    upgrade = { ...fixture.publish("1.2.2"), previous: old.versionId };
+    const click = name => cli("find", "role", "button", "click", "--name", name, "--exact");
+    await cli("set", "viewport", relink ? "390" : "1280", relink ? "844" : "900");
+    await cli("open", server.url.href + "?view=upgrade&relink=" + relink + "#" + encodeURIComponent(JSON.stringify(upgrade)));
+    await cli("wait", "--text", "升级到 v1.2.2");
+    await cli("screenshot", join(output, relink ? "relink.png" : "upgrade.png"));
+    if (relink) {
+      await click("查看详情");
+      await cli("wait", "--text", "版本详情");
+    }
+    await cli("eval", "(document.querySelector('.mp-drawer[open]') ?? document).querySelector('.mp-primary').click()");
+    await cli("wait", "--text", "v1.2.0 → v1.2.2");
+    if (relink) await cli("wait", "--text", "核验旧版归档");
+    await cli("screenshot", join(output, relink ? "relink-confirm.png" : "upgrade-confirm.png"));
+    await click("确认更新");
+    await cli("wait", "--text", "完成");
+    await click("完成");
+    await cli("wait", "--text", "本地 v1.2.2");
+    assert.equal((await host.resolveManaged(fixture.packageName)).versionId, upgrade.versionId);
+    console.log("PASS browser enterprise upgrade", relink ? "relinked detail" : "card");
+  }
+  await cli("set", "viewport", "1280", "900");
   for (const mode of ["history-slow", "history-stale", "history-missing", "history-denied"]) {
     await cli("open", server.url.href + "?view=" + mode);
     await cli("wait", "350");
@@ -94,9 +142,9 @@ for (const allowOld of [true, false]) {
       assert.match(page, /权限|授权|访问/);
     } else {
       assert.match(page, /验收插件/);
-      assert.match(page, /最近回报/);
-      assert.match(page, mode === "history-slow" ? /运行中/ : /平台策略未知/);
-      assert.doesNotMatch(page, /有新版本/);
+      // Only the native inventory establishes presence, even when a prior receipt exists.
+      assert.match(page, /未安装/);
+      assert.doesNotMatch(page, /有新版本|运行中|最近回报/);
       await cli("find", "role", "button", "click", "--name", "安装", "--exact");
       const dialog = (await cli("snapshot")).stdout;
       assert.match(dialog, /安装到当前工作台/);

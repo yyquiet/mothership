@@ -63,8 +63,8 @@ async function openConfirm(source, update = false) {
   if (source === "detail") {
     await cardButton("查看详情");
     await shows("版本详情", ".mp-drawer");
-    await button((update ? "更新到" : "安装") + " v1.1.0");
-  } else await cardButton(update ? "更新" : "安装");
+    await button((update ? "升级到" : "安装") + " v1.1.0");
+  } else await cardButton(update ? "升级到 v1.1.0" : "安装");
   await shows(update ? "确认更新插件" : "安装到当前工作台", ".mp-confirm");
 }
 async function openLedger(flags) {
