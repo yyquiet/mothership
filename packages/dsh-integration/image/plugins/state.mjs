@@ -1,3 +1,6 @@
+import { requestTrace } from "../api.mjs";
+import { pluginReason } from "./failures.mjs";
+
 const timeoutMs = 30_000;
 
 /** Keeps one mounted view's reads cancelable and fences late completions, including timers delayed in a background tab. */
@@ -69,7 +72,7 @@ export function createMarketState({ now = () => performance.now() } = {}) {
         publish({ ...snapshot, [channel]: value });
       };
       pending.set(channel, req);
-      req.timer = setTimeout(() => finish({ status: "error", ...retry }), timeoutMs);
+      req.timer = setTimeout(() => finish({ status: "error", failure: { timeout: true }, ...retry }), timeoutMs);
       if (!background || snapshot[channel]?.status !== "ready")
         publish({
           ...snapshot,
@@ -78,11 +81,23 @@ export function createMarketState({ now = () => performance.now() } = {}) {
         });
       try {
         const data = await load(req.controller.signal);
-        finish(now() >= req.deadline ? { status: "error", ...retry } : { status: "ready", data });
+        finish(now() >= req.deadline ? { status: "error", failure: { timeout: true }, ...retry } : { status: "ready", data });
       } catch (error) {
         if (pending.get(channel) !== req) return;
         if (error?.status === 401 || error?.status === 403) reset(true);
-        else finish(error?.status === 404 ? { status: "unavailable" } : { status: "error", ...retry });
+        else {
+          const status = error?.status;
+          const code = pluginReason(error?.code);
+          const requestId = requestTrace(error?.requestId);
+          const failure = {
+            ...(Number.isInteger(status) && { status }),
+            ...(code && { code }), ...(requestId && { requestId }),
+            ...(error?.invalid === true && { invalid: true }),
+            ...(code && error.wireCode === code.toUpperCase().replaceAll("-", "_") && { wireCode: error.wireCode }),
+          };
+          finish(status === 404 ? { status: "unavailable", ...((requestId || code) && { failure }) }
+            : { status: "error", failure, ...retry });
+        }
       }
     },
   };

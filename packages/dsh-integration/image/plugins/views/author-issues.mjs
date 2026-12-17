@@ -1,3 +1,4 @@
+import { inspectionReasons, reasonKey } from "../failures.mjs";
 import guidance from "../../locales/diagnostics-en.json" with { type: "json" };
 import { msg, displayLocale } from "../../locale.mjs";
 import { publicPluginLocation } from "@mothership/plugins/sensitive-path";
@@ -5,30 +6,15 @@ import { createElement as h } from "react";
 import { describePluginDiagnostic, publicCompositionIssues } from "@mothership/plugins/diagnostics";
 import { AuthorDiagnostic } from "./author-diagnostic.mjs";
 
-const errors = {
-  get "unsafe-file"() { return msg("linksSpecialFilesOrOversizedFilesFound"); },
-  get "unknown-project"() { return msg("cannotReadSourceCheckThatTheProject"); },
-  get "source-changed"() { return msg("projectFilesChangedCheckAgain"); },
-  get "pack-failed"() { return msg("cannotCreatePackageCheckThePublishSettings"); },
-  get "sensitive-file"() { return msg("removeSecretConfigurationFromTheProjectAnd"); },
-  get "missing-entry"() { return msg("buildEntryMissingBuildTheProjectIn"); },
-  get "install-script"() { return msg("installScriptsAreRequiredProvideAPrebuilt"); },
-  get "open-dependency"() { return msg("runtimeDependenciesOrModuleLoadingFailedDistribution"); },
-  get "dsh-version"() { return msg("declareAnEnginesDshRangeThatIncludes"); },
-  get reserved() { return msg("packageNameOrConfigurationEntryReservedBy"); },
-  get manifest() { return msg("invalidNativeBundleDeclarationOrDependencyList"); },
-  get "archive-limit"() { return msg("projectExceedsTheArchiveInspectionLimit"); },
-};
-
 /** Keeps source ownership in every copyable diagnosis, including failures without a detailed inspector rule. */
 export function authorIssueDescription(issue, bundle = {}) {
   const diagnostic = describePluginDiagnostic(issue);
   const translated = diagnostic && !displayLocale().startsWith("zh") && guidance[diagnostic.rule];
   // Only reuse the sanitized location, rule and reference from the public diagnostic.
   const info = translated ? {
-    ...diagnostic, title: translated[0], reason: translated[1] + (diagnostic.reference ? " Reference: " + diagnostic.reference : ""),
+    ...diagnostic, title: translated[0], reason: translated[1] + (diagnostic.reference ? msg("diagnosticReference", { reference: diagnostic.reference }) : ""),
     suggestions: translated.slice(2), copyText: undefined,
-  } : diagnostic ?? { title: msg("distributionCheckFailed"), reason: errors[issue.code] ?? msg("operationIncompleteRecheckTheSource"), suggestions: [msg("fixAndBuildTheSourceProjectThen")] };
+  } : diagnostic ?? { title: msg("distributionCheckFailed"), reason: msg(reasonKey(inspectionReasons, issue.code) ?? "operationIncompleteRecheckTheSource"), suggestions: [msg("fixAndBuildTheSourceProjectThen")] };
   const location = info.location ?? publicPluginLocation(issue.location);
   const source = bundle.sources?.[issue.projectId];
   const packageName = issue.packageName ?? source?.packageName ?? (issue.projectId?.startsWith("installed/") ? issue.projectId.slice(10) : undefined);

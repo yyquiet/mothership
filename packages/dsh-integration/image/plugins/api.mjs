@@ -1,5 +1,6 @@
+import { pluginReason } from "./failures.mjs";
 import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
-import { apiData } from "../api.mjs";
+import { apiData, gatewayFailure } from "../api.mjs";
 
 const uuid = (value) => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const strings = (row, fields) => row && fields.every((key) => typeof row[key] === "string");
@@ -63,7 +64,11 @@ export function createMarketApi(fetcher = fetch) {
       signal,
       body: body && JSON.stringify(body),
     });
-    if (!response.ok) throw { status: response.status };
+    if (!response.ok) {
+      const { code: wireCode, ...failure } = await gatewayFailure(response);
+      const code = pluginReason(wireCode);
+      throw code ? { ...failure, code, wireCode } : failure;
+    }
     const tag = response.headers.get(pluginBrowserBindingHeader);
     if (!tag || (binding && binding !== tag)) throw { status: 401 };
     let data;

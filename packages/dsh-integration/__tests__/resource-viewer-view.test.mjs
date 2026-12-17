@@ -153,3 +153,20 @@ test.each([
   expect(row).toContain(`id="${restrictionId}"`);
   expect(row).not.toMatch(/\sdisabled(?:=|[\s>])/);
 });
+
+test("only a recognized usage section displays its reason and original trace, with localized legacy fallback", () => {
+  const requestId = crypto.randomUUID();
+  const usage = { quota, report: null, period, requestId, errors: { report: "PRIVATE" },
+    errorCodes: { report: "MODEL_PERSONAL_REPORT_UNAVAILABLE" } };
+  const html = render({ usage });
+  expect(html).toContain("暂时无法读取个人用量");
+  expect(html).toContain(usage.errorCodes.report);
+  expect(html).toContain(requestId);
+  expect(html).not.toContain("PRIVATE");
+  for (const errorCodes of [undefined, { report: "MODEL_PERSONAL_QUOTA_UNAVAILABLE" }, { report: "PRIVATE" }]) {
+    const fallback = render({ usage: { ...usage, errorCodes } });
+    expect(fallback).toContain("暂时无法读取个人用量");
+    expect(fallback).not.toContain("MODEL_PERSONAL");
+    expect(fallback).not.toContain("PRIVATE");
+  }
+});

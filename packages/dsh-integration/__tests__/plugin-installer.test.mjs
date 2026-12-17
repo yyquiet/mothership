@@ -1118,3 +1118,16 @@ test("confirmed enterprise upgrade resumes a lost removal receipt without removi
   expect(await host.resume({ resourceId: f.resourceId, operationId: input.operationId })).toMatchObject({ phase: "done" });
   expect(f.calls).toEqual(["off", "remove", "install:1.2.2", "on"]);
 });
+
+test("untrusted native warnings and diagnostic text cannot enter new ledger receipts", async () => {
+  const f = await fixture(), v = f.publish();
+  await f.service.install(v);
+  f.manager.setBundleEnabled = async () => ({
+    application: "restart-required", restartReason: "private-path", warnings: ["DO_NOT_ECHO", "/opt/private"],
+    error: { code: "DO_NOT_ECHO", diagnostic: "DO_NOT_ECHO" },
+  });
+  const result = await f.service.setEnabled({ ...v, operationId: randomUUID(), enabled: false });
+  expect(result.native).toEqual({ application: "restart-required", restartReason: "native-warning",
+    warnings: ["native-warning", "native-warning"], error: "operation-error" });
+  expect(JSON.stringify(await f.ledger.get(v.resourceId))).not.toContain("DO_NOT_ECHO");
+});

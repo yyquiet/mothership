@@ -1,3 +1,4 @@
+import { pluginReason } from "./plugins/failures.mjs";
 import { execFile } from "node:child_process";
 import { constants as F } from "node:fs";
 import { lstat, mkdir, open, opendir, realpath, rm, writeFile } from "node:fs/promises";
@@ -10,7 +11,7 @@ import { isSensitivePluginPath, publicPluginLocation } from "@mothership/plugins
 import { publicPluginDiagnostic } from "@mothership/plugins/diagnostics";
 import { composePluginBundle, inspectCompositionSource, PluginCompositionError } from "@mothership/plugins/composition";
 import { pluginCompatibility } from "../plugin-compatibility.ts";
-import { apiData, apiError } from "./api.mjs";
+import { apiData, apiError, requestTrace } from "./api.mjs";
 import { readPluginGit } from "./plugin-git.mjs";
 import { sourceRepository } from "@mothership/plugins/source-code";
 
@@ -474,14 +475,17 @@ export function createPackager({
       headers: { Authorization: "PluginUpload " + auth.token, "Content-Type": "application/gzip" },
     });
     if (!response.ok) {
-      const rejection = response.status === 422 ? apiError(await response.json().catch(() => null), response) : null;
+      const envelope = await response.json().catch(() => null);
+      const rejection = apiError(envelope, response);
+      const details = response.status === 422 ? rejection?.details : undefined;
       if (!response.bodyUsed) await response.body?.cancel();
       throw Object.assign(new Error("upload-failed"), {
         status: response.status,
         // The native authoring RPC uses kebab-case classifications.
-        code: rejection?.code.toLowerCase().replaceAll("_", "-"),
-        location: publicPluginLocation(rejection?.details?.location),
-        diagnostic: publicPluginDiagnostic(rejection?.details?.diagnostic),
+        code: response.status !== 500 ? pluginReason(rejection?.code) : undefined,
+        requestId: rejection ? requestTrace(envelope.requestId) : undefined,
+        location: publicPluginLocation(details?.location),
+        diagnostic: publicPluginDiagnostic(details?.diagnostic),
       });
     }
     const result = apiData(await response.json(), response);

@@ -1,12 +1,9 @@
 import { msg } from "../locale.mjs";
 import { createElement as h, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { dshResourceBindingHeader, dshUpdateAvailable, dshUpdateInProgress, dshUpdateOutcomeKey, dshWorkbenchRestartPath, dshWorkbenchUpdatePath } from "../../contracts.ts";
-import { apiData, apiError } from "../api.mjs";
-
-function dshUpdateOutcome(status, source) {
-  const key = dshUpdateOutcomeKey(status, source);
-  return key && msg(key);
-}
+import { dshResourceBindingHeader, dshUpdateAvailable, dshUpdateInProgress, dshWorkbenchRestartPath, dshWorkbenchUpdatePath } from "../../contracts.ts";
+import { apiData, gatewayFailure } from "../api.mjs";
+import { failureDetails } from "../failure-view.mjs";
+import { updateFailureKey, updateOutcome as dshUpdateOutcome, updateReasons } from "./failures.mjs";
 
 const unknownOutcome = () => msg("restartCouldNotBeConfirmedReconnectTo");
 const recoveryGuide = () => msg("checkAndStartItAgainInMy");
@@ -16,17 +13,13 @@ function problem(render, status) {
   return Object.assign(new Error("Workspace operation failed"), { render, status });
 }
 
-async function failureMessage(response, restarting = false) {
-  const code = apiError(await response.json().catch(() => null), response)?.code;
-  const key = {
-    BUSY: "restartBusy", DSH_STATE: "upgradeLauncherForRestart", INVALID_REQUEST: "invalidUpdateRequest",
-    RELEASE_CHANGED: "runtimeReleaseChanged", INSTANCE_CHANGED: "workspaceInstanceChangedReopenThisPage",
-    INCOMPATIBLE_BASE: "runtimeIncompatibleBase", STATE_CHANGED: "workspaceStatusChangedReopenTheMenuTo",
-    WORKSPACE_UNAVAILABLE: "workspaceAccessExpiredOpenTheWorkspaceAgain",
-  }[code] ?? ([401, 403].includes(response.status) ? "workspaceAccessExpiredOpenTheWorkspaceAgain"
-    : response.status === 409 ? (restarting ? "restartBusy" : "workspaceStatusChangedReopenTheMenuTo")
-    : response.status === 504 ? "restartRequested" : restarting ? "restartFailed" : "invalidUpdateRequest");
-  return problem(() => msg(key), response.status);
+async function failureMessage(response, stage = "update") {
+  const failure = await gatewayFailure(response);
+  const key = updateFailureKey(failure, stage);
+  return problem(() => h("div", null,
+    msg(key),
+    failureDetails(failure, updateReasons[failure.code] === key ? failure.code : undefined),
+  ), response.status);
 }
 
 function requestId() {
@@ -56,13 +49,13 @@ async function boundResult(response, binding) {
 
 async function readUpdateStatus(binding, signal, local) {
   const response = await boundRequest(dshWorkbenchUpdatePath, binding, signal);
-  if (!response.ok) {
-    throw problem(() => [401, 403].includes(response.status)
-      ? msg("workspaceAccessExpiredOpenTheWorkspaceAgain") : msg("couldNotCheckForDSHUpdatesReopen"), response.status);
-  }
+  if (!response.ok) throw await failureMessage(response, "check");
   const status = await boundResult(response, binding);
   if (local && status === null) return null;
-  if (!status?.instanceId || !status.recommendedSha256 || typeof status.compatible !== "boolean")
+  const digest = value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+  if (typeof status?.instanceId !== "string" || !status.instanceId || !digest(status.recommendedSha256) ||
+      status.runningSha256 !== null && !digest(status.runningSha256) || typeof status.compatible !== "boolean" ||
+      !["ready", "starting", "failed"].includes(status.dsh))
     throw problem(() => msg("couldNotReadTheDSHUpdateStatus"), 409);
   return status;
 }
@@ -119,7 +112,7 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
     try {
       if (!update) {
         const response = await boundRequest(dshWorkbenchRestartPath, target.binding, signal, "POST", undefined, 60_000);
-        if (!response.ok) throw await failureMessage(response, true);
+        if (!response.ok) throw await failureMessage(response, "restart");
         if (response.status !== 200 || await boundResult(response, target.binding) !== null) throw problem(() => unknownOutcome());
         location.reload();
         return;
@@ -155,7 +148,6 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
             throw problem(() => dshUpdateOutcome(state, source) + recoveryGuide());
           }
           if (operation.phase === "failed" || operation.phase === "rolledBack") {
-            if (operation.errorCode === "RELEASE_CHANGED") throw problem(() => msg("theAvailableUpdateChangedReopenTheMenu"));
             throw problem(() => dshUpdateOutcome(state, source) || unknownOutcome());
           }
           if (dshUpdateInProgress(operation.phase)) setPhase(operation.phase);
@@ -189,7 +181,7 @@ export function RestartDialog({ target, consoleUrl, onClose }) {
       : msg("waitingForDSHThisPageWillRefresh")),
     phase === "rollingBack" && h("p", { role: "status" }, msg("revertingToThePreviousRuntimeAndWaiting")),
     busy && h("div", { className: "ms-dsh-restart-progress", "aria-hidden": true }),
-    error && h("p", { role: "alert" }, error()),
+    error && h("div", { role: "alert", style: { overflowWrap: "anywhere" } }, error()),
     !busy && h("div", { className: "ms-dsh-restart-actions" },
       h("button", { type: "button", onClick: () => dialog.current.close() }, error ? msg("close") : msg("cancel")),
       recover && consoleUrl && h("a", { href: new URL("/workbench", consoleUrl).href }, msg("returnToMyWorkspace")),

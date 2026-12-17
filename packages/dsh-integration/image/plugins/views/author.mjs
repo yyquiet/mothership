@@ -1,3 +1,4 @@
+import { pluginFeedback } from "../feedback.mjs";
 import { msg } from "../../locale.mjs";
 import { readAuthorSources } from "../author-sources.mjs";
 import { authorTargetFields, missingAuthorSources } from "../author-info.mjs";
@@ -11,8 +12,6 @@ import { AuthorCheckResults } from "./author-checks.mjs";
 import { AuthorDirectoryPicker } from "./author-directory.mjs";
 import { freezePreviewSources, previewSourceProjects } from "../author-provenance.mjs";
 import { normalizePluginSourceCode } from "@mothership/plugins/source-code";
-
-const message = e => e?.code === "existing-target-required" ? msg("thisPackageIsAlreadyRegisteredSwitchTo") : e?.code === "package-target-mismatch" ? msg("theBundlePackageNameDiffersFromThe") : ({ 401: msg("workspaceAccessExpiredReopenTheWorkspace"), 403: msg("youCannotSubmitThisPlugin"), 409: msg("versionConflictOrUnconfirmedActionCheckAgain"), 410: msg("uploadIntentExpiredConfirmAgain"), 422: msg("platformValidationFailedCheckThePackageAgain") }[e?.status] ?? (e?.code === "maintainer-required" ? msg("thisPackageIsRegisteredAndYouDo") : msg("successUnconfirmedTryAgain")));
 
 /** A hidden write keeps its credential until the original receipt or confirmed abandonment is known. */
 export function AuthorForm(props) {
@@ -68,7 +67,14 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
         else {
           const diagnosed = e?.diagnostic || e?.issues?.some(issue => issue.diagnostic);
           const failedAttempt = attempt.current;
-          report(() => () => (e?.status === 422 ? msg("platformVerificationFailedNothingWasSubmittedFor") : !failedAttempt && diagnosed ? msg("checksFailedFixTheIssuesBelowAnd") : message(e)) + (failedAttempt ? " " + failedAttempt.stage + msg("submissionID") + failedAttempt.operationId : ""));
+          const fallback = fn === loadHistory ? "tryAgainToContinue"
+            : e?.status === 422 ? "platformVerificationFailedNothingWasSubmittedFor"
+            : diagnosed ? "checksFailedFixTheIssuesBelowAnd"
+            : e?.status === 409 ? "versionConflictOrUnconfirmedActionCheckAgain"
+            : e?.status === 410 ? "uploadIntentExpiredConfirmAgain"
+            : failedAttempt ? "successUnconfirmedTryAgain" : "operationIncompleteRecheckTheSource";
+          report(() => () => pluginFeedback(e, fallback, failedAttempt
+            ? " " + failedAttempt.stage + msg("submissionID") + failedAttempt.operationId : null));
           setIssues(e?.issues?.length ? e.issues : e?.code ? [{ scope: "bundle", code: e.code, diagnostic: e.diagnostic, location: e.location }] : []);
           const missingIds = e?.issues?.filter(issue => issue.scope === "source" && issue.code === "unknown-project").map(issue => issue.projectId) ?? [];
           if (missingIds.length) setSources(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => !missingIds.includes(id))));
@@ -117,7 +123,11 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
     try {
       const rows = normalizePluginSourceCode(await remote("provenance", { sources: targets }, controller.signal));
       if (!controller.signal.aborted) setSourceCode(previous => oneSource ? [...previous.filter(row => row.projectId !== oneSource.projectId), ...rows] : rows);
-    } catch { if (!controller.signal.aborted) setGitError(true); }
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      if ([401, 403].includes(cause?.status)) onDenied();
+      else setGitError(true);
+    }
     finally { if (gitRequest.current === controller) { gitRequest.current = null; setGitBusy(false); } }
   }
   async function readSource(id, signal) {
@@ -142,7 +152,13 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
   const missing = missingAuthorSources(selection, sources);
   async function resolveTarget(preview, signal) {
     if (target?.packageName && target.packageName !== preview.packageName) throw { status: 409, code: "package-target-mismatch" };
-    let current; try { current = await api.target(preview.packageName, signal); } catch (e) { if (e.status === 403) throw { code: "maintainer-required" }; throw e; }
+    let current;
+    try { current = await api.target(preview.packageName, signal); }
+    catch (error) {
+      if (error?.status === 403 && error.code === "maintainer-required")
+        throw { code: error.code, wireCode: error.wireCode, requestId: error.requestId };
+      throw error;
+    }
     signal.throwIfAborted();
     if (target?.new && current.resourceId) {
       setRegistered({ ...current, packageName: preview.packageName });
@@ -184,7 +200,7 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
     });
   }
   function changeMode(next) { setMode(next); setSelection({}); setExisting(""); invalidate(); askSwitch(null); }
-  const issueView = () => h("div", null, error && h("p", { role: "alert", className: "mp-error-text" }, error()), h(AuthorIssues, { issues, busy, context: { name, packageName: chosen?.packageName ?? packageName, packageVersion: chosen?.packageVersion ?? version, sources }, recheck: id => mode === "compose" && step === 2 ? void action(signal => id ? readSource(id, signal) : scan(signal)) : checkBundle() }));
+  const issueView = () => h("div", null, error && h("div", { role: "alert", className: "mp-error-text" }, error()), h(AuthorIssues, { issues, busy, context: { name, packageName: chosen?.packageName ?? packageName, packageVersion: chosen?.packageVersion ?? version, sources }, recheck: id => mode === "compose" && step === 2 ? void action(signal => id ? readSource(id, signal) : scan(signal)) : checkBundle() }));
   function chooseTarget(row) {
     if (row.packageName === target?.packageName && !!row.new === !!target?.new) return;
     if (target && dirty) askTarget(row); else applyTarget(row);
@@ -207,7 +223,7 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
   ];
   return h("div", { className: "mp-author" },
     h("div", { className: "mp-section-heading mp-author-heading" }, h("div", null, h("h2", { className: "mp-section-title" }, msg("mySubmissions")), h("p", { className: "mp-help" }, msg("selectAPreviousPluginOrCreateOne"))), h(Button, { primary: true, "aria-label": dirty ? msg("continueSubmission") : msg("newSubmission"), onClick: () => setOpen(true) }, dirty ? msg("continueSubmission") : msg("newSubmission2"))),
-    historyError ? h(Notice, { title: msg("couldNotLoadPluginHistory") }, msg("tryAgainToContinue"), h(Button, { disabled: busy, onClick: () => void action(loadHistory) }, msg("reloadHistory"))) : targets === null ? h("p", { role: "status" }, msg("loadingPreviousPlugins")) :
+    historyError ? h(Notice, { title: msg("couldNotLoadPluginHistory") }, error ? error() : msg("tryAgainToContinue"), h(Button, { disabled: busy, onClick: () => void action(loadHistory) }, msg("reloadHistory"))) : targets === null ? h("p", { role: "status" }, msg("loadingPreviousPlugins")) :
       h(AuthorHistory, { targets, busy: !!attempt.current || busy, records, select: applyTarget, view: onViewSubmission, history: () => document.querySelector(".mp-submission-records")?.scrollIntoView({ block: "start", behavior: "smooth" }) }),
     open && h(Dialog, { title: draftRecord ? msg("editAndResubmit2") : target?.new ? msg("newPluginSubmission") : msg("newSubmission"), subtitle: msg("pluginsMySubmissions"), className: "mp-author-drawer", headerContent: h(AuthorSteps, { step }), busy, close: () => dirty ? show("discard") : setOpen(false), footer: drawerFooter },
       (pending || target?.pendingId) && h(Notice, { title: msg("thisPluginIsAlreadyUnderReview") }, msg("theCurrentReleaseIsUnaffectedViewThe"), h(Button, { onClick: viewPending }, msg("viewPendingSubmission"))),
@@ -217,7 +233,7 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
       step === 3 && chosen && h(AuthorReview, { chosen, target, name, mode, notes, setNotes, newer, draftRecord, sourceCode, gitBusy, gitError, refreshGit: () => void refreshGit(chosen) }),
       registered && h(Notice, { title: msg("updateExistingPlugin") }, msg("compareAgainstTheCurrentReleaseAndKeep"), h(Button, { disabled: busy, onClick: () => { setTarget({ packageName: registered.packageName, resourceId: registered.resourceId, highest: registered.highest, name: registered.current?.name, definition: registered.current?.definition }); setRegistered(null); choose(null); setStep(2); } }, msg("switchToUpdate"))),
       textError && h("p", { role: "alert", className: "mp-error-text" }, textError), issueView()),
-    pickerOpen && h(AuthorDirectoryPicker, { remote, selectedId: discovery.directory?.id, close: () => setPickerOpen(false), choose: selectedDirectory }),
+    pickerOpen && h(AuthorDirectoryPicker, { remote, onDenied, selectedId: discovery.directory?.id, close: () => setPickerOpen(false), choose: selectedDirectory }),
     switchTarget && h(Dialog, { title: msg("changeTheSelectedPlugin"), confirm: true, close: () => askTarget(null), footer: [h(Button, { key: "cancel", onClick: () => askTarget(null) }, msg("keepCurrentPlugin")), h(Button, { key: "change", primary: true, onClick: () => applyTarget(switchTarget) }, msg("confirmChange"))] }, h("p", null, msg("loadingAnotherPluginResetsTheVersionSelected"))),
     switchTo && h(Dialog, { title: msg("switchPreparationMethod"), confirm: true, close: () => askSwitch(null), footer: [h(Button, { key: "cancel", onClick: () => askSwitch(null) }, msg("keepEditing")), h(Button, { key: "switch", primary: true, onClick: () => changeMode(switchTo) }, msg("confirmSwitch"))] }, h("p", null, msg("sourcesAndPreviewWillBeClearedPlugin"))),
     dialog === "discard" && h(Dialog, { title: msg("discardThisSubmission"), confirm: true, close: () => show(null), footer: [h(Button, { key: "keep", onClick: () => show(null) }, msg("keepEditing")), h(Button, { key: "drop", onClick: abandon }, msg("discardSubmission"))] }, h("p", null, msg("unsavedSelectionsAndInputWillBeCleared"))),

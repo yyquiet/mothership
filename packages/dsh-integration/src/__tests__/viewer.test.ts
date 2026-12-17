@@ -361,14 +361,15 @@ test("personal usage projects only safe account aggregate fields and keeps pendi
 
 test("a failed consumption report does not discard the independently available allowance", async () => {
   const { send, build } = fixture();
-  build.models.personalUsage = async () => ({ quota, period, report: null, errors: { report: "暂时无法读取个人用量。" } });
+  build.models.personalUsage = async () => ({ quota, period, report: null, errors: { report: "private provider output" } });
   const response = await send("/usage");
   expect(response.status).toBe(200);
   const data = await response.json() as DshPersonalUsage;
   expect(data.quota?.budget).toBe(10);
   expect(data.quota).not.toHaveProperty("spent");
   expect(data.report).toBeNull();
-  expect(data.errors).toEqual({ report: "暂时无法读取个人用量。" });
+  expect(data.errors).toEqual({ report: "个人用量暂时不可用，请稍后重试。" });
+  expect(JSON.stringify(data)).not.toContain("private provider output");
 });
 
 test.each([
@@ -383,4 +384,21 @@ test.each([
   });
   const result = await handle(request, { actor, scope, workbench, workspaceId, verify: async () => true });
   expect(result.status).toBe(status);
+});
+
+test("usage keeps both public descriptions and only the codes matching unavailable sections", async () => {
+  const { send, build } = fixture();
+  const errorCodes = { quota: "MODEL_PERSONAL_QUOTA_UNAVAILABLE", report: "MODEL_PERSONAL_REPORT_UNAVAILABLE", debug: "PRIVATE" };
+  const errors = { quota: "PRIVATE", report: "PRIVATE" };
+  build.models.personalUsage = async () => ({ quota: null, period, report: null, errors, errorCodes });
+  const result = await (await send("/usage")).json() as DshPersonalUsage;
+  expect(result.errorCodes).toEqual({ quota: errorCodes.quota, report: errorCodes.report });
+  expect(result.errors).toEqual({ quota: "个人额度暂时不可用，请稍后重试。", report: "个人用量暂时不可用，请稍后重试。" });
+  expect(JSON.stringify(result)).not.toContain("PRIVATE");
+  build.models.personalUsage = async () => ({ quota, period, report: null, errors, errorCodes });
+  const partial = await (await send("/usage")).json() as DshPersonalUsage;
+  expect(partial.errorCodes).toEqual({ report: errorCodes.report });
+  expect(partial.errors.quota).toBeUndefined();
+  build.models.personalUsage = async () => ({ quota, period, report, errors, errorCodes });
+  expect(await (await send("/usage")).json()).not.toHaveProperty("errorCodes");
 });

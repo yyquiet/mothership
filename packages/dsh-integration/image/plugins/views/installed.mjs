@@ -1,3 +1,5 @@
+import { installationError } from "../install-actions.mjs";
+import { pluginFeedback } from "../feedback.mjs";
 import { msg, displayLocale, subscribeLocale } from "../../locale.mjs";
 import { useSyncExternalStore, createElement as h, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button, Feedback, runtimeStatus, useMarketView } from "../view.mjs";
@@ -52,6 +54,8 @@ function EnterpriseFacts({ row, actions, refresh }) {
       row.runningVia?.length > 0 && h("div", null, h("dt", null, msg("usedBy2")), h("dd", null,
         h("ul", null, row.runningVia.map(name => h("li", { key: name }, name))))),
     ),
+    (row.phase === "failed" || row.phase === "restored") &&
+      h("p", { role: "status" }, installationError(row.phase === "restored" ? "restored" : row.reason)),
     resumable && actions.Continue
       ? h(actions.Continue, { installation: { ...row, resumable: true }, refresh })
       : row.manualEnableRequired && actions.Controls && h(actions.Controls, { installation: row, refresh, recoveryOnly: true }),
@@ -92,7 +96,7 @@ export function InstalledActions({ subject, actions, connection }) {
     content = h(
       "div",
       { role: "status" },
-      msg("enterpriseManagementStatusUnavailable"),
+      pluginFeedback(snapshot.list?.failure, "enterpriseManagementStatusUnavailable"),
       h(Button, { onClick: refresh }, msg("retry")),
     );
   else if (snapshot.list?.status !== "ready")

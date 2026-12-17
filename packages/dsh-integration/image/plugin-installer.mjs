@@ -1,3 +1,4 @@
+import { installReasons, reasonKey } from "./plugins/failures.mjs";
 import { policyForReply, policyRequests } from "./plugin-policy.mjs";
 import { isPluginUpgrade } from "@mothership/plugins/version";
 import { randomUUID } from "node:crypto";
@@ -22,25 +23,33 @@ const namePattern = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const fail = (code) => {
   throw Object.assign(new Error(code), { code });
 };
+const publicReason = code => reasonKey(installReasons, code) ? code : "operation-failed";
 const terminalInstall = (row) =>
   row?.phase === "restored" || (row?.phase === "failed" && row.reason !== "runtime-unavailable");
 const live = (pkg) => pkg?.rows?.some((row) => row.fiberPhase === "active") ?? false;
-const warn = (value) =>
-  typeof value === "string" &&
-  /^[\w@.:/# -]{1,140}$/.test(value) &&
-  !/(?:secret|token|bearer|passw|cookie|key|\/data\/|https?:)/i.test(value)
-    ? value
-    : "native-warning";
+const restartReasons = new Set(["no-hmr", "package-moved", "host-module", "unmanaged-plugin", "module-comparison"]);
+const managementErrors = new Set([
+  "management-required", "unaddressable", "unknown-plugin", "invalid-spec", "already-installed",
+  "ambiguous-install", "not-bundle", "not-removable", "stop-profile", "bundle-in-use", "stale-approval",
+  "incompatible-version", "unsupported-platform", "unexpected-package", "operation-error",
+]);
 
 /** Native output may include pnpm logs, raw paths and URLs. Retain only the public application outcome. */
+const nativeApplications = new Set(["applied", "restart-required", "overridden", "failed", "cancelled"]);
 function nativeResult(raw) {
-  if (!["applied", "restart-required", "overridden", "failed", "cancelled"].includes(raw?.application))
+  if (!nativeApplications.has(raw?.application))
     fail("outcome-unknown");
+  return publicNativeResult(raw);
+}
+
+// Reapply the same projection to older ledger rows before returning them to the browser.
+function publicNativeResult(raw) {
+  const code = typeof raw.error === "string" ? raw.error : raw.error?.code;
   return {
     application: raw.application,
-    warnings: (raw.warnings ?? []).slice(0, 32).map(warn),
-    ...(raw.restartReason && { restartReason: warn(raw.restartReason) }),
-    ...(raw.error && { error: warn(raw.error.code) }),
+    warnings: Array.isArray(raw.warnings) ? raw.warnings.slice(0, 32).map(value => value === "existing-row" ? value : "native-warning") : [],
+    ...(raw.restartReason && { restartReason: restartReasons.has(raw.restartReason) ? raw.restartReason : "native-warning" }),
+    ...(raw.error && { error: managementErrors.has(code) ? code : "operation-error" }),
   };
 }
 
@@ -133,8 +142,8 @@ function output(row) {
     manualEnableRequired: row.manualEnableRequired === true,
     enableEpoch: enableEpoch(row),
     recovering: row.recovering === true,
-    native: row.native,
-    reason: row.reason,
+    native: nativeApplications.has(row.native?.application) ? publicNativeResult(row.native) : undefined,
+    reason: row.reason && publicReason(row.reason),
   };
 }
 
@@ -551,7 +560,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
   }
   async function mutate(input, mode, acknowledge) {
     async function complete(row, phase, reason = null) {
-      row.reason = reason;
+      row.reason = reason && publicReason(reason);
       await save(row, phase);
       acknowledge(row);
       return output(row);
@@ -755,7 +764,7 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
           row.observed = "unknown";
           row.running = false;
         } else if (row.active) await observe(row, await getPackage(row.active.packageName));
-        await complete(row, "failed", error.code ?? "version-unavailable");
+        await complete(row, "failed", error.code ?? "operation-failed");
         throw error;
       }
     } finally {

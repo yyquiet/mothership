@@ -1,3 +1,4 @@
+import { pluginFeedback } from "../feedback.mjs";
 import { msg, displayLocale, subscribeLocale } from "../../locale.mjs";
 import { useSyncExternalStore, createElement as h, useLayoutEffect, useRef, useState } from "react";
 import { Button, Dialog, Empty, Feedback, pluginDate, useMarketView } from "../view.mjs";
@@ -187,7 +188,7 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
               ],
             },
             h("p", null, msg("withdrawPendingVersionOf"), row.name, " v", row.packageVersion, msg("confirmend")),
-            snapshot.withdraw?.status === "error" && h("p", { role: "alert" }, msg("couldNotWithdrawCloseAndRefreshThe")),
+            snapshot.withdraw?.status === "error" && h("div", { role: "alert" }, pluginFeedback(snapshot.withdraw.failure, "couldNotWithdrawCloseAndRefreshThe")),
           ),
       ),
   );

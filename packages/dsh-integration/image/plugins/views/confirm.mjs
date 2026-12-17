@@ -1,3 +1,4 @@
+import { pluginFeedback } from "../feedback.mjs";
 import { msg, displayLocale } from "../../locale.mjs";
 import { createElement as h, useLayoutEffect, useRef, useState } from "react";
 import { newRequestId } from "@mothership/api/client";
@@ -101,6 +102,7 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
     const request = new AbortController();
     active.current = request;
     setPhase("checking");
+    let dispatched = false;
     let stage = () => msg("verifyVersion");
     try {
       const result = await installVersion({
@@ -112,6 +114,7 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
         operationId,
         signal: request.signal,
         onDispatch: () => {
+          dispatched = true;
           stage = () => msg("awaitingWorkspaceReceipt");
           setMessage(() => () => msg("waitingForWorkspaceReceipt"));
           setPhase("dispatch");
@@ -131,7 +134,9 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
       }
     } catch (error) {
       if (!request.signal.aborted) {
-        setMessage(() => () => installationError(error?.error) + " " + stage() + msg("operationID") + operationId);
+        setMessage(() => () => dispatched
+          ? installationError(error?.error) + " " + stage() + msg("operationID") + operationId
+          : pluginFeedback(error, "pluginVersionCheckFailed"));
         setPhase("error");
         if (error?.terminal === true || error?.error === "restored" || error?.error === "restore-failed")
           setOperationId(newRequestId());
@@ -171,6 +176,6 @@ export function InstallConfirm({ api, actions, state, snapshot, row, installed, 
       versions: versions ?? snapshot.installHistory?.data,
       loading: loadingHistory,
     }),
-    phase !== "idle" && h("p", { role: "status" }, phase === "checking" ? msg("recheckingVersion") : message && message()),
+    phase !== "idle" && h("div", { role: "status" }, phase === "checking" ? msg("recheckingVersion") : message && message()),
   );
 }

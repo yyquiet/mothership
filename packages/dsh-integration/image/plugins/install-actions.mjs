@@ -1,3 +1,5 @@
+import { callPluginHost } from "./rpc.mjs";
+import { installReasons, reasonKey } from "./failures.mjs";
 import { msg } from "../locale.mjs";
 import { createElement as h, useEffect, useState } from "react";
 import { newRequestId } from "@mothership/api/client";
@@ -18,23 +20,8 @@ const phases = {
   get failed() { return msg("operationFailed"); },
   get done() { return msg("workspaceReceiptReceived"); },
 };
-const reasons = {
-  get "stale-operation"() { return msg("permissionsChangedRefreshAndTryAgain"); },
-  get "runtime-unavailable"() { return msg("platformUnavailableTryAgainLater"); },
-  get "receipt-pending"() { return msg("workspaceActionRecordedRetryToSyncThe"); },
-  get "local-changed"() { return msg("localPluginChanged"); },
-  get "personal-conflict"() { return msg("aPersonalPluginWithThisNameCannot"); },
-  get "native-failed"() { return msg("theNativePluginManagerCouldNotApply"); },
-  get "archive-integrity"() { return msg("artifactSizeOrDigestMismatchDownloadIt"); },
-  get "outcome-unknown"() { return msg("noResponseFromDSHRetryingWillCheck"); },
-  get restored() { return msg("updateFailedPreviousVersionRestored"); },
-  get "restore-failed"() { return msg("updateAndRecoveryFailedCheckPermissionsAnd"); },
-  get busy() { return msg("anotherPluginOperationIsRunningTryAgain"); },
-  get "restart-required"() { return msg("changesArePendingRestartTheWorkspaceManually"); },
-  get "reconcile-required"() { return msg("retryTheLastOperationToVerifyIts"); },
-};
 /** Presents only known Host error categories in member-facing UI. */
-export const installationError = (code) => reasons[code] ?? msg("noSuccessReceiptReceivedTryAgain");
+export const installationError = (code) => msg(reasonKey(installReasons, code) ?? "noSuccessReceiptReceivedTryAgain");
 /** Describes the observed running state alongside a saved change waiting for restart. */
 function resultText(row) {
   if ((row.policy === "denied" || row.manualEnableRequired) && row.observed === "restart-required" && row.running)
@@ -78,21 +65,12 @@ export function createMemberToggle(invoke) {
 export function createInstallActions(connection, api) {
   async function invoke(method, input, signal) {
     const binding = api.currentBinding();
-    try {
-      const result = await connection.rpc.call(
-        "/api",
-        dshPluginInstallMethod,
-        { args: { input: { ...input, binding, method } } },
-        signal,
-      );
-      if (!result.ok) throw Error("native-unavailable");
-      if (result.value.error) throw Object.assign(Error(result.value.error), result.value);
-      return result.value.ok;
-    } catch (error) {
-      const status = /: HTTP (401|403)$/.exec(error?.message)?.[1];
-      if (status) throw { status: Number(status) };
-      throw error;
-    }
+    const result = await callPluginHost(connection, api, dshPluginInstallMethod, { ...input, binding, method }, signal);
+    if (result.error) throw {
+      error: reasonKey(installReasons, result.error) ? result.error : "operation-failed",
+      status: result.status, terminal: result.terminal === true,
+    };
+    return result.ok;
   }
   const resume = ({ resourceId, operationId }, signal) => invoke("resume", { resourceId, operationId }, signal);
   /** Resume the saved operation without creating another install or changing its target. */

@@ -1,6 +1,12 @@
 import { fork } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createReleaseStore, releaseRoot } from "./cloud-release-install.mjs";
+import { createReleaseStore, releaseRoot, ReleaseError } from "./cloud-release-install.mjs";
+
+/** The installer can also throw filesystem and process exceptions, which are not public reasons. */
+export function installerFailure(error) {
+  return error instanceof ReleaseError && ["DOWNLOAD_FAILED", "INTEGRITY_FAILED", "RELEASE_CHANGED", "INCOMPATIBLE_BASE"].includes(error.code)
+    ? error.code : "INTEGRITY_FAILED";
+}
 
 /** Runs the fixed installer with an exclusive unprivileged UID and private parent IPC. */
 export function startReleaseInstaller({ uid, origin, dshVersion, instanceId, key }) {
@@ -26,11 +32,11 @@ export function startReleaseInstaller({ uid, origin, dshVersion, instanceId, key
     else reply.resolve(value);
   });
   return (method, value) => new Promise((resolve, reject) => {
-    if (closed) { reject(new Error("Installer unavailable")); return; }
+    if (closed) { reject(new ReleaseError("INTEGRITY_FAILED")); return; }
     const id = ++requestId;
     pending.set(id, { resolve, reject });
     child.send({ id, method, value }, error => {
-      if (error && pending.delete(id)) reject(error);
+      if (error && pending.delete(id)) reject(new ReleaseError("INTEGRITY_FAILED"));
     });
   });
 }
@@ -48,7 +54,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url &
         if (!Object.hasOwn(store, method)) throw new Error("Invalid installer operation");
         process.send?.({ id, value: await store[method](value) });
       } catch (error) {
-        process.send?.({ id, code: error.code ?? "INTEGRITY_FAILED" });
+        process.send?.({ id, code: installerFailure(error) });
       }
     });
   });

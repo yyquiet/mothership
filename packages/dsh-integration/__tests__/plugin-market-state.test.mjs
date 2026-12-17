@@ -140,8 +140,8 @@ test("a confirmed managed detail retries transient background failures without r
   const state = createMarketState();
   await state.read("list", async () => ({ observed: "running" }));
   for (let attempt = 0; attempt < 2; attempt++) {
-    await state.read("list", async () => { throw {status:503}; }, true);
-    expect(state.getSnapshot().list).toEqual({status:"error", retryBackground:true});
+    await state.read("list", async () => { throw {status:503, message:"PRIVATE", requestId:"PRIVATE", code:"PRIVATE", wireCode:"PRIVATE"}; }, true);
+    expect(state.getSnapshot().list).toEqual({status:"error", failure: { status: 503 }, retryBackground:true});
   }
   await state.read("list", async () => null, true);
   expect(state.getSnapshot().list).toEqual({status:"ready",data:null});
