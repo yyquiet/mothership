@@ -3,6 +3,7 @@ import { platformSocketUrl } from "./platform.mjs";
 
 const metadataLimit = 16 * 1024;
 const blockLimit = 64 * 1024;
+const responseWindowLimit = 4 * 1024 * 1024;
 const messageLimit = 100 * 1024 * 1024;
 const requestHeaders = new Set(["accept", "content-type", "range", "if-none-match", "if-modified-since"]);
 const excludedHeaders = new Set(["connection", "transfer-encoding", "upgrade", "set-cookie", "keep-alive",
@@ -90,13 +91,17 @@ function httpChannel(peer, target, close) {
   let ended = false;
   let replied = false;
   let hasBody = false;
+  let responseWindow;
+  let credit = Infinity;
+  let waiting;
+  const stopWaiting = () => waiting?.reject(new Error("Local response interrupted."));
   const fail = () => {
     if (replied || peer.readyState !== 1) { close(); return; }
     replied = true;
     sendMetadata(peer, { type: "responseHead", status: 502, headers: [] })
       .then(() => sendMetadata(peer, { type: "responseEnd" })).then(close, close);
   };
-  peer.once("close", () => { outbound?.destroy(); response?.destroy(); });
+  peer.once("close", () => { stopWaiting(); outbound?.destroy(); response?.destroy(); });
   receive(peer, async (data, binary) => {
     if (binary) {
       if (!outbound || ended || !hasBody || data.byteLength > blockLimit) throw new Error("Invalid request body frame.");
@@ -104,6 +109,13 @@ function httpChannel(peer, target, close) {
       return;
     }
     const frame = parseMetadata(data);
+    if (frame.type === "responseCredit") {
+      if (!response || !responseWindow || !Number.isSafeInteger(frame.bytes) ||
+          frame.bytes <= 0 || frame.bytes > responseWindow - credit) throw new Error("Invalid response credit.");
+      credit += frame.bytes;
+      waiting?.resolve();
+      return;
+    }
     if (frame.type === "requestEnd" && outbound && !ended) {
       ended = true;
       outbound.end();
@@ -112,6 +124,11 @@ function httpChannel(peer, target, close) {
     if (frame.type !== "requestHead" || outbound ||
         !["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(frame.method))
       throw new Error("Invalid request metadata.");
+    if (frame.responseWindow !== undefined) {
+      if (!Number.isSafeInteger(frame.responseWindow) || frame.responseWindow <= 0 || frame.responseWindow > responseWindowLimit)
+        throw new Error("Invalid response window.");
+      credit = responseWindow = frame.responseWindow;
+    }
     hasBody = frame.method !== "GET" && frame.method !== "HEAD";
     outbound = sendRequest(localTarget(target.origin, frame.pathAndQuery), {
       method: frame.method, headers: localHeaders(frame.headers, target.cookie), agent: false,
@@ -122,9 +139,24 @@ function httpChannel(peer, target, close) {
     outbound.once("response", async (incoming) => {
       response = incoming;
       replied = true;
+      incoming.once("error", stopWaiting);
       try {
-        await sendMetadata(peer, { type: "responseHead", status: incoming.statusCode, headers: responseHeaders(incoming.rawHeaders) });
-        for await (const chunk of incoming) await sendBlocks(peer, chunk);
+        await sendMetadata(peer, { type: "responseHead", status: incoming.statusCode, headers: responseHeaders(incoming.rawHeaders), responseWindow });
+        for await (const chunk of incoming) {
+          for (let start = 0; start < chunk.length;) {
+            // A WebSocket send callback only confirms a local write, not gateway consumption.
+            if (!credit) {
+              if (peer.readyState !== 1 || incoming.errored) throw new Error("Local response interrupted.");
+              waiting = Promise.withResolvers();
+              await waiting.promise;
+              waiting = undefined;
+            }
+            const part = chunk.subarray(start, start + Math.min(credit, blockLimit));
+            credit -= part.length;
+            await send(peer, part, true);
+            start += part.length;
+          }
+        }
         await sendMetadata(peer, { type: "responseEnd" });
         close();
       } catch { close(); }
