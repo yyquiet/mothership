@@ -1,11 +1,12 @@
 import { WebSocket, WebSocketServer } from "ws";
+import { text } from "../messages.mjs";
 import { receive, send } from "../transport/channel.mjs";
 
 const limit = 100 * 1024 * 1024;
 
 // One DSH socket multiplexes many logical streams. Only continuations can use
 // the outage grace. Keep each new stream's uplink ordered without stalling other terminals.
-function forwardClient(browser, native, authorize, abort) {
+function forwardClient(browser, native, authorize, abort, lang) {
   const pending = new Map();
   let queued = 0;
 
@@ -16,7 +17,7 @@ function forwardClient(browser, native, authorize, abort) {
       if (grant.status !== 200) {
         if (grant.status !== 503) return abort();
         await send(browser, JSON.stringify({ type: "error", streamId, error: {
-          code: "gateway/service-unavailable", message: "暂时无法确认工作台权限，请在平台连接恢复后重试。", details: {},
+          code: "gateway/service-unavailable", message: text("STREAM_UNAVAILABLE", lang), details: {},
         } }));
         return;
       }
@@ -60,7 +61,7 @@ function forwardClient(browser, native, authorize, abort) {
 }
 
 /** Validate the native handshake before accepting the browser, then authorize complete mux messages. */
-export function bridgeMux(request, socket, head, url, cookie, watch, authorize) {
+export function bridgeMux(request, socket, head, url, cookie, watch, authorize, lang) {
   const key = request.headers["sec-websocket-key"];
   const protocols = request.headers["sec-websocket-protocol"]?.split(",").map(value => value.trim()) ?? [];
   if (!/^[a-zA-Z0-9+/]{22}==$/.test(key) || request.headers["sec-websocket-version"] !== "13" ||
@@ -85,7 +86,7 @@ export function bridgeMux(request, socket, head, url, cookie, watch, authorize) 
       browser.on("error", abort);
       browser.once("close", abort);
       receive(native, (data, binary) => send(browser, data, binary), abort);
-      forwardClient(browser, native, authorize, abort);
+      forwardClient(browser, native, authorize, abort, lang);
     });
   });
 }

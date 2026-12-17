@@ -1,6 +1,7 @@
 import http from "node:http";
 import https from "node:https";
 import { once } from "node:events";
+import { text } from "../messages.mjs";
 import { bridgeMux } from "./direct-mux.mjs";
 import { localHeaders, localTarget } from "../transport/channel.mjs";
 import { encoded, platformOrigin, uuid } from "../transport/platform.mjs";
@@ -55,23 +56,28 @@ function returnPath(value, origin) {
 }
 
 function handoffPage(destination, english) {
-  return `<!doctype html><html lang="${english ? "en" : "zh-CN"}"><meta charset="utf-8"><title>${english ? "Open local workspace" : "进入本地工作台"}</title>
-<p id="state">${english ? "Connecting to workspace…" : "正在连接工作台…"}</p>
+  const lang = english ? "en" : "zh";
+  const failures = { 400: text("HANDOFF_INVALID", lang), 401: text("HANDOFF_AUTH", lang),
+    403: text("HANDOFF_DENIED", lang), 503: text("HANDOFF_UNAVAILABLE", lang), fallback: text("HANDOFF_FAILED", lang) };
+  return `<!doctype html><html lang="${english ? "en" : "zh-CN"}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${text("HANDOFF_TITLE", lang)}</title>
+<p id="state" role="status">${text("HANDOFF_CONNECTING", lang)}</p>
 <script>
+const failures=${JSON.stringify(failures).replace(/</g, "\\u003c")};
+function failed(status){document.getElementById("state").textContent=failures[status]??failures.fallback}
 const ticket=location.hash.slice(1);
 history.replaceState(null,"",location.pathname);
 (async()=>{
   const post=(path,body,headers)=>fetch(path,{method:"POST",body,headers,redirect:"error"});
   const redeemed=await post("/_handoff",ticket);
-  if(!redeemed.ok)throw Error();
-  const headers={"X-Mothership-Handoff":redeemed.headers.get("X-Mothership-Handoff")};
+  if(!redeemed.ok)return failed(redeemed.status);
+  const headers={"X-Mothership-Language":"${lang}","X-Mothership-Handoff":redeemed.headers.get("X-Mothership-Handoff")};
   const confirm=()=>post("/_handoff/confirm",undefined,headers);
   let response=await confirm().catch(()=>null);
   if(!response||response.status===503)response=await confirm();
-  if(!response.ok)throw Error();
-  try{sessionStorage.setItem("mothership:handoff-language","${english ? "en" : "zh"}");sessionStorage.setItem("mothership:workbench-context",response.headers.get("X-Mothership-Workbench-Context"))}catch{}
+  if(!response.ok)return failed(response.status);
+  try{sessionStorage.setItem("mothership:handoff-language","${lang}");sessionStorage.setItem("mothership:workbench-context",response.headers.get("X-Mothership-Workbench-Context"))}catch{}
   location.replace(${JSON.stringify(destination).replace(/</g, "\\u003c")});
-})().catch(()=>{document.getElementById("state").textContent="${english ? "Could not connect to the local workspace. Try again from Mothership." : "无法连接本地工作台，请返回 Mothership 重试。"}"});
+})().catch(()=>failed());
 </script>`;
 }
 
@@ -191,7 +197,8 @@ export async function startDirect({ identity, request, target }) {
     if (req.method === "POST" && req.url === "/_handoff/confirm") {
       if (length || chunked) return end(400);
       if (!backend) return end(503);
-      const grant = await sessions.confirm(loginRef, key, req.headers["x-mothership-handoff"]);
+      const grant = await sessions.confirm(loginRef, key, req.headers["x-mothership-handoff"],
+        req.headers["x-mothership-language"] === "en" ? "en" : "zh");
       if (grant.status !== 200) return end(grant.status);
       return res.writeHead(204, { ...noStore, "X-Mothership-Workbench-Context": JSON.stringify(grant.context) }).end();
     }
@@ -228,7 +235,7 @@ export async function startDirect({ identity, request, target }) {
     if (socket.destroyed) return;
     if (grant.status !== 200) return reject(grant.status);
     if (!backend) return reject(503);
-    bridgeMux(req, socket, head, localTarget(backend.origin, req.url), backend.cookie, nativeWatch(grant), authorize);
+    bridgeMux(req, socket, head, localTarget(backend.origin, req.url), backend.cookie, nativeWatch(grant), authorize, grant.lang);
   }
 
   changed();

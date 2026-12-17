@@ -36,7 +36,8 @@ async function fixture() {
     return request.promise;
   };
   const renewal = createCredentialRenewal({ identity, call, path, signal: controller.signal,
-    revoked: () => { events.emit("revoked"); controller.abort(); }, issued: () => events.emit("issued") });
+    failed: error => events.emit("failed", error),
+    revoked: error => { events.emit("revoked", error); controller.abort(); }, issued: () => events.emit("issued") });
   const next = event => once(events, event, { signal: AbortSignal.timeout(3000) }).then(([value]) => value);
   return {
     requests, next, grant, connect: renewal.connected, read: () => readRecord(path),
@@ -103,7 +104,9 @@ test("reconnects cannot bypass retry backoff, and a device denial stops renewal"
     const first = await startup;
     const retry = f.next("request");
     const started = performance.now();
+    const reported = f.next("failed");
     first.reject(new PlatformError(503, "BUSY"));
+    assert.equal((await reported).code, "BUSY");
     await sleep(50);
     f.connect();
     f.connect();
@@ -111,7 +114,7 @@ test("reconnects cannot bypass retry backoff, and a device denial stops renewal"
     assert.ok(performance.now() - started >= 950);
     const revoked = f.next("revoked");
     retried.reject(new PlatformError(403, "ACCESS_REVOKED"));
-    await revoked;
+    assert.equal((await revoked).code, "ACCESS_REVOKED");
     f.connect();
     assert.equal(await f.read(), null);
     assert.equal(f.requests.length, 2);
@@ -128,7 +131,7 @@ test("a generation conflict on reconnect revokes the device without publishing a
     f.connect();
     const revoked = f.next("revoked");
     (await refresh).reject(new PlatformError(409, "GENERATION_CHANGED"));
-    await revoked;
+    assert.equal((await revoked).code, "GENERATION_CHANGED");
     assert.equal(f.requests.length, 2);
   } finally { await f.close(); }
 });

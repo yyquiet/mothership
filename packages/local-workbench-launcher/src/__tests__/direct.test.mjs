@@ -6,6 +6,8 @@ import http from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 import { setImmediate as flush } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+import { text } from "../messages.mjs";
 import { promisify } from "node:util";
 import { directSessions } from "../supervisor/direct-sessions.mjs";
 import { startDirect } from "../supervisor/direct.mjs";
@@ -81,8 +83,9 @@ async function setup(t, binding = identity) {
     assert.ok(!set.includes(state.grant.session));
     return set.split(";")[0];
   }
-  async function confirm(cookie) {
-    const response = await send("/_handoff/confirm", { cookie, origin, "x-mothership-handoff": state.nonce }, "POST");
+  async function confirm(cookie, lang) {
+    const response = await send("/_handoff/confirm", { cookie, origin, "x-mothership-handoff": state.nonce,
+      ...(lang && { "x-mothership-language": lang }) }, "POST");
     assert.equal(response.statusCode, 204);
     assert.deepEqual(JSON.parse(response.headers["x-mothership-workbench-context"]), { ...scope, mode: "local" });
   }
@@ -144,6 +147,48 @@ if (process.versions.bun) {
     assert.equal((await send("/", { cookie })).statusCode, 403);
     state.status = 200;
     assert.equal((await send("/", { cookie })).statusCode, 401);
+  });
+
+  test("handoff executes in the hinted language, retries only confirmation once and never echoes protocol data", async t => {
+    const { send } = await setup(t);
+    for (const hint of ["en", "zh", "unknown"]) {
+      const lang = hint === "en" ? "en" : "zh";
+      const page = (await body(await send("/_handoff?lang=" + hint))).toString();
+      const script = page.match(/<script>([\s\S]+)<\/script>/)[1];
+      for (const [replies, key] of [
+        [[400], "HANDOFF_INVALID"], [[401], "HANDOFF_AUTH"], [[403], "HANDOFF_DENIED"],
+        [[503], "HANDOFF_UNAVAILABLE"], [[500], "HANDOFF_FAILED"], [[0], "HANDOFF_FAILED"],
+        [[204, 401], "HANDOFF_AUTH"], [[204, 503, 503], "HANDOFF_UNAVAILABLE"],
+        [[204, 0, 204], null], [[204, 503, 204], null],
+      ]) {
+        const node = {}, ticket = token(), storage = new Map(), calls = [];
+        let cleared = false;
+        let destination;
+        await runInNewContext(script, {
+          location: { hash: "#" + ticket, pathname: "/_handoff", replace(url) { destination = url; } },
+          document: { getElementById: () => node },
+          history: { replaceState(_state, _title, path) { cleared = path === "/_handoff"; } },
+          sessionStorage: { setItem: (name, value) => storage.set(name, value) },
+          async fetch(path, init) {
+            calls.push({ path, init, cleared });
+            const status = replies[calls.length - 1];
+            if (!status) throw new Error(ticket);
+            return new Response(status === 204 ? null : ticket, { status, headers: { "X-Mothership-Handoff": "nonce" } });
+          },
+        });
+        assert.equal(calls.length, replies.length);
+        assert.equal(calls[0].init.body, ticket);
+        assert.equal(calls[0].cleared, true);
+        for (const { path, init } of calls.slice(1)) {
+          assert.equal(path, "/_handoff/confirm");
+          assert.equal(init.headers["X-Mothership-Language"], lang);
+          assert.equal(init.headers["X-Mothership-Handoff"], "nonce");
+        }
+        assert.equal(node.textContent, key ? text(key, lang) : undefined);
+        assert.equal(destination, key ? undefined : "/");
+        assert.equal(storage.get("mothership:handoff-language"), key ? undefined : lang);
+      }
+    }
   });
 
   test("lost confirmations can retry, superseded pages cannot confirm a fresh handoff or disrupt live streams", async t => {
@@ -302,10 +347,10 @@ if (process.versions.bun) {
     await closed;
   });
 
-  test("each mux open requires fresh authorization, while an offline check leaves existing streams usable", { timeout: 5000 }, async t => {
+  for (const lang of ["en", "zh"]) test("each mux open requires fresh authorization and preserves streams in " + lang, { timeout: 5000 }, async t => {
     const { native, direct, origin, state, open, confirm } = await setup(t);
     const cookie = await open();
-    await confirm(cookie);
+    await confirm(cookie, lang);
     const server = new WebSocketServer({ server: native });
     const received = [];
     server.on("connection", peer => peer.on("message", (data, binary) => {
@@ -332,7 +377,7 @@ if (process.versions.bun) {
     const error = JSON.parse((await rejected)[0]);
     assert.equal(error.type, "error");
     assert.equal(error.streamId, "offline");
-    assert.equal(typeof error.error.message, "string");
+    assert.deepEqual(error.error, { code: "gateway/service-unavailable", details: {}, message: text("STREAM_UNAVAILABLE", lang) });
     const existing = { type: "item", streamId: "first", value: "text" };
     assert.deepEqual(await send(existing), existing);
     assert.deepEqual(received, ["first", "first"]);

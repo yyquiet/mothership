@@ -1,0 +1,34 @@
+# 本地工作台启动器
+
+此包独立发布，使用 [package-lock.json](package-lock.json) 和 [Node 发行清单](src/install/node-assets.mjs)。运行环境要求 Node ≥ 24.24.0，引导脚本按清单精确匹配 Node 版本。固定启动器与可更新的运行包分别维护。发行流程见[本地原生工作台接入](../../docs/operations/deployment.md#本地原生工作台接入)。
+
+## 语言与诊断
+
+终端按每次调用的 `LC_ALL`、`LC_MESSAGES`、`LANG` 顺序取首个非空值。缺省时 Windows 引导使用系统界面语言，macOS 引导读取系统区域设置，Linux 回退中文。英语及其地区变体使用英文，中文及其他语言使用简体中文。已运行的监督进程返回结构化状态，因此可以切换终端语言后重新查询，无需重新配对。
+
+命令成功退出码为 0，操作失败为 1。正常查询结果写入 stdout，操作错误及安装进度写入 stderr。查询成功即使发现工作台离线或上次更新失败也返回 0。`self-check` 成功时无输出。PowerShell 直接执行脚本时失败退出，控制台的交互式 ScriptBlock 抛出安全提示并保留当前终端。
+
+| 入口 | 原因、信号与处理 | 验证 |
+| --- | --- | --- |
+| [引导脚本](bootstrap/)和[嵌入式安装器](src/install/bootstrap-install.mjs) | Node 未安装时脚本自行选择语言。下载、大小、摘要、解压、依赖和自检分阶段提示。安装器随两个脚本嵌入，不需要已安装的语言包。禁止转发 npm、tar 和 PowerShell 子进程原始输出 | [发行包与安装失败](src/__tests__/bootstrap.test.mjs)、[Windows 权限和参数](src/__tests__/windows-bootstrap.ps1) |
+| [CLI](src/cli.mjs) 的 pair、resume | 配对码经标准输入传递。签名、代次、有效期和回执按设备协议处理。收不到回执时沿用原密钥和兑换编号恢复。只有经校验的 `REDEMPTION_NOT_FOUND` 进入无回执分支 | [配对与恢复](src/__tests__/pairing.test.mjs)、[独立 CLI](src/__tests__/launcher.test.mjs) |
+| supervise、status、stop | 通过私有回环端口查询或停止进程。控制连接和续票的 403、`GENERATION_CHANGED` 仍停止重试。控制通道保留 revoked、replaced 区别。快速撤权通过父子 IPC 通知等待中的 CLI，并比对实例和绑定代次。错误提示不落盘，进程退出后离线状态不推断撤权原因 | [控制连接](src/__tests__/control.test.mjs)、[凭据续期](src/__tests__/credential.test.mjs)、[进程测试](src/__tests__/launcher.test.mjs) |
+| 更新与回退 | 已签名运行包从现有选择记录读取操作阶段和错误码。status 只展示已知原因及失败、已回退摘要。旧监督进程或无签名版本缺少附加字段时仍可显示基本状态。诊断、更新和重启回执保持原机器字段 | [签名、旧版与回退](src/__tests__/runtime-package.test.mjs) |
+| [直连交接](src/supervisor/direct.mjs)与原生流 | 仅 `lang=en` 选英文。区分 400、401、403、503 与未知错误。兑换只提交一次，确认在网络失败或 503 后最多补一次。确认请求的可选本机头 `X-Mothership-Language` 仅用于会话内新建流的提示，缺省中文，不参与鉴权或转发到平台。保留 `gateway/service-unavailable`、原生帧、已有会话存储键和授权宽限期 | [交接、直连和 WebSocket](src/__tests__/direct.test.mjs)、[中继路由](src/__tests__/channel.test.mjs) |
+
+新增提示时，在 [messages.mjs](src/messages.mjs) 同时提供中文和英文完整句子。在 [diagnostics.mjs](src/diagnostics.mjs) 按来源、状态及已知码选择提示。[平台传输层](src/transport/platform.mjs) 校验 JSON、追踪字段和互斥信封。设备接口当前无需动态参数。禁止将响应正文、任意详情、命令参数、路径、令牌或进程输出插入消息。仅展示有效响应中的规范 UUID 请求编号。旧版、未知码、缺失字段与异常响应使用本地安全摘要。语言和文案不得参与授权、重试或版本判断。
+
+固定启动器的词典随 tar.gz 和 ZIP 发布。签名运行包只允许 [runtime-format.mjs](src/install/runtime-format.mjs) 规定的文件，不能从中导入固定启动器词典、控制台包或其他未打包文件。更新启动器代码时发布新的不可变发行编号，已缓存旧版可继续使用原协议。
+
+## 独立验证
+
+在本包目录运行以下命令。构建测试需要 sh、tar、zip、unzip。Bun 模块测试还会验证签名更新、回退和原生进程夹具。
+
+```sh
+npm ci --workspaces=false --no-audit --no-fund
+node src/cli.mjs self-check
+node --test src/__tests__/bootstrap.test.mjs src/__tests__/credential.test.mjs src/__tests__/direct.test.mjs src/__tests__/launcher.test.mjs
+bun test src/__tests__
+```
+
+在 Windows 上分别用 Windows PowerShell 5.1 和 PowerShell 7 运行 `./src/__tests__/windows-bootstrap.ps1`，再用清单指定的 Node 运行 `node src/__tests__/windows-runtime.mjs`。发布前用隔离目录和测试平台核对三端实际引导命令、中英文输出、退出码、制品校验与自检。模拟设备及原生进程的结果仅覆盖协议和本机行为，真实平台接入需单独验收。
