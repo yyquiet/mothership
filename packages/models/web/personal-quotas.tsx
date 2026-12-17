@@ -1,4 +1,4 @@
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { translate, useT } from "@mothership/ui/i18n";
 import { FailureText, usePermissions, WorkDrawer } from "@mothership/ui";
 import { useState } from "react";
 import { Alert, Button, Descriptions, Input, InputNumber, Modal, Progress, Select, Space, Table, Tag, Typography } from "antd";
@@ -51,7 +51,7 @@ function QuotaDecision({ action, api, close }: GatewayPageProps & { action: Quot
   } });
   const title = { budget: t("models.adjustMonthlyBudget"), reset: t("models.resetQuota"), pause: t("models.pauseAccess"), resume: t("models.resumeAccess"), rotate: t("models.rotateCredentials"), retry: t("models.retrySync"), default: t("models.setDefaultBudget") }[action.kind];
   const body = <section className="gateway-stack">
-      {save.error && <Alert type="error" showIcon title={errorMessage(save.error)} description={action.kind === "reset" ? t("models.closeAndReviewCurrentQuotaAnd") : undefined}/>}
+      {save.error && <Alert type="error" showIcon title={<FailureText failure={save.error}/>} description={action.kind === "reset" ? t("models.closeAndReviewCurrentQuotaAnd") : undefined}/>}
       {adjusting && <div className="gateway-field"><label htmlFor="model-gateway-budget">{t("models.monthlyBudgetCny2")}</label>
         <InputNumber id="model-gateway-budget" className="ms-full-width" min={0} max={1_000_000_000} value={budget} onChange={setBudget} disabled={save.isPending}/>
         <Typography.Text type="secondary">{t("models.zeroBlocksCallsChangesApplyImmediately")}</Typography.Text></div>}
@@ -111,7 +111,7 @@ export function PersonalQuotas({ api }: GatewayPageProps) {
       {listing.data && permissions["budget.update"] && <Button onClick={() => ask({ kind: "default", defaultBudget: listing.data.settings.defaultBudget,
         count: allAccounts.filter((account) => account.configuredBudget === null).length })}>{t("models.defaultBudget")}</Button>}
     </div>
-    {listing.error && <Alert type="error" showIcon title={t("models.couldNotLoadPersonalQuotas")} description={errorMessage(listing.error)}
+    {listing.error && <Alert type="error" showIcon title={t("models.couldNotLoadPersonalQuotas")} description={<FailureText failure={listing.error}/>}
       action={<Button size="small" onClick={() => void listing.refetch()}>{t("common.retry")}</Button>}/>}
     {listing.data && <Typography.Text type="secondary">{t("models.defaultMonthlyBudget")} {currency(listing.data.settings.defaultBudget)} {t("models.allPlatformAccounts")} {rows.length} {t("models.matches")}</Typography.Text>}
     {selected.length > 0 && <div className="gateway-toolbar gateway-batch" aria-live="polite">

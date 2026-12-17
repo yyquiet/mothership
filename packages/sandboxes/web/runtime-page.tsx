@@ -1,8 +1,8 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { useT } from "@mothership/ui/i18n";
 import { useState } from "react";
 import { Alert, Button, Descriptions, Input, Modal, Select, Space } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { usePermissions, PageHeader, WorkDrawer } from "@mothership/ui";
+import { FailureText, usePermissions, PageHeader, WorkDrawer } from "@mothership/ui";
 import { dateText, instanceStateText, leaseText, modeText, type Api, type Pool, type RuntimeNode, type Instance } from "./types";
 import { Capacity, InstanceTable, NodeTable, PoolTable, type RuntimeAction } from "./runtime-tables";
 import { NodeForm, PoolForm } from "./runtime-forms";
@@ -73,7 +73,7 @@ function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
         <Space wrap>{firstPool && permissions["node.manage"] && <Button onClick={() => edit({ kind:"node",pool:firstPool })}>{t("sandboxes.connectNode")}</Button>}{permissions["pool.manage"] && <Button type="primary" onClick={() => edit({ kind:"pool" })}>{t("sandboxes.newPool")}</Button>}</Space>}/>
     {poolId && <Space wrap aria-label={t("common.fieldLabel", { group: view.title, field: t("sandboxes.navigation") })}><Button type="link" onClick={() => openPool()}>{view.title}</Button> / {nodeId ?
       <><Button type="link" onClick={() => setNode(undefined)}>{pool?.name ?? poolId}</Button> / {node?.name ?? nodeId}</> : pool?.name ?? poolId}</Space>}
-    {error && <Alert type="error" title={errorMessage(error)}/>}
+    {error && <Alert type="error" title={<FailureText failure={error}/>}/>}
     {notice && <Alert type="info" title={notice.name + (notice.healthy ? t("sandboxes.connected") : t("sandboxes.connectionFailed"))} closable/>}
     {pool && !pool.active && <Alert type="warning" title={t("sandboxes.poolPausedForNewAllocationsExisting")}/>}
     {nodeId ? <>{node && <Alert type="info" title={modeText[node.mode]} description={<Capacity item={node}/>}/>}
@@ -89,7 +89,7 @@ function RuntimeResources({ api, kind }: { api: Api; kind: RuntimePageKind }) {
       onOk={() => mutation.mutate(confirm)} confirmLoading={mutation.isPending} onCancel={() => { if (!mutation.isPending) { ask(undefined); mutation.reset(); } }}>
       <p>{confirm.item.name} · {confirm.action === "delete" ? t("sandboxes.onlyRemoveNonBuiltInResources") :
         confirm.item.active ? t("sandboxes.pauseNewAllocationsExistingLeasesContinue") : t("sandboxes.acceptNewInstanceAllocations")}</p>
-      {mutation.error && <Alert type="error" title={errorMessage(mutation.error)}/>}
+      {mutation.error && <Alert type="error" title={<FailureText failure={mutation.error}/>}/>}
     </Modal>}
     {detail && <WorkDrawer footer={null} open title={t("sandboxes.instanceDetails")} size="min(450px,100vw)" onClose={() => setDetail(undefined)}>
       <Descriptions column={1} size="small" items={Object.entries({

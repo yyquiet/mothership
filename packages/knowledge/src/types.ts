@@ -54,6 +54,7 @@ export const knowledgeErrorCodes = [
   "knowledge_request_invalid", "knowledge_upload_invalid", "knowledge_scope_invalid",
   "knowledge_origin_invalid", "knowledge_document_not_found", "knowledge_binding_not_found",
   "knowledge_operation_not_found", "knowledge_binding_changed", "knowledge_binding_incomplete",
+  "knowledge_document_processing_failed", "knowledge_document_processing_cancelled",
   "knowledge_source_unchanged", "knowledge_operation_finished", "knowledge_original_unreadable",
   "knowledge_replacement_required", "knowledge_original_missing", "knowledge_policy_changed",
   "knowledge_json_required", "knowledge_multipart_required", "knowledge_query_invalid",

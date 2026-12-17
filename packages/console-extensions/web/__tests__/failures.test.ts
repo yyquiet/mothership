@@ -23,6 +23,23 @@ test("两个大小限制按当前语言和实际字节数展示，旧记录保�
   } finally { selectLanguage(previous); }
 });
 
+test("扩展上传和历史加载按 SDK 原因切换语言", () => {
+  const previous = currentLanguage();
+  try {
+    for (const [code, zh, en] of [
+      ["EXTENSION_SDK_VERSION_INCOMPATIBLE", "版本不兼容", "incompatible"],
+      ["EXTENSION_SDK_POINT_MISSING", "扩展点", "extension point"],
+      ["EXTENSION_SDK_MODELS_REQUIRED", "定时任务", "scheduled task"],
+    ]) {
+      const error = new ApiError(422, "legacy", code, "request");
+      selectLanguage("zh-CN");
+      expect(errorMessage(error)).toContain(zh);
+      selectLanguage("en-US");
+      expect(failureMessage({ code, message: error.message })).toContain(en);
+    }
+  } finally { selectLanguage(previous); }
+});
+
 test("开流前保留接口错误和请求编号，开流后隐藏异常数据，不重放请求", async () => {
   const previous = currentLanguage();
   const denied = new ApiError(409, "请刷新扩展页面", "EXTENSION_GENERATION_CHANGED", "request-id");

@@ -1,4 +1,5 @@
 {
+  "refreshInvitationAndCheckAccount": "Unable to accept the invitation. Refresh the page and check the invitation and your current account.",
   "signInAndSwitch": "Sign in and switch",
   "otherAccountsStaySignedIn": "Other accounts stay signed in",
   "youllSwitchToTheNewAccount": "You’ll switch to the new account. Switch back at the top right. Up to 5 accounts can stay signed in.",

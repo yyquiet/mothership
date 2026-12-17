@@ -1,4 +1,6 @@
 import type { CommonErrorCode } from "@mothership/api/contracts";
+import { SdkError } from "@mothership/console-sdk";
+import { ZodError } from "zod";
 
 // Only these host diagnostics can be stored with an activation. No exception objects or configuration values.
 const loadMessages = {
@@ -12,6 +14,27 @@ const loadMessages = {
   EXTENSION_ACTIVATION_FAILED: "激活失败，请检查服务端入口和处理器声明",
   EXTENSION_ACTIVATION_TIMEOUT: "激活超时，请检查服务端入口",
   EXTENSION_PACKAGE_INVALID: "无效扩展包，请用对应 SDK 打包",
+  EXTENSION_SDK_MANIFEST_INVALID: "请检查 manifest.json 的格式和必填字段。",
+  EXTENSION_SDK_GROUP_DUPLICATE: "导航分组标识重复或已被保留。",
+  EXTENSION_SDK_GROUP_MISSING: "请先声明使用的导航分组。",
+  EXTENSION_SDK_GROUP_SCOPE: "工作区不能使用管理区分组。",
+  EXTENSION_SDK_PAGE_BINDING: "请检查资源页面声明和重复绑定。",
+  EXTENSION_SDK_PAGE_SCOPE: "资源页面必须使用管理区平台权限。",
+  EXTENSION_SDK_VERSION_INCOMPATIBLE: "清单声明的 SDK 版本不兼容。",
+  EXTENSION_SDK_POINT_MISSING: "缺少所需的扩展点。",
+  EXTENSION_SDK_SCHEDULE_REQUIRED: "请同时提供 schedules 能力和任务声明。",
+  EXTENSION_SDK_MODELS_REQUIRED: "models 需要 POST 操作或定时任务。",
+  EXTENSION_SDK_STORAGE_REQUIRED: "storage 需要服务端操作或定时任务。",
+  EXTENSION_SDK_STREAM_METHOD: "流式操作仅支持 POST。",
+  EXTENSION_SDK_DUPLICATE_KEY: "声明键重复。",
+  EXTENSION_SDK_DIRECTORY_REQUIRED: "策略缺少目录来源。",
+  EXTENSION_SDK_GET_INPUT: "GET 操作不接受输入。",
+  EXTENSION_SDK_PUT_ACCESS: "PUT 配置操作需要平台权限。",
+  EXTENSION_SDK_ENTRY_MISMATCH: "清单与入口文件不匹配。",
+  EXTENSION_SDK_ENTRY_IMPORT: "请将入口和依赖打包为独立模块。",
+  EXTENSION_SDK_ENTRY_EXPORT: "请检查服务端 activate 和前端 register 导出。",
+  EXTENSION_SDK_ARCHIVE_ENTRY: "无效 ZIP 条目。",
+  EXTENSION_SDK_ARCHIVE_FORMAT: "请使用 SDK 重新打包。",
   EXTENSION_BRAND_INVALID: "品牌配置无效",
   EXTENSION_DIRECTORY_CONFIG_UNSUPPORTED: "目录包不支持在线配置",
   EXTENSION_TOOL_INVALID: "无效的工具声明",
@@ -92,6 +115,18 @@ export function loadError(status: number, code: LoadCode) {
   return new ExtensionError(status, loadMessages[code], code);
 }
 
+/** Keep only SDK reasons explicitly registered by the host. Never forward a manifest value as the reason. */
+export function packageError(error: unknown) {
+  if (error instanceof SdkError) {
+    const code = `EXTENSION_${error.code}` as const;
+    if (Object.hasOwn(loadMessages, code)) {
+      const message = safePackageMessage(error.message, code) ? error.message : loadMessages[code as LoadCode];
+      return new ExtensionError(422, message, code as LoadCode);
+    }
+  }
+  return loadError(422, error instanceof ZodError ? "EXTENSION_SDK_MANIFEST_INVALID" : "EXTENSION_PACKAGE_INVALID");
+}
+
 export type LoadFailure = { code: LoadCode; message: string };
 export function loadFailure(code: LoadCode, message: string = loadMessages[code]): LoadFailure {
   return { code, message };
@@ -99,19 +134,26 @@ export function loadFailure(code: LoadCode, message: string = loadMessages[code]
 
 export function activationFailure(error: unknown, fallback: LoadCode): LoadFailure {
   if (error instanceof ExtensionError && Object.hasOwn(loadMessages, error.code))
-    return loadFailure(error.code as LoadCode, error.code === "EXTENSION_PACKAGE_INVALID" && safePackageMessage(error.message)
+    return loadFailure(error.code as LoadCode, safePackageMessage(error.message, error.code)
       ? error.message : undefined);
   return loadFailure(fallback);
 }
 
-// Older SDK errors may contain arbitrary manifest strings. Only retain constrained public identifiers.
-// This filter never selects an error code, nor does the text drive a recovery decision.
-export function safePackageMessage(message: string) {
-  return /^SDK [\d.v~^<>=*| xX-]{1,128} 与当前 \d+\.\d+\.\d+ 不兼容$/u.test(message)
-    || /^缺少扩展点 [A-Za-z][A-Za-z0-9.-]{0,63}$/u.test(message)
-    || /^入口必须为独立模块 (?:server|web)\.mjs$/u.test(message)
-    || /^导航(?:分组重复或使用内置标识|分组未声明|工作区不能使用管理区内置分组|资源页面未声明或被重复绑定) [a-z][a-z0-9-]{0,63}$/u.test(message)
-    || message === "导航资源页面必须使用管理区平台权限";
+// Old hosts can overwrite the message without updating the code. Validate the pair, never infer a missing code.
+const sdkDescriptions = {
+  EXTENSION_SDK_VERSION_INCOMPATIBLE: /^SDK [\d.v~^<>=*| xX-]{1,128} 与当前 \d+\.\d+\.\d+ 不兼容$/u,
+  EXTENSION_SDK_POINT_MISSING: /^缺少扩展点 [A-Za-z][A-Za-z0-9.-]{0,63}$/u,
+  EXTENSION_SDK_ENTRY_IMPORT: /^入口必须为独立模块 (?:server|web)\.mjs$/u,
+  EXTENSION_SDK_GROUP_DUPLICATE: /^导航分组重复或使用内置标识 [a-z][a-z0-9-]{0,63}$/u,
+  EXTENSION_SDK_GROUP_MISSING: /^导航分组未声明 [a-z][a-z0-9-]{0,63}$/u,
+  EXTENSION_SDK_GROUP_SCOPE: /^导航工作区不能使用管理区内置分组 [a-z][a-z0-9-]{0,63}$/u,
+  EXTENSION_SDK_PAGE_BINDING: /^导航资源页面未声明或被重复绑定 [a-z][a-z0-9-]{0,63}$/u,
+  EXTENSION_SDK_PAGE_SCOPE: /^导航资源页面必须使用管理区平台权限$/u,
+} satisfies Partial<Record<LoadCode, RegExp>>;
+
+export function safePackageMessage(message: string, code = "EXTENSION_PACKAGE_INVALID") {
+  if (code === "EXTENSION_PACKAGE_INVALID") return Object.values(sdkDescriptions).some(pattern => pattern.test(message));
+  return Object.hasOwn(sdkDescriptions, code) && sdkDescriptions[code as keyof typeof sdkDescriptions].test(message);
 }
 
 const legacyMessages = new Set<string>([...Object.values(loadMessages), "归档读取或配置解密失败"]);
@@ -121,7 +163,7 @@ export function publicLoadFailure(failure: string | null, code: string | null) {
   const sdk = safePackageMessage(failure);
   const known = code && Object.hasOwn(loadMessages, code) && (
     loadMessages[code as LoadCode] === failure || (code === "EXTENSION_GROUP_CONFLICT" && group) ||
-    (code === "EXTENSION_PACKAGE_INVALID" && sdk)
+    (sdk && safePackageMessage(failure, code))
   );
   return {
     failure: legacyMessages.has(failure) || group || sdk ? failure : "扩展加载失败，请检查扩展包和配置",

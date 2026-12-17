@@ -105,7 +105,7 @@ export function createWorkspaceRepository(db: PostgresJsDatabase, onWorkspaceDel
       return next;
     },
     /** A definitive rejection belongs to its instance attempt, even if identity has since replaced its intent. */
-    async rejectAttempt(row: Workspace) {
+    async rejectAttempt(row: Workspace, message: string) {
       const [next] = await db
         .update(sandbox)
         .set({
@@ -116,12 +116,11 @@ export function createWorkspaceRepository(db: PostgresJsDatabase, onWorkspaceDel
           state: "failed",
           revision: sql`${sandbox.revision}+1`,
           updatedAt: new Date(),
-          error: sql`case when ${sandbox.operation} in ('start','restart') then '运行节点拒绝了创建，请检查容量与镜像后重试。' else null end`,
+          error: sql`case when ${sandbox.operation} in ('start','restart') then ${message} else null end`,
         })
         .where(and(eq(sandbox.id, row.id), eq(sandbox.instanceId, row.instanceId!), eq(sandbox.createPending, true)))
         .returning();
-      if (next) return next;
-      return (await db.select().from(sandbox).where(eq(sandbox.id, row.id)))[0] ?? null;
+      return next;
     },
     async erase(row: Workspace) {
       await db.transaction(async tx => {

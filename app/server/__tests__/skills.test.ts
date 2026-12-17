@@ -294,7 +294,11 @@ test.skipIf(!database)("migration-era Skill keys keep their resource identity ac
 test.skipIf(!database)("Skill batch limit returns the actual bound, a safe error and the matching trace", async () => {
   const fixture = await setup();
   try {
-    const response = await fixture.inspect(Array.from({ length: 51 }, (_, i) => [`batch/s${i}/SKILL.md`, rootFile("s" + i)]));
+    const files = Array.from({ length: 51 }, (_, i): FileInput => [`batch/s${i}/SKILL.md`, rootFile("s" + i)]);
+    const accepted = await fixture.inspect(files.slice(0, 50));
+    expect(accepted.ok).toBe(true);
+    expect((await accepted.json()).data.packages).toHaveLength(50);
+    const response = await fixture.inspect(files);
     expect(response.status).toBe(413);
     const body = await response.json();
     expect(body.requestId).toBe(response.headers.get("X-Request-Id"));

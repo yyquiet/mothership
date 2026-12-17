@@ -3,9 +3,9 @@ import { createElement as h, useEffect, useId, useLayoutEffect, useRef, useState
 import { dshResourceBindingHeader, dshUpdateAvailable, dshUpdateInProgress, dshWorkbenchRestartPath, dshWorkbenchUpdatePath } from "../../contracts.ts";
 import { apiData, gatewayFailure } from "../api.mjs";
 import { failureDetails } from "../failure-view.mjs";
-import { updateFailureKey, updateOutcome as dshUpdateOutcome, updateReasons } from "./failures.mjs";
+import { updateFailureKey, updateOutcome as dshUpdateOutcome, restartReasons, updateReasons } from "./failures.mjs";
 
-const unknownOutcome = () => msg("restartCouldNotBeConfirmedReconnectTo");
+const unknownOutcome = () => msg(restartReasons.RESULT_UNKNOWN);
 const recoveryGuide = () => msg("checkAndStartItAgainInMy");
 
 // Keep an error description live when the user changes language in another tab.
@@ -16,9 +16,10 @@ function problem(render, status) {
 async function failureMessage(response, stage = "update") {
   const failure = await gatewayFailure(response);
   const key = updateFailureKey(failure, stage);
+  const known = updateReasons[failure.code] === key || restartReasons[failure.code] === key;
   return problem(() => h("div", null,
     msg(key),
-    failureDetails(failure, updateReasons[failure.code] === key ? failure.code : undefined),
+    failureDetails(failure, known ? failure.code : undefined),
   ), response.status);
 }
 

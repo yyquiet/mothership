@@ -1,4 +1,4 @@
-import { type MessageKey, currentLanguage, errorMessage, translate, translatedText, useT } from "@mothership/ui/i18n";
+import { type MessageKey, currentLanguage, translate, translatedText, useT } from "@mothership/ui/i18n";
 import { readReport, submitTest, type TestReport } from "./test-receipts";
 import { FailureText, usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Descriptions, Dropdown, Grid, Select, Space, Table, Tabs, Tag, Typography } from "antd";
@@ -103,7 +103,7 @@ export function McpDetail({ api, entry, previewDraft, generation, close, edit, g
     if (!version) { edit(); return; }
     setTab("runtime"); check.mutate(version.id);
   };
-  const refView = refs.error ? <Alert type="error" title={errorMessage(refs.error)}/> :
+  const refView = refs.error ? <Alert type="error" title={<FailureText failure={refs.error}/>}/> :
     refs.data ? <ResourceReferenceList api={api} references={refs.data}/> : <Typography.Text>{t("common.loadingReferences")}</Typography.Text>;
   const options = [...(entry.draft ? [{ value: "draft", label: t("mcp.candidateDraft") }] : []),
     ...entry.versions.map(item => ({ value: item.id, label: `v${item.number} · ${item.withdrawnAt ? t("common.withdrawn") : item.id === current?.id ? t("common.currentRelease") : t("common.versionHistory")}` }))];

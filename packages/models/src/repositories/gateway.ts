@@ -60,8 +60,9 @@ function createGatewayDataRepository(db: PostgresJsDatabase) {
         id === undefined ? undefined : eq(gatewayModel.id, id)))
         .orderBy(gatewayModel.createdAt);
     },
-    async model(id: string) {
-      const rows = await db.select().from(gatewayModel).where(eq(gatewayModel.id, id));
+    async model(id: string, options?: { forUpdate: boolean }) {
+      const query = db.select().from(gatewayModel).where(eq(gatewayModel.id, id));
+      const rows = await (options?.forUpdate ? query.for("update") : query);
       return (await withGrants(rows))[0] ?? null;
     },
     async addModel(input: typeof gatewayModel.$inferInsert, scope: GrantScope) {

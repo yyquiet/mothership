@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { bareOrigin } from "../internal-http";
 import { operatorMessage } from "../operator-errors";
+import { AuthorizationError, authorizationErrorCodes, parseRoles } from "@mothership/authorization";
 
 const root = resolve(import.meta.dir, "../../..");
 const secret = "sensitive-" + crypto.randomUUID();
@@ -28,6 +29,31 @@ async function directory() {
   const path = await mkdtemp(join(tmpdir(), "ms-operator-"));
   return { path, [Symbol.asyncDispose]: () => rm(path, { recursive: true, force: true }) };
 }
+
+test("authorization sync and startup report only localized, allowlisted role diagnostics", () => {
+  for (const code of authorizationErrorCodes) {
+    const error = new Error(secret, { cause: new AuthorizationError(code, secret) });
+    for (const stage of ["AUTHORIZATION_SYNC", "SERVER_START", "ADMIN_BOOTSTRAP"] as const) {
+      const zh = operatorMessage(stage, error, { LANG: "zh_CN" });
+      const en = operatorMessage(stage, error, { LANG: "en_US" });
+      expect(zh).toStartWith("[" + code + "] ");
+      expect(en).toStartWith("[" + code + "] ");
+      expect(zh).toMatch(/\p{Script=Han}/u);
+      expect(en).not.toMatch(/\p{Script=Han}/u);
+      expect(zh + en).not.toContain(secret);
+    }
+    expect(operatorMessage("DATABASE_OPEN", error)).toStartWith("[DATABASE_OPEN]");
+  }
+  try {
+    parseRoles({ roles: [{ key: "member", name: "Member", scope: "organization",
+      permissions: [{ key: secret, scope: "organization" }] }] });
+    throw new Error("Expected an invalid action");
+  } catch (error) {
+    expect(error).toBeInstanceOf(AuthorizationError);
+    expect(operatorMessage("AUTHORIZATION_SYNC", error, { LANG: "en" })).toStartWith("[AUTHORIZATION_ACTION_INVALID]");
+  }
+  expect(operatorMessage("AUTHORIZATION_SYNC", new AuthorizationError("PERMISSION_DENIED", secret))).toStartWith("[AUTHORIZATION_SYNC]");
+});
 
 test("only reviewed configuration labels and trusted database signals reach the terminal", () => {
   const wrapped = (code: string) => new Error(secret, { cause: Object.assign(new Error(secret), { code, detail: secret }) });

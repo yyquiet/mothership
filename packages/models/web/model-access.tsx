@@ -1,4 +1,4 @@
-import { MessageError, currentLanguage, errorMessage, translate, translatedText, useT } from "@mothership/ui/i18n";
+import { MessageError, currentLanguage, translate, translatedText, useT } from "@mothership/ui/i18n";
 import { OrganizationGrantDrawer, OrganizationScope, SystemResourceDrawer } from "@mothership/publications/web";
 import { useEffect, useState } from "react";
 import { Alert, Button, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Typography } from "antd";
@@ -56,6 +56,8 @@ function TestDetails({ model, requestId }: { model: GatewayModel; requestId?: st
     {model.lastError && model.lastError !== first?.message && <Alert type="error" showIcon
       title={<FailureText failure={{ code: "MODEL_CONFIGURATION_FAILED", message: model.lastError }}/>}/>}
     {first && <Alert type="error" showIcon title={checkLabels[first.id]} description={<FailureText failure={failure(first)}/>}/>}
+    {result?.cleanupFailure && <Alert type="warning" showIcon
+      title={<FailureText failure={{ ...result.cleanupFailure, requestId }}/>}/>}
     {!result ? <Typography.Text type="secondary">{t("models.noTestResultsYet")}</Typography.Text> :
       <ul className="gateway-checklist">{result.checks.map(check => <li key={check.id}>
         <Space size={8} wrap><strong>{checkLabels[check.id]}</strong>
@@ -94,7 +96,7 @@ export function ModelEditor({ model, api, close }: GatewayPageProps & {
     cancelButtonProps={{ disabled: save.isPending }}>
     <Form form={form} layout="vertical" preserve={false} onFinish={(values) => save.mutate(values)} disabled={save.isPending}
       initialValues={{ name: model?.name, alias: model?.alias, config: model?.config ?? { protocol: "openai", contextWindow: 128000, supportsTools: false, supportsImages: false } }}>
-      {save.error && <Alert type="error" showIcon title={errorMessage(save.error)} className="ms-section-error"/>}
+      {save.error && <Alert type="error" showIcon title={<FailureText failure={save.error}/>} className="ms-section-error"/>}
       {model?.enabled && <Alert type="info" title={t("models.servingVConnectionChangesAreSaved", { activeRevision: model.activeRevision })} className="ms-section-error"/>}
       <div className="gateway-form-grid">
         <Form.Item name="name" label={t("common.name")} rules={[{ required: true, whitespace: true, message: translatedText("models.enterAModelDisplayName") }]}><Input maxLength={120}/></Form.Item>
@@ -193,7 +195,7 @@ export function ModelAccess({ api, listing }: GatewayPageProps & { listing: UseQ
       <Select allowClear aria-label={t("models.filterProtocol")} className="gateway-select" placeholder={t("models.allProtocols")} value={protocol} onChange={setProtocol}
         options={[{ value: "openai", label: protocolLabels.openai }, { value: "anthropic", label: protocolLabels.anthropic }]}/>
     </div>
-    {listing.error && <Alert type="error" showIcon title={t("models.couldNotLoadModels")} description={errorMessage(listing.error)}
+    {listing.error && <Alert type="error" showIcon title={t("models.couldNotLoadModels")} description={<FailureText failure={listing.error}/>}
       action={<Button size="small" onClick={() => void listing.refetch()}>{t("common.retry")}</Button>}/>}
     {listing.data && !configured && <Alert type="warning" showIcon title={t("models.modelGatewayNotConfigured")} description={t("models.askYourDeploymentAdministratorToCheck")}/>}
     <Table<GatewayModel> rowKey="id" dataSource={protocol ? models.filter((model) => model.config.protocol === protocol) : models}

@@ -57,11 +57,11 @@ test.skipIf(!db)("a maintenance rejection can retry the same request ID after th
   expect(await f.module.service.documentWrite(f.actor, f.entry.id, "delete", input)).toMatchObject({ id: "second", processing: true });
   expect(f.deletes()).toBe(2);
 });
-test.skipIf(!db)("ambiguous deletion stays blocked and reconciles the known target without repeating an upload", async () => {
+test.skipIf(!db)("ambiguous deletion stays blocked and reconciles the known target without repeating the deletion", async () => {
   const f = await fixture(), input = { requestId: crypto.randomUUID(), documentId: "old" }; f.failNextDelete();
   await expect(f.module.service.documentWrite(f.actor, f.entry.id, "delete", input)).rejects.toThrow();
   expect((await f.module.service.entry(f.actor, f.entry.id)).maintenance).toBe(true);
-  await f.module.reconcile(); expect(f.deletes()).toBe(2);
+  await f.module.reconcile(); expect(f.deletes()).toBe(1);
   f.documents.delete("old"); await f.module.reconcile();
   expect((await f.module.service.entry(f.actor, f.entry.id)).maintenance).toBe(false);
 });

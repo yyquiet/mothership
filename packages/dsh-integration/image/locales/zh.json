@@ -19,7 +19,7 @@
   "select": "{v0}，点击{v1}",
   "reconnect": "重新连接",
   "returnToConsole": "返回控制台",
-  "restartCouldNotBeConfirmedReconnectTo": "无法确认重启结果，请重新连接工作台查看。",
+  "restartCouldNotBeConfirmedReconnectTo": "无法确认重启结果，请重新连接工作台核对状态，避免重复重启。",
   "checkAndStartItAgainInMy": "。请返回 Mothership 的「我的工作台」重新检查并启动。",
   "workspaceIdentityChangedReopenThisPage": "工作台身份已变化，请重新打开页面。",
   "couldNotReadTheWorkspaceResponseReopen": "无法读取工作台响应，请重新打开菜单。",
@@ -825,5 +825,6 @@
   "mothership_owner_inactive": "当前工作台或成员已停用。",
   "mothership_model_unavailable": "此模型不可用或未向当前组织授权。",
   "mothership_authorization_pending": "模型授权配置尚未同步完成，请稍后重试。",
-  "workspaceAccountUnavailable": "无法读取工作台账号，请检查连接后重新打开工作台。"
+  "workspaceAccountUnavailable": "无法读取工作台账号，请检查连接后重新打开工作台。",
+  "directStreamUnavailable": "暂时无法确认工作台权限，请在平台连接恢复后重试。"
 }

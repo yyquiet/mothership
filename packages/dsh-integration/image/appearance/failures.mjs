@@ -12,6 +12,8 @@ export const runtimeReasons = {
   INCOMPATIBLE_BASE: "runtimeIncompatibleBase",
 };
 
+export const restartReasons = { RESULT_UNKNOWN: "restartCouldNotBeConfirmedReconnectTo" };
+
 export const updateReasons = {
   ...runtimeReasons,
   BUSY: "restartBusy", DSH_STATE: "upgradeLauncherForRestart", INVALID_REQUEST: "invalidUpdateRequest",
@@ -22,6 +24,7 @@ export const updateReasons = {
 /** A failed check, an uncertain restart and a rejected update have different recovery steps. */
 export function updateFailureKey({ code, status }, stage) {
   if ([401, 403].includes(status)) return "workspaceAccessExpiredOpenTheWorkspaceAgain";
+  if (stage === "restart" && status === 503 && code === "RESULT_UNKNOWN") return restartReasons.RESULT_UNKNOWN;
   if (status === 504 && stage === "restart") return "restartRequested";
   if (status !== 500 && typeof code === "string" && Object.hasOwn(updateReasons, code)) return updateReasons[code];
   if (status === 409) return stage === "restart" ? "restartBusy" : "workspaceStatusChangedReopenTheMenuTo";

@@ -27,6 +27,9 @@ async function checkAuth(response: Response) {
       if (status === 401 && code === "UNAUTHENTICATED") throw new ApiError(status, "", code);
     }
     if (login && status === 409 && code === "ACCOUNT_BUSY") throw new ApiError(status, "", code);
+    // Before structured limits the five-account guard was the only bare { error } login conflict.
+    if (login && status === 409 && Object.keys(body).length === 1 && body.error.trim())
+      throw new ApiError(status, "", "ACCOUNT_SESSION_LIMIT", undefined, { params: { limit: 5 } });
     if (login && status === 415 && code === "ACCOUNT_LOGIN_JSON_REQUIRED") throw new ApiError(status, "", code);
     if (login && status === 409 && code === "ACCOUNT_SESSION_LIMIT") {
       const limit = body.params?.limit;

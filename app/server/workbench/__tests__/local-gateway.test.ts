@@ -29,6 +29,7 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
   const states: string[] = [];
   let restartStatus = 202;
   let diagnosticHook = () => {};
+  let dispatchHook = () => {};
   let verifyHook = () => {};
   const controller = new AbortController();
   let allowed = true, controlTicket = true;
@@ -74,7 +75,8 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
         lockLocalTarget: async () => allowed,
         async authorizeRuntime(target, anchor, dispatch) {
           if (!allowed || anchor.tokenDigest !== login.anchor.tokenDigest || target.credentialEpoch !== binding.credentialEpoch) return false;
-          if (!dispatch) verifyHook();
+          if (dispatch) dispatchHook();
+          else verifyHook();
           dispatch?.();
           return true;
         } },
@@ -208,7 +210,15 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
     const previous = current();
     diagnosticHook = () => {};
     verifyHook = () => { active = { ...previous, connectionId: crypto.randomUUID() }; };
-    expect((await update(confirm)).status).toBeGreaterThanOrEqual(400);
+    dispatchHook = verifyHook;
+    const offline = await update();
+    expect(offline.status).toBe(503);
+    expect(await offline.json()).toMatchObject({ error: { code: "RELAY_UNREACHABLE" } });
+    active = previous;
+    dispatchHook = () => {};
+    const changed = await update(confirm);
+    expect(changed.status).toBe(503);
+    expect(await changed.json()).toMatchObject({ error: { code: "RELAY_UNREACHABLE" } });
     active = previous;
     verifyHook = () => {};
     expect(commands).toEqual([]);
@@ -221,6 +231,14 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
     restartStatus = 409;
     expect((await restart()).status).toBe(409);
     restartStatus = 202;
+    verifyHook = () => { active = { ...previous, connectionId: crypto.randomUUID() }; };
+    const before = commands.length;
+    const lost = await restart();
+    expect(lost.status).toBe(503);
+    expect(await lost.json()).toMatchObject({ error: { code: "RESULT_UNKNOWN" } });
+    expect(commands.slice(before)).toEqual(["restart"]);
+    active = previous;
+    verifyHook = () => {};
     states.push("failed", "starting", "ready");
     expect((await restart()).status).toBe(503);
     expect((await restart()).ok).toBe(true);

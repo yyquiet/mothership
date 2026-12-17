@@ -68,6 +68,27 @@ test("interrupted and historical reports preserve identity and filter untrusted 
 const actor = { userId: "test", email: "admin@example.test", platformAdmin: false,
   permissions: { "mcp.read": "all", "mcp.test": "all", "mcp.write": "all", "mcp.publish": "all" } } as const;
 
+test("one malformed JSONB row cannot break diagnostics or expose untrusted metadata", async () => {
+  const legacy = { ...base, state: "failed", message: testMessages.MCP_TEST_AUTH_FAILED, stages: undefined };
+  const passed = { ...base, state: "passed", stages: { connection: "passed", initialize: "passed", discovery: "passed" }, tools: [tool] };
+  const rows = [legacy, { state: "failed" }, { ...passed, stages: null }, { ...passed, tools: [null] }, passed]
+    .map((diagnostic, index) => ({ id: String(index), diagnostic }));
+  const service = createMcpService({ secret: "fixture" } as never, {
+    diagnostics: async () => rows, get: async () => ({ tested: legacy }),
+  } as never, {} as never);
+  service.store.list = (async () => rows.map(({ id }) => ({ currentVersionId: id,
+    versions: [{ id, definition: { configId: id, connection: {}, tools: [] } }] }))) as never;
+  service.store.get = (async () => ({ draft: { definition: { configId: "0" } } })) as never;
+  const summary = await service.currentDiagnostics(actor);
+  expect(summary.map(item => item.state)).toEqual(["failed", null, null, null, "passed"]);
+  expect(await service.candidateStatus(actor, "resource")).toMatchObject({
+    message: legacy.message, attemptId: base.attemptId, stages: { connection: "pending" },
+  });
+  const bad = { ...legacy, stages: { connection: "private" }, retries: "private" };
+  expect(JSON.stringify(timely(bad as never))).not.toContain("private");
+  expect(timely({ ...bad, attemptId: "private" } as never)).toBeNull();
+});
+
 test("candidate and published diagnostics use attempt guards, retain retry counts and redact unreadable configuration", async () => {
   const secret = "test", id = crypto.randomUUID(), configId = crypto.randomUUID(), versionId = crypto.randomUUID();
   const definition = { configId, connection: {}, tools: [] };
@@ -150,4 +171,15 @@ test("MCP native transport errors retain their existing body without console env
   const response = await app.handle(new Request(`http://localhost/api/v1/runtime/mcp/${crypto.randomUUID()}`));
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ error: "MCP operation unavailable" });
+});
+
+test("historical passed snapshots must meet discovery constraints before they can be published", () => {
+  const passed = { ...base, state: "passed", stages: { connection: "passed", initialize: "passed", discovery: "passed" } } as const;
+  const valid = { ...tool, inputSchema: { type: "object", properties: { x: { type: "string" } } } } as const;
+  const invalid = { ...tool, inputSchema: { type: "object", properties: { x: { type: "not-a-type" } } } } as const;
+  for (const tools of [[invalid], [valid, valid], [{ ...valid, description: "x".repeat(mcpLimits.toolBytes) }],
+    Array.from({ length: mcpLimits.tools + 1 }, (_, i) => ({ ...valid, name: String(i) }))]) {
+    expect(timely({ ...passed, tools })).toBeNull();
+  }
+  for (const tools of [[], [valid]]) expect(timely({ ...passed, tools })).toEqual({ ...passed, tools });
 });

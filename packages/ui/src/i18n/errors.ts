@@ -33,6 +33,9 @@ export type PublicFailure = {
 function interpolation(params: NonNullable<ReturnType<typeof projectErrorParams>>) {
   const values: Record<string, number | string> = {};
   const number = new Intl.NumberFormat(translations.language);
+  // i18next selects plural forms from the raw count, independently of the formatted display value.
+  const count = params.limit ?? params.maxFiles;
+  if (count !== undefined) values.count = count;
   for (const [key, value] of Object.entries(params)) {
     if (typeof value !== "number") continue;
     if (key === "maxBytes") {
@@ -48,8 +51,11 @@ function interpolation(params: NonNullable<ReturnType<typeof projectErrorParams>
 /** Format at render time. Only code-specific public fields may reach i18next. */
 export function failureMessage(error: PublicFailure): string {
   if (error.status === 500) return translate("errors.INTERNAL_ERROR");
-  const original = typeof error.message === "string" && error.message.trim() ? error.message : undefined;
-  const message = original || (error.status ? translate("console.requestFailed", { status: error.status }) : translate("errors.operationFailed"));
+  // A legacy or unknown denial may carry a protected name. Translate its status without echoing the body.
+  const denied = error.status === 401 || error.status === 403;
+  const original = !denied && typeof error.message === "string" && error.message.trim() ? error.message : undefined;
+  const message = denied ? translate(error.status === 401 ? "errors.UNAUTHENTICATED" : "errors.PERMISSION_DENIED")
+    : original || (error.status ? translate("console.requestFailed", { status: error.status }) : translate("errors.operationFailed"));
   if (!error.code || !wireCodePattern.test(error.code)) return message;
   const fallback = httpErrors[error.status as keyof typeof httpErrors];
   // Plugin review uses a single code for publication failures. Only 409 indicates a changed release.

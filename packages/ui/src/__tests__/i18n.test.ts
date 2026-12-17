@@ -167,6 +167,23 @@ test("record and API errors interpolate only the registered fields at render tim
   expect(errorMessage(new ApiError(500, "secret", "SKILL_BATCH_LIMIT"))).not.toContain("secret");
 });
 
+test("numeric limits select singular forms before formatting localized numbers", async () => {
+  const message = (code: string, limit: number) => failureMessage({ code, details: { params: {
+    limit, maxFiles: limit, maxBytes: 1048576, count: limit === 1 ? 2 : 1,
+  } } });
+  expect(message("SKILL_BATCH_LIMIT", 1)).toBe("一次最多上传 1 个 Skill");
+  await translations.changeLanguage("en-US");
+  for (const [code, noun] of [
+    ["SKILL_BATCH_LIMIT", "skill"], ["SKILL_PACKAGE_LIMIT", "file"], ["ACCOUNT_SESSION_LIMIT", "account"],
+    ["DIRECTORY_RELATION_LIMIT", "membership check"], ["MCP_FIELD_LIMIT", "setting"],
+    ["MCP_TEST_PAGE_LIMIT", "page"], ["MCP_TEST_TOOL_LIMIT", "tool"],
+  ]) {
+    expect(message(code, 1)).toMatch(new RegExp("1 " + noun + "\\b"));
+    expect(message(code, 1000)).toContain("1,000 " + noun + "s");
+  }
+  expect(message("SKILL_PACKAGE_LIMIT", 1)).toContain("1 MiB");
+});
+
 test("structured subtypes preserve the primary code and avoid mixing old-language text", async () => {
   const error = new ApiError(409, "原节点", "NO_ELIGIBLE_NODE", "trace", { params: { reason: "NODE_COMPUTE" } });
   expect(errorMessage(error)).toContain("计算容量");

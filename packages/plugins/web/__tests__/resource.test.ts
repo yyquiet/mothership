@@ -1,7 +1,9 @@
+import { pluginWarnings } from "../localization";
 import { expect, test } from "bun:test";
 import type { BrowserApi } from "@mothership/ui";
 import type { PluginDefinition, PluginSubmission } from "../../contracts";
-import { pluginAdminApi, type PluginEntry } from "../resource";
+import { canReviewSubmission, pluginAdminApi, type PluginEntry } from "../resource";
+import { currentLanguage, failureMessage, selectLanguage } from "@mothership/ui/i18n";
 
 const submissionId = "2dd465cd-179a-4912-8619-1a0dcdfb4b56";
 const resourceId = "4d6661ff-dccf-460b-aaf0-39fcbb407c06";
@@ -32,12 +34,33 @@ function transport(responses: Record<string, unknown> = {}) {
     if (response instanceof Error) throw response;
     if (response === undefined) throw new Error(`Unexpected request ${method} ${path}`);
     return response as T;
-  }, { page: async () => { throw new Error("Unexpected paginated request"); }, raw: async (path: string, init?: RequestInit) => {
+  }, { receipt: async <T>(path: string, method?: string, body?: unknown) =>
+    ({ data: await api<T>(path, method, body), requestId: "review-trace" }),
+  page: async () => { throw new Error("Unexpected paginated request"); }, raw: async (path: string, init?: RequestInit) => {
     calls.push([init?.method ?? "GET", path, undefined]);
     return new Response("data");
   } });
   return { api, calls };
 }
+
+test("a failed pin blocks only approval and rerenders the original review without another request", async () => {
+  const failure = { status: 422, code: "PLUGIN_DEPENDENCY_UNAVAILABLE", message: "固定依赖版本不可用" };
+  const { api, calls } = transport({ [`GET /api/plugins/submissions/${submissionId}`]: { ...submission, resourceId: null, dependencyFailure: failure } });
+  const review = await pluginAdminApi(api).review(submissionId);
+  expect(review.requestId).toBe("review-trace");
+  expect(canReviewSubmission(review.submission, "approve")).toBe(false);
+  expect(canReviewSubmission(review.submission, "reject")).toBe(true);
+  expect(canReviewSubmission({ ...submission, dependencyWarnings: ["gap"] }, "approve")).toBe(true);
+  expect(canReviewSubmission({ ...submission, status: "withdrawn" }, "reject")).toBe(false);
+  const before = currentLanguage();
+  try {
+    selectLanguage("en-US");
+    expect(failureMessage(review.submission.dependencyFailure!)).toContain("Pinned dependency");
+    selectLanguage("zh-CN");
+    expect(failureMessage(review.submission.dependencyFailure!)).toContain("依赖");
+    expect(calls).toHaveLength(1);
+  } finally { selectLanguage(before); }
+});
 
 test("reads published and pending lists from their distinct administrative endpoints", async () => {
   const { api, calls } = transport({ "GET /api/plugins": [entry], "GET /api/plugins/submissions": [submission] });
@@ -127,4 +150,26 @@ test("console upload sends only one multipart file and publishes the pinned prev
   expect((body.get("file") as File).name).toBe(file.name);
   expect(await (body.get("file") as File).text()).toBe("test-content");
   expect(calls[1]).toEqual(["POST", release, input]);
+});
+
+test("approval warnings switch language in place and retain text-only records", async () => {
+  const advisory = { ...submission, dependencyWarnings: ["direct", "agent", "legacy"],
+    dependencyGaps: [{ kind: "skill", versionId }, { name: "指南", number: 3 }, null] };
+  const { api, calls } = transport({ [`GET /api/plugins/submissions/${submissionId}`]: { ...advisory, resourceId: null } });
+  const review = await pluginAdminApi(api).review(submissionId);
+  const before = currentLanguage();
+  try {
+    selectLanguage("en-US");
+    const en = pluginWarnings(review.submission)!;
+    expect(en[0]).toContain(versionId);
+    expect(en[1]).toContain("指南 · v3");
+    expect(en.slice(0, 2).every(text => text.includes("lack access"))).toBe(true);
+    selectLanguage("zh-CN");
+    const zh = pluginWarnings(review.submission)!;
+    expect(zh.slice(0, 2).every(text => text.includes("未覆盖"))).toBe(true);
+    expect([en[2], zh[2]]).toEqual(["legacy", "legacy"]);
+    expect(pluginWarnings({ dependencyWarnings: ["original"] })).toEqual(["original"]);
+    expect(canReviewSubmission(review.submission, "approve")).toBe(true);
+    expect(calls).toHaveLength(1);
+  } finally { selectLanguage(before); }
 });

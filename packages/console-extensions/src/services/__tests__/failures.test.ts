@@ -5,7 +5,7 @@ import { maxBytes, pack } from "@mothership/console-sdk";
 import { checkErrorCodes } from "@mothership/api/contracts";
 import { wrapApiResponse } from "@mothership/api/server";
 import { createConsoleExtensions, consoleExtensionErrorCodes } from "../../index";
-import { publicLoadFailure, type LoadFailure } from "../../errors";
+import { activationFailure, publicLoadFailure, type LoadFailure } from "../../errors";
 import type { Row } from "../../repositories/installations";
 import type { Dependencies } from "../../types";
 import { createRuntime } from "../runtime";
@@ -38,16 +38,38 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
     const invalid = await upload(origin, new File(["private-input"], "private-name.zip"));
     expect(invalid).toMatchObject({ status: 422, code: "EXTENSION_PACKAGE_INVALID" });
     expect(JSON.stringify(invalid)).not.toContain("private");
+    // SDK ZIPs store uncompressed entries. Exercise manifest checks before the canonical byte comparison.
+    for (const [original, replacement, code] of [
+      ["^1", "^2", "EXTENSION_SDK_VERSION_INCOMPATIBLE"],
+      ["groups", "future", "EXTENSION_SDK_POINT_MISSING"],
+      ["groups", "models", "EXTENSION_SDK_MODELS_REQUIRED"],
+    ]) {
+      const bytes = Buffer.from(pack({ format: 1, key: "fixture", sdk: "^1", version: "1.0.0", directory: true, requires: ["groups"] }));
+      const offset = bytes.indexOf(JSON.stringify(original));
+      expect(offset).toBeGreaterThan(0);
+      bytes.write(JSON.stringify(replacement), offset);
+      const result = await upload(origin, new File([bytes], "fixture.zip"));
+      expect(result).toMatchObject({ status: 422, code });
+      const failure = activationFailure(inspectError(bytes), "EXTENSION_ARCHIVE_READ_FAILED");
+      expect(publicLoadFailure(failure.message, failure.code)).toEqual({ failure: result.message, failureCode: code });
+    }
   } finally {
     await host.close();
   }
 });
+
+function inspectError(bytes: Uint8Array) {
+  try { inspect(bytes); } catch (error) { return error; }
+  throw Error("Expected invalid manifest");
+}
 
 test("旧文本和未知码不反查原因，过期码与敏感数据不进入列表", () => {
   for (const code of [null, "UNKNOWN", "EXTENSION_SAFE_MODE"]) {
     expect(publicLoadFailure("归档读取失败", code)).toEqual({ failure: "归档读取失败", failureCode: null });
   }
   expect(publicLoadFailure(null, "EXTENSION_SAFE_MODE")).toEqual({ failure: null, failureCode: null });
+  expect(publicLoadFailure("缺少扩展点 future", "EXTENSION_SDK_VERSION_INCOMPATIBLE"))
+    .toEqual({ failure: "缺少扩展点 future", failureCode: null });
   for (const text of ["private-key", "SDK /private-key", "导航分组冲突 /private-key，请调整扩展版本"]) {
     expect(publicLoadFailure(text, null).failure).not.toContain("private");
   }

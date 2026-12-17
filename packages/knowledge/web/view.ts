@@ -1,11 +1,43 @@
-import { MessageError, errorMessage, translate } from "@mothership/ui/i18n";
+import { MessageError, errorMessage, translate, type PublicFailure } from "@mothership/ui/i18n";
+import { ApiError, newRequestId } from "@mothership/api/client";
+import type { ApiSuccess } from "@mothership/api/contracts";
 import type { BrowserApi } from "@mothership/ui";
-import type { KnowledgeEntry, KnowledgeSource, KnowledgeTextDraft } from "../contracts";
+import type { KnowledgeDocument, KnowledgeEntry, KnowledgeSource, KnowledgeTextDraft } from "../contracts";
 
 export const knowledgePath = "/api/knowledge";
 export type BasicValues = { name: string; description: string };
 export type BatchItem<T> = { id: string; label: string; value: T; requestId: string;
+  /** requestId is the idempotency key. traceId belongs to the actual HTTP submission. */
+  traceId?: string; diagnostic?: PublicFailure;
   state: "queued" | "pending" | "waiting" | "succeeded" | "failed"; error?: string };
+
+/** Only show stages that add information beyond the localized status tag. */
+export function documentStage(stage: KnowledgeDocument["stage"]) {
+  if (stage === "pending") return translate("knowledge.pending");
+  if (stage === "finalizing") return translate("errors.knowledgeFinalizing");
+  if (stage === "cancelled") return translate("errors.knowledgeCancelled");
+}
+
+export function documentFailure(document: KnowledgeDocument): PublicFailure | undefined {
+  if (document.status !== "failed" && !document.errorCode && !document.error) return;
+  const legacyCode = document.status !== "failed" ? undefined : document.stage === "cancelled"
+    ? "KNOWLEDGE_DOCUMENT_PROCESSING_CANCELLED" : "KNOWLEDGE_DOCUMENT_PROCESSING_FAILED";
+  return { code: document.errorCode ?? legacyCode, message: document.error };
+}
+
+/** The polling read verifies the submitted operation. Its own trace never identifies the write. */
+export function settleDocument(item: BatchItem<KnowledgeDocument>, action: "retry" | "delete", document?: KnowledgeDocument): BatchItem<KnowledgeDocument> {
+  const succeeded = action === "delete" ? !document : document?.status === "ready";
+  if (succeeded) return { ...item, state: "succeeded", diagnostic: undefined, error: undefined };
+  const failure = action === "retry" && document ? documentFailure(document) : undefined;
+  return { ...item, state: "failed",
+    requestId: document?.status === "failed" ? newRequestId() : item.requestId,
+    diagnostic: { ...failure, requestId: item.traceId },
+    get error() {
+      if (failure) return undefined;
+      return document ? translate("knowledge.documentStillExistsUpstreamCheckBefore") : translate("knowledge.documentMissingRefreshToCheck");
+    } };
+}
 
 /** Uses upstream identity whenever the native library can be read. */
 export function knowledgeName(entry: KnowledgeEntry) { return entry.source?.name ?? entry.name; }
@@ -33,21 +65,25 @@ export function filteredEntries(entries: KnowledgeEntry[], search: string, organ
 }
 
 /** Runs independent native writes and retains each request ID so failed items can be safely resumed. */
-export async function runBatch<T, Result = unknown>(items: BatchItem<T>[], execute: (item: BatchItem<T>) => Promise<Result>,
+export async function runBatch<T, Result = unknown>(items: BatchItem<T>[], execute: (item: BatchItem<T>) => Promise<ApiSuccess<Result>>,
   update?: (items: BatchItem<T>[]) => void, shouldWait?: (result: Result) => boolean): Promise<BatchItem<T>[]> {
-  const result = [...items];
+  if (items.some(item => item.state === "waiting" || item.state === "pending")) return items;
+  // Continue the current pass before offering another retry. Keep receipts until actual dispatch.
+  const retry = !items.some(item => item.state === "queued");
+  const result = items.map(item => retry && item.state === "failed" ? { ...item, state: "queued" as const } : item);
   for (let index = 0; index < result.length; index++) {
     const item = result[index]!;
-    if (item.state === "waiting") break;
-    if (item.state === "succeeded") continue;
-    result[index] = { ...item, state: "pending", error: undefined };
+    if (item.state !== "queued") continue;
+    const pending = { ...item, state: "pending" as const, error: undefined, diagnostic: undefined, traceId: undefined };
+    result[index] = pending;
     update?.([...result]);
     try {
-      const response = await execute(result[index]!);
-      result[index] = { ...item, state: shouldWait?.(response) ? "waiting" : "succeeded", error: undefined };
+      const { data, requestId } = await execute(pending);
+      result[index] = { ...pending, state: shouldWait?.(data) ? "waiting" : "succeeded", traceId: requestId };
     } catch (error) {
       result[index] = {
-        ...item, state: "failed",
+        ...pending, state: "failed",
+        ...(error instanceof ApiError && { diagnostic: error, traceId: error.requestId }),
         get error() { return error instanceof Error ? errorMessage(error) : translate("knowledge.actionFailedTryAgain"); },
       };
     }

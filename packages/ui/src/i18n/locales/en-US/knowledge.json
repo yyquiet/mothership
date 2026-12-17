@@ -246,6 +246,7 @@
   "originalDocumentId": "Original document ID",
   "selectionAndIdKeptReloadThe": "Selection and ID kept. Reload the latest revision and task status, then review before submitting.",
   "verificationOutcome": "Verification outcome",
+  "verifyOrRetryDelete": "Verify deletion and permanently delete again if the document still exists",
   "verifiedComplete": "Verified complete",
   "newDocumentIdIfCreated": "New document ID (if created)",
   "verifyTheReplacementIdOwnershipAnd": "Verify the replacement ID, ownership and deletion permission first. Never guess IDs. Abandoning a request cannot clear restrictions on an unknown replacement.",

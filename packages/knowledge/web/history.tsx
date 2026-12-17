@@ -1,8 +1,8 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { useT } from "@mothership/ui/i18n";
 import { Alert, Button, Empty, Space, Spin, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { OrganizationScope } from "@mothership/publications/web";
-import { TableDateTime, type BrowserApi } from "@mothership/ui";
+import { FailureText, TableDateTime, type BrowserApi } from "@mothership/ui";
 import type { SystemPublicationEvent } from "@mothership/publications/contracts";
 import { KnowledgeOperations } from "./operations";
 import type { NativeAction } from "./presentation";
@@ -21,7 +21,7 @@ export function KnowledgeHistory({ api, resourceId, configured, onNative, native
     <KnowledgeOperations api={api} resourceId={resourceId} configured={configured} onNative={onNative} nativeDisabled={nativeDisabled}/>
     <Typography.Title level={5}>{t("knowledge.platformActivity")}</Typography.Title>
     <Typography.Paragraph type="secondary">{t("knowledge.operationsStartedInMothershipCheckWeknora")}</Typography.Paragraph>
-    {events.isPending ? <Spin/> : events.error ? <Alert type="error" showIcon title={errorMessage(events.error)}
+    {events.isPending ? <Spin/> : events.error ? <Alert type="error" showIcon title={<FailureText failure={events.error}/>}
       action={<Button onClick={() => void events.refetch()}>{t("common.retry")}</Button>}/> : !events.data?.length ? <Empty description={t("common.noActivityYet")}/>
       : events.data.map(event => <div key={event.id} className="knowledge-history-entry">
         <TableDateTime value={event.at}/><div>

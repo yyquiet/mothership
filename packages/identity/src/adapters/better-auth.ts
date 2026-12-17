@@ -16,6 +16,14 @@ export function createAuthFactory({ baseURL, secret, oidc }: Omit<IdentityDepend
   const oidcPlugins = oidc ? createOidcPlugins(baseURL, oidc) : [];
   return (connection: PostgresJsDatabase) => betterAuth({
     baseURL, secret, emailAndPassword: { enabled: true }, rateLimit: { enabled: true },
+    // Better Auth may log emails and query arguments. Keep only fixed diagnostic events.
+    logger: { log(level) {
+      if (level === "error") console.error(JSON.stringify({ event: "BETTER_AUTH_ERROR" }));
+      if (level === "warn") console.warn(JSON.stringify({ event: "BETTER_AUTH_WARNING" }));
+    } },
+    // Otherwise better-call also prints uncaught exceptions directly to stderr.
+    // Its router still serializes native APIError responses (including credential failures).
+    onAPIError: { throw: true },
     database: drizzleAdapter(connection, { provider: "pg", schema: { user, session, account, verification,
       ...(oidc ? { oauthApplication, oauthAccessToken, oauthConsent, jwks } : {}) } }),
     databaseHooks: { session: { create: { before: async (value) => {

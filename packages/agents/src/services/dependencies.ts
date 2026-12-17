@@ -137,17 +137,23 @@ export function createAgentDependencyRules(resources: AgentResources) {
     };
   }
 
-  async function validateVersions({ actor, connection, organizationIds, userIds, versions }: DependencyRead & PublicationScope & {
+  async function grantGaps({ actor, connection, organizationIds, userIds, versions }: DependencyRead & PublicationScope & {
     versions: { definition: AgentDefinition }[];
   }) {
     const refs = await Promise.all(kinds.map((kind) =>
       resolve(kind, [...new Set(versions.flatMap(({ definition }) => definition[kind] ?? []))], { actor, connection })));
     return refs.flat().flatMap(({ resource, version }) =>
       hasGrantGap({ organizationIds, userIds }, resource)
-        ? ["依赖「" + resource.name + " · v" + version.number + "」未覆盖全部受众，缺少授权的成员无法使用该版本。"] : []);
+        ? [{ name: resource.name, number: version.number,
+          message: "依赖「" + resource.name + " · v" + version.number + "」未覆盖全部受众，缺少授权的成员无法使用该版本。" }] : []);
+  }
+
+  async function validateVersions(context: Parameters<typeof grantGaps>[0]) {
+    return (await grantGaps(context)).map(gap => gap.message);
   }
 
   return {
+    grantGaps,
     validateVersions,
     async prepareDraft(input: AgentDraft, context: Context) {
       const description = input.description.trim(), { instructions } = input;

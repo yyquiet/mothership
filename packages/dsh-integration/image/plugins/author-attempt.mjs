@@ -124,7 +124,13 @@ export function settleHiddenAuthorAttempt(memory, attempt) {
         } else delete memory.attempt;
         return receipt;
       },
-      () => undefined,
+      error => {
+        if (memory.attempt !== attempt || ![401, 403].includes(error?.status)) return;
+        // Discard the closure holding the token immediately. Only the owning draft can deliver the denial on remount.
+        for (const key of Object.keys(memory)) delete memory[key];
+        const { status, denial, code, wireCode, requestId } = error;
+        memory.denied = { status, denial, code, wireCode, requestId };
+      },
     )
     .finally(() => {
       if (memory.settling === settling) delete memory.settling;

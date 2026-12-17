@@ -74,7 +74,7 @@ export function createInstallActions(connection, api) {
   }
   const resume = ({ resourceId, operationId }, signal) => invoke("resume", { resourceId, operationId }, signal);
   /** Resume the saved operation without creating another install or changing its target. */
-  function Continue({ installation, refresh, label }) {
+  function Continue({ installation, refresh, label, onDenied }) {
     const [message, setMessage] = useState(""),
       [busy, setBusy] = useState(false),
       [finished, setFinished] = useState(false),
@@ -89,6 +89,7 @@ export function createInstallActions(connection, api) {
         setWaitingRestart(row.phase === "waiting-restart");
         setFinished(row.phase !== "waiting-restart");
       } catch (error) {
+        if ([401, 403].includes(error?.status)) return onDenied(error);
         setMessage(() => () => installationError(error?.error) + msg("checkWorkspaceOperationID") + installation.operationId);
         setFinished(error?.error === "restored");
       } finally {
@@ -112,7 +113,7 @@ export function createInstallActions(connection, api) {
       ),
     );
   }
-  function Controls({ installation, refresh, recoveryOnly = false }) {
+  function Controls({ installation, refresh, onDenied, recoveryOnly = false }) {
     const [memberToggle] = useState(() => createMemberToggle(invoke));
     const [row, setRow] = useState(installation),
       [error, setError] = useState(""),
@@ -129,6 +130,7 @@ export function createInstallActions(connection, api) {
         setRow(await memberToggle(row));
         void refresh();
       } catch (e) {
+        if ([401, 403].includes(e?.status)) return onDenied(e);
         setError(() => () => installationError(e.error) + msg("togglePluginOperationID") + e.operationId);
       } finally {
         setBusy(false);
@@ -147,7 +149,7 @@ export function createInstallActions(connection, api) {
         row.observed !== "disabled" &&
         h("p", { role: "status" }, msg("aHigherPriorityDSHSettingIsStill")),
       row.phase === "waiting-restart" || (row.recovering && row.phase !== "failed")
-        ? h(Continue, { installation: row, refresh })
+        ? h(Continue, { installation: row, refresh, onDenied })
         : row.policy !== "denied" &&
             (!recoveryOnly || row.manualEnableRequired) &&
             row.observed !== "restart-required" &&

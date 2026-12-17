@@ -31,5 +31,11 @@ test("all registered control-plane errors, including partial failures, have comp
     const url = new URL(`../../../packages/ui/src/i18n/locales/${lang}/errors.json`, import.meta.url);
     const catalog: Catalog = await Bun.file(url).json();
     checkTemplates(catalog, [...base, ...variants], parameterFields);
+    if (lang === "en-US") {
+      const singular = Object.entries(parameterFields)
+        .filter(([, fields]) => fields.includes("limit") || fields.includes("maxFiles"))
+        .map(([code, fields]) => [code + "_one", fields] as const);
+      checkTemplates(catalog, singular.map(([key]) => key), Object.fromEntries(singular));
+    }
   }
 });

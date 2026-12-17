@@ -30,6 +30,11 @@ export function requestTrace(value) {
 /** Project the gateway failure before retaining it in a view. Status remains authoritative for access and retries. */
 export async function gatewayFailure(response) {
   const { status } = response;
+  // Never let a stalled error body turn a known denial into a transport timeout.
+  if (status === 401 || status === 403) {
+    void response.body?.cancel().catch(() => {});
+    return { status };
+  }
   const body = await response.json().catch(() => null);
   const error = apiError(body, response);
   if (!error) return { status };

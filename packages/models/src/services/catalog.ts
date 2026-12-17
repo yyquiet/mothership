@@ -1,4 +1,4 @@
-import { publicModelError, publicTestResult } from "../test-results";
+import { publicModelError, publicTestResult, storedTestResult } from "../test-results";
 import { modelMessages } from "../errors";
 import { can } from "@mothership/authorization";
 import { isModelTestVerified } from "../../contracts";
@@ -27,13 +27,19 @@ export function modelActions(input: ModelPatch, create = false) {
   return actions;
 }
 
+/** The legacy column is shared. Only replace a summary still owned by the previous test. */
+function hasTestSummary(row: ModelRow) {
+  return !!row.lastError && row.lastError === storedTestResult(row.testResult)?.checks.find(check => check.status === "failed")?.message;
+}
+
 /** Formats only public administration data; neither candidate nor enabled secrets can reach the response. */
 export function publicModel(row: ModelRow): GatewayModel {
+  const testResult = storedTestResult(row.testResult);
   return { id: row.id, name: row.name, alias: row.alias, config: row.config, hasApiKey: !!row.apiKey,
     enabled: row.enabled, organizationIds: row.organizationIds, userIds: row.userIds, extensionIds: row.extensionIds ?? [], grantRevision: row.grantRevision, revision: row.revision, activeRevision: row.activeRevision,
-    testStatus: row.testedRevision === row.revision && isModelTestVerified(row.config, row.testResult) ? "verified" : row.testResult && !row.testResult.ok ? "failed" : "untested",
-    testedAt: row.testResult?.testedAt ?? null, lastError: row.lastError ? publicModelError(row.lastError) ?? modelMessages.MODEL_CONFIGURATION_FAILED : null,
-    testResult: row.testResult && publicTestResult(row.testResult) };
+    testStatus: row.testedRevision === row.revision && isModelTestVerified(row.config, testResult) ? "verified" : testResult && !testResult.ok ? "failed" : "untested",
+    testedAt: testResult?.testedAt ?? null, lastError: row.lastError ? publicModelError(row.lastError) ?? modelMessages.MODEL_CONFIGURATION_FAILED : null,
+    testResult };
 }
 
 /** A write-only operator receives revision tokens without the provider settings or grant lists. */
@@ -111,7 +117,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
         const existing = ids !== undefined ? (await tx.model(id))?.extensionIds : undefined;
         const requested = [...new Set(input.extensionIds ?? existing)];
         const available = await tx.extensions(extensions, [...new Set([...requested, ...existing ?? []])]);
-        const row = await tx.model(id); if (!row || row.deletedAt) throw new GatewayError(404, "MODEL_NOT_FOUND");
+        const row = await tx.model(id, { forUpdate: true }); if (!row || row.deletedAt) throw new GatewayError(404, "MODEL_NOT_FOUND");
         if (input.name !== undefined && !input.name.trim()) throw new GatewayError(422, "MODEL_NAME_REQUIRED");
         if (input.enabled === true) throw new GatewayError(409, "MODEL_ACTIVATION_REQUIRED");
         const changed = input.config !== undefined || !!input.apiKey;
@@ -132,13 +138,11 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
         }
         const grants = ids === undefined ? undefined : { organizationIds: ids, userIds: [...new Set(input.userIds ?? row.userIds)],
           extensionIds: requested };
-        // Clear only the obsolete test summary. An independent sync failure must survive a candidate edit.
-        const testSummary = row.testResult?.checks.find(check => check.status === "failed")?.message;
         const updated = await tx.updateModel(id, { ...(input.name === undefined ? {} : { name: input.name.trim() }),
           ...(input.config ? { config: validateModelConfig(input.config) } : {}), ...(input.apiKey ? { apiKey: secrets.seal(input.apiKey) } : {}),
           ...(grants ? { grantRevision: row.grantRevision + 1 } : {}), ...(input.enabled === false ? { enabled: false } : {}),
           ...(changed ? { revision: row.revision + 1, testedRevision: null, testResult: null,
-            ...(testSummary && testSummary === row.lastError ? { lastError: null } : {}) } : {}) }, grants);
+            ...(hasTestSummary(row) ? { lastError: null } : {}) } : {}) }, grants);
         await tx.audit(actor.userId, "model.update", [id], { enabled: updated.enabled, revision: updated.revision, ...grants });
         return updated;
       });
@@ -168,11 +172,14 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
       await repository.audit(actor.userId, "model.test", [id], { revision: row.revision, ok: result.ok, testedAt: result.testedAt });
       await repository.locked(["model:" + id], async tx => {
         await tx.authorize(actor.userId, ["model.test"]);
-        const current = await tx.model(id);
+        // Refresh writes lastError outside the advisory lock. Serialize the summary decision with those writes.
+        const current = await tx.model(id, { forUpdate: true });
         if (!current || current.deletedAt) throw new GatewayError(404, "MODEL_NOT_FOUND");
         if (current?.revision !== row.revision) throw new GatewayError(409, "MODEL_REVISION_CHANGED");
+        // A probe never refreshes workspace credentials. Keep a sync failure recorded during the probe.
+        const summary = result.ok ? null : result.checks.find(check => check.status === "failed")?.message ?? "模型连接验证失败，请检查配置。";
         await tx.updateModel(id, { testedRevision: row.revision, testResult: result,
-          lastError: result.ok ? null : result.checks.find(check => check.status === "failed")?.message ?? "模型连接验证失败，请检查配置。" });
+          ...(!current.lastError || hasTestSummary(current) ? { lastError: summary } : {}) });
       });
       return result;
     },
@@ -181,7 +188,7 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
         await tx.authorize(actor.userId, ["model.enable"]);
         const row = await tx.model(id);
         if (!row || row.deletedAt) throw new GatewayError(404, "MODEL_NOT_FOUND");
-        if (row.testedRevision !== row.revision || !isModelTestVerified(row.config, row.testResult)) throw new GatewayError(409, "MODEL_TEST_REQUIRED");
+        if (row.testedRevision !== row.revision || !isModelTestVerified(row.config, storedTestResult(row.testResult))) throw new GatewayError(409, "MODEL_TEST_REQUIRED");
         await client.upsertModel({ id: `${id}-r${row.revision}`, alias: modelRoute({ id, activeRevision: row.revision }),
           config: row.config, apiKey: secrets.open(row.apiKey) });
         return tx.updateModel(id, { enabled: true, activeConfig: row.config, activeApiKey: row.apiKey, activeRevision: row.revision, lastError: null });

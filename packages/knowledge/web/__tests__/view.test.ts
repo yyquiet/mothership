@@ -1,9 +1,10 @@
-import { currentLanguage, selectLanguage } from "@mothership/ui/i18n";
+import { currentLanguage, failureMessage, selectLanguage } from "@mothership/ui/i18n";
 import { ApiError } from "@mothership/api/client";
 import { describe, expect, test } from "bun:test";
-import type { KnowledgeEntry, KnowledgeSource } from "../../contracts";
+import type { KnowledgeDocument, KnowledgeEntry, KnowledgeSource } from "../../contracts";
 import type { BrowserApi } from "@mothership/ui";
-import { basicPatch, filteredEntries, sourceUnavailableReason, runBatch, isGrantReduction, textUpdate, editableText, canResolveOperation, resolutionPayload, type BatchItem } from "../view";
+import { basicPatch, documentFailure, documentStage, filteredEntries, sourceUnavailableReason, runBatch, settleDocument,
+  isGrantReduction, textUpdate, editableText, canResolveOperation, resolutionPayload, type BatchItem } from "../view";
 
 const source: KnowledgeSource = { id: "native-1", name: "上游名称", description: "上游说明", type: "document", supported: true,
   configuration: { chunkSize: 800, ocrEnabled: true }, documents: { total: 3, ready: 1, processing: 1, failed: 1 } };
@@ -37,6 +38,7 @@ describe("knowledge management view behavior", () => {
     const execute = async (item: BatchItem<string>) => {
       if (item.value === "b" && failB) throw new Error("原生服务拒绝文件");
       effects.push(item.requestId);
+      return { data: null, requestId: "trace-" + item.value };
     };
     const first = await runBatch(items, execute);
     expect(first.map(item => [item.state, item.error])).toEqual([["succeeded", undefined], ["failed", "原生服务拒绝文件"]]);
@@ -59,9 +61,10 @@ describe("knowledge management view behavior", () => {
   test("leaves later document writes unsubmitted while an accepted item is still processing", async () => {
     const items: BatchItem<string>[] = ["a", "b"].map(value => ({ id: value, label: value, value, requestId: "request-" + value, state: "queued" }));
     const effects: string[] = [];
-    const execute = async (item: BatchItem<string>) => { effects.push(item.value); return { processing: true }; };
+    const execute = async (item: BatchItem<string>) => { effects.push(item.value); return { data: { processing: true }, requestId: "trace-" + item.value }; };
     const first = await runBatch(items, execute, undefined, result => result.processing);
     expect(first.map(item => item.state)).toEqual(["waiting", "queued"]);
+    expect(first[0].traceId).toBe("trace-a");
     await runBatch(first, execute, undefined, result => result.processing);
     expect(effects).toEqual(["a"]);
     const second = await runBatch(first.map(item => item.id === "a" ? { ...item, state: "succeeded" as const } : item), execute, undefined, result => result.processing);
@@ -76,7 +79,7 @@ describe("knowledge management view behavior", () => {
   });
   test("reads a versioned original text before opening an editor and rejects non-editable metadata", async () => {
     const content = "[原链接](https://example.test)\r\n![原图](https://example.test/image.png)\n";
-    const document = { id: "manual-1", source: "text", title: "原文标题", status: "ready", canRetry: false };
+    const document = { id: "manual-1", source: "text", title: "原文标题", status: "ready", canRetry: false } as const;
     const api = (async (path: string) => path.endsWith("/text") ? { document, content, stamp: "manual-stamp" }
       : { document, content: "脱敏后的重叠分块" }) as BrowserApi;
     const draft = await editableText(api, "library-1", "manual-1");
@@ -96,6 +99,57 @@ describe("knowledge management view behavior", () => {
   });
 });
 
+test("only a retried item replaces its HTTP diagnostic, preserving the operation id and prior receipt", async () => {
+  const items: BatchItem<string>[] = ["a", "b"].map(id => ({ id, label: id, value: id, requestId: "op-" + id, state: "queued" }));
+  const detail = { params: { reason: "UNCONFIRMED" } };
+  const err = new ApiError(503, "unknown", "OPERATION_UNKNOWN", "trace-b", detail);
+  const first = await runBatch(items, async item => {
+    if (item.id === "b") throw err;
+    return { data: null, requestId: "trace-a" };
+  });
+  expect(first[1].diagnostic).toBe(err);
+  const retry = await runBatch(first, async item => {
+    expect(item.requestId).toBe("op-b");
+    expect(item.diagnostic).toBeUndefined();
+    throw new ApiError(409, "unknown", "OPERATION_UNKNOWN", "trace-b2", detail);
+  });
+  expect(retry[0]).toBe(first[0]);
+  expect(retry[1].diagnostic).toMatchObject({ requestId: "trace-b2", status: 409, details: detail });
+  expect(first[1].diagnostic?.requestId).toBe("trace-b");
+  const done = await runBatch(retry, async () => ({ data: null, requestId: "trace-b3" }));
+  expect(done[1].diagnostic).toBeUndefined();
+  expect(done[1].traceId).toBe("trace-b3");
+});
+
+test("a failed processing poll keeps the submitted HTTP trace separate from the next operation id", () => {
+  const value = { id: "d", status: "failed", title: "T", source: "file", canRetry: true } as const;
+  const waiting = { id: "d", label: "T", value, state: "waiting", requestId: "operation", traceId: "write-trace" } as const;
+  const failed = settleDocument(waiting, "retry", value);
+  expect(failed.requestId).not.toBe("operation");
+  expect(failed.diagnostic).toEqual({ requestId: "write-trace", code: "KNOWLEDGE_DOCUMENT_PROCESSING_FAILED", message: undefined });
+  const deleted = settleDocument(waiting, "delete");
+  expect(deleted.state).toBe("succeeded");
+  expect(deleted.diagnostic).toBeUndefined();
+});
+
+test("document outcomes use structured status for legacy responses and switch language without a new read", () => {
+  const previous = currentLanguage();
+  const doc = { id: "d", status: "failed", title: "T", source: "file", canRetry: true, error: "Native document processing failed" } as const;
+  const cancelled = documentFailure({ ...doc, stage: "cancelled" })!;
+  const failed = documentFailure({ ...doc, stage: "failed" })!;
+  try {
+    selectLanguage("zh-CN");
+    expect(failureMessage(cancelled)).toContain("取消");
+    expect(failureMessage(failed)).toContain("未能处理");
+    expect(documentStage("finalizing")).toContain("处理");
+    expect(documentStage("failed")).toBeUndefined();
+    selectLanguage("en-US");
+    expect(failureMessage(cancelled)).toContain("cancelled");
+    expect(failureMessage(failed)).toContain("could not process");
+    expect(documentStage("finalizing")).toBe("Finalizing");
+  } finally { selectLanguage(previous); }
+});
+
 test("stored batch failures use the current language without replaying the request", async () => {
   const previous = currentLanguage();
   const [result] = await runBatch([{ id: "file", label: "File", value: "file", requestId: "request", state: "queued" }],
@@ -108,4 +162,27 @@ test("stored batch failures use the current language without replaying the reque
   } finally {
     selectLanguage(previous);
   }
+});
+
+test("continuation submits queued documents before retrying a persistent failure, once per pass", async () => {
+  const items = ["a", "b", "c"].map(id => ({ id, label: id, value: {
+    id, title: id, source: "file", status: "failed", canRetry: true,
+  }, requestId: id, state: "queued" } as const));
+  const calls: string[] = [];
+  const submit = (rows: BatchItem<KnowledgeDocument>[]) => runBatch(rows, async item => {
+    calls.push(item.id);
+    return { data: item.id !== "c", requestId: "trace-" + calls.length };
+  }, undefined, waiting => waiting);
+  const first = await submit(items);
+  const failed = settleDocument(first[0], "retry", items[0].value);
+  const second = await submit([failed, ...first.slice(1)]);
+  expect(second[0]).toBe(failed);
+  expect(second[0].diagnostic?.requestId).toBe("trace-1");
+  const third = await submit([failed, settleDocument(second[1], "retry", items[1].value), second[2]]);
+  expect(calls).toEqual(["a", "b", "c"]);
+  const retry = await submit(third);
+  expect(retry[1].diagnostic?.requestId).toBe("trace-2");
+  const continued = await submit([settleDocument(retry[0], "retry", items[0].value), ...retry.slice(1)]);
+  expect(continued[2]).toBe(third[2]);
+  expect(calls).toEqual(["a", "b", "c", "a", "b"]);
 });

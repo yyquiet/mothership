@@ -110,7 +110,7 @@ export function createSkillPackages(store: Store, artifacts: SkillArtifacts) {
         for (const [root, members] of byRoot) {
           const id = crypto.randomUUID();
           const directory = root.split("/").at(-2);
-          const label = directory ?? paths[0]!;
+          let label = directory ?? paths[0]!;
           try {
             validatePaths(members);
             const packageFiles = members.filter(file => !file.directory);
@@ -122,6 +122,8 @@ export function createSkillPackages(store: Store, artifacts: SkillArtifacts) {
             const source = await entrypoint.bytes();
             const metadata = skillMetadata(source, directory);
             if (targetEntry && metadata.name !== skillArtifactName(targetEntry.key, targetEntry.id)) throw targetMismatch;
+            // A root ZIP has no directory label. Keep its inspected identity across staging failures.
+            label = metadata.name;
             const match = existing.get(metadata.name);
             if (match === null) throw new PublicationError(422, "多个资源使用此制品名称，请在对应的 Skill 详情中上传覆盖。", "SKILL_AMBIGUOUS_NAME");
             if (seen.has(metadata.name)) throw new PublicationError(422, "同一批次内的 Skill 名称重复", "SKILL_DUPLICATE_NAME");

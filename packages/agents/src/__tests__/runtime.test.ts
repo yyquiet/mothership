@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { createAgentRuntime, type AgentStore } from "../services/agents";
+import { createAgentDependencyRules } from "../services/dependencies";
+import { createAgentGrantReader, createAgentRuntime, type AgentStore } from "../services/agents";
 
 const scope = { organizationId: "org", memberId: "member" };
 const skill = { resource: { id: "skill", key: "guide", name: "Guide", organizationIds: null },
@@ -74,4 +75,15 @@ test("a settled candidate that becomes withdrawn cannot authorize a historical S
   const permitted = agents.canUseSkillVersion(scope, skill.version.id);
   await withdrawAfterFirstResolution(null);
   expect(await permitted).toBe(false);
+});
+
+test("the Agent grant reader retains public version labels alongside legacy advisory text", async () => {
+  const rules = createAgentDependencyRules({
+    skills: { publishedVersion: async () => ({ ...skill, resource: { ...skill.resource, organizationIds: [] } }) },
+    mcp: { publishedVersion: async () => mcp("fast") },
+  } as unknown as Parameters<typeof createAgentDependencyRules>[0]);
+  const read = createAgentGrantReader({ publishedVersion: async () => agent("primary", "fast") } as unknown as AgentStore, rules);
+  const result = await read("version-primary", { organizationIds: ["org"] } as Parameters<typeof read>[1]);
+  expect(result?.dependencyGaps).toEqual([{ name: "Guide", number: 1 }]);
+  expect(result?.dependencyWarnings).toEqual([expect.stringContaining("Guide · v1")]);
 });

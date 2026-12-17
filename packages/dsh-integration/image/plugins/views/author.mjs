@@ -16,12 +16,18 @@ import { normalizePluginSourceCode } from "@mothership/plugins/source-code";
 /** A hidden write keeps its credential until the original receipt or confirmed abandonment is known. */
 export function AuthorForm(props) {
   const [settling, setSettling] = useState(() => props.memory.settling);
+  const denied = props.memory.denied;
   useLayoutEffect(() => {
+    if (denied) {
+      props.onDenied(denied);
+      return;
+    }
     if (!settling) return;
     let mounted = true;
     settling.then(receipt => { if (mounted) { if (receipt?.submissionId) props.onSubmitted(receipt.submissionId); else setSettling(null); } });
     return () => { mounted = false; };
-  }, [settling, props.onSubmitted]);
+  }, [settling, denied, props.onDenied, props.onSubmitted]);
+  if (denied) return null;
   return settling ? h("p", { role: "status" }, msg("checkingPreviousSubmission")) : h(EditableAuthorForm, props);
 }
 
@@ -63,8 +69,13 @@ function EditableAuthorForm({ api, remote, locale, records, onSubmitted, onAband
     try { await fn(controller.signal); }
     catch (e) {
       if (!controller.signal.aborted) {
-        if ([401, 403].includes(e?.status)) { for (const key of Object.keys(memory)) delete memory[key]; onDenied(); }
-        else {
+        if ([401, 403].includes(e?.status)) {
+          // Unmount must neither reconcile a denied write nor abort its pending explanation.
+          if (e.denial) request.current = null;
+          attempt.current = null;
+          for (const key of Object.keys(memory)) delete memory[key];
+          onDenied(e);
+        } else {
           const diagnosed = e?.diagnostic || e?.issues?.some(issue => issue.diagnostic);
           const failedAttempt = attempt.current;
           const fallback = fn === loadHistory ? "tryAgainToContinue"

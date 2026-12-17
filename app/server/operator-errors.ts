@@ -1,3 +1,5 @@
+import type { authorizationErrorCodes } from "@mothership/authorization";
+
 // Keep the CLI independent of the browser runtime. Locale-less automation historically uses English.
 type Environment = Record<string, string | undefined>;
 function english(env: Environment) {
@@ -32,11 +34,27 @@ const failures = {
 } as const;
 type Stage = keyof typeof failures;
 
+// Stack configuration can run before dependencies are installed, so only import the code list as a type.
+const authorizationFailures = {
+  AUTHORIZATION_CONFIG_INVALID: ["授权配置无效。请检查 YAML 格式、角色列表和字段。", "Invalid authorization configuration. Check the YAML syntax, role list and fields."],
+  AUTHORIZATION_ROLE_INVALID: ["角色配置无效或重复。请检查角色标识、名称和范围。", "Invalid or duplicate role. Check role keys, names and scopes."],
+  AUTHORIZATION_SCOPE_INVALID: ["授权范围无效。请核对角色和操作的适用范围。", "Invalid grant scope. Check role and action scopes."],
+  AUTHORIZATION_ACTION_INVALID: ["角色包含未知或不允许的操作。请核对权限清单和授权范围。", "Unknown or forbidden action. Check the permission catalog and grant scope."],
+  AUTHORIZATION_ACTION_DUPLICATE: ["角色重复授权。请检查通配符和单项授权是否重叠。", "Duplicate action. Check for overlapping wildcards and explicit grants."],
+  AUTHORIZATION_ROLE_IN_USE: ["角色仍在使用。请先处理角色绑定和待接受的邀请。", "Role is in use. Resolve assignments and pending invitations before changing or removing it."],
+  AUTHORIZATION_ROLE_REQUIRED: ["缺少必需角色。请检查默认角色及其范围。", "Required role missing. Check the default roles and their scopes."],
+  AUTHORIZATION_ROLE_UNKNOWN: ["找不到对应范围的角色。请核对角色配置并同步权限。", "Role not found in this scope. Check role settings and synchronize permissions."],
+} as const satisfies Record<typeof authorizationErrorCodes[number], readonly [string, string]>;
+const diagnostics = { ...failures, ...authorizationFailures };
+
 // Drizzle wraps PostgreSQL errors. Read only known signals, never SQL, paths, server detail or stack.
-function classify(stage: Stage, error: unknown): Stage {
+function classify(stage: Stage, error: unknown): keyof typeof diagnostics {
   if (!["DATABASE_OPEN", "MIGRATION", "AUTHORIZATION_SYNC", "ADMIN_BOOTSTRAP", "SERVER_START"].includes(stage)) return stage;
   for (let depth = 0; depth < 4 && error instanceof Error; depth++, error = error.cause) {
-    switch ("code" in error ? error.code : undefined) {
+    const code = "code" in error ? error.code : undefined;
+    if ((stage === "AUTHORIZATION_SYNC" || stage === "SERVER_START" || stage === "ADMIN_BOOTSTRAP") &&
+        typeof code === "string" && Object.hasOwn(authorizationFailures, code)) return code as keyof typeof authorizationFailures;
+    switch (code) {
       case "28P01": case "28000": return "DATABASE_AUTH";
       case "3D000": return "DATABASE_MISSING";
       case "42501": return "DATABASE_PERMISSION";
@@ -54,7 +72,7 @@ function classify(stage: Stage, error: unknown): Stage {
 export function operatorMessage(stage: Stage, error: unknown, env: Environment = process.env) {
   if (error instanceof ConfigurationError) return "[CONFIG_INVALID] " + (english(env) ? error.en : error.zh);
   const code = classify(stage, error);
-  return "[" + code + "] " + failures[code][english(env) ? 1 : 0];
+  return "[" + code + "] " + diagnostics[code][english(env) ? 1 : 0];
 }
 
 /** Commands own cleanup. A rejected command prints one diagnostic and keeps the original failure status. */

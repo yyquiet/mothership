@@ -7,6 +7,7 @@ import type { ResourcePageProps } from "@mothership/publications/web";
 import { skillArtifactName, type SkillImportResult, type SkillInspection } from "../contracts";
 import { byteSize } from "./files";
 import { readSkillDrop, selectedSkillFiles, type SkillUploadFile } from "./upload-files";
+import { retryPreview, retrySelections, type ResultRow } from "./upload-retry";
 
 type Props = {
   api: ResourcePageProps["api"];
@@ -20,7 +21,6 @@ type Props = {
 
 type Package = SkillInspection["packages"][number];
 type InspectionRow = { key: string; name: string } & ({ item: Package } | SkillInspection["failures"][number]);
-type ResultRow = { name: string; requestId?: string; result: SkillImportResult };
 
 function Diff({ diff }: { diff: Package["diff"] }) {
   const t = useT();
@@ -60,8 +60,9 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
       const query = target ? "?" + new URLSearchParams({ target: target.id }) : "";
       return api.receipt<SkillInspection>(path + "/inspect" + query, "POST", data);
     },
-    onSuccess: ({ data: record }, { names }) => {
-      const packages = record.packages.filter(({ name }) => !names || names.includes(name));
+    onSuccess: ({ data: record }, { names, files }) => {
+      const next = retryPreview(record, names, files.map(file => file.path));
+      const { packages } = next;
       if (names) setResults((previous) => previous.map((row) => {
         const item = packages.find(({ name }) => name === row.name);
         return row.result.status === "failed" && item?.unchanged && item.existing
@@ -69,7 +70,7 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
           : row;
       }));
       setSelection(packages.filter(({ unchanged }) => !unchanged).map(({ id }) => id));
-      setPreview({ ...record, packages, failures: record.failures.filter(({ name }) => !names || names.includes(name)) });
+      setPreview(next);
       setShowResults(!!names && names.every((name) => packages.some((item) => item.name === name && item.unchanged)));
       save.reset();
     },
@@ -95,7 +96,7 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
   const failed = results.filter(({ result }) => result.status === "failed");
   const successful = results.filter(({ result }) => result.status !== "failed");
   const firstDraft = results.find(({ result }) => result.status === "created" || result.status === "updated");
-  const mustReinspect = save.isError || failed.some(({ result }) => result.status === "failed" && result.reinspectionRequired);
+  const retryIds = preview && !save.isError ? retrySelections(preview, failed) : undefined;
   const canInspect = source.length > 0;
   const failure = inspect.error ?? save.error;
   const error = readError ?? (failure && <FailureText failure={failure}/>);
@@ -133,8 +134,8 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
     if (!preview || !failed.length) return;
     const names = failed.map(({ name }) => name);
     setRetryNames(names);
-    if (mustReinspect) inspect.mutate({ files: source, names });
-    else save.mutate({ uploadId: preview.uploadId, ids: failed.map(({ result }) => result.id) });
+    if (!retryIds) inspect.mutate({ files: source, names });
+    else save.mutate({ uploadId: preview.uploadId, ids: retryIds });
   }
   function openResult(result: SkillImportResult) {
     if (result.status === "failed") return;
@@ -151,7 +152,7 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
         <Button key="inspect" type="primary" disabled={reading} loading={inspect.isPending} onClick={() => inspect.mutate({ files: source })}>{t("skills.uploadAndCheck")}</Button>,
       ] : []),
       ...(showResults && failed.length ? [<Button key="retry" disabled={reading} loading={inspect.isPending || save.isPending}
-        onClick={retry}>{mustReinspect ? t("skills.recheckFailedOnly") : t("common.retryFailedItemsOnly")}</Button>] : []),
+        onClick={retry}>{!retryIds ? t("skills.recheckFailedOnly") : t("common.retryFailedItemsOnly")}</Button>] : []),
       ...(showResults && firstDraft ? [<Button key="open" type="primary" disabled={busy}
         onClick={() => openResult(firstDraft.result)}>{t("skills.viewImportedDrafts")}</Button>] : []),
     ]}>
@@ -211,7 +212,7 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
                 defaultActiveKey={rows.length === 1 && !!row.item.existing ? [row.key] : []}/>}
             </> : <><Tag color="error">{t("skills.validationFailed")}</Tag><div className="skill-break"><FailureText failure={{ code: row.code, message: row.error, details: row.details, requestId: inspect.data?.requestId }}/></div><small className="ms-cell-note">{t("skills.fixTheSourceFilesAndUpload")}</small></> },
           ]}/>
-        {save.isError && <Button disabled={busy} onClick={() => inspect.mutate({ files: source, names: retryNames })}>{t("skills.recheckChanges")}</Button>}
+        {(save.isError || (retryNames && preview.failures.length > 0)) && <Button disabled={busy} onClick={() => inspect.mutate({ files: source, names: retryNames })}>{t("skills.recheckChanges")}</Button>}
       </>}
     </Space>
   </WorkDrawer>;

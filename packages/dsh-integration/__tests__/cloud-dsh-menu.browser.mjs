@@ -99,6 +99,8 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     assert.equal(request.headers.get("X-Mothership-Resource-Binding"), binding);
     restarts++;
     if (restarts === 1) return new Response(null, { status: 204 });
+    if (restarts === 2) return Response.json({ requestId: trace, error: { code: "RESULT_UNKNOWN", message: "DO_NOT_ECHO" } },
+      { status: 503, headers: { ...headers, "X-Request-Id": trace } });
     return workbenchReply(null, { headers });
   }
   if (pathname === "/") return new Response(`<meta charset="utf-8"><title>原生工作台测试</title><style>${nativeAppearance({}).css}
@@ -165,12 +167,25 @@ try {
   await browser("find", "role", "button", "click", "--name", "确认重启", "--exact");
   await browser("wait", "--text", "无法确认重启结果");
   assert.equal(restarts, 1);
+  await browser("reload");
+  await menu();
+  await browser("find", "role", "button", "click", "--name", "确认重启", "--exact");
+  await browser("wait", "--text", "避免重复重启");
+  await browser("click", "dialog summary");
+  await browser("wait", "--text", "RESULT_UNKNOWN");
+  await browser("set", "viewport", "390", "844");
+  await browser("eval", "window.chooseLanguage('en')");
+  await browser("wait", "--text", "Restart could not be confirmed");
+  await browser("wait", "--text", trace);
+  await browser("wait", "--fn", "document.querySelector('dialog').scrollWidth <= document.querySelector('dialog').clientWidth");
+  assert(!(await browser("snapshot")).stdout.includes("DO_NOT_ECHO"));
+  assert.equal(restarts, 2);
   await browser("open", server.url.href + "#local");
   await browser("reload");
   await menu();
   await browser("find", "role", "button", "click", "--name", "确认重启", "--exact");
   await browser("wait", "--fn", "!document.querySelector('dialog')");
-  assert.equal(restarts, 2);
+  assert.equal(restarts, 3);
   assert.equal(requests.length, 4);
   unavailable = true;
   await menu();
@@ -201,7 +216,7 @@ try {
   await browser("find", "role", "button", "click", "--name", "更新并重启", "--exact");
   await browser("wait", "--fn", "!document.querySelector('dialog')");
   assert.equal(requests.length, 5);
-  assert.equal(restarts, 2);
+  assert.equal(restarts, 3);
   assert.equal(interrupted, false);
   rejected = true;
   await menu();

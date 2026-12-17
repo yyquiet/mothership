@@ -1,6 +1,14 @@
 import { FailureText } from "@mothership/ui";
 import { useT } from "@mothership/ui/i18n";
 
+/** Only the acceptance API carries an envelope trace. Native sign-in failures share the mutation. */
+export function invitationAcceptanceAdvice(error: Error) {
+  if ("status" in error && error.status === 403 && "code" in error && error.code === "PERMISSION_DENIED" &&
+      "requestId" in error && typeof error.requestId === "string" && error.requestId) {
+    return "identity.refreshInvitationAndCheckAccount";
+  }
+}
+
 /** Only definitive, scoped responses may stop a pending invitation operation. */
 export function invitationConflict(error: Error | null) {
   if (!error || !("status" in error) || error.status !== 409 || !("code" in error)) return;

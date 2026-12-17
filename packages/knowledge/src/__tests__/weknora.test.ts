@@ -66,6 +66,14 @@ test("manual editing reads the exact native Markdown metadata with an independen
   const original = await engine.text("doc-a");
   expect(original.content).toBe(content); expect(original.stamp).toBeTruthy();
 });
+test.each(["failed", "cancelled"])("projects %s without forwarding provider diagnostics", async stage => {
+  const engine = fixture(() => json({ id: "doc", knowledge_base_id: "kb-a", tenant_id: 7, type: "file",
+    parse_status: stage, enable_status: "enabled", updated_at: "today", error_message: "private-marker" }));
+  const { view } = await engine.document("doc");
+  expect(view).toMatchObject({ status: "failed", stage, canRetry: true, errorCode: "KNOWLEDGE_DOCUMENT_PROCESSING_" + stage.toUpperCase() });
+  expect(JSON.stringify(view)).not.toContain("private-marker");
+});
+
 test("normalized processing and failed filters include all native states with a real combined total and pagination", async () => {
   const states = ["pending", "processing", "finalizing", "completed", "failed", "cancelled", "deleting"];
   const engine = fixture(request => {

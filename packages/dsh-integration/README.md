@@ -208,7 +208,7 @@ docker run --rm --entrypoint node \
 | 入口 | 信号、展示与恢复 | 主要验证 |
 | --- | --- | --- |
 | 交接后的账号、重连 | 浏览器工作台入口负责交接页。外观插件清除失效账号，按连接状态提示。探测 401 后等用户显式重连，临时断线保留退避与截止时间。窗口、来源和握手仍由原有语言同步核验 | `appearance-account`、`language-sync`、`native-recovery-adapter`、`workbench-recovery` |
-| 更新与重启 | [运行包原因](image/appearance/failures.mjs) 区分检查、重启、更新被拒和已受理的结果。先判断当前可用性，再展示候选包失败或回退原因。本地旧启动器返回空状态时仍可重启。回执丢失只按原操作编号查询 | `cloud-release-update`、`cloud-dsh-menu.browser` |
+| 更新与重启 | [运行包原因](image/appearance/failures.mjs) 区分检查、重启、更新被拒和已受理的结果。先判断当前可用性，再展示候选包失败或回退原因。本地旧启动器返回空状态时仍可重启。运行包更新回执丢失只按原操作编号查询。设备换连时返回 503，仍须通过原会话和绑定校验。重启发出后无法确认结果时返回 503 和 `RESULT_UNKNOWN`，提示重新连接核对状态，不重放重启 | `cloud-release-update`、`cloud-dsh-menu.browser` |
 | Relay、Bootstrap、安装器 | 就绪探针、HTTP 和 WebSocket 仍按原协议传输。同步状态限于 `current/pending/disabled/unknown`。安装器 IPC 只公开已知运行包原因，文件系统异常按校验失败处理。日志和机器字段不翻译 | `business-errors`、`cloud-release-install`、`runtime-websocket-relay` |
 | 目录、文件、详情、偏好、扩展运行和用量 | [资源面板](image/resources/view.mjs) 按操作展示超时、限流、无效响应或安全摘要。401/403 清理视图，详情 404 移除失效版本，偏好 409 刷新目录。额度和用量按各自结果判定可用性。`errors.quota/report` 保留公开文本，`errorCodes.quota/report` 只接受对应的 `MODEL_PERSONAL_QUOTA_UNAVAILABLE` 和 `MODEL_PERSONAL_REPORT_UNAVAILABLE`。旧响应缺码时按分区显示，恢复成功不保留旧码。重新请求、身份切换和租期到期清除失效的详情 | `resource-viewer-state`、`resource-viewer-view`、`viewer` |
 | 企业插件、投稿、撤回、安装、恢复 | [插件原因表](image/plugins/failures.mjs) 分开维护投稿、检查和安装分类。网关码在客户端转为原生短码。Host 只传公开位置、规则和过滤后的诊断，英文整改步骤在 [诊断词典](image/locales/diagnostics-en.json)。保留投稿意图、安装操作编号和账本阶段。原生 RPC 只抛普通异常时，以当前绑定只读复核已安装清单，禁止从英文句子推断权限或重放写入 | `plugin-author-diagnostics`、`plugin-packager`、`plugin-market-state`、`plugin-installer` |

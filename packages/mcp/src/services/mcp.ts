@@ -57,9 +57,10 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
     async preparePublish(draft, { resourceId, revision, connection }) {
       if (!("configId" in draft)) throw missingConfig();
       const row = await repo.lock(draft.configId, connection);
-      if (!row || row.resourceId !== resourceId || row.draftRevision !== revision || row.tested?.state !== "passed" ||
-        row.tested.revision !== revision) throw new McpOperationError(409, "MCP_TEST_REQUIRED");
-      return { ...draft, tools: row.tested.tools };
+      const tested = timely(row?.tested ?? null);
+      if (!row || row.resourceId !== resourceId || row.draftRevision !== revision || tested?.state !== "passed" ||
+        tested.revision !== revision) throw new McpOperationError(409, "MCP_TEST_REQUIRED");
+      return { ...draft, tools: tested.tools };
     },
     async validateDelete({ entry, connection }) {
       const draft = entry?.draft?.definition;
@@ -90,7 +91,8 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
     if (!row) throw staleTest();
     const stages: McpTestStages = { connection: "pending", initialize: "pending", discovery: "pending" };
     const previousReport = row[field];
-    const retries = previousReport?.state === "failed" ? (previousReport.retries ?? 0) + 1 : 0;
+    const attempts = previousReport?.state === "failed" ? timely(previousReport)?.retries ?? 0 : null;
+    const retries = attempts === null ? 0 : Math.min(Number.MAX_SAFE_INTEGER, attempts + 1);
     const base = { retries, attemptId: crypto.randomUUID(), revision };
     const report = () => ({ ...base, stages: { ...stages }, updatedAt: new Date().toISOString() });
     if (!await repo.report(configId, field, { ...report(), state: "running" })) throw staleTest();
@@ -121,10 +123,11 @@ export function createMcpService(deps: SystemPublicationDependencies & { secret:
     } finally { await connection?.close().catch(noop); }
     if (processReport) result.process = processReport;
     // Use the same allowlist on write and on historical reads.
-    result = timely(result)!;
+    const validated = timely(result);
+    if (!validated) throw new McpOperationError(503, "MCP_OPERATION_UNAVAILABLE");
     await verify();
-    if (!await writes || !await repo.report(configId, field, result, base.attemptId)) throw staleTest();
-    return result;
+    if (!await writes || !await repo.report(configId, field, validated, base.attemptId)) throw staleTest();
+    return validated;
   }
   /** Keeps probes cancellable until their connection is closed and their final revision check finishes. */
   function runTest(resourceId: string, configId: string, revision: number, field: "tested" | "diagnostic", verify: () => Promise<void>) {

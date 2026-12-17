@@ -1,5 +1,5 @@
-import { errorMessage, requiredTextRules, translatedText, useT } from "@mothership/ui/i18n";
-import { WorkDrawer } from "@mothership/ui";
+import { requiredTextRules, translatedText, useT } from "@mothership/ui/i18n";
+import { FailureText, WorkDrawer } from "@mothership/ui";
 import { Alert, Form, Input, InputNumber, Select, Tag } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { modeText, type Api, type Pool, type RuntimeNode } from "./types";
@@ -52,7 +52,7 @@ export function PoolForm({ api, kind, pool, onClose, onSaved }: Omit<FormProps, 
           if (v < form.getFieldValue("lease")) return Promise.reject(translatedText("sandboxes.maximumLeaseMustCoverTheDefault"));
         } }]}><InputNumber min={60/unit} max={94608000/unit}/></Form.Item>
       </div>
-      {save.error && <Alert type="error" title={errorMessage(save.error)}/>}
+      {save.error && <Alert type="error" title={<FailureText failure={save.error}/>}/>}
     </Form>
   </WorkDrawer>;
 }
@@ -100,7 +100,7 @@ export function NodeForm({ api, kind, pools, initialPool, node, onClose, onSaved
         <Form.Item name={name} key={name} label={[t("sandboxes.cpuCores"),t("sandboxes.memoryMib"),t("sandboxes.reservedStorageGib")][i]} rules={required}>
           <InputNumber min={i === 0 ? 0.01 : 1} precision={i === 0 ? undefined : 0}/>
         </Form.Item>)}</div><p>{t("sandboxes.capacityMustCoverAllocationsAndStorage")}</p></>}
-      {save.error && <Alert type="error" title={errorMessage(save.error)}/>}
+      {save.error && <Alert type="error" title={<FailureText failure={save.error}/>}/>}
     </Form>
   </WorkDrawer>;
 }

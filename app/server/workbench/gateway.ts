@@ -18,7 +18,7 @@ import { serveLocalRuntime } from "./local-update";
 import type { LocalBinding, LocalRuntimeRelease, createWorkbenchesModule } from "@mothership/workbenches";
 import { createLocalTransport, RelayError, sameLocalBinding, type DeviceSocketState, type LocalDeviceTransportOptions } from "./local-transport";
 import { dshWorkbenchAppearancePath, dshWorkbenchUpdatePath, type DshReleaseDescriptor } from "@mothership/dsh-integration/contracts";
-import { dshUpdateError, readDshUpdateRequest, serveDshUpdate } from "./cloud-update";
+import { dshUpdateError, readDshUpdateRequest, restartUnknown, serveDshUpdate } from "./cloud-update";
 
 type Identity = Pick<ReturnType<typeof createIdentityModule>, "actor"> & Partial<Pick<ReturnType<typeof createIdentityModule>, "actorSession" | "lockWorkbenchMemberSession">>;
 type Workspaces = Pick<ReturnType<typeof createSandboxesModule>["service"], "ownedTarget" | "adminTarget"> &
@@ -145,8 +145,8 @@ export function createWorkbench(options: {
     if (!local || !transport) return Promise.resolve(dshUpdateError(404, "WORKSPACE_UNAVAILABLE"));
     const device = activeDevice(binding);
     return serveLocalRuntime({
-      request, binding, anchor, device, restart, release: local.runtimeRelease, authorize: local.catalog.authorizeRuntime,
-      runtime: transport.runtime, current: () => !request.signal.aborted && live() && activeDevice(binding) === device,
+      request, binding, anchor, device, restart, live, release: local.runtimeRelease, authorize: local.catalog.authorizeRuntime,
+      runtime: transport.runtime, current: () => !request.signal.aborted && activeDevice(binding) === device,
     });
   }
 
@@ -212,6 +212,7 @@ export function createWorkbench(options: {
     try {
       const response = await sendRelay(target, "/__mothership/restart", "POST", 15_000);
       if (response.status === 409) return busy();
+      if (response.status >= 500 || response.status === 408 || response.status === 499) return restartUnknown();
       if (response.status !== 202) return viewerError(503, "无法重启 DSH，请检查工作台连接。");
       // The sandbox id survives a process restart, but the old native Web login may no longer work.
       clearDshCookies(target.instanceId);
@@ -222,7 +223,7 @@ export function createWorkbench(options: {
       } while (Date.now() < deadline);
       return viewerError(504, "已发起重启，DSH 尚未就绪。请稍后重新连接工作台。");
     } catch {
-      return viewerError(503, "未能确认 DSH 重启结果，请重新连接工作台查看。");
+      return restartUnknown();
     } finally {
       restarting.delete(target.instanceId);
     }
@@ -265,9 +266,18 @@ export function createWorkbench(options: {
       }
       if (!target) return status(404, { code: "WORKBENCH_MISSING", error: "Workspace is not available" });
       try {
-        if (!(await sendRelay(target, "/__mothership/ready", "GET", 4000)).ok)
-          return status(425, { code: "DSH_STARTING", error: "DSH is starting" });
-      } catch { return status(425, { code: "DSH_STARTING", error: "DSH is not ready" }); }
+        const ready = await sendRelay(target, "/__mothership/ready", "GET", 4000);
+        void ready.body?.cancel().catch(() => {});
+        // The relay uses 503 while starting. Cluster also uses 503 for unreachable nodes.
+        // Only a readiness signal may trigger the console's 425 polling loop.
+        if (ready.status === 401 || ready.status === 403)
+          return status(502, { code: "WORKBENCH_UPSTREAM_AUTH_FAILED", error: "Workspace service authentication failed" });
+        if (!ready.ok) {
+          if (ready.headers.get("X-Cluster-Error") !== "true" && [425, 503].includes(ready.status))
+            return status(425, { code: "DSH_STARTING", error: "DSH is starting" });
+          return status(503, { code: "RELAY_UNREACHABLE", error: "Workspace connection unavailable" });
+        }
+      } catch { return status(503, { code: "RELAY_UNREACHABLE", error: "Workspace connection unavailable" }); }
       const handoff = sessions.issue({ workspaceId: params.id, organizationId: params.organizationId,
         userId: actor.userId, identityCookie: cookie, login: login?.anchor });
       if (!handoff) return status(503, { code: "WORKBENCH_PENDING_LIMIT", error: "Too many pending connections" });

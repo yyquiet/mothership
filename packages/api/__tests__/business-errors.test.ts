@@ -29,6 +29,10 @@ test("projection drops unexpected keys, inherited values, invalid limits and unl
     expect(projectErrorParams(code, input)).toBeUndefined();
   }
   expect(projectErrorParams(code, JSON.parse('{"limit":30,"__proto__":{"x":1},"lng":"SECRET","count":5}'))).toEqual({ limit: 30 });
+  for (const reason of ["NODE_SLOTS", "NODE_RESOURCES"]) {
+    expect(projectErrorParams("NO_ELIGIBLE_NODE", { reason, token: "SECRET" })).toEqual({ reason });
+  }
+  expect(projectErrorParams("NO_ELIGIBLE_NODE", { reason: "IMAGE_PULL" })).toBeUndefined();
   expect(projectErrorParams("UPSTREAM_MISSING", { reason: "SECRET" })).toBeUndefined();
   expect(projectErrorParams("UPSTREAM_MISSING", { reason: "LIBRARY", token: "SECRET" })).toEqual({ reason: "LIBRARY" });
   expect(projectErrorParams("MODEL_TEST_AUTH_FAILED", { upstreamStatus: 429 })).toBeUndefined();

@@ -5,7 +5,7 @@ const timeoutMs = 30_000;
 
 /** Keeps one mounted view's reads cancelable and fences late completions, including timers delayed in a background tab. */
 export function createMarketState({ now = () => performance.now() } = {}) {
-  let snapshot = {};
+  let snapshot = {}, generation = 0;
   const listeners = new Set();
   const pending = new Map();
   function publish(next) {
@@ -19,9 +19,24 @@ export function createMarketState({ now = () => performance.now() } = {}) {
     clearTimeout(req.timer);
     req.controller.abort();
   }
-  function reset(denied = false) {
+  function reset(denied = false, error) {
+    generation++;
     for (const key of pending.keys()) cancel(key);
-    publish(denied ? { denied: true } : {});
+    const diagnosis = denied && error?.status === 403 && (error.denial ?? error);
+    const cleared = denied ? { denied: true, ...(error?.denial && { denialPending: true }) } : {};
+    publish(cleared);
+    if (!diagnosis) return;
+    // A late explanation must not replace a new login, generation or reopened tab.
+    void Promise.resolve(diagnosis).then(reason => {
+      if (snapshot !== cleared) return;
+      if (!["submission-denied", "maintainer-required"].includes(reason?.code)) {
+        if (cleared.denialPending) publish({ denied: true });
+        return;
+      }
+      const wireCode = reason.code.toUpperCase().replaceAll("-", "_");
+      publish({ denied: true, denial: { code: reason.code, ...(reason.wireCode === wireCode && { wireCode }),
+        requestId: requestTrace(reason.requestId) } });
+    });
   }
   return {
     getSnapshot: () => snapshot,
@@ -30,6 +45,16 @@ export function createMarketState({ now = () => performance.now() } = {}) {
       return () => listeners.delete(listener);
     },
     reset,
+    get generation() { return generation; },
+    // Writes can outlive a tab or connection. Polling may update the same view without invalidating them.
+    denialHandler() {
+      const owner = generation;
+      return error => {
+        if (owner !== generation) return false;
+        reset(true, error);
+        return true;
+      };
+    },
     clear(channel) {
       cancel(channel);
       const next = { ...snapshot };
@@ -84,8 +109,14 @@ export function createMarketState({ now = () => performance.now() } = {}) {
         finish(now() >= req.deadline ? { status: "error", failure: { timeout: true }, ...retry } : { status: "ready", data });
       } catch (error) {
         if (pending.get(channel) !== req) return;
-        if (error?.status === 401 || error?.status === 403) reset(true);
-        else {
+        if (error?.status === 401 || error?.status === 403) {
+          // Do not abort the response whose diagnostic is still being read.
+          if (error.denial) {
+            clearTimeout(req.timer);
+            pending.delete(channel);
+          }
+          reset(true, error);
+        } else {
           const status = error?.status;
           const code = pluginReason(error?.code);
           const requestId = requestTrace(error?.requestId);

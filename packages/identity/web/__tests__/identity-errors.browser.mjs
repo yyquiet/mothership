@@ -46,7 +46,8 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     case "/api/console-extensions/catalog": return reply([]);
     case "/api/invitations/preview": return (await request.json()).token === "expired"
       ? reply(null, "INVITATION_EXPIRED") : reply({ ...pending, hasAccount: true });
-    case "/api/invitations/accept": return reply(null, "INVITATION_REVOKED");
+    case "/api/invitations/accept": return (await request.json()).token === "legacy"
+      ? reply(null, "PERMISSION_DENIED", 403) : reply(null, "INVITATION_REVOKED");
     case "/api/invitations":
     case "/api/organizations/org/invitations": return reply([pending]);
     case "/api/invitations/pending": return reply(null, "INVITATION_ALREADY_ACCEPTED");
@@ -91,6 +92,19 @@ try {
   assert.equal(await evaluate("location.hash"), "#pending");
   assert.equal(await evaluate("document.querySelector('.auth form') === null"), true);
   await fits();
+  await browser("open", server.url.origin + "/invite#legacy");
+  await browser("wait", ".auth button[type=submit]");
+  await browser("click", ".auth button[type=submit]");
+  await see("刷新页面，重新核对邀请和当前登录账号");
+  await checkTrace();
+  await change("en-US");
+  await see("Refresh the page and check the invitation and your current account");
+  await see(trace);
+  assert.equal(await evaluate("document.body.innerText.includes('Safe legacy message')"), false);
+  assert.equal(await evaluate("!!document.querySelector('.auth form')"), true);
+  await fits();
+  await change("zh-CN");
+  await see("刷新页面，重新核对邀请和当前登录账号");
   for (const [path, zh, en] of [
     ["/members", "邀请已过期，无法撤销", "This invitation has expired and can’t be revoked."],
     ["/users", "邀请已被接受，无法撤销", "This invitation was already accepted and can’t be revoked."],
@@ -155,6 +169,7 @@ try {
   assert.equal(await evaluate("document.body.innerText.includes('private-marker')"), false);
   await fits();
   assert.deepEqual(writes, ["/api/invitations/preview", "/api/invitations/preview", "/api/invitations/accept",
+    "/api/invitations/preview", "/api/invitations/accept",
     "/api/organizations/org/invitations/pending", "/api/invitations/pending",
     "/api/enterprise-directories/dir/snapshot", "/api/auth/sign-in/email"]);
   console.log("Identity errors passed for invitations, both revoke dialogs, directory import and login capacity.");

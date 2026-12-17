@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { success } from "./api-fixture.ts";
+import { success, failure } from "./api-fixture.ts";
 
 const run = promisify(execFile);
 const session = "skill-errors-" + crypto.randomUUID();
@@ -19,6 +19,7 @@ const permissions = { "skill.read": "all", "skill.write": "all" };
 const actor = { userId: "operator", name: "Ada", email: "ada@example.test", permissions, platformRoles: [] };
 const submissions = [];
 const traces = [];
+let limitTrace;
 const imports = [];
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
@@ -30,6 +31,11 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   if (path === "/api/console-extensions/appearance") return success(null);
   if (path === "/api/console-extensions/catalog" || path === "/api/skills") return success([]);
   if (path === "/api/skills/inspect" || path === "/api/skills/import") {
+    if (!limitTrace && path.endsWith("inspect")) {
+      const rejected = failure(413, "SKILL_BATCH_LIMIT", "Batch limit", { params: { limit: 27 } });
+      limitTrace = rejected.headers.get("X-Request-Id");
+      return rejected;
+    }
     const ids = path.endsWith("import") ? (await request.json()).selections.map(item => item.id) : [];
     if (ids.length) imports.push(ids);
     const response = path.endsWith("inspect") ? success({ uploadId: "inspection",
@@ -67,6 +73,15 @@ try {
     input.dispatchEvent(new Event("change", { bubbles: true }));
   })()`);
   await click("Upload and check");
+  await see("You can upload up to 27 skills at a time.");
+  await browser("click", "details.ms-failure-details summary");
+  await see(limitTrace);
+  await change("zh-CN");
+  await see("一次最多上传 27 个 Skill");
+  await see(limitTrace);
+  await change("en-US");
+  assert.deepEqual(submissions, ["/api/skills/inspect"]);
+  await click("Upload and check");
   await see("Each file can be up to 7 MiB.");
   await browser("eval", "document.querySelector('details.ms-failure-details summary').scrollIntoView({block:'center', inline:'center', behavior:'instant'})");
   await browser("click", "details.ms-failure-details summary");
@@ -89,7 +104,7 @@ try {
   assert.equal(traces.length, 3);
   await wait("document.querySelector('details.ms-failure-details')?.textContent.includes(" + JSON.stringify(traces[2]) + ")");
   await see("first");
-  assert.deepEqual(submissions, ["/api/skills/inspect", "/api/skills/import", "/api/skills/import"]);
+  assert.deepEqual(submissions, ["/api/skills/inspect", "/api/skills/inspect", "/api/skills/import", "/api/skills/import"]);
   assert.equal(new Set(traces).size, 3);
   assert.deepEqual(imports, [["first", "second"], ["second"]]);
   console.log("Skill partial failures, live translations and retry traces passed.");

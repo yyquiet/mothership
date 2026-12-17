@@ -162,6 +162,30 @@ test("staged install, repeated operation and Host restart preserve native off pr
   expect(f.calls).toEqual(["install:1.0.0", "on"]);
   expect(f.reports.at(-1)).toMatchObject({ resourceId: f.resourceId, versionId: v.versionId, userEnabled: false });
 });
+for (const failure of [408, 429, 503, "network", "stream"]) {
+  test("download interruption preserves the original operation for resume: " + failure, async () => {
+    const downloads = [];
+    const f = await fixture({ download(id, version) {
+      downloads.push([id, version]);
+      if (downloads.length > 1) return;
+      if (failure === "stream") return new Response(new ReadableStream({ start(controller) { controller.error(Error("lost")); } }));
+      if (failure === "network") throw new TypeError("unreachable");
+      throw Object.assign(Error("runtime-unavailable"), { status: failure });
+    } });
+    const input = f.publish();
+    const error = await f.service.install(input).catch(error => error);
+    expect(error.code).toBe("runtime-unavailable");
+    expect(error.terminal).not.toBe(true);
+    expect(f.calls).toEqual([]);
+    const boot = f.reboot();
+    const { operationId, resourceId, versionId } = input;
+    expect((await boot.observations())[0]).toMatchObject({ operationId, resumable: true, reason: "runtime-unavailable" });
+    expect(await boot.resume({ resourceId, operationId })).toMatchObject({ operationId, phase: "done", versionId });
+    expect(downloads).toEqual([[resourceId, versionId], [resourceId, versionId]]);
+    expect(f.calls.filter(call => call.startsWith("install:"))).toHaveLength(1);
+  });
+}
+
 test.each(["short", "archive-X.0.0"])("rejects truncated or wrong bytes %s before native changes", async (bytes) => {
   const f = await fixture();
   f.download = Buffer.from(bytes);

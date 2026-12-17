@@ -54,7 +54,7 @@ export function useMarketView(connection, load) {
     if (snapshot.denied || status === "error" || status === "unavailable") position.current = null;
     if (section.current && (status === "ready" || !position.current)) section.current.style.minHeight = "";
   }, [snapshot.list, snapshot.denied]);
-  return { state, snapshot, section, position };
+  return { state, snapshot, section, position, onDenied: state.denialHandler() };
 }
 
 /** Keeps request failures distinct from a confirmed empty list; reads may be retried in place. */

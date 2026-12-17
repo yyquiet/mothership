@@ -1,9 +1,24 @@
 import { afterEach, expect, test } from "bun:test";
 import { currentLanguage, failureMessage, selectLanguage, translate } from "@mothership/ui/i18n";
-import { invitationConflict, invitationUnavailable } from "../invitation-failure";
+import { invitationAcceptanceAdvice, invitationConflict, invitationUnavailable } from "../invitation-failure";
 
 const initial = currentLanguage();
 afterEach(() => selectLanguage(initial));
+
+test("legacy invitation denials keep localized next steps without revealing raw permission diagnostics", () => {
+  const denied = Object.assign(new Error("private-marker"), { status: 403, code: "PERMISSION_DENIED", requestId: "accept" });
+  const advice = invitationAcceptanceAdvice(denied)!;
+  selectLanguage("zh-CN");
+  expect(translate(advice)).toContain("刷新页面，重新核对邀请和当前登录账号");
+  expect(translate(advice)).not.toMatch(/退出|受邀邮箱登录/);
+  selectLanguage("en-US");
+  expect(translate(advice)).toContain("Refresh the page and check the invitation and your current account");
+  expect(translate(advice)).not.toMatch(/Sign in|Sign out/i);
+  expect(failureMessage(denied)).toBe("Permission denied");
+  expect(invitationUnavailable(denied)).toBe(false);
+  for (const values of [{ requestId: undefined }, { code: "INVITATION_SIGN_OUT_REQUIRED" }, { code: "INVITATION_SIGN_IN_REQUIRED" }, { status: 401 }])
+    expect(invitationAcceptanceAdvice(Object.assign(new Error(), denied, values))).toBeUndefined();
+});
 
 test("only definitive invitation codes end acceptance or revocation, regardless of the original text", () => {
   const error = (status: number, code?: string) => Object.assign(new Error("该邀请已过期，请联系管理员重新邀请。"), { status, code });

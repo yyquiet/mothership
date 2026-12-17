@@ -1,9 +1,9 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { useT } from "@mothership/ui/i18n";
 import { Alert, Button, Input, Space, Table, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { OrganizationGrantDrawer, OrganizationScope } from "@mothership/publications/web";
-import { usePermissions, PageHeader } from "@mothership/ui";
+import { FailureText, usePermissions, PageHeader } from "@mothership/ui";
 import { SkillActionDialog } from "./actions";
 import { SkillDrawer, type SkillTab } from "./detail";
 import { byteSize } from "./files";
@@ -50,7 +50,7 @@ export function SkillsPage({ api }: { api: SkillApi }) {
         onChange={(event) => setSearch(event.target.value)} className="skill-search"/>
       <Typography.Text type="secondary">{t("skills.newResourcesStartWithNoGrants2")}</Typography.Text>
     </div>
-    {entries.error && <Alert type="error" showIcon title={errorMessage(entries.error)} action={<Button onClick={() => void entries.refetch()}>{t("common.retry")}</Button>}/>}
+    {entries.error && <Alert type="error" showIcon title={<FailureText failure={entries.error}/>} action={<Button onClick={() => void entries.refetch()}>{t("common.retry")}</Button>}/>}
     <Table<SkillEntry> rowKey="id" dataSource={visible} loading={entries.isPending} scroll={{ x: 820 }}
       locale={{ emptyText: entries.isError ? t("common.couldNotLoadList") : filter ? t("skills.noMatchingSkills") : t("skills.noSkillsYet") }} pagination={{ hideOnSinglePage: true }} columns={[
         { title: t("common.nameAndKey"), render: (_, entry) => <>

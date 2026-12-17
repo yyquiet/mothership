@@ -1,4 +1,4 @@
-import { MessageError, errorMessage, requiredTextRules, translatedText, useT } from "@mothership/ui/i18n";
+import { MessageError, requiredTextRules, translatedText, useT } from "@mothership/ui/i18n";
 import { FailureText, usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Checkbox, Form, Input, Modal, Radio, Select, Space, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -138,7 +138,7 @@ export function McpEditor({ api, path, entry, onClose, onSaved, onPreview }: {
           <Button onClick={acceptReview}>{t("mcp.reviewedKeepMyEdits")}</Button></> :
           <Button loading={reload.isPending} onClick={() => reload.mutate()}>{t("mcp.loadLatestSettings")}</Button>}
         {submit.error && <FailureText failure={submit.error}/>}
-        {reload.error && <Typography.Text type="danger">{errorMessage(reload.error)}</Typography.Text>}
+        {reload.error && <Alert type="error" showIcon title={<FailureText failure={reload.error}/>}/>}
       </Space>}/>}
     <div inert={working} aria-busy={working}><Form form={form} layout="vertical" disabled={working} initialValues={initial} onFinish={() => { if (!blocked) submit.mutate(false); }} onValuesChange={() => { setDirty(true); submit.reset(); setDuplicateParameters(false); }}>
       <div className="ms-resource-columns">

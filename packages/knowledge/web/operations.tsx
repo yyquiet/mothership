@@ -1,8 +1,8 @@
-import { MessageError, errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { MessageError, translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Checkbox, Descriptions, Empty, Form, Input, Modal, Radio, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { usePermissions, TableDateTime, usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
+import { FailureText, usePermissions, TableDateTime, usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeEntry, KnowledgeOperation } from "../contracts";
 import type { NativeAction } from "./presentation";
 import { canResolveOperation, knowledgePath, resolutionPayload } from "./view";
@@ -28,7 +28,7 @@ export function KnowledgeOperations({ api, resourceId, configured, onNative, nat
       <Space wrap>{permissions["knowledge.native"] && <Button disabled={nativeDisabled} onClick={() => onNative(resourceId)}>{t("knowledge.verifyInWeknora")}</Button>}
         <Button loading={operations.isFetching} onClick={() => void operations.refetch()}>{t("knowledge.refreshTasks")}</Button></Space></div>
     <Typography.Paragraph type="secondary">{t("knowledge.checkUnknownOrInterruptedWritesIn")}</Typography.Paragraph>
-    {operations.error && <Alert type="error" showIcon title={errorMessage(operations.error)} action={<Button onClick={() => void operations.refetch()}>{t("knowledge.retryLoading")}</Button>}/>}
+    {operations.error && <Alert type="error" showIcon title={<FailureText failure={operations.error}/>} action={<Button onClick={() => void operations.refetch()}>{t("knowledge.retryLoading")}</Button>}/>}
     <Table<KnowledgeOperation> rowKey="id" size="small" pagination={{ hideOnSinglePage: true, pageSize: 10 }} loading={operations.isPending}
       scroll={{ x: 830 }} dataSource={operations.isError ? [] : operations.data} locale={{ emptyText: operations.isError ? t("knowledge.couldNotLoadTasks") : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("knowledge.noDocumentTasks")}/> }} columns={[
         { title: t("knowledge.operationTaskId"), width: 230, render: (_, operation) => <><strong>{operationNames[operation.kind] ?? operation.kind}</strong><div className="ms-cell-note knowledge-break">{operation.id}</div></> },
@@ -72,6 +72,7 @@ function ResolveOperationDialog({ api, resourceId, operation: openedOperation, c
   useEffect(() => { if (!entry && current.data) setEntry(current.data); }, [entry, current.data]);
   const reviewedEntry = entry;
   const replacementAbandon = operation.kind === "replace" && decision === "abandon";
+  const verifyDelete = operation.kind === "delete" && decision === "verified";
   const additive = ["file", "text", "url"].includes(operation.kind);
   const abandonLabel = operation.kind === "replace" ? t("knowledge.deleteVerifiedReplacementKeepOriginalAnd")
     : additive ? t("knowledge.stopTrackingAndKeepAnyNew") : t("knowledge.stopTrackingAndKeepCurrentUpstream");
@@ -81,11 +82,12 @@ function ResolveOperationDialog({ api, resourceId, operation: openedOperation, c
     return api(`${knowledgePath}/${resourceId}/operations/${operation.id}/resolve`, "POST", resolutionPayload(reviewedEntry.revision, decision, upstreamId));
   }, onSuccess: async () => { await client.invalidateQueries({ queryKey: [knowledgePath] }); onClose(); } });
   usePageLeaveRegistration(true, { dirty: false, pending: save.isPending || reload.isPending });
+  const operationError = save.error ?? current.error ?? reload.error;
   const busy = save.isPending || reload.isPending;
   return <Modal open title={t("knowledge.verifyUpstreamResult")} onCancel={onClose} closable={!busy} keyboard={!busy} mask={{ closable: !busy }}
-    okText={replacementAbandon ? t("knowledge.deleteReplacementAndStopTracking") : decision === "abandon" ? t("knowledge.confirmStopTracking") : t("knowledge.submitVerification")} cancelText={t("common.cancel")} confirmLoading={save.isPending} cancelButtonProps={{ disabled: busy }}
+    okText={verifyDelete ? t("knowledge.deleteDocument") : replacementAbandon ? t("knowledge.deleteReplacementAndStopTracking") : decision === "abandon" ? t("knowledge.confirmStopTracking") : t("knowledge.submitVerification")} cancelText={t("common.cancel")} confirmLoading={save.isPending} cancelButtonProps={{ disabled: busy }}
     okButtonProps={{ disabled: busy || !reviewedEntry || !configured || !verifiedNative || !decision || !canResolveOperation(operation.status)
-      || replacementAbandon && (!upstreamId.trim() || !confirmCleanup), danger: replacementAbandon }}
+      || replacementAbandon && (!upstreamId.trim() || !confirmCleanup), danger: replacementAbandon || verifyDelete }}
     onOk={() => save.mutate()}>
     <Space orientation="vertical" size={16} className="ms-full-width">
       <Alert type="warning" showIcon title={t("knowledge.checkWeknoraBeforeSubmittingYourDecision")}
@@ -96,12 +98,12 @@ function ResolveOperationDialog({ api, resourceId, operation: openedOperation, c
         { key: "status", label: t("knowledge.currentStatus"), children: statusNames[operation.status] ?? operation.status },
         { key: "target", label: t("knowledge.originalDocumentId"), children: <span className="knowledge-break">{operation.targetId ?? "—"}</span> },
       ]}/>
-      {(save.error || current.error || reload.error) && <Alert type="error" showIcon title={errorMessage(save.error ?? current.error ?? reload.error)}
+      {operationError && <Alert type="error" showIcon title={<FailureText failure={operationError}/>}
         description={t("knowledge.selectionAndIdKeptReloadThe")}
         action={<Button disabled={busy} onClick={() => { save.reset(); reload.mutate(); }}>{t("knowledge.reloadStatus")}</Button>}/>}
       <Form layout="vertical" disabled={busy}>
         <Form.Item label={t("knowledge.verificationOutcome")} required><Radio.Group value={decision} onChange={event => { setDecision(event.target.value); setVerifiedNative(false); setConfirmCleanup(false); }}>
-          <Space orientation="vertical"><Radio value="verified">{t("knowledge.verifiedComplete")}</Radio><Radio value="abandon">{abandonLabel}</Radio></Space>
+          <Space orientation="vertical"><Radio value="verified">{operation.kind === "delete" ? t("knowledge.verifyOrRetryDelete") : t("knowledge.verifiedComplete")}</Radio><Radio value="abandon">{abandonLabel}</Radio></Space>
         </Radio.Group></Form.Item>
         {decision && <Form.Item label={t("knowledge.newDocumentIdIfCreated")} required={replacementAbandon}
           extra={replacementAbandon ? t("knowledge.verifyTheReplacementIdOwnershipAnd")

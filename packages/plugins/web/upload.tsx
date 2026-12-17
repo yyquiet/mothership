@@ -6,7 +6,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Alert, Button, Checkbox, Input, Modal, Space, Tag, Typography } from "antd";
 import { useRef, useState } from "react";
 import type { PluginUploadPreview } from "../contracts";
-import { pluginComponentCount, pluginDisplayFields } from "./localization";
+import { pluginWarnings, pluginComponentCount, pluginDisplayFields } from "./localization";
 import { formatPluginBytes } from "./files";
 import { pluginAdminApi } from "./resource";
 import { inspectPlugins, publishPlugins, remainingUploads, retryableUpload, uploadSelection, type UploadItem } from "./upload-queue";
@@ -102,7 +102,7 @@ function UploadRow({ api, item, duplicate, busy, update, remove, replace }: {
     </div>
     {issue && <div className="plugin-upload-note"><Typography.Text type="danger">{!duplicate && item.diagnostic ? <FailureText failure={item.diagnostic} summary={issue}/> : issue}</Typography.Text></div>}
     {retryInput && <Typography.Text type="warning">{t("plugins.publicationUnconfirmedResubmitToVerifyThe")}</Typography.Text>}
-    <DependencyWarnings warnings={preview?.dependencyWarnings}/>
+    <DependencyWarnings warnings={pluginWarnings(preview)}/>
     {expanded && !item.issue && <PreviewFields item={item} disabled={busy || !!retryInput || duplicate} update={update}/>}
   </article>;
 }
@@ -120,7 +120,7 @@ function PublishConfirmation({ selected, skipped, cancel, confirm }: {
         <div><strong>{name.trim()}</strong><small className="ms-cell-note">{preview.definition.packageName}</small></div>
         <span>v{preview.definition.packageVersion} · {preview.current ? t("plugins.update") : t("plugins.firstRelease2")}</span>
         <UpdateImpact current={preview.current}/>
-        <DependencyWarnings warnings={preview.dependencyWarnings}/>
+        <DependencyWarnings warnings={pluginWarnings(preview)}/>
       </div>)}
     </div>
     {updates < selected.length && <div>{selected.length - updates} {t("plugins.newPluginsStartDisabledWithNo")}</div>}

@@ -82,7 +82,7 @@ export async function installerFixture(root, options = {}) {
         throw Object.assign(Error("denied"), { status: 404, code: "version-unavailable" });
       return publications.get(version);
     },
-    download: async (id, version) => new Response(f.download ?? publications.get(version).bytes),
+    download: async (id, version) => options.download?.(id, version) ?? new Response(f.download ?? publications.get(version).bytes),
     receipt: async (report, signal) => {
       reports.push(report);
       received.resolve();

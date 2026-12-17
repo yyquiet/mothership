@@ -1,4 +1,4 @@
-import { invitationUnavailable } from "./invitation-failure";
+import { invitationAcceptanceAdvice, invitationUnavailable } from "./invitation-failure";
 import { roleDisplayName } from "./user-management-types";
 import { MessageError, translatedText, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Card, Form, Input, Spin, Typography } from "antd";
@@ -33,8 +33,9 @@ function InvitationContent({ api, token }: { api: Api; token: string }) {
   }, retry: false });
   const preview = useQuery({
     queryKey: ["invitation-preview", token], enabled: !!token && !accepted, retry: false,
-    // A terminal response must survive focus changes (including language changes in another tab).
-    refetchOnWindowFocus: (query): boolean => !invitationUnavailable(query.state.error) && !invitationUnavailable(join.error),
+    // Keep terminal failures and legacy denials stable until an explicit refresh.
+    refetchOnWindowFocus: (query): boolean => !invitationUnavailable(query.state.error) && !invitationUnavailable(join.error) &&
+      !(join.error && invitationAcceptanceAdvice(join.error)),
     queryFn: () => api<InvitationPreview>("/api/invitations/preview", "POST", { token }),
   });
   const info = preview.data;
@@ -69,8 +70,9 @@ function InvitationContent({ api, token }: { api: Api; token: string }) {
     onSettled: async () => { await Promise.all([client.invalidateQueries({ queryKey: ["me"] }), client.invalidateQueries({ queryKey: ["account-sessions"] })]); },
   });
   const unavailable = invitationUnavailable(join.error) ? join.error : preview.error;
+  const advice = join.error && invitationAcceptanceAdvice(join.error);
   const issue = join.error && ("status" in join.error && join.error.status === 401 && !("code" in join.error && join.error.code === "UNAUTHENTICATED")
-    ? t("identity.incorrectPasswordTryAgain") : <FailureText failure={join.error}/>);
+    ? t("identity.incorrectPasswordTryAgain") : <FailureText failure={join.error} summary={advice ? t(advice) : undefined}/>);
 
   let content;
   if (accepted) content = <Alert type="success" title={accepted === "created"

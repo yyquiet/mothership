@@ -52,6 +52,8 @@ export function managementFailure(error: GatewayUpstreamError, syncing = false) 
 const managementTimeout = 15_000;
 const completionTimeout = 600_000;
 const probeTimeout = 45_000;
+// Non-stream JSON must be inspected before delivery. Bound the decoded body even without Content-Length.
+const maxCompletionBytes = 32 * 1024 * 1024;
 const pageSize = 100;
 const maxUsagePages = 500;
 const llmRoutes = ["llm_api_routes"];
@@ -112,12 +114,52 @@ function sseData(frame: string): string {
   return frame.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
 }
 
-/** Replaces LiteLLM error events even when the proxy already sent HTTP 200. */
-function safeCompletion(response: Response): Response {
+function completionFailure(status: number, quota = false) {
+  const code = quota ? "insufficient_quota" : status === 429 ? "rate_limit_exceeded" : "upstream_error";
+  return Response.json({ error: { code, type: code, message: quota ? "本周期额度已用完，请联系系统管理员。" :
+    status === 429 ? "上游模型请求受限，请稍后重试。" : "上游模型调用失败。" } }, { status });
+}
+
+// Inspect only protocol fields. Content, reasoning and tool arguments may themselves describe errors.
+function completionEnvelope(value: unknown, streaming = false) {
+  const result = object(value);
+  if (result?.error != null) return "error";
+  // Some gateways omit choices on the trailing usage-only frame. Permit only numeric counters there.
+  if (streaming && result && Object.keys(result).length === 1 && result.usage) {
+    const usage = object(result.usage);
+    if (usage && "prompt_tokens" in usage && "completion_tokens" in usage &&
+        Object.entries(usage).every(([key, count]) => ["prompt_tokens", "completion_tokens", "total_tokens"].includes(key)
+          && typeof count === "number" && Number.isSafeInteger(count) && count >= 0)) return "ok";
+  }
+  if (!Array.isArray(result?.choices) || result.detail != null) return "invalid";
+  for (const item of result.choices) {
+    const choice = object(item);
+    if (!choice) return "invalid";
+    if (choice.error != null || choice.finish_reason === "error") return "error";
+  }
+  return "ok";
+}
+
+/** Check the complete non-stream envelope before releasing any bytes. Keep valid model output byte-for-byte. */
+async function safeCompletion(response: Response): Promise<Response> {
   const contentType = response.headers.get("content-type");
   const headers = contentType ? { "Content-Type": contentType } : undefined;
-  if (!contentType?.startsWith("text/event-stream") || !response.body)
-    return new Response(response.body, { status: response.status, headers });
+  if (!response.body) return completionFailure(502);
+  if (contentType?.split(";")[0]?.trim().toLowerCase() !== "text/event-stream") {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for await (const chunk of response.body) {
+        size += chunk.byteLength;
+        if (size > maxCompletionBytes) return completionFailure(502);
+        chunks.push(chunk);
+      }
+      const bytes = Buffer.concat(chunks, size);
+      const result = completionEnvelope(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+      if (result !== "ok") return completionFailure(result === "error" ? response.status : 502);
+      return new Response(bytes, { status: response.status, headers });
+    } catch { return completionFailure(502); }
+  }
 
   const encoder = new TextEncoder();
   const streamError = encoder.encode('data: {"error":{"message":"LiteLLM completion stream failed"}}\n\n');
@@ -131,7 +173,7 @@ function safeCompletion(response: Response): Response {
         const frame = buffer.slice(0, delimiter.index);
         try {
           const data = sseData(frame);
-          if (/^event:\s*error\s*$/m.test(frame) || (data && data !== "[DONE]" && object(JSON.parse(data))?.error)) {
+          if (/^event:\s*error\s*$/m.test(frame) || (data && data !== "[DONE]" && completionEnvelope(JSON.parse(data), true) !== "ok")) {
             controller.enqueue(streamError);
             controller.terminate();
             return;
@@ -267,6 +309,7 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
         checks[0] = { id: "connection", status: "failed", ...failure };
       };
       let signal: AbortSignal | undefined;
+      let cleanupFailure: ModelTestResult["cleanupFailure"];
       const id = crypto.randomUUID();
       const alias = `mothership-test-${id}`;
       try {
@@ -287,10 +330,13 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
         }
       } finally {
         const cleanup = await Promise.allSettled([client.deleteModel(id)]);
-        if (cleanup.some((entry) => entry.status === "rejected"))
-          fail({ code: "MODEL_TEST_CLEANUP_FAILED", message: modelMessages.MODEL_TEST_CLEANUP_FAILED });
+        if (cleanup.some((entry) => entry.status === "rejected")) {
+          const failure = { code: "MODEL_TEST_CLEANUP_FAILED", message: modelMessages.MODEL_TEST_CLEANUP_FAILED } as const;
+          if (checks.some(check => check.status === "failed")) cleanupFailure = failure;
+          else fail(failure);
+        }
       }
-      return { ok: checks.every((check) => check.status === "passed"), checks, testedAt };
+      return { ok: checks.every((check) => check.status === "passed"), checks, testedAt, ...(cleanupFailure && { cleanupFailure }) };
     },
     async setUser({ userId, budget, spend }) {
       const body = { user_id: userId, max_budget: budget, ...(spend === undefined ? {} : { spend }) };
@@ -361,9 +407,7 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
       if (response.ok) return safeCompletion(response);
       const error = object(object(await response.json().catch(() => undefined))?.error);
       const quota = response.status === 429 && [error?.type, error?.code].some(value => value === "insufficient_quota" || value === "budget_exceeded");
-      const code = quota ? "insufficient_quota" : response.status === 429 ? "rate_limit_exceeded" : "upstream_error";
-      return Response.json({ error: { code, type: code, message: quota ? "本周期额度已用完，请联系系统管理员。" :
-        response.status === 429 ? "上游模型请求受限，请稍后重试。" : "上游模型调用失败。" } }, { status: response.status });
+      return completionFailure(response.status, quota);
     },
   };
   return client;

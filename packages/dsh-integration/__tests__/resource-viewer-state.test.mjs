@@ -19,6 +19,23 @@ const report = { from: period.start, to: period.end, updatedAt: catalog.updatedA
 const quota = { budget: 8, configuredBudget: null, used: 0, remaining: 8, paused: false,
   resetCount: 0, nextResetAt: period.nextResetAt, syncError: null };
 
+test.each([401, 403])("resource denial %d purges the leased catalog before a stalled body completes", async status => {
+  let cancelled = false;
+  const api = createResourceViewerApi(async () => new Response(new ReadableStream({
+    cancel() { cancelled = true; },
+  }), { status }));
+  const viewer = createResourceViewerState({ api: { ...api, catalog: async () => catalog, usage: async () => ({ quota, report, period, errors: {} }) } });
+  try {
+    viewer.setActive(true);
+    await Bun.sleep(0);
+    expect(viewer.getSnapshot().usage).toBeTruthy();
+    viewer.open(skill.id, skill.versionId);
+    await Bun.sleep(0);
+    expect(viewer.getSnapshot()).toMatchObject({ status: "denied", catalog: null, usage: null, detail: null });
+    expect(cancelled).toBe(true);
+  } finally { viewer.dispose(); }
+});
+
 function fixture({ truncateDelay = false } = {}) {
   let now = 0;
   let nextTimer = 0;

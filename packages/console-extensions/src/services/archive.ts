@@ -3,7 +3,7 @@ import { permissionCatalog } from "@mothership/authorization";
 import { parseBrand } from "@mothership/ui/brand";
 import { resourceDeclarationSchema } from "@mothership/extension-resources";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
-import { loadError, safePackageMessage } from "../errors";
+import { loadError, packageError } from "../errors";
 import { ExtensionError } from "../types";
 import { organizationEntry } from "./operations";
 
@@ -14,9 +14,7 @@ export function inspect(bytes: Uint8Array) {
   try {
     archive = unpack(bytes);
   } catch (error) {
-    const message = error instanceof Error && safePackageMessage(error.message)
-      ? error.message : "无效扩展包，请用对应 SDK 打包";
-    throw new ExtensionError(422, message, "EXTENSION_PACKAGE_INVALID");
+    throw packageError(error);
   }
   const { manifest: m } = archive;
   if (m.appearance && !parseBrand(m.appearance)) throw loadError(422, "EXTENSION_BRAND_INVALID");

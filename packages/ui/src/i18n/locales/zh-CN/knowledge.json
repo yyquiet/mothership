@@ -246,6 +246,7 @@
   "originalDocumentId": "原资料 ID",
   "selectionAndIdKeptReloadThe": "当前选择和资料 ID 保留。可读取最新修订与任务状态，重新核对后再提交。",
   "verificationOutcome": "核实结论",
+  "verifyOrRetryDelete": "核实删除，若资料仍存在则再次永久删除",
   "verifiedComplete": "核实已完成",
   "newDocumentIdIfCreated": "实际新资料 ID（操作产生新资料时填写）",
   "verifyTheReplacementIdOwnershipAnd": "删除替换新件前必须核实其真实 ID、归属和删除权限；不能猜测 ID，也不能以放弃为由清除未知新件的维护限制。",

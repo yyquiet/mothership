@@ -58,6 +58,8 @@ export type PluginDefinition = {
   components?: PluginComponents;
   composition?: PluginCompositionSource[];
 };
+/** Advisory grant information aligned with legacy warning strings. Null preserves a text-only item. */
+export type PluginGrantGap = Pick<PluginDependency, "kind" | "versionId"> | { name: string; number: number };
 /** A private upload bound to the current account and the observed resource revision. */
 export type PluginUploadPreview = {
   id: string;
@@ -65,6 +67,7 @@ export type PluginUploadPreview = {
   definition: PluginDefinition;
   expiresAt: string;
   dependencyWarnings: string[];
+  dependencyGaps?: (PluginGrantGap | null)[];
   current: {
     id: string;
     revision: number;
@@ -87,6 +90,9 @@ export type PluginDirectPublishInput = {
 export type PluginSubmission = {
   /** Admin preview only, recomputed from current dependency policy. */
   dependencyWarnings?: string[];
+  dependencyGaps?: (PluginGrantGap | null)[];
+  /** Structural failures block approval, never inspection or rejection. */
+  dependencyFailure?: { code: string; message: string; status: number };
   id: string;
   resourceId: string | null;
   artifactId: string;

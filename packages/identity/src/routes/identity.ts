@@ -1,9 +1,19 @@
+import { DrizzleQueryError } from "drizzle-orm/errors";
 import { Elysia, t } from "elysia";
 import type { createAuthFactory } from "../adapters/better-auth";
 import type { createIdentityService } from "../services/identity";
 import { IdentityError } from "../types";
 import type { createAccountSessionService } from "../services/account-sessions";
 import type { createOidcService } from "../services/oidc";
+
+// Native auth bypasses the ordinary API envelope. Never log request URLs, headers or exceptions.
+function nativeFailure(operation: string, protocol: "oidc" | "session", error: unknown) {
+  const category = error instanceof DrizzleQueryError ? "database" : "unexpected";
+  const requestId = crypto.randomUUID();
+  const body = protocol === "oidc" ? { error: "server_error" } : { error: "Internal server error", code: "INTERNAL_ERROR" };
+  console.error(JSON.stringify({ event: "IDENTITY_INTERNAL_ERROR", operation, category, status: 500, requestId }));
+  return Response.json(body, { status: 500, headers: { "Cache-Control": "no-store", "X-Request-Id": requestId } });
+}
 
 const id = t.String({ format: "uuid" });
 const name = t.String({ minLength: 1, maxLength: 120 });
@@ -25,19 +35,32 @@ export function createIdentityRoutes(service: ReturnType<typeof createIdentitySe
       if (error instanceof IdentityError) return status(error.status, error.publicBody());
     })
     .all("/api/auth/*", async ({ request, status }) => {
-      const protocolResponse = await oidc?.handle(request);
-      if (protocolResponse) return protocolResponse;
+      try {
+        const protocolResponse = await oidc?.handle(request);
+        if (protocolResponse) return protocolResponse;
+      } catch (error) {
+        const path = new URL(request.url).pathname;
+        const operation = ["/api/auth/oauth2/authorize", "/api/auth/oauth2/token", "/api/auth/oauth2/userinfo",
+          "/api/auth/.well-known/openid-configuration", "/api/auth/jwks"].find(route => route === path);
+        return nativeFailure(operation ?? "oidc", "oidc", error);
+      }
       // Expose only session and authenticated password changes; account creation stays invitation-only.
       const path = new URL(request.url).pathname;
       if (!(
         (request.method === "POST" && ["/api/auth/sign-in/email", "/api/auth/sign-out", "/api/auth/change-password"].includes(path)) ||
         (request.method === "GET" && path === "/api/auth/get-session")
       )) return status(404, { error: "Not found", code: "NOT_FOUND" });
-      if (request.method === "POST") await expectedActor(request);
-      if (path === "/api/auth/sign-in/email") return sessions.signIn(request);
-      if (path === "/api/auth/change-password") return service.changePassword(await actor(request), request);
-      if (path === "/api/auth/get-session" && !await service.actor(request.headers)) return Response.json(null);
-      return auth.handler(request);
+      // Native auth responses bypass the API envelope. Only thrown platform failures need sanitizing here.
+      try {
+        if (request.method === "POST") await expectedActor(request);
+        if (path === "/api/auth/sign-in/email") return await sessions.signIn(request);
+        if (path === "/api/auth/change-password") return await service.changePassword(await actor(request), request);
+        if (path === "/api/auth/get-session" && !await service.actor(request.headers)) return Response.json(null);
+        return await auth.handler(request);
+      } catch (error) {
+        if (error instanceof IdentityError && error.status < 500) throw error;
+        return nativeFailure(path, "session", error);
+      }
     }, { detail: { hide: true } })
     .get("/api/account-sessions", async ({ request, set }) => {
       set.headers["Cache-Control"] = "no-store";

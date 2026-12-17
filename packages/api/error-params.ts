@@ -37,7 +37,7 @@ export const parameterFields: Readonly<Record<string, readonly Field[]>> = {
 /** A subtype refines a published reason without changing recovery decisions. */
 export const parameterReasons: Readonly<Record<string, readonly string[]>> = {
   DSH_STATE: ["LAUNCHER_OUTDATED"],
-  NO_ELIGIBLE_NODE: ["POOL", "NODE", "NODE_COMPUTE", "NODE_STORAGE"],
+  NO_ELIGIBLE_NODE: ["POOL", "NODE", "NODE_COMPUTE", "NODE_STORAGE", "NODE_SLOTS", "NODE_RESOURCES"],
   INVALID_CUSTOM_TAG: ["COUNT", "LENGTH", "EMPTY", "RESERVED", "CONTROL"],
   MAINTENANCE: ["LIBRARY", "DOCUMENT_PROCESSING"],
   OPERATION_UNKNOWN: ["UNCONFIRMED", "IDENTIFY_CREATED"],

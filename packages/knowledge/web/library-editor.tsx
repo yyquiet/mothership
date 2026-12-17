@@ -1,22 +1,26 @@
-import { MessageError, errorMessage, translatedText, useT } from "@mothership/ui/i18n";
-import { newRequestId } from "@mothership/api/client";
+import { MessageError, translatedText, useT } from "@mothership/ui/i18n";
+import { ApiError, newRequestId } from "@mothership/api/client";
 import { Alert, Button, Form, Input, Select, Space, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { usePermissions, WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { FailureText, usePermissions, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeEntry, KnowledgeSource } from "../contracts";
 import { ConfigurationSummary, type NativeAction } from "./presentation";
 import { basicPatch, knowledgeName, knowledgePath, sourceUnavailableReason, type BasicValues } from "./view";
 
+/** Keep an uncertain create visible across drawer closes within the current account page. */
+export type UnconfirmedCreation = { operationId: string; name: string; failure: ApiError };
+
 /** Associates a native library or creates an empty library with optional copied configuration. */
-export function LibraryCreateDrawer({ api, mode, onClose, onSaved, onNative, nativeDisabled, serviceReady }: {
+export function LibraryCreateDrawer({ api, mode, onClose, onSaved, onNative, nativeDisabled, serviceReady, unconfirmed, onUnconfirmed }: {
+  unconfirmed?: UnconfirmedCreation; onUnconfirmed: (value?: UnconfirmedCreation) => void;
   api: BrowserApi; mode: "associate" | "create"; onClose: () => void; onSaved: (entry: KnowledgeEntry) => void;
   onNative: NativeAction; nativeDisabled: boolean; serviceReady: boolean;
 }) {
   const t = useT();
   const permissions = usePermissions();
   const [form] = Form.useForm<BasicValues & { templateId?: string }>();
-  const [requestId] = useState(() => newRequestId());
+  const [requestId, setRequestId] = useState(() => newRequestId());
   const templateId = Form.useWatch("templateId", form);
   const catalog = useQuery({ queryKey: [knowledgePath, "catalog"], staleTime: 0,
     queryFn: () => api<KnowledgeSource[]>(`${knowledgePath}/catalog`) });
@@ -28,14 +32,24 @@ export function LibraryCreateDrawer({ api, mode, onClose, onSaved, onNative, nat
     return api<KnowledgeEntry>(mode === "create" ? knowledgePath : `${knowledgePath}/associate`, "POST", mode === "create"
       ? { name: values.name.trim(), description: values.description ?? "", templateId: values.templateId, requestId }
       : { knowledgeBaseId: values.templateId, requestId });
-  }, onSuccess: onSaved });
+  }, onSuccess: onSaved, onError(error, values) {
+    if (mode === "create" && error instanceof ApiError && error.code === "OPERATION_UNKNOWN")
+      onUnconfirmed({ operationId: requestId, name: values.name.trim(), failure: error });
+  } });
   return <WorkDrawer open title={mode === "create" ? t("knowledge.createKnowledgeBase") : t("knowledge.linkExistingKnowledgeBase")} onClose={onClose}
     onSubmit={() => form.submit()} submitting={save.isPending} submitText={mode === "create" ? selected ? t("knowledge.copySettingsAndCreate") : t("knowledge.createLibrary") : t("knowledge.link")}
-    submitButtonProps={{ disabled: !serviceReady || ((mode === "associate" || !!templateId) && (catalog.isError || catalog.isPending || !selected || !!sourceUnavailableReason(selected, mode))) }} size={720}>
-    <Form form={form} layout="vertical" disabled={save.isPending} onFinish={values => save.mutate(values)}>
-      {save.error && <Alert className="knowledge-section" type="error" showIcon title={errorMessage(save.error)}
+    submitButtonProps={{ disabled: !!unconfirmed || !serviceReady || ((mode === "associate" || !!templateId) && (catalog.isError || catalog.isPending || !selected || !!sourceUnavailableReason(selected, mode))) }} size={720}>
+    {unconfirmed && <Alert className="knowledge-section" type="warning" showIcon title={<FailureText failure={unconfirmed.failure}/>}
+      description={<Space orientation="vertical">
+        <span>{unconfirmed.name} · {t("knowledge.operationTaskId")} <code>{unconfirmed.operationId}</code></span>
+        <Button style={{ whiteSpace: "normal", height: "auto" }} onClick={() => {
+          save.reset(); setRequestId(newRequestId()); onUnconfirmed(undefined);
+        }}>{t("errors.knowledgeCreationChecked")}</Button>
+      </Space>}/>}
+    <Form form={form} layout="vertical" disabled={save.isPending} onFinish={values => { if (!unconfirmed) save.mutate(values); }}>
+      {!unconfirmed && save.error && <Alert className="knowledge-section" type="error" showIcon title={<FailureText failure={save.error}/>}
         description={t("knowledge.inputKeptRetriesUseTheSame")}/>}
-      {catalog.error && <Alert className="knowledge-section" type="error" showIcon title={errorMessage(catalog.error)}
+      {catalog.error && <Alert className="knowledge-section" type="error" showIcon title={<FailureText failure={catalog.error}/>}
         action={<Button onClick={() => void catalog.refetch()}>{t("knowledge.retryLoading")}</Button>}/>}
       {mode === "create" && <>
         <Form.Item label={t("knowledge.knowledgeBaseName")} name="name" rules={[{ required: true, whitespace: true, message: translatedText("knowledge.enterAKnowledgeBaseName") }, { max: 120, message: translatedText("common.maxLength", { max: 120 }) }]}><Input maxLength={120}/></Form.Item>
@@ -86,10 +100,10 @@ export function LibraryBasicDrawer({ api, entry: openedEntry, onClose, canWrite 
     submitting={save.isPending || reload.isPending} submitButtonProps={{ disabled: !canWrite }}>
     <Form form={form} layout="vertical" initialValues={{ name: baseline.source?.name, description: baseline.source?.description ?? "" }}
       disabled={save.isPending || reload.isPending} onFinish={values => save.mutate(values)}>
-      {save.error && <Alert className="knowledge-section" type="error" showIcon title={errorMessage(save.error)}
+      {save.error && <Alert className="knowledge-section" type="error" showIcon title={<FailureText failure={save.error}/>}
         description={t("knowledge.inputKeptReloadAndReviewThe")}
         action={<Button onClick={() => reload.mutate()}>{t("knowledge.loadLatestValues")}</Button>}/>}
-      {reload.error && <Alert className="knowledge-section" type="error" title={errorMessage(reload.error)}/>}
+      {reload.error && <Alert className="knowledge-section" type="error" title={<FailureText failure={reload.error}/>}/>}
       {reviewed && <Alert className="knowledge-section" type="warning" showIcon title={t("knowledge.latestRevisionLoadedDraftKept")}
         description={<><div>{t("knowledge.currentName")}{entry.source?.name ?? t("knowledge.unavailable")}</div><div>{t("knowledge.currentDescription")}{entry.source?.description || "—"}</div><div>{t("knowledge.checkYourInputBeforeSavingThe")}</div></>}/>}
       <Form.Item label={t("knowledge.knowledgeBaseName")} name="name" rules={[{ required: true, whitespace: true, message: translatedText("knowledge.enterAKnowledgeBaseName") }, { max: 120, message: translatedText("common.maxLength", { max: 120 }) }]}><Input maxLength={120}/></Form.Item>

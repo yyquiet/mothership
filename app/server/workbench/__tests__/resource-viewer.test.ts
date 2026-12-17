@@ -205,7 +205,10 @@ test("member restart requires the current same-origin owner and instance, coales
     expect((await submit()).status).toBe(409);
     expect(calls).toBe(1);
   } finally { release.resolve(); }
-  expect((await first).status).toBe(503);
+  const unknown = await first;
+  expect(unknown.status).toBe(503);
+  expect(await unknown.json()).toMatchObject({ requestId: unknown.headers.get("X-Request-Id"), error: { code: "RESULT_UNKNOWN" } });
+  expect(calls).toBe(1);
   const restarted = await submit();
   expect(restarted.status).toBe(200);
   expect(restarted.headers.get(dshResourceBindingHeader)).toBe(tag);
@@ -215,6 +218,21 @@ test("member restart requires the current same-origin owner and instance, coales
   app.revoke();
   expect((await submit()).status).toBe(401);
   expect(calls).toBe(2);
+});
+
+test("a transport error after sending restart keeps the original binding and never replays the command", async () => {
+  let calls = 0;
+  await using app = await fixture(async () => Response.json({}), async () => {
+    calls++;
+    // The gateway uses redirect: "error". Reject fetch after the fixture receives the POST.
+    return new Response(null, { status: 307, headers: { Location: "/unexpected" } });
+  });
+  const tag = (await app.request("/api/v1/workbench/resources/account")).headers.get(dshResourceBindingHeader)!;
+  const response = await app.request(dshWorkbenchRestartPath, { method: "POST", headers: { [dshResourceBindingHeader]: tag } });
+  expect(response.status).toBe(503);
+  expect(response.headers.get(dshResourceBindingHeader)).toBe(tag);
+  expect(await response.json()).toMatchObject({ requestId: response.headers.get("X-Request-Id"), error: { code: "RESULT_UNKNOWN" } });
+  expect(calls).toBe(1);
 });
 
 test("resource preference mutations require a same-origin request bound to the original workspace view", async () => {

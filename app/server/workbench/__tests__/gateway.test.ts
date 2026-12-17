@@ -3,6 +3,41 @@ import { createWorkbench } from "../gateway";
 import { relayKey } from "@mothership/sandboxes";
 import { IdentityError } from "@mothership/identity";
 
+test("cloud readiness isolates upstream credentials and only polls a starting relay", async () => {
+  const id = crypto.randomUUID();
+  const org = crypto.randomUUID();
+  let status = 401, marked = true;
+  const cluster = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () =>
+    Response.json({ error: { code: "ACCOUNT_CHANGED", message: "private-marker" } },
+      { status, headers: marked ? { "X-Cluster-Error": "true" } : {} }) });
+  const workbench = createWorkbench({
+    identity: { actor: async () => ({ userId: "member", email: "member@example.test", name: "Member", platformAdmin: false }) },
+    workspaces: {
+      ownedTarget: async () => ({ instanceId: id, providerId: "native", memberId: id, expiresAt: new Date(Date.now() + 60000) }),
+      adminTarget: async () => { throw new Error("unexpected admin access"); },
+    },
+    cluster: { url: cluster.url, key: "fixture" }, port: 0, domain: "localhost", secure: false, relaySecret: "fixture",
+  });
+  const check = async (expected: number, code: string) => {
+    const response = await workbench.plugin.handle(new Request(`http://localhost/api/organizations/${org}/sandboxes/${id}/connect`,
+      { method: "POST", headers: { Cookie: "session=member" } }));
+    expect(response.status).toBe(expected);
+    expect(await response.json()).toEqual({ code, error: expect.not.stringContaining("private-marker") });
+  };
+  try {
+    await check(502, "WORKBENCH_UPSTREAM_AUTH_FAILED");
+    status = 503;
+    await check(503, "RELAY_UNREACHABLE");
+    marked = false;
+    await check(425, "DSH_STARTING");
+    status = 403;
+    await check(502, "WORKBENCH_UPSTREAM_AUTH_FAILED");
+    status = 504;
+    await check(503, "RELAY_UNREACHABLE");
+  } finally { await cluster.stop(true); }
+  await check(503, "RELAY_UNREACHABLE");
+});
+
 test.each([
   { reason: "revocation", transportFailure: false, status: 401, closeCode: 1008 },
   { reason: "identity transport failure", transportFailure: true, status: 502, closeCode: 1011 },

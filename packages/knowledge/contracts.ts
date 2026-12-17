@@ -45,6 +45,7 @@ export type KnowledgeDocument = {
   status: "ready" | "processing" | "failed" | "deleting";
   stage?: string;
   error?: string;
+  errorCode?: string;
   size?: number;
   updatedAt?: string;
   canRetry: boolean;

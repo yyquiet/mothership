@@ -16,7 +16,7 @@
 | knowledge 的库、文档与原生入口 | 维护、关联变化、结果未知、大小限制和处理失败 | 操作编号用于核实写入，文档状态决定后续操作。保留原生鉴权、来源检查和跳转 | knowledge-agent.test.ts、knowledge-documents.browser.mjs、dsh-knowledge.test.mjs |
 | console-extensions、console-sdk、extension-resources 的安装、启停、清理、资源与操作 | 包、清单、代次、权限和卸载失败 | 安装记录用可空的 failure_code。停用和重装检查旧代次。二进制、流和扩展自定义结果按声明消费 | console-extensions.test.ts、extension-restart.test.ts、extension-resources.test.ts、extension-navigation.browser.mjs |
 | scheduler 的注册、计划、停止和执行记录 | 未注册、任务忙、并发上限、超时、取消与中断 | scheduler_run.reason_code 可空。旧记录保留 reason，按执行状态决定操作。切换语言不重新调度 | scheduler.test.ts、executor.test.ts、i18n-business.browser.mjs、database-migrations.test.ts |
-| sandboxes、workbenches 与工作台网关 | 节点、存储、工作区操作、设备离线、启动和更新失败 | 分开检查状态、错误码和重连条件。超时先查询原操作，服务凭据失败不等于成员会话过期 | local-workbench.browser.mjs、cloud-dsh-update.browser.mjs、workbench-reconnect.browser.mjs、workspace-cleanup-live.test.ts |
+| sandboxes、workbenches 与工作台网关 | 节点、存储、工作区操作、设备离线、启动和更新失败 | 分开检查状态、错误码和重连条件。明确拒绝创建时区分原节点名额、资源、拉取镜像和启动失败。超时先查询原操作，服务凭据失败或设备换连不触发会话恢复。设备返回 DSH_STATE 时提示核对状态 | local-workbench.browser.mjs、cloud-dsh-update.browser.mjs、workbench-reconnect.browser.mjs、workspace-cleanup-live.test.ts |
 | 服务器配置、授权同步、存储和集群初始化 | 配置缺失、权限声明错误、服务不可达 | 命令行检查退出码、安全原因与双语建议。日志不得包含密钥、连接串或原始异常参数 | operator-errors.test.ts、各初始化程序的集成测试 |
 
 ## 独立协议和发行物

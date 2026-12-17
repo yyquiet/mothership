@@ -79,8 +79,8 @@ export function createAgentGrantReader(store: AgentStore, rules: ReturnType<type
   return async (versionId: string, context: Pick<Context, "actor" | "connection" | "organizationIds" | "userIds">) => {
     const row = await store.publishedVersion(versionId, context.connection);
     if (!row) return null;
-    const dependencyWarnings = await rules.validateVersions({ ...context, versions: [row.version] });
-    return { ...row, dependencyWarnings };
+    const gaps = await rules.grantGaps({ ...context, versions: [row.version] });
+    return { ...row, dependencyWarnings: gaps.map(gap => gap.message), dependencyGaps: gaps.map(({ name, number }) => ({ name, number })) };
   };
 }
 

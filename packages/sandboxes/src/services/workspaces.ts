@@ -23,6 +23,31 @@ const conflict = (message: string, code: NonNullable<WorkspaceError["code"]>): n
 };
 const safeError = (error: unknown) =>
   error instanceof WorkspaceError ? error.message : "运行服务未确认操作结果，可重试。";
+function cleanupCode(code: unknown) {
+  if (code === "SANDBOX_CLEANUP_PENDING" || code === "SANDBOX_CLEANUP_CONFIG_CHANGED" ||
+      code === "SANDBOX_CLEANUP_NODE_CHANGED" || code === "SANDBOX_STORAGE_CHANGED" ||
+      code === "SANDBOX_RUNTIME_REQUEST_FAILED") return code;
+}
+function rejectedCreate(error: ClusterError) {
+  switch (error.rejection) {
+    case "NO_SLOT": return new WorkspaceError(409, "原数据节点没有空闲实例名额。", "NO_ELIGIBLE_NODE", { reason: "NODE_SLOTS" });
+    case "NO_RESOURCES": return new WorkspaceError(409, "原数据节点的可用资源不足。", "NO_ELIGIBLE_NODE", { reason: "NODE_RESOURCES" });
+    case "NO_CAPACITY": return new WorkspaceError(409, "原数据节点当前无法接纳此配置。", "NO_ELIGIBLE_NODE", { reason: "NODE" });
+    case "IMAGE_PULL": return new WorkspaceError(502, "运行节点无法拉取镜像。", "SANDBOX_IMAGE_PULL_FAILED");
+    case "START_FAILED": return new WorkspaceError(502, "运行节点未能启动沙盒。", "SANDBOX_START_FAILED");
+    default: return new WorkspaceError(error.status, "运行节点拒绝了创建，请检查容量与镜像后重试。", "SANDBOX_CREATE_REJECTED");
+  }
+}
+function operationFailure(error: unknown) {
+  const code = error instanceof WorkspaceError && error.code ? error.code :
+    error instanceof ClusterError ? "SANDBOX_RUNTIME_REQUEST_FAILED" : "SANDBOX_OPERATION_FAILED";
+  const reason = error instanceof WorkspaceError ? error.params?.reason : undefined;
+  return {
+    errorCode: code,
+    ...(code === "NO_ELIGIBLE_NODE" && reason && ["NODE", "POOL", "NODE_STORAGE", "NODE_COMPUTE", "NODE_SLOTS", "NODE_RESOURCES"].includes(reason)
+      ? { details: { params: { reason } } } : {}),
+  };
+}
 const lease = (until: Date) => Math.ceil((until.getTime() - Date.now()) / 1000);
 /** Configuration staged for the replacement remains separate from the last confirmed running configuration. */
 const desired = (w: Workspace) =>
@@ -71,6 +96,25 @@ export function createWorkspaceService(
   exclusive: ReturnType<typeof createRuntimeLock>,
 ) {
   const { identity, cluster } = deps;
+  // The legacy error column remains plain text. Keep only public fields for recent revisions
+  // so a polling read can show the same reason as the worker or command that wrote it.
+  const failures = new Map<string, { revision: number; failure: ReturnType<typeof operationFailure> }>();
+  function rememberFailure(row: Workspace, failure: ReturnType<typeof operationFailure>) {
+    failures.delete(row.id);
+    if (failures.size >= 1024) failures.delete(failures.keys().next().value!);
+    failures.set(row.id, { revision: row.revision, failure });
+  }
+  function visibleFailure(w: Workspace) {
+    if (!w.error) return {};
+    const recent = failures.get(w.id);
+    if (recent?.revision === w.revision) return recent.failure;
+    const stored = w.operation === "delete" ? cleanupCode(w.cleanup?.failureCode) : undefined;
+    if (stored) return { errorCode: stored };
+    if (!pinnedStorage(w)) return { errorCode: "SANDBOX_STORAGE_INVALID" };
+    if ((w.operation === "start" || w.operation === "restart") && !runtime.images.includes(desired(w).image))
+      return { errorCode: "SANDBOX_IMAGE_WITHDRAWN" };
+    return { errorCode: "SANDBOX_OPERATION_FAILED" };
+  }
   function requireRuntime() {
     if (deps.runtimeAvailable === false) conflict("平台未配置云端工作台运行包，请联系管理员。", "SANDBOX_RUNTIME_MISSING");
   }
@@ -144,10 +188,7 @@ export function createWorkspaceService(
       operation,
       pendingConfig: publicPending(w),
       error,
-      // Older rows carry only safe text. Infer guidance only from current structured state.
-      ...(error ? { errorCode: !pinnedStorage(w) ? "SANDBOX_STORAGE_INVALID" :
-        (operation === "start" || operation === "restart") && !runtime.images.includes(desired(w).image)
-          ? "SANDBOX_IMAGE_WITHDRAWN" : "SANDBOX_OPERATION_FAILED" } : {}),
+      ...visibleFailure(w),
       member,
       actions: organizationActive ? actions(w, !!member?.active && !member.removedAt, runtime.images) : { edit: false, remove: false },
     };
@@ -314,8 +355,13 @@ export function createWorkspaceService(
     try {
       allocation = await createAttempt(w);
     } catch (e) {
-      if (e instanceof ClusterError && e.definitive) return repo.rejectAttempt(w);
-      throw e;
+      if (!(e instanceof ClusterError && e.definitive)) throw e;
+      const rejection = rejectedCreate(e);
+      const row = await repo.rejectAttempt(w, rejection.message);
+      // Only the matching attempt can publish a reason. A newer intent owns its own receipt.
+      if (!row) return (await repo.read(w.id, w.organizationId)) ?? null;
+      if (row.error) rememberFailure(row, operationFailure(rejection));
+      return row;
     }
     return resolveCreate(w, allocation);
   }
@@ -369,8 +415,12 @@ export function createWorkspaceService(
         });
       }
       if (w.operation === "delete") {
-        if (!(await cleanupWorkspace(cluster.runtime, w, deps.image, async cleanup => { w = await repo.update(w, { cleanup }); }))) return w;
+        if (!(await cleanupWorkspace(cluster.runtime, w, deps.image, async cleanup => {
+          const { failureCode: _, ...progress } = cleanup;
+          w = await repo.update(w, { cleanup: progress, error: null });
+        }))) return w;
         await repo.erase(w);
+        failures.delete(w.id);
         return null;
       }
       if (w.operation === "retain" || w.operation === "stop") {
@@ -402,7 +452,15 @@ export function createWorkspaceService(
       const latest = await repo.read(w.id, w.organizationId);
       if (!latest || latest.revision !== w.revision) return latest ?? null;
       const message = safeError(e);
-      return latest.error === message ? latest : repo.update(latest, { error: message });
+      const failure = operationFailure(e);
+      const cleanup = latest.operation === "delete" ? latest.cleanup : null;
+      const failureCode = cleanupCode(failure.errorCode);
+      const changed = cleanup && cleanup.failureCode !== failureCode;
+      const row = latest.error === message && !changed ? latest : await repo.update(latest, {
+        error: message, ...(changed ? { cleanup: { ...cleanup, failureCode } } : {}),
+      });
+      rememberFailure(row, failure);
+      return row;
     }
   }
   async function perform(actor: Actor, org: string, id: string, op: Operation | "retry") {
@@ -411,7 +469,9 @@ export function createWorkspaceService(
       protect(w);
       // Stop revokes access on commit; expiry is observed before start or restart.
       if (op === "start" || op === "restart") w = await observeExpiry(w);
-      if (op === "retry") return w.operation ? advance(await repo.update(w, { error: null })) : w;
+      if (op === "retry") return w.operation ? advance(await repo.update(w, {
+        error: null, ...(w.cleanup?.failureCode ? { cleanup: { ...w.cleanup, failureCode: undefined } } : {}),
+      })) : w;
       if (op === "delete" && w.operation !== "delete") {
         if (!actions(w, false, runtime.images).remove) conflict("请先对账当前操作。", "SANDBOX_RECONCILE_REQUIRED");
         return advance(await repo.update(w, { operation: "delete", error: null }));

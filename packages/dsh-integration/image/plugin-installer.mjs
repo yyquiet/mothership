@@ -66,7 +66,7 @@ async function bytesOf(response, size) {
   let offset = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readRuntime(() => reader.read());
       if (done) break;
       if (offset + value.length > size) fail("archive-integrity");
       bytes.set(value, offset);
@@ -80,7 +80,7 @@ async function bytesOf(response, size) {
   }
 }
 
-/** A failed policy read can be repeated without making an authorization decision. */
+/** A transient read failure can be retried without deciding policy or accepting unverified bytes. */
 async function readRuntime(read) {
   try {
     return await read();
@@ -716,7 +716,8 @@ export function createInstaller({ ledger, manager, runtime, fingerprint, bootId 
         }
         if (!row.target) {
           await save(row, "downloading");
-          const bytes = await bytesOf(await runtime.download(row.resourceId, input.versionId), definition.size);
+          const response = await readRuntime(() => runtime.download(row.resourceId, input.versionId));
+          const bytes = await bytesOf(response, definition.size);
           row.target = {
             ...spec,
             packageName: definition.packageName,

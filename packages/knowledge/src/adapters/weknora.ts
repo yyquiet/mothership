@@ -58,7 +58,10 @@ export function createWeKnoraEngine(config: WeKnoraConfig): KnowledgeEngine {
     return { libraryId: row.knowledge_base_id, readable: status === "ready" && row.enable_status === "enabled" && !gone(row.deleted_at), stamp: JSON.stringify([row.updated_at, row.parse_status, row.enable_status, row.deleted_at]),
       ingestOperationId: typeof row.metadata?._mothership_operation === "string" ? row.metadata._mothership_operation : row.channel?.startsWith("mothership:") ? row.channel.slice(11) : undefined,
       view: { id: row.id, title: row.title || row.file_name || "Untitled", source: row.type === "manual" ? "text" : row.type === "url" ? "url" : "file", status,
-        stage: row.parse_status, ...(row.error_message ? { error: "Native document processing failed" } : {}), canRetry: status === "failed", size: row.file_size, updatedAt: row.updated_at } };
+        stage: row.parse_status, ...(status === "failed" ? {
+          error: row.parse_status === "cancelled" ? "Native document processing was cancelled" : "Native document processing failed",
+          errorCode: row.parse_status === "cancelled" ? "KNOWLEDGE_DOCUMENT_PROCESSING_CANCELLED" : "KNOWLEDGE_DOCUMENT_PROCESSING_FAILED",
+        } : {}), canRetry: status === "failed", size: row.file_size, updatedAt: row.updated_at } };
   };
   const chunk = (data: unknown): EngineChunk => {
     const parsed = chunkSchema.safeParse(data); if (!parsed.success) throw invalid(); const row = parsed.data; own(row.tenant_id);

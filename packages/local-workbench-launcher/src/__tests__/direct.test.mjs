@@ -377,7 +377,10 @@ if (process.versions.bun) {
     const error = JSON.parse((await rejected)[0]);
     assert.equal(error.type, "error");
     assert.equal(error.streamId, "offline");
-    assert.deepEqual(error.error, { code: "gateway/service-unavailable", details: {}, message: text("STREAM_UNAVAILABLE", lang) });
+    // Independently upgraded appearance plugins recognize only these approved launcher fallbacks.
+    const message = lang === "en" ? "Workspace access could not be verified. Retry when the platform connection is restored."
+      : "暂时无法确认工作台权限，请在平台连接恢复后重试。";
+    assert.deepEqual(error.error, { code: "gateway/service-unavailable", details: {}, message });
     const existing = { type: "item", streamId: "first", value: "text" };
     assert.deepEqual(await send(existing), existing);
     assert.deepEqual(received, ["first", "first"]);

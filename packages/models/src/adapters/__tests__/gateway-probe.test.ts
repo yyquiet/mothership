@@ -103,14 +103,34 @@ for (const [status, code] of [
   } finally { await server.stop(true); }
 });
 
-test("cleanup failure replaces all details of an earlier HTTP failure", async () => {
+test("cleanup retains the primary auth failure and uses a separate safe diagnostic", async () => {
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("secret", { status: 401 }) });
   try {
     const result = await createLiteLlmClient({ baseURL: server.url, key: "test" }).testModel(model);
-    expect(result.checks[0]?.code).toBe("MODEL_TEST_CLEANUP_FAILED");
-    expect(result.checks[0]?.details).toBeUndefined();
-    expect(JSON.stringify(result.checks)).not.toMatch(/secret|401/);
+    expect(result.ok).toBeFalse();
+    expect(result.checks[0]).toMatchObject({ code: "MODEL_TEST_AUTH_FAILED", details: { params: { upstreamStatus: 401 } } });
+    expect(result.cleanupFailure?.code).toBe("MODEL_TEST_CLEANUP_FAILED");
+    expect(JSON.stringify(result)).not.toContain("secret");
   } finally { await server.stop(true); }
+});
+
+test("cleanup alone still fails the connection check, while capability failures stay primary", async () => {
+  for (const valid of [true, false]) {
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === "/model/delete") return new Response("secret", { status: 503 });
+      if (path === "/v1/chat/completions") return stream(valid ? [{ choices: [{ delta: { content: "OK" } }] }] : []);
+      return Response.json({});
+    } });
+    try {
+      const result = await createLiteLlmClient({ baseURL: server.url, key: "test" }).testModel({
+        ...model, config: { ...model.config, supportsTools: false },
+      });
+      expect(result.ok).toBeFalse();
+      expect(result.checks.find(check => check.status === "failed")?.code).toBe(valid ? "MODEL_TEST_CLEANUP_FAILED" : "MODEL_TEST_COMPLETION_INVALID");
+      expect(result.cleanupFailure?.code).toBe(valid ? undefined : "MODEL_TEST_CLEANUP_FAILED");
+    } finally { await server.stop(true); }
+  }
 });
 
 test("a truncated SSE error keeps independent completion, stream, usage and tool diagnostics", async () => {
@@ -123,6 +143,23 @@ test("a truncated SSE error keeps independent completion, stream, usage and tool
     expect(result.checks.map(check => check.code)).toEqual([undefined, "MODEL_TEST_COMPLETION_INVALID",
       "MODEL_TEST_STREAM_FAILED", "MODEL_TEST_USAGE_MISSING", "MODEL_TEST_TOOL_CALL_INVALID", undefined]);
     expect(result.checks.at(-1)?.status).toBe("skipped");
+    expect(JSON.stringify(result)).not.toContain("provider-secret");
+  } finally { await server.stop(true); }
+});
+
+test("a choice error after partial output cannot pass a probe even with usage and DONE", async () => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request =>
+    new URL(request.url).pathname === "/v1/chat/completions"
+      ? stream([{ choices: [{ delta: { content: "partial" } }] },
+        { choices: [{ finish_reason: "error", error: { message: "provider-secret" } }],
+          usage: { prompt_tokens: 8, completion_tokens: 1 } }])
+      : Response.json({}) });
+  try {
+    const result = await createLiteLlmClient({ baseURL: server.url, key: "test" }).testModel({
+      ...model, config: { ...model.config, supportsTools: false },
+    });
+    expect(result.ok).toBeFalse();
+    expect(result.checks.find(check => check.id === "stream")).toMatchObject({ status: "failed", code: "MODEL_TEST_STREAM_FAILED" });
     expect(JSON.stringify(result)).not.toContain("provider-secret");
   } finally { await server.stop(true); }
 });

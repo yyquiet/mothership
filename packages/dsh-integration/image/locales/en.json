@@ -19,7 +19,7 @@
   "select": "{v0}. Select {v1}",
   "reconnect": "Reconnect",
   "returnToConsole": "Return to console",
-  "restartCouldNotBeConfirmedReconnectTo": "Restart could not be confirmed. Reconnect to check the workspace.",
+  "restartCouldNotBeConfirmedReconnectTo": "Restart could not be confirmed. Reconnect and check the workspace before restarting again.",
   "checkAndStartItAgainInMy": ". Check and start it again in My workspace in Mothership.",
   "workspaceIdentityChangedReopenThisPage": "Workspace identity changed. Reopen this page.",
   "couldNotReadTheWorkspaceResponseReopen": "Could not read the workspace response. Reopen the menu.",
@@ -825,5 +825,6 @@
   "mothership_owner_inactive": "This workspace or membership is inactive.",
   "mothership_model_unavailable": "This model is unavailable or is not authorized for your organization.",
   "mothership_authorization_pending": "Model permissions are still syncing. Try again later.",
-  "workspaceAccountUnavailable": "Could not load the workspace account. Check the connection and reopen the workspace."
+  "workspaceAccountUnavailable": "Could not load the workspace account. Check the connection and reopen the workspace.",
+  "directStreamUnavailable": "Workspace access could not be verified. Retry when the platform connection is restored."
 }

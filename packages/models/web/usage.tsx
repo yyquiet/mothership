@@ -1,8 +1,8 @@
-import { currentLanguage, errorMessage, useT } from "@mothership/ui/i18n";
+import { currentLanguage, useT } from "@mothership/ui/i18n";
 import { useState, type ReactNode } from "react";
 import { Alert, Button, Card, Empty, Progress, Select, Spin, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { CalendarInput, usePermissions, PageHeader } from "@mothership/ui";
+import { FailureText, CalendarInput, usePermissions, PageHeader } from "@mothership/ui";
 import type { QuotaAccount, UsageBucket, UsageReport } from "../contracts";
 import { count, currency, gatewayDay, type GatewayPageProps, gatewayPath, gatewayTime, type MineUsage, type ModelList, modelsPath,
   quotaAccess, type QuotaList, quotaRows, quotasPath, type UsageFilter, usageQuery, validateUsageDates } from "./gateway-view";
@@ -130,7 +130,7 @@ function UsageResults({ report, filter, choices }: { report: UsageReport; filter
 
 function ReportError({ error, retry }: { error: Error; retry: () => void }) {
   const t = useT();
-  return <Alert type="error" showIcon title={t("models.couldNotLoadUsage")} description={errorMessage(error)} action={<Button size="small" onClick={retry}>{t("common.retry")}</Button>}/>;
+  return <Alert type="error" showIcon title={t("models.couldNotLoadUsage")} description={<FailureText failure={error}/>} action={<Button size="small" onClick={retry}>{t("common.retry")}</Button>}/>;
 }
 
 /** Shows settled platform usage only for the last explicitly submitted query. */
@@ -148,10 +148,11 @@ export function AdminUsage({ api }: GatewayPageProps) {
     accounts: quotaRows(quotas.data?.accounts ?? []).map(({ accountId, name, email }) => ({ value: accountId, label: `${name} · ${email}` })),
     models: (models.data?.models ?? []).map(({ id, name, alias }) => ({ value: id, label: `${name} · ${alias}` })),
   };
+  const optionsError = quotas.error ?? models.error;
   return <section className="gateway-stack">
     <UsageFilters filter={filter} choices={choices} loading={report.isFetching} retry={() => void report.refetch()}/>
-    {(quotas.error || models.error) && <Alert type="warning" showIcon title={t("models.someFilterOptionsUnavailable")}
-      description={errorMessage(quotas.error ?? models.error)}
+    {optionsError && <Alert type="warning" showIcon title={t("models.someFilterOptionsUnavailable")}
+      description={<FailureText failure={optionsError}/>}
       action={<Button size="small" onClick={() => { if (quotas.error) void quotas.refetch(); if (models.error) void models.refetch(); }}>{t("common.retry")}</Button>}/>}
     {report.error ? <ReportError error={report.error} retry={() => void report.refetch()}/> :
       report.data ? <UsageResults report={report.data} filter={filter.applied} choices={choices}/> : <Spin aria-label={t("models.loadingUsage")}/>}
@@ -186,7 +187,7 @@ export function MyModelUsagePage({ api }: GatewayPageProps) {
   return <section className="ms-page model-gateway">
     <PageHeader title={t("common.myUsage")} description={t("models.reviewYourEnterpriseModelQuotaAnd")}/>
     {quota ? <CurrentQuota account={quota}/> : current.error ? <Alert type="error" showIcon title={t("models.couldNotLoadCurrentQuota")}
-      description={errorMessage(current.error)} action={<Button size="small" onClick={() => void current.refetch()}>{t("common.retry")}</Button>}/> : <Spin aria-label={t("models.loadingCurrentQuota")}/>}
+      description={<FailureText failure={current.error}/>} action={<Button size="small" onClick={() => void current.refetch()}>{t("common.retry")}</Button>}/> : <Spin aria-label={t("models.loadingCurrentQuota")}/>}
     <Typography.Title level={4} className="ms-subheading">{t("models.usage")}</Typography.Title>
     <UsageFilters filter={filter} loading={usage.isFetching} retry={() => void usage.refetch()}/>
     {usage.error ? <ReportError error={usage.error} retry={() => void usage.refetch()}/> : usage.data ?
@@ -198,7 +199,7 @@ export function MyModelUsagePage({ api }: GatewayPageProps) {
 export function WorkbenchModelQuota({ api, extra }: GatewayPageProps & { extra: ReactNode }) {
   const t = useT();
   const query = useMine(api);
-  if (query.error) return <Alert type="warning" showIcon title={t("models.enterpriseModelQuotaUnavailable")} description={errorMessage(query.error)} action={extra}/>;
+  if (query.error) return <Alert type="warning" showIcon title={t("models.enterpriseModelQuotaUnavailable")} description={<FailureText failure={query.error}/>} action={extra}/>;
   if (!query.data) return <Card title={t("models.currentQuota")} size="small" extra={extra}><Spin aria-label={t("models.loadingEnterpriseModelQuota")}/></Card>;
   return <CurrentQuota account={query.data.quota} compact extra={extra}/>;
 }

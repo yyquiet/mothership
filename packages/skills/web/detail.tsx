@@ -1,5 +1,5 @@
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
-import { usePermissions, WorkDrawer } from "@mothership/ui";
+import { translate, useT } from "@mothership/ui/i18n";
+import { FailureText, usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Descriptions, Dropdown, Empty, Select, Space, Spin, Table, Tabs, Tag, Typography } from "antd";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useState } from "react";
@@ -25,7 +25,7 @@ function SkillReferences({ api, references }: { api: SkillApi; references: UseQu
   return <section className="skill-references">
     <Typography.Title level={5}>{t("common.currentReferences")}{references.data ? ` · ${references.data.length}` : ""}</Typography.Title>
     <Typography.Paragraph type="secondary">{t("skills.includesAgentVersionsDraftsAndPlugins")}</Typography.Paragraph>
-    {references.isPending ? <Spin size="small"/> : references.error ? <Alert type="error" showIcon title={errorMessage(references.error)}/> :
+    {references.isPending ? <Spin size="small"/> : references.error ? <Alert type="error" showIcon title={<FailureText failure={references.error}/>}/> :
       references.data?.length ? <ul className="skill-reference-list">{references.data.map((reference) =>
         <li key={referenceLabel(reference).key}>
           <Typography.Text strong>{referenceLabel(reference).label}</Typography.Text>

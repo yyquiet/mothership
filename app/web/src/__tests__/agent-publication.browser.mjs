@@ -8,7 +8,7 @@ import { createServer } from "vite";
 const execute = promisify(execFile);
 const session = `agent-publication-${process.pid}`;
 const server = await createServer({ root: resolve(import.meta.dirname, "../.."),
-  configFile: resolve(import.meta.dirname, "../../vite.config.ts"), server: { host: "127.0.0.1", port: 0 } });
+  configFile: resolve(import.meta.dirname, "../../vite.config.ts"), server: { host: "127.0.0.1", port: 0, hmr: false } });
 await server.listen();
 const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
 const fixture = `${origin}/src/__tests__/agent-publication.html`;

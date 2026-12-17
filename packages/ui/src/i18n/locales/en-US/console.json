@@ -193,6 +193,7 @@
   "manage": "Manage “{{name}}”",
   "restartingDsh": "Restarting DSH",
   "restartUnconfirmedCheckDeviceStatus": "Restart unconfirmed. Check device status.",
+  "restartStateChanged": "DSH changed state or is already restarting. No new restart was started. Check the device status.",
   "dshRestartFailedCheckTheStartup": "DSH restart failed. Check the startup log on the original device.",
   "couldNotReadRestartResult": "Could not read restart result",
   "manageLocalWorkspace": "Manage local workspace",

@@ -14,7 +14,11 @@ type Entry = SystemResourceEntry<KnowledgeBinding, KnowledgeBinding, Date>;
 type AdminEntry = Entry & Pick<KnowledgeEntry, "source" | "upstreamStatus" | "upstreamMessage" | "maintenance">;
 type Published = SystemPublication<KnowledgeBinding, Date>;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const unknown = () => new KnowledgeError(409, "Operation outcome is unknown; inspect the native service before continuing", "operation_unknown", { reason: "UNCONFIRMED" });
+const unknown = (status = 409) => new KnowledgeError(status, "Operation outcome is unknown; inspect the native service before continuing", "operation_unknown", { reason: "UNCONFIRMED" });
+// A missing response after dispatch is not a rejection. Keep the first attempt's HTTP status.
+const rejectedWrite = (error: unknown) => error instanceof KnowledgeError &&
+  (error.code === "upstream_conflict" || error.code === "upstream_missing" || error.code === "knowledge_source_id_invalid");
+const unknownWrite = (error: unknown) => unknown(error instanceof KnowledgeError ? error.status : 503);
 const pending = () => new KnowledgeError(409, "Operation is still processing; refresh to check its actual state", "operation_pending");
 const absent = (error: unknown) => error instanceof KnowledgeError && error.code === "upstream_missing";
 
@@ -96,13 +100,25 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     if (!entry.currentVersionId) { await store.publishDraft(actor, entry.id, entry.revision); entry = (await store.get(actor, entry.id))!; }
     await repo.attach(row.id, entry.id); return entry;
   });
-  const start = async (actor: Actor, requestId: string, kind: string, input: unknown, resourceId?: string, targetId?: string) => {
+  const start = async (actor: Actor, requestId: string, kind: string, input: unknown,
+    options: { resourceId?: string; targetId?: string; preflight?: () => Promise<void> } = {}) => {
+    const { resourceId, targetId, preflight } = options;
     requirePublicationPermission(actor, "knowledge.write");
     if (kind === "associate" || kind === "create") {
       requirePublicationPermission(actor, "knowledge.read");
       requirePublicationPermission(actor, "knowledge.publish");
     }
-    return repo.claim({ id: requestId, actorId: actor.userId, kind, fingerprint: hash(input), resourceId, targetId });
+    // A read-only preflight must not consume the form's key. Existing receipts take precedence.
+    if (preflight && !await repo.operation(requestId)) await preflight();
+    const claim = await repo.claim({ id: requestId, actorId: actor.userId, kind, fingerprint: hash(input), resourceId, targetId });
+    // Older versions persisted rejected preflights. Only the same actor and payload can reclaim one.
+    if (kind === "create" && preflight && !claim.fresh && claim.operation.status === "rejected" && !claim.operation.upstreamId) {
+      await preflight();
+      const operation = await repo.retryRejectedCreate(requestId);
+      if (!operation) throw pending();
+      return { operation, fresh: true };
+    }
+    return claim;
   };
   const complete = async (operation: KnowledgeOperation, patch: { upstreamId?: string; resourceId?: string } = {}) => {
     await repo.updateOperation(operation.id, { ...patch, status: "complete" });
@@ -112,6 +128,20 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     operation.marker.bindingId === row.id && operation.marker.instanceId === row.instanceId && operation.marker.knowledgeBaseId === row.knowledgeBaseId && row.instanceId === deps.config?.instanceId;
   const finish = async (operation: KnowledgeOperation, status: "complete" | "failed" | "resolved" | "abandoned" | "rejected") => {
     if (operation.resourceId) await repo.finish(operation.id, operation.resourceId, status);
+  };
+  // Persist intent before dispatch. A crash or missing receipt leaves a probe-only operation.
+  const dispatchDelete = async (operation: KnowledgeOperation, target: string, status: "deleting" | "abandoning", retry = false) => {
+    await repo.updateOperation(operation.id, { status });
+    try { await configured().deleteDocument(target); }
+    catch (error) {
+      // A rejected retry cannot settle an earlier DELETE whose receipt was lost.
+      if (!retry && rejectedWrite(error)) {
+        if (operation.kind === "delete") await finish(operation, "rejected");
+        throw error;
+      }
+      if (operation.kind === "delete") await repo.updateOperation(operation.id, { status: "unknown" });
+      throw unknownWrite(error);
+    }
   };
   /** Only native identities and observed generations prove a task's progress; uncertain creates are never replayed. */
   const reconcileOperation = async (operation: KnowledgeOperation, alreadyLocked = false): Promise<void> => {
@@ -132,10 +162,7 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
         if (!current.upstreamId) return;
         if (current.kind === "replace" && current.targetId && !(await probe(current.targetId))?.readable) return;
         const created = await probe(current.upstreamId);
-        if (!created) { await finish(current, "abandoned"); return; }
-        if (created.view.status === "processing") return;
-        if (created.view.status !== "deleting") await engine.deleteDocument(current.upstreamId);
-        if (!await probe(current.upstreamId)) await finish(current, "abandoned");
+        if (!created) await finish(current, "abandoned");
         return;
       }
       if (current.status === "unknown" && ["retry", "text-update"].includes(current.kind)) {
@@ -157,15 +184,17 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
         if (!replacement.readable) return;
         const original = await probe(current.targetId);
         if (!original) { await finish(current, "complete"); return; }
-        if (original.view.status !== "deleting") { await repo.updateOperation(current.id, { status: "deleting" }); await engine.deleteDocument(current.targetId); }
+        // Only the first transition from a verified upload may initiate cleanup.
+        if (current.status !== "uploaded") return;
+        if (original.view.status === "deleting") { await repo.updateOperation(current.id, { status: "deleting" }); return; }
+        await dispatchDelete(current, current.targetId, "deleting");
         if (!await probe(current.targetId)) await finish(current, "complete");
         return;
       }
       const target = current.targetId ?? current.upstreamId;
       const document = target ? await probe(target) : null;
       if (current.kind === "delete") {
-        if (!document) await finish(current, "complete");
-        else if (document.view.status !== "deleting" && current.targetId) { await engine.deleteDocument(current.targetId); if (!await probe(current.targetId)) await finish(current, "complete"); }
+        if (target && !document) await finish(current, "complete");
         return;
       }
       if (document && ["ready", "failed"].includes(document.view.status)) await finish(current, document.view.status === "failed" ? "failed" : "complete");
@@ -216,11 +245,11 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     const reserved = await store.recordExternalChange(actor, id, input.revision);
     await repo.updateOperation(operation.id, { ...(nativeId && isCreate ? { upstreamId: nativeId } : {}), marker: { ...operation.marker!, resourceRevision: reserved.revision } });
     if (input.decision === "abandon" && isCreate && created && created.view.status === "ready") {
-      await repo.maintenance(id, true); await repo.updateOperation(operation.id, { status: "abandoning" }); await reconcileOperation(operation, true);
+      await repo.maintenance(id, true); await dispatchDelete(operation, nativeId!, "abandoning"); await reconcileOperation(operation, true);
     } else if (input.decision === "verified" && operation.kind === "replace" && created?.readable) {
       await repo.maintenance(id, true); await repo.updateOperation(operation.id, { status: "uploaded" }); await reconcileOperation(operation, true);
     } else if (input.decision === "verified" && operation.kind === "delete" && original) {
-      await repo.maintenance(id, true); await repo.updateOperation(operation.id, { status: "deleting" }); await reconcileOperation(operation, true);
+      await repo.maintenance(id, true); await dispatchDelete(operation, operation.targetId!, "deleting", true); await reconcileOperation(operation, true);
     } else await finish(operation, input.decision === "verified" ? "resolved" : "abandoned");
     return presentOperation((await repo.operation(operation.id))!);
   });
@@ -268,21 +297,32 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       } catch (error) { await repo.updateOperation(operation.id, { status: "failed" }); throw error; }
     },
     async create(actor: Actor, input: { name: string; description?: string; templateId?: string; requestId: string }) {
-      const { operation, fresh } = await start(actor, input.requestId, "create", input);
+      const { operation, fresh } = await start(actor, input.requestId, "create", input, { preflight: async () => {
+        const native = configured();
+        if (input.templateId && !(await native.library(input.templateId)).supported)
+          throw new KnowledgeError(422, "Only document knowledge bases are supported", "knowledge_type_unsupported");
+      } });
       if (!fresh && operation.status === "complete" && operation.resourceId) return present(await get(actor, operation.resourceId));
+      if (!fresh && operation.status === "rejected") throw new KnowledgeError(409, "Operation already finished", "knowledge_operation_finished");
       if (!fresh && !operation.upstreamId) throw operation.status === "started" ? pending() : unknown();
       let nativeId = operation.upstreamId;
+      let dispatched = false;
       try {
         if (!nativeId) {
-          if (input.templateId) {
-            const template = await configured().library(input.templateId); if (!template.supported) throw new KnowledgeError(422, "Only document knowledge bases are supported", "knowledge_type_unsupported");
-            nativeId = await configured().duplicate(input.templateId);
-          } else nativeId = await configured().createLibrary({ name: input.name, ...(input.description === undefined ? {} : { description: input.description }) });
+          const native = configured();
+          dispatched = true;
+          nativeId = input.templateId ? await native.duplicate(input.templateId)
+            : await native.createLibrary({ name: input.name, ...(input.description === undefined ? {} : { description: input.description }) });
           await repo.updateOperation(operation.id, { upstreamId: nativeId, status: "created" });
         }
         await configured().patchLibrary(nativeId, { name: input.name, ...(input.description === undefined ? {} : { description: input.description }) });
         const entry = await assemble(actor, nativeId, operation.id); await complete(operation, { resourceId: entry.id, upstreamId: nativeId }); return present(entry);
-      } catch (error) { await repo.updateOperation(operation.id, { status: nativeId ? "created" : "unknown" }); throw error; }
+      } catch (error) {
+        const unconfirmed = !nativeId && dispatched && !rejectedWrite(error);
+        await repo.updateOperation(operation.id, nativeId ? { status: "created", upstreamId: nativeId }
+          : { status: unconfirmed ? "unknown" : "rejected" });
+        throw unconfirmed ? unknownWrite(error) : error;
+      }
     },
     async patch(actor: Actor, id: string, input: { revision: number; baseline: { name: string; description: string }; name?: string; description?: string }) {
       requirePublicationPermission(actor, "knowledge.write");
@@ -347,7 +387,7 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     async documentWrite(actor: Actor, id: string, kind: "file" | "text" | "url" | "retry" | "text-update" | "replace" | "delete", input: { requestId: string; documentId?: string; file?: File; title?: string; content?: string; url?: string; stamp?: string }) {
       return withBinding(actor, id, async state => {
       const fileHash = input.file ? createHash("sha256").update(new Uint8Array(await input.file.arrayBuffer())).digest("hex") : undefined;
-      const claim = await start(actor, input.requestId, kind, { ...input, file: undefined, fileHash, name: input.file?.name }, id, input.documentId);
+      const claim = await start(actor, input.requestId, kind, { ...input, file: undefined, fileHash, name: input.file?.name }, { resourceId: id, targetId: input.documentId });
       const operation = claim.operation;
       let fresh = claim.fresh;
       if (!fresh && operation.status === "rejected") { await repo.updateOperation(operation.id, { status: "started" }); fresh = true; }
@@ -355,7 +395,10 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
         if (["started", "unknown", "uploaded", "waiting", "deleting", "abandoning"].includes(operation.status)) await reconcileOperation(operation, true);
         const current = (await repo.operation(operation.id))!;
         if (current.status === "unknown") throw unknown();
-        if (current.kind === "delete") return { id: input.documentId!, processing: current.status !== "complete" };
+        if (current.kind === "delete") {
+          if (current.status === "abandoned") throw new KnowledgeError(409, "Operation already finished", "knowledge_operation_finished");
+          return { id: input.documentId!, processing: current.status !== "complete" && current.status !== "resolved" };
+        }
         if (current.upstreamId) return (await ensureDocument(state.value.knowledgeBaseId, current.upstreamId)).view;
         throw current.status === "started" ? pending() : unknown();
       }
@@ -378,7 +421,11 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       if (mutating) await repo.maintenance(id, true);
       try {
         const native = configured();
-        if (kind === "delete") { await repo.updateOperation(operation.id, { status: "deleting" }); await native.deleteDocument(input.documentId!); await reconcileOperation({ ...operation, status: "deleting" }, true); const current = await repo.operation(operation.id); return { id: input.documentId!, processing: current?.status !== "complete" }; }
+        if (kind === "delete") {
+          await dispatchDelete(operation, input.documentId!, "deleting");
+          await reconcileOperation(operation, true);
+          return { id: input.documentId!, processing: (await repo.operation(operation.id))?.status !== "complete" };
+        }
         const document = kind === "file" ? await native.upload(state.value.knowledgeBaseId, input.file!, undefined, operation.id) : kind === "replace" ? await native.upload(state.value.knowledgeBaseId, input.file!, input.file!.name, operation.id) : kind === "text" ? await native.createText(state.value.knowledgeBaseId, input.title!, input.content!, operation.id) : kind === "url" ? await native.createURL(state.value.knowledgeBaseId, input.url!, operation.id) : kind === "retry" ? await native.retry(input.documentId!) : await native.updateText(input.documentId!, input.title!, input.content!);
         if (document.libraryId !== state.value.knowledgeBaseId) throw new KnowledgeError(502, "Knowledge engine returned a document from another library", "invalid_upstream_response");
         await repo.updateOperation(operation.id, { upstreamId: document.view.id, status: kind === "replace" ? "uploaded" : "waiting" });
@@ -388,10 +435,13 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       } catch (error) {
         const current = await repo.operation(operation.id);
         if (current?.status === "started") {
-          const rejected = error instanceof KnowledgeError && ["upstream_conflict", "upstream_missing"].includes(error.code ?? "");
-          if (rejected) await finish(operation, "rejected");
-          else await repo.updateOperation(operation.id, { status: "unknown" });
+          if (rejectedWrite(error)) await finish(operation, "rejected");
+          else {
+            await repo.updateOperation(operation.id, { status: "unknown" });
+            throw unknownWrite(error);
+          }
         }
+        if (current?.status === "deleting" && !rejectedWrite(error)) throw unknownWrite(error);
         throw error;
       }
       });

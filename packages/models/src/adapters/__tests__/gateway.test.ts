@@ -106,6 +106,42 @@ test("upstream errors never disclose provider credentials or follow a redirect",
   expect(await completionError.text()).not.toContain("provider-secret");
 });
 
+test("non-stream completions redact HTTP 200 errors and malformed bodies but preserve successful bytes", async () => {
+  const ok = ' { "choices": [{"message":{"content":"error: example"}}], "usage": {"total_tokens": 12} }\n';
+  const type = "application/json; charset=utf-8";
+  const bodies = [
+    JSON.stringify({ error: { message: "provider-secret", code: "ACCOUNT_CHANGED" }, choices: [] }),
+    JSON.stringify({ error: "provider-secret" }),
+    JSON.stringify({ detail: "provider-secret" }),
+    "provider-secret",
+    ok,
+  ];
+  using server = withProxy(() => new Response(bodies.shift(), { headers: { "Content-Type": type } }));
+  for (const status of [200, 200, 502, 502]) {
+    const response = await server.client.complete({ stream: false }, "virtual-key", AbortSignal.timeout(2000));
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual({ error: { type: "upstream_error", code: "upstream_error", message: "上游模型调用失败。" } });
+  }
+  const success = await server.client.complete({}, "virtual-key", AbortSignal.timeout(2000));
+  expect(success.headers.get("content-type")).toBe(type);
+  expect(await success.text()).toBe(ok);
+  expect(bodies).toHaveLength(0);
+});
+
+test("non-stream validation bounds chunked JSON without trusting a Content-Length header", async () => {
+  const block = new Uint8Array(1024 * 1024).fill(32);
+  using server = withProxy(() => new Response(new ReadableStream({
+    start(controller) {
+      for (let n = 0; n < 32; n++) controller.enqueue(block);
+      controller.enqueue(new TextEncoder().encode('{"choices":[]}'));
+      controller.close();
+    },
+  }), { headers: { "Content-Type": "application/json" } }));
+  const response = await server.client.complete({}, "fixture", AbortSignal.timeout(5000));
+  expect(response.status).toBe(502);
+  expect(await response.json()).toMatchObject({ error: { code: "upstream_error" } });
+});
+
 test("a provider error inside a successful SSE response is replaced without dropping earlier completion data", async () => {
   using server = withProxy(() => new Response(new ReadableStream({ start(controller) {
     const encoder = new TextEncoder();
@@ -177,5 +213,58 @@ test("native budget denials keep quota semantics while rate limits stay distinct
     if (type === "rate_limit_error") expect(body.error.code).toBe("rate_limit_exceeded");
     else expect(body.error.code).toBe("insufficient_quota");
     expect(JSON.stringify(body)).not.toContain("provider-secret");
+  }
+});
+
+test("choice errors in any position and malformed SSE data never reach model callers", async () => {
+  const good = { index: 0, message: { content: "ok" } };
+  const failures = [
+    { choices: [good, { index: 1, error: { message: "provider-secret" } }] },
+    { choices: [{ finish_reason: "error", message: { content: "provider-secret" } }] },
+    { choices: [{ finish_reason: "error", error: { message: "provider-secret" } }] },
+    { detail: "provider-secret" },
+    { choices: [], detail: "provider-secret" },
+  ];
+  for (const failure of failures) {
+    const prefix = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n';
+    using server = withProxy(async (_, request) => (await request.json()).stream
+      ? new Response(prefix + "data: " + JSON.stringify(failure) + "\n\ndata: [DONE]\n\n",
+        { headers: { "Content-Type": "text/event-stream" } })
+      : Response.json(failure));
+    const json = await server.client.complete({ stream: false }, "fixture", AbortSignal.timeout(2000));
+    expect(await json.json()).toEqual({ error: { type: "upstream_error", code: "upstream_error", message: "上游模型调用失败。" } });
+    const stream = await server.client.complete({ stream: true }, "fixture", AbortSignal.timeout(2000));
+    expect(await stream.text()).toBe(prefix + 'data: {"error":{"message":"LiteLLM completion stream failed"}}\n\n');
+  }
+});
+
+test("error-like model content, tool arguments, SSE comments and usage frames remain byte-identical", async () => {
+  const content = JSON.stringify({ error: "示例", finish_reason: "error" });
+  const message = { content, reasoning_content: content, tool_calls: [{ function: { name: "explain", arguments: content } }] };
+  const usage = { prompt_tokens: 5, completion_tokens: 2 };
+  const json = "  " + JSON.stringify({ choices: [{ message, finish_reason: "tool_calls" }], usage }) + "\n";
+  const sse = [": keepalive", "data: " + JSON.stringify({ choices: [{ delta: message }] }),
+    'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+    "data: " + JSON.stringify({ choices: [], usage }), "data: [DONE]", ""].join("\r\n\r\n");
+  using server = withProxy(async (_, request) => (await request.json()).stream
+    ? new Response(sse, { headers: { "Content-Type": "text/event-stream; charset=utf-8" } })
+    : new Response(json, { headers: { "Content-Type": "application/json" } }));
+  for (const stream of [true, false]) {
+    const response = await server.client.complete({ stream }, "fixture", AbortSignal.timeout(2000));
+    expect(await response.text()).toBe(stream ? sse : json);
+  }
+});
+
+test("SSE preserves a numeric usage-only frame but never accepts an error disguised as usage", async () => {
+  const usage = { prompt_tokens: 3, completion_tokens: 1 };
+  for (const extra of [{}, { detail: "private" }, { error: { message: "private" } }]) {
+    const frame = "data: " + JSON.stringify({ usage: { ...usage, ...extra } }) + "\n\ndata: [DONE]\n\n";
+    using server = withProxy(() => new Response(frame, { headers: { "Content-Type": "text/event-stream" } }));
+    const text = await (await server.client.complete({}, "fixture", AbortSignal.timeout(5000))).text();
+    if (!Object.keys(extra).length) expect(text).toBe(frame);
+    else {
+      expect(text).not.toContain("private");
+      expect(text).toContain("stream failed");
+    }
   }
 });

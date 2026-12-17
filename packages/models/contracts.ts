@@ -35,6 +35,8 @@ export interface GatewayModel {
 /** Connection tests report each executed capability separately, without leaking upstream errors. */
 export interface ModelTestResult {
   ok: boolean;
+  /** Additional cleanup failure when a probe already failed. Older clients still see the primary check. */
+  cleanupFailure?: { code: "MODEL_TEST_CLEANUP_FAILED"; message: string };
   checks: { id: "connection" | "completion" | "stream" | "usage" | "tools" | "toolResult"; status: "passed" | "failed" | "skipped"; message?: string;
     code?: string; details?: { params: { upstreamStatus: number } } }[];
   testedAt: string;
@@ -131,5 +133,6 @@ export interface CreateGatewayModel {
 /** Candidate verification includes the capabilities declared by this configuration. */
 export function isModelTestVerified(config: GatewayModelConfig, result: ModelTestResult | null): boolean {
   const required = ["connection", "completion", "stream", "usage", ...(config.supportsTools ? ["tools", "toolResult"] : [])];
-  return result?.ok === true && required.every(id => result.checks.some(check => check.id === id && check.status === "passed"));
+  return result?.ok === true && !result.cleanupFailure && Array.isArray(result.checks) &&
+    required.every(id => result.checks.some(check => check?.id === id && check.status === "passed"));
 }

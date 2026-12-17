@@ -53,17 +53,25 @@ export const skillErrorCodes = [
   "SKILL_IMPORT_FAILED",
 ] as const;
 
-type Limit = "SKILL_BATCH_LIMIT" | "SKILL_BATCH_SIZE_LIMIT" | "SKILL_PACKAGE_LIMIT" | "SKILL_FILE_SIZE_LIMIT" | "SKILL_ZIP_SIZE_LIMIT";
-type Limits = { limit: number } | { maxBytes: number; maxFiles?: number };
+type LimitArgs =
+  | [code: "SKILL_BATCH_LIMIT", params: { limit: number; maxBytes?: never; maxFiles?: never }]
+  | [code: "SKILL_PACKAGE_LIMIT", params: { maxBytes: number; maxFiles: number; limit?: never }]
+  | [code: "SKILL_BATCH_SIZE_LIMIT" | "SKILL_FILE_SIZE_LIMIT" | "SKILL_ZIP_SIZE_LIMIT",
+     params: { maxBytes: number; maxFiles?: never; limit?: never }];
 
 /** Compatibility descriptions and localized parameters come from the same limits. */
 export class SkillLimitError extends PublicationError {
-  constructor(code: Limit, readonly params: Limits) {
-    const bytes = "maxBytes" in params ? params.maxBytes / (1024 * 1024) + " MiB" : "";
-    super(413, "limit" in params ? `一次最多上传 ${params.limit} 个 Skill`
+  readonly params: LimitArgs[1];
+  constructor(...[code, params]: LimitArgs) {
+    const bytes = code === "SKILL_BATCH_LIMIT" ? "" : params.maxBytes / (1024 * 1024) + " MiB";
+    super(413, code === "SKILL_BATCH_LIMIT" ? `一次最多上传 ${params.limit} 个 Skill`
       : code === "SKILL_PACKAGE_LIMIT" ? `单个 Skill 最多 ${params.maxFiles} 个文件和 ${bytes}`
       : code === "SKILL_FILE_SIZE_LIMIT" ? "单个文件最多 " + bytes
       : code === "SKILL_ZIP_SIZE_LIMIT" ? "ZIP 解压后超过 " + bytes : "一次上传最多 " + bytes, code);
+    // Inspection failures are persisted without passing through the HTTP error projector.
+    this.params = code === "SKILL_BATCH_LIMIT" ? { limit: params.limit }
+      : code === "SKILL_PACKAGE_LIMIT" ? { maxBytes: params.maxBytes, maxFiles: params.maxFiles }
+      : { maxBytes: params.maxBytes };
   }
 }
 

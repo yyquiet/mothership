@@ -28,12 +28,13 @@ export function rejectedProbe(upstreamStatus: number) {
 }
 
 // Legacy JSONB contains only these platform-authored descriptions. Never infer a code from a message.
-const safeMessages = new Set<string>([
+const testMessages = new Set<string>([
   ...Object.values(fixedFailures).flat().map(code => modelMessages[code]),
   ...Array.from({ length: 200 }, (_, i) => rejectedProbe(400 + i).message),
-  "模型连接验证失败，请检查配置。", modelMessages.MODEL_SYNC_FAILED, modelMessages.MODEL_CLEANUP_PENDING,
-  modelMessages.MODEL_QUOTA_BASELINE_MISMATCH,
+  "模型连接验证失败，请检查配置。",
 ]);
+const safeMessages = new Set<string>([...testMessages, modelMessages.MODEL_SYNC_FAILED,
+  modelMessages.MODEL_CLEANUP_PENDING, modelMessages.MODEL_QUOTA_BASELINE_MISMATCH]);
 
 export function publicModelError(message: string | null) {
   return message && safeMessages.has(message) ? message : null;
@@ -48,12 +49,25 @@ function publicCheck({ id, status, message, code, details }: Check): Check {
   }
   const known = fixedFailures[id].find(key => key === code);
   if (known) return { id, status, code: known, message: modelMessages[known] };
-  return { id, status, message: publicModelError(message ?? null) ?? "模型连接验证失败，请检查配置。" };
+  return { id, status, message: message && testMessages.has(message) ? message : "模型连接验证失败，请检查配置。" };
 }
 
 /** Rebuild the public projection on both sides of persistence, including pre-code records. */
-export function publicTestResult({ ok, checks, testedAt }: ModelTestResult): ModelTestResult {
-  const valid = checks.filter(check => check && Object.hasOwn(fixedFailures, check.id) &&
+export function publicTestResult({ ok, checks, testedAt, cleanupFailure }: ModelTestResult): ModelTestResult {
+  const items = Array.isArray(checks) ? checks : [];
+  const valid = items.filter(check => check && typeof check.id === "string" && Object.hasOwn(fixedFailures, check.id) &&
     (check.status === "failed" || check.status === "passed" || check.status === "skipped"));
-  return { ok, testedAt, checks: valid.map(publicCheck) };
+  const result: ModelTestResult = { ok: ok === true && !cleanupFailure && valid.length > 0 &&
+    valid.length === items.length && valid.every(check => check.status === "passed"), testedAt, checks: valid.map(publicCheck) };
+  if (cleanupFailure?.code === "MODEL_TEST_CLEANUP_FAILED")
+    result.cleanupFailure = { code: cleanupFailure.code, message: modelMessages.MODEL_TEST_CLEANUP_FAILED };
+  return result;
+}
+
+/** A partial JSONB record is never proof of a successful test. Do not invent a timestamp for it. */
+export function storedTestResult(result: ModelTestResult | null) {
+  if (!result || typeof result.ok !== "boolean" || typeof result.testedAt !== "string" ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(result.testedAt) ||
+      !Number.isFinite(Date.parse(result.testedAt))) return null;
+  return publicTestResult(result);
 }

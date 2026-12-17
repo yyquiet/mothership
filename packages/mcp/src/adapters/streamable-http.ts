@@ -30,13 +30,27 @@ const requestTimeout = 60_000;
 type UpstreamFetch = (url: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 const validatorOptions = { strict: false, addUsedSchema: false, logger: false } as const;
-const defaultValidator = addFormats(new Ajv(validatorOptions));
-const validator2020 = addFormats(new Ajv2020(validatorOptions));
+function schemaCompilers() {
+  return { standard: addFormats(new Ajv(validatorOptions)), draft2020: addFormats(new Ajv2020(validatorOptions)) };
+}
+let compilers = schemaCompilers();
+// JSONB reads create new objects. Bound Ajv's identity cache and reuse successful checks across polls.
+const checkedSchemas = new Set<string>();
+let compiledCount = 0, compiledBytes = 0;
 
 /** Compiles a published JSON Schema with local references only. */
 export function toolValidator(tool: Tool) {
   const schema = tool.inputSchema;
-  return (schema.$schema === "https://json-schema.org/draft/2020-12/schema" ? validator2020 : defaultValidator).compile(schema);
+  const bytes = Buffer.byteLength(JSON.stringify(schema));
+  if (compiledCount >= mcpLimits.tools || compiledBytes + bytes > mcpLimits.toolBytes) {
+    compilers = schemaCompilers();
+    checkedSchemas.clear();
+    compiledCount = compiledBytes = 0;
+  }
+  compiledCount++;
+  compiledBytes += bytes;
+  const compiler = schema.$schema === "https://json-schema.org/draft/2020-12/schema" ? compilers.draft2020 : compilers.standard;
+  return compiler.compile(schema);
 }
 
 /** Detects credential echo in tool metadata and responses before exposing them to a caller. */
@@ -144,27 +158,39 @@ export async function connectMcp(config: McpConfig, leases: ReturnType<typeof cr
   }
 }
 
+/** Apply the same snapshot bounds and executable schema checks across pages and stored reports. */
+export function toolSnapshot(config?: McpConfig) {
+  const names = new Set<string>(), tools: Tool[] = [];
+  let bytes = 0;
+  function add(tool: Tool) {
+    if (names.has(tool.name)) throw new McpUpstreamError("discovery", "MCP_TEST_TOOL_DUPLICATE");
+    if (config && containsSecrets(config, tool)) throw new McpUpstreamError("discovery", "MCP_TEST_TOOL_SENSITIVE");
+    bytes += Buffer.byteLength(JSON.stringify(tool));
+    if (tools.length >= mcpLimits.tools) throw new McpUpstreamError("discovery", "MCP_TEST_TOOL_LIMIT", { limit: mcpLimits.tools });
+    if (bytes > mcpLimits.toolBytes) throw new McpUpstreamError("discovery", "MCP_TEST_SIZE_LIMIT", { maxBytes: mcpLimits.toolBytes });
+    const schema = JSON.stringify(tool.inputSchema);
+    if (!checkedSchemas.has(schema)) {
+      try { toolValidator(tool); }
+      catch { throw new McpUpstreamError("discovery", "MCP_TEST_TOOL_SCHEMA_INVALID"); }
+      checkedSchemas.add(schema);
+    }
+    names.add(tool.name);
+    tools.push(tool);
+  }
+  return { add, tools };
+}
+
 /** Fetches the complete snapshot within explicit bounds and never exercises a business tool. */
 export async function discoverTools(client: Client, config: McpConfig, signal: AbortSignal) {
-  const cursors = new Set<string>(), toolNames = new Set<string>(), tools: Tool[] = [];
-  let cursor: string | undefined, bytes = 0;
+  const cursors = new Set<string>(), snapshot = toolSnapshot(config);
+  let cursor: string | undefined;
   for (let page = 0; page < mcpLimits.pages; page++) {
     const result = await client.listTools(cursor ? { cursor } : {}, { signal, timeout: requestTimeout }).catch(error => {
       throw upstreamFailure(error, "discovery", signal);
     });
-    for (const tool of result.tools) {
-      if (toolNames.has(tool.name)) throw new McpUpstreamError("discovery", "MCP_TEST_TOOL_DUPLICATE");
-      if (containsSecrets(config, tool)) throw new McpUpstreamError("discovery", "MCP_TEST_TOOL_SENSITIVE");
-      bytes += Buffer.byteLength(JSON.stringify(tool));
-      if (tools.length >= mcpLimits.tools) throw new McpUpstreamError("discovery", "MCP_TEST_TOOL_LIMIT", { limit: mcpLimits.tools });
-      if (bytes > mcpLimits.toolBytes) throw new McpUpstreamError("discovery", "MCP_TEST_SIZE_LIMIT", { maxBytes: mcpLimits.toolBytes });
-      try { toolValidator(tool); }
-      catch { throw new McpUpstreamError("discovery", "MCP_TEST_TOOL_SCHEMA_INVALID"); }
-      toolNames.add(tool.name);
-      tools.push(tool);
-    }
+    for (const tool of result.tools) snapshot.add(tool);
     cursor = result.nextCursor;
-    if (cursor === undefined) return tools;
+    if (cursor === undefined) return snapshot.tools;
     if (!cursor || cursors.has(cursor)) throw new McpUpstreamError("discovery", "MCP_TEST_CURSOR_INVALID");
     cursors.add(cursor);
   }

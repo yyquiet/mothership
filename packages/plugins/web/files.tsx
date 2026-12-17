@@ -1,4 +1,5 @@
-import { currentLanguage, errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { FailureText } from "@mothership/ui";
+import { currentLanguage, translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Empty, Spin, Tag, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
@@ -58,7 +59,7 @@ function FileDiffContent({ api, change }: { api: BrowserApi; change: PluginFileC
     queryFn: ({ signal }) => readPluginFileDiff(api, change, signal),
   });
   if (result.isPending) return <Spin aria-label={t("plugins.loadTextComparison")}/>;
-  if (result.isError) return <Alert type="error" showIcon title={t("plugins.couldNotLoadTextComparison")} description={errorMessage(result.error)}
+  if (result.isError) return <Alert type="error" showIcon title={t("plugins.couldNotLoadTextComparison")} description={<FailureText failure={result.error}/>}
     action={<Button loading={result.isFetching} onClick={() => void result.refetch()}>{t("common.retry")}</Button>}/>;
   if (result.data.status === "limit") return <Alert type="info" showIcon title={t("plugins.textComparisonLimitExceeded")}
     description={t("plugins.reviewChangesInTheFileList")}/>;
@@ -110,8 +111,8 @@ function FileContent({ api, target, file, packageVersion }: { api: BrowserApi; t
   return <div className="plugin-file-content">
     <FileHeading path={path} description={t("plugins.frozenFile", { value: packageVersion ? "v" + packageVersion + " · " : "", value2: formatPluginBytes(file.size) })}
       action={<Button loading={download.isPending} onClick={() => download.mutate()}>{t("plugins.downloadFile")}</Button>}/>
-    {download.error && <Alert type="error" showIcon title={t("plugins.downloadFailed")} description={errorMessage(download.error)}/>}
-    {preview.isPending ? <Spin aria-label={t("plugins.loadFilePreview")}/> : preview.isError ? <Alert type="error" showIcon title={t("plugins.couldNotReadFile")} description={errorMessage(preview.error)}
+    {download.error && <Alert type="error" showIcon title={t("plugins.downloadFailed")} description={<FailureText failure={download.error}/>}/>}
+    {preview.isPending ? <Spin aria-label={t("plugins.loadFilePreview")}/> : preview.isError ? <Alert type="error" showIcon title={t("plugins.couldNotReadFile")} description={<FailureText failure={preview.error}/>}
       action={<Button loading={preview.isFetching} onClick={() => void preview.refetch()}>{t("common.retry")}</Button>}/> : preview.data.text === null ? <Alert type="info" showIcon title={t("plugins.textPreviewUnavailable")} description={t("plugins.downloadTheOriginalForOfflineReview")}/>
       : <pre className="plugin-source" tabIndex={0} aria-label={t("plugins.source", { path })}>{preview.data.text}</pre>}
   </div>;

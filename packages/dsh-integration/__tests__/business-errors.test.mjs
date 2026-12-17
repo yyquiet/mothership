@@ -3,7 +3,7 @@ import { gatewayFailure } from "../image/api.mjs";
 import { relaySync } from "../image/bootstrap.mjs";
 import { installerFailure } from "../image/cloud-release-ipc.mjs";
 import { ReleaseError } from "../image/cloud-release-install.mjs";
-import { updateFailureKey, updateOutcome, updateReasons } from "../image/appearance/failures.mjs";
+import { updateFailureKey, updateOutcome, restartReasons, updateReasons } from "../image/appearance/failures.mjs";
 import { createWorkbenchAccount } from "../image/appearance/account.mjs";
 import { gatewayDenials, wrapGatewayAdapter } from "../image/gateway-errors.mjs";
 import { installModelFeedback, localizedModelNode } from "../image/resources/model-failure.mjs";
@@ -22,7 +22,7 @@ const response = (code, status = 409, trace = requestId) => Response.json({
 }, { status, headers: { "X-Request-Id": trace } });
 
 test("Host classifications and gateway reasons require both native dictionaries, including zero-parameter templates", () => {
-  for (const table of [updateReasons, inspectionReasons, installReasons, submissionReasons]) {
+  for (const table of [restartReasons, updateReasons, inspectionReasons, installReasons, submissionReasons]) {
     for (const [code, key] of Object.entries(table)) {
       for (const pack of [zh, en]) {
         expect(pack[key]?.trim(), code).toBeTruthy();
@@ -47,6 +47,15 @@ test("mismatched traces, malformed bodies and internal failures never authorize 
   expect(updateFailureKey({ status: 504, code: "RELAY_UNREACHABLE" }, "restart")).toBe("restartRequested");
   expect(updateFailureKey({ status: 503, code: "RELAY_UNREACHABLE" }, "check")).toBe("runtimeRelayUnavailable");
   expect(updateFailureKey({ status: 503, code: "FUTURE" }, "check")).toBe("couldNotCheckForDSHUpdatesReopen");
+});
+
+test("an unconfirmed restart keeps its trace and cannot change access or update guidance", async () => {
+  const failure = await gatewayFailure(response("RESULT_UNKNOWN", 503));
+  expect(failure).toEqual({ status: 503, code: "RESULT_UNKNOWN", requestId });
+  expect(updateFailureKey(failure, "restart")).toBe("restartCouldNotBeConfirmedReconnectTo");
+  expect(updateFailureKey(failure, "check")).toBe("couldNotCheckForDSHUpdatesReopen");
+  expect(updateFailureKey({ ...failure, status: 401 }, "restart")).toBe("workspaceAccessExpiredOpenTheWorkspaceAgain");
+  expect(updateFailureKey({ status: 503, code: "START_FAILED" }, "restart")).toBe("runtimeStartFailed");
 });
 
 test("a market write keeps only the classified reason and the transport ID, then drops them on success", async () => {

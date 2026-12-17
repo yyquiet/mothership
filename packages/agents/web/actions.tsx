@@ -1,4 +1,4 @@
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { translate, useT } from "@mothership/ui/i18n";
 import { FailureText, usePermissions } from "@mothership/ui";
 import { Alert, Button, Input, Modal, Space, Spin, Tag, Typography, theme } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -83,11 +83,11 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
     okButtonProps={{ danger: disable || action.type === "discard" || action.type === "delete" || action.type === "withdraw", disabled: blocked }}
     onOk={() => { if (!blocked) mutation.mutate(); }}>
     <Space orientation="vertical" size={16} className="ms-full-width">
-      {mutation.error && <Alert type="error" showIcon title={errorMessage(mutation.error)}/>}
+      {mutation.error && <Alert type="error" showIcon title={<FailureText failure={mutation.error}/>}/>}
       {recheck && <DependencyWarnings check={grants}/>}
       {publishing && <>
         <DependencyWarnings warnings={check.data?.dependencyWarnings}/>
-        {check.error && <Alert type="error" showIcon title={errorMessage(check.error)}
+        {check.error && <Alert type="error" showIcon title={<FailureText failure={check.error}/>}
           action={<Button size="small" onClick={() => void check.refetch()}>{t("agents.retryCheck")}</Button>}/>}
         {publishIssues.length > 0 && <Alert type="warning" showIcon title={t("agents.publicationCheckFailed")} description={<>
           <ul className="agent-change-list">{publishIssues.map((issue, index) => <li key={issue}><FailureText failure={{ message: issue, code: check.data?.issueCodes?.[index] }}/></li>)}</ul>
@@ -108,7 +108,7 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
       </>}
       {needsImpact && (impact.isPending || impact.fetchStatus !== "idle"
         ? <Space><Spin size="small"/>{t("agents.loadingImpactPreview")}</Space>
-        : impact.error ? <Alert type="error" showIcon title={errorMessage(impact.error)}
+        : impact.error ? <Alert type="error" showIcon title={<FailureText failure={impact.error}/>}
           action={<Button size="small" onClick={() => void impact.refetch()}>{t("agents.retryPreview")}</Button>}/>
           : impact.data.length ? <DependencyImpactList api={api} impacts={impact.data}/>
             : <Typography.Text type="secondary">{t("agents.noPluginReferencesAffected")}</Typography.Text>)}

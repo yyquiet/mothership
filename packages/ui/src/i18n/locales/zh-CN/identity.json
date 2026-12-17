@@ -1,4 +1,5 @@
 {
+  "refreshInvitationAndCheckAccount": "暂时无法接受邀请。请刷新页面，重新核对邀请和当前登录账号。",
   "signInAndSwitch": "登录并切换",
   "otherAccountsStaySignedIn": "现有账号保持登录",
   "youllSwitchToTheNewAccount": "添加成功后会切换到新账号，之后可以在右上角快速切回。最多保留 5 个账号。",
