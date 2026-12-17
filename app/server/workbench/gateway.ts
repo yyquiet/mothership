@@ -12,6 +12,7 @@ import { relayKey, WorkspaceError, type createSandboxesModule } from "@mothershi
 import type { PluginBrowserHandler, PluginUploadProof } from "@mothership/plugins";
 import { pluginBinding, readPluginEnvelope } from "./plugin-author";
 import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
+import { createDirectAccess } from "./direct";
 import { createWorkbenchSessions } from "./sessions";
 import { serveLocalRuntime } from "./local-update";
 import type { LocalBinding, LocalRuntimeRelease, createWorkbenchesModule } from "@mothership/workbenches";
@@ -74,9 +75,6 @@ export function createWorkbench(options: {
   const { identity, workspaces, cluster, domain, port, secure, local, localPlatformOrigin } = options;
   if (!!workspaces !== !!cluster) throw new Error("Cloud workbench transport requires both workspaces and cluster");
   if (!!local !== !!localPlatformOrigin) throw new Error("Local workbench transport requires a platform origin");
-  const transport = local && localPlatformOrigin ? createLocalTransport({
-    ...local, verifyControl: binding => local.catalog.bindingCurrent(binding),
-  }, localPlatformOrigin) : undefined;
   const sessions = createWorkbenchSessions();
   const opened = new Set<BrowserSocket>();
   const restarting = new Set<string>();
@@ -86,10 +84,25 @@ export function createWorkbench(options: {
     const current = local?.connections.current(binding.workspaceId);
     return current && sameLocalBinding(current, binding) && !current.signal.aborted ? current : null;
   };
+  const direct = local ? createDirectAccess(sessions, {
+    current: activeDevice, authorize: local.catalog.authorizeRuntime,
+    origin: host => external(host).origin,
+  }) : undefined;
+  const transport = local && localPlatformOrigin ? createLocalTransport({
+    ...local, direct: direct?.request, verifyControl: binding => local.catalog.bindingCurrent(binding),
+  }, localPlatformOrigin) : undefined;
+
+  function localHandoff(binding: LocalBinding, login: WorkbenchLoginAnchor, id: string, cancel: boolean) {
+    const status = direct?.operation(binding, login, id, cancel);
+    const headers = { "Cache-Control": "no-store" };
+    return status ? Response.json({ status }, { headers })
+      : Response.json({ code: "NOT_FOUND", error: "本机打开请求已失效" }, { status: 404, headers });
+  }
+
   const getLogin = (request: Request) => (identity.actorSession ?? options.plugins?.actorSession)?.(request.headers);
 
   /** Starts a one-time handoff to the exact origin of a still-active local binding. */
-  async function connectLocal(request: Request, binding: LocalBinding, returnTo?: string) {
+  async function connectLocal(request: Request, binding: LocalBinding, returnTo?: string, mode?: "local" | "relay") {
     const fail = (status: number, code: string, error: string) => Response.json({ error, code }, {
       status, headers: { "Cache-Control": "no-store" },
     });
@@ -102,6 +115,16 @@ export function createWorkbench(options: {
       if (!device) return fail(503, "DEVICE_OFFLINE", "Local device is offline");
       if (device.dshState === "failed") return fail(503, "DSH_FAILED", "DSH could not start");
       if (device.dshState !== "ready") return fail(425, "DSH_STARTING", "DSH is starting");
+      if (mode === "local") {
+        if (!direct || !device.direct?.port)
+          return fail(409, "LOCAL_OPEN_UNAVAILABLE", "本机入口暂不可用，请使用普通「打开」");
+        const issued = direct.issue(binding, login.anchor, cookie, device);
+        if (!issued) return fail(503, "BUSY", "打开请求过多，请稍后重试");
+        const url = new URL(`http://l-${binding.originId}.${issued.loginRef}.localhost:${device.direct.port}/_handoff`);
+        url.hash = issued.ticket;
+        if (returnTo) url.searchParams.set("returnTo", workbenchReturnPath(returnTo));
+        return Response.json({ url: url.href, operationId: issued.operationId }, { headers: { "Cache-Control": "no-store" } });
+      }
       const handoff = sessions.issue({ workspaceId: binding.workspaceId, organizationId: binding.organizationId,
         userId: login.actor.userId, identityCookie: cookie, login: login.anchor, localBinding: binding });
       if (!handoff) return fail(503, "BUSY", "Too many pending connections");
@@ -374,7 +397,9 @@ export function createWorkbench(options: {
             } catch { return new Response("Workbench lookup is temporarily unavailable", { status: 503 }); }
           }
           const session = sessions.redeem(ticket, hostLabel);
-          if (!session) return new Response("Handoff expired", { status: 401 });
+          if (!session) return sessions.pending(ticket, hostLabel)
+            ? new Response("Workbench session capacity reached", { status: 503 })
+            : new Response("Handoff expired", { status: 401 });
           const entry = sessions.read(session, hostLabel)!;
           return new Response(null, { status: 204, headers: {
             "Set-Cookie": `${sessionCookie}=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${secure ? "; Secure" : ""}`,
@@ -384,9 +409,16 @@ export function createWorkbench(options: {
         }
         if (url.pathname.startsWith("/__mothership/"))
           return new Response("Not found", { status: 404 });
-        const key = request.headers.get("cookie")?.match(/(?:^|;\s*)mothership-workbench=([\w-]+)/)?.[1];
+        const pluginRpc = url.pathname === "/api/" + dshPluginAuthorMethod || url.pathname === "/api/" + dshPluginInstallMethod;
+        const authorization = request.headers.get("authorization") ?? "";
+        const viaDirect = authorization.startsWith("Bearer direct.");
+        const key = viaDirect ? direct?.consume(authorization.slice("Bearer direct.".length), hostLabel)
+          : request.headers.get("cookie")?.match(/(?:^|;\s*)mothership-workbench=([\w-]+)/)?.[1];
+        if (viaDirect && (!isLocal || !key || request.headers.has("upgrade") || !browserApi && !(pluginRpc && request.method === "POST")))
+          return reject(401, "本机工作台访问已失效。");
+        const pool = viaDirect ? sessions.direct : sessions;
         const lookupContext = async (tolerateTargetErrors = false) => {
-          const session = key ? sessions.read(key, hostLabel) : null;
+          const session = key ? pool.read(key, hostLabel) : null;
           if (!session) return null;
           const actor = await identity.actor(new Headers({ cookie: session.identityCookie }));
           if (!actor || actor.userId !== session.userId) return null;
@@ -403,14 +435,14 @@ export function createWorkbench(options: {
           if (url.pathname === dshWorkbenchConnectionPath) {
             if (request.method !== "GET") return viewerError(405, "连接检查方法无效。");
             try {
-              const session = key ? sessions.read(key, hostLabel) : null;
+              const session = key ? pool.read(key, hostLabel) : null;
               const actor = session ? await identity.actor(new Headers({ cookie: session.identityCookie })) : null;
               if (!session || !actor || actor.userId !== session.userId) return viewerError(401, "工作台访问已失效。");
               const { workspaceId, localBinding } = session;
               if (localBinding) {
                 if (!await local!.catalog.bindingCurrent(localBinding)) return viewerError(401, "工作台访问已失效。");
                 if (activeDevice(localBinding)?.dshState !== "ready") return viewerError(503, "工作台正在准备连接。");
-                return viewerResponse(Response.json({ userId: actor.userId, organizationId: session.organizationId, workspaceId, originId }));
+                return viewerResponse(Response.json({ userId: actor.userId, organizationId: session.organizationId, workspaceId, originId, ...(viaDirect ? { mode: "local" } : {}) }));
               }
               const access = workspaces!.ownedConnection ? await workspaces!.ownedConnection(actor, session.organizationId, workspaceId)
                 : await workspaces!.ownedTarget(actor, session.organizationId, workspaceId).then(target => target ? { target } : null);
@@ -454,7 +486,7 @@ export function createWorkbench(options: {
               return viewerError(401, "工作台身份已变化，请重新打开页面。");
             if (isUpdate || isRestart) {
               if (isRestart) server.timeout(request, 60);
-              const read = () => sessions.read(key, hostLabel);
+              const read = () => pool.read(key, hostLabel);
               let result: Response;
               if ("localBinding" in context.target) {
                 const session = read();
@@ -474,13 +506,13 @@ export function createWorkbench(options: {
             const response = isAppearance ? Response.json(parseBrand(await options.appearance?.())) :
               isPlugin ? await options.plugins!.browser(request, {
               identity: binding,
-              verify: connection => verifyBinding(binding, () => sessions.read(key, hostLabel), connection),
-              issueProof: uploadId => sessions.issueProof(key, hostLabel, uploadId),
-              releaseProof: proofId => sessions.releaseProof(key, proofId),
+              verify: connection => verifyBinding(binding, () => pool.read(key, hostLabel), connection),
+              issueProof: uploadId => pool.issueProof(key, hostLabel, uploadId),
+              releaseProof: proofId => pool.releaseProof(key, proofId),
             }) : await options.viewer!(request, { ...context, binding: scopeTag,
               workbench: "localBinding" in context.target ? { source: "local", name: context.target.localBinding.workbenchName }
                 : { source: "cloud", name: "云端工作台" },
-              verify: connection => verifyBinding(binding, () => sessions.read(key, hostLabel), connection) });
+              verify: connection => verifyBinding(binding, () => pool.read(key, hostLabel), connection) });
             const current = await lookupContext();
             if (!current || current.actor.userId !== context.actor.userId || current.scope.memberId !== context.scope.memberId ||
               current.target.instanceId !== context.target.instanceId) {
@@ -505,7 +537,6 @@ export function createWorkbench(options: {
           if (!key || !target) return new Response("Return to Mothership to open your workspace", { status: 401 });
           let pluginRpcBody: string | undefined;
           let pluginRpcBinding: PluginWorkspaceIdentity | undefined;
-          const pluginRpc = url.pathname === "/api/" + dshPluginAuthorMethod || url.pathname === "/api/" + dshPluginInstallMethod;
           if (request.method === "POST" && pluginRpc) {
             if (!options.plugins || origin !== external(hostLabel).origin)
               return viewerError(403, "无效的工作台来源。");
@@ -520,14 +551,14 @@ export function createWorkbench(options: {
           if (upgrading && (url.pathname !== "/api/remote.mux" || origin !== external(hostLabel).origin || opened.size >= 512))
             return new Response("WebSocket unavailable", { status: 403 });
           const protocols = upgrading ? request.headers.get("sec-websocket-protocol")?.split(",").map(value => value.trim()) : undefined;
-          const stillBound = () => !pluginRpcBinding || verifyBinding(pluginRpcBinding, () => sessions.read(key, hostLabel));
+          const stillBound = () => !pluginRpcBinding || verifyBinding(pluginRpcBinding, () => pool.read(key, hostLabel));
           if ("localBinding" in target) {
             const device = activeDevice(target.localBinding);
             if (device?.dshState !== "ready" || !transport)
               return new Response("Local device is offline or DSH is starting.", { status: 503 });
             if (upgrading) {
               const stream = await transport.stream(device, url, protocols ?? [], request.signal);
-              const verify = async () => await lookup().catch(() => null) !== null && !!sessions.read(key, hostLabel) && !!activeDevice(target.localBinding);
+              const verify = async () => await lookup().catch(() => null) !== null && !!pool.read(key, hostLabel) && !!activeDevice(target.localBinding);
               if (!await verify()) { stream.close(); return new Response("Workbench access expired", { status: 401 }); }
               const headers = new Headers();
               if (stream.protocol) headers.set("Sec-WebSocket-Protocol", stream.protocol);
@@ -542,7 +573,7 @@ export function createWorkbench(options: {
             const headers = new Headers();
             copyRequestHeaders(request.headers, headers);
             const response = await transport.request(device, request, headers, pluginRpcBody ?? request.body);
-            const verify = async () => await lookup().catch(() => null) !== null && !!sessions.read(key, hostLabel);
+            const verify = async () => await lookup().catch(() => null) !== null && !!pool.read(key, hostLabel);
             if (!await verify()) { await response.body?.cancel(); return viewerError(401, "工作台访问已失效。"); }
             return relayResponse(guardLocalResponse(response, verify, request.signal), true);
           }
@@ -637,6 +668,7 @@ export function createWorkbench(options: {
       },
     });
     const timer = setInterval(() => {
+      direct?.sweep();
       for (const item of opened) {
         if (item.busy) continue;
         item.busy = true;
@@ -647,7 +679,7 @@ export function createWorkbench(options: {
     timer.unref();
     return { port: host.port, async stop() { clearInterval(timer); transport?.stop(); await host.stop(true); } };
   }
-  return { plugin, start, connectLocal, updateLocal, verifyPluginProof };
+  return { plugin, start, connectLocal, localHandoff, updateLocal, verifyPluginProof };
 }
 
 function copyRequestHeaders(from: Headers, to: Headers) {

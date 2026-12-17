@@ -7,14 +7,16 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Elysia } from "elysia";
-import { createDshIntegration } from "@mothership/dsh-integration";
+import { createDshIntegration, createDshResourceViewer } from "@mothership/dsh-integration";
+import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
+import { createPluginsModule } from "@mothership/plugins";
 import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createWorkbenchesModule, releaseRoutes } from "@mothership/workbenches";
 import { dshUpdateInProgress, type DshUpdateStatus } from "@mothership/dsh-integration/contracts";
 import { openDatabase } from "../db/database";
 import { createApp } from "../app";
 import { createWorkbench } from "../workbench/gateway";
+import { localPluginRuntime } from "../workbench/local-runtime";
 import { manifestAccess } from "../workbench/manifest-access";
 import { enterpriseFixture } from "./enterprise-fixture";
 import { temporaryDatabase } from "./temporary-database";
@@ -51,7 +53,7 @@ async function signedReleases(directory: string, broken: boolean) {
 for (const [scheme, mode] of [["https", "unsigned"], ["http", "unsigned"], ["http", "update"], ["https", "rollback"]] as const)
 test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${scheme} (${mode})`, async () => {
   await using isolated = await temporaryDatabase(url!, database!.client);
-  const { identity, signInMember, scope } = await enterpriseFixture(isolated.db);
+  const { identity, signInMember, scope, request } = await enterpriseFixture(isolated.db);
   const memberCookie = await signInMember();
   const directory = await mkdtemp(join(tmpdir(), "mothership-native-wt-"));
   const root = mode === "unsigned" ? source : await signedReleases(directory, mode === "rollback");
@@ -82,18 +84,33 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
   const local = createWorkbenchesModule({ db: isolated.db, identity, platformOrigin: platform,
     runtimeRelease: releases?.runtime,
     updateLocal: (request, binding, anchor) => gateway.updateLocal(request, binding, anchor),
-    connectLocal: (request, binding, returnTo) => gateway.connectLocal(request, binding, returnTo),
+    connectLocal: (...args) => gateway.connectLocal(...args),
+    localHandoff: (...args) => gateway.localHandoff(...args),
   });
-  const gateway = createWorkbench({ identity, local, localPlatformOrigin: new URL(platform),
-    plugins: {
-      actorSession: identity.actorSession,
-      lockMemberSession: identity.lockWorkbenchMemberSession,
-      lockTarget: async () => null,
-      browser: async () => Response.json([]),
+  // The launcher contacts the gateway by its advertised origin for enterprise API requests.
+  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const port = probe.port!;
+  await probe.stop(true);
+  const plugins = createPluginsModule({ db: isolated.db, identity, compatibility: pluginCompatibility,
+    objectStore: null, verifyUploadProof: async () => false,
+    ...localPluginRuntime(local, { resolveRuntime: async () => null, lockReceiptWorkspace: async () => false }) });
+  const viewer = createDshResourceViewer({ identity, agents: { roster: async () => [] }, mcp: { current: async () => [] },
+    skills: { current: async () => [], previewVersion: async () => { throw Error("No skill"); } },
+    models: { workspaceCatalog: async () => [], personalUsage: async () => { throw Error("No usage"); } } });
+  let unavailable = false;
+  const gateway = createWorkbench({ identity, local: { ...local, catalog: {
+    ...local.catalog,
+    async authorizeRuntime(...args) {
+      if (unavailable) throw new Error("Simulated authorization outage");
+      return local.catalog.authorizeRuntime(...args);
     },
-    domain: "localhost", secure: false, relaySecret: "isolated-integration-secret", port: 0 });
-  const listener = gateway.start({ hostname: "127.0.0.1", port: 0 });
+  } }, localPlatformOrigin: new URL(platform), viewer,
+    plugins: { browser: plugins.browser, actorSession: identity.actorSession,
+      lockMemberSession: identity.lockWorkbenchMemberSession, lockTarget: async () => null },
+    domain: "localhost", secure: false, relaySecret: "isolated-integration-secret", port });
+  const listener = gateway.start({ hostname: "127.0.0.1", port });
   const transport = `http://127.0.0.1:${listener.port}`;
+  let channels = 0;
   let modelId = crypto.randomUUID();
   let grants = 0;
   const resources = createDshIntegration({
@@ -106,13 +123,9 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     }] },
     skills: { current: async () => [] }, mcp: { current: async () => [] }, agents: { roster: async () => [] },
   });
-  const plugins = new Elysia().get("/api/v1/runtime/plugins/context", async ({ request, status }) => {
-    const binding = await local.runtime.identity(request);
-    return binding ? { workspaceId: binding.workspaceId, instanceId: binding.originId } :
-      status(401, { code: "INVALID_RUNTIME_CREDENTIAL", error: "Invalid credential" });
-  });
-  const app = createApp(local.plugin, ...(releases ? [releases.plugin, resources, plugins] : []));
+  const app = createApp(local.plugin, ...(releases ? [releases.plugin, resources, plugins.plugin] : []));
   server.on("upgrade", (request, socket, head) => {
+    if (request.url?.startsWith("/api/v1/local-workbenches/data/")) channels++;
     const upstream = connect(listener.port!, "127.0.0.1");
     const close = () => { upstream.destroy(); socket.destroy(); };
     upstream.once("error", close);
@@ -160,6 +173,76 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     if (code !== 0) throw Error(`Native ${command} exited ${code}: ${stderr.trim()}`);
     return stdout;
   };
+  async function openDirect(signOut = false) {
+    const path = base + "/" + id;
+    const item = (await (await member(path, "GET")).json()).data;
+    expect(item.allowedActions).toContain("openLocal");
+    const before = channels;
+    const result = await member(path + "/connect", "POST", { mode: "local", expectedGeneration: item.bindingGeneration });
+    expect(result.status).toBe(200);
+    const { url, operationId } = (await result.json()).data;
+    const handoff = new URL(url);
+    const receipt = path + "/local-handoffs/" + operationId;
+    expect((await (await member(receipt, "GET")).json()).data.status).toBe("pending");
+    const address = "http://127.0.0.1:" + handoff.port;
+    const headers = { Host: handoff.host, Origin: handoff.origin };
+    const exchange = await fetch(address + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
+    expect(exchange.status).toBe(204);
+    const browser = { ...headers, Cookie: exchange.headers.getSetCookie()[0]!.split(";", 1)[0]! };
+    expect((await fetch(address, { headers: browser })).status).toBe(401);
+    const confirmed = await fetch(address + "/_handoff/confirm", { method: "POST",
+      headers: { ...browser, "X-Mothership-Handoff": exchange.headers.get("X-Mothership-Handoff")! } });
+    expect(confirmed.status).toBe(204);
+    expect((await (await member(receipt, "GET")).json()).data.status).toBe("confirmed");
+    expect((await (await member(receipt, "DELETE")).json()).data.status).toBe("confirmed");
+    const native = await fetch(address, { headers: browser });
+    expect(native.status).toBe(200);
+    expect(await native.text()).toContain("@deepseek-ai/dsh-client-ui-directory-picker-browse");
+    const connection = await fetch(address + "/api/v1/workbench/connection", { headers: browser });
+    expect(connection.status).toBe(200);
+    expect((await connection.json()).data).toMatchObject({ workspaceId: id, originId: handoff.hostname.split(".")[0]!.slice(2), mode: "local" });
+    const account = await fetch(address + "/api/v1/workbench/resources/account", { headers: browser });
+    expect((await account.json()).data).toMatchObject({ name: "Subscriber", workbench: { source: "local", name: item.name } });
+    const catalog = await fetch(address + "/api/v1/workbench/plugins/catalog", { headers: browser });
+    expect(catalog.status).toBe(200);
+    expect(catalog.headers.get("X-Mothership-Plugin-Binding")).toBeTruthy();
+    await catalog.body?.cancel();
+    const Client = WebSocket as typeof WebSocket & (new (url: string, options: { headers: Record<string, string> }) => WebSocket);
+    const socket = new Client("ws://127.0.0.1:" + handoff.port + "/api/remote.mux", { headers: browser });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.onopen = () => resolve();
+        socket.onerror = () => reject(new Error("Local native WebSocket failed"));
+      });
+      const events = (streamId: string) => new Promise<unknown>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Native events stream timed out")), 5000);
+        socket.onmessage = event => {
+          const frame = JSON.parse(event.data);
+          if (frame.streamId !== streamId) return;
+          clearTimeout(timer);
+          resolve(frame);
+        };
+        socket.send(JSON.stringify({ type: "open", streamId, endpoint: "$events", payload: { args: {} } }));
+      });
+      expect(await events("live")).toMatchObject({ type: "item", value: { type: "ready" } });
+      unavailable = true;
+      try {
+        expect(await events("offline")).toMatchObject({ type: "error", error: { code: "gateway/service-unavailable" } });
+      } finally { unavailable = false; }
+      socket.send(JSON.stringify({ type: "cancel", streamId: "live" }));
+      expect(await events("recovered")).toMatchObject({ type: "item", value: { type: "ready" } });
+      expect(channels).toBe(before);
+      if (signOut) {
+        const loggedOut = await request(identity.plugin, "/api/auth/sign-out", { cookie: memberCookie, body: {} });
+        expect(loggedOut.status).toBe(200);
+        const deadline = Date.now() + 5000;
+        while (socket.readyState !== WebSocket.CLOSED && Date.now() < deadline) await Bun.sleep(50);
+        expect(socket.readyState).toBe(WebSocket.CLOSED);
+        expect((await fetch(address, { headers: browser })).status).toBe(401);
+      }
+    } finally { socket.close(); }
+    return handoff.port;
+  }
   async function open() {
     const deadline = Date.now() + 20_000;
     while (local.connections.current(id!)?.dshState !== "ready" && Date.now() < deadline) await Bun.sleep(100);
@@ -211,6 +294,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     id = first.workbench.id;
     expect(await run("pair", ["--pairing", first.pairing.id, "--project", project], first.code + "\n")).toContain("已连接");
     const original = await open();
+    const localPort = await openDirect();
     let expected: string | null = null;
     if (releases) {
       expect(grants).toBe(1);
@@ -218,6 +302,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
       local.close();
       modelId = crypto.randomUUID();
       expect(await open()).toBe(original);
+      expect(await openDirect()).toBe(localPort);
       expect(grants).toBe(2);
       const before = await diagnostic();
       expect(before.compatible).toBe(true);
@@ -241,6 +326,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
       expect(local.connections.current(id)).toBe(connection);
       expect((await confirm()).status).toBe(200);
       expect(await open()).toBe(original);
+      expect(await openDirect()).toBe(localPort);
       expect(grants).toBe(2);
     }
     await run("stop");
@@ -258,6 +344,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     expect(await run("resume")).toContain("已连接");
     expect(await open()).toBe(original);
     if (releases) expect((await diagnostic()).runningSha256).toBe(expected);
+    await openDirect(true);
   } finally {
     if (id) await run("stop").catch(() => undefined);
     local.close();

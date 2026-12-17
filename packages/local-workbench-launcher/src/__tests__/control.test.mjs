@@ -4,7 +4,7 @@ import { EventEmitter, once } from "node:events";
 import { platformClient } from "../transport/platform.mjs";
 import { runControl } from "../transport/control.mjs";
 
-test("readiness reaches the control socket immediately and local status follows the send callback", async () => {
+async function withControl(test) {
   const opened = new EventEmitter();
   class ControlSocket extends EventEmitter {
     readyState = 1;
@@ -31,24 +31,42 @@ test("readiness reaches the control socket immediately and local status follows 
   const changes = [];
   let state = "starting";
   let notify;
+  let request;
+  let target;
   const lifecycle = new AbortController();
   const run = runControl({ WebSocket: ControlSocket, identity, signal: lifecycle.signal,
-    launcherVersion: "1.0.0", dshVersion: "0.2.2-rc.5", dsh: { state: () => state, command: async action => ({ status: 200, body: { action } }) },
+    launcherVersion: "1.0.0", dshVersion: "0.2.2-rc.5", directPort: 45678,
+    dsh: { state: () => state, target: () => target, command: async action => ({ status: 200, body: { action } }) },
     call: async (path) => path === "/challenges" ?
       { challengeId: "24416e24-c324-4676-bf39-4575155f4b85", nonce: "n".repeat(42) + "A", expiresAt } :
       { ticket: "t".repeat(42) + "A", expiresAt },
     changed: change => changes.push(change),
-    subscribe: callback => { notify = callback; return () => {}; },
+    subscribe: (callback, send) => { notify = callback; request = send; return () => {}; },
   });
   try {
     const [socket] = await once(opened, "socket");
     expect(socket.url.href).toBe("wss://platform.example/api/v1/local-workbenches/control");
     const welcome = { v: 1, type: "welcome", connectionId, workbenchId, bindingGeneration: 1, heartbeatSeconds: 15 };
-    socket.emit("message", Buffer.from(JSON.stringify(welcome)), false);
+    const receive = value => socket.emit("message", Buffer.from(JSON.stringify(value)), false);
+    await test({ socket, welcome, receive, connectionId, changes,
+      request: (...args) => request(...args),
+      update(next, value) { state = next; target = value; notify(); },
+    });
+  } finally {
+    lifecycle.abort();
+    await run;
+  }
+}
+
+test("legacy control greetings only allow relay and local status follows the send callback", () =>
+  withControl(async ({ socket, welcome, receive, connectionId, changes, request, update }) => {
+    receive(welcome);
     expect(socket.frames[0].message).toMatchObject({ type: "heartbeat", dshState: "starting", runtimeApi: 1 });
     socket.frames[0].flushed();
-    state = "ready";
-    notify();
+    update("ready", { origin: "http://127.0.0.1:56789", cookie: "dsh-auth-fixture=secret" });
+    expect(socket.frames[1].message.directApi).toBeUndefined();
+    expect(socket.frames[1].message.directPort).toBeUndefined();
+    expect(await request("check", "x".repeat(32))).toEqual({ status: 503 });
     expect(socket.frames[1].message).toMatchObject({ type: "heartbeat", dshState: "ready" });
     expect(changes.at(-1)).toEqual({ connected: true, dshState: "starting" });
     socket.frames[1].flushed();
@@ -63,11 +81,69 @@ test("readiness reaches the control socket immediately and local status follows 
       bindingGeneration: 2, connectionId, action: "restart" })), false);
     await Bun.sleep(0);
     expect(socket.frames).toHaveLength(3);
-  } finally {
-    lifecycle.abort();
-    await run;
-  }
-});
+  }));
+
+test("direct requests require a negotiated channel, bounded capacity and matching replies", () =>
+  withControl(async ({ socket, welcome, receive, connectionId, request, update }) => {
+    receive({ ...welcome, directApi: 1 });
+    const last = () => socket.frames.at(-1).message;
+    const target = { origin: "http://127.0.0.1:56789", cookie: "dsh-auth-fixture=secret" };
+    expect(last()).toMatchObject({ dshState: "starting", directApi: 1 });
+    expect(last().directPort).toBeUndefined();
+    update("ready"); // Legacy runtime.
+    expect(last().directPort).toBeUndefined();
+    update("ready", target);
+    expect(last().directPort).toBe(45678);
+    expect(JSON.stringify(socket.frames)).not.toContain("secret");
+    expect(JSON.stringify(socket.frames)).not.toContain("56789");
+    update("starting");
+    expect(last().directPort).toBeUndefined();
+    update("ready", target);
+    expect(last().directPort).toBe(45678);
+
+    const token = "x".repeat(32);
+    const session = "s".repeat(32);
+    const loginRef = "l".repeat(32);
+    const reply = (nonce, status, fields) => receive({ v: 1, type: "direct-result", connectionId, nonce, status, ...fields });
+    const redeem = request("redeem", token);
+    const first = last().nonce;
+    expect(last()).toEqual({ v: 1, connectionId, type: "direct", nonce: first, action: "redeem", token });
+    const check = request("check", session);
+    expect(last().nonce).not.toBe(first);
+    reply(last().nonce, 403);
+    reply(last().nonce, 200);
+    reply(first, 200, { session, loginRef, extra: "discard" });
+    expect(await check).toEqual({ status: 403 });
+    expect(await redeem).toEqual({ status: 200, session, loginRef });
+    const proxy = request("proxy", session);
+    reply(last().nonce, 200, { permit: "bad" });
+    expect(await proxy).toEqual({ status: 503 });
+    expect(await request("unknown", token)).toEqual({ status: 503 });
+    expect(await request("confirm", "truncated")).toEqual({ status: 503 });
+    const baseline = socket.frames.length;
+    const calls = Array.from({ length: 128 }, () => request("check", session));
+    expect(await request("check", session)).toEqual({ status: 503 });
+    expect(socket.frames.length).toBe(baseline + 128);
+    expect(socket.readyState).toBe(1);
+    socket.terminate();
+    expect((await Promise.all(calls)).every(({ status }) => status === 503)).toBe(true);
+    expect(await request("check", session)).toEqual({ status: 503 });
+  }));
+
+test("direct timeouts ignore late replies and wrong connections fail closed", () =>
+  withControl(async ({ socket, welcome, receive, connectionId, request }) => {
+    receive({ ...welcome, directApi: 1 });
+    const token = "x".repeat(32);
+    const confirm = request("confirm", token);
+    const nonce = socket.frames.at(-1).message.nonce;
+    expect(await confirm).toEqual({ status: 503 });
+    receive({ v: 1, type: "direct-result", connectionId, nonce, status: 200 });
+    expect(socket.readyState).toBe(1);
+    const check = request("check", token);
+    receive({ v: 1, type: "direct-result", connectionId: crypto.randomUUID(), nonce: socket.frames.at(-1).message.nonce, status: 200 });
+    expect(await check).toEqual({ status: 503 });
+    expect(socket.readyState).toBe(3);
+  }));
 
 test("a half-open control socket is closed and reconnects with a freshly signed ticket", async () => {
   const opened = new EventEmitter();

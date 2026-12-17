@@ -52,7 +52,7 @@ function responseHeaders(raw) {
   return pairs;
 }
 
-function send(ws, data, binary = false) {
+export function send(ws, data, binary = false) {
   return new Promise((resolve, reject) => {
     if (ws.readyState !== 1) { reject(new Error("Data connection closed.")); return; }
     ws.send(data, { binary }, (error) => error ? reject(error) : resolve());
@@ -71,7 +71,7 @@ async function sendBlocks(ws, buffer) {
 }
 
 /** Processes socket frames in order and pauses reads while the destination is backpressured. */
-function receive(ws, handle, fail, limit = messageLimit) {
+export function receive(ws, handle, fail, limit = messageLimit) {
   let chain = Promise.resolve();
   let queued = 0;
   ws.on("message", (data, binary) => {

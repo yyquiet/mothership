@@ -97,6 +97,12 @@ process.on("message", message => {
     platform = identity.platformOrigin;
     const expected = new Set();
     let verified = false;
+    const report = state => {
+      if (stopping || !process.connected || state === "ready" && !verified) return;
+      // Only a compatible supervisor receives the in-memory native credentials.
+      const target = state === "ready" && message.directApi === 1 ? dsh.target() : undefined;
+      process.send(target ? { state, directApi: 1, target } : { state });
+    };
     dsh = runDsh({ path, projectDirectory, entry, overlay: () => managedPatch(path, identity, expected),
       environment: {
         MOTHERSHIP_RESOURCE_ORIGIN: platform,
@@ -105,14 +111,12 @@ process.on("message", message => {
         MOTHERSHIP_WORKSPACE_ID: identity.workbenchId,
         MOTHERSHIP_RESOURCE_INSTANCE_ID: identity.instanceId,
       },
-      notification: state => {
-        if (!stopping && process.connected && (state !== "ready" || verified)) process.send({ state });
-      },
+      notification: report,
     });
     void dsh.start().then(async () => {
       await verifyRuntime(path, expected);
       verified = true;
-      if (!stopping && process.connected && dsh.target()) process.send({ state: "ready" });
+      if (dsh.target()) report("ready");
     }).catch(stop);
     return;
   }

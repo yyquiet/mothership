@@ -6,6 +6,7 @@ import { acquireLock, readRecord, writePrivate } from "../instance/storage.mjs";
 import { platformClient } from "../transport/platform.mjs";
 import { runControl } from "../transport/control.mjs";
 import { createCredentialRenewal } from "./credential.mjs";
+import { startDirect } from "./direct.mjs";
 import { startLocalControl } from "./local-control.mjs";
 import { createSupervisorRuntime } from "./runtime-process.mjs";
 
@@ -29,6 +30,7 @@ export async function supervise(path, identity) {
     cancellation.abort();
   };
   let closeLocal;
+  let direct;
   let dsh;
   let control;
   let renewal;
@@ -42,12 +44,21 @@ export async function supervise(path, identity) {
     const revoked = () => { status = { ...status, revoked: true, connected: false }; shutdown(); };
     const metadata = await readRecord(launcherPackage);
     let notifyControl;
+    let requestDirect;
     dsh = await createSupervisorRuntime({ path, identity, entry: dshEntry, signal, credentialFile,
       changed: () => {
         if (dsh) status = { ...status, dshState: dsh.state() };
+        direct?.changed();
         notifyControl?.();
       },
     });
+    // One listener per binding survives runtime swaps. A bind failure must leave relay usable.
+    const { instanceId, platformOrigin, workbenchId, bindingGeneration } = identity;
+    direct = await startDirect({
+      identity: { instanceId, platformOrigin, workbenchId, bindingGeneration },
+      request: async (action, token) => requestDirect?.(action, token) ?? { status: 503 },
+      target: () => signal.aborted ? undefined : dsh.target(),
+    }).catch(() => undefined);
     const records = await readRecord(operationFile) ?? [];
     const restart = async (id, reply) => {
       const previous = records.find(row => row.id === id);
@@ -78,9 +89,16 @@ export async function supervise(path, identity) {
       startup ??= dsh.start().catch(() => {});
     } });
     control = runControl({ WebSocket, identity, call, dsh, launcherVersion: metadata.version,
-      dshVersion: metadata.dependencies["@deepseek-ai/dsh"], signal, restart, subscribe: notify => {
+      dshVersion: metadata.dependencies["@deepseek-ai/dsh"], signal, restart, directPort: direct?.port,
+      subscribe: (notify, request) => {
         notifyControl = notify;
-        return () => { if (notifyControl === notify) notifyControl = undefined; };
+        requestDirect = request;
+        return () => {
+          if (notifyControl === notify) {
+            notifyControl = undefined;
+            requestDirect = undefined;
+          }
+        };
       }, changed: change => {
         if (change.connected && !status.connected) renewal.connected();
         status = { ...status, ...change, connected: !signal.aborted && !!change.connected };
@@ -94,7 +112,7 @@ export async function supervise(path, identity) {
   } finally {
     shutdown();
     try {
-      await dsh?.stop();
+      await Promise.all([direct?.close(), dsh?.stop()]);
       await Promise.allSettled([control, renewal?.done, startup]);
     } finally {
       await unlink(credentialFile).catch(() => {});

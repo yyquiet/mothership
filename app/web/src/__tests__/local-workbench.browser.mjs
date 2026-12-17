@@ -15,7 +15,12 @@ const wait = phrase => browser("wait", "--text", phrase);
 const drawerClosed = () => browser("wait", "--fn", "!document.querySelector('.ms-work-drawer')");
 const modalAccept = async () => {
   const selector = ".ant-modal-footer button:last-child";
-  await browser("wait", selector);
+  await browser("wait", "--fn", `(() => {
+    const dialog = document.querySelector(".ant-modal");
+    const bounds = dialog?.getBoundingClientRect();
+    return bounds?.width > 260 && bounds.left >= 0 && bounds.right <= innerWidth &&
+      Math.abs(bounds.top + bounds.bottom - innerHeight) < 5 && !dialog.getAnimations().length;
+  })()`);
   await browser("scrollintoview", selector);
   await browser("click", selector);
 };
@@ -28,6 +33,7 @@ const item = (name, targetOS, state) => ({
 });
 const offline = item("外出 Linux", "linux", "unknown");
 const ready = item("办公室 Mac", "macos", "ready");
+ready.allowedActions.push("openLocal");
 const failing = item("待修复 Windows", "windows", "failed");
 const items = [ready, offline, failing];
 const cloud = { id: crypto.randomUUID(), memberId: accountId, state: "ready", operation: null, error: null,
@@ -38,7 +44,17 @@ let enrollment;
 let operation;
 let catalogStatus = 200;
 const dir = await mkdtemp(join(tmpdir(), "local-workbench-browser-"));
-let server;
+let server, signedIn = true;
+const handoffs = [], receipts = [];
+const operationId = crypto.randomUUID();
+const localHost = `l-${originId}.${crypto.randomUUID().replaceAll("-", "")}.localhost`;
+let confirmation = "pending";
+const loopback = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+  const url = new URL(request.url);
+  if (url.pathname !== "/_handoff") return new Response(null, { status: 404 });
+  handoffs.push(url.hostname);
+  return new Response("<h1>本机工作台夹具</h1>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
+} });
 try {
   const key = join(dir, "test-key.pem"), cert = join(dir, "test-cert.pem");
   const http = process.env.MOTHERSHIP_BROWSER_TEST_HTTP === "true";
@@ -47,8 +63,10 @@ try {
   const base = "/api/organizations/" + organizationId + "/workbenches";
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, ...(http ? {} : { tls: { key: Bun.file(key), cert: Bun.file(cert) } }), async fetch(request) {
     const path = new URL(request.url).pathname;
-    if (path === "/api/me") return success(account);
-    if (path === "/api/account-sessions") return success([{ ...account, id: accountId }]);
+    if (path === "/api/console-extensions/catalog") return success([]);
+    if (path === "/api/me") return signedIn ? success(account) : failure(401, "UNAUTHENTICATED", "请登录");
+    if (path === "/api/auth/sign-in/email") { signedIn = true; return Response.json({ ok: true }); }
+    if (path === "/api/account-sessions") return success(signedIn ? [{ ...account, id: accountId }] : []);
     if (path === "/api/organizations") return success([{ id: organizationId, name: "测试组织", active: true, role: "member", permissions: { "workspace.read": "self", "workspace.start": "self", "workspace.open": "self", "workbench.manage": "self" } }]);
     if (path.endsWith("/sandboxes/mine")) return success(account.platformAdmin ? null : cloud);
     if (path.startsWith(base)) {
@@ -83,9 +101,14 @@ try {
       }
       if (path === base + "/" + ready.id + "/connect") {
         const body = await request.json().catch(() => null);
-        if (body && body.expectedOriginId !== originId) return failure(409, "GENERATION_CHANGED", "generation changed");
+        if (body?.expectedOriginId && body.expectedOriginId !== originId) return failure(409, "GENERATION_CHANGED", "generation changed");
         calls.push(body);
+        if (body?.mode === "local") return success({ url: "http://" + localHost + ":" + loopback.port + "/_handoff#ticket", operationId });
         return success({ url: new URL("/native", server.url).href });
+      }
+      if (path === base + "/" + ready.id + "/local-handoffs/" + operationId) {
+        receipts.push(request.method);
+        return success({ status: request.method === "DELETE" && confirmation === "pending" ? "cancelled" : confirmation });
       }
       if (path === base + "/" + failing.id + "/restart") {
         assert.match(written, /^[\da-f-]{36}$/i);
@@ -143,6 +166,61 @@ try {
   for (const name of ["办公室 Mac", "外出 Linux", "待修复 Windows"]) assert(visible.includes(`button "管理「${name}」"`));
   assert(!/button "(?:换机)?重新绑定|button "移除登记/.test(visible));
   assert.equal((await browser("eval", "getComputedStyle(document.querySelector('.workbench-grid')).gridTemplateColumns.split(' ').length > 1")).stdout.trim(), "true");
+  assert.equal(visible.match(/button "在本机打开"/g)?.length, 1);
+  const openButton = '[aria-label="办公室 Mac"] button.workbench-open';
+  const waitForHint = text => browser("wait", "--fn", `[...document.querySelectorAll('[role="tooltip"]')].some(hint => {
+    const bounds = hint.getBoundingClientRect();
+    return hint.textContent.includes(${JSON.stringify(text)}) && bounds.width > 0 &&
+      bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight;
+  })`);
+  await browser("hover", openButton + ".ant-btn-primary");
+  await waitForHint("文件和终端数据由平台中转");
+  await browser("hover", openButton + ":not(.ant-btn-primary)");
+  await waitForHint("仅限运行此工作台的电脑");
+  assert.deepEqual(handoffs, []);
+  assert.deepEqual(calls, []);
+  await browser("eval", "window.savedOpen = window.open; window.open = () => null");
+  await click("在本机打开");
+  await wait("浏览器已拦截新标签页");
+  assert.deepEqual(calls, []);
+  await browser("eval", "window.open = window.savedOpen");
+  const direct = { mode: "local", expectedGeneration: 1 };
+  await click("在本机打开");
+  await browser("tab", "t2");
+  await wait("本机工作台夹具");
+  assert.equal((await browser("eval", "window.opener === null")).stdout.trim(), "true");
+  await browser("tab", "t1");
+  const warning = "该工作台可能不在当前电脑上，请使用「打开」进行远程访问。";
+  await wait(warning);
+  assert.equal((await browser("eval", `document.querySelectorAll('[aria-label="办公室 Mac"] .ant-alert button').length`)).stdout.trim(), "0");
+  assert.deepEqual(handoffs, [localHost]);
+  assert.deepEqual(calls, [direct]);
+  assert(receipts.includes("GET") && receipts.at(-1) === "DELETE");
+  for (const [width, height] of [[320, 640], [390, 844], [768, 1024], [1280, 720], [1440, 900]]) {
+    await browser("set", "viewport", String(width), String(height));
+    if (width === 320) {
+      await browser("focus", openButton + ".ant-btn-primary");
+      await waitForHint("文件和终端数据由平台中转");
+    }
+    assert.equal((await browser("eval", "document.documentElement.scrollWidth <= document.documentElement.clientWidth")).stdout.trim(), "true");
+  }
+  await browser("click", openButton + ".ant-btn-primary");
+  await browser("tab", "t3");
+  await wait("原生工作台夹具");
+  assert.deepEqual(calls, [direct, null]);
+  await browser("tab", "t1");
+  await browser("wait", "--fn", "!document.querySelector('.workbench-open .anticon-loading')");
+  assert(!(await browser("snapshot")).stdout.includes(warning));
+  confirmation = "confirmed";
+  await click("在本机打开");
+  await browser("tab", "t4");
+  await wait("本机工作台夹具");
+  await browser("tab", "t1");
+  await browser("wait", "--fn", "!document.querySelector('.workbench-card .ant-btn-loading')");
+  assert.equal(receipts.at(-1), "GET");
+  assert.deepEqual(calls.splice(0), [direct, null, direct]);
+  assert(!(await browser("snapshot")).stdout.includes(warning));
+  console.log("PASS desktop and mobile direct launch, blocked popup, timeout cancellation, explicit relay and confirmation");
   if (http) await browser("eval", "Object.defineProperty(crypto, 'randomUUID', { value: undefined })");
   await click("原机恢复");
   const readCommand = async () => (await browser("get", "value", 'textarea[aria-label="终端命令"]')).stdout.trim();
@@ -256,6 +334,30 @@ try {
   assert.deepEqual(calls, [{ returnTo, expectedOriginId: originId }]);
   console.log("PASS local tab recovery cannot silently cross a binding generation");
 
+  const localUrl = workbenchReconnectUrl(server.url.href, { ...context, originId, mode: "local" }, returnTo);
+  ready.allowedActions.pop();
+  for (const [unavailable, reason] of [["launcher", "升级启动器"], ["runtime", "升级运行包"],
+    ["unavailable", "本机入口暂不可用，请使用普通「打开」。"]]) {
+    ready.localOpenUnavailable = unavailable;
+    await browser("open", localUrl);
+    await wait(reason);
+    const old = (await browser("snapshot")).stdout;
+    assert(!old.includes('button "在本机打开"'));
+    assert(!old.includes("更新并重启"));
+  }
+  assert.equal(calls.length, 1);
+  ready.allowedActions.push("openLocal");
+  delete ready.localOpenUnavailable;
+  signedIn = false;
+  await browser("open", localUrl);
+  await wait("登录工作台");
+  await browser("fill", 'input[type="email"]', account.email);
+  await browser("fill", 'input[type="password"]', "fixture-password");
+  await click("登录工作台");
+  await wait("本机工作台夹具");
+  assert.deepEqual(calls.slice(1), [{ ...direct, returnTo, expectedOriginId: originId }]);
+  console.log("PASS older devices require explicit relay and expired login returns to the original local instance");
+
   account.platformAdmin = true;
   catalogStatus = 403;
   await browser("open", server.url.origin + "/workbench");
@@ -278,6 +380,7 @@ try {
   throw error;
 } finally {
   await browser("close").catch(() => {});
+  await loopback.stop(true);
   await server?.stop(true);
   await rm(dir, { recursive: true, force: true });
 }

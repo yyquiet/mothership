@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Collapse, Descriptions, Modal, Space, Typography } from "antd";
+import { Alert, Button, Collapse, Descriptions, Modal, Space, Tooltip, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { WorkDrawer } from "@mothership/ui";
 import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
 import type { LocalWorkbench, WorkbenchOperation } from "@mothership/workbenches/contracts";
 import { ApiError, type RequestApi } from "./api";
+import { localOperation, refreshForLocalRetry, unconfirmed, waitForLocalHandoff } from "./local-handoff";
 import { useDshUpdate } from "./dsh-update";
 import { localWorkbenchCommand } from "./local-workbench-command";
 import { LocalWorkbenchSetup, osNames, WorkbenchCommandText, type SetupIntent } from "./local-workbench-setup";
 import { WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
 
 import { catalogKey, newWorkbenchRequestId, postWorkbench, retryable, type Catalog, type useWorkbenchCatalog } from "./local-workbench-api";
+
+const relayHint = <>电脑和手机都能用。<br />文件和终端数据由平台中转。</>;
+const localOpenHint = <>仅限运行此工作台的电脑。<br />文件和终端数据在本机传输，<br />更省带宽，但仍需联网。</>;
 
 function readableStatus(item: LocalWorkbench): WorkbenchCardStatus {
   if (item.connectionState === "pending") return item.pairing?.status === "expired"
@@ -82,7 +86,10 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
   const [managing, setManaging] = useState(false);
   const [confirm, setConfirm] = useState<"remove" | "restart">();
   const [issue, setIssue] = useState<string>();
-  const [pending, setPending] = useState(false);
+  const [opening, setOpening] = useState<"local" | "relay">();
+  const [cancelled, setCancelled] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const pending = !!opening || submitting;
   const [operation, setOperation] = useState<WorkbenchOperation>();
   const access = useRef(new AbortController());
   const launch = useRef<Window | null>(null);
@@ -109,15 +116,30 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
     if (update.dsh && update.dsh !== item.dshState) void refresh();
   }, [update.dsh, item.dshState, refresh]);
 
-  async function openDevice(automatic = false) {
+  const canOpen = allowed.has("open") && !update.failed;
+  const canOpenLocal = canOpen && allowed.has("openLocal");
+  const openDisabled = restarting || update.starting || update.restarting || update.pending;
+  const localHint = item.localOpenUnavailable && {
+    launcher: "如需在本机打开，请在原电脑按「管理」中的停止和启动命令升级启动器。",
+    runtime: update.hasUpdate ? "如需在本机打开，请选择「更新并重启」升级运行包。" : "如需在本机打开，请联系管理员升级运行包。",
+    unavailable: "本机入口暂不可用，请使用普通「打开」。",
+  }[item.localOpenUnavailable];
+
+  useEffect(() => {
+    if (!canOpenLocal || openDisabled) setCancelled(false);
+  }, [canOpenLocal, openDisabled]);
+
+  async function openDevice(mode: "local" | "relay", target?: WorkbenchReconnect) {
     const signal = access.current.signal;
-    if (automatic && !reconnect?.originId) return;
-    if (!item.allowedActions.includes("open")) {
-      if (automatic) setIssue("原工作台尚未就绪。请确认设备状态后打开。");
+    if (signal.aborted || actionBusy.current) return;
+    const direct = mode === "local";
+    setCancelled(false);
+    if (!canOpen || openDisabled || (direct && !canOpenLocal)) {
+      if (target && !localHint) setIssue(!canOpen || openDisabled ? "原工作台尚未就绪。请确认设备状态后打开。"
+        : "原工作台暂不支持在本机打开，请使用普通「打开」。");
       return;
     }
-    if (!automatic) {
-      if (launch.current && !launch.current.closed) { launch.current.focus(); return; }
+    if (!target) {
       const tab = window.open("about:blank", "_blank");
       if (!tab) { setIssue("浏览器已拦截新标签页，请允许弹出窗口后重试。"); return; }
       tab.opener = null;
@@ -126,35 +148,56 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
       launch.current = tab;
     }
     const tab = launch.current;
-    setPending(true);
+    actionBusy.current = true;
+    setOpening(mode);
     setIssue(undefined);
     try {
-      const { url } = await api<{ url: string }>(path + "/connect", "POST",
-        automatic ? { returnTo: reconnect!.returnTo, expectedOriginId: reconnect!.originId } : undefined, signal);
+      const original = target ? { returnTo: target.returnTo, expectedOriginId: target.originId } : undefined;
+      const result = await api<{ url: string; operationId?: string }>(path + "/connect", "POST",
+        direct ? { mode, expectedGeneration: item.bindingGeneration, ...original } : original,
+        direct ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : signal);
       if (signal.aborted) return;
       const latest = client.getQueryData<Catalog>(catalogKey(base))?.find(row => row.id === item.id && row.source === "local");
-      if (!latest || latest.source !== "local" || latest.bindingGeneration !== item.bindingGeneration || !latest.allowedActions.includes("open")) {
+      if (latest?.source !== "local" || latest.bindingGeneration !== item.bindingGeneration ||
+          !latest.allowedActions.includes(direct ? "openLocal" : "open")) {
         setIssue("工作台状态已变化。请确认当前设备后重新打开。");
         return;
       }
-      if (automatic) location.replace(url);
-      else if (tab && !tab.closed) { tab.location.replace(url); launch.current = null; }
+      const operation = direct ? localOperation(result, target?.originId) : undefined;
+      if (target) location.replace(result.url);
+      else if (tab && !tab.closed) {
+        tab.location.replace(result.url);
+        launch.current = null;
+        if (operation) {
+          const status = await waitForLocalHandoff(api, path, operation, signal);
+          if (!signal.aborted && status === "cancelled") {
+            // Refresh before suggesting relay. The device might have gone offline while the browser navigated.
+            const refreshed = await refreshForLocalRetry(refresh);
+            if (signal.aborted) return;
+            if (!refreshed || client.getQueryState(catalogKey(base))?.status === "error") setIssue(unconfirmed);
+            else setCancelled(true);
+          }
+        }
+      }
     } catch (error) {
       if (!signal.aborted) {
-        setIssue(error instanceof ApiError && error.code === "GENERATION_CHANGED"
-          ? "原设备已重新绑定。请确认当前设备后从卡片打开。" : (error as Error).message);
+        if (error instanceof ApiError && error.code === "GENERATION_CHANGED") setIssue("原设备已重新绑定。请确认当前设备后从卡片打开。");
+        else if (error instanceof ApiError && error.status === 401) setIssue("登录已过期，请重新登录。");
+        else if (direct && (error instanceof TypeError || error instanceof DOMException)) setIssue(unconfirmed);
+        else setIssue((error as Error).message);
         void refresh();
       }
     } finally {
       if (launch.current === tab) { tab?.close(); launch.current = null; }
-      if (!signal.aborted) setPending(false);
+      actionBusy.current = false;
+      if (!signal.aborted) setOpening(undefined);
     }
   }
 
   useEffect(() => {
     if (reconnect?.originId && !reconnectOnce.current) {
       reconnectOnce.current = true;
-      void openDevice(true);
+      void openDevice(reconnect.mode ?? "relay", reconnect);
     }
   }, [reconnect]);
 
@@ -162,7 +205,8 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
     if (!confirm || actionBusy.current || (confirm === "restart" && (!canRestart || busy))) return;
     actionBusy.current = true;
     const signal = access.current.signal;
-    setPending(true);
+    setSubmitting(true);
+    setCancelled(false);
     setIssue(undefined);
     try {
       if (confirm === "remove") await api(path, "DELETE", undefined, signal);
@@ -185,7 +229,7 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
       if (!signal.aborted) { setConfirm(undefined); setIssue((error as Error).message); void refresh(); }
     } finally {
       actionBusy.current = false;
-      if (!signal.aborted) setPending(false);
+      if (!signal.aborted) setSubmitting(false);
     }
   }
 
@@ -197,8 +241,14 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
   return <>
     <WorkbenchCard source="local" name={item.name} status={{ ...cardStatus,
       detail: `${osNames[item.targetOS]} · ${cardStatus.detail}${lastSeen}` }} actions={<>
-      {allowed.has("open") && !update.failed && <Button type="primary" disabled={restarting || update.starting || update.restarting || update.pending}
-        loading={pending && !confirm} onClick={() => void openDevice()}>打开 DSH 工作台</Button>}
+      {canOpen && <Tooltip title={relayHint} trigger={["hover", "focus"]}>
+        <Button type="primary" className={canOpenLocal ? "workbench-open" : undefined} disabled={openDisabled || pending} loading={opening === "relay"}
+          onClick={() => void openDevice("relay")}>{canOpenLocal ? "打开" : "打开 DSH 工作台"}</Button>
+      </Tooltip>}
+      {canOpenLocal && <Tooltip title={localOpenHint} trigger={["hover", "focus"]}>
+        <Button className="workbench-open" disabled={openDisabled || pending} loading={opening === "local"}
+          onClick={() => void openDevice("local")}>在本机打开</Button>
+      </Tooltip>}
       {update.hasUpdate && <Button disabled={pending || update.pending} onClick={update.confirm}>更新并重启</Button>}
       {update.canRecover && <Button type="primary" disabled={pending} loading={update.pending}
         onClick={() => { setOperation(undefined); setIssue(undefined); update.recover(); }}>重新检查并启动</Button>}
@@ -208,10 +258,14 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
       {canRestart && <Button disabled={pending || busy} onClick={() => setConfirm("restart")}>重启 DSH</Button>}
       <Button type="link" disabled={pending} aria-label={`管理「${item.name}」`} onClick={() => {
         setIssue(undefined);
+        setCancelled(false);
         setManaging(true);
       }}>管理</Button>
     </>}>
       {update.feedback}
+      {canOpen && !canOpenLocal && localHint && <Typography.Text type="secondary">{localHint}</Typography.Text>}
+      {cancelled && canOpenLocal && !openDisabled && <Alert type="warning"
+        title="该工作台可能不在当前电脑上，请使用「打开」进行远程访问。"/>}
       {issue && !managing && <Alert type="error" title={issue}/>}
       {restarting && <Alert type="info" title="正在重启 DSH"/>}
       {result?.status === "expired" && <Alert type="warning" title="尚未确认重启结果，请查看设备当前状态。"/>}

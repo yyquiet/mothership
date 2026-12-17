@@ -120,6 +120,8 @@ test("assembled feature routes have a documented transport and version", async (
     ]);
     expect(seen).toContain("GET /api/v1/runtime/manifest");
     expect(seen).toContain("POST /api/v1/local-workbenches/challenges");
+    expect(seen).toContain("GET /api/organizations/:organizationId/workbenches/:id/local-handoffs/:operationId");
+    expect(seen).toContain("DELETE /api/organizations/:organizationId/workbenches/:id/local-handoffs/:operationId");
     expect(seen).toContain("GET /api/organizations/:organizationId/workbenches/:id/dsh-update");
     expect(seen).toContain("POST /api/organizations/:organizationId/workbenches/:id/dsh-update");
     expect(seen).toContain("GET /api/workspace-resources/pools");

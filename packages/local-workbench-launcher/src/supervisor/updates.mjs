@@ -105,6 +105,7 @@ export function localUpdates({ createRuntimeUpdate, path, instanceId, base, stor
 
   return {
     signed: true, state, command, idle: update.idle,
+    target: () => closed ? undefined : update.serving()?.target(),
     cancel: id => update.serving()?.cancel(id), reset: () => update.serving()?.reset(),
     async start() { await track(update.boot()); started = true; changed(); },
     async restart() {

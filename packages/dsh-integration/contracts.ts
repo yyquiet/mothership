@@ -130,20 +130,25 @@ export const dshWorkbenchReconnectEvent = "mothership:workbench-reconnect";
 export const dshWorkbenchContextKey = "mothership:workbench-context";
 
 /** Public target hints are checked again against the authenticated control-plane account. */
-export type WorkbenchReconnect = { workspaceId: string; organizationId: string; userId: string; originId?: string; returnTo: string };
+export type WorkbenchReconnect = { workspaceId: string; organizationId: string; userId: string; originId?: string; mode?: "relay" | "local"; returnTo: string };
+
+function readTarget(row: Record<string, unknown>): Omit<WorkbenchReconnect, "returnTo"> | null {
+  const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+  const { workspaceId, organizationId, userId, originId, mode } = row;
+  if (typeof workspaceId !== "string" || !uuid.test(workspaceId) ||
+      typeof organizationId !== "string" || !uuid.test(organizationId) ||
+      typeof userId !== "string" || !uuid.test(userId)) return null;
+  if (originId !== undefined && (typeof originId !== "string" || !uuid.test(originId))) return null;
+  // Older clients only supported relay. Never downgrade an invalid or incomplete direct target.
+  if (mode !== undefined && mode !== "relay" && mode !== "local" || mode === "local" && !originId) return null;
+  return { workspaceId, organizationId, userId, ...(originId ? { originId } : {}), ...(mode ? { mode } : {}) };
+}
 
 /** Accepts public navigation hints only for the workspace hosting the current browser page. */
 export function readWorkbenchContext(value: unknown, hostLabel: string): Omit<WorkbenchReconnect, "returnTo"> | null {
   if (!value || typeof value !== "object") return null;
-  const row = value as Record<string, unknown>;
-  const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
-  const { workspaceId, organizationId, userId, originId } = row;
-  if (typeof workspaceId !== "string" || !uuid.test(workspaceId) ||
-      typeof organizationId !== "string" || !uuid.test(organizationId) ||
-      typeof userId !== "string" || !uuid.test(userId)) return null;
-  if (originId === undefined) return hostLabel === workspaceId ? { workspaceId, organizationId, userId } : null;
-  return typeof originId === "string" && uuid.test(originId) && hostLabel === "l-" + originId
-    ? { workspaceId, organizationId, userId, originId } : null;
+  const target = readTarget(value as Record<string, unknown>);
+  return target && hostLabel === (target.originId ? "l-" + target.originId : target.workspaceId) ? target : null;
 }
 
 /** Restricts a post-handoff destination to native content on the same workspace origin. */
@@ -161,13 +166,10 @@ export function workbenchReturnPath(value: unknown): string {
 /** Reads navigation hints without treating them as authorization or changing the active account. */
 export function readWorkbenchReconnect(search: string): WorkbenchReconnect | null {
   const params = new URLSearchParams(search);
-  const workspaceId = params.get("reconnect"), organizationId = params.get("organization"), userId = params.get("account");
-  const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
-  if (!workspaceId || !organizationId || !userId || ![workspaceId, organizationId, userId].every(value => uuid.test(value))) return null;
-  const originId = params.get("origin");
-  if (originId !== null && !uuid.test(originId)) return null;
-  return { workspaceId, organizationId, userId, ...(originId ? { originId } : {}),
-    returnTo: workbenchReturnPath(params.get("returnTo")) };
+  if (["reconnect", "organization", "account", "origin", "mode", "returnTo"].some(key => params.getAll(key).length > 1)) return null;
+  const target = readTarget({ workspaceId: params.get("reconnect"), organizationId: params.get("organization"),
+    userId: params.get("account"), originId: params.get("origin") ?? undefined, mode: params.get("mode") ?? undefined });
+  return target && { ...target, returnTo: workbenchReturnPath(params.get("returnTo")) };
 }
 
 /** Navigates through the console so its host-only login cookie can authorize a fresh workbench ticket. */
@@ -175,7 +177,8 @@ export function workbenchReconnectUrl(consoleUrl: string, context: Omit<Workbenc
   const url = new URL("/workbench", consoleUrl);
   if (context) {
     url.search = new URLSearchParams({ reconnect: context.workspaceId, organization: context.organizationId,
-      account: context.userId, ...(context.originId ? { origin: context.originId } : {}), returnTo: workbenchReturnPath(returnTo) }).toString();
+      account: context.userId, ...(context.originId ? { origin: context.originId } : {}),
+      ...(context.mode ? { mode: context.mode } : {}), returnTo: workbenchReturnPath(returnTo) }).toString();
   }
   return url.href;
 }

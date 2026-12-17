@@ -1,18 +1,19 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { devicePath, encoded, PlatformError, platformSocketUrl, proof, uuid } from "./platform.mjs";
 
 const controlLimit = 16 * 1024;
 
 /** Opens a fresh authenticated control connection after each transient disconnect. */
-export async function runControl({ WebSocket, identity, call, dsh, launcherVersion, dshVersion, signal, changed, subscribe, restart }) {
+export async function runControl(options) {
+  const { identity, call, signal, changed } = options;
   const platform = identity.platformOrigin;
   let backoff = 1000;
   while (!signal.aborted) {
     try {
       const { ticket, expiresAt } = await call("/control-tickets", await proof(platform, call, "control", identity));
       if (!encoded(ticket, 32) || !(Date.parse(expiresAt) > Date.now())) throw new Error("Invalid platform control ticket.");
-      const outcome = await connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, dshVersion, signal, changed, subscribe, restart });
+      const outcome = await connect({ ...options, platform, ticket });
       if (outcome.reason === "revoked" || outcome.reason === "replaced") {
         changed({ revoked: outcome.reason === "revoked", connected: false });
         return;
@@ -31,7 +32,8 @@ export async function runControl({ WebSocket, identity, call, dsh, launcherVersi
   }
 }
 
-function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, dshVersion, signal, changed, subscribe, restart }) {
+function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, dshVersion, signal,
+  changed, subscribe, restart, directPort }) {
   return new Promise((resolve) => {
     const url = platformSocketUrl(platform, devicePath + "/control");
     const ws = new WebSocket(url, { headers: { Authorization: "Bearer " + ticket }, handshakeTimeout: 5000, maxPayload: controlLimit });
@@ -42,6 +44,9 @@ function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, 
     let expectedPong;
     let heartbeatSeconds = 15;
     let lastState;
+    let lastPort;
+    let directEnabled = false;
+    const pending = new Map();
     let unsubscribe;
     let lastTick = 0;
     const stop = () => ws.terminate();
@@ -52,6 +57,24 @@ function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, 
       if (ws.readyState !== 1 || ws.bufferedAmount > controlLimit) { stop(); return; }
       ws.send(JSON.stringify({ v: 1, type, connectionId, ...value }), error => { if (error) stop(); else sent?.(); });
     };
+    // Requests are never replayed on reconnect. Keep room for heartbeat and relay traffic.
+    async function request(action, token) {
+      if (!directEnabled || signal.aborted || ws.readyState !== 1 || ws.bufferedAmount > controlLimit - 512 ||
+          pending.size >= 128 || !["redeem", "confirm", "check", "proxy"].includes(action) || !encoded(token, 24))
+        return { status: 503 };
+      const nonce = randomUUID();
+      return new Promise(resolve => {
+        const finish = (reply = { status: 503 }) => {
+          clearTimeout(timer);
+          pending.delete(nonce);
+          resolve(reply);
+        };
+        const timer = setTimeout(finish, 3000);
+        pending.set(nonce, finish);
+        try { send("direct", { nonce, action, token }); }
+        catch { finish(); }
+      });
+    }
     function ping() {
       if (ws.readyState !== 1) { stop(); return; }
       expectedPong = randomBytes(12);
@@ -60,10 +83,14 @@ function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, 
     }
     function heartbeat() {
       const dshState = dsh.state();
-      if (lastState === dshState && Date.now() - lastTick < heartbeatSeconds * 1000 - 100) return;
+      const port = directEnabled && dshState === "ready" && dsh.target?.() &&
+        Number.isInteger(directPort) && directPort >= 1024 && directPort <= 65535 ? directPort : undefined;
+      if (lastState === dshState && lastPort === port && Date.now() - lastTick < heartbeatSeconds * 1000 - 100) return;
       lastState = dshState;
+      lastPort = port;
       lastTick = Date.now();
-      send("heartbeat", { dshState, launcherVersion, dshVersion, runtimeApi: 1, runtimeSigned: !!dsh.signed }, () => {
+      send("heartbeat", { dshState, launcherVersion, dshVersion, runtimeApi: 1, runtimeSigned: !!dsh.signed,
+        ...(directEnabled ? { directApi: 1, directPort: port, directUnavailable: !directPort } : {}) }, () => {
         if (ws.readyState === 1) changed({ connected: true, dshState });
       });
     }
@@ -79,6 +106,8 @@ function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, 
       clearInterval(heartbeatTimer);
       clearTimeout(pingTimer);
       clearTimeout(pongTimer);
+      directEnabled = false;
+      for (const finish of pending.values()) finish();
       unsubscribe?.();
       signal.removeEventListener("abort", stop);
       dsh.reset?.();
@@ -97,7 +126,8 @@ function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, 
           connectionId = message.connectionId;
           heartbeatSeconds = message.heartbeatSeconds;
           clearTimeout(watchdog);
-          unsubscribe = subscribe(heartbeat);
+          directEnabled = message.directApi === 1;
+          unsubscribe = subscribe(heartbeat, request);
           heartbeat();
           heartbeatTimer = setInterval(heartbeat, 500);
           ping();
@@ -108,6 +138,16 @@ function connect({ WebSocket, platform, ticket, identity, dsh, launcherVersion, 
           return;
         }
         if (message.connectionId !== connectionId) throw new Error("Control source mismatch.");
+        if (directEnabled && message.type === "direct-result" && uuid(message.nonce)) {
+          const finish = pending.get(message.nonce);
+          if (!finish) return; // Late timeout or duplicate.
+          const { status, session, loginRef, expiresAt, context, proxyOrigin, permit } = message;
+          if (!Number.isInteger(status) || status < 200 || status > 599) finish();
+          else if (status !== 200) finish({ status });
+          else if ([session, loginRef, permit].some(value => value !== undefined && !encoded(value, 24))) finish();
+          else finish({ status, session, loginRef, expiresAt, context, proxyOrigin, permit });
+          return;
+        }
         if (message.type === "open" && uuid(message.channelId) && encoded(message.ticket, 32) &&
             ["http", "native-ws"].includes(message.kind) && Date.parse(message.expiresAt) > Date.now()) {
           dsh.open(message);

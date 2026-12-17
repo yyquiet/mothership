@@ -13,7 +13,10 @@ const name = z.string().trim().refine(value => Array.from(value).length >= 1 && 
 const createRequest = z.strictObject({ name, targetOS });
 const issue = z.strictObject({ purpose: pairingPurpose, targetOS, expectedGeneration: generation, confirmRebind: z.literal(true).optional() })
   .refine(input => input.purpose === "initial" ? input.confirmRebind === undefined && input.expectedGeneration === 0 : input.confirmRebind === true && input.expectedGeneration > 0);
-const connect = z.strictObject({ returnTo: z.string().max(4096).optional(), expectedOriginId: uuid.optional() });
+const connect = z.strictObject({
+  returnTo: z.string().max(4096).optional(), expectedOriginId: uuid.optional(),
+  mode: z.enum(["relay", "local"]).optional(), expectedGeneration: generation.min(1).optional(),
+}).refine(input => (input.mode === "local") === (input.expectedGeneration !== undefined));
 const restart = z.strictObject({ expectedGeneration: generation.min(1) });
 const raw = { parse: "none" } as const;
 
@@ -33,6 +36,10 @@ export function memberRoutes(deps: WorkbenchesDependencies, binding: ReturnType<
     const id = validated(uuid, rawId);
     await catalog.assertLocal(current.owner, current.actor, id);
     return { current, id };
+  }
+  async function handoff(request: Request, params: { organizationId: string; id: string; operationId: string }) {
+    const current = await session(request, params.organizationId);
+    return catalog.localHandoff(current, validated(uuid, params.id), validated(uuid, params.operationId), request.method === "DELETE");
   }
   async function update(request: Request, organizationId: string, rawId: string) {
     if (request.headers.has("Origin") && request.headers.get("Origin") !== deps.platformOrigin)
@@ -66,6 +73,8 @@ export function memberRoutes(deps: WorkbenchesDependencies, binding: ReturnType<
       const input = await body(request, connect, true);
       return catalog.connect(request, actor, owner, id, input);
     }), raw)
+    .get(`${base}/:id/local-handoffs/:operationId` as const, ({ request, params }) => api(() => handoff(request, params)))
+    .delete(`${base}/:id/local-handoffs/:operationId` as const, ({ request, params }) => api(() => handoff(request, params)), raw)
     .get(`${base}/:id/dsh-update` as const, ({ request, params }) => api(() => update(request, params.organizationId, params.id)))
     .post(`${base}/:id/dsh-update` as const, ({ request, params }) => api(() => update(request, params.organizationId, params.id)), raw)
     .post(`${base}/:id/restart` as const, ({ request, params }) => api(async () => {

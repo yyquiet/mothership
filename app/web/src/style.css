@@ -100,6 +100,7 @@
 .workbench-update-note { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 0; color: var(--ms-brand); }
 .workbench-update-note code { white-space: nowrap; }
 .workbench-card-actions { margin-top: auto; padding-top: 20px; flex-wrap: wrap; }
+.workbench-card-actions .workbench-open { padding-inline: 11px; }
 .workbench-card-actions .ant-btn-link { padding-inline: 3px; }
 
 @media (max-width: 760px) {

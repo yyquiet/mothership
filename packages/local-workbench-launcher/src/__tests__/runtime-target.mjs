@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { fork } from "node:child_process";
+import { once } from "node:events";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+// Exercise the actual Node IPC protocol and the signed release's shared update engine.
+const [, , launcher, platformOrigin = "https://console.example", update] = process.argv;
+const { createSupervisorRuntime } = await import(pathToFileURL(join(launcher, "src/supervisor/runtime-process.mjs")));
+const path = join(launcher, "instance");
+const identity = { instanceId: randomUUID(), workbenchId: randomUUID(), platformOrigin,
+  projectDirectory: launcher };
+const entry = fileURLToPath(new URL("./native-fixture.mjs", import.meta.url));
+const credentialFile = join(path, "run", "runtime.json");
+const events = [];
+const runtime = await createSupervisorRuntime({ path, identity, entry, credentialFile, signal: new AbortController().signal,
+  changed() { events.push({ state: runtime.state(), target: runtime.target() }); },
+});
+try {
+  assert.equal(Boolean(runtime.signed), Boolean(update));
+  const start = runtime.start();
+  assert.equal(runtime.target(), undefined);
+  await start;
+  assert.equal(runtime.state(), "ready");
+  const initial = runtime.target();
+  assert.match(initial.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && runtime.target()?.cookie === initial.cookie) await sleep(20);
+  const { origin, cookie } = runtime.target();
+  assert.equal(origin, initial.origin);
+  assert.notEqual(cookie, initial.cookie);
+  assert.equal((await fetch(origin + "/whoami", { headers: { cookie } })).status, 200);
+  assert.equal(JSON.stringify(await runtime.command("diagnostic")).includes(cookie), false);
+  const restart = runtime.restart();
+  assert.equal(runtime.target(), undefined);
+  await restart;
+  assert.equal(runtime.state(), "ready");
+  assert.notEqual(runtime.target().cookie, cookie);
+  if (update) {
+    const release = JSON.parse(update);
+    const current = (await runtime.command("diagnostic")).body.runtimeUpdate.runningSha256;
+    const before = runtime.target();
+    const result = await runtime.command("update", { requestId: randomUUID(), expectedInstanceId: identity.instanceId,
+      expectedRunningSha256: current, expectedRecommendedSha256: release.sha256, release });
+    assert.equal(result.status, 202);
+    await runtime.idle();
+    const diagnostic = (await runtime.command("diagnostic")).body.runtimeUpdate;
+    assert.equal(diagnostic.operation.phase, "rolledBack");
+    assert.equal(diagnostic.runningSha256, current);
+    assert.notEqual(runtime.target().cookie, before.cookie);
+  }
+  assert.ok(events.some(event => event.target?.cookie === cookie));
+  assert.ok(events.every(event => event.state === "ready" || !event.target));
+} finally { await runtime.stop(); }
+assert.equal(runtime.target(), undefined);
+
+// The new runtime must not send a native target to an older fixed supervisor.
+const child = fork(join(launcher, "src/supervisor/runtime.mjs"), [], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+try {
+  const ready = new Promise(resolve => child.on("message", msg => { if (msg.state === "ready") resolve(msg); }));
+  child.send({ type: "start", path, projectDirectory: launcher, entry, credentialFile, identity });
+  assert.deepEqual(await ready, { state: "ready" });
+} finally {
+  const exit = once(child, "exit");
+  child.send({ type: "stop" });
+  await exit;
+}
