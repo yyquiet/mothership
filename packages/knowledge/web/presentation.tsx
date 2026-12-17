@@ -67,7 +67,7 @@ export function ServiceDrawer({ service, error, loading, onClose, onRetry }: {
       : service ? <Space orientation="vertical" size={20} className="ms-full-width">
         <Alert showIcon type={service.state === "ready" ? "success" : service.state === "unconfigured" ? "info" : "error"}
           title={service.state === "ready" ? t("knowledge.serviceAvailable") : service.state === "unconfigured" ? t("knowledge.knowledgeModuleDisabled") : t("knowledge.cannotConnectToKnowledgeService")}
-          description={service.message ?? (service.configured ? undefined : t("knowledge.deployAndConfigureTheKnowledgeService2"))}/>
+          description={(service.configured ? t("errors.UPSTREAM_UNAVAILABLE") : t("knowledge.deployAndConfigureTheKnowledgeService2"))}/>
         <Descriptions column={1} items={[
           { key: "version", label: t("common.serviceVersion"), children: `WeKnora ${service.version}` },
           { key: "search", label: t("knowledge.platformSearch"), children: t("knowledge.semanticSearchNoGeneratedAnswers") },

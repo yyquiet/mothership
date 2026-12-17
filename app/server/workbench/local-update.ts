@@ -30,7 +30,7 @@ export async function serveLocalRuntime({
     if (restart) {
       if (device?.runtimeApi !== 1) {
         if (!await verify()) return denied();
-        return Response.json({ code: "DSH_STATE", error: "当前启动器不支持远程重启，请在原设备上更新启动器。" }, { status: 409 });
+        return Response.json({ code: "DSH_STATE", params: { reason: "LAUNCHER_OUTDATED" }, error: "当前启动器不支持远程重启，请在原设备上更新启动器。" }, { status: 409 });
       }
       const deadline = Date.now() + 55_000;
       const accepted = await command("restart", 5000);

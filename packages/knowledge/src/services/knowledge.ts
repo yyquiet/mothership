@@ -14,7 +14,7 @@ type Entry = SystemResourceEntry<KnowledgeBinding, KnowledgeBinding, Date>;
 type AdminEntry = Entry & Pick<KnowledgeEntry, "source" | "upstreamStatus" | "upstreamMessage" | "maintenance">;
 type Published = SystemPublication<KnowledgeBinding, Date>;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const unknown = () => new KnowledgeError(409, "Operation outcome is unknown; inspect the native service before continuing", "operation_unknown");
+const unknown = () => new KnowledgeError(409, "Operation outcome is unknown; inspect the native service before continuing", "operation_unknown", { reason: "UNCONFIRMED" });
 const pending = () => new KnowledgeError(409, "Operation is still processing; refresh to check its actual state", "operation_pending");
 const absent = (error: unknown) => error instanceof KnowledgeError && error.code === "upstream_missing";
 
@@ -23,11 +23,11 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
   const configured = () => { if (!engine || !deps.config) throw new KnowledgeError(503, "Knowledge service is not configured", "knowledge_unconfigured"); return engine; };
   const binding = (entry: Entry): KnowledgeBinding => {
     const value = entry.versions.find(v => v.id === entry.currentVersionId)?.definition ?? entry.draft?.definition;
-    if (!value) throw new KnowledgeError(409, "Knowledge association is incomplete"); return value;
+    if (!value) throw new KnowledgeError(409, "Knowledge association is incomplete", "knowledge_binding_incomplete"); return value;
   };
   const store = createSystemPublications<KnowledgeBinding>({ ...deps, kind: "knowledge", initiallyDisabled: true,
     prepareDraft(value) {
-      if (!deps.config || value.instanceId !== deps.config.instanceId || !value.knowledgeBaseId) throw new KnowledgeError(422, "Invalid knowledge binding");
+      if (!deps.config || value.instanceId !== deps.config.instanceId || !value.knowledgeBaseId) throw new KnowledgeError(422, "Invalid knowledge binding", "knowledge_binding_invalid");
       return { instanceId: value.instanceId, knowledgeBaseId: value.knowledgeBaseId };
     },
     async deleteResource({ connection, resourceId }) {
@@ -49,7 +49,7 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     let native: KnowledgeSource | null = null, upstreamStatus: KnowledgeEntry["upstreamStatus"] = "ready", upstreamMessage: string | undefined;
     const locator = binding(entry), local = await repo.binding(entry.id);
     try {
-      if (!deps.config || locator.instanceId !== deps.config.instanceId) throw new KnowledgeError(503, "Knowledge service is not configured");
+      if (!deps.config || locator.instanceId !== deps.config.instanceId) throw new KnowledgeError(503, "Knowledge service is not configured", "knowledge_unconfigured");
       native = await source(locator.knowledgeBaseId);
     } catch (error) { upstreamStatus = absent(error) ? "missing" : "unavailable"; upstreamMessage = absent(error) ? "Native knowledge base no longer exists" : "Knowledge engine unavailable"; }
     const result = { ...entry, name: native?.name ?? entry.name, versions: entry.versions.map(v => ({ ...v, name: native?.name ?? v.name })), source: native, upstreamStatus, upstreamMessage, maintenance: !local || local.maintenance || await repo.hasMaintenance(entry.id) };
@@ -57,17 +57,17 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
   };
   const ensureDocument = async (libraryId: string, id: string) => {
     const document = await configured().document(id);
-    if (document.libraryId !== libraryId) throw new KnowledgeError(404, "Document not found"); return document;
+    if (document.libraryId !== libraryId) throw new KnowledgeError(404, "Document not found", "knowledge_document_not_found"); return document;
   };
   const association = async (actor: Actor, id: string) => {
     const entry = await get(actor, id), value = binding(entry);
     const row = await repo.binding(id);
-    if (!row || row.instanceId !== value.instanceId || row.knowledgeBaseId !== value.knowledgeBaseId) throw new KnowledgeError(409, "Knowledge association is incomplete");
+    if (!row || row.instanceId !== value.instanceId || row.knowledgeBaseId !== value.knowledgeBaseId) throw new KnowledgeError(409, "Knowledge association is incomplete", "knowledge_binding_incomplete");
     return { entry, value, row };
   };
   const local = async (actor: Actor, id: string) => {
     const state = await association(actor, id);
-    if (!deps.config || state.value.instanceId !== deps.config.instanceId) throw new KnowledgeError(503, "Knowledge service unavailable");
+    if (!deps.config || state.value.instanceId !== deps.config.instanceId) throw new KnowledgeError(503, "Knowledge service unavailable", "upstream_unavailable");
     return state;
   };
   const keyFor = (value: KnowledgeBinding) => `binding:${value.instanceId}:${value.knowledgeBaseId}`;
@@ -76,7 +76,7 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     const read = requireConfigured ? local : association, observed = await read(actor, id);
     return repo.lock(keyFor(observed.value), async () => {
       const current = await read(actor, id);
-      if (current.row.id !== observed.row.id) throw new KnowledgeError(409, "Knowledge association changed");
+      if (current.row.id !== observed.row.id) throw new KnowledgeError(409, "Knowledge association changed", "knowledge_binding_changed");
       return run(current);
     });
   };
@@ -180,16 +180,16 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     requirePublicationPermission(actor, "knowledge.write");
     await get(actor, id, input.revision);
     const operation = await repo.operation(operationId);
-    if (!operation || operation.resourceId !== id) throw new KnowledgeError(404, "Operation not found");
-    if (!["started", "unknown", "uploaded", "waiting", "deleting", "abandoning"].includes(operation.status)) throw new KnowledgeError(409, "Operation is already terminal; refresh its current generation");
-    if (!matchesMarker(operation, state.row) || operation.marker!.resourceRevision > state.entry.revision) throw new KnowledgeError(409, "Operation association or generation changed", "operation_identity_changed");
+    if (!operation || operation.resourceId !== id) throw new KnowledgeError(404, "Operation not found", "knowledge_operation_not_found");
+    if (!["started", "unknown", "uploaded", "waiting", "deleting", "abandoning"].includes(operation.status)) throw new KnowledgeError(409, "Operation is already terminal; refresh its current generation", "knowledge_operation_finished");
+    if (!matchesMarker(operation, state.row) || operation.marker!.resourceRevision > state.entry.revision) throw new KnowledgeError(409, "Operation association or generation changed", "operation_identity_changed", { reason: "ASSOCIATION" });
     const probe = async (nativeId: string) => { try { return await ensureDocument(state.value.knowledgeBaseId, nativeId); } catch (error) { if (absent(error)) return null; throw error; } };
     const terminal = (document: Awaited<ReturnType<typeof probe>>) => {
       if (document && !["ready", "failed"].includes(document.view.status)) throw new KnowledgeError(409, "Native document is still processing; inspect it before resolving", "operation_processing");
     };
     const isCreate = ["file", "text", "url", "replace"].includes(operation.kind);
     const nativeId = operation.upstreamId ?? input.upstreamId;
-    if (operation.upstreamId && input.upstreamId && input.upstreamId !== operation.upstreamId) throw new KnowledgeError(409, "Operation target changed", "operation_identity_changed");
+    if (operation.upstreamId && input.upstreamId && input.upstreamId !== operation.upstreamId) throw new KnowledgeError(409, "Operation target changed", "operation_identity_changed", { reason: "TARGET" });
     if (input.decision === "abandon" && ["file", "text", "url"].includes(operation.kind)) {
       // New imports cannot invalidate an old document. Stop platform tracking while retaining every possible native result.
       if (nativeId) await probe(nativeId);
@@ -200,18 +200,18 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     }
     const created = isCreate && nativeId ? await probe(nativeId) : null;
     if (isCreate) {
-      if (!nativeId || nativeId === operation.targetId) throw new KnowledgeError(409, "Identify the actual created document; uncertain writes cannot be replayed", "operation_unknown");
-      if (!operation.upstreamId && (!created || created.ingestOperationId !== operation.id)) throw new KnowledgeError(409, "Created document does not prove this operation's identity", "operation_identity_changed");
+      if (!nativeId || nativeId === operation.targetId) throw new KnowledgeError(409, "Identify the actual created document; uncertain writes cannot be replayed", "operation_unknown", { reason: "IDENTIFY_CREATED" });
+      if (!operation.upstreamId && (!created || created.ingestOperationId !== operation.id)) throw new KnowledgeError(409, "Created document does not prove this operation's identity", "operation_identity_changed", { reason: "CREATION_PROOF" });
       terminal(created);
     }
     const original = operation.targetId ? await probe(operation.targetId) : null;
     terminal(original);
-    if (input.decision === "abandon" && operation.kind === "replace" && !original?.readable) throw new KnowledgeError(409, "Original document is not safely readable; the replacement cannot be abandoned");
-    if (operation.kind === "replace" && (!created || created.view.status === "failed") && !original?.readable) throw new KnowledgeError(409, "Original document is not safely readable; keep the maintenance barrier");
-    if (["retry", "text-update"].includes(operation.kind) && !original) throw new KnowledgeError(409, "Original document no longer exists; recovery cannot verify its generation");
+    if (input.decision === "abandon" && operation.kind === "replace" && !original?.readable) throw new KnowledgeError(409, "Original document is not safely readable; the replacement cannot be abandoned", "knowledge_replacement_required");
+    if (operation.kind === "replace" && (!created || created.view.status === "failed") && !original?.readable) throw new KnowledgeError(409, "Original document is not safely readable; keep the maintenance barrier", "knowledge_original_unreadable");
+    if (["retry", "text-update"].includes(operation.kind) && !original) throw new KnowledgeError(409, "Original document no longer exists; recovery cannot verify its generation", "knowledge_original_missing");
     if (input.decision === "verified" && ["retry", "text-update"].includes(operation.kind)) {
       const stamp = operation.kind === "text-update" ? (await configured().text(operation.targetId!)).stamp : original!.stamp;
-      if (!operation.marker?.beforeStamp || stamp === operation.marker.beforeStamp) throw new KnowledgeError(409, "Native source is unchanged; abandon the unexecuted operation instead");
+      if (!operation.marker?.beforeStamp || stamp === operation.marker.beforeStamp) throw new KnowledgeError(409, "Native source is unchanged; abandon the unexecuted operation instead", "knowledge_source_unchanged");
     }
     const reserved = await store.recordExternalChange(actor, id, input.revision);
     await repo.updateOperation(operation.id, { ...(nativeId && isCreate ? { upstreamId: nativeId } : {}), marker: { ...operation.marker!, resourceRevision: reserved.revision } });
@@ -263,7 +263,7 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       const { operation, fresh } = await start(actor, input.requestId, "associate", input);
       if (!fresh && operation.resourceId && operation.status === "complete") return present(await get(actor, operation.resourceId));
       try {
-        const native = await configured().library(input.knowledgeBaseId); if (!native.supported) throw new KnowledgeError(422, "Only document knowledge bases are supported");
+        const native = await configured().library(input.knowledgeBaseId); if (!native.supported) throw new KnowledgeError(422, "Only document knowledge bases are supported", "knowledge_type_unsupported");
         const entry = await assemble(actor, native.id, operation.id); await complete(operation, { resourceId: entry.id, upstreamId: native.id }); return present(entry);
       } catch (error) { await repo.updateOperation(operation.id, { status: "failed" }); throw error; }
     },
@@ -275,7 +275,7 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       try {
         if (!nativeId) {
           if (input.templateId) {
-            const template = await configured().library(input.templateId); if (!template.supported) throw new KnowledgeError(422, "Only document knowledge bases are supported");
+            const template = await configured().library(input.templateId); if (!template.supported) throw new KnowledgeError(422, "Only document knowledge bases are supported", "knowledge_type_unsupported");
             nativeId = await configured().duplicate(input.templateId);
           } else nativeId = await configured().createLibrary({ name: input.name, ...(input.description === undefined ? {} : { description: input.description }) });
           await repo.updateOperation(operation.id, { upstreamId: nativeId, status: "created" });
@@ -288,7 +288,7 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       requirePublicationPermission(actor, "knowledge.write");
       return withBinding(actor, id, async state => {
         await get(actor, id, input.revision);
-        if (state.row.maintenance || await repo.hasUnfinished(id)) throw new KnowledgeError(409, "Knowledge base is under maintenance", "maintenance");
+        if (state.row.maintenance || await repo.hasUnfinished(id)) throw new KnowledgeError(409, "Knowledge base is under maintenance", "maintenance", { reason: "LIBRARY" });
         const current = await configured().library(state.value.knowledgeBaseId);
         if ((input.name !== undefined && current.name !== input.baseline.name) || (input.description !== undefined && current.description !== input.baseline.description)) throw new KnowledgeError(409, "Native source changed; compare the current fields before saving", "source_conflict");
         const { revision: _, baseline: __, ...patch } = input;
@@ -303,12 +303,12 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       const existingUsers = new Set(entry.userIds);
       const addsAccess = (entry.organizationIds !== null && (ids === null || ids.some(value => !entry.organizationIds!.includes(value)))) ||
         userIds?.some(value => !existingUsers.has(value));
-      if (addsAccess) { const state = await local(actor, id); if (state.row.maintenance) throw new KnowledgeError(409, "Knowledge base is under maintenance"); if (!(await configured().library(state.value.knowledgeBaseId)).supported) throw new KnowledgeError(422, "Unsupported knowledge-base type"); }
+      if (addsAccess) { const state = await local(actor, id); if (state.row.maintenance) throw new KnowledgeError(409, "Knowledge base is under maintenance", "maintenance", { reason: "LIBRARY" }); if (!(await configured().library(state.value.knowledgeBaseId)).supported) throw new KnowledgeError(422, "Unsupported knowledge-base type", "knowledge_type_unsupported"); }
       return present(await store.setOrganizations(actor, id, ids, revision, userIds));
     },
     async setEnabled(actor: Actor, id: string, enabled: boolean, revision: number) {
       requirePublicationPermission(actor, "knowledge.enable");
-      if (enabled) { const state = await local(actor, id); if (state.row.maintenance) throw new KnowledgeError(409, "Knowledge base is under maintenance"); if (!(await configured().library(state.value.knowledgeBaseId)).supported) throw new KnowledgeError(422, "Unsupported knowledge-base type"); }
+      if (enabled) { const state = await local(actor, id); if (state.row.maintenance) throw new KnowledgeError(409, "Knowledge base is under maintenance", "maintenance", { reason: "LIBRARY" }); if (!(await configured().library(state.value.knowledgeBaseId)).supported) throw new KnowledgeError(422, "Unsupported knowledge-base type", "knowledge_type_unsupported"); }
       return present(await store.setEnabled(actor, id, enabled, revision));
     },
     async remove(actor: Actor, id: string, revision: number) {
@@ -339,10 +339,10 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     },
     async textDraft(actor: Actor, id: string, documentId: string) {
       const state = await local(actor, id), draft = await configured().text(documentId);
-      if (draft.document.libraryId !== state.value.knowledgeBaseId) throw new KnowledgeError(404, "Document not found");
+      if (draft.document.libraryId !== state.value.knowledgeBaseId) throw new KnowledgeError(404, "Document not found", "knowledge_document_not_found");
       return { document: draft.document.view, content: draft.content, stamp: draft.stamp };
     },
-    async search(actor: Actor, id: string, query: string) { const state = await local(actor, id); if (state.row.maintenance) throw new KnowledgeError(409, "Knowledge base is under maintenance"); return { results: await reader!.search(state.value.knowledgeBaseId, query, async () => { const current = await local(actor, id); if (current.row.maintenance) throw pending(); }) }; },
+    async search(actor: Actor, id: string, query: string) { const state = await local(actor, id); if (state.row.maintenance) throw new KnowledgeError(409, "Knowledge base is under maintenance", "maintenance", { reason: "LIBRARY" }); return { results: await reader!.search(state.value.knowledgeBaseId, query, async () => { const current = await local(actor, id); if (current.row.maintenance) throw pending(); }) }; },
     /** Mutations preserve their actual native result and block replays when a response is ambiguous. */
     async documentWrite(actor: Actor, id: string, kind: "file" | "text" | "url" | "retry" | "text-update" | "replace" | "delete", input: { requestId: string; documentId?: string; file?: File; title?: string; content?: string; url?: string; stamp?: string }) {
       return withBinding(actor, id, async state => {
@@ -360,15 +360,15 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
         throw current.status === "started" ? pending() : unknown();
       }
       const mutating = ["retry", "text-update", "replace", "delete"].includes(kind);
-      if (state.row.maintenance) { await repo.updateOperation(operation.id, { status: "rejected" }); throw new KnowledgeError(409, "Knowledge base is under maintenance", "maintenance"); }
+      if (state.row.maintenance) { await repo.updateOperation(operation.id, { status: "rejected" }); throw new KnowledgeError(409, "Knowledge base is under maintenance", "maintenance", { reason: "LIBRARY" }); }
       let beforeStamp: string | undefined;
       try {
         if (input.documentId) beforeStamp = (await ensureDocument(state.value.knowledgeBaseId, input.documentId)).stamp;
         if (kind === "text-update") {
           const draft = await configured().text(input.documentId!);
-          if (draft.document.libraryId !== state.value.knowledgeBaseId) throw new KnowledgeError(404, "Document not found");
+          if (draft.document.libraryId !== state.value.knowledgeBaseId) throw new KnowledgeError(404, "Document not found", "knowledge_document_not_found");
           if (!input.stamp || input.stamp !== draft.stamp) throw new KnowledgeError(409, "Native text changed; compare the latest original source before saving", "stale_text");
-          if (["processing", "deleting"].includes(draft.document.view.status)) throw new KnowledgeError(409, "Native text is still processing", "maintenance");
+          if (["processing", "deleting"].includes(draft.document.view.status)) throw new KnowledgeError(409, "Native text is still processing", "maintenance", { reason: "DOCUMENT_PROCESSING" });
           beforeStamp = draft.stamp;
         }
         const reserved = await store.recordExternalChange(actor, id, state.entry.revision);
@@ -380,7 +380,7 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
         const native = configured();
         if (kind === "delete") { await repo.updateOperation(operation.id, { status: "deleting" }); await native.deleteDocument(input.documentId!); await reconcileOperation({ ...operation, status: "deleting" }, true); const current = await repo.operation(operation.id); return { id: input.documentId!, processing: current?.status !== "complete" }; }
         const document = kind === "file" ? await native.upload(state.value.knowledgeBaseId, input.file!, undefined, operation.id) : kind === "replace" ? await native.upload(state.value.knowledgeBaseId, input.file!, input.file!.name, operation.id) : kind === "text" ? await native.createText(state.value.knowledgeBaseId, input.title!, input.content!, operation.id) : kind === "url" ? await native.createURL(state.value.knowledgeBaseId, input.url!, operation.id) : kind === "retry" ? await native.retry(input.documentId!) : await native.updateText(input.documentId!, input.title!, input.content!);
-        if (document.libraryId !== state.value.knowledgeBaseId) throw new KnowledgeError(502, "Knowledge engine returned a document from another library");
+        if (document.libraryId !== state.value.knowledgeBaseId) throw new KnowledgeError(502, "Knowledge engine returned a document from another library", "invalid_upstream_response");
         await repo.updateOperation(operation.id, { upstreamId: document.view.id, status: kind === "replace" ? "uploaded" : "waiting" });
         await reconcileOperation(operation, true);
         if (mutating) await clearMaintenance(id);

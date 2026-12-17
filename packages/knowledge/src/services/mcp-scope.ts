@@ -8,7 +8,7 @@ export type KnowledgeMcpTool = typeof knowledgeMcpTools[number];
 const nativeId = z.string().min(1).max(160).regex(/^[a-zA-Z0-9_-]+$/);
 const object = z.record(z.string(), z.unknown());
 const rows = z.array(object).max(100);
-const invalid = () => new KnowledgeError(403, "Knowledge request is outside this library or its source changed");
+const invalid = () => new KnowledgeError(403, "Knowledge request is outside this library or its source changed", "knowledge_scope_invalid");
 
 function safeValue(value: unknown): unknown {
   if (typeof value === "string") return safeKnowledgeText(value).replace(/\/r\/[A-Za-z0-9._-]+/g, "[资源链接已移除]");
@@ -56,7 +56,7 @@ export function createKnowledgeMcpScope(engine: KnowledgeEngine, libraryId: stri
       const args = { ...input };
       if (name === "search_knowledge") {
         if (args.knowledge_base_ids !== undefined && !z.array(z.string()).max(100).parse(args.knowledge_base_ids).every(selector)) throw invalid();
-        if (args.mode !== undefined && args.mode !== "semantic") throw new KnowledgeError(422, "Only semantic knowledge retrieval is enabled");
+        if (args.mode !== undefined && args.mode !== "semantic") throw new KnowledgeError(422, "Only semantic knowledge retrieval is enabled", "knowledge_search_unsupported");
         args.knowledge_base_ids = [libraryId]; args.mode = "semantic";
         if (args.knowledge_ids !== undefined) for (const id of z.array(nativeId).min(1).max(100).parse(args.knowledge_ids)) await document(id, true);
       } else if (name === "list_documents") {

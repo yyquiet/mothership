@@ -1,3 +1,4 @@
+import { SdkError } from "./errors";
 import { Cron } from "croner";
 import { z } from "zod";
 import { valid, satisfies } from "semver";
@@ -131,12 +132,12 @@ export function validateGroupSet(manifests: readonly Manifest[]) {
   for (const m of manifests) {
     const local = new Set(builtins);
     for (const group of m.groups ?? []) {
-      if (local.has(group.key)) throw Error("导航分组重复或使用内置标识 " + group.key);
+      if (local.has(group.key)) throw new SdkError("SDK_GROUP_DUPLICATE", "导航分组重复或使用内置标识 " + group.key);
       local.add(group.key);
       const other = shared.get(group.key);
       for (const field of ["title", "order", "icon"] as const) {
         if (other && other.group[field] !== group[field])
-          throw Error(
+          throw new SdkError("SDK_GROUP_CONFLICT",
             `导航分组 ${group.key} 的 ${field} 冲突（${other.owner} = ${other.group[field] ?? "未指定"}，${m.key} = ${group[field] ?? "未指定"}）`,
           );
       }
@@ -144,15 +145,15 @@ export function validateGroupSet(manifests: readonly Manifest[]) {
     }
     const bound = new Set<string>();
     for (const entry of [...m.pages, ...m.resources]) {
-      if (entry.group != null && !local.has(entry.group)) throw Error("导航分组未声明 " + entry.group);
+      if (entry.group != null && !local.has(entry.group)) throw new SdkError("SDK_GROUP_MISSING", "导航分组未声明 " + entry.group);
       if ("area" in entry && entry.area === "work" && entry.group && builtins.includes(entry.group))
-        throw Error("导航工作区不能使用管理区内置分组 " + entry.group);
+        throw new SdkError("SDK_GROUP_SCOPE", "导航工作区不能使用管理区内置分组 " + entry.group);
     }
     for (const { pageKey } of m.resources) {
       if (!pageKey) continue;
       const page = m.pages.find((p) => p.key === pageKey);
-      if (bound.has(pageKey) || !page) throw Error("导航资源页面未声明或被重复绑定 " + pageKey);
-      if (page.area === "work" || (page.access ?? "platform") !== "platform") throw Error("导航资源页面必须使用管理区平台权限");
+      if (bound.has(pageKey) || !page) throw new SdkError("SDK_PAGE_BINDING", "导航资源页面未声明或被重复绑定 " + pageKey);
+      if (page.area === "work" || (page.access ?? "platform") !== "platform") throw new SdkError("SDK_PAGE_SCOPE", "导航资源页面必须使用管理区平台权限");
       bound.add(pageKey);
     }
   }
@@ -171,25 +172,25 @@ export function validateManifest(input: unknown, server?: string, web?: string):
     m.operations.some((op) => op.method === "POST" || op.access !== undefined) ||
     m.requires.some((point) => point === "models" || point === "storage" || point === "groups" || slotPoints.some(at => at !== legacySlot && at === point));
   if (!satisfies(sdkVersion, m.sdk) && (usesEntryPoints || usesNavigation || !satisfies("1.0.0", m.sdk)))
-    throw Error(`SDK ` + m.sdk + " 与当前 " + sdkVersion + " 不兼容");
-  for (const point of m.requires) if (!points.some((p) => p === point)) throw Error("缺少扩展点 " + point);
-  if (m.requires.includes("schedules") !== !!m.schedules) throw Error("schedules 能力与任务声明必须同时提供");
+    throw new SdkError("SDK_VERSION_INCOMPATIBLE", `SDK ` + m.sdk + " 与当前 " + sdkVersion + " 不兼容");
+  for (const point of m.requires) if (!points.some((p) => p === point)) throw new SdkError("SDK_POINT_MISSING", "缺少扩展点 " + point);
+  if (m.requires.includes("schedules") !== !!m.schedules) throw new SdkError("SDK_SCHEDULE_REQUIRED", "schedules 能力与任务声明必须同时提供");
   if (m.requires.includes("models") && !m.schedules && !m.operations.some(op => op.method === "POST"))
-    throw Error("models 需要声明 POST 操作或定时任务");
-  if (m.requires.includes("storage") && !m.schedules && !m.operations.length) throw Error("storage 需要声明服务端操作或定时任务");
-  if (m.operations.some(op => op.stream && op.method !== "POST")) throw Error("流式操作仅支持 POST");
+    throw new SdkError("SDK_MODELS_REQUIRED", "models 需要声明 POST 操作或定时任务");
+  if (m.requires.includes("storage") && !m.schedules && !m.operations.length) throw new SdkError("SDK_STORAGE_REQUIRED", "storage 需要声明服务端操作或定时任务");
+  if (m.operations.some(op => op.stream && op.method !== "POST")) throw new SdkError("SDK_STREAM_METHOD", "流式操作仅支持 POST");
   for (const group of [m.pages, m.slots, m.operations, m.resources, m.schedules ?? []]) {
-    if (new Set(group.map((item) => item.key)).size !== group.length) throw Error("声明键重复");
+    if (new Set(group.map((item) => item.key)).size !== group.length) throw new SdkError("SDK_DUPLICATE_KEY", "声明键重复");
   }
-  if (m.knowledgePolicy && !m.directory) throw Error("策略缺少目录来源");
-  if (m.operations.some((o) => o.method === "GET" && Object.keys(o.input).length)) throw Error("GET 不接受输入");
+  if (m.knowledgePolicy && !m.directory) throw new SdkError("SDK_DIRECTORY_REQUIRED", "策略缺少目录来源");
+  if (m.operations.some((o) => o.method === "GET" && Object.keys(o.input).length)) throw new SdkError("SDK_GET_INPUT", "GET 不接受输入");
   if (m.operations.some((op) => op.method === "PUT" && (op.access ?? "platform") !== "platform"))
-    throw Error("PUT 配置操作仅支持平台权限，普通业务输入请用 POST");
+    throw new SdkError("SDK_PUT_ACCESS", "PUT 配置操作仅支持平台权限，普通业务输入请用 POST");
   if (
     !!(m.operations.length || m.resources.length || m.schedules) !== !!server ||
     !!(m.pages.length || m.slots.length) !== !!web ||
     !(server || web || m.appearance || m.directory)
   )
-    throw Error("清单与入口文件不匹配");
+    throw new SdkError("SDK_ENTRY_MISMATCH", "清单与入口文件不匹配");
   return m;
 }

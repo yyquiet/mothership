@@ -21,7 +21,7 @@ export function basicPatch(entry: KnowledgeEntry, values: BasicValues, revision 
 
 /** Explains why an upstream library cannot be selected for this operation. */
 export function sourceUnavailableReason(source: KnowledgeSource, mode: "associate" | "create") {
-  if (!source.supported) return source.unsupportedReason ?? translate("knowledge.unsupportedType", { type: source.type });
+  if (!source.supported) return translate("knowledge.unsupportedType", { type: source.type });
   if (mode === "associate" && source.linkedResourceId) return translate("knowledge.linked");
 }
 
@@ -68,7 +68,7 @@ export function byteSize(size?: number) {
 /** States the actual read/write boundary rather than pretending an unreachable library is empty. */
 export function upstreamProblem(entry: KnowledgeEntry) {
   if (entry.upstreamStatus === "missing") return translate("knowledge.upstreamLibraryMissingYouCanUnlink");
-  if (entry.upstreamStatus === "unavailable") return entry.upstreamMessage ?? translate("knowledge.weknoraUnavailableCannotReadCountsOr");
+  if (entry.upstreamStatus === "unavailable") return translate("knowledge.weknoraUnavailableCannotReadCountsOr");
 }
 
 /** Keeps empty filters out of both the document query key and its request. */

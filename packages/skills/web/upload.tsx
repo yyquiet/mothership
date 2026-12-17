@@ -1,5 +1,5 @@
-import { defaultText, errorMessage, translate, type MessageKey, useIssue, useT } from "@mothership/ui/i18n";
-import { WorkDrawer } from "@mothership/ui";
+import { translate, type MessageKey, useIssue, useT } from "@mothership/ui/i18n";
+import { FailureText, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Checkbox, Collapse, Empty, Space, Table, Tag, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { useRef, useState, type DragEvent } from "react";
@@ -19,8 +19,8 @@ type Props = {
 };
 
 type Package = SkillInspection["packages"][number];
-type InspectionRow = { key: string; name: string } & ({ item: Package } | { error: string });
-type ResultRow = { name: string; result: SkillImportResult };
+type InspectionRow = { key: string; name: string } & ({ item: Package } | SkillInspection["failures"][number]);
+type ResultRow = { name: string; requestId?: string; result: SkillImportResult };
 
 function Diff({ diff }: { diff: Package["diff"] }) {
   const t = useT();
@@ -58,9 +58,9 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
       data.append("paths", JSON.stringify(files.map(({ path }) => path)));
       for (const { file } of files) data.append("files", file);
       const query = target ? "?" + new URLSearchParams({ target: target.id }) : "";
-      return api<SkillInspection>(path + "/inspect" + query, "POST", data);
+      return api.receipt<SkillInspection>(path + "/inspect" + query, "POST", data);
     },
-    onSuccess: (record, { names }) => {
+    onSuccess: ({ data: record }, { names }) => {
       const packages = record.packages.filter(({ name }) => !names || names.includes(name));
       if (names) setResults((previous) => previous.map((row) => {
         const item = packages.find(({ name }) => name === row.name);
@@ -76,14 +76,14 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
   });
   const save = useMutation({
     mutationFn: ({ uploadId, ids }: { uploadId: string; ids: string[] }) =>
-      api<{ results: SkillImportResult[] }>(`${path}/import`, "POST", { uploadId, selections: ids.map((id) => ({ id })) }),
-    onSuccess: async ({ results: response }) => {
+      api.receipt<{ results: SkillImportResult[] }>(`${path}/import`, "POST", { uploadId, selections: ids.map((id) => ({ id })) }),
+    onSuccess: async ({ data: { results: response }, requestId }) => {
       const found = new Map(preview?.packages.map(({ id, name }) => [id, name]));
       setResults((previous) => {
         const merged = new Map(previous.map((row) => [row.name, row]));
         for (const result of response) {
           const name = found.get(result.id);
-          if (name) merged.set(name, { name, result });
+          if (name) merged.set(name, { name, result, requestId });
         }
         return [...merged.values()];
       });
@@ -97,10 +97,13 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
   const firstDraft = results.find(({ result }) => result.status === "created" || result.status === "updated");
   const mustReinspect = save.isError || failed.some(({ result }) => result.status === "failed" && result.reinspectionRequired);
   const canInspect = source.length > 0;
-  const error = readError ?? errorMessage(inspect.error) ?? errorMessage(save.error);
+  const failure = inspect.error ?? save.error;
+  const error = readError ?? (failure && <FailureText failure={failure}/>);
+  const batchSuggested = inspect.error && "code" in inspect.error &&
+    (inspect.error.code === "SKILL_OVERRIDE_INVALID_LAYOUT" || inspect.error.code === "SKILL_OVERRIDE_NAME_MISMATCH");
   const rows: InspectionRow[] = [
     ...(preview?.packages.map((item) => ({ key: item.id, name: item.name, item })) ?? []),
-    ...(preview?.failures.map(({ name, error }, index) => ({ key: `invalid:${index}`, name, error })) ?? []),
+    ...(preview?.failures.map((failure, index) => ({ key: `invalid:${index}`, ...failure })) ?? []),
   ];
 
   function choose(files: SkillUploadFile[], message?: MessageKey) {
@@ -174,13 +177,13 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
       {!preview && !showResults && <Collapse ghost items={[{ key: "limits", label: t("skills.viewUploadFormatsAndLimits"), children: <Typography.Text type="secondary">
         {t("skills.upTo50SkillsAnd200")}
       </Typography.Text> }]}/>}
-      {error && <Alert type="error" showIcon title={error} action={target && inspect.error?.message.includes(defaultText("skills.bulkUpload")) ? <Button size="small" onClick={onUseBatch}>{t("skills.goToBulkUpload")}</Button> : undefined}/>}
+      {error && <Alert type="error" showIcon title={error} action={target && batchSuggested ? <Button size="small" onClick={onUseBatch}>{t("skills.goToBulkUpload")}</Button> : undefined}/>}
       {showResults && <>
         <div className="skill-section-heading"><Typography.Title level={5}>{t("skills.importResults")}</Typography.Title><Typography.Text type="secondary">{successful.length} {t("skills.succeeded")} {failed.length} {t("common.failed2")}</Typography.Text></div>
         <Table<ResultRow> rowKey="name" size="small" pagination={false} dataSource={results} scroll={{ x: 550 }} columns={[
           { title: t("skills.skillKey"), dataIndex: "name", width: 165 },
           { title: t("skills.result"), width: 130, render: (_, { result }) => <Tag color={result.status === "failed" ? "error" : result.status === "unchanged" ? "default" : "success"}>{resultsText[result.status]}</Tag> },
-          { title: t("common.notes"), render: (_, { result }) => result.status === "failed" ? <span className="skill-break">{result.error}{result.reinspectionRequired && t("skills.reviewTheNewDiffAfterRechecking")}</span> :
+          { title: t("common.notes"), render: (_, { result, requestId }) => result.status === "failed" ? <div className="skill-break"><FailureText failure={{ code: result.code, message: result.error, details: result.details, requestId }}/>{result.reinspectionRequired && t("skills.reviewTheNewDiffAfterRechecking")}</div> :
             <span>{result.status === "created" ? t("skills.newResourcesStartUnpublishedWithNo") : result.status === "updated" ? t("skills.currentReleaseAndGrantsRetained") : t("skills.noNewDraftsWritten")} <Button type="link" size="small" onClick={() => openResult(result)}>{result.status === "unchanged" ? t("skills.viewResource") : t("common.viewDraft")}</Button></span> },
         ]}/>
       </>}
@@ -206,7 +209,7 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
               {!row.item.unchanged && <Collapse className="skill-diff-panel" ghost items={[{ key: row.key,
                 label: t("skills.addedModifiedDeleted", { value: row.item.diff.added.length, value2: row.item.diff.changed.length, value3: row.item.diff.removed.length }), children: <Diff diff={row.item.diff}/> }]}
                 defaultActiveKey={rows.length === 1 && !!row.item.existing ? [row.key] : []}/>}
-            </> : <><Tag color="error">{t("skills.validationFailed")}</Tag><div className="skill-break">{row.error}</div><small className="ms-cell-note">{t("skills.fixTheSourceFilesAndUpload")}</small></> },
+            </> : <><Tag color="error">{t("skills.validationFailed")}</Tag><div className="skill-break"><FailureText failure={{ code: row.code, message: row.error, details: row.details, requestId: inspect.data?.requestId }}/></div><small className="ms-cell-note">{t("skills.fixTheSourceFilesAndUpload")}</small></> },
           ]}/>
         {save.isError && <Button disabled={busy} onClick={() => inspect.mutate({ files: source, names: retryNames })}>{t("skills.recheckChanges")}</Button>}
       </>}

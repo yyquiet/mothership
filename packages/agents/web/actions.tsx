@@ -1,5 +1,5 @@
 import { errorMessage, translate, useT } from "@mothership/ui/i18n";
-import { usePermissions } from "@mothership/ui";
+import { FailureText, usePermissions } from "@mothership/ui";
 import { Alert, Button, Input, Modal, Space, Spin, Tag, Typography, theme } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -40,7 +40,7 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
   const [notes, setNotes] = useState(initialNotes ?? "");
   const check = useQuery({
     queryKey: [path, entry.id, "publish-check", entry.revision], enabled: publishing, staleTime: 0,
-    queryFn: () => api<{ issues: string[]; dependencyWarnings?: string[] }>(base + "/publish-check"),
+    queryFn: () => api<{ issues: string[]; issueCodes?: string[]; dependencyWarnings?: string[] }>(base + "/publish-check"),
   });
   const mutation = useMutation({
     mutationFn: async () => {
@@ -90,7 +90,7 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
         {check.error && <Alert type="error" showIcon title={errorMessage(check.error)}
           action={<Button size="small" onClick={() => void check.refetch()}>{t("agents.retryCheck")}</Button>}/>}
         {publishIssues.length > 0 && <Alert type="warning" showIcon title={t("agents.publicationCheckFailed")} description={<>
-          <ul className="agent-change-list">{publishIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul>
+          <ul className="agent-change-list">{publishIssues.map((issue, index) => <li key={issue}><FailureText failure={{ message: issue, code: check.data?.issueCodes?.[index] }}/></li>)}</ul>
           <div>{t("agents.draftSavedReturnToEditingAt")}</div>
         </>}/>}
         <PublicationSummary api={api} organizationIds={entry.organizationIds} userIds={entry.userIds} enabled={entry.enabled}

@@ -18,8 +18,8 @@ export interface WorkspaceInput {
 type Operation = NonNullable<Workspace["operation"]>;
 const invalidStorage = "工作台持久化配置不完整，请检查数据节点配置。";
 const withdrawnImage = "此镜像已从可信目录撤下，请管理员选择可用镜像后再启动。";
-const conflict = (message: string): never => {
-  throw new WorkspaceError(409, message);
+const conflict = (message: string, code: NonNullable<WorkspaceError["code"]>): never => {
+  throw new WorkspaceError(409, message, code);
 };
 const safeError = (error: unknown) =>
   error instanceof WorkspaceError ? error.message : "运行服务未确认操作结果，可重试。";
@@ -54,9 +54,9 @@ function publicPending(w: Workspace) {
 
 const pinnedStorage = (w: Workspace) => !!(w.persistent && w.poolId && w.nodeId && w.nodeRoot && w.nodeTarget);
 /** These state flags describe a new admin command; route authorization and remote validation still apply. */
-function actions(w: Workspace, memberActive: boolean) {
+function actions(w: Workspace, memberActive: boolean, images: readonly string[]) {
   const failedLaunch = !!w.error && !w.instanceId && (w.operation === "start" || w.operation === "restart");
-  const withdrawnReplacement = w.state === "ready" && w.operation === "restart" && w.error === withdrawnImage;
+  const withdrawnReplacement = w.state === "ready" && w.operation === "restart" && !!w.error && !images.includes(desired(w).image);
   return {
     edit: pinnedStorage(w) && memberActive && !w.createPending && (!w.operation || failedLaunch || withdrawnReplacement),
     remove: pinnedStorage(w) && !w.createPending && (!w.operation || (!!w.error && w.operation !== "delete")),
@@ -72,11 +72,11 @@ export function createWorkspaceService(
 ) {
   const { identity, cluster } = deps;
   function requireRuntime() {
-    if (deps.runtimeAvailable === false) conflict("平台未配置云端工作台运行包，请联系管理员。");
+    if (deps.runtimeAvailable === false) conflict("平台未配置云端工作台运行包，请联系管理员。", "SANDBOX_RUNTIME_MISSING");
   }
   function trustImage(w: Workspace) {
     requireRuntime();
-    if (!runtime.images.includes(desired(w).image)) conflict(withdrawnImage);
+    if (!runtime.images.includes(desired(w).image)) conflict(withdrawnImage, "SANDBOX_IMAGE_WITHDRAWN");
   }
   /** Keep proof across remote success and a lost local commit; the conditional DELETE can be replayed. */
   async function forgetReleased(w: Workspace) {
@@ -86,25 +86,25 @@ export function createWorkspaceService(
   }
   async function recordRelease(w: Workspace, a: Allocation) {
     if (!pinnedStorage(w) || !w.instanceId || !w.providerId || w.providerId !== a.providerId || w.nodeId !== a.nodeId || w.poolId !== a.poolId)
-      return conflict("释放回执与原实例不一致，需要运维核实。");
+      return conflict("释放回执与原实例不一致，需要运维核实。", "SANDBOX_RELEASE_MISMATCH");
     const cutoff = a.expiresAt && (!w.nativeExpiresAt || a.expiresAt < w.nativeExpiresAt) ? a.expiresAt : w.nativeExpiresAt;
     return repo.update(w, { releasedHistory: { instanceId: w.instanceId, nodeId: a.nodeId, poolId: a.poolId, providerId: w.providerId },
       state: "stopped", instanceId: null, providerId: null, nativeExpiresAt: cutoff });
   }
   async function current(id: string, org: string) {
     const w = await repo.read(id, org);
-    if (!w) throw new WorkspaceError(404, "工作台不存在。");
+    if (!w) throw new WorkspaceError(404, "工作台不存在。", "SANDBOX_WORKSPACE_MISSING");
     return w;
   }
   async function authorized(actor: Actor, org: string, id: string, action = "workspace.read") {
     const organization = await identity.requireOrg(actor, org, can(actor, action) ? action : undefined);
-    if (!organization.active) conflict("组织已停用。");
+    if (!organization.active) conflict("组织已停用。", "SANDBOX_ORGANIZATION_DISABLED");
     const row = await current(id, org);
     const member = await identity.membership(org, actor.userId);
     const context = { organizationId: org, memberId: member?.id, ownerMemberId: row.memberId };
     if (!can(actor, action, context) && !can(member, action, context)) {
-      if (member?.id !== row.memberId) throw new WorkspaceError(404, "工作台不存在。");
-      throw new WorkspaceError(403, "无权执行此工作台操作。");
+      if (member?.id !== row.memberId) throw new WorkspaceError(404, "工作台不存在。", "SANDBOX_WORKSPACE_MISSING");
+      throw new WorkspaceError(403, "无权执行此工作台操作。", "SANDBOX_ACCESS_DENIED");
     }
     return row;
   }
@@ -144,12 +144,16 @@ export function createWorkspaceService(
       operation,
       pendingConfig: publicPending(w),
       error,
+      // Older rows carry only safe text. Infer guidance only from current structured state.
+      ...(error ? { errorCode: !pinnedStorage(w) ? "SANDBOX_STORAGE_INVALID" :
+        (operation === "start" || operation === "restart") && !runtime.images.includes(desired(w).image)
+          ? "SANDBOX_IMAGE_WITHDRAWN" : "SANDBOX_OPERATION_FAILED" } : {}),
       member,
-      actions: organizationActive ? actions(w, !!member?.active && !member.removedAt) : { edit: false, remove: false },
+      actions: organizationActive ? actions(w, !!member?.active && !member.removedAt, runtime.images) : { edit: false, remove: false },
     };
   }
   async function configuration(input: WorkspaceInput, previous?: Workspace) {
-    if (previous && input.poolId !== undefined) throw new WorkspaceError(400, "工作台资源池不可修改。");
+    if (previous && input.poolId !== undefined) throw new WorkspaceError(400, "工作台资源池不可修改。", "SANDBOX_POOL_FIXED");
     const pool = await runtime.getPool(previous?.poolId ?? input.poolId ?? runtime.defaultPoolId);
     const base = previous && desired(previous);
     const image = input.image ?? base?.image ?? deps.image;
@@ -172,13 +176,13 @@ export function createWorkspaceService(
       diskGb > 2147483647 ||
       (previous && diskGb < previous.diskGb)
     )
-      throw new WorkspaceError(400, "镜像或资源配置无效，存储仅可扩容。");
+      throw new WorkspaceError(400, "镜像或资源配置无效，存储仅可扩容。", "SANDBOX_CONFIG_INVALID");
     if (
       !Number.isFinite(expiresAt.getTime()) ||
       lease(expiresAt) < 60 ||
       lease(expiresAt) > (pool.maxLeaseSeconds ?? 94608000)
     )
-      throw new WorkspaceError(400, "到期时间需在资源池允许的租期内，至少保留 60 秒。");
+      throw new WorkspaceError(400, "到期时间需在资源池允许的租期内，至少保留 60 秒。", "SANDBOX_LEASE_INVALID");
     const resources = { cpu, memoryMb, diskGb };
     const pinned =
       previous && previous.state !== "ready"
@@ -187,7 +191,7 @@ export function createWorkspaceService(
     return { poolId: pool.id, image, cpu, memoryMb, diskGb, expiresAt, ...pinned };
   }
   function protect(w: Workspace) {
-    if (!pinnedStorage(w)) conflict(invalidStorage);
+    if (!pinnedStorage(w)) conflict(invalidStorage, "SANDBOX_STORAGE_INVALID");
   }
   const liveTarget = (row: Workspace) => {
     const until = expiry(row);
@@ -213,10 +217,10 @@ export function createWorkspaceService(
     if (!w.nodeId || !w.instanceId || w.createPending || !["ready", "stopped"].includes(w.state)) return w;
     const a = await cluster.get(w.instanceId);
     if (a?.state === "released") return recordRelease(w, a);
-    if (w.state === "stopped") return conflict("历史实例未获匹配的释放回执，请运维核实。");
+    if (w.state === "stopped") return conflict("历史实例未获匹配的释放回执，请运维核实。", "SANDBOX_RELEASE_MISSING");
     if (!a) return w;
     if (a.nodeId !== w.nodeId || a.poolId !== w.poolId || (a.state === "active" && a.providerId !== w.providerId))
-      conflict("实例与原节点不一致，需要运维核实。");
+      conflict("实例与原节点不一致，需要运维核实。", "SANDBOX_NODE_MISMATCH");
     if (a.state === "expired")
       return repo.update(w, {
         state: "expired",
@@ -251,11 +255,11 @@ export function createWorkspaceService(
 
   const active = (w: Workspace) => identity.activeMember(w.organizationId, w.memberId);
   async function resolveCreate(w: Workspace, allocation: Allocation | null) {
-    if (!allocation) conflict("尚未查到原创建请求，已保留原实例标识和节点，请重试对账。");
+    if (!allocation) conflict("尚未查到原创建请求，已保留原实例标识和节点，请重试对账。", "SANDBOX_ALLOCATION_UNCONFIRMED");
     const a = allocation!;
-    if (a.nodeId !== w.nodeId || a.poolId !== w.poolId) conflict("实例与原节点不一致，需要运维核实。");
+    if (a.nodeId !== w.nodeId || a.poolId !== w.poolId) conflict("实例与原节点不一致，需要运维核实。", "SANDBOX_NODE_MISMATCH");
     if (a.state === "uncertain" || a.state === "creating" || a.state === "releasing") return w;
-    if (a.state === "active" && (!a.providerId || !a.expiresAt)) conflict("实例信息不完整，等待对账。");
+    if (a.state === "active" && (!a.providerId || !a.expiresAt)) conflict("实例信息不完整，等待对账。", "SANDBOX_ALLOCATION_INCOMPLETE");
     const launching = w.operation === "start" || w.operation === "restart";
     const deadline = new Date(Math.min(a.expiresAt?.getTime() ?? Infinity, launchDeadline(w)?.getTime() ?? Infinity));
     if (a.state === "expired" || (a.state === "active" && deadline <= new Date()))
@@ -353,7 +357,7 @@ export function createWorkspaceService(
         if (w.operation === "restart" && w.state === "ready") {
           trustImage(w);
           const config = desired(w);
-          if (!launchDeadline(w) || lease(launchDeadline(w)!) < 60) conflict("请先延长工作台租期。");
+          if (!launchDeadline(w) || lease(launchDeadline(w)!) < 60) conflict("请先延长工作台租期。", "SANDBOX_RENEW_REQUIRED");
           await runtime.select(await runtime.getPool(w.poolId!), config, w);
         }
         if (!(await cluster.remove(w.instanceId))) return w;
@@ -377,11 +381,11 @@ export function createWorkspaceService(
           error: null,
         });
       }
-      if (!(await active(w))) conflict("成员或组织已停用。");
+      if (!(await active(w))) conflict("成员或组织已停用。", "SANDBOX_MEMBERSHIP_INACTIVE");
       trustImage(w);
       const config = desired(w);
       const end = launchDeadline(w);
-      if (!end || lease(end) < 60) conflict("租期已结束或不足 60 秒，请延长到期时间。");
+      if (!end || lease(end) < 60) conflict("租期已结束或不足 60 秒，请延长到期时间。", "SANDBOX_LEASE_SHORT");
       const pool = await runtime.getPool(w.poolId!);
       await runtime.select(pool, config, w);
       const instanceId = crypto.randomUUID();
@@ -409,18 +413,18 @@ export function createWorkspaceService(
       if (op === "start" || op === "restart") w = await observeExpiry(w);
       if (op === "retry") return w.operation ? advance(await repo.update(w, { error: null })) : w;
       if (op === "delete" && w.operation !== "delete") {
-        if (!actions(w, false).remove) conflict("请先对账当前操作。");
+        if (!actions(w, false, runtime.images).remove) conflict("请先对账当前操作。", "SANDBOX_RECONCILE_REQUIRED");
         return advance(await repo.update(w, { operation: "delete", error: null }));
       }
-      if (w.operation && w.operation !== op) conflict("已有操作正在处理。");
+      if (w.operation && w.operation !== op) conflict("已有操作正在处理。", "SANDBOX_OPERATION_ACTIVE");
       if (w.operation) return advance(w);
       if (
         (op === "restart" || op === "start") &&
         (!(await active(w)) || expired(w) || !expiry(w) || lease(expiry(w)!) < 60)
       )
-        conflict("成员已停用或租期已结束。");
+        conflict("成员已停用或租期已结束。", "SANDBOX_LAUNCH_BLOCKED");
       if (op === "start" && w.state === "ready" && !w.retained) return w;
-      if (op === "restart" && w.state !== "ready") conflict("只有运行中的工作台可以重启。");
+      if (op === "restart" && w.state !== "ready") conflict("只有运行中的工作台可以重启。", "SANDBOX_RESTART_BLOCKED");
       if (op === "start" || op === "restart") {
         trustImage(w);
         const p = await runtime.getPool(w.poolId!);
@@ -441,13 +445,13 @@ export function createWorkspaceService(
       return exclusive(async () => {
         await identity.requireOrg(actor, org, "workspace.assign");
         if (input.startNow) await identity.requireOrg(actor, org, "workspace.start");
-        if (!(await identity.activeMember(org, memberId))) throw new WorkspaceError(404, "有效成员不存在。");
+        if (!(await identity.activeMember(org, memberId))) throw new WorkspaceError(404, "有效成员不存在。", "SANDBOX_MEMBER_MISSING");
         const old = await repo.byMember(org, memberId);
         if (old) {
-          if (old.operation === "delete") conflict("旧工作台仍在清理。");
+          if (old.operation === "delete") conflict("旧工作台仍在清理。", "SANDBOX_CLEANUP_ACTIVE");
           return old;
         }
-        if (!deps.persistent) conflict("部署尚未验证持久化挂载。");
+        if (!deps.persistent) conflict("部署尚未验证持久化挂载。", "SANDBOX_MOUNT_UNVERIFIED");
         requireRuntime();
         const config = await configuration(input);
         const w = await identity.withActiveAssignee(actor, org, memberId, (tx) =>
@@ -467,11 +471,11 @@ export function createWorkspaceService(
         let w = await authorized(actor, org, id, "workspace.update");
         protect(w);
         w = await observeExpiry(w);
-        if (!actions(w, !!(await active(w))).edit) conflict("当前成员或工作台状态不允许修改配置。");
+        if (!actions(w, !!(await active(w)), runtime.images).edit) conflict("当前成员或工作台状态不允许修改配置。", "SANDBOX_EDIT_BLOCKED");
         if (w.state === "ready") await identity.requireOrg(actor, org, "workspace.restart");
         const renewLease = input.expiresAt !== undefined || !!w.pendingConfig?.renewLease;
         if (expired(w) && (!renewLease || (input.expiresAt !== undefined && new Date(input.expiresAt) <= new Date())))
-          conflict("工作台已到期，请指定新的到期时间。");
+          conflict("工作台已到期，请指定新的到期时间。", "SANDBOX_EXPIRED");
         if (w.state === "ready") requireRuntime();
         const config = await configuration(input, w);
         const row =

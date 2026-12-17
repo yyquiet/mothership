@@ -1,3 +1,8 @@
+export { projectErrorParams, parameterFields, parameterReasons, type FailureParams } from "./error-params";
+
+/** Normalized codes must also be readable by independently released clients. */
+export const wireCodePattern = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
+
 /** One-based, filtered page coordinates; total counts items across all pages. */
 export interface Pagination {
   page: number;
@@ -58,7 +63,7 @@ export function checkErrorCodes(groups: Record<string, readonly string[]>) {
   for (const [owner, reasons] of Object.entries({ ...groups, common })) {
     for (const reason of reasons) {
       const code = wireCode(reason);
-      if (!/^[A-Z][A-Z0-9_]*$/.test(code)) throw new Error(`Invalid API code: ${reason}`);
+      if (!wireCodePattern.test(code)) throw new Error(`Invalid API code: ${reason}`);
       if (owners.has(code)) throw new Error(`Duplicate API code ${code}: ${owners.get(code)}, ${owner}`);
       owners.set(code, owner);
     }

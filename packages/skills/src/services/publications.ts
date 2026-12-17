@@ -6,7 +6,7 @@ import { materializeLegacySkill, verifySkillArtifact } from "./packages";
 /** Checks the candidate package against both disk and the currently published definition. */
 export function checkSkillPublication(artifacts: SkillArtifacts, definition: SkillManifest, key: string, current?: SkillDefinition) {
   if (current && isSkillManifest(current) && current.digest === definition.digest)
-    throw new PublicationError(409, "草稿与当前版本相同");
+    throw new PublicationError(409, "草稿与当前版本相同", "SKILL_DRAFT_UNCHANGED");
   return verifySkillArtifact(artifacts, definition, key);
 }
 

@@ -18,3 +18,4 @@ export function createAgentsModule(deps: SystemPublicationDependencies & AgentRe
   const plugin = new Elysia({ name: "mothership.agents" }).use(publication).use(createAgentCheckRoutes(deps, path, store, rules));
   return { plugin, publishedVersion: store.publishedVersion, publishedForGrant: createAgentGrantReader(store, rules), ...createAgentRuntime(deps, store), ...createAgentImpact(deps, store) };
 }
+export { agentErrorCodes } from "./errors";

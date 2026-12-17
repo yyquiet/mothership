@@ -1,10 +1,19 @@
-import { httpErrors } from "./contracts";
+import { httpErrors, wireCodePattern } from "./contracts";
 import { classify, isCreation, isDocumentWrite } from "./routes";
 
 const requestId = { type: "string", format: "uuid" };
 const error = { type: "object", required: ["error", "requestId"], properties: {
   requestId, error: { type: "object", required: ["code", "message"], properties: {
-    code: { type: "string", pattern: "^[A-Z][A-Z0-9_]*$" }, message: { type: "string" }, details: { type: "object" }
+    code: { type: "string", pattern: wireCodePattern.source }, message: { type: "string" }, details: {
+      type: "object", properties: { params: {
+        type: "object", description: "Public interpolation values allowed by the business code.",
+        additionalProperties: false, properties: {
+          ...Object.fromEntries(["limit", "maxBytes", "maxFiles", "timeoutSeconds", "count", "upstreamStatus"]
+            .map(name => [name, { type: "integer", minimum: name === "count" ? 0 : 1 }])),
+          reason: { type: "string", pattern: wireCodePattern.source },
+        },
+      } },
+    }
   } }
 } };
 const pagination = { type: "object", required: ["page", "pageSize", "total"], properties: {

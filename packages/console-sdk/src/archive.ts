@@ -1,3 +1,4 @@
+import { SdkError } from "./errors";
 import { strToU8, zipSync, unzipSync } from "fflate";
 import { validateManifest, type Manifest } from "./manifest";
 
@@ -18,19 +19,19 @@ function encode(m: Manifest, server?: string, web?: string) {
   ] as const) {
     if (!code) continue;
     const result = new Bun.Transpiler({ loader: "js" }).scan(code);
-    if (result.imports.length || /\brequire\s*\(/.test(code)) throw Error("入口必须为独立模块 " + name);
+    if (result.imports.length || /\brequire\s*\(/.test(code)) throw new SdkError("SDK_ENTRY_IMPORT", "入口必须为独立模块 " + name);
     const entry = name === "server.mjs" ? "activate" : "register";
-    if (!result.exports.includes(entry)) throw Error(name + " 缺少导出 " + entry);
+    if (!result.exports.includes(entry)) throw new SdkError("SDK_ENTRY_EXPORT", name + " 缺少导出 " + entry);
     files[name] = strToU8(code);
   }
   const bytes = zipSync(files, { level: 0, mtime: new Date(2000, 0, 1) });
-  if (bytes.length > maxBytes) throw Error(sizeError);
+  if (bytes.length > maxBytes) throw new SdkError("SDK_ARCHIVE_LIMIT", sizeError);
   return bytes;
 }
 
 /** Require byte-for-byte canonical layout including local headers, CRCs, attributes and paths. */
 export function unpack(bytes: Uint8Array) {
-  if (bytes.length > maxBytes) throw Error(sizeError);
+  if (bytes.length > maxBytes) throw new SdkError("SDK_ARCHIVE_LIMIT", sizeError);
   let size = 0;
   const seen = new Set<string>();
   const files = unzipSync(bytes, {
@@ -42,7 +43,7 @@ export function unpack(bytes: Uint8Array) {
         seen.has(entry.name) ||
         !["manifest.json", "server.mjs", "web.mjs"].includes(entry.name)
       )
-        throw Error("无效 ZIP 条目");
+        throw new SdkError("SDK_ARCHIVE_ENTRY", "无效 ZIP 条目");
       seen.add(entry.name);
       return true;
     },
@@ -51,6 +52,6 @@ export function unpack(bytes: Uint8Array) {
   const server = decode("server.mjs"),
     web = decode("web.mjs");
   const manifest = validateManifest(JSON.parse(decode("manifest.json")), server, web);
-  if (!Buffer.from(bytes).equals(encode(manifest, server, web))) throw Error("请使用 SDK 重新打包");
+  if (!Buffer.from(bytes).equals(encode(manifest, server, web))) throw new SdkError("SDK_ARCHIVE_FORMAT", "请使用 SDK 重新打包");
   return { manifest, server, web };
 }

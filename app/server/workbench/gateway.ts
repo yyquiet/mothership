@@ -53,7 +53,12 @@ function viewerResponse(response: Response) {
   return new Response(response.body, { status: response.status, headers });
 }
 
-const viewerError = (status: number, error: string) => viewerResponse(Response.json({ error }, { status }));
+const viewerCodes: Partial<Record<number, string>> = {
+  401: "ACCESS_REVOKED", 403: "INVALID_ORIGIN", 404: "WORKBENCH_MISSING", 405: "METHOD_NOT_ALLOWED",
+  409: "BUSY", 503: "WORKBENCH_LOOKUP_FAILED", 504: "GATEWAY_TIMEOUT",
+};
+const viewerError = (status: number, error: string) =>
+  viewerResponse(Response.json({ error, code: viewerCodes[status] }, { status }));
 
 /** Creates the authenticated browser handoff and a separately hosted DSH gateway. */
 export function createWorkbench(options: {
@@ -96,7 +101,7 @@ export function createWorkbench(options: {
     const status = direct?.operation(binding, login, id, cancel);
     const headers = { "Cache-Control": "no-store" };
     return status ? Response.json({ status }, { headers })
-      : Response.json({ code: "NOT_FOUND", error: "本机打开请求已失效" }, { status: 404, headers });
+      : Response.json({ code: "WORKBENCH_HANDOFF_EXPIRED", error: "本机打开请求已失效" }, { status: 404, headers });
   }
 
   const getLogin = (request: Request) => (identity.actorSession ?? options.plugins?.actorSession)?.(request.headers);
@@ -224,7 +229,7 @@ export function createWorkbench(options: {
   }
   const plugin = workspaces ? new Elysia({ name: "mothership.workbench" })
     .onError(({ error, status }) => {
-      if (error instanceof WorkspaceError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
+      if (error instanceof WorkspaceError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
     })
     .get(workspacePath + "/dsh-update", ({ request, params }) => consoleUpdate(request, params.organizationId, params.id),
       { params, detail: { summary: "Read this member's cloud DSH update status" } })
@@ -251,21 +256,21 @@ export function createWorkbench(options: {
       const login = actorSession ? await actorSession(request.headers) : null;
       const actor = actorSession ? login?.actor : await identity.actor(request.headers);
       const cookie = request.headers.get("cookie");
-      if (!actor || !cookie) return status(401, { error: "Sign in required" });
+      if (!actor || !cookie) return status(401, { code: "SIGN_IN_REQUIRED", error: "Sign in required" });
       let target;
       try { target = await workspaces.ownedTarget(actor, params.organizationId, params.id); }
       catch (error) {
         if (!((error instanceof IdentityError || error instanceof WorkspaceError) && [401, 403, 404].includes(error.status)))
-          return status(503, { error: "Workspace lookup is temporarily unavailable" });
+          return status(503, { code: "WORKBENCH_LOOKUP_FAILED", error: "Workspace lookup is temporarily unavailable" });
       }
-      if (!target) return status(404, { error: "Workspace is not available" });
+      if (!target) return status(404, { code: "WORKBENCH_MISSING", error: "Workspace is not available" });
       try {
         if (!(await sendRelay(target, "/__mothership/ready", "GET", 4000)).ok)
-          return status(425, { error: "DSH is starting" });
-      } catch { return status(425, { error: "DSH is not ready" }); }
+          return status(425, { code: "DSH_STARTING", error: "DSH is starting" });
+      } catch { return status(425, { code: "DSH_STARTING", error: "DSH is not ready" }); }
       const handoff = sessions.issue({ workspaceId: params.id, organizationId: params.organizationId,
         userId: actor.userId, identityCookie: cookie, login: login?.anchor });
-      if (!handoff) return status(503, { error: "Too many pending connections" });
+      if (!handoff) return status(503, { code: "WORKBENCH_PENDING_LIMIT", error: "Too many pending connections" });
       const url = external(params.id);
       url.pathname = "/_handoff";
       url.hash = handoff;

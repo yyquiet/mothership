@@ -72,13 +72,13 @@ export function createAgentDependencyRules(resources: AgentResources) {
 
       const current = await sources[kind].currentVersion(resourceId, connection);
       if (retained && oldVersion && (!current || current.version.number <= oldVersion.number)) return { resourceId, versionId: retained };
-      if (!current) throw new PublicationError(422, `所选 ${labels[kind]} 没有可用的当前版本`);
+      if (!current) throw new PublicationError(422, `所选 ${labels[kind]} 没有可用的当前版本`, "AGENT_DEPENDENCY_NOT_CURRENT");
       return { resourceId, versionId: current.version.id, upgraded: retained };
     }));
     const pins = Object.fromEntries(rows.map(({ resourceId, versionId }) => [resourceId, versionId]));
     const expected = input.pins?.[kind];
     if (expected && (Object.keys(expected).length !== rows.length || rows.some(({ resourceId, versionId }) => expected[resourceId] !== versionId))) {
-      throw new PublicationError(409, `${labels[kind]} 的版本已改变，请重新核对所选依赖`);
+      throw new PublicationError(409, `${labels[kind]} 的版本已改变，请重新核对所选依赖`, "AGENT_DEPENDENCY_CHANGED");
     }
     const previousPins = Object.fromEntries(rows.flatMap(({ resourceId, upgraded }) => {
       const previous = draft?.previousPins?.[kind]?.[resourceId] ?? upgraded;
@@ -94,9 +94,10 @@ export function createAgentDependencyRules(resources: AgentResources) {
       const versionId = versionIds[missing];
       const resource = (await sources[kind].list(actor, connection)).find(({ versions }) => versions.some(({ id }) => id === versionId));
       const version = resource?.versions.find(({ id }) => id === versionId);
-      if (!resource || !version) throw new PublicationError(422, `固定的 ${labels[kind]} 版本不存在`);
-      const reason = version.withdrawnAt ? "已撤回" : !resource.enabled ? "已停用" : "缺少有效配置";
-      throw new PublicationError(422, `${labels[kind]}「${resource.name} · v${version.number}」${reason}`);
+      if (!resource || !version) throw new PublicationError(422, `固定的 ${labels[kind]} 版本不存在`, "AGENT_DEPENDENCY_MISSING");
+      const [reason, code] = version.withdrawnAt ? ["已撤回", "AGENT_DEPENDENCY_WITHDRAWN"]
+        : !resource.enabled ? ["已停用", "AGENT_DEPENDENCY_DISABLED"] : ["缺少有效配置", "AGENT_DEPENDENCY_INVALID"];
+      throw new PublicationError(422, `${labels[kind]}「${resource.name} · v${version.number}」${reason}`, code);
     }
     return refs.filter((item) => item !== null);
   }
@@ -105,11 +106,11 @@ export function createAgentDependencyRules(resources: AgentResources) {
     const pinned = definition.pins?.[kind] ?? {};
     const ids = definition[kind] ?? [];
     if (Object.keys(pinned).length !== ids.length || ids.some((id) => !Object.hasOwn(pinned, id))) {
-      throw new PublicationError(422, `所选 ${labels[kind]} 缺少固定版本，请更新依赖`);
+      throw new PublicationError(422, `所选 ${labels[kind]} 缺少固定版本，请更新依赖`, "AGENT_DEPENDENCY_UNPINNED");
     }
     const refs = await resolve(kind, ids.map((id) => pinned[id]!), context);
     if (refs.some(({ resource }, index) => resource.id !== ids[index])) {
-      throw new PublicationError(422, `固定的 ${labels[kind]} 版本不属于所选资源`);
+      throw new PublicationError(422, `固定的 ${labels[kind]} 版本不属于所选资源`, "AGENT_DEPENDENCY_MISMATCH");
     }
     return refs;
   }
@@ -118,7 +119,7 @@ export function createAgentDependencyRules(resources: AgentResources) {
     const names = new Set<string>();
     for (const publication of refs) {
       const name = skillName(publication);
-      if (names.has(name)) throw new PublicationError(422, `Skill 原始名称「${name}」重复`);
+      if (names.has(name)) throw new PublicationError(422, `Skill 原始名称「${name}」重复`, "AGENT_DUPLICATE_SKILL");
       names.add(name);
     }
   }
@@ -151,7 +152,7 @@ export function createAgentDependencyRules(resources: AgentResources) {
     async prepareDraft(input: AgentDraft, context: Context) {
       const description = input.description.trim(), { instructions } = input;
       if (!description || !instructions.trim() || description.includes("\0") || instructions.includes("\0")) {
-        throw new PublicationError(422, "请填写用途与系统指令");
+        throw new PublicationError(422, "请填写用途与系统指令", "AGENT_INSTRUCTIONS_REQUIRED");
       }
       const definition = { description, instructions, skills: input.skills ?? [], mcp: input.mcp ?? [],
         ...(input.knowledge?.length ? { knowledge: input.knowledge } : {}),
@@ -181,14 +182,14 @@ export function createAgentDependencyRules(resources: AgentResources) {
     },
     /** Uses the publication rules for a preview. The write checks them again under the publication lock. */
     async check(entry: NonNullable<Context["entry"]>, context: DependencyRead) {
-      if (!entry.draft) return { issues: ["请先保存草稿"] };
+      if (!entry.draft) return { issues: ["请先保存草稿"], issueCodes: ["PUBLICATION_DRAFT_REQUIRED"] };
       try {
         const definition = await preparePublish(entry.draft.definition, context);
         const dependencyWarnings = await validateVersions({ ...context, organizationIds: entry.organizationIds,
           userIds: entry.userIds, versions: [{ definition }] });
         return { issues: [], ...(dependencyWarnings.length && { dependencyWarnings }) };
       } catch (error) {
-        if (error instanceof PublicationError) return { issues: [error.message] };
+        if (error instanceof PublicationError) return { issues: [error.message], ...(error.code && { issueCodes: [error.code] }) };
         throw error;
       }
     },

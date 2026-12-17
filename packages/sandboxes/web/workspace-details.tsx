@@ -1,5 +1,5 @@
 import { errorMessage, useT } from "@mothership/ui/i18n";
-import { usePermissions, WorkDrawer } from "@mothership/ui";
+import { FailureText, usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Descriptions, Space, Spin } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { dateText, stateLabels, workspaceStatus, type Api, type Workspace } from "./types";
@@ -23,7 +23,7 @@ export function WorkspaceDetails({ api, base, workspace: w, poolName, onClose, o
       }).map(([label, children]) => ({ key: label, label, children }))}/>
       {pending && <Alert type="info" title={t("sandboxes.pendingConfiguration")} description={pending.image + " · " + pending.cpu + t("sandboxes.cores4") + pending.memoryMb + " MiB / " + pending.diskGb + " GiB · " + dateText(pending.expiresAt)}/>}
       {w.operation && <Alert type={w.error ? "warning" : "info"} title={workspaceStatus(w)} description={t("sandboxes.statusRefreshesAutomaticallyAfterServerConfirmation")}/>}
-      {w.error && <Alert type="error" title={w.error}/>}
+      {w.error && <Alert type="error" title={<FailureText failure={{ code: w.errorCode, message: w.error }}/> }/>}
       {w.operation && w.error && permissions["workspace.retry"] && <Button onClick={onRetry} loading={busy}>{t("sandboxes.retryAction")}</Button>}
       <strong>{t("sandboxes.runDiagnostics")}</strong>
       {diag.error ? <Alert type="error" title={errorMessage(diag.error)}/> : diag.data ?

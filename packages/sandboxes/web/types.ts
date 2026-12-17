@@ -12,7 +12,7 @@ export type Workspace = WorkspaceConfig & {
   id: string; memberId: string; member: Member; state: string; persistent: boolean; retained: boolean;
   poolId: string | null; nodeId: string | null; updatedAt: string;
   actions: { edit: boolean; remove: boolean };
-  operation: "start" | "stop" | "restart" | "retain" | "delete" | null; pendingConfig: WorkspaceConfig | null; error: string | null;
+  operation: "start" | "stop" | "restart" | "retain" | "delete" | null; pendingConfig: WorkspaceConfig | null; error: string | null; errorCode?: string;
 };
 type Allocation = { capacity: Resources; allocated: Resources; reservedDiskGb: number; inventoryComplete: boolean };
 /** protected identifies a built-in resource that cannot be deleted; editing remains available. */

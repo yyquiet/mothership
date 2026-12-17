@@ -20,7 +20,7 @@ export function requireSkillPath(path: string) {
   if (typeof path !== "string" || !path || Buffer.byteLength(path) > 1024 || invalidPathChars.test(path) ||
       Buffer.from(path, "utf8").toString("utf8") !== path ||
       path.split("/").some((part) => !part || Buffer.byteLength(part) > 255 || /[. ]$/.test(part) || reserved.test(part))) {
-    throw new PublicationError(422, "文件路径不安全" + (typeof path === "string" ? "：" + path.slice(0, 120) : ""));
+    throw new PublicationError(422, "文件路径不安全", "SKILL_PATH_UNSAFE");
   }
   return path;
 }
@@ -38,7 +38,7 @@ export function validatePaths(entries: { path: string; directory?: boolean }[]) 
       const directory = !explicit || !!entry.directory;
       const previous = tree.get(key);
       if (previous && (previous.path !== path || previous.directory !== directory || previous.explicit && explicit))
-        throw new PublicationError(422, "文件路径重复或大小写冲突：" + path);
+        throw new PublicationError(422, "文件路径重复或大小写冲突", "SKILL_PATH_CONFLICT");
       tree.set(key, { path, directory, explicit: explicit || !!previous?.explicit });
     }
   }
@@ -56,24 +56,24 @@ export function skillMetadata(entrypoint: Buffer, directory?: string) {
     const fields = yaml.toJS({ maxAliasCount: 100 }) as Record<string, unknown>;
     const { name, description } = fields;
     if (typeof name !== "string" || !isSkillArtifactName(name))
-      throw new PublicationError(422, "SKILL.md 的 name 必须是最多 64 个字符的小写字母、数字和连字符");
+      throw new PublicationError(422, "SKILL.md 的 name 必须是最多 64 个字符的小写字母、数字和连字符", "SKILL_NAME_INVALID");
     if (typeof description !== "string" || !description.trim() || description.length > 1024 || description.includes("\0"))
-      throw new PublicationError(422, "SKILL.md 的 description 必须包含 1 至 1024 个字符");
+      throw new PublicationError(422, "SKILL.md 的 description 必须包含 1 至 1024 个字符", "SKILL_DESCRIPTION_INVALID");
     if (directory !== undefined && directory !== name)
-      throw new PublicationError(422, "SKILL.md 的 name 必须和所在目录名称一致");
+      throw new PublicationError(422, "SKILL.md 的 name 必须和所在目录名称一致", "SKILL_DIRECTORY_MISMATCH");
     for (const legacy of ["disableModelInvocation", "modelInvocable", "userInvocable"])
-      if (Object.hasOwn(fields, legacy)) throw new PublicationError(422, "SKILL.md 不支持调用字段 " + legacy);
+      if (Object.hasOwn(fields, legacy)) throw new PublicationError(422, "SKILL.md 不支持调用字段", "SKILL_FIELD_UNSUPPORTED");
     for (const key of ["disable-model-invocation", "user-invocable"]) {
       if (!Object.hasOwn(fields, key)) continue;
       const policy = fields[key];
       if (typeof policy !== "boolean" && policy !== 0 && policy !== 1 &&
           (typeof policy !== "string" || !/^(?:0|1|true|false|yes|no|on|off)$/i.test(policy)))
-        throw new PublicationError(422, "SKILL.md 的 " + key + " 必须是布尔值");
+        throw new PublicationError(422, "SKILL.md 的选项必须是布尔值", "SKILL_BOOLEAN_REQUIRED");
     }
     return { name, description };
   } catch (error) {
     if (error instanceof PublicationError) throw error;
-    throw new PublicationError(422, "SKILL.md 必须包含有效的 UTF-8 和 YAML 元数据");
+    throw new PublicationError(422, "SKILL.md 必须包含有效的 UTF-8 和 YAML 元数据", "SKILL_YAML_INVALID");
   }
 }
 
@@ -97,12 +97,12 @@ export function validateManifest(value: SkillManifest, key?: string) {
       !value.files.some(({ path }) => path === "SKILL.md") ||
       value.files.some(({ size, sha256: digest }) => !Number.isSafeInteger(size) || size < 0 || size > skillLimits.file ||
         typeof digest !== "string" || !sha256.test(digest))) {
-    throw new PublicationError(422, "Skill 制品清单无效");
+    throw new PublicationError(422, "Skill 制品清单无效", "SKILL_MANIFEST_INVALID");
   }
   validatePaths(value.files);
   const actual = skillManifest({ name: value.name, description: value.description }, value.files);
   if (actual.digest !== value.digest || actual.totalBytes !== value.totalBytes || actual.totalBytes > skillLimits.package)
-    throw new PublicationError(422, "Skill 制品摘要或大小不匹配");
+    throw new PublicationError(422, "Skill 制品摘要或大小不匹配", "SKILL_DIGEST_MISMATCH");
   return actual;
 }
 

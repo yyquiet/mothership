@@ -1,7 +1,7 @@
 import { currentLanguage, translate, useT } from "@mothership/ui/i18n";
 import { newRequestId } from "@mothership/api/client";
 import { DependencyWarnings, OrganizationScope } from "@mothership/publications/web";
-import { ArrowUpOutlined, CheckOutlined, ReloadOutlined, WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { FailureText, ArrowUpOutlined, CheckOutlined, ReloadOutlined, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import { useMutation } from "@tanstack/react-query";
 import { Alert, Button, Checkbox, Input, Modal, Space, Tag, Typography } from "antd";
 import { useRef, useState } from "react";
@@ -100,7 +100,7 @@ function UploadRow({ api, item, duplicate, busy, update, remove, replace }: {
         <Button type="link" disabled={busy} aria-label={t("plugins.removeFile", { name: file.name })} onClick={remove}>{t("common.remove")}</Button>
       </Space>
     </div>
-    {issue && <div className="plugin-upload-note"><Typography.Text type="danger">{issue}</Typography.Text></div>}
+    {issue && <div className="plugin-upload-note"><Typography.Text type="danger">{!duplicate && item.diagnostic ? <FailureText failure={item.diagnostic} summary={issue}/> : issue}</Typography.Text></div>}
     {retryInput && <Typography.Text type="warning">{t("plugins.publicationUnconfirmedResubmitToVerifyThe")}</Typography.Text>}
     <DependencyWarnings warnings={preview?.dependencyWarnings}/>
     {expanded && !item.issue && <PreviewFields item={item} disabled={busy || !!retryInput || duplicate} update={update}/>}
@@ -210,11 +210,11 @@ export function PluginUploadDrawer({ api, onClose, onPublished }: {
             <div><strong>{item.name.trim() || item.file.name}</strong> {preview && "v" + preview.definition.packageVersion}
               <small className="ms-cell-note">{preview?.definition.packageName}</small>
               {result?.status === "published" && preview ? <Scope api={api} current={preview.current}/>
-                : result?.status === "failed" ? <Typography.Text type="danger">{result.message}
+                : result?.status === "failed" ? <Typography.Text type="danger">{result.diagnostic ? <FailureText failure={result.diagnostic} summary={result.message}/> : result.message}
                   {result.recovery === "verify" && t("plugins.retryToVerifyTheOriginalReceipt")}
                   {result.recovery === "recheck" && t("plugins.continueWithProcessRemainingPlugins")}
                 </Typography.Text>
-                : !result && !busy && (item.issue || (duplicate(item) ? t("plugins.duplicateNameInBatch") : t("plugins.unselected")))}
+                : !result && !busy && ((item.diagnostic ? <FailureText failure={item.diagnostic} summary={item.issue}/> : item.issue) || (duplicate(item) ? t("plugins.duplicateNameInBatch") : t("plugins.unselected")))}
             </div>
             {result?.status === "published" ? <Tag color="success">{t("common.published2")}</Tag>
               : result?.status === "failed" ? <Tag color="error">{result.recovery === "verify" ? t("plugins.unconfirmed") : t("plugins.publicationFailed")}</Tag>

@@ -75,7 +75,7 @@ export function KnowledgePage({ api, detailTabs }: { api: BrowserApi; detailTabs
       action={<Button onClick={() => void service.refetch()}>{t("knowledge.retryStatusCheck")}</Button>}/>}
     {service.data && service.data.state !== "ready" && <Alert className="knowledge-section" showIcon type={service.data.configured ? "error" : "info"}
       title={service.data.configured ? t("knowledge.knowledgeServiceConnectionFailed") : t("knowledge.knowledgeModuleDisabled")}
-      description={service.data.message ?? (service.data.configured ? t("knowledge.settingsAndDocumentCountsUnavailableYou") : t("knowledge.deployAndConfigureTheKnowledgeService"))}
+      description={(service.data.configured ? t("knowledge.settingsAndDocumentCountsUnavailableYou") : t("knowledge.deployAndConfigureTheKnowledgeService"))}
       action={<Button onClick={() => setServiceOpen(true)}>{t("knowledge.viewStatus")}</Button>}/>}
     {nativeError && <Alert className="knowledge-section" showIcon type="error" title={nativeError} closable onClose={() => setNativeError(undefined)}/>}
     <div className="ms-toolbar">

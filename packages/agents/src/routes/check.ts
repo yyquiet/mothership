@@ -16,15 +16,15 @@ export function createAgentCheckRoutes({ db, identity, dependencyImpact, depende
   path: string, store: AgentStore, rules: ReturnType<typeof createAgentDependencyRules>) {
   async function read(request: Request, id: string) {
     const actor = await identity.actor(request.headers);
-    if (!actor) throw new PublicationError(401, "Sign in required");
+    if (!actor) throw new PublicationError(401, "Sign in required", "SIGN_IN_REQUIRED");
     const entry = await store.get(actor, id);
-    if (!entry) throw new PublicationError(404, "Resource not found");
+    if (!entry) throw new PublicationError(404, "Resource not found", "PUBLICATION_RESOURCE_MISSING");
     return { actor, entry };
   }
   const params = t.Object({ id: uuid });
   return new Elysia({ name: "mothership.agent-check" })
     .onError(({ error, status }) => {
-      if (error instanceof PublicationError) return status(error.status, { error: error.message });
+      if (error instanceof PublicationError) return status(error.status, { error: error.message, code: error.code });
     })
     .get(path + "/:id/references", async ({ request, params }) => {
       const { actor, entry } = await read(request, params.id);
@@ -32,8 +32,8 @@ export function createAgentCheckRoutes({ db, identity, dependencyImpact, depende
     }, { params })
     .post(path + "/:id/impact", async ({ request, params, body }) => {
       const { actor, entry } = await read(request, params.id);
-      if (entry.revision !== body.revision) throw new PublicationError(409, "Resource revision changed");
-      if (body.withdrawnVersionId && !entry.versions.some(v => v.id === body.withdrawnVersionId)) throw new PublicationError(404,"Version not found");
+      if (entry.revision !== body.revision) throw new PublicationError(409, "Resource revision changed", "PUBLICATION_STALE_REVISION");
+      if (body.withdrawnVersionId && !entry.versions.some(v => v.id === body.withdrawnVersionId)) throw new PublicationError(404,"Version not found", "PUBLICATION_VERSION_MISSING");
       return dependencyImpact?.(actor, entry.versions.filter(v => !v.withdrawnAt).map(v => v.id), body) ?? [];
     }, { params, body: t.Object({ revision: t.Integer({minimum:1}), enabled: t.Optional(t.Boolean()),
       userIds: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 256 }), { maxItems: 10_000 })),

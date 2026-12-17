@@ -5,7 +5,7 @@ import { currentLanguage, languages, resolveLanguage, translations, translate, t
 
 export { currentLanguage, defaultText, languages, translate, type MessageKey } from "./registry";
 export { errorMessage };
-export { MessageError } from "./errors";
+export { MessageError, failureMessage, type PublicFailure } from "./errors";
 
 /** Re-render callers on language changes, including components mounted in portals. */
 export function useT(): typeof translate {

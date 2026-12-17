@@ -1,4 +1,4 @@
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { failureMessage, errorMessage, translate, useT } from "@mothership/ui/i18n";
 import { useState } from "react";
 import { Alert, Button, Input, Modal, Select, Space, Table, Tag } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -73,7 +73,7 @@ export function SandboxesPage({ api, organizationId, memberId }: { api: Api; org
       { title: t("common.member"), width: 205, render: (_,w) => <><strong>{w.member?.name ?? w.memberId}</strong><small className="ms-cell-note">{w.member?.email}</small>
         {!w.member?.active && <small className="ms-cell-note">{w.member?.removedAt ? (w.retained && !w.operation ? t("sandboxes.removedRestoreAfterRejoining") : t("sandboxes.removedFromOrganization")) : t("sandboxes.memberDisabled")}</small>}</> },
       { title: t("common.status"), width: 125, render: (_,w) => <><Tag color={w.error ? "error" : w.operation ? "processing" : w.state === "ready" && !expired(w) ? "success" : "default"}>{workspaceStatus(w)}</Tag>
-        {w.error && <small className="ms-cell-note">{w.error}</small>}</> },
+        {w.error && <small className="ms-cell-note">{failureMessage({ code: w.errorCode, message: w.error })}</small>}</> },
       { title: t("sandboxes.pool"), render: (_,w) => poolName(w) }, { title: t("sandboxes.resources"), render: (_,w) => <>{w.cpu} {t("sandboxes.cores")} {w.memoryMb} MiB<small className="ms-cell-note">{t("sandboxes.reservedStorage")} {w.diskGb} GiB</small></> },
       { title: t("sandboxes.image"), dataIndex: "image" }, { title: t("sandboxes.expires"), width: 132, render: (_,w) => <TableDateTime value={w.expiresAt}/> },
       { title: t("common.actions"), fixed: "right", width: 136, render: (_,w) => <fieldset className="ms-row-actions" disabled={command.isPending}>{actions(w)}</fieldset> },

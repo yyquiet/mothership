@@ -1,5 +1,5 @@
 import { ApiError, ApiProtocolError } from "@mothership/api/client";
-import { httpErrors } from "@mothership/api/contracts";
+import { httpErrors, parameterFields, projectErrorParams, wireCodePattern } from "@mothership/api/contracts";
 import { defaultLanguage, translate, translations, type MessageKey } from "./registry";
 
 /** Defer rendering client-side failures kept by React Query until the user sees them. */
@@ -17,24 +17,64 @@ export function errorMessage(error: Error | undefined | null) {
   if (error instanceof TypeError && /failed to fetch|load failed|networkerror/i.test(error.message)) return translate("errors.network");
   if (error instanceof ApiProtocolError) return translate("errors.protocol", { status: error.status });
   if (!(error instanceof ApiError)) return error.message;
-  const message = error.message || translate("console.requestFailed", { status: error.status });
-  if (!error.code) return message;
+  return failureMessage(error);
+}
+
+/** A domain-projected public diagnostic from an API error or stored record.
+ * Never pass provider exceptions or credentials as the fallback message. */
+export type PublicFailure = {
+  code?: string | null;
+  message?: string | null;
+  status?: number;
+  requestId?: string;
+  details?: unknown;
+};
+
+function interpolation(params: NonNullable<ReturnType<typeof projectErrorParams>>) {
+  const values: Record<string, number | string> = {};
+  const number = new Intl.NumberFormat(translations.language);
+  for (const [key, value] of Object.entries(params)) {
+    if (typeof value !== "number") continue;
+    if (key === "maxBytes") {
+      const unit = value % 1048576 === 0 ? 1048576 : value % 1024 === 0 ? 1024 : 1;
+      values[key] = number.format(value / unit) + (unit === 1048576 ? " MiB" : unit === 1024 ? " KiB" : " B");
+    } else {
+      values[key] = key === "count" || key === "upstreamStatus" ? value : number.format(value);
+    }
+  }
+  return values;
+}
+
+/** Format at render time. Only code-specific public fields may reach i18next. */
+export function failureMessage(error: PublicFailure): string {
+  if (error.status === 500) return translate("errors.INTERNAL_ERROR");
+  const original = typeof error.message === "string" && error.message.trim() ? error.message : undefined;
+  const message = original || (error.status ? translate("console.requestFailed", { status: error.status }) : translate("errors.operationFailed"));
+  if (!error.code || !wireCodePattern.test(error.code)) return message;
   const fallback = httpErrors[error.status as keyof typeof httpErrors];
   // Plugin review uses a single code for publication failures. Only 409 indicates a changed release.
   if (error.code === "PUBLICATION_CONFLICT" && error.status !== 409) {
     if (error.status === 403) return translate("errors.PERMISSION_DENIED");
     if (error.status === 422) return translate("plugins.publicationCheckFailedVerifyPinnedDependencies");
-    return fallback && error.message === fallback[1] ? translate(`errors.${fallback[0]}`) : message;
+    return fallback && original === fallback[1] ? translate(`errors.${fallback[0]}`) : message;
   }
-  if (fallback?.[0] === error.code && error.message && error.message !== fallback[1] && error.message !== error.code) return error.message;
+  if (fallback?.[0] === error.code && original && original !== fallback[1] && original !== error.code) return original;
   const key = `errors.${error.code}`;
-  if (!/^[A-Z][A-Z0-9_]*$/.test(error.code) || !translations.exists(key)) return message;
-  const summary = translations.t(key);
-  // These codes currently cover multiple actionable causes. Keep the safe detail until #50 splits them.
+  if (!translations.exists(key)) return message;
+  const details = error.details;
+  const params = projectErrorParams(error.code, details && typeof details === "object" && Object.hasOwn(details, "params")
+    ? (details as { params?: unknown }).params : undefined);
+  if (params?.reason) {
+    const variant = key + "_" + params.reason;
+    if (translations.exists(variant)) return translations.t(variant);
+  }
+  if (Object.hasOwn(parameterFields, error.code) && !params) return message;
+  const summary = translations.t(key, params ? interpolation(params) : {});
+  // Older responses can carry actionable detail without a structured subtype.
   if (["NO_ELIGIBLE_NODE", "OPERATION_UNKNOWN", "OPERATION_IDENTITY_CHANGED", "MAINTENANCE", "UPSTREAM_MISSING", "INVALID_CUSTOM_TAG"].includes(error.code)
-    && error.message && error.message !== error.code && error.message !== summary) {
-    if (translations.language === defaultLanguage && /\p{Script=Han}/u.test(error.message)) return error.message;
-    return translate("errors.detail", { summary, detail: error.message });
+    && original && original !== error.code && original !== summary) {
+    if (translations.language === defaultLanguage && /\p{Script=Han}/u.test(original)) return original;
+    return translate("errors.detail", { summary, detail: original });
   }
   return summary;
 }

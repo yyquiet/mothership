@@ -33,7 +33,7 @@ export function createRuntimeLock(db: SandboxDependencies["db"]) {
       const session = await db.$client.reserve();
       try {
         const [lock] = await session`select pg_try_advisory_lock(946270, 1) as ok`;
-        if (!lock?.ok) throw new WorkspaceError(409, "资源正在处理其他操作，请重试。");
+        if (!lock?.ok) throw new WorkspaceError(409, "资源正在处理其他操作，请重试。", "SANDBOX_RESOURCE_BUSY");
         try {
           return await run();
         } finally {
@@ -101,7 +101,7 @@ export function createWorkspaceRepository(db: PostgresJsDatabase, onWorkspaceDel
         .set({ ...patch, revision: row.revision + 1, updatedAt: new Date() })
         .where(and(eq(sandbox.id, row.id), eq(sandbox.revision, row.revision)))
         .returning();
-      if (!next) throw new WorkspaceError(409, "工作台状态已变更，请刷新后再试。");
+      if (!next) throw new WorkspaceError(409, "工作台状态已变更，请刷新后再试。", "SANDBOX_STATE_CHANGED");
       return next;
     },
     /** A definitive rejection belongs to its instance attempt, even if identity has since replaced its intent. */
@@ -129,7 +129,7 @@ export function createWorkspaceRepository(db: PostgresJsDatabase, onWorkspaceDel
           .delete(sandbox)
           .where(and(eq(sandbox.id, row.id), eq(sandbox.revision, row.revision), eq(sandbox.operation, "delete")))
           .returning({ id: sandbox.id });
-        if (!removed) throw new WorkspaceError(409, "工作台状态已变更，请刷新后再试。");
+        if (!removed) throw new WorkspaceError(409, "工作台状态已变更，请刷新后再试。", "SANDBOX_STATE_CHANGED");
         await onWorkspaceDeleted?.(tx, { organizationId: row.organizationId, memberId: row.memberId, workspaceId: row.id });
       });
     },

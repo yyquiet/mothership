@@ -106,3 +106,11 @@ button, input, textarea, select { font: inherit; }
   .ms-resource-columns { grid-template-columns: 1fr; }
   .ms-resource-summary { gap: 20px; }
 }
+
+.ms-failure-details {
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.ms-failure-details summary { cursor: pointer; }
+.ms-failure-details code { user-select: all; }

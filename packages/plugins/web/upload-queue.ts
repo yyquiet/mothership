@@ -15,9 +15,10 @@ export type UploadItem = {
   checked: boolean;
   preview?: PluginUploadPreview;
   issue?: string;
+  diagnostic?: ApiError;
   retryInput?: PluginDirectPublishInput;
   result?: { status: "published" | "publishing" }
-    | { status: "failed"; message: string; input: PluginDirectPublishInput; recovery: "verify" | "retry" | "recheck" };
+    | { status: "failed"; diagnostic?: ApiError; message: string; input: PluginDirectPublishInput; recovery: "verify" | "retry" | "recheck" };
 };
 
 
@@ -48,7 +49,7 @@ export function inspectPlugins(
       const suggested = title ? Array.from(title.trim()).slice(0, 120).join("") : preview.name;
       update({ ...item, preview, name: item.name || suggested, checked: true });
     } catch (error) {
-      update({ ...item, get issue() { return failure(error); } });
+      update({ ...item, diagnostic: error instanceof ApiError ? error : undefined, get issue() { return failure(error); } });
     }
   });
 }
@@ -91,7 +92,7 @@ export function publishPlugins(publish: UploadApi["publishUpload"], items: Uploa
     } catch (error) {
       const recovery = !(error instanceof ApiError) || error.status >= 500 ? "verify"
         : [408, 425, 429].includes(error.status) ? "retry" : "recheck";
-      update({ ...item, result: { status: "failed", input, recovery, get message() { return failure(error); } } });
+      update({ ...item, result: { status: "failed", input, recovery, diagnostic: error instanceof ApiError ? error : undefined, get message() { return failure(error); } } });
     }
   });
 }
@@ -102,6 +103,6 @@ export function remainingUploads(items: UploadItem[]): UploadItem[] {
     if (item.result?.status !== "failed") return item;
     const { result } = item;
     const { recovery, input } = result;
-    return { ...item, result: undefined, retryInput: recovery === "verify" ? input : undefined, get issue() { return recovery === "recheck" ? result.message : undefined; } };
+    return { ...item, result: undefined, diagnostic: recovery === "recheck" ? result.diagnostic : undefined, retryInput: recovery === "verify" ? input : undefined, get issue() { return recovery === "recheck" ? result.message : undefined; } };
   });
 }

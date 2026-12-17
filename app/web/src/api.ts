@@ -1,4 +1,4 @@
-import { ApiError, pageQuery, readApiData, readApiPage, readApiRaw, type PageQuery } from "@mothership/api/client";
+import { ApiError, pageQuery, readApiReceipt, readApiPage, readApiRaw, type PageQuery } from "@mothership/api/client";
 import type { BrowserApi } from "@mothership/ui";
 import { publishAccountChange } from "./account-events";
 
@@ -38,21 +38,29 @@ function browserApi(accountId?: string): BrowserApi {
       : send();
   }
 
-  async function json<T>(path: string, method = "GET", data?: unknown, signal?: AbortSignal, extraHeaders?: HeadersInit): Promise<T> {
+  function sendBody(path: string, method = "GET", data?: unknown, signal?: AbortSignal, extraHeaders?: HeadersInit) {
     const headers = new Headers(extraHeaders);
     const body = data instanceof FormData ? data : JSON.stringify(data);
     if (typeof body === "string") headers.set("Content-Type", "application/json");
-    const response = await raw(path, { method, signal, headers, body });
+    return raw(path, { method, signal, headers, body });
+  }
+
+  async function receipt<T>(...args: Parameters<typeof sendBody>) {
+    return readApiReceipt<T>(await sendBody(...args));
+  }
+
+  async function json<T>(path: string, ...args: [method?: string, data?: unknown, signal?: AbortSignal, headers?: HeadersInit]): Promise<T> {
+    const response = await sendBody(path, ...args);
     if (pathnameOf(path).startsWith("/api/auth/")) {
       return response.status === 204 ? null as T : response.json();
     }
-    return readApiData<T>(response);
+    return (await readApiReceipt<T>(response)).data;
   }
 
   async function page<T>(path: string, query: PageQuery, signal?: AbortSignal) {
     return readApiPage<T>(await raw(`${path}?${pageQuery(query)}`, { signal }));
   }
-  return Object.assign(json, { raw, page });
+  return Object.assign(json, { raw, page, receipt });
 }
 
 /** Uses the control-plane session for public login and invitation requests. */

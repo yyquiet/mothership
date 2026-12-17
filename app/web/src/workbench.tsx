@@ -1,7 +1,7 @@
-import { errorMessage, translate, useIssue, useT } from "@mothership/ui/i18n";
+import { failureMessage, errorMessage, translate, useIssue, useT } from "@mothership/ui/i18n";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Space, Spin } from "antd";
-import { usePermissions, ExportOutlined, PageHeader } from "@mothership/ui";
+import { FailureText, usePermissions, ExportOutlined, PageHeader } from "@mothership/ui";
 import { useQueryClient, useQuery, useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { WorkbenchModelQuota } from "@mothership/models/web";
@@ -20,13 +20,13 @@ function cloudCardStatus(item: Workspace | null | undefined, loading: boolean, u
   if (!item) return { label: translate("common.unassigned"), detail: translate("console.anAdministratorHasNotAssignedYou") };
   if (expired(item)) return { tone: "warning", label: translate("common.expired"), detail: translate("console.contactAnAdministratorToExtendAccess") };
   if (item.operation && (item.operation !== "start" || item.error))
-    return { tone: item.error ? "error" : "info", label: workspaceStatus(item), detail: item.error ?? translate("console.updatingWorkspaceStatus") };
+    return { tone: item.error ? "error" : "info", label: workspaceStatus(item), detail: item.error ? failureMessage({ code: item.errorCode, message: item.error }) : translate("console.updatingWorkspaceStatus") };
   if (item.operation === "start" || item.state === "starting")
     return { tone: "info", label: translate("console.preparing"), detail: translate("console.preparingWorkspace") };
   if (item.state === "stopping") return { tone: "info", label: translate("common.stopping"), detail: translate("console.workspaceIsStopping") };
   if (item.retained) return { label: translate("common.retained"), detail: translate("console.computeReleasedDataRetained") };
-  if (item.state === "failed") return { tone: "error", label: translate("common.startupFailed"), detail: item.error ?? translate("console.lastStartupFailedYouCanRetry") };
-  if (item.error) return { tone: "error", label: translate("console.workspaceError"), detail: item.error };
+  if (item.state === "failed") return { tone: "error", label: translate("common.startupFailed"), detail: item.error ? failureMessage({ code: item.errorCode, message: item.error }) : translate("console.lastStartupFailedYouCanRetry") };
+  if (item.error) return { tone: "error", label: translate("console.workspaceError"), detail: failureMessage({ code: item.errorCode, message: item.error }) };
   if (item.state === "ready") return { tone: "success", label: translate("console.ready"), detail: translate("console.assignedByYourOrganizationAndReady") };
   return { label: workspaceStatus(item), detail: translate("console.startTheWorkspaceToEnter") };
 }
@@ -191,10 +191,10 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     if (workspace.isPending || command.isPending || connect.isPending || waiting) return <Spin/>;
     if (!item) return localEnabled || workspace.error ? null : <Alert type="info" title={t("console.noWorkspaceAssignedYet")}/>;
     if (item.operation && (item.operation !== "start" || item.error))
-      return localEnabled ? null : <Alert type={item.error ? "error" : "info"} title={workspaceStatus(item)} description={item.error}/>;
-    if (expired(item)) return localEnabled && !item.error ? null : <Alert type="warning" title={t("console.workspaceExpiredContactAnAdministratorTo")} description={item.error}/>;
+      return localEnabled ? null : <Alert type={item.error ? "error" : "info"} title={workspaceStatus(item)} description={item.error && <FailureText failure={{ code: item.errorCode, message: item.error }}/>}/>;
+    if (expired(item)) return localEnabled && !item.error ? null : <Alert type="warning" title={t("console.workspaceExpiredContactAnAdministratorTo")} description={item.error && <FailureText failure={{ code: item.errorCode, message: item.error }}/>}/>;
     if (item.error && (item.state !== "failed" || !item.persistent || !item.poolId))
-      return localEnabled ? null : <Alert type="error" title={item.error}/>;
+      return localEnabled ? null : <Alert type="error" title={<FailureText failure={{ code: item.errorCode, message: item.error }}/>}/>;
     const start = enterAfterStart ? enter : () => command.mutate({ id: item.id, signal: access.current.signal });
     if (item.retained && !item.operation) return canStart && <Button type="primary" onClick={start}>{t("console.restoreWorkspace")}</Button>;
     if (item.state === "ready" && !item.operation) {
@@ -217,7 +217,7 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
   const warning = item?.error && !item.operation && (item.state === "failed" && item.persistent && item.poolId);
   const assignmentAbsent = noCloudAssignment && denied?.status === 404;
   const feedback = <>
-    {warning && !localEnabled && <Alert type="warning" title={item?.error}/>}
+    {warning && !localEnabled && <Alert type="warning" title={<FailureText failure={{ code: item?.errorCode, message: item?.error }}/> }/>}
     {!membershipRequired && !(assignmentAbsent && !issue) && (denied || issue || workspace.error) &&
       <Alert type="error" title={errorMessage(denied) || issue || errorMessage(workspace.error)}/>}
     {update.feedback}

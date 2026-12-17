@@ -4,7 +4,7 @@ import { workspaceCleanerProgram } from "../adapters/workspace-cleaner-program";
 import { WorkspaceError, type Workspace } from "../types";
 
 const attemptKey = "mothership.cleanup_attempt";
-const unconfirmed = () => new WorkspaceError(502, "工作台数据清理尚未获得原节点的有效回执。");
+const unconfirmed = () => new WorkspaceError(502, "工作台数据清理尚未获得原节点的有效回执。", "SANDBOX_CLEANUP_PENDING");
 
 /** Resumes the business-owned erasure intent through Cluster's generic, configuration-fenced node transport. */
 export async function cleanupWorkspace(
@@ -21,12 +21,12 @@ export async function cleanupWorkspace(
   const target = JSON.stringify([node.transportMode, node.baseUrl, node.routeHost ?? null]);
   if (node.id !== workspace.nodeId || node.poolId !== workspace.poolId || node.workspaceRoot !== workspace.nodeRoot ||
       target !== workspace.nodeTarget || !node.configurationEtag)
-    throw new WorkspaceError(409, "原数据节点配置已变化，请恢复原配置后重试清理。");
+    throw new WorkspaceError(409, "原数据节点配置已变化，请恢复原配置后重试清理。", "SANDBOX_CLEANUP_CONFIG_CHANGED");
   if (!job) {
     job = { attemptId: crypto.randomUUID(), image, nodeEtag: node.configurationEtag, providerId: null, phase: "new" };
     await save(job);
   }
-  if (job.nodeEtag !== node.configurationEtag) throw new WorkspaceError(409, "清理期间原数据节点配置已变化。");
+  if (job.nodeEtag !== node.configurationEtag) throw new WorkspaceError(409, "清理期间原数据节点配置已变化。", "SANDBOX_CLEANUP_NODE_CHANGED");
   const patch = async (change: Partial<WorkspaceCleanupState>) => {
     job = { ...job!, ...change };
     await save(job);
