@@ -1,0 +1,31 @@
+# 错误路径与验证清单
+
+新增失败分支时，先读[业务错误码与公开参数](development.md#业务错误码与公开参数)和[界面规范](ui-guidelines.md#failure-display)。下表按产生原因的模块查找测试。各行列出代表性分支，完整路由以运行时登记为准，码表以[各包公开导出](../../app/server/__tests__/error-catalog.ts)为准。测试文件名相对于所属模块的 `__tests__/` 或应用的 `app/server/__tests__/`、`app/web/src/__tests__/`。
+
+## 从接口查到使用者
+
+在仓库根执行 `MOTHERSHIP_API_INVENTORY=1 bun run check:api`，按输出的来源、方法、路径、调用方和协议查找路由。普通 JSON 和分页失败通过 [API 包装器](../../packages/api/server.ts)返回。只投影[允许的参数](../../packages/api/error-params.ts)。`requestId` 对应本次 HTTP 尝试。成功响应内的失败、后台记录、原生消息和客户端本地错误需要另查。没有 HTTP 回执时不得用任务、操作、安装或设备编号冒充请求编号。
+
+| 归属与入口 | 检查的原因与字段 | 保存、展示与恢复 | 回归入口 |
+| --- | --- | --- | --- |
+| identity、authorization 的登录、邀请、成员、目录和权限 | 账号上限、邀请状态、目录关系数或快照大小、权限拒绝 | 区分原生认证与平台接口。预览、提交及撤销分别核验身份。拒绝时隐藏受保护对象 | identity 的 business-errors.test.ts、identity-errors.browser.mjs、auth-errors.test.ts、permissions.browser.mjs |
+| skills 的检查、导入、覆盖、读取 | 包数量、文件数和字节上限，逐项失败及过期预览 | 保存预览和单项回执。重检后只用当前预览的标识。成功下载保持原字节 | skills.test.ts、batch-errors.browser.mjs |
+| plugins、agents、publications 的检查、审核和发布 | 路径与诊断、固定依赖失效、版本变化、清理失败 | 保留审核意见、受控诊断、每项状态与重检要求。服务端复核依赖和授权 | plugin-review.test.ts、plugin-lifecycle.test.ts、agent-publication.browser.mjs |
+| models 的连接测试、激活、同步、预算与调用 | 供应商状态、检查阶段、同步故障、额度拒绝 | 测试记录按项读取。上游 401 不触发平台登出。不得因切换语言重放推理或连接测试 | failures.test.ts、runtime-errors.test.ts、dsh-gateway-errors.test.mjs |
+| mcp 的配置、测试和调用 | 字段与配置上限、分页、工具数、上游状态 | 测试阶段和回执分开。原生 JSON-RPC、流和工具调用保持各自的终止语义 | reports.test.ts、test-receipts.test.ts、streamable-http.test.ts |
+| knowledge 的库、文档与原生入口 | 维护、关联变化、结果未知、大小限制和处理失败 | 操作编号用于核实写入，文档状态决定后续操作。保留原生鉴权、来源检查和跳转 | knowledge-agent.test.ts、knowledge-documents.browser.mjs、dsh-knowledge.test.mjs |
+| console-extensions、console-sdk、extension-resources 的安装、启停、清理、资源与操作 | 包、清单、代次、权限和卸载失败 | 安装记录用可空的 failure_code。停用和重装检查旧代次。二进制、流和扩展自定义结果按声明消费 | console-extensions.test.ts、extension-restart.test.ts、extension-resources.test.ts、extension-navigation.browser.mjs |
+| scheduler 的注册、计划、停止和执行记录 | 未注册、任务忙、并发上限、超时、取消与中断 | scheduler_run.reason_code 可空。旧记录保留 reason，按执行状态决定操作。切换语言不重新调度 | scheduler.test.ts、executor.test.ts、i18n-business.browser.mjs、database-migrations.test.ts |
+| sandboxes、workbenches 与工作台网关 | 节点、存储、工作区操作、设备离线、启动和更新失败 | 分开检查状态、错误码和重连条件。超时先查询原操作，服务凭据失败不等于成员会话过期 | local-workbench.browser.mjs、cloud-dsh-update.browser.mjs、workbench-reconnect.browser.mjs、workspace-cleanup-live.test.ts |
+| 服务器配置、授权同步、存储和集群初始化 | 配置缺失、权限声明错误、服务不可达 | 命令行检查退出码、安全原因与双语建议。日志不得包含密钥、连接串或原始异常参数 | operator-errors.test.ts、各初始化程序的集成测试 |
+
+## 独立协议和发行物
+
+- [DSH 集成](../../packages/dsh-integration/README.md)检查宿主和插件之间的消息、模型拒绝、代理中断、语言同步与更新回退。运行包与插件各自打包。原生 DSH 使用上游 Locale 接口，第三方界面、模型生成内容和供应商自定义正文不纳入控制台翻译。用 business-errors.test.mjs、workbench-language.browser.mjs、local-workbench-native.test.ts 和 cloud-update.integration.test.ts 区分模拟响应、本机运行和云端容器。
+- [本地启动器](../../packages/local-workbench-launcher/README.md)按发行版本分别验证引导脚本、配对、控制与数据通道、直连和自检。核对 bootstrap.test.mjs、control.test.mjs、direct.test.mjs 和实际目标平台，明确操作系统与架构。下载和引导保持原文件格式。
+- [独立 Cluster](../../packages/opensandbox-cluster/UPSTREAM.md)单独运行包内 precheck 和 web/__tests__/errors.browser.mjs。核对状态、ETag、204、创建拒绝头及绑定对账，未收到明确拒绝时不能假定创建失败。节点代理及隧道按原生协议处理。独立语言资源和锁文件由 Cluster 维护。
+- 健康探针、OpenAPI、原生授权和下载入口按[路由分类](../../packages/api/routes.ts)验证。文件及流分别覆盖传输前拒绝与传输中断，已开始的响应不能再套 JSON。内部日志和异常堆栈不充当用户文案。
+
+## 验收记录
+
+每个变更列出触发条件、实际状态与码、允许的参数、追踪编号来源、重试前后状态和中英文展示。检查旧响应、未知码、缺参、敏感字段、取消与混合成功。历史数据用隔离数据库验证升级和旧版写入，不按原文补码。分别记录本机、真实依赖、模拟响应、跳过及目标平台限制。路由清单与模板检查不能证明每种故障已实际触发。

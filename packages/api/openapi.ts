@@ -5,11 +5,12 @@ const requestId = { type: "string", format: "uuid" };
 const error = { type: "object", required: ["error", "requestId"], properties: {
   requestId, error: { type: "object", required: ["code", "message"], properties: {
     code: { type: "string", pattern: wireCodePattern.source }, message: { type: "string" }, details: {
-      type: "object", properties: { params: {
+      type: "object", additionalProperties: false, properties: { binding: {}, location: {}, diagnostic: {}, params: {
         type: "object", description: "Public interpolation values allowed by the business code.",
         additionalProperties: false, properties: {
-          ...Object.fromEntries(["limit", "maxBytes", "maxFiles", "timeoutSeconds", "count", "upstreamStatus"]
-            .map(name => [name, { type: "integer", minimum: name === "count" ? 0 : 1 }])),
+          ...Object.fromEntries(["limit", "maxBytes", "maxFiles", "timeoutSeconds", "count"]
+            .map(name => [name, { type: "integer", minimum: name === "count" ? 0 : 1, maximum: Number.MAX_SAFE_INTEGER }])),
+          upstreamStatus: { type: "integer", minimum: 400, maximum: 599 },
           reason: { type: "string", pattern: wireCodePattern.source },
         },
       } },

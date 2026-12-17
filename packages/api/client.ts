@@ -1,9 +1,9 @@
 import { wireCodePattern } from "./contracts";
-import type { ApiFailure, ApiPage, ApiSuccess, Pagination } from "./contracts";
+import type { ApiPage, ApiSuccess, Pagination } from "./contracts";
 
 /** A server-declared failure. Account recovery relies on the status and stable error code. */
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string, readonly requestId?: string, readonly details?: ApiFailure["error"]["details"]) {
+  constructor(readonly status: number, message: string, readonly code?: string, readonly requestId?: string, readonly details?: unknown) {
     super(message);
   }
 }

@@ -37,6 +37,7 @@ async function click(name) {
 }
 async function selectTab(name) {
   await wait("!document.getAnimations().some(a => a.playState === 'running')");
+  await browser("eval", `[...document.querySelectorAll('[role="tab"]')].find(t => t.textContent === ${JSON.stringify(name)} && t.getClientRects().length)?.scrollIntoView({ block: 'nearest', inline: 'center' })`);
   await browser("find", "role", "tab", "click", "--name", name, "--exact");
   await wait(`[...document.querySelectorAll('[role="tab"]')].some(t => t.textContent === ${JSON.stringify(name)} && t.getAttribute('aria-selected') === 'true')`);
 }

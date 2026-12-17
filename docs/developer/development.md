@@ -63,7 +63,7 @@ Better Auth、原生知识库跳转和鉴权、模型推理、MCP、SSE、WebSoc
 
 ### 业务错误码与公开参数
 
-先查 [公共码](../../packages/api/contracts.ts) 和[业务码清单](../../app/server/__tests__/error-catalog.ts)。沿着入口、服务、异常处理、存储、读取和界面核对字段。只改展示或历史记录时也要检查。错误码标识原因，权限、是否可重试、操作是否已完成由状态和业务规则判定。
+先查 [公共码](../../packages/api/contracts.ts) 和[业务码清单](../../app/server/__tests__/error-catalog.ts)。按[错误路径与验证清单](error-coverage.md)沿着入口、服务、异常处理、存储、读取和界面核对字段。只改展示或历史记录时也要检查。错误码标识原因，权限、是否可重试、操作是否已完成由状态和业务规则判定。
 
 1. 普通权限拒绝可复用 `PERMISSION_DENIED`，保留 403、归属检查和拒绝时的信息边界。同一原因的不同限制值用参数。需要不同建议时在所属包分别声明稳定码，例如同为 409 的 `INVITATION_ALREADY_ACCEPTED`、`INVITATION_REVOKED`、`INVITATION_EXPIRED`。保留已发布码的含义和历史翻译。
 2. 新码使用大写的“业务对象_失败原因”。包根公开导出码表，在 `businessReasons` 登记，包括只出现在成功响应中的失败码。规范化后必须匹配 `^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$`。同一原因跨场景共用声明。已有多义码需要细分时可用受限的 `params.reason`，如 `NO_ELIGIBLE_NODE` 的 `NODE_STORAGE`，原码继续控制分配建议。

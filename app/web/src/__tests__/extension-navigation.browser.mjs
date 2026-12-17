@@ -15,7 +15,13 @@ const fits = async () => assert(await evaluate("document.documentElement.scrollW
 // 入场准备帧已有完整尺寸但动画尚未开始，不能只看文字或 getAnimations()。
 async function clickAction(title) {
   const selector = `.ant-dropdown:not(.ant-dropdown-hidden):not(.ant-slide-up):not(.ant-slide-down) .extension-action-label[title="${title}"]`;
-  await browser("wait", selector);
+  await browser("tab", "t1");
+  await wait(`(() => {
+    const target = document.querySelector(${JSON.stringify(selector)});
+    if (!target) return false;
+    const { x, y, width, height } = target.getBoundingClientRect();
+    return target.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  })()`);
   await browser("click", selector);
 }
 const actor = { userId: crypto.randomUUID(), email: "admin@sample.test", name: "测试账号", platformRoles: [],
@@ -148,6 +154,8 @@ try {
   await browser("wait", "#console-sidebar-expand");
   await browser("click", "#console-sidebar-expand");
   await browser("wait", ".mobile-navigation .sidebar-navigation");
+  await browser("tab", "t1");
+  await browser("scrollintoview", '.mobile-navigation .sidebar-navigation [title="审计日志"]');
   await wait(`document.querySelector('.mobile-navigation .sidebar-navigation [title="审计日志"]')?.getBoundingClientRect().left >= 0`);
   await clickPage("审计日志", ".mobile-navigation");
   await waitText("审计内容");

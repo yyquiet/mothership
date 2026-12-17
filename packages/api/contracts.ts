@@ -1,3 +1,4 @@
+import type { FailureParams } from "./error-params";
 export { projectErrorParams, parameterFields, parameterReasons, type FailureParams } from "./error-params";
 
 /** Normalized codes must also be readable by independently released clients. */
@@ -21,9 +22,17 @@ export interface ApiPage<T> extends ApiSuccess<T[]> {
   pagination: Pagination;
 }
 
+/** Outbound projection. Clients still validate received details as unknown. */
+export interface PublicErrorDetails {
+  params?: FailureParams;
+  binding?: unknown;
+  location?: unknown;
+  diagnostic?: unknown;
+}
+
 /** Clients branch on code and HTTP status, never on translated text. */
 export interface ApiFailure {
-  error: { code: string; message: string; details?: unknown };
+  error: { code: string; message: string; details?: PublicErrorDetails };
   requestId: string;
 }
 
