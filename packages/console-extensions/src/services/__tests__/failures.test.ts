@@ -91,7 +91,7 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
     const { digest } = inspect(bytes);
     objects.set("console-extensions/" + digest + ".zip", bytes);
     const row: Row = { key, id: key, desired: digest, generation: null, running: null, failure: null,
-      revision: 1, configRevision: 0, sealed: null, uninstalled: false, cleanupDigests: [] };
+      revision: 1, configRevision: 0, sealed: null, uninstalled: false, cleanupDigests: [], runtimeCleanup: null };
     rows.push(row);
     return row;
   }

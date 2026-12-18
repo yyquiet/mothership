@@ -68,9 +68,10 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     })
     .post("/api/console-extensions/:id/cleanup-retries", async ({ request, params, body }) => {
       const user = await actor(request, true);
-      if (!can(user, "extension.restart")) throw new ExtensionError(403, "没有重启权限");
+      if (!can(user, "extension.restart")) throw new ExtensionError(403, "Restart permission required.", "PERMISSION_DENIED");
       const retry = z.strictObject({ revision: revisionSchema }).safeParse(body);
-      if (!retry.success || !z.uuid().safeParse(params.id).success) throw new ExtensionError(422, "无效的重试请求");
+      if (!retry.success || !z.uuid().safeParse(params.id).success)
+        throw new ExtensionError(422, "Invalid cleanup retry request.", "EXTENSION_CLEANUP_RETRY_INVALID");
       return manage.write(() => runtime.retryCleanup(params.id, retry.data.revision, user.userId));
     })
     .post("/api/console-extensions/:id/uninstall", async ({ request, params, body }) => {

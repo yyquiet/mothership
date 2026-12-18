@@ -95,6 +95,7 @@ async function packageHost() {
       );
       const text = await response.text();
       const json = response.headers.get("content-type")?.includes("json") ? JSON.parse(text) : {};
+      if (json.error) expect(json.requestId).toBe(response.headers.get("X-Request-Id"));
       return { text, status: response.status, data: json.data, error: json.error };
     };
     return { ...ext, call };
@@ -179,11 +180,11 @@ test.skipIf(!url)("Worker 只接受宿主身份，不接收环境密钥或未声
   const until = performance.now() + 3000;
   while ((await status())[1].runtimeCleanup && performance.now() < until) await Bun.sleep(10);
   expect((await status())[1].worker).toBeUndefined();
-  expect((await retry()).status).toBe(409);
+  expect(await retry()).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
   expect((await select(active.revision + 1, active.running)).status).toBe(200);
   expect((await status())[1].generation).toBeNull();
-  expect((await retry()).status).toBe(409);
-  expect((await identity()).status).toBe(403);
+  expect(await retry()).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
+  expect(await identity()).toMatchObject({ status: 403, error: { code: "EXTENSION_DISABLED" } });
   expect((await fixture.catalog()).data.some((v: CatalogItem) => v.id === webOnly.id)).toBe(true);
   await fixture.host.close();
   fixture.host = await fixture.boot(true);
@@ -213,29 +214,33 @@ test.skipIf(!url)("停用与清理分开提交，重启保留失败并阻止重�
   const deadline = performance.now() + 2000;
   while (!(await status()).runtimeCleanup?.failure && performance.now() < deadline) await Bun.sleep(10);
   expect(await status()).toMatchObject({ desired: null, generation: null, runtimeCleanup: { failure: "database", retries: 0 } });
-  expect((await select(2, original.running)).status).toBe(409);
-  expect((await fixture.upload(bytes, 2, false)).status).toBe(409);
-  expect((await retry(2)).status).toBe(403);
+  const blocked = { status: 409, error: { code: "EXTENSION_RUNTIME_CLEANUP_PENDING" } };
+  expect(await select(2, original.running)).toMatchObject(blocked);
+  expect(await fixture.upload(bytes, 2, false)).toMatchObject(blocked);
+  expect(await retry(2)).toMatchObject({ status: 403, error: { code: "PERMISSION_DENIED" } });
+  fixture.permissions["extension.restart"] = "all";
+  expect(await retry(2)).toMatchObject({ status: 200, data: {
+    id, revision: 2, pending: true, code: "EXTENSION_CLEANUP_RECORD_FAILED",
+  } });
   await fixture.host.close();
   await fixture.db.execute(sql`alter table console_extension drop constraint hold_cleanup`);
   fixture.host = await fixture.boot();
   expect(await status()).toMatchObject({ running: null, runtimeCleanup: { failure: "database" } });
-  fixture.permissions["extension.restart"] = "all";
   fixture.permissions["extension.uninstall"] = "all";
-  expect((await fixture.host.call(`${base}/${id}/uninstall`, "POST", { revision: 2 })).status).toBe(409);
-  expect((await retry(-1)).status).toBe(422);
-  expect((await retry(1)).status).toBe(409);
+  expect(await fixture.host.call(`${base}/${id}/uninstall`, "POST", { revision: 2 })).toMatchObject(blocked);
+  expect(await retry(-1)).toMatchObject({ status: 422, error: { code: "EXTENSION_CLEANUP_RETRY_INVALID" } });
+  expect(await retry(1)).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
   expect((await retry(2)).data).toEqual({ id, revision: 2, pending: false });
   expect((await status()).runtimeCleanup).toBeUndefined();
   expect((await select(2, original.running)).status).toBe(200);
-  expect((await retry(2)).status).toBe(409);
+  expect(await retry(2)).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
   await fixture.host.close();
   fixture.host = await fixture.boot();
   expect((await status()).worker).toBe("running");
   expect((await status()).generation).not.toBe(original.generation);
 });
 
-test.skipIf(!url)("历史格式 2 不能选用同步服务端包，旧授权可撤销但不能再授予", async () => {
+test.skipIf(!url)("历史格式 2 不能选用同步服务端包，也不视为有效模型扩展", async () => {
   await using fixture = await packageHost();
   const key = "legacy-server", digest = "a".repeat(64);
   const [row] = await fixture.db.insert(installation).values({ key, revision: 1 }).returning();

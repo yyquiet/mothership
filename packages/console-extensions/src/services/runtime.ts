@@ -109,7 +109,7 @@ export function createRuntime(deps: Dependencies) {
       if (!item) continue;
       const { appearance, pages, slots, operations, config } = item.manifest;
       if (branded && appearance) {
-        failures.set(item.id, "已有生效的品牌扩展");
+        failures.set(item.id, loadFailure("EXTENSION_BRAND_ACTIVE"));
         await item.scope.retire();
         continue;
       }
@@ -182,7 +182,7 @@ export function createRuntime(deps: Dependencies) {
             if (!await repo.active(item.id, item.generation)) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
             const result = await item.worker!.channel.request({ kind: "resource", key: r.key, definition, input },
               AbortSignal.any([signal, item.scope.signal]));
-            if (typeof result !== "string") throw new ExtensionError(502, "资源返回格式无效");
+            if (typeof result !== "string") throw new ExtensionError(502, "资源返回格式无效", "EXTENSION_OUTPUT_INVALID");
             return result;
           },
         })),
@@ -228,7 +228,7 @@ export function createRuntime(deps: Dependencies) {
       tasks: manifest.schedules.map(task => ({
         ...task,
         async execute(context) {
-          if (item.scope.signal.aborted) throw new ExtensionError(409, "扩展已停用");
+          if (item.scope.signal.aborted) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
           const currentRow = await repo.running(id, item.generation);
           if (!currentRow.desired || live.get(id) !== item) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
           const { runId, scheduledAt, trigger } = context;
@@ -297,7 +297,7 @@ export function createRuntime(deps: Dependencies) {
     },
     async configurationFor(actor: ExtensionActor, request: Request, id: string, scope: ConfigScope) {
       const { row, item } = await find(id);
-      if (!row.desired || !row.generation || request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面");
+      if (!row.desired || !row.generation || request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面", "EXTENSION_GENERATION_CHANGED");
       const view = project(actor, item);
       if (!view.configScopes?.includes(scope) || !(view.pages.length || view.slots.length || (scope === "platform" && can(actor, "extension.manage"))))
         throw new ExtensionError(403, "没有配置权限", "EXTENSION_CONFIG_ACCESS_DENIED");
@@ -319,8 +319,8 @@ export function createRuntime(deps: Dependencies) {
     async call(principal: () => Promise<ExtensionActor>, request: Request, id: string, operation: string, input: unknown, streaming = false) {
       const actor = await principal();
       const { row, item } = await find(id);
-      if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面");
-      if (item.scope.signal.aborted) throw new ExtensionError(403, "扩展已停用");
+      if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面", "EXTENSION_GENERATION_CHANGED");
+      if (item.scope.signal.aborted) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
       return invoke(repo, deps, row, item.manifest, item.contracts, item.worker, actor, request, operation, input,
         manage.retain, principal, streaming ? manage.trackStream : undefined, item.scope.signal);
     },

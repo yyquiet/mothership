@@ -139,8 +139,11 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
     onSettled: async () => { await summary.refetch(); },
   });
   const retryCleanup = useMutation({
-    mutationFn: ({ id, revision }: Installation) => api(`${path}/${id}/cleanup-retries`, "POST", { revision }),
-    onError: error => { void message.error(errorMessage(error)); },
+    mutationFn: ({ id, revision }: Installation) => api.receipt<{ pending: boolean; code?: string }>(
+      `${path}/${id}/cleanup-retries`, "POST", { revision }),
+    onSuccess: ({ data, requestId }) => {
+      if (data.pending && data.code) void message.warning(<FailureText failure={{ code: data.code, requestId }} />);
+    },
     onSettled: async () => { await summary.refetch(); },
   });
   const review = useMutation({
@@ -201,7 +204,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
     chooseTab(key);
     archive(false);
   }
-  const issue = summary.error ?? review.error ?? retryWorker.error;
+  const issue = summary.error ?? review.error ?? retryWorker.error ?? retryCleanup.error;
   const disabled = restart.pending || save.isPending || review.isPending || retryWorker.isPending || !!summary.error;
   const built = tab === "builtin";
   const q = query.trim().toLowerCase();
@@ -273,6 +276,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
               onClick={() => {
                 review.reset();
                 if (!retryWorker.isPending) retryWorker.reset();
+                if (!retryCleanup.isPending) retryCleanup.reset();
                 void summary.refetch();
               }}
             >

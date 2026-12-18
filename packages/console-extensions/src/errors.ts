@@ -1,4 +1,4 @@
-import { extensionErrorCodes, type LoadFailureRecord } from "../contracts";
+import { extensionErrorCodes, runtimeCleanupErrors, type LoadFailureRecord } from "../contracts";
 import { projectErrorParams, type CommonErrorCode, type FailureParams } from "@mothership/api/contracts";
 import { ContractError, SdkError } from "@mothership/console-sdk";
 import { ZodError } from "zod";
@@ -95,6 +95,9 @@ export const consoleExtensionErrorCodes = [
   "EXTENSION_RETAINED_PROTOCOL_INCOMPATIBLE",
   "EXTENSION_STATE_CHANGED",
   "EXTENSION_CLEANUP_PENDING",
+  "EXTENSION_RUNTIME_CLEANUP_PENDING",
+  "EXTENSION_CLEANUP_RETRY_INVALID",
+  ...Object.values(runtimeCleanupErrors),
   "EXTENSION_RETAINED_DATA_UNAVAILABLE",
   "EXTENSION_NOT_INSTALLED",
   "EXTENSION_UNINSTALLED",

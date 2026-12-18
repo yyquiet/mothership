@@ -54,7 +54,7 @@ export async function settings(repo: ReturnType<typeof installations>, secret: s
     ...config,
     async update(expected: number, patch: Record<string, unknown>, signal?: AbortSignal) {
       if (!canConfigure(actor, scope)) denyConfiguration();
-      if (expected !== config.read().revision) throw new ExtensionError(409, "配置已变更，请刷新");
+      if (expected !== config.read().revision) throw new ExtensionError(409, "配置已变更，请刷新", "EXTENSION_STATE_CHANGED");
       return repo.configure(row, actor.userId, config.seal(patch), expected, owner, signal);
     },
   };

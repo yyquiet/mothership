@@ -2,7 +2,7 @@ import { currentLanguage, translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Card, Space, Tag, Typography } from "antd";
 import { FailureText, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import { Settings } from "./settings";
-import { declaresModels, extensionText, slotDefinitions, type Candidate, type Installation } from "../contracts";
+import { declaresModels, extensionText, runtimeCleanupErrors, slotDefinitions, type Candidate, type Installation } from "../contracts";
 import { destinations, manifestOf, navigationChanges, slotTitle } from "./management";
 
 /** A reviewed upload includes the same revisions that the server inspected. */
@@ -69,10 +69,6 @@ export function ExtensionDetails({
   const t = useT();
   const manifest = manifestOf(item);
   const cleanup = item.runtimeCleanup;
-  const reasons = {
-    schedule: t("extensions.cleanupSchedule"), worker: t("extensions.cleanupWorker"),
-    storage: t("extensions.cleanupStorage"), database: t("extensions.cleanupDatabase"),
-  };
   return (
     <WorkDrawer open title={t("extensions.extensionDetails") + item.key} size={580} onClose={onClose} footer={null}>
       <Space orientation="vertical" size={16} className="ms-full-width">
@@ -84,11 +80,12 @@ export function ExtensionDetails({
             description={t("extensions.uploadATrustedPackageAndVerify")}
           />
         )}
-        {item.failure && <Alert type="error" showIcon title={t("extensions.loadDiagnostics")} description={item.failure} />}
+        {item.failure && <Alert type="error" showIcon title={t("extensions.loadDiagnostics")}
+          description={<FailureText failure={{ code: item.failure.code, details: item.failure.params ? { params: item.failure.params } : undefined }} />} />}
         {cleanup && <Alert showIcon type={cleanup.failure ? "error" : "info"}
           title={cleanup.failure ? t("extensions.runtimeCleanupFailed") : t("extensions.runtimeCleaning")}
           description={cleanup.failure && <>
-            <div>{reasons[cleanup.failure]}</div>
+            <FailureText failure={{ code: runtimeCleanupErrors[cleanup.failure] }} />
             {cleanup.failedAt && <div>{t("extensions.cleanupLastFailure", {
               time: new Date(cleanup.failedAt).toLocaleString(currentLanguage()), retries: cleanup.retries,
             })}</div>}

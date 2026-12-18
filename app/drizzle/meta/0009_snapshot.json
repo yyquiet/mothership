@@ -1,5 +1,5 @@
 {
-  "id": "0e3eca0c-2c49-411d-bbd1-12ba47d59f20",
+  "id": "70e3785b-8d97-48af-918e-c5c4080e6ca2",
   "prevId": "f8477e9c-d0c7-4801-a492-0ba903cfbc68",
   "version": "7",
   "dialect": "postgresql",
@@ -972,12 +972,6 @@
           "notNull": true,
           "default": "'[]'::jsonb"
         },
-        "runtime_cleanup": {
-          "name": "runtime_cleanup",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
         "desired": {
           "name": "desired",
           "type": "text",
@@ -998,7 +992,7 @@
         },
         "failure": {
           "name": "failure",
-          "type": "text",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -4365,8 +4359,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "reason": {
-          "name": "reason",
+        "reason_code": {
+          "name": "reason_code",
           "type": "text",
           "primaryKey": false,
           "notNull": false

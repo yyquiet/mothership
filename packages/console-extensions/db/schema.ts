@@ -1,6 +1,6 @@
 import { boolean, foreignKey, integer, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 import type { Manifest } from "@mothership/console-sdk";
-import type { RuntimeCleanup } from "../contracts";
+import type { LoadFailureRecord, RuntimeCleanup } from "../contracts";
 
 /** Installation identity survives package upgrades and deactivation. */
 export const installation = pgTable("console_extension", {

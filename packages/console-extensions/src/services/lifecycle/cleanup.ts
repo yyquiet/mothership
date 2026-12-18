@@ -1,4 +1,4 @@
-import type { RuntimeCleanup } from "../../../contracts";
+import { runtimeCleanupErrors, type RuntimeCleanup } from "../../../contracts";
 import type { installations } from "../../repositories/installations";
 import { ExtensionError } from "../../types";
 import type { GenerationScope } from "./scope";
@@ -75,9 +75,10 @@ export function runtimeCleanup(repo: Pick<ReturnType<typeof installations>, "rec
     async retry(id: string, revision: number, actorId: string) {
       const job = jobs.get(id);
       if (closed || !job || job.revision !== revision || (!job.running && !job.state.failure))
-        throw new ExtensionError(409, "清理状态已变化，请刷新后重试");
+        throw new ExtensionError(409, "Cleanup state changed. Refresh and retry.", "EXTENSION_STATE_CHANGED");
       await run(job, "manual", actorId);
-      return { id, revision, pending: jobs.has(id) };
+      const failure = job.state.failure;
+      return { id, revision, pending: jobs.has(id), ...(failure && { code: runtimeCleanupErrors[failure] }) };
     },
     async close() {
       closed = true;

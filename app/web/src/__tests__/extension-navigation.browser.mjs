@@ -55,7 +55,8 @@ const note = "a".repeat(8180);
 let restarts = 0, unavailableUntil = 0, interruptedReads = 0;
 let restartMode = "automatic", recoveryReads = 0;
 let worker = "running";
-let runtimeCleanup, stopped = false;
+let runtimeCleanup, stopped = false, cleanupAttempts = 0;
+let retries = 0;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
   requests.push(path);
@@ -95,6 +96,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   }
   if (path === "/api/console-extensions/install/cleanup-retries" && request.method === "POST") {
     assert.equal((await request.json()).revision, 1);
+    if (++cleanupAttempts === 1) return failure(409, "EXTENSION_STATE_CHANGED", "Cleanup state changed. Refresh and retry.");
     runtimeCleanup = undefined;
     return success({ id: item.id, revision: 1, pending: false });
   }
@@ -360,6 +362,12 @@ try {
   assert(!await evaluate("document.body.innerText.includes('重试清理')"));
   await browser("find", "text", "查看诊断", "click", "--exact");
   await waitText("定时任务尚未确认退出");
+  for (const [language, text] of [["en-US", "Task termination is unconfirmed"], ["zh-CN", "定时任务尚未确认退出"]]) {
+    await browser("eval", `localStorage.setItem("mothership:language", "${language}");
+      window.dispatchEvent(new StorageEvent("storage", { key: "mothership:language", newValue: "${language}" }))`);
+    await waitText(text);
+    assert.equal(cleanupAttempts, 0);
+  }
   await fits();
   await browser("press", "Escape");
   await wait("!document.querySelector('.ant-drawer-mask')");
@@ -369,7 +377,11 @@ try {
   await waitText("重试清理");
   await fits();
   await browser("find", "text", "重试清理", "click", "--exact");
+  await waitText("扩展状态已变化，请刷新后重试");
+  await fits();
+  await browser("find", "text", "重试清理", "click", "--exact");
   await waitText("后台已停用，入口待重启移除");
+  assert.equal(cleanupAttempts, 2);
   assert.equal(restarts, 2);
   actor.permissions = {};
   catalog = [shortcuts];

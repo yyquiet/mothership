@@ -4,6 +4,7 @@ import { directoryRepository, syncDirectorySources, type DirectoryActivation } f
 import { installation, artifact, extensionEvent, scopedConfig } from "../../db/schema";
 import { configuration, type Owner } from "../configuration";
 import { declaresModels, type Candidate, type Installation, type RuntimeCleanup } from "../../contracts";
+import { loadError, publicLoadFailure, type LoadFailure } from "../errors";
 import { removeArchive, saveArchive, verifyOrRepairArchive } from "../services/archive";
 import { validateReinstall, validateSelection } from "../services/selection";
 import { ExtensionError, type Dependencies } from "../types";
@@ -11,9 +12,9 @@ import { ExtensionError, type Dependencies } from "../types";
 /** A generation belongs to one successful activation, including restarts of identical code. */
 export type Row = typeof installation.$inferSelect;
 type DB = PostgresJsDatabase;
-const changed = () => new ExtensionError(409, "扩展状态已变化，请刷新后重试");
-const pending = () => new ExtensionError(409, "扩展包清理未完成，请重试清理后再安装");
-const cleaning = () => new ExtensionError(409, "扩展运行资源清理未完成，请稍后重试");
+const changed = () => new ExtensionError(409, "扩展状态已变化，请刷新后重试", "EXTENSION_STATE_CHANGED");
+const pending = () => new ExtensionError(409, "扩展包清理未完成，请重试清理后再安装", "EXTENSION_CLEANUP_PENDING");
+const cleaning = () => new ExtensionError(409, "Runtime cleanup is incomplete. Retry after cleanup.", "EXTENSION_RUNTIME_CLEANUP_PENDING");
 const selectionLock = sql`select pg_advisory_xact_lock(78269134)`;
 
 /** 管理端保留停用与历史记录；事务调用只锁请求涉及的安装，按 ID 排序。 */
@@ -108,7 +109,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
   async function check(tx: DB, row: Row | undefined, candidate: Candidate, history: Candidate[]) {
     if (row?.cleanupDigests.length) throw pending();
     if (row?.runtimeCleanup) throw cleaning();
-    if (candidate.manifest.format !== 2) throw new ExtensionError(422, "请按当前契约重新构建扩展");
+    if (candidate.manifest.format !== 2) throw new ExtensionError(422, "请按当前契约重新构建扩展", "EXTENSION_CONTRACT_INVALID");
     if (deps && row) {
       // 历史字段不能通过换作用域变成其他账号或组织的公开配置。
       for (const entry of history) {
@@ -250,7 +251,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           if (!row) throw candidate ? changed() : new ExtensionError(404, "未安装此扩展", "EXTENSION_NOT_INSTALLED");
           if (row.cleanupDigests.length) throw pending();
           if (row.runtimeCleanup && digest) throw cleaning();
-          if (row.uninstalled && !candidate) throw new ExtensionError(409, "此扩展已卸载，请重新上传并确认信任");
+          if (row.uninstalled && !candidate) throw new ExtensionError(409, "此扩展已卸载，请重新上传并确认信任", "EXTENSION_UNINSTALLED");
           if (configRevision !== undefined && row.configRevision !== configRevision) throw changed();
           if (row.desired === digest) {
             if (candidate && row.revision === revision) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
