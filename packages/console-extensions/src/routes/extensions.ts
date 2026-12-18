@@ -68,6 +68,13 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
       if (!retry.success || !z.uuid().safeParse(params.id).success) throw new ExtensionError(422, "无效的重试请求");
       return manage.write(() => runtime.retryWorker(params.id, retry.data.generation, user.userId));
     })
+    .post("/api/console-extensions/:id/cleanup-retries", async ({ request, params, body }) => {
+      const user = await actor(request, true);
+      if (!can(user, "extension.restart")) throw new ExtensionError(403, "没有重启权限");
+      const retry = z.strictObject({ revision: revisionSchema }).safeParse(body);
+      if (!retry.success || !z.uuid().safeParse(params.id).success) throw new ExtensionError(422, "无效的重试请求");
+      return manage.write(() => runtime.retryCleanup(params.id, retry.data.revision, user.userId));
+    })
     .post("/api/console-extensions/:id/uninstall", async ({ request, params, body }) => {
       const user = await actor(request, true);
       if (!can(user, "extension.uninstall")) throw new ExtensionError(403, "没有卸载权限");

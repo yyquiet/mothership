@@ -12,34 +12,42 @@ import { configuration } from "../configuration";
 import { canConfigure, settings, permitted, invoke, organizationEntry, modelAccess } from "./operations";
 import type { ConfigScope } from "@mothership/console-sdk";
 import { management } from "./management";
+import { GenerationScope } from "./lifecycle/scope";
+import { runtimeCleanup } from "./lifecycle/cleanup";
 
 type Archive = Awaited<ReturnType<typeof readArchive>>;
 type Live = Archive & {
   generation: string;
   id: string;
   worker?: ExtensionWorker;
-  abort: AbortController;
+  scope: GenerationScope;
 };
 
 /** 纯页面和声明式包不创建进程。服务端代码只能由受监督的子进程导入。 */
 async function activateLive(row: Row, archive: Archive, canRecover: (generation: string) => Promise<boolean>): Promise<Live> {
   const { server, manifest } = archive;
-  const generation = crypto.randomUUID();
+  const scope = new GenerationScope();
+  const { generation } = scope;
   const worker = server ? new ExtensionWorker({
     installationId: row.id, source: server,
     handlers: manifest.operations.map(op => op.key),
     resources: manifest.resources.map(resource => resource.key),
     schedules: manifest.schedules?.map(task => task.key) ?? [],
   }, `${row.key}@${manifest.version}`, () => canRecover(generation)) : undefined;
-  await worker?.start();
-  return { ...archive, generation, id: row.id, worker, abort: new AbortController() };
+  if (worker) {
+    await worker.start();
+    scope.own("worker", () => worker.close());
+    scope.own("storage", () => worker.drainWrites());
+  }
+  return { ...archive, generation, id: row.id, worker, scope };
 }
 
 /** Stage on boot, atomically switch durable generations and policy sources, then publish. */
 export function createRuntime(deps: Dependencies) {
   const repo = installations(deps.db, deps);
   const live = new Map<string, Live>();
-  const manage = management(deps, repo, id => live.get(id)?.worker?.health);
+  const cleanup = runtimeCleanup(repo);
+  const manage = management(deps, repo, id => live.get(id)?.worker?.health, cleanup.status);
   let hasOrganizationEntries = false;
   async function start() {
     const rows = await repo.all();
@@ -93,7 +101,7 @@ export function createRuntime(deps: Dependencies) {
       const { appearance, pages, slots, operations, config } = item.manifest;
       if (branded && appearance) {
         failures.set(item.id, "已有生效的品牌扩展");
-        await item.worker?.close();
+        await item.scope.retire();
         continue;
       }
       branded ||= !!appearance;
@@ -119,20 +127,23 @@ export function createRuntime(deps: Dependencies) {
       throw error;
     });
     published.resolve(true);
+    for (const row of rows) {
+      if (row.runtimeCleanup) cleanup.start(row.id, row.revision, row.runtimeCleanup);
+    }
   }
   async function close() {
-    const workers = Array.from(live.values(), item => {
-      item.abort.abort();
-      return item.worker?.close();
-    });
+    // 已停用实例归清理队列所有，关机不能重放失败的释放或插件 dispose。
+    const workers = Array.from(live.values(), item => item.scope.signal.aborted ? undefined : item.scope.retire());
     live.clear();
-    await Promise.all([...workers, manage.drainModels()]);
+    await Promise.all([...workers, cleanup.close(), manage.drainModels()]);
   }
   async function current(db = deps.db) {
     if (!live.size) return [];
     return (await installations(db).all()).flatMap((row) => {
       const item = live.get(row.id);
-      return item && row.running === item.digest && row.generation === item.generation ? [{ row, item }] : [];
+      // 停用后保留启动时装配的页面与品牌，后台代次已撤销，重选相同版本也要重启。
+      return item && row.running === item.digest && (row.generation === item.generation ||
+        (row.generation === null && item.scope.signal.aborted)) ? [{ row, item }] : [];
     });
   }
   async function find(id: string) {
@@ -142,7 +153,7 @@ export function createRuntime(deps: Dependencies) {
   }
   const registry: ResourceRegistry = async (db, actor) =>
     (await current(db)).flatMap(({ item }) =>
-      item.manifest.resources
+      item.scope.signal.aborted ? [] : item.manifest.resources
         .filter((r) => !actor || !r.pageKey || item.manifest.pages.some((p) => p.key === r.pageKey && permitted(actor, p)))
         .map((r) => ({
           ...r,
@@ -161,7 +172,7 @@ export function createRuntime(deps: Dependencies) {
             // 发布服务可能已持有旧的资源描述；执行时再核对停用与运行代次。
             if (!await repo.active(item.id, item.generation)) throw new ExtensionError(409, "扩展已停用");
             const result = await item.worker!.channel.request({ kind: "resource", key: r.key, definition, input },
-              AbortSignal.any([signal, item.abort.signal]));
+              AbortSignal.any([signal, item.scope.signal]));
             if (typeof result !== "string") throw new ExtensionError(502, "资源返回格式无效");
             return result;
           },
@@ -197,21 +208,23 @@ export function createRuntime(deps: Dependencies) {
   }
   async function scheduleProvider(item: Live, row: Row): Promise<Provider | undefined> {
     const { manifest, id } = item;
-    if (!manifest.schedules?.length) return;
+    if (!manifest.schedules?.length || item.scope.signal.aborted) return;
     return {
       source: "extension",
       ownerId: id,
       owner: manifest.key,
       version: manifest.version,
       reinstall: await repo.latestReinstall(id),
+      onRegistered: release => item.scope.own("schedule", release),
       tasks: manifest.schedules.map(task => ({
         ...task,
         async execute(context) {
+          if (item.scope.signal.aborted) throw new ExtensionError(409, "扩展已停用");
           const currentRow = await repo.running(id, item.generation);
           if (!currentRow.desired || live.get(id) !== item) throw new ExtensionError(409, "扩展已停用");
           const { runId, scheduledAt, trigger } = context;
           await item.worker!.channel.request({ kind: "schedule", key: task.key, task: { runId, scheduledAt, trigger } },
-            AbortSignal.any([context.signal, item.abort.signal]), signal => {
+            AbortSignal.any([context.signal, item.scope.signal]), signal => {
               // 仅首次访问时解密任务分派时的配置，避免并发轮换造成地址和密钥跨版本混用。
               let snapshot: ReturnType<typeof configuration> | undefined;
               const config = () => snapshot ??= configuration(deps.secret, currentRow, manifest);
@@ -246,9 +259,16 @@ export function createRuntime(deps: Dependencies) {
     hasOrganizationEntries: () => hasOrganizationEntries,
     close,
     disable(row: Row, revision: number, actorId: string, configRevision?: number) {
-      const worker = live.get(row.id)?.worker;
-      const commit = () => repo.select(row.key, null, revision, actorId, undefined, configRevision);
-      return worker ? worker.exclusive(commit) : commit();
+      const item = live.get(row.id);
+      const commit = async () => {
+        const result = await repo.select(row.key, null, revision, actorId, undefined, configRevision);
+        if (item && !item.scope.signal.aborted) cleanup.start(row.id, result.revision, { retries: 0 }, item.scope);
+        return result;
+      };
+      return item?.worker ? item.worker.exclusive(commit) : commit();
+    },
+    retryCleanup(id: string, revision: number, actorId: string) {
+      return cleanup.retry(id, revision, actorId);
     },
     async retryWorker(id: string, generation: string, actorId: string) {
       const { item, row } = await find(id);
@@ -268,7 +288,7 @@ export function createRuntime(deps: Dependencies) {
     },
     async configurationFor(actor: ExtensionActor, request: Request, id: string, scope: ConfigScope) {
       const { row, item } = await find(id);
-      if (!row.desired || request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面");
+      if (!row.desired || !row.generation || request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面");
       const view = project(actor, item);
       if (!view.configScopes?.includes(scope) || !(view.pages.length || view.slots.length || (scope === "platform" && can(actor, "extension.manage"))))
         throw new ExtensionError(403, "没有配置权限");
@@ -291,8 +311,9 @@ export function createRuntime(deps: Dependencies) {
       const actor = await principal();
       const { row, item } = await find(id);
       if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面");
+      if (item.scope.signal.aborted) throw new ExtensionError(403, "扩展已停用");
       return invoke(repo, deps, row, item.manifest, item.contracts, item.worker, actor, request, operation, input,
-        manage.retain, principal, streaming ? manage.trackStream : undefined, item.abort.signal);
+        manage.retain, principal, streaming ? manage.trackStream : undefined, item.scope.signal);
     },
   };
 }

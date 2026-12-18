@@ -3,7 +3,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
 import { installation, artifact, extensionEvent, scopedConfig } from "../../db/schema";
 import { configuration, type Owner } from "../configuration";
-import { declaresModels, type Candidate, type Installation } from "../../contracts";
+import { declaresModels, type Candidate, type Installation, type RuntimeCleanup } from "../../contracts";
 import { removeArchive, saveArchive, verifyOrRepairArchive } from "../services/archive";
 import { validateReinstall, validateSelection } from "../services/selection";
 import { ExtensionError, type Dependencies } from "../types";
@@ -13,6 +13,7 @@ export type Row = typeof installation.$inferSelect;
 type DB = PostgresJsDatabase;
 const changed = () => new ExtensionError(409, "扩展状态已变化，请刷新后重试");
 const pending = () => new ExtensionError(409, "扩展包清理未完成，请重试清理后再安装");
+const cleaning = () => new ExtensionError(409, "扩展运行资源清理未完成，请稍后重试");
 const selectionLock = sql`select pg_advisory_xact_lock(78269134)`;
 
 /** 管理端保留停用与历史记录；事务调用只锁请求涉及的安装，按 ID 排序。 */
@@ -107,6 +108,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
   /** Previews and locked confirmations apply the same rules to the prospective selection. */
   async function check(tx: DB, row: Row | undefined, candidate: Candidate, history: Candidate[]) {
     if (row?.cleanupDigests.length) throw pending();
+    if (row?.runtimeCleanup) throw cleaning();
     if (candidate.manifest.format !== 2) throw new ExtensionError(422, "请按当前契约重新构建扩展");
     if (deps && row) {
       // 历史字段不能通过换作用域变成其他账号或组织的公开配置。
@@ -174,6 +176,16 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       if (!row) throw changed();
       return row;
     },
+    // 安装修订单调递增。旧回执绝不能覆盖下一次停用，也不能复活已完成的清理。
+    async recordCleanup(id: string, revision: number, state: RuntimeCleanup | null, actorId?: string) {
+      await db.transaction(async tx => {
+        const [row] = await tx.update(installation).set({ runtimeCleanup: state }).where(and(
+          eq(installation.id, id), eq(installation.revision, revision), isNotNull(installation.runtimeCleanup),
+        )).returning({ running: installation.running });
+        if (!row) throw changed();
+        await audit(tx, id, !state ? "runtime-cleaned" : state.failure ? "runtime-cleanup-failed" : "runtime-cleanup-retry", row.running, actorId);
+      });
+    },
     async auditWorkerRetry(id: string, generation: string, actorId: string) {
       await db.transaction(async tx => {
         const [row] = await tx.select().from(installation).where(eq(installation.id, id)).for("update");
@@ -192,7 +204,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         db.select().from(artifact).orderBy(artifact.key, artifact.version, artifact.digest),
         directoryRepository(db).boundResources(),
       ]);
-      return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, desired, running, generation, failure }) => ({
+      return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, runtimeCleanup, desired, running, generation, failure }) => ({
         generation,
         id,
         key,
@@ -200,6 +212,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         configRevision,
         uninstalled,
         cleanupPending: cleanupDigests.length > 0,
+        runtimeCleanup: runtimeCleanup ?? undefined,
         desired,
         running,
         failure,
@@ -237,6 +250,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             .for("update", candidate ? { skipLocked: true } : {});
           if (!row) throw candidate ? changed() : new ExtensionError(404, "未安装此扩展");
           if (row.cleanupDigests.length) throw pending();
+          if (row.runtimeCleanup && digest) throw cleaning();
           if (row.uninstalled && !candidate) throw new ExtensionError(409, "此扩展已卸载，请重新上传并确认信任");
           if (configRevision !== undefined && row.configRevision !== configRevision) throw changed();
           if (row.desired === digest) {
@@ -261,7 +275,10 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           }
           await tx
             .update(installation)
-            .set({ revision: revision + 1, desired: digest, failure: null, uninstalled: false })
+            .set({ revision: revision + 1, desired: digest, failure: null, uninstalled: false,
+              // 保留运行包摘要供重启前的静态页面和卸载检查，不能靠重选同摘要恢复旧代次。
+              ...(!digest && row.generation && { generation: null, runtimeCleanup: { retries: 0 } }),
+            })
             .where(eq(installation.id, row.id));
           await audit(tx, row.id, row.uninstalled ? "reinstall" : digest ? "select" : "disable", digest, actorId);
           if (upload && candidate) await saveArchive(store, candidate.bytes, upload);
@@ -285,6 +302,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         const [row] = await tx.select().from(installation).where(eq(installation.id, id)).for("update");
         if (!row) throw new ExtensionError(404, "未安装此扩展");
         if (row.revision !== revision) throw changed();
+        if (row.runtimeCleanup) throw cleaning();
         if (row.uninstalled) return row.revision;
         if (row.desired || row.running || row.generation) throw new ExtensionError(409, "请先停用扩展并重启，确认停用后再卸载");
         await deps?.models?.uninstall(tx, id, actorId);
@@ -356,7 +374,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
     async scoped(row: Row, owner: Owner) {
       return scoped(db, row.id, owner);
     },
-    async configure(row: Row, actorId: string, sealed: string, expectedRevision: number, owner?: Owner) {
+    async configure(row: Row, actorId: string, sealed: string, expectedRevision: number, owner?: Owner, signal?: AbortSignal) {
       return db.transaction(async (tx) => {
         const [current] = await tx.select().from(installation).where(eq(installation.id, row.id)).for("update");
         if (!row.generation || !current?.desired || current.generation !== row.generation) throw changed();
@@ -367,6 +385,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           if (owner) configuration(deps.secret, current, target.manifest, owner, { sealed, revision: expectedRevision + 1 });
           else configuration(deps.secret, { ...current, sealed }, target.manifest);
         }
+        signal?.throwIfAborted();
         if (owner) {
           const previous = await scoped(tx, row.id, owner);
           if ((previous?.revision ?? 0) !== expectedRevision) throw changed();
@@ -378,6 +397,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           await tx.update(installation).set({ sealed, configRevision: expectedRevision + 1 }).where(eq(installation.id, row.id));
         }
         await audit(tx, row.id, "configure", row.running, actorId);
+        signal?.throwIfAborted();
         return expectedRevision + 1;
       });
     },

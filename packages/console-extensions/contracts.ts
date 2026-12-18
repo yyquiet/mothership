@@ -47,7 +47,13 @@ export type ExtensionImpact = {
   references: number | null;
   referenceLabels?: string[];
 };
-/** Persisted intent is separate from the code activated by the last startup. */
+/** 仅记录未收尾的运行资源；卸载时的 ZIP 清理使用独立状态。时间为 Unix 毫秒。 */
+export type RuntimeCleanup = {
+  retries: number;
+  failure?: "worker" | "schedule" | "storage" | "database";
+  failedAt?: number;
+  nextRetryAt?: number;
+};
 export type Installation = {
   id: string;
   key: string;
@@ -59,6 +65,7 @@ export type Installation = {
   canConfigure?: boolean;
   uninstalled: boolean;
   cleanupPending: boolean;
+  runtimeCleanup?: RuntimeCleanup;
   failure: string | null;
   /** 仅包含生效版本的进程状态，纯前端或未激活的安装不返回。 */
   worker?: "running" | "recovering" | "tripped";

@@ -11,7 +11,7 @@ export class ExtensionWorker {
   private state: "starting" | "running" | "recovering" | "tripped" | "stopped" = "starting";
   private attempts: number[] = [];
   // 旧进程退出后，已经提交给宿主的异步工作仍占用本安装的额度。
-  private readonly callbacks = { pending: 0 };
+  private readonly callbacks = { pending: 0, writes: new Set<Promise<unknown>>() };
   private retryTimer?: ReturnType<typeof setTimeout>;
 
   private transition = Promise.resolve();
@@ -56,6 +56,10 @@ export class ExtensionWorker {
     });
   }
 
+  async drainWrites() {
+    await Promise.allSettled(this.callbacks.writes);
+  }
+
   async close() {
     this.state = "stopped";
     clearTimeout(this.retryTimer);
@@ -86,6 +90,7 @@ export class ExtensionWorker {
   }
 
   private async launch() {
+    if (this.callbacks.writes.size) throw unavailable();
     const ready = Promise.withResolvers<void>();
     let started = false, stopping = false, lost = false;
     let ping = 0, pong = 0;
@@ -95,7 +100,7 @@ export class ExtensionWorker {
       if (lost) return;
       lost = true;
       clearInterval(heartbeat);
-      channel.disconnect();
+      // SIGKILL 发出不代表已经退出；任务执行槽只能由 exited 释放。
       if (!started) ready.reject(error);
       if (started && !stopping) this.state = "recovering";
       if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
@@ -106,7 +111,7 @@ export class ExtensionWorker {
     };
     const channel = new Channel(send, this.label, this.callbacks, this.policy.shutdown, () => fail(unavailable()));
     const receive = (event: Event) => {
-      if (lost || !event || typeof event !== "object") return;
+      if (lost || this.connection?.channel.workerId !== channel.workerId || !event || typeof event !== "object") return;
       if (event.type === "cleanupFailed") console.warn("[extension]", this.label, "cleanupFailed");
       if (stopping) return;
       if (!started) {
@@ -134,6 +139,7 @@ export class ExtensionWorker {
       clearTimeout(force);
       clearInterval(heartbeat);
       channel.disconnect();
+      if (this.connection?.channel.workerId !== channel.workerId) return;
       this.connection = undefined;
       if (!started) ready.reject(invalid());
       else if (!stopping) this.recover();
@@ -144,7 +150,6 @@ export class ExtensionWorker {
         if (!stopping) {
           stopping = true;
           clearInterval(heartbeat);
-          channel.disconnect();
           send({ type: "shutdown" });
           force = setTimeout(() => fail(unavailable()), this.policy.shutdown);
         }

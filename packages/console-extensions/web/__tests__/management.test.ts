@@ -48,6 +48,10 @@ test("check startup identity and actual activation, including failed loads, roll
   expect(inspect([{ ...row, running: null, failure: "failed" }])).toEqual(["demo"]);
   expect(intent({ ...row, desired: null })).toBe("待停用");
   expect(intent({ ...row, running: null })).toBe("待启用");
+  const reselected = { ...row, generation: null, running: "b" };
+  expect(intent(reselected)).toBe("待启用");
+  expect(inspect([reselected])).toEqual(["demo"]);
+  expect(intent({ ...row, runtimeCleanup: { retries: 0 } })).toBe("正在清理运行资源");
   expect(intent({ ...row, uninstalled: true })).toBe("已卸载");
 });
 test("show explicit group moves, removed entries, fallback and top-level placement", () => {

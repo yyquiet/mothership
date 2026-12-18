@@ -15,7 +15,7 @@ import {
 import { type Candidate, type Installation, type Summary } from "../contracts";
 import { BuiltinRow, builtinName } from "./builtins";
 import { ExtensionDetails, Impact, Review, type Change } from "./details";
-import { intent, manifestOf, path, slotTitle, version } from "./management";
+import { intent, manifestOf, needsRestart, path, slotTitle, version } from "./management";
 import { useRestart } from "./restart";
 import "./style.css";
 export { ExtensionView, useCatalog, extensionPath, extensionSlots } from "./loader";
@@ -118,8 +118,8 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
     queryFn: ({ signal }) => api<Summary>(path, "GET", undefined, signal),
     refetchInterval: query => {
       const items = query.state.data?.items;
-      if (items?.some(item => item.worker === "recovering")) return 3000;
-      return items?.some(item => item.worker) ? 15_000 : false;
+      if (items?.some(item => item.worker === "recovering" || (item.runtimeCleanup && !item.runtimeCleanup.failure))) return 3000;
+      return items?.some(item => item.worker || item.runtimeCleanup) ? 15_000 : false;
     },
     staleTime: 0,
     retry: false,
@@ -128,6 +128,11 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
   const restart = useRestart(api, userId, data);
   const retryWorker = useMutation({
     mutationFn: ({ id, generation }: Installation) => api(`${path}/${id}/worker-retries`, "POST", { generation }),
+    onError: error => { void message.error(errorMessage(error)); },
+    onSettled: async () => { await summary.refetch(); },
+  });
+  const retryCleanup = useMutation({
+    mutationFn: ({ id, revision }: Installation) => api(`${path}/${id}/cleanup-retries`, "POST", { revision }),
     onError: error => { void message.error(errorMessage(error)); },
     onSettled: async () => { await summary.refetch(); },
   });
@@ -193,7 +198,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
   const built = tab === "builtin";
   const q = query.trim().toLowerCase();
   const installed = data?.items.filter((i) => !i.uninstalled) ?? [];
-  const pending = installed.filter((i) => i.desired !== i.running && !i.failure);
+  const pending = installed.filter((i) => needsRestart(i) && !i.failure);
   const rows =
     data?.items.filter(
       (i) =>
@@ -314,10 +319,11 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
               ? modules.map((item) => <BuiltinRow key={item.key} item={item} />)
               : rows.map((i) => {
                   const m = manifestOf(i);
-                  const waiting = i.running !== i.desired && !i.failure;
+                  const waiting = needsRestart(i) && !i.failure;
+                  const stopped = i.generation === null && !!i.running;
                   const active = i.history.find((h) => h.digest === i.running);
                   const reusable = i.history.filter((h) => h.available);
-                  const failed = !!i.failure;
+                  const failed = !!i.failure || !!i.runtimeCleanup?.failure;
                   const tripped = i.worker === "tripped";
                   return (
                     <article className="console-ext-row" key={i.id}>
@@ -335,14 +341,19 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                       </div>
                       <div className="console-ext-ops">
                         <Badge
-                          status={failed || tripped || i.cleanupPending ? "error" : i.worker === "recovering" ? "processing" : waiting ? "warning" : i.running ? "success" : "default"}
+                          status={failed || tripped || i.cleanupPending ? "error" : i.runtimeCleanup || i.worker === "recovering" ? "processing" : waiting ? "warning" : i.running ? "success" : "default"}
                           text={tripped ? t("extensions.workerTripped") : i.worker === "recovering" ? t("extensions.workerRecovering") : intent(i)}
                         />
                         {tripped && i.desired && permissions["extension.restart"] && (
                           <Button disabled={disabled} loading={retryWorker.isPending && retryWorker.variables?.id === i.id}
                             onClick={() => retryWorker.mutate(i)}>{t("extensions.retryWorker")}</Button>
                         )}
-                        {i.uninstalled ? (
+                        {i.runtimeCleanup ? (
+                          i.runtimeCleanup.failure && permissions["extension.restart"] && (
+                            <Button disabled={disabled} loading={retryCleanup.isPending && retryCleanup.variables?.id === i.id}
+                              onClick={() => retryCleanup.mutate(i)}>{t("extensions.retryCleanup")}</Button>
+                          )
+                        ) : i.uninstalled ? (
                           i.cleanupPending ? (
                             permissions["extension.uninstall"] && (
                               <Button disabled={disabled} onClick={() => remove(i)}>
@@ -354,11 +365,11 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                               {t("extensions.reinstall")}
                             </Button>
                           )
-                        ) : waiting ? (
+                        ) : waiting && !(stopped && !i.desired) ? (
                           <Button
                             type="link"
                             disabled={disabled}
-                            onClick={() => choose({ current: i, candidate: active, undo: true })}
+                            onClick={() => choose({ current: i, candidate: stopped ? undefined : active, undo: true })}
                           >
                             {t("extensions.undo")}
                           </Button>
@@ -369,7 +380,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                         ) : (
                           <Switch
                             aria-label={t("extensions.toggle") + i.key}
-                            checked={!!i.running}
+                            checked={!!i.running && !stopped}
                             disabled={disabled || (!i.running && !reusable.length)}
                             onChange={(on) => {
                               if (on && reusable.length > 1) view(i.id);
@@ -377,7 +388,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                             }}
                           />
                         )}
-                        {!i.uninstalled && !i.running && !i.desired && !data.safe && permissions["extension.uninstall"] && (
+                        {!i.runtimeCleanup && !i.uninstalled && !i.running && !i.desired && !data.safe && permissions["extension.uninstall"] && (
                           <Button type="link" danger disabled={disabled} onClick={() => remove(i)}>
                             {t("extensions.uninstall2")}
                           </Button>

@@ -64,6 +64,13 @@
       "when": 1797521478697,
       "tag": "0008_extension_scoped_config",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797589415614,
+      "tag": "0009_extension_runtime_cleanup",
+      "breakpoints": true
     }
   ]
 }

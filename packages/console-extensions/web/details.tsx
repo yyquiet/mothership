@@ -68,6 +68,11 @@ export function ExtensionDetails({
 }) {
   const t = useT();
   const manifest = manifestOf(item);
+  const cleanup = item.runtimeCleanup;
+  const reasons = {
+    schedule: t("extensions.cleanupSchedule"), worker: t("extensions.cleanupWorker"),
+    storage: t("extensions.cleanupStorage"), database: t("extensions.cleanupDatabase"),
+  };
   return (
     <WorkDrawer open title={t("extensions.extensionDetails") + item.key} size={580} onClose={onClose} footer={null}>
       <Space orientation="vertical" size={16} className="ms-full-width">
@@ -80,6 +85,17 @@ export function ExtensionDetails({
           />
         )}
         {item.failure && <Alert type="error" showIcon title={t("extensions.loadDiagnostics")} description={item.failure} />}
+        {cleanup && <Alert showIcon type={cleanup.failure ? "error" : "info"}
+          title={cleanup.failure ? t("extensions.runtimeCleanupFailed") : t("extensions.runtimeCleaning")}
+          description={cleanup.failure && <>
+            <div>{reasons[cleanup.failure]}</div>
+            {cleanup.failedAt && <div>{t("extensions.cleanupLastFailure", {
+              time: new Date(cleanup.failedAt).toLocaleString(currentLanguage()), retries: cleanup.retries,
+            })}</div>}
+            {cleanup.nextRetryAt ? t("extensions.cleanupNextRetry", {
+              time: new Date(cleanup.nextRetryAt).toLocaleTimeString(currentLanguage()),
+            }) : t("extensions.cleanupManual")}
+          </>} />}
         <strong>{t("extensions.linkedResourcesAndImpact")}</strong>
         <Impact item={item} />
         {declaresModels(manifest) && models}
@@ -111,7 +127,7 @@ export function ExtensionDetails({
               SHA-256 {h.digest}
             </Typography.Paragraph>
             {!item.uninstalled && h.available && item.desired !== h.digest && (
-              <Button disabled={disabled} onClick={() => choose({ current: item, candidate: h })}>
+              <Button disabled={disabled || !!cleanup} onClick={() => choose({ current: item, candidate: h })}>
                 {t("extensions.selectV")}{h.manifest.version}
               </Button>
             )}

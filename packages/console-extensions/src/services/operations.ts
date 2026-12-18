@@ -52,10 +52,10 @@ export async function settings(repo: ReturnType<typeof installations>, secret: s
   const config = configuration(secret, row, manifest, owner, owner && await repo.scoped(row, owner));
   return {
     ...config,
-    async update(expected: number, patch: Record<string, unknown>) {
+    async update(expected: number, patch: Record<string, unknown>, signal?: AbortSignal) {
       if (!canConfigure(actor, scope)) denyConfiguration();
       if (expected !== config.read().revision) throw new ExtensionError(409, "配置已变更，请刷新");
-      return repo.configure(row, actor.userId, config.seal(patch), expected, owner);
+      return repo.configure(row, actor.userId, config.seal(patch), expected, owner, signal);
     },
   };
 }
@@ -122,7 +122,7 @@ export async function invoke(
   const channel = worker.channel;
   const chat = op.method === "POST" && manifest.capabilities?.models ? deps.models : undefined;
   const lifetime = new AbortController();
-  const signal = AbortSignal.any([request.signal, lifetime.signal, installationSignal,
+  const signal = AbortSignal.any([request.signal, lifetime.signal, installationSignal, channel.signal,
     AbortSignal.timeout(trackStream ? 300_000 : chat ? 60_000 : 10_000)]);
   const call = {
     kind: "operation" as const, key, requestId: requestIdFor(request), stream: !!trackStream,
@@ -155,7 +155,7 @@ export async function invoke(
         if (op.method !== "PUT") throw new ExtensionError(403, "只读操作");
         const target = await config();
         active.throwIfAborted();
-        return target.update(expected, patch);
+        return target.update(expected, patch, active);
       },
     },
   });

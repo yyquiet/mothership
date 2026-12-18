@@ -14,6 +14,8 @@ export interface Provider {
   owner: string;
   version: string;
   reinstall?: Reinstall | null;
+  /** 由来源持有本次注册的撤销句柄；同键的新注册不受旧句柄影响。 */
+  onRegistered?(release: () => Promise<void>): void;
   tasks: {
     key: string; title: string; cron: string; enabled?: boolean; timeoutSeconds?: number;
     execute(context: Execution): Promise<void> | void;
@@ -109,6 +111,12 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
         .finally(() => slots.delete(run.taskId));
       await saved;
       return { id: run.id };
+    },
+    async retire(id: string) {
+      const slot = slots.get(id);
+      if (!slot) return;
+      cancel(slot, "cancelled");
+      await slot.done;
     },
     stop(id: string, runId?: string) {
       const slot = slots.get(id);

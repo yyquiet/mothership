@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
 import { createConsoleExtensions, modelInstallations } from "@mothership/console-extensions";
 import { createModelsModule } from "@mothership/models";
 import { gatewayModel } from "../../../packages/models/db/schema";
@@ -176,12 +177,13 @@ test.skipIf(!url)("Worker 只接受宿主身份，不接收环境密钥或未声
   const select = (revision: number, digest: string | null) => fixture.host.call(`${base}/worker-test/selection`, "PUT", { revision, digest });
   expect((await select(active.revision, null)).status).toBe(200);
   const until = performance.now() + 3000;
-  while ((await status())[1].worker === "recovering" && performance.now() < until) await Bun.sleep(50);
-  expect((await status())[1].worker).toBe("tripped");
+  while ((await status())[1].runtimeCleanup && performance.now() < until) await Bun.sleep(10);
+  expect((await status())[1].worker).toBeUndefined();
   expect((await retry()).status).toBe(409);
   expect((await select(active.revision + 1, active.running)).status).toBe(200);
-  expect((await retry()).status).toBe(200);
-  expect((await identity()).data.pid).not.toBe(result.data.pid);
+  expect((await status())[1].generation).toBeNull();
+  expect((await retry()).status).toBe(409);
+  expect((await identity()).status).toBe(403);
   expect((await fixture.catalog()).data.some((v: CatalogItem) => v.id === webOnly.id)).toBe(true);
   await fixture.host.close();
   fixture.host = await fixture.boot(true);
@@ -192,6 +194,46 @@ test.skipIf(!url)("Worker 只接受宿主身份，不接收环境密钥或未声
   expect((await retry()).status).toBe(409);
   expect((await identity()).status).toBe(409);
 }, 15000);
+
+test.skipIf(!url)("停用与清理分开提交，重启保留失败并阻止重选；只接受当前修订的授权重试", async () => {
+  await using fixture = await packageHost();
+  const bytes = await example("langfuse");
+  const { id } = (await fixture.upload(bytes)).data;
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  const status = async () => (await fixture.host.call(base)).data.items[0];
+  const original = await status();
+  const select = (revision: number, digest: string | null) => fixture.host.call(`${base}/${original.key}/selection`, "PUT", { revision, digest });
+  const retry = (revision: number) => fixture.host.call(`${base}/${id}/cleanup-retries`, "POST", { revision });
+  // 只阻止最后一笔清理回执，模拟停用成功但清理结果暂时无法落库。
+  await fixture.db.execute(sql`alter table console_extension add constraint hold_cleanup
+    check (desired is not null or runtime_cleanup is not null)`);
+  const disabled = await Promise.all([select(1, null), select(1, null)]);
+  expect(disabled.map(r => r.data.revision)).toEqual([2, 2]);
+  const deadline = performance.now() + 2000;
+  while (!(await status()).runtimeCleanup?.failure && performance.now() < deadline) await Bun.sleep(10);
+  expect(await status()).toMatchObject({ desired: null, generation: null, runtimeCleanup: { failure: "database", retries: 0 } });
+  expect((await select(2, original.running)).status).toBe(409);
+  expect((await fixture.upload(bytes, 2, false)).status).toBe(409);
+  expect((await retry(2)).status).toBe(403);
+  await fixture.host.close();
+  await fixture.db.execute(sql`alter table console_extension drop constraint hold_cleanup`);
+  fixture.host = await fixture.boot();
+  expect(await status()).toMatchObject({ running: null, runtimeCleanup: { failure: "database" } });
+  fixture.permissions["extension.restart"] = "all";
+  fixture.permissions["extension.uninstall"] = "all";
+  expect((await fixture.host.call(`${base}/${id}/uninstall`, "POST", { revision: 2 })).status).toBe(409);
+  expect((await retry(-1)).status).toBe(422);
+  expect((await retry(1)).status).toBe(409);
+  expect((await retry(2)).data).toEqual({ id, revision: 2, pending: false });
+  expect((await status()).runtimeCleanup).toBeUndefined();
+  expect((await select(2, original.running)).status).toBe(200);
+  expect((await retry(2)).status).toBe(409);
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  expect((await status()).worker).toBe("running");
+  expect((await status()).generation).not.toBe(original.generation);
+});
 
 test.skipIf(!url)("历史格式 2 不能选用同步服务端包，旧授权可撤销但不能再授予", async () => {
   await using fixture = await packageHost();

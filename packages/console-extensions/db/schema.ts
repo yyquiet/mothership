@@ -1,5 +1,6 @@
 import { boolean, foreignKey, integer, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 import type { Manifest } from "@mothership/console-sdk";
+import type { RuntimeCleanup } from "../contracts";
 
 /** Installation identity survives package upgrades and deactivation. */
 export const installation = pgTable("console_extension", {
@@ -9,6 +10,8 @@ export const installation = pgTable("console_extension", {
   uninstalled: boolean().default(false).notNull(),
   // Cleanup can include a rejected re-upload, which must never become selectable history.
   cleanupDigests: jsonb("cleanup_digests").$type<string[]>().default([]).notNull(),
+  // 与停用意图一起提交，清理回执只对同一安装修订有效。
+  runtimeCleanup: jsonb("runtime_cleanup").$type<RuntimeCleanup>(),
   desired: text(),
   running: text(),
   generation: uuid(),

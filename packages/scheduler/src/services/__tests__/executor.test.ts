@@ -26,6 +26,22 @@ test("停止早于运行记录提交时，先撤销执行资格，再按顺序�
   expect(history).toEqual(["running", "cancelling", "cancelled"]);
 });
 
+test("撤销任务先取消，处理器退出前保留同键槽，完成后只写一次取消终态", async () => {
+  const started = Promise.withResolvers<AbortSignal>(), leave = Promise.withResolvers<void>();
+  const history: string[] = [];
+  const worker = executor({ async insert() {}, async finish(_, status) { history.push(status); } });
+  const job = run();
+  await worker.launch(job, 60, async ({ signal }) => { started.resolve(signal); await leave.promise; });
+  const signal = await started.promise;
+  const retiring = worker.retire(job.taskId);
+  expect(signal.aborted).toBe(true);
+  await expect(worker.launch({ ...run(), trigger: "manual" }, 60, () => {})).rejects.toMatchObject({ status: 409 });
+  leave.resolve();
+  await retiring;
+  expect(worker.active(job.taskId)).toBeNull();
+  expect(history).toEqual(["cancelling", "cancelled"]);
+});
+
 test("终态写入失败时释放执行位置，分段重试原结果而不重复执行", async () => {
   const original = run();
   const history = new Map<string, Run>();
