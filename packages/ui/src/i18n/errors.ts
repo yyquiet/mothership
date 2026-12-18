@@ -80,6 +80,7 @@ export function failureMessage(error: PublicFailure): string {
   const summary = translations.t(key, params ? interpolation(params) : {});
   if (error.code === "EXTENSION_CONTRACT_INVALID" || error.code === "EXTENSION_CONFIG_INVALID") {
     const location = params?.location ?? projectErrorParams(error.code, details)?.location;
+    if (location === "manifest.json.server") return translate("errors.EXTENSION_SDK_WORKER_INCOMPATIBLE");
     if (location) return translate("errors.detail", { summary, detail: location });
   }
   // Older responses can carry actionable detail without a structured subtype.

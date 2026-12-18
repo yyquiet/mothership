@@ -30,15 +30,16 @@ export interface Invocation {
   /** 仅声明 models 的 POST 操作和定时任务可用，生命周期与本次操作一致。 */
   models?: {
     chat(input: ChatInput): Promise<{ content: string }>;
-    /** 只交付文本增量。取消后不再交付，已发出的模型请求仍可能继续生成并计费。 */
-    stream(input: ChatInput): AsyncIterable<{ content: string }>;
+    /** 仅至少一个用途声明 stream: true 时提供。停止交付后，上游已接受的请求仍可能计费。 */
+    stream?(input: ChatInput): AsyncIterable<{ content: string }>;
   };
-  /** 操作仅获取其作用域的运行值，平台 PUT 可按修订写入。 */
+  /** 同一次调用共用当前作用域的配置与密钥快照，平台 PUT 写入的新修订对后续调用可见。 */
   config: {
-    read(): { revision: number; values: Record<string, unknown>; configured: string[]; pending: string[] };
+    read(): Promise<{ revision: number; values: Record<string, unknown>; configured: string[]; pending: string[] }>;
     update(expectedRevision: number, patch: Record<string, unknown>): Promise<number>;
   };
-  secrets: { get(key: string): string | undefined };
+  /** 仅按需读取本次授权范围内的扩展密钥，不下发宿主凭据。 */
+  secrets: { get(key: string): Promise<string | undefined> };
 }
 /** 后台任务没有用户身份，手动触发者只记入平台审计。返回前须等待全部业务操作，并响应取消。 */
 export interface ScheduleInvocation extends Pick<Invocation, "models" | "storage" | "secrets" | "signal"> {

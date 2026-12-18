@@ -129,7 +129,16 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
       let settled: ReturnType<typeof Promise.withResolvers<void>> | undefined;
       try {
         delivery.throwIfAborted();
-        const response = await client.complete({ ...body, stream_options: { include_usage: true } }, key, AbortSignal.timeout(600_000));
+        // 只在等待响应头时转发取消。收到响应后解除关联，否则取消 fetch 会同时切断计费尾帧。
+        const pending = new AbortController();
+        const cancel = () => pending.abort();
+        delivery.addEventListener("abort", cancel, { once: true });
+        let response: Response;
+        try {
+          response = await client.complete({ ...body, stream_options: { include_usage: true } }, key, pending.signal);
+        } finally {
+          delivery.removeEventListener("abort", cancel);
+        }
         if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
           await response.body?.cancel();
           throw new GatewayError(502, "MODEL_STREAM_UNSUPPORTED");

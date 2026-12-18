@@ -86,7 +86,6 @@
     "packages/console-extensions": {
       "name": "@mothership/console-extensions",
       "dependencies": {
-        "@deepseek-ai/cordis": "4.1.0",
         "@mothership/api": "workspace:*",
         "@mothership/authorization": "workspace:*",
         "@mothership/console-sdk": "workspace:*",

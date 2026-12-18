@@ -63,7 +63,8 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
         const next = await api<Summary>(path, "GET", undefined, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]));
         if (!active) return;
         const failures = compareRestart(ticket!, next);
-        if (failures || (!next.restart.pending && attempt > 0)) {
+        // 新进程已上线但扩展仍在退避。保留原目标，手动复查也不能把它当成旧进程。
+        if (failures !== "recovering" && (failures || (!next.restart.pending && attempt > 0))) {
           remember(storageKey);
           setTicket(undefined);
           expired(false);
@@ -102,9 +103,10 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
     if (!confirm || submitting.current) return;
     if (confirm.restart.mode === "manual") {
       preview(undefined);
-      remember(storageKey);
+      const target = restartTicket(confirm);
+      remember(storageKey, target);
       retry(1);
-      setTicket(restartTicket(confirm));
+      setTicket(target);
       return;
     }
     submitting.current = true;

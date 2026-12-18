@@ -53,6 +53,9 @@ const requests = [];
 const saves = [];
 const note = "a".repeat(8180);
 let restarts = 0, unavailableUntil = 0, interruptedReads = 0;
+let restartMode = "automatic", recoveryReads = 0;
+let worker = "running";
+let retries = 0;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
   requests.push(path);
@@ -79,13 +82,28 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   }`, { headers: { "Content-Type": "text/javascript" } });
   if (path === "/api/console-extensions/restart") {
     restarts++;
+    recoveryReads = 2;
     unavailableUntil = Date.now() + 1500;
     return success({});
   }
-  if (path === "/api/console-extensions") return success({
-    items: [], builtins: [], storage: true, safe: false, contractVersion: "2.0.0",
-    restart: { pending: false, mode: "automatic", bootId: String(restarts), snapshot: "test" },
-  });
+  if (path === "/api/console-extensions/install/worker-retries" && request.method === "POST") {
+    const { generation } = await request.json();
+    if (generation !== item.generation) return failure(409, "CONFLICT", "运行代次已变化");
+    if (++retries === 1) return failure(503, "EXTENSION_WORKER_UNAVAILABLE", "扩展进程不可用");
+    worker = "running";
+    return success({ id: item.id, generation });
+  }
+  if (path === "/api/console-extensions") {
+    const health = recoveryReads > 0 ? "recovering" : worker;
+    if (recoveryReads > 0) recoveryReads--;
+    return success({
+      items: [{ id: item.id, key: item.key, generation: item.generation, worker: health, desired: item.digest, running: item.digest,
+        revision: 1, configRevision: 0, failure: null, uninstalled: false, cleanupPending: false, bindings: 0,
+        history: [{ manifest: navigation, digest: item.digest, available: true }] }],
+      builtins: [], storage: true, safe: false, contractVersion: "2.0.0",
+      restart: { pending: false, mode: restartMode, bootId: String(restarts), snapshot: "test" },
+    });
+  }
   if (path === "/api/console-extensions/appearance") return success(null);
   if (path === "/api/console-extensions/catalog") {
     const result = success(catalog);
@@ -280,8 +298,33 @@ try {
   await browser("find", "text", "放弃修改并离开", "click", "--exact");
   await wait('location.pathname === "/workbench"');
   actor.permissions["extension.manage"] = "all";
-  actor.permissions["extension.restart"] = "all";
   await open("/console-extensions");
+  await waitText("运行中");
+  // 已打开的管理页要主动发现后台熔断，不能依靠重新导航或手动刷新。
+  worker = "tripped";
+  await waitText("进程异常，已停止重试");
+  assert(!await evaluate("document.body.innerText.includes('重试扩展进程')"));
+  actor.permissions["extension.restart"] = "all";
+  await browser("reload");
+  await waitText("重试扩展进程");
+  await viewport(390);
+  await fits();
+  await browser("find", "text", "重试扩展进程", "click", "--exact");
+  for (const [language, text] of [["zh-CN", "扩展进程不可用"], ["en-US", "Extension process unavailable"], ["zh-CN", "扩展进程不可用"]]) {
+    await browser("eval", `localStorage.setItem("mothership:language", "${language}");
+      window.dispatchEvent(new StorageEvent("storage", { key: "mothership:language", newValue: "${language}" }))`);
+    await waitText(text);
+    await fits();
+    assert.equal(retries, 1);
+  }
+  await browser("eval", `Array.from(document.querySelectorAll("button")).find(button => button.innerText.replaceAll(" ", "") === "刷新").click()`);
+  await wait("!document.body.innerText.includes('扩展进程不可用')");
+  assert.equal(retries, 1);
+  await browser("find", "text", "重试扩展进程", "click", "--exact");
+  await waitText("运行中");
+  assert.equal(worker, "running");
+  assert.equal(restarts, 0);
+  await viewport(1440);
   await waitText("重启控制台");
   await waitText("企业扩展安装包为 ZIP，最大 64 MiB");
   await browser("find", "text", "重启控制台", "click", "--exact");
@@ -292,6 +335,17 @@ try {
   await waitText("控制台已恢复，已核对全部扩展的运行状态。");
   assert.equal(restarts, 1);
   assert(interruptedReads > 0);
+  restartMode = "manual";
+  await browser("reload");
+  await waitText("查看重启指引");
+  await browser("find", "text", "查看重启指引", "click", "--exact");
+  await waitText("已操作，检查状态");
+  restarts++;
+  recoveryReads = 1;
+  await browser("find", "text", "已操作，检查状态", "click", "--exact");
+  await waitText("正在等待控制台恢复");
+  await waitText("控制台已恢复，已核对全部扩展的运行状态。");
+  assert.equal(restarts, 2);
   actor.permissions = {};
   catalog = [shortcuts];
   await open("/extensions/tools/shortcuts");

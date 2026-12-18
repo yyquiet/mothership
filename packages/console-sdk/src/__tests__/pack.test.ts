@@ -9,7 +9,7 @@ const manifest = { ...base, contributes: { appearance: { name: "ACME" } } };
 const page = { ...base, contributes: { pages: [{ key: "settings", title: "Sample" }] } };
 const server = 'throw Error("静态检查不能执行入口"); export function activate(){}';
 const web = "export function register(){}";
-const models = { chat: { name: "问答", purpose: "摘要", type: "chat" as const } };
+const models = { chat: { name: "问答", purpose: "摘要", type: "chat" as const, stream: false } };
 const storage = { docs: { purpose: "文档", permissions: ["read" as const] } };
 const ask = defineExtension({ ...base, contributes: { operations: [
   { key: "ask", method: "POST", input: z.strictObject({ query: z.string().min(1), limit: z.int().min(1).optional() }),
@@ -68,6 +68,17 @@ test("纯声明包确定性、版本限制、旧包拒绝与归档完整性", ()
   }
   bytes[50] ^= 1;
   expect(() => unpack(bytes)).toThrow();
+});
+
+test("格式 2 的服务端包必须匹配异步 Worker 契约，纯页面不携带服务端标识", () => {
+  const files = unzipSync(pack(ask, server));
+  const raw = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
+  expect(raw.server).toEqual({ runtime: "worker", contract: 1 });
+  for (const marker of [undefined, { runtime: "worker", contract: 2 }, { runtime: "host", contract: 1 }]) {
+    const body = strToU8(JSON.stringify({ ...raw, server: marker }));
+    expect(() => unpack(zipSync({ ...files, "manifest.json": body }, { level: 0 }))).toThrow("manifest.json.server");
+  }
+  expect(unpack(pack(page, undefined, web)).manifest.server).toBeUndefined();
 });
 
 test("完整 ZIP 上限 64 MiB，保留大于 4 MiB 的页面", () => {
@@ -142,6 +153,17 @@ test("拒绝不可无损表达的校验、转换、未知依赖、功能环和�
 
 test("流式操作和模型限 POST，文件授权校验到空间", () => {
   expect(() => pack({ ...manifest, capabilities: { models } })).toThrow("POST");
+  expect(() => pack({ ...ask, capabilities: { models: {} } }, server)).toThrow("capabilities.models");
+  const files = unzipSync(pack({ ...ask, capabilities: { models } }, server));
+  const raw = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
+  delete raw.capabilities.models.chat.stream;
+  expect(() => unpack(zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 })))
+    .toThrow("capabilities.models.chat.stream");
+  const legacy = { ...raw, server: undefined };
+  expect(() => unpack(zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(legacy)) }, { level: 0 })))
+    .toThrow(expect.objectContaining({ code: "SDK_WORKER_INCOMPATIBLE", location: "manifest.json.server" }));
+  raw.capabilities.models = {};
+  expect(() => unpack(zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 }))).toThrow("capabilities.models");
   expect(() => pack({ ...manifest, capabilities: { storage } })).toThrow("服务端操作");
   for (const method of ["GET", "PUT"] as const) {
     const op = { ...ask.contributes.operations[1], method };

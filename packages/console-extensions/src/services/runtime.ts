@@ -1,8 +1,7 @@
 import { can } from "@mothership/authorization";
 import { ObjectStoreError } from "@mothership/oss";
 import { isDeepStrictEqual } from "node:util";
-import { Context } from "@deepseek-ai/cordis";
-import type { Activate, Contribution } from "@mothership/console-sdk/server";
+import { ExtensionWorker } from "./worker/supervisor";
 import type { ResourceRegistry } from "@mothership/extension-resources";
 import type { Provider } from "@mothership/scheduler";
 import type { CatalogItem } from "../../contracts";
@@ -20,74 +19,29 @@ type Archive = Awaited<ReturnType<typeof readArchive>>;
 type Live = Archive & {
   generation: string;
   id: string;
-  contribution: Contribution;
+  worker?: ExtensionWorker;
   abort: AbortController;
 };
-function matches(keys: { key: string }[], handlers: Record<string, unknown> = {}) {
-  return (
-    keys.length === Object.keys(handlers).length &&
-    keys.every((k) => Object.hasOwn(handlers, k.key) && typeof handlers[k.key] === "function")
-  );
-}
 
-/** Each package owns one Cordis fiber. Failed activations never publish partial contributions. */
-async function activateLive(context: Context, row: Row, archive: Archive, generation: string): Promise<Live> {
-  let contribution: Contribution | undefined;
-  let timedOut = false;
-  async function load(): Promise<Contribution> {
-    const module: { activate: Activate } | undefined = archive.server
-      ? await import("data:text/javascript;base64," + Buffer.from(archive.server + "\n// " + generation).toString("base64"))
-      : undefined;
-    return module ? module.activate({ installationId: row.id }) : {};
-  }
-  const fiber = await context.plugin({
-    name: row.key,
-    async apply(ctx) {
-      // A pending asynchronous initializer must not block login and the recovery UI.
-      const pending = load();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const api = await Promise.race([
-          pending,
-          new Promise<null>((resolve) => {
-            timer = setTimeout(() => { timedOut = true; resolve(null); }, 10_000);
-          }),
-        ]);
-        if (api === null) {
-          void pending.then((late) => late?.dispose?.()).catch(() => {});
-          return;
-        }
-        ctx.effect(() => async () => {
-          try {
-            await api?.dispose?.();
-          } catch {
-            console.warn("Extension cleanup failed: %s", row.key);
-          }
-        });
-        if (api && matches(archive.manifest.operations, api.handlers) && matches(archive.manifest.resources, api.resources) &&
-            matches(archive.manifest.schedules ?? [], api.schedules))
-          contribution = api;
-      } catch {
-        /* Third-party errors can include secrets. Only report the stage. */
-      } finally {
-        clearTimeout(timer);
-      }
-    },
-  });
-  if (!contribution) {
-    await fiber.dispose();
-    if (timedOut) throw loadError(422, "EXTENSION_ACTIVATION_TIMEOUT");
-    throw loadError(422, "EXTENSION_ACTIVATION_FAILED");
-  }
-  return { ...archive, generation, id: row.id, contribution, abort: new AbortController() };
+/** 纯页面和声明式包不创建进程。服务端代码只能由受监督的子进程导入。 */
+async function activateLive(row: Row, archive: Archive, canRecover: (generation: string) => Promise<boolean>): Promise<Live> {
+  const { server, manifest } = archive;
+  const generation = crypto.randomUUID();
+  const worker = server ? new ExtensionWorker({
+    installationId: row.id, source: server,
+    handlers: manifest.operations.map(op => op.key),
+    resources: manifest.resources.map(resource => resource.key),
+    schedules: manifest.schedules?.map(task => task.key) ?? [],
+  }, `${row.key}@${manifest.version}`, () => canRecover(generation)) : undefined;
+  await worker?.start();
+  return { ...archive, generation, id: row.id, worker, abort: new AbortController() };
 }
 
 /** Stage on boot, atomically switch durable generations and policy sources, then publish. */
 export function createRuntime(deps: Dependencies) {
   const repo = installations(deps.db, deps);
-  const manage = management(deps, repo);
-  const context = new Context();
   const live = new Map<string, Live>();
+  const manage = management(deps, repo, id => live.get(id)?.worker?.health);
   let hasOrganizationEntries = false;
   async function start() {
     const rows = await repo.all();
@@ -124,25 +78,37 @@ export function createRuntime(deps: Dependencies) {
           failures.set(id, loadFailure("EXTENSION_GROUP_CONFLICT", "导航分组冲突 " + definition.key + "，请调整扩展版本"));
       }
     }
-    for (const row of rows) {
+    // 并行握手，按安装顺序发布。品牌仍由首个成功激活的安装独占。
+    const published = Promise.withResolvers<boolean>();
+    const staged = await Promise.all(rows.map(async row => {
       const archive = archives.get(row.id);
-      if (!archive || failures.has(row.id)) continue;
+      if (!archive || failures.has(row.id)) return;
       try {
-        if (archive.manifest.appearance && [...live.values()].some((v) => v.manifest.appearance))
-          throw loadError(409, "EXTENSION_BRAND_ACTIVE");
         configuration(deps.secret, row, archive.manifest);
       } catch (error) {
         failures.set(row.id, activationFailure(error, "EXTENSION_CONFIG_DECRYPT_FAILED"));
-        continue;
+        return;
       }
       try {
-        live.set(row.id, await activateLive(context, row, archive, crypto.randomUUID()));
-        const { pages, slots, operations } = archive.manifest;
-        hasOrganizationEntries ||= pages.some(organizationEntry) || slots.some(organizationEntry) || operations.some(organizationEntry) ||
-          Object.values(archive.manifest.config).some(field => field.scope === "organization");
+        return await activateLive(row, archive, async generation =>
+          await published.promise && live.get(row.id)?.generation === generation && await repo.active(row.id, generation));
       } catch (error) {
         failures.set(row.id, activationFailure(error, "EXTENSION_ACTIVATION_FAILED"));
       }
+    }));
+    let branded = false;
+    for (const item of staged) {
+      if (!item) continue;
+      const { appearance, pages, slots, operations, config } = item.manifest;
+      if (branded && appearance) {
+        failures.set(item.id, loadFailure("EXTENSION_BRAND_ACTIVE"));
+        await item.worker?.close();
+        continue;
+      }
+      branded ||= !!appearance;
+      live.set(item.id, item);
+      hasOrganizationEntries ||= pages.some(organizationEntry) || slots.some(organizationEntry) || operations.some(organizationEntry) ||
+        Object.values(config).some(field => field.scope === "organization");
     }
     await repo.publish(
       rows,
@@ -156,7 +122,20 @@ export function createRuntime(deps: Dependencies) {
         configRevision: rows.find((r) => r.id === id)!.configRevision,
       })),
       failures,
-    );
+    ).catch(async error => {
+      published.resolve(false);
+      await close();
+      throw error;
+    });
+    published.resolve(true);
+  }
+  async function close() {
+    const workers = Array.from(live.values(), item => {
+      item.abort.abort();
+      return item.worker?.close();
+    });
+    live.clear();
+    await Promise.all([...workers, manage.drainModels()]);
   }
   async function current(db = deps.db) {
     if (!live.size) return [];
@@ -187,7 +166,14 @@ export function createRuntime(deps: Dependencies) {
           installationId: item.id,
           generation: item.generation,
           packageKey: item.manifest.key,
-          run: item.contribution.resources![r.key],
+          async run({ definition, input, signal }) {
+            // 发布服务可能已持有旧的资源描述；执行时再核对停用与运行代次。
+            if (!await repo.active(item.id, item.generation)) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
+            const result = await item.worker!.channel.request({ kind: "resource", key: r.key, definition, input },
+              AbortSignal.any([signal, item.abort.signal]));
+            if (typeof result !== "string") throw new ExtensionError(502, "资源返回格式无效", "EXTENSION_OUTPUT_INVALID");
+            return result;
+          },
         })),
     );
   function project(actor: ExtensionActor, item: Live): CatalogItem {
@@ -230,22 +216,24 @@ export function createRuntime(deps: Dependencies) {
       tasks: manifest.schedules.map(task => ({
         ...task,
         async execute(context) {
-          const currentRow = (await repo.all()).find((entry) => entry.id === id);
-          if (!currentRow || !currentRow.desired || currentRow.running !== item.digest || currentRow.generation !== item.generation ||
-              live.get(id) !== item) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
-          const signal = AbortSignal.any([context.signal, item.abort.signal]);
-          signal.throwIfAborted();
-          const config = configuration(deps.secret, currentRow, manifest);
-          await item.contribution.schedules![task.key]({
-            ...context,
-            signal,
-            installationId: id,
-            scheduleKey: task.key,
-            config: { read() { signal.throwIfAborted(); return config.read(); } },
-            secrets: { get(name) { signal.throwIfAborted(); return config.get(name); } },
-            storage: storageFor(deps.objectStore, id, signal, true, manifest, task.storage),
-            ...(manifest.capabilities?.models && { models: modelAccess(deps.models, currentRow, signal, manage.retain) }),
-          });
+          const currentRow = await repo.running(id, item.generation);
+          if (!currentRow.desired || live.get(id) !== item) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
+          const { runId, scheduledAt, trigger } = context;
+          await item.worker!.channel.request({ kind: "schedule", key: task.key, task: { runId, scheduledAt, trigger } },
+            AbortSignal.any([context.signal, item.abort.signal]), signal => {
+              // 仅首次访问时解密任务分派时的配置，避免并发轮换造成地址和密钥跨版本混用。
+              let snapshot: ReturnType<typeof configuration> | undefined;
+              const config = () => snapshot ??= configuration(deps.secret, currentRow, manifest);
+              return {
+                async authorize() {
+                  if (!await repo.active(id, item.generation)) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
+                },
+                config: { read: async () => config().read() },
+                secrets: { get: async name => config().get(name) },
+                storage: storageFor(deps.objectStore, id, signal, true, manifest, task.storage),
+                models: modelAccess(deps.models, manifest, currentRow, signal, manage.retain),
+              };
+            });
         },
       })),
     };
@@ -265,11 +253,18 @@ export function createRuntime(deps: Dependencies) {
       return providers;
     },
     hasOrganizationEntries: () => hasOrganizationEntries,
-    async close() {
-      for (const item of live.values()) item.abort.abort();
-      live.clear();
-      await manage.drainModels();
-      await context.fiber.dispose();
+    close,
+    disable(row: Row, revision: number, actorId: string, configRevision?: number) {
+      const worker = live.get(row.id)?.worker;
+      const commit = () => repo.select(row.key, null, revision, actorId, undefined, configRevision);
+      return worker ? worker.exclusive(commit) : commit();
+    },
+    async retryWorker(id: string, generation: string, actorId: string) {
+      const { item, row } = await find(id);
+      if (!row.desired || generation !== item.generation || item.worker?.health !== "tripped")
+        throw new ExtensionError(409, "扩展状态已变化", "EXTENSION_STATE_CHANGED");
+      await item.worker.retry(() => repo.auditWorkerRetry(id, generation, actorId));
+      return { id, generation };
     },
     async hasDirectory() {
       return (await current()).some(({ item }) => item.manifest.directory);
@@ -301,11 +296,12 @@ export function createRuntime(deps: Dependencies) {
         },
       });
     },
-    async call(actor: ExtensionActor, request: Request, id: string, operation: string, input: unknown,
-      stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void }) {
+    async call(principal: () => Promise<ExtensionActor>, request: Request, id: string, operation: string, input: unknown, streaming = false) {
+      const actor = await principal();
       const { row, item } = await find(id);
       if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面", "EXTENSION_GENERATION_CHANGED");
-      return invoke(repo, deps, row, item.manifest, item.contracts, item.contribution, actor, request, operation, input, manage.retain, stream, item.abort.signal);
+      return invoke(repo, deps, row, item.manifest, item.contracts, item.worker, actor, request, operation, input,
+        manage.retain, principal, streaming ? manage.trackStream : undefined, item.abort.signal);
     },
   };
 }

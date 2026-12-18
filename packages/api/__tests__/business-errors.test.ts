@@ -71,6 +71,9 @@ test("extension locations are scoped, bounded and mirrored only after validation
     expect(project(location)).toMatchObject({ error: { details: { location, params: { location } } } });
     expect(JSON.stringify(project(location))).not.toContain("private");
   }
+  for (const location of ["manifest.json.server", "capabilities.models"])
+    expect(projectErrorParams(code, { location })).toEqual({ location });
+  expect(projectErrorParams(code, { location: "capabilities.models.private" })).toEqual({ location: "capabilities" });
   expect(projectErrorParams(code, { location: "manifest.json.config.private" })).toEqual({ location: "manifest.json" });
   for (const path of ["input.a/private", "output." + "a".repeat(65), "input..private", "private", "config.user/private"])
     expect(JSON.stringify(project(path))).not.toContain("private");

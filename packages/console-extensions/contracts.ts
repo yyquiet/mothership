@@ -1,6 +1,15 @@
 import type { ConfigScope, Contracts, Manifest } from "@mothership/console-sdk";
 
-export const extensionErrorCodes = ["EXTENSION_CONTRACT_INVALID", "EXTENSION_CONFIG_INVALID"] as const;
+export const extensionErrorCodes = ["EXTENSION_CONTRACT_INVALID", "EXTENSION_CONFIG_INVALID",
+  "EXTENSION_WORKER_UNAVAILABLE", "EXTENSION_CALL_CANCELLED", "EXTENSION_CALL_FAILED"] as const;
+/** 旧归档可能带有空对象，不能据此展示或授予模型能力。 */
+export function declaresModels(manifest: Manifest | null | undefined) {
+  const models = manifest?.capabilities?.models;
+  if (!models || !manifest?.server) return false;
+  const purposes = Object.values(models);
+  return purposes.length > 0 && purposes.every(model => typeof model.stream === "boolean");
+}
+
 /** 按当前安装版本解析，不向全局翻译表注册扩展词条。 */
 export function extensionText(locales: Manifest["locales"], language: string, key: string, fallback: string) {
   const lookup = (lang: string) => {
@@ -53,6 +62,8 @@ export type Installation = {
   cleanupPending: boolean;
   failure: string | null;
   failureCode?: string | null;
+  /** 仅包含生效版本的进程状态，纯前端或未激活的安装不返回。 */
+  worker?: "running" | "recovering" | "tripped";
   history: (Candidate & { available: boolean })[];
   bindings: number;
   impact?: ExtensionImpact;

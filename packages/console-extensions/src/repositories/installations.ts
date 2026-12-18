@@ -3,7 +3,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
 import { installation, artifact, extensionEvent, scopedConfig } from "../../db/schema";
 import { configuration, type Owner } from "../configuration";
-import type { Candidate, Installation } from "../../contracts";
+import { declaresModels, type Candidate, type Installation } from "../../contracts";
 import { loadError, publicLoadFailure, type LoadFailure } from "../errors";
 import { removeArchive, saveArchive, verifyOrRepairArchive } from "../services/archive";
 import { validateReinstall, validateSelection } from "../services/selection";
@@ -33,9 +33,9 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     const option = options.get(row.id) ?? { id: row.id, key: row.key, installationRevision: row.installationRevision,
       installed: false, active: false, generation: row.generation, everModels: false };
     states.set(row.id, { desired: row.desired, running: row.running, uninstalled: row.uninstalled });
-    const models = !!row.manifest?.capabilities?.models;
-    if (models) option.everModels = true;
-    if (!row.uninstalled && models && row.digest && row.available) {
+    // 旧空声明可能已有授权，仍允许管理员查到并撤销，但不能新增或使用。
+    if (row.manifest?.capabilities?.models) option.everModels = true;
+    if (!row.uninstalled && declaresModels(row.manifest) && row.digest && row.available) {
       if (row.desired !== null) {
         if (row.desired === row.digest || row.running === row.digest) option.installed = true;
       } else if (row.running !== null && row.running === row.digest) option.installed = true;
@@ -64,9 +64,8 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     }
     for (const option of disabled) {
       const digest = latest.get(option.id);
-      option.installed = digest === undefined
-        ? rows.some((row) => row.id === option.id && row.available && !!row.manifest?.capabilities?.models)
-        : rows.some((row) => row.id === option.id && row.digest === digest && row.available && !!row.manifest?.capabilities?.models);
+      option.installed = rows.some(row => row.id === option.id && (digest === undefined || row.digest === digest) &&
+        row.available && declaresModels(row.manifest));
     }
   }
   return [...options.values()].filter((option) => option.everModels).map(({ everModels: _, ...option }) => option);
@@ -170,6 +169,18 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         .where(and(eq(extensionEvent.installationId, id), eq(extensionEvent.action, "reinstall")))
         .orderBy(desc(extensionEvent.at)).limit(1);
       return event ? { id: event.id, taskKeys: event.manifest.schedules?.map(task => task.key) ?? [] } : null;
+    },
+    async running(id: string, generation: string) {
+      const [row] = await db.select().from(installation).where(and(eq(installation.id, id), eq(installation.generation, generation)));
+      if (!row) throw changed();
+      return row;
+    },
+    async auditWorkerRetry(id: string, generation: string, actorId: string) {
+      await db.transaction(async tx => {
+        const [row] = await tx.select().from(installation).where(eq(installation.id, id)).for("update");
+        if (!row?.desired || row.generation !== generation) throw changed();
+        await audit(tx, id, "worker-retry", row.running, actorId);
+      });
     },
     async active(id: string, generation: string) {
       const [row] = await db.select({ id: installation.id }).from(installation).where(and(

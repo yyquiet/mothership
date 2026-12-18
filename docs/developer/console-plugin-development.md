@@ -24,7 +24,7 @@ export default defineExtension({
 ```
 
 - `key` 是安装标识对应的稳定包键，`version` 是包版本，`host` 是宿主契约 semver 范围。说明、作者和变更记录用 `description`、`author`、`changelog`。声明键用小写字母开头，允许小写字母、数字和短横线，最长 64 字符。换包键会产生不同安装 ID。
-- `entry.server`、`entry.web` 是相对源码路径。`contributes` 收纳页面、操作、任务、分组、挂载项、品牌、目录、策略和资源；不再重复列举扩展点。构建生成格式 2 的 `manifest.json` 和 `contracts.json`，按需加入独立 ESM `server.mjs`、`web.mjs`。禁止外部导入、远程脚本和自带 React。确定性无压缩 ZIP 上限 64 MiB（含头），不要手工重压。宿主不执行入口即可复核声明、契约、导出、权限目录、资源和品牌。
+- `entry.server`、`entry.web` 是相对源码路径。`contributes` 收纳页面、操作、任务、分组、挂载项、品牌、目录、策略和资源；不再重复列举扩展点。构建生成格式 2 的 `manifest.json` 和 `contracts.json`，按需加入独立 ESM `server.mjs`、`web.mjs`。含服务端入口的包由构建工具自动写入 `server: { runtime: "worker", contract: 1 }`，标识异步服务端契约；缺少或不匹配时拒绝加载，纯页面不带此标识。禁止外部导入、远程脚本和自带 React。确定性无压缩 ZIP 上限 64 MiB（含头），不要手工重压。宿主不执行入口即可复核声明、契约、导出、权限目录、资源和品牌。
 - 用工作区导出的 `z` 写 `z.strictObject` 输入、输出。支持嵌套严格对象、数组、字符串、布尔、数字、整数、字符串枚举、可选字段、可空值、长度和包含端点的数值限制。禁止转换、非严格对象、自定义校验和异步校验。用 `Handlers<typeof extension>` 与 `WebHost<typeof extension>` 约束服务端处理器和前端调用；用 `import type` 引用声明。操作、流式数据块都按同一份接口检查。错误码 `EXTENSION_CONTRACT_INVALID` 或 `EXTENSION_CONFIG_INVALID` 的 `details.params.location` 只返回声明区段、文件或已声明的字段路径，不含输入值。兼容已有格式 2 客户端，`details.location` 同步返回相同的白名单值。
 - `features` 按键声明名称、`requires` 与 `optional`，引用如 `features.search`、`models.answer`、`storage.docs`、`scheduler`、`services.audit`，禁止重复、未知引用和环。入口用 `feature` 引用功能。`services.provides` 声明本包命名空间或平台契约、精确版本及方法输入输出；`consumes` 声明契约、版本范围、方法名和可选性。仅支持声明校验，不代表已授权；服务绑定尚未开放，含服务的包在宿主预检时拒绝。功能开关、按用途绑定及计费不由本构建工具提供。
 - `locales` 以语言代码分组，使用 `name`、`description`、`pages.键`、`groups.键`、`slots.键`、`config.键` 等词条。页面组件内调用 `const text = useText()`，用 `text("help", "帮助")` 取得当前语言、zh-CN 或默认文案。不要单独保存语言或按语言重建组件。
@@ -37,8 +37,12 @@ export default defineExtension({
 
 ## 稳定键、入口与信任
 
-- `activate({installationId})` 只登记服务端处理器，返回 `{handlers,resources,dispose}` 中需要的部分。名称与声明一一对应。初始化不要写业务数据，清理函数应能重复调用。异步初始化和普通操作限时 10 秒，声明 models 的非流式 POST 操作限时 60 秒，流式操作另计，调用外部服务要传递 signal，限制目标与返回体。同步死循环不受异步超时保护。
-- 服务端代码具有宿主进程权限，页面具有登录用户的同源访问能力。SDK 提供调用约定，不能隔离恶意包。禁止在清单、浏览器、工具参数、日志或成员沙盒中放密钥。敏感字段通过管理操作写入。先在独立测试实例审查代码和依赖。
+- `activate({installationId})` 只登记服务端处理器，返回 `{handlers,resources,schedules,dispose}` 中需要的部分。名称与声明一一对应。初始化不要写业务数据，清理函数应能重复调用。异步初始化和普通操作限时 10 秒，声明 models 的非流式 POST 操作限时 60 秒，流式操作另计，调用外部服务要传递 signal，限制目标与返回体。请求超时取消当前调用。若处理器未在取消后 5 秒内退出，或同步死循环导致心跳失联，宿主会终止该安装的整个扩展进程，不会重放请求。
+- 每个带服务端入口的安装使用独立 Bun 子进程，不继承宿主部署环境变量，但仍有操作系统账号的文件和网络访问能力。页面具有登录用户的同源访问能力。SDK 提供调用约定，不能隔离恶意包。禁止在清单、浏览器、工具参数、日志或成员沙盒中放密钥。敏感字段通过管理操作写入。先在独立测试实例审查代码和依赖。
+
+每个安装最多同时执行 32 个服务端调用、16 个向宿主发起的能力请求。每次调用最多同时打开 4 个模型流。超限会拒绝新请求（普通 HTTP 操作返回 429），不排队。按需控制并发，退出流时归还迭代器。
+
+服务端 `config.read()` 和 `secrets.get(key)` 都是异步调用。早期 2.0 开发包如同步读取，需改为 `const { values } = await config.read()` 和 `const token = await secrets.get("token")`，再递增版本重新打包。每次读取都由宿主复核权限；一次操作或任务的配置和密钥取自同一作用域的同一修订。即使中途更新，当前调用仍读原快照，新调用才读取新修订。写入仍须通过数据库修订检查。返回结果前等待所有业务操作完成，不在处理器外保留代理。流按消费速度推进。不要依赖 `console` 文本传递业务数据：宿主仅记录日志级别、调用标识和耗时，不接收原始参数或异常栈。
 
 ## 定时任务
 
@@ -58,7 +62,7 @@ export function activate() {
 
 - `cron` 为五段数字表达式（分、时、日、月、周），北京时间，最小间隔一分钟。默认启用，超时默认 600 秒，允许 1–3600 秒。稳定键在同一安装内唯一，改名不改键。管理员覆盖优先，未覆盖的字段随版本更新。
 - 卸载后重新安装时，重装包声明的所有任务均暂停自动调度，包括新任务。后续普通升级首次新增的任务仍按清单默认值生效。
-- 任务上下文含 `installationId`、`scheduleKey`、`runId`、`trigger`（`scheduled` 或 `manual`）、`scheduledAt` 和 `signal`，没有 `actor` 和业务输入。`config.read()` 只读，`secrets.get()` 只提供本包声明的秘密字段。声明 `models` 后使用与 POST 相同的受控模型和预算。计划不是用户授权，不能代替用户执行个人操作。
+- 任务上下文含 `installationId`、`scheduleKey`、`runId`、`trigger`（`scheduled` 或 `manual`）、`scheduledAt` 和 `signal`，没有 `actor` 和业务输入。`await config.read()` 只读，`await secrets.get(key)` 只提供本包声明的秘密字段。声明 `models` 后使用与 POST 相同的受控模型和预算。计划不是用户授权，不能代替用户执行个人操作。
 - 必须等待所有异步工作完成，把 `signal` 传给外部调用，循环中检查取消。不要私建计时器，不返回业务数据；已发生的写入不回滚。不同任务可能并行，按业务键保证幂等。不要依赖补跑。调度关闭时普通操作仍可使用。
 - 内置模块通过公开入口提供 `@mothership/scheduler` 的 `Provider`，`source` 取 `builtin`，`ownerId` 取稳定模块键，`owner` 和 `version` 用于展示。由应用在装配时将来源一起传给 `start`。不可停用的系统维护仍用宿主生命周期。
 
@@ -78,12 +82,12 @@ if (await storage.exists("index/v1/data.bin")) await storage.delete("index/v1/da
 
 - `read` 按 UTF-8 解码，`readBytes` 返回 `Uint8Array`，文件不存在时两者都返回 `null`。重复删除不报错。`list()` 递归列出全部文件，指定目录时末尾 `/` 可省略。返回相对于安装根的完整路径。
 - 单文件最多 16 MiB，按字节计，暂无总容量限制。使用原始相对路径，不得含空段、`.` 或 `..` 路径段、反斜杠、冒号、百分号或控制字符。文件大小不改变操作输入和输出的长度限制。
-- 同一安装实例的所有用户、组织和版本共用文件空间。需要按用户或组织隔离时，扩展须用宿主核验的 `actor` 判权和分区。SDK 隔离不同安装的路径，但同进程扩展不是安全沙箱，不能用业务文件代替密钥配置。
+- 同一安装实例的所有用户、组织和版本共用文件空间。需要按用户或组织隔离时，扩展须用宿主核验的 `actor` 判权和分区。SDK 隔离不同安装的路径，但独立 Worker 不是安全沙箱，不能用业务文件代替密钥配置。
 - 建议使用带发布者前缀的稳定 `key`（如 `acme-guide`）。相同标识和版本不能换内容。升级、回退和兼容重装沿用原文件；宿主不迁移、也不回滚文件格式。扩展自行管理兼容性，例如原文共享、索引分放 `index/v1/` 和 `index/v2/`。
 
 ## 服务端文本对话
 
-在 `capabilities.models` 按用途声明如 `answer: { name: "问答", purpose: "回答文档问题", type: "chat", stream: true }`，并声明 POST 操作或任务。平台管理员在「模型网关 → 模型接入 → 授权 → 指定扩展」选择安装实例，再到「扩展预算」设置正数月预算。模型 ID 是模型的 UUID，不是别名；由扩展自己的管理流程选择，不能让普通请求指定上游地址或密钥。
+每个模型用途必须显式填写 `stream`。仅普通聊天填 `false`；至少一个用途填 `true` 才会提供 `models.stream()`。这和页面操作是否使用 SSE 无关。在 `capabilities.models` 按用途声明如 `answer: { name: "问答", purpose: "回答文档问题", type: "chat", stream: true }`，并声明 POST 操作或任务。平台管理员在「模型网关 → 模型接入 → 授权 → 指定扩展」选择安装实例，再到「扩展预算」设置正数月预算。模型 ID 是模型的 UUID，不是别名；由扩展自己的管理流程选择，不能让普通请求指定上游地址或密钥。
 
 ```js
 // 在服务端 handlers 中注册。modelId 来自扩展维护的受信任设置。
@@ -93,9 +97,11 @@ const createAsk = modelId => async function ask({ models, input }) {
 }
 ```
 
-只有声明能力的服务端 POST 处理器和定时任务收到 `models`。传入 1–32 条 `system`、`user` 或 `assistant` 纯文本消息，每条 1–8192 字符。`models.chat()` 返回完整文本，`models.stream()` 只返回文本增量。每次调用最多生成 2048 Tokens，累计 `content` 不超过 8192 字符。不接受额外参数、工具或自定义认证。操作结束、请求取消或超时后，不可复用调用能力。SDK 不保存对话；费用计入安装实例，已发往上游的请求仍可能计费。扩展与控制层同进程，只安装可信代码。
+只有声明能力的服务端 POST 处理器和定时任务收到 `models`。传入 1–32 条 `system`、`user` 或 `assistant` 纯文本消息，每条 1–8192 字符。`models.chat()` 返回完整文本，`models.stream()` 只返回文本增量。每次调用最多生成 2048 Tokens，累计 `content` 不超过 8192 字符。不接受额外参数、工具或自定义认证。操作结束、请求取消或超时后，不可复用调用能力。SDK 不保存对话；费用计入安装实例，已发往上游的请求仍可能计费。扩展服务端在独立 Bun 子进程中运行，不是安全沙箱，只安装可信代码。`models` 至少要声明一个用途，不需要时省略该字段。
 
 ## 流式操作
+
+同一安装最多同时执行 32 个调用。普通和流式操作在申请调用槽时满载均返回 HTTP 429 和 `EXTENSION_CALL_LIMIT`。已开始传输的 SSE 仍通过空的 `error` 事件报告中断，不传递处理器异常。
 
 进度通知不需要模型授权。在 `contributes.operations` 中声明 `{ key: "answer", method: "POST", stream: true, access: "authenticated", input: z.strictObject({ question: z.string() }), output: z.strictObject({ kind: z.string(), text: z.string() }) }`。`output` 约束每一段，不能漏字段或多传字段。需要模型时再声明 `models` 并完成授权和预算设置。
 
@@ -104,6 +110,7 @@ const createAsk = modelId => async function ask({ models, input }) {
 const createAnswer = modelId => async function* answer({ models, input }) {
   yield { kind: "progress", text: "正在生成回答" };
   const messages = [{ role: "user", content: input.question }];
+  if (!models?.stream) throw new Error("未声明模型流式能力");
   for await (const { content } of models.stream({ modelId, messages })) {
     yield { kind: "text", text: content };
   }
@@ -117,7 +124,7 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 }
 ```
 
-流式操作只能用 `api.stream()`，普通操作仍用 `api.call()`。提前退出循环或页面卸载会取消接收。处理器应把 `signal` 传给外部请求，并在 `finally` 中清理资源。单次最长 5 分钟，连续 60 秒没有业务输出或累计数据帧超过 4 MiB 时中断。心跳不延长时限。流中异常或缺少结束帧时迭代抛错，页面应标记回答不完整，不要自动重试。问答页面将按钮标为「停止接收」，并提示「停止接收后，已发出的请求仍可能继续生成并计费」。取消后不能再发起模型调用；宿主只在上游时限内读取已发出的流以结算，不再交给扩展，结算结束后回收临时凭据。
+流式操作只能用 `api.stream()`，普通操作仍用 `api.call()`。提前退出循环或页面卸载会取消接收。处理器应把 `signal` 传给外部请求，并在 `finally` 中清理资源。单次最长 5 分钟，连续 60 秒没有业务输出或累计数据帧超过 4 MiB 时中断。心跳不延长时限。流中异常或缺少结束帧时迭代抛错，页面应标记回答不完整，不要自动重试。问答页面将按钮标为「停止接收」，并提示「停止接收后，已发出的请求仍可能继续生成并计费」。取消后不能再发起模型调用。尚未收到响应头时中止上游请求；已经收到响应的流只在上游时限内继续读取以结算，不再交给扩展，结算结束后回收临时凭据。
 
 <a id="navigation"></a>
 
@@ -164,7 +171,7 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 | `organizationAdmin` | 有效成员且具备 `organizationExtension.manage` | 维护本团队的报表规则 |
 | `platform` 或省略 | `extension.read`；PUT 还要 `extension.configure` | 查看或配置实例级数据 |
 
-组织操作从 `actor` 读取 `organizationId`、`memberId` 和加入代次 `generation`。宿主用 `organizationId` 查询参数指定目标组织，服务端按会话重新解析，跨组织请求不沿用原成员身份。业务数据仍需由处理器按该组织隔离。其他范围只有 `actor.userId`。`config.read()` 和 `secrets.get(key)` 按操作范围读取：平台操作和定时任务仅读平台值，`authenticated` 仅读本人值，组织操作仅读当前组织值。即使调用者是平台管理员也不能跨范围读取。处理器仅能在平台 PUT 操作中更新配置。
+组织操作从 `actor` 读取 `organizationId`、`memberId` 和加入代次 `generation`。宿主用 `organizationId` 查询参数指定目标组织，服务端按会话重新解析，跨组织请求不沿用原成员身份。业务数据仍需由处理器按该组织隔离。其他范围只有 `actor.userId`。`await config.read()` 和 `await secrets.get(key)` 按操作范围读取：平台操作和定时任务仅读平台值，`authenticated` 仅读本人值，组织操作仅读当前组织值。即使调用者是平台管理员也不能跨范围读取。处理器仅能在平台 PUT 操作中更新配置。
 
 ### 资源页怎么选
 
@@ -191,7 +198,7 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 | `api.canCall(key)`、`api.call(key,input?,signal?)` | 分别用于入口展示和调用。宿主按声明选择方法、绑定账号和生效代次。卸载后取消请求，组件自行清理监听和定时器 |
 | `api.stream(key,input?,signal?)` | 消费声明为流式的 POST 操作，按段返回 `output` 对象，见[流式操作](#流式操作) |
 | `handlers[key]({actor,input,config,secrets,signal})` | 使用宿主验证的 actor，返回声明的业务对象。不要自行包装 HTTP 响应，也不能把页面传入的资源 ID 当成授权证明 |
-| `config` | 字段类型为 string、number、boolean、secret、select、multiSelect 或 json。`config.read()` 返回 revision、公开 values 和已填写字段名 configured。PUT 内调用 `await config.update(input.revision, patch)`，冲突重读后再提交。`secrets.get(key)` 仅供服务端使用 |
+| `config` | 字段类型为 string、number、boolean、secret、select、multiSelect 或 json。`await config.read()` 返回 revision、公开 values 和已填写字段名 configured。PUT 内调用 `await config.update(input.revision, patch)`，冲突重读后再提交。`await secrets.get(key)` 仅供服务端使用 |
 
 TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/console-sdk/web` 分别导入 `Activate<typeof extension>` 和 `Register<typeof extension>` 作为入口签名。GET 无论省略输入声明还是声明空对象，都用 `api.call("status")`，不传请求体。未声明输入的 PUT 和 POST 由宿主发送空对象。使用 `import type`，确保不会打包第二个运行时。
 

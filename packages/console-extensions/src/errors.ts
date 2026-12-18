@@ -22,6 +22,7 @@ const loadMessages = {
   EXTENSION_SDK_GROUP_SCOPE: "工作区不能使用管理区分组。",
   EXTENSION_SDK_PAGE_BINDING: "请检查资源页面声明和重复绑定。",
   EXTENSION_SDK_PAGE_SCOPE: "资源页面必须使用管理区平台权限。",
+  EXTENSION_SDK_WORKER_INCOMPATIBLE: "Rebuild the extension with the current Worker contract (manifest.json.server).",
   EXTENSION_SDK_VERSION_INCOMPATIBLE: "声明的宿主契约版本不兼容。",
   EXTENSION_SDK_POINT_MISSING: "缺少所需的扩展点。",
   EXTENSION_SDK_SCHEDULE_REQUIRED: "请同时提供 schedules 能力和任务声明。",
@@ -50,6 +51,9 @@ type LoadCode = keyof typeof loadMessages;
 export const consoleExtensionErrorCodes = [
   ...Object.keys(loadMessages).filter(code => code !== "EXTENSION_CONTRACT_INVALID") as LoadCode[],
   ...extensionErrorCodes,
+  "EXTENSION_WORKER_RETRY_INVALID",
+  "EXTENSION_MODEL_STREAM_LIMIT",
+  "EXTENSION_CALL_LIMIT",
   "EXTENSION_INACTIVE",
   "EXTENSION_DISABLED",
   "EXTENSION_ENTRY_NOT_FOUND",
@@ -120,6 +124,8 @@ export function loadError(status: number, code: LoadCode) {
 
 /** Keep only SDK reasons explicitly registered by the host. Never forward a manifest value as the reason. */
 export function packageError(error: unknown) {
+  if (error instanceof ContractError && error.code === "SDK_WORKER_INCOMPATIBLE")
+    return new ExtensionError(422, loadMessages.EXTENSION_SDK_WORKER_INCOMPATIBLE, "EXTENSION_CONTRACT_INVALID", { location: "manifest.json.server" });
   if (error instanceof ContractError && error.code === "SDK_MANIFEST_INVALID")
     return new ExtensionError(422, loadMessages.EXTENSION_CONTRACT_INVALID, "EXTENSION_CONTRACT_INVALID", { location: error.location });
   if (error instanceof SdkError) {
@@ -138,6 +144,10 @@ export function loadFailure(code: LoadCode, message: string = loadMessages[code]
 }
 
 export function activationFailure(error: unknown, fallback: LoadCode): LoadFailure {
+  // 激活记录没有 params 列。保留可恢复原因，同时维持上传及版本选择接口的既有契约码。
+  if (error instanceof ExtensionError && error.code === "EXTENSION_CONTRACT_INVALID" &&
+      error.params && "location" in error.params && error.params.location === "manifest.json.server")
+    return loadFailure("EXTENSION_SDK_WORKER_INCOMPATIBLE");
   if (error instanceof ExtensionError && Object.hasOwn(loadMessages, error.code))
     return loadFailure(error.code as LoadCode, safePackageMessage(error.message, error.code)
       ? error.message : undefined);

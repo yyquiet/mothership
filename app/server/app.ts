@@ -29,7 +29,7 @@ export function createApp(...plugins: AnyElysia[]) {
           request.method === "HEAD" || typeof set.status !== "number" || set.status >= 300) return;
       const protocol = classify(route, request.method);
       if (protocol !== "json" && protocol !== "page") return;
-      const result = apiResult(request.method, route, responseValue, set.status);
+      const result = apiResult(request, route, responseValue, set.status);
       routes.set(request, { route, preparedId: result.body.requestId });
       set.headers["X-Request-Id"] = result.body.requestId;
       set.status = result.status;

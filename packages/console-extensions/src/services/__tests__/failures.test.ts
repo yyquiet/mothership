@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Contribution } from "@mothership/console-sdk/server";
+import { ExtensionWorker } from "../worker/supervisor";
 import { ObjectStoreError } from "@mothership/oss";
 import { maxBytes, pack, z } from "@mothership/console-sdk";
 import { checkErrorCodes } from "@mothership/api/contracts";
@@ -38,6 +38,19 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
     const invalid = await upload(origin, new File(["private-input"], "private-name.zip"));
     expect(invalid).toMatchObject({ status: 422, code: "EXTENSION_PACKAGE_INVALID" });
     expect(JSON.stringify(invalid)).not.toContain("private");
+    const old = Buffer.from(pack({ name: "Sample", key: "fixture", host: "^2", version: "1.0.0", contributes: {
+      operations: [{ key: "read", method: "GET", output: z.strictObject({}) }],
+    } }, "export function activate(){}"));
+    const marker = old.indexOf('"worker"');
+    expect(marker).toBeGreaterThan(0);
+    old.write('"legacy"', marker);
+    const rejected = await upload(origin, new File([old], "fixture.zip"));
+    expect(rejected).toMatchObject({ status: 422, code: "EXTENSION_CONTRACT_INVALID",
+      details: { location: "manifest.json.server", params: { location: "manifest.json.server" } } });
+    const stored = activationFailure(inspectError(old), "EXTENSION_ARCHIVE_READ_FAILED");
+    expect(publicLoadFailure(stored.message, stored.code)).toEqual({
+      failure: rejected.message, failureCode: "EXTENSION_SDK_WORKER_INCOMPATIBLE",
+    });
     // SDK ZIPs store uncompressed entries. Exercise manifest checks before the canonical byte comparison.
     for (const [original, replacement, code] of [
       ["^2", "^3", "EXTENSION_SDK_VERSION_INCOMPATIBLE"],
@@ -142,15 +155,65 @@ test("第三方异常不能伪造身份响应，配置能力的宿主错误仍�
   const { manifest, contracts } = inspect(bytes);
   const host = createRuntime(deps);
   const request = new Request(origin);
-  const row = { id: crypto.randomUUID(), configRevision: 0 } as Row;
-  const call = (read: NonNullable<Contribution["handlers"]>[string]) =>
-    invoke(host.repo, deps, row, manifest, contracts, { handlers: { read } }, actor, request, "read", {}, () => {});
+  const row = { id: crypto.randomUUID(), desired: "active", configRevision: 0 } as Row;
+  host.repo.active = async () => true;
+  const call = async (body: string) => {
+    const worker = new ExtensionWorker({
+      installationId: row.id, handlers: ["read"], resources: [], schedules: [],
+      source: `export function activate(){return {handlers:{async read({config}) { ${body} }}}}`,
+    }, "fixture@1", async () => false);
+    try {
+      await worker.start();
+      return await invoke(host.repo, deps, row, manifest, contracts, worker, actor, request, "read", {}, () => {},
+        async () => actor, undefined, new AbortController().signal);
+    } finally {
+      await worker.close();
+    }
+  };
   try {
-    await expect(call(() => { throw Object.assign(Error("private-provider"), { status: 401, code: "ACCOUNT_CHANGED" }); }))
-      .rejects.toMatchObject({ status: 500, code: "INTERNAL_ERROR", message: "服务内部错误" });
-    await expect(call(({ config }) => config.read())).rejects.toMatchObject({ status: 403, code: "EXTENSION_CONFIG_ACCESS_DENIED" });
-    await expect(call(() => ({ unexpected: "private-output" }))).rejects.toMatchObject({ status: 502, code: "EXTENSION_CONTRACT_INVALID" });
+    await expect(call('throw Object.assign(Error("private-provider"), { status: 401, code: "ACCOUNT_CHANGED" });'))
+      .rejects.toMatchObject({ status: 502, code: "EXTENSION_CALL_FAILED", message: "扩展执行失败" });
+    await expect(call("return config.read();")).rejects.toMatchObject({ status: 403, code: "EXTENSION_CONFIG_ACCESS_DENIED" });
+    await expect(call('return { unexpected: "private-output" };')).rejects.toMatchObject({ status: 502, code: "EXTENSION_CONTRACT_INVALID" });
   } finally {
+    await host.close();
+  }
+});
+
+test("流式操作满载在 SSE 前返回限流错误，释放重启计数和未发送的调用槽", async () => {
+  const source = "export function activate(){return {handlers:{async *read(){yield {}}}}}";
+  const { manifest, contracts } = inspect(pack({ name: "Test", key: "extension", host: "^2", version: "1.0.0", contributes: {
+    operations: [{ key: "read", method: "POST", stream: true, access: "authenticated", output: z.strictObject({}) }],
+  } }, source));
+  const host = createRuntime(deps);
+  const row = { id: crypto.randomUUID(), desired: "active" } as Row;
+  const worker = new ExtensionWorker({
+    installationId: row.id, handlers: ["read"], resources: [], schedules: [], source,
+  }, "fixture@1", async () => false);
+  const held = new AbortController();
+  let writers = 0;
+  const call = () => invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin, { method: "POST" }),
+    "read", {}, () => {}, async () => actor, signal => {
+      writers++;
+      signal.addEventListener("abort", () => writers--, { once: true });
+    }, new AbortController().signal);
+  try {
+    await worker.start();
+    for (let i = 0; i < 32; i++) worker.channel.stream({
+      kind: "operation", key: "read", requestId: crypto.randomUUID(), input: {}, actor: { userId: actor.userId }, stream: true,
+    }, held.signal, () => ({
+      authorize: async () => {}, config: { read: async () => ({ revision: 0, values: {}, pending: [], configured: [] }) },
+      secrets: { get: async () => undefined },
+    }));
+    await expect(call()).rejects.toMatchObject({ status: 429, code: "EXTENSION_CALL_LIMIT" });
+    expect(writers).toBe(0);
+    held.abort();
+    const response = await call() as Response;
+    expect(await response.text()).toContain("event: done");
+    expect(writers).toBe(0);
+  } finally {
+    held.abort();
+    await worker.close();
     await host.close();
   }
 });
