@@ -21,9 +21,28 @@ function success(value: unknown, requestId: string, page: boolean): ApiSuccess<u
   return { data: value, requestId };
 }
 
+// 仅跨进程追踪需要提前分配。请求 ID 不采信客户端传入的请求头，也不作为授权凭据。
+const traces = new WeakMap<Request, string>();
+export function requestIdFor(request: Request) {
+  let id = traces.get(request);
+  if (!id) {
+    id = crypto.randomUUID();
+    traces.set(request, id);
+  }
+  return id;
+}
+
+function finishTrace(request: Request) {
+  const id = traces.get(request);
+  if (!id) return crypto.randomUUID();
+  traces.delete(request);
+  return id;
+}
+
 /** Build the envelope before serialization on routes that return domain values. */
-export function apiResult(method: string, route: string, value: unknown, status: number) {
-  const requestId = crypto.randomUUID();
+export function apiResult(request: Request, route: string, value: unknown, status: number) {
+  const { method } = request;
+  const requestId = finishTrace(request);
   if (status === 204) status = 200;
   if (status === 200 && isDocumentWrite(method, route) && value && typeof value === "object" &&
       "status" in value && (value.status === "processing" || value.status === "deleting")) status = 202;
@@ -52,7 +71,7 @@ export async function wrapApiResponse(request: Request, response: Response, rout
   const headers = new Headers(response.headers);
   const json = headers.get("content-type")?.toLowerCase().includes("application/json");
   if (response.ok && (protocol === "stream" || protocol === "binary" || protocol === "mixed" && !json)) {
-    const id = crypto.randomUUID();
+    const id = finishTrace(request);
     headers.set("X-Request-Id", id);
     trace(request, route, started, response.status, id);
     return new Response(response.body, { headers, status: response.status });
@@ -63,7 +82,7 @@ export async function wrapApiResponse(request: Request, response: Response, rout
     try { value = await response.json(); }
     catch { resultStatus = 500; }
   }
-  const { body, status } = apiResult(request.method, path, value, resultStatus);
+  const { body, status } = apiResult(request, path, value, resultStatus);
   headers.set("X-Request-Id", body.requestId);
   headers.delete("content-length");
   headers.set("content-type", "application/json; charset=utf-8");

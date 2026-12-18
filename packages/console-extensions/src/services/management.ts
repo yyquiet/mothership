@@ -11,7 +11,7 @@ const conflict = () => new ExtensionError(409, "控制台或扩展状态已变�
 const unknownImpact = { resources: null, versions: null, references: null, grants: null };
 
 /** One gate per host. Other deployment topologies never receive a process-exit callback. */
-export function management(deps: Dependencies, repo: ReturnType<typeof installations>) {
+export function management(deps: Dependencies, repo: ReturnType<typeof installations>, health: (id: string) => Summary["items"][number]["worker"]) {
   const bootId = crypto.randomUUID();
   let pending = false,
     writers = 0;
@@ -28,6 +28,7 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
     const items: Summary["items"] = await repo.list();
     // Keep the recovery UI available if a dependent module cannot supply impact information.
     for (const item of items) {
+      if (item.running) item.worker = health(item.id);
       item.canConfigure = !!item.generation && !!item.desired && can(actor, "extension.read") && can(actor, "extension.configure");
       if (deps.impact && item.history.some((h) => h.manifest.resources.length)) {
         item.impact = await deps.impact(actor, item.id).catch(() => unknownImpact);

@@ -1,0 +1,105 @@
+import type { ChatInput, Invocation } from "@mothership/console-sdk/server";
+import { ExtensionError } from "../../types";
+
+/** 只存在宿主内存中，整个授权范围由请求创建者决定。每个调用独享流句柄和撤销信号。 */
+export type Access = Pick<Invocation, "storage" | "models" | "secrets"> & {
+  config: Pick<Invocation["config"], "read"> & Partial<Pick<Invocation["config"], "update">>;
+  authorize(): Promise<void>;
+};
+export type Bind = (signal: AbortSignal) => Access;
+
+const denied = () => new ExtensionError(403, "无扩展能力权限");
+
+export class Capabilities {
+  private readonly streams = new Map<string, { iterator: AsyncIterator<{ content: string }>; reading: boolean; first: boolean }>();
+  private monitor?: ReturnType<typeof setInterval>;
+
+  constructor(readonly access: Access, private readonly signal: AbortSignal, private readonly revoke?: () => void) {}
+
+  // 同一次调用中的多个模型流共用一次复核，不按文本增量重复查会话、成员和安装。
+  private watch() {
+    const revoke = this.revoke;
+    if (!revoke || this.monitor) return;
+    let checking = false;
+    this.monitor = setInterval(async () => {
+      if (checking) return;
+      checking = true;
+      try { await this.access.authorize(); } catch { revoke(); } finally { checking = false; }
+    }, 4000);
+  }
+
+  private async pull(id: string, end: boolean) {
+    const stream = this.streams.get(id);
+    if (!stream || stream.reading) throw denied();
+    if (end) {
+      this.streams.delete(id);
+      if (!this.streams.size) {
+        clearInterval(this.monitor);
+        this.monitor = undefined;
+      }
+      await stream.iterator.return?.();
+      return;
+    }
+    stream.reading = true;
+    try {
+      // 惰性迭代器首次推进才真正发起计费请求。等待首段期间仍可能撤权，返回后还要复核。
+      if (stream.first) {
+        await this.access.authorize();
+        this.signal.throwIfAborted();
+      }
+      const chunk = await stream.iterator.next();
+      if (stream.first || chunk.done) await this.access.authorize();
+      this.signal.throwIfAborted();
+      stream.first = false;
+      return chunk.done ? null : chunk.value;
+    } finally { stream.reading = false; }
+  }
+
+  async handle(method: string, args: unknown[]) {
+    const { storage, config, secrets, models, authorize } = this.access;
+    this.signal.throwIfAborted();
+    // 流句柄仅在本调用内有效。归还句柄是清理，不应因撤权而被拒绝。
+    if (args.length === 1 && typeof args[0] === "string" && (method === "next" || method === "return"))
+      return this.pull(args[0], method === "return");
+    await authorize();
+    this.signal.throwIfAborted();
+    // 不用反射分派，拒绝夹带身份、模型路由、空间名或任意属性访问。
+    const [first, second] = args;
+    if (args.length === 0 && method === "config") return config.read();
+    if (args.length === 2) {
+      if (method === "update" && config.update && typeof first === "number" && Number.isSafeInteger(first) && first >= 0 &&
+        second && typeof second === "object" && Object.getPrototypeOf(second) === Object.prototype)
+        return config.update(first, second as Record<string, unknown>);
+      if (method === "write" && storage && typeof first === "string" && (typeof second === "string" || second instanceof Uint8Array))
+        return storage.write(first, second);
+    }
+    if (args.length !== 1) throw denied();
+    // 模型参数在 modelAccess 中按严格契约重新解析；网关仅接收解析结果。
+    if (models && method === "chat") return models.chat(first as ChatInput);
+    if (models?.stream && method === "stream") {
+      if (this.streams.size >= 4) throw new ExtensionError(429, "并行模型流过多");
+      const id = crypto.randomUUID();
+      this.streams.set(id, { iterator: models.stream(first as ChatInput)[Symbol.asyncIterator](), reading: false, first: true });
+      this.watch();
+      return id;
+    }
+    if (typeof first !== "string") throw denied();
+    if (method === "secret") return secrets.get(first);
+    if (!storage) throw denied();
+    switch (method) {
+      case "read": return storage.read(first);
+      case "readBytes": return storage.readBytes(first);
+      case "list": return storage.list(first);
+      case "exists": return storage.exists(first);
+      case "delete": return storage.delete(first);
+      default: throw denied();
+    }
+  }
+
+  close() {
+    clearInterval(this.monitor);
+    // 模型请求的计费和临时密钥回收由宿主独立跟踪，不随 IPC 交付终止。
+    for (const { iterator } of this.streams.values()) void iterator.return?.().catch(() => {});
+    this.streams.clear();
+  }
+}

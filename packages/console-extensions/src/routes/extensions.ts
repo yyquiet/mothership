@@ -61,6 +61,13 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
       return manage.summary(await actor(request, true));
     })
     .post("/api/console-extensions/restart", async ({ request, body }) => manage.restart(await actor(request, true), body))
+    .post("/api/console-extensions/:id/worker-retries", async ({ request, params, body }) => {
+      const user = await actor(request, true);
+      if (!can(user, "extension.restart")) throw new ExtensionError(403, "没有重启权限");
+      const retry = z.strictObject({ generation: z.uuid() }).safeParse(body);
+      if (!retry.success || !z.uuid().safeParse(params.id).success) throw new ExtensionError(422, "无效的重试请求");
+      return manage.write(() => runtime.retryWorker(params.id, retry.data.generation, user.userId));
+    })
     .post("/api/console-extensions/:id/uninstall", async ({ request, params, body }) => {
       const user = await actor(request, true);
       if (!can(user, "extension.uninstall")) throw new ExtensionError(403, "没有卸载权限");
@@ -112,6 +119,10 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
       return manage.write(async () => {
         const current = (await runtime.repo.all()).find((entry) => entry.key === params.key);
         if (current && current.running !== result.data.digest) await manage.checkImpact(user, current.id);
+        if (result.data.digest === null) {
+          if (!current) throw new ExtensionError(404, "未安装此扩展");
+          return runtime.disable(current, result.data.revision, user.userId, result.data.configRevision);
+        }
         return runtime.repo.select(
           params.key,
           result.data.digest,
@@ -132,16 +143,14 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     .get("/api/v1/extensions/:id/assets/:digest", async ({ request, params }) =>
       runtime.asset(await principal(request), params.id, params.digest),
     )
-    .get(path, async ({ request, params }) => runtime.call(await principal(request), request, params.id, params.operation, {}))
+    .get(path, async ({ request, params }) => runtime.call(() => principal(request), request, params.id, params.operation, {}))
     .post(path, async ({ request, params, body }) =>
-      manage.write(async () => runtime.call(await principal(request), request, params.id, params.operation, body)),
+      manage.write(async () => runtime.call(() => principal(request), request, params.id, params.operation, body)),
     )
     .post(`${path}/stream`, async ({ request, params, body }) =>
-      runtime.call(await principal(request), request, params.id, params.operation, body, {
-        principal: () => principal(request), track: manage.trackStream,
-      }),
+      runtime.call(() => principal(request), request, params.id, params.operation, body, true),
     )
     .put(path, async ({ request, params, body }) =>
-      manage.write(async () => runtime.call(await principal(request), request, params.id, params.operation, body)),
+      manage.write(async () => runtime.call(() => principal(request), request, params.id, params.operation, body)),
     );
 }

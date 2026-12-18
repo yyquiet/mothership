@@ -1,6 +1,9 @@
 {
   "EXTENSION_CONTRACT_INVALID": "Invalid extension contract",
   "EXTENSION_CONFIG_INVALID": "Invalid configuration field",
+  "EXTENSION_WORKER_UNAVAILABLE": "Extension process unavailable. Try again later or contact an administrator.",
+  "EXTENSION_CALL_CANCELLED": "Extension operation cancelled or timed out.",
+  "EXTENSION_CALL_FAILED": "Extension operation failed. Contact an administrator.",
   "ADMIN_REQUIRED": "You do not have permission to perform this plugin action.",
   "DEPENDENCY_SERVICE_UNAVAILABLE": "Dependency service unavailable. Retry later.",
   "PLUGIN_DEPENDENCY_UNAVAILABLE": "Pinned dependency unavailable. Check enterprise resource references.",

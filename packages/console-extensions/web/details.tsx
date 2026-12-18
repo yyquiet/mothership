@@ -2,7 +2,7 @@ import { currentLanguage, translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Card, Space, Tag, Typography } from "antd";
 import { WorkDrawer, type BrowserApi } from "@mothership/ui";
 import { Settings } from "./settings";
-import { extensionText, slotDefinitions, type Candidate, type Installation } from "../contracts";
+import { declaresModels, extensionText, slotDefinitions, type Candidate, type Installation } from "../contracts";
 import { destinations, manifestOf, navigationChanges, slotTitle } from "./management";
 
 /** A reviewed upload includes the same revisions that the server inspected. */
@@ -82,7 +82,7 @@ export function ExtensionDetails({
         {item.failure && <Alert type="error" showIcon title={t("extensions.loadDiagnostics")} description={item.failure} />}
         <strong>{t("extensions.linkedResourcesAndImpact")}</strong>
         <Impact item={item} />
-        {manifest?.capabilities?.models && models}
+        {declaresModels(manifest) && models}
         {item.canConfigure && item.generation && manifest && Object.values(manifest.config).some(f => f.scope === "platform") &&
           <Settings key={item.generation} api={api} target={{ id: item.id, generation: item.generation, locales: manifest.locales }} scopes={["platform"]} />}
         {manifest?.schedules && <div>
@@ -182,7 +182,7 @@ export function Review({ current, candidate }: Change) {
             {entry.name}{t("common.colon")}{[audiences[access], ...permissions].join(translate("common.listSeparator"))}
           </div>;
         })}
-          {m.capabilities?.models && <Alert type="warning" showIcon title={t("extensions.requestsModelAccess")} description={t("extensions.grantAccessAndSetABudget")}/>}
+          {declaresModels(m) && <Alert type="warning" showIcon title={t("extensions.requestsModelAccess")} description={t("extensions.grantAccessAndSetABudget")}/>}
         <div>
           {t("extensions.configurationFields")}{t("common.colon")}
           {Object.entries(m.config)
