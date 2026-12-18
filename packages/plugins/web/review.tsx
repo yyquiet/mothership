@@ -1,8 +1,8 @@
 import { errorMessage, translate, translatedText, useT } from "@mothership/ui/i18n";
 import { newRequestId } from "@mothership/api/client";
 import { DependencyWarnings } from "@mothership/publications/web";
-import { usePermissions } from "@mothership/ui";
-import { pluginComponentCount } from "./localization";
+import { FailureText, usePermissions } from "@mothership/ui";
+import { pluginWarnings, pluginComponentCount } from "./localization";
 import { PluginComponentsView, PluginComponentDiff } from "./components";
 import { Alert, Button, Descriptions, Empty, Form, Input, Modal, Space, Spin, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -11,7 +11,7 @@ import { PublicationSummary } from "@mothership/publications/web";
 import { TableDateTime, WorkDrawer, usePageLeaveGuard, type BrowserApi } from "@mothership/ui";
 import type { PluginDefinition, PluginSubmission } from "../contracts";
 import { formatPluginBytes, PluginFileDiff, PluginFiles } from "./files";
-import { currentPluginVersion, pluginAdminApi, submissionsPath, type PluginReview } from "./resource";
+import { canReviewSubmission, currentPluginVersion, pluginAdminApi, submissionsPath, type PluginReview } from "./resource";
 import { PluginSourceCodeView } from "./source-code";
 
 const submissionStatus = {
@@ -45,7 +45,7 @@ function ReviewOverview({ submission }: { submission: PluginSubmission }) {
   const t = useT();
   const { description, dshRange, size, sha256 } = submission.definition;
   return <Space orientation="vertical" size={16} className="ms-full-width">
-    {submission.status === "pending" ? <Alert type="success" showIcon title={t("plugins.entireBundlePassedDistributionChecks")}
+    {submission.status === "pending" ? !submission.dependencyFailure && <Alert type="success" showIcon title={t("plugins.entireBundlePassedDistributionChecks")}
       description={t("plugins.componentsPackageDependenciesAndNotesAre", { value: pluginComponentCount(submission.definition.components) })}/>
       : <Alert type={submission.status === "published" ? "success" : "info"} showIcon
         title={t("plugins.submissionStatus", { text: submissionStatus[submission.status].text })}
@@ -179,12 +179,12 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
   const pending = mutation.isPending;
   const completed = mutation.isSuccess;
   const approvalUnconfirmed = decision === "approve" && mutation.error && resultUnknown(mutation.error);
-  const permitted = review?.submission.status === "pending" && !conflict && !completed;
+  const permitted = (action: ReviewAction) => !!review && !conflict && !completed && canReviewSubmission(review.submission, action);
   const first = review?.entry === null;
   const release = review?.entry ? currentPluginVersion(review.entry) : undefined;
 
   function submit(rejectionReason = "") {
-    if (!decision || !review || !permitted || submitting.current) return;
+    if (!decision || !review || !permitted(decision) || submitting.current) return;
     const normalizedReason = rejectionReason.trim();
     if (attempt.current?.action !== decision || attempt.current.reason !== normalizedReason) {
       attempt.current = { action: decision, reason: normalizedReason, operationId: newRequestId() };
@@ -231,14 +231,17 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
     <WorkDrawer open title={t("plugins.reviewSubmission")} size={900} className="plugin-break" onClose={onClose} submitting={pending}
       dirty={Boolean(reason) && !completed} keyboard={!decision} mask={{ closable: !decision }}
       footer={close => review?.submission.status === "pending" ? <>
-        <Button danger disabled={!permitted || !!decision} onClick={() => setDecision("reject")}>{t("plugins.reject")}</Button>
-        {permissions["plugin.publish"] && <Button type="primary" disabled={!permitted || !!decision} onClick={() => setDecision("approve")}>{t("plugins.approveAndPublish")}</Button>}
+        <Button danger disabled={!permitted("reject") || !!decision} onClick={() => setDecision("reject")}>{t("plugins.reject")}</Button>
+        {permissions["plugin.publish"] && <Button type="primary" disabled={!permitted("approve") || !!decision} onClick={() => setDecision("approve")}>{t("plugins.approveAndPublish")}</Button>}
       </> : <Button onClick={close} disabled={!!decision}>{t("common.close")}</Button>}>
       {reading ? <Spin aria-label={t("plugins.loadSubmissionsAndReleases")}/> : snapshot.isError ? <Alert type="error" showIcon title={t("plugins.couldNotLoadSubmission")}
-        description={errorMessage(snapshot.error)} action={<Button onClick={() => void reviewAgain()}>{t("common.retry")}</Button>}/>
+        description={<FailureText failure={snapshot.error}/>} action={<Button onClick={() => void reviewAgain()}>{t("common.retry")}</Button>}/>
         : !review ? <Empty description={t("plugins.nothingToReview")}/> : <>
           {conflict && !decision && <Alert type="warning" showIcon title={t("plugins.reviewContentChanged")}
             description={t("plugins.reloadTheSubmissionAndCurrentRelease")} action={<Button onClick={() => void reviewAgain()}>{t("plugins.reviewAgain")}</Button>}/>}
+          {review.submission.dependencyFailure && <Alert type="error" showIcon title={
+            <FailureText failure={{ ...review.submission.dependencyFailure, requestId: review.requestId }}/>}
+            action={<Button disabled={!!decision} onClick={() => void reviewAgain()}>{t("plugins.reviewAgain")}</Button>}/>}
           <ReviewTabs key={`${review.submission.revision}:${review.entry?.revision ?? "first"}`} api={api} review={review}
             author={authorName(review.submission.authorId)} organization={organizationName(review.submission.source.organizationId)}/>
         </>}
@@ -250,7 +253,7 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
         : conflict ? <><Button onClick={() => void cancel()}>{t("common.cancel")}</Button><Button type="primary" onClick={() => void reviewAgain()}>{t("plugins.reviewAgain")}</Button></>
         : undefined}
       okText={mutation.error ? t("common.retry") : decision === "approve" ? t("common.publish") : t("plugins.confirmRejection")} cancelText={t("common.cancel")} confirmLoading={pending}
-      cancelButtonProps={{ disabled: pending }} okButtonProps={{ danger: decision === "reject", disabled: !permitted }}
+      cancelButtonProps={{ disabled: pending }} okButtonProps={{ danger: decision === "reject", disabled: !permitted(decision) }}
       onOk={() => decision === "reject" ? form.submit() : submit()}>
       <Space orientation="vertical" size={16} className="ms-full-width">
         {decision === "approve" && !completed &&
@@ -262,7 +265,7 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
           description={decision === "reject" ? t("plugins.theAuthorCanReadTheReason") : first
             ? t("plugins.firstReleasesStartDisabledWithNo") : t("plugins.existingGrantsAndActivationAreKept")}/>
           : decision === "approve" ? !pending && !mutation.error &&
-            <><DependencyWarnings warnings={review.submission.dependencyWarnings}/>
+            <><DependencyWarnings warnings={pluginWarnings(review.submission)}/>
             <PublicationSummary api={api} organizationIds={review.entry ? review.entry.organizationIds : []} userIds={review.entry?.userIds}
               checks={t("plugins.packageStructureEntryAndBundledDependencies")}
               availability={!review.entry?.enabled ? t("common.resourceStaysDisabledEnableAndGrant") : review.entry.organizationIds?.length === 0 && !review.entry.userIds?.length
@@ -283,8 +286,8 @@ export function PluginReviewDrawer({ api, id, authorName, organizationName, onCl
         {pending && decision === "reject" && <div role="status"><Space><Spin size="small"/>{t("plugins.savingReview")}</Space></div>}
         {mutation.error && <Alert type={conflict ? "warning" : "error"} showIcon
           title={conflict ? t("plugins.reviewContentChanged") : approvalUnconfirmed ? t("plugins.publicationUnconfirmed") : t("plugins.reviewIncomplete")}
-          description={conflict ? t("plugins.reviewTheSubmissionAndCurrentRelease") : approvalUnconfirmed
-            ? t("plugins.retryResult", { message: errorMessage(mutation.error) }) : errorMessage(mutation.error)}/>}
+          description={<FailureText failure={mutation.error} summary={conflict ? t("plugins.reviewTheSubmissionAndCurrentRelease") : approvalUnconfirmed
+            ? t("plugins.retryResult", { message: errorMessage(mutation.error) }) : undefined}/>}/>}
       </Space>
     </Modal>}
   </>;

@@ -1,7 +1,7 @@
 import { referenceLabel } from "./reference-label";
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Select, Form, Radio, Space, Typography } from "antd";
-import { WorkDrawer } from "@mothership/ui";
+import { FailureText, WorkDrawer } from "@mothership/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { type OrganizationIds, type ResourceDependencyImpact } from "../contracts";
@@ -119,7 +119,7 @@ function OrganizationGrantEditor<Entry extends OrganizationGrantEntry>({ api, pa
     <Space orientation="vertical" size={16} style={{ width: "100%" }}>
       {description}
       {unavailable && <Alert type="warning" showIcon title={unavailable}/>}
-      {failure && <Alert type="error" showIcon title={errorMessage(failure)}
+      {failure && <Alert type="error" showIcon title={<FailureText failure={failure}/>}
         description={save.error ? t("publications.grantsNotSavedReopenToReview") : undefined} action={subjects.error && <Button onClick={() => void subjects.refetch()}>{t("common.retry")}</Button>}/>}
       <Form layout="vertical" disabled={save.isPending}>
         <Form.Item label={t("publications.organizationScope")} htmlFor="resource-grant-mode">

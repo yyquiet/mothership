@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { ApiError, ApiProtocolError } from "@mothership/api/client";
-import { errorMessage } from "../i18n/errors";
+import { errorMessage, failureMessage } from "../i18n/errors";
 import { createTranslations, defaultLanguage, languages, resolveLanguage, translate, translations } from "../i18n/registry";
 import chinese from "../i18n/locales/zh-CN";
 import english from "../i18n/locales/en-US";
@@ -136,16 +136,55 @@ test("storage restrictions do not block switching within a tab", async () => {
   }
 });
 
-test("shared business codes retain actionable details when the translation is broader", async () => {
-  const message = "原数据节点的存储预留不足或实例资源未知。";
-  const error = new ApiError(409, message, "NO_ELIGIBLE_NODE");
-  expect(errorMessage(error)).toBe(message);
-  const processing = new ApiError(409, "Native text is still processing", "MAINTENANCE");
-  expect(errorMessage(processing)).toContain("知识库正在维护");
-  expect(errorMessage(processing)).toContain(processing.message);
+test("record and API errors interpolate only the registered fields at render time", async () => {
+  const record = { code: "SKILL_PACKAGE_LIMIT", message: "safe", details: { params: {
+    maxFiles: 1000, maxBytes: 50 * 1024 ** 2, lng: "zh-CN", defaultValue: "secret", interpolation: { prefix: "x" },
+  } } };
+  const api = new ApiError(413, "safe", "SKILL_BATCH_LIMIT", "batch", { params: { limit: 27, lng: "zh-CN" } });
+  expect(failureMessage(record)).toContain("50 MiB");
+  expect(errorMessage(api)).toContain("27 个");
   await translations.changeLanguage("en-US");
-  expect(errorMessage(error)).toContain("No eligible node");
-  expect(errorMessage(error)).toContain(message);
-  const detail = "Identify the actual created document";
-  expect(errorMessage(new ApiError(409, detail, "OPERATION_UNKNOWN"))).toContain(detail);
+  expect(failureMessage(record)).toBe("Each Skill can contain up to 1,000 files totaling up to 50 MiB.");
+  expect(errorMessage(api)).toBe("You can upload up to 27 skills at a time.");
+  expect(failureMessage({ ...record, details: { params: { maxFiles: 10 } } })).toBe("safe");
+  expect(failureMessage({ ...record, details: { params: { maxFiles: 10, maxBytes: { token: "secret" } } } })).toBe("safe");
+  expect(failureMessage({ message: "legacy detail" })).toBe("legacy detail");
+  expect(failureMessage({ code: "NEW_CODE", message: "legacy detail" })).toBe("legacy detail");
+  expect(errorMessage(new ApiError(500, "secret", "SKILL_BATCH_LIMIT"))).not.toContain("secret");
+});
+
+test("numeric limits select singular forms before formatting localized numbers", async () => {
+  const message = (code: string, limit: number) => failureMessage({ code, details: { params: {
+    limit, maxFiles: limit, maxBytes: 1048576, count: limit === 1 ? 2 : 1,
+  } } });
+  expect(message("SKILL_BATCH_LIMIT", 1)).toBe("一次最多上传 1 个 Skill");
+  await translations.changeLanguage("en-US");
+  for (const [code, noun] of [
+    ["SKILL_BATCH_LIMIT", "skill"], ["SKILL_PACKAGE_LIMIT", "file"], ["ACCOUNT_SESSION_LIMIT", "account"],
+    ["DIRECTORY_RELATION_LIMIT", "membership check"], ["MCP_FIELD_LIMIT", "setting"],
+    ["MCP_TEST_PAGE_LIMIT", "page"], ["MCP_TEST_TOOL_LIMIT", "tool"],
+  ]) {
+    expect(message(code, 1)).toMatch(new RegExp("1 " + noun + "\\b"));
+    expect(message(code, 1000)).toContain("1,000 " + noun + "s");
+  }
+  expect(message("SKILL_PACKAGE_LIMIT", 1)).toContain("1 MiB");
+});
+
+test("structured subtypes preserve the primary code and avoid mixing old-language text", async () => {
+  const error = new ApiError(409, "原节点", "NO_ELIGIBLE_NODE", "trace", { params: { reason: "NODE_COMPUTE" } });
+  expect(errorMessage(error)).toContain("计算容量");
+  await translations.changeLanguage("en-US");
+  expect(errorMessage(error)).toContain("compute capacity");
+  expect(errorMessage(error)).not.toContain("原节点");
+  expect(error.code).toBe("NO_ELIGIBLE_NODE");
+});
+
+test("Worker contract errors preserve rebuild instructions on upload, selection and startup", async () => {
+  const api = new ApiError(422, "legacy", "EXTENSION_SDK_WORKER_INCOMPATIBLE", "trace");
+  for (const [language, hint] of [["zh-CN", "重新构建"], ["en-US", "Rebuild"]] as const) {
+    await translations.changeLanguage(language);
+    expect(errorMessage(api)).toContain(hint);
+    expect(errorMessage(api)).toContain("manifest.json.server");
+    expect(failureMessage({ code: "EXTENSION_SDK_WORKER_INCOMPATIBLE" })).toBe(errorMessage(api));
+  }
 });

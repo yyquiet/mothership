@@ -1,5 +1,5 @@
+import { healthDiagnostic } from "../../error-contract";
 import type { ClusterDatabase } from "../db/client";
-import type { NewOpenSandboxServer } from "../db/schema";
 import { createLogger } from "../logging/logger";
 import { BindingRepository } from "../repositories/binding-repository";
 import { PoolRepository } from "../repositories/pool-repository";
@@ -7,7 +7,7 @@ import { ServerRepository } from "../repositories/server-repository";
 import { TunnelConnectionRepository } from "../repositories/tunnel-connection-repository";
 import type { SecretBox } from "../security/secret-box";
 import { nodeConfigurationEtag } from "./node-configuration";
-import { ConflictError } from "./pool-service";
+import { ConflictError, RequestError } from "./request-error";
 import { resourceFits } from "./resource-accounting";
 import { allocated, reservations } from "./resource-allocation";
 
@@ -65,11 +65,13 @@ export class ServerService {
   create(
     input: ServerMutation & { id: string; pool_id: string; name: string; workspace_root: string; api_key: string },
   ) {
-    if (!this.pools.findById(input.pool_id)) throw new Error("pool not found");
+    if (!this.pools.findById(input.pool_id)) throw new RequestError("pool not found", "POOL_MISSING", 404);
+    if (this.servers.findById(input.id)) throw new RequestError("server ID already exists", "ID_IN_USE");
     const capacity = this.capacity(input, input.pool_id);
     const now = Date.now();
     const transportMode = input.transport_mode ?? "direct";
-    if (transportMode === "direct" && !input.base_url) throw new Error("base_url is required for direct transport");
+    if (transportMode === "direct" && !input.base_url)
+      throw new RequestError("base_url is required for direct transport", "ADDRESS_REQUIRED");
     const row = this.servers.insert({
       id: input.id,
       poolId: input.pool_id,
@@ -93,17 +95,18 @@ export class ServerService {
     const current = this.servers.findById(id);
     if (!current) return;
     if (input.pool_id && input.pool_id !== current.poolId && this.bindings.countByServer(id) > 0) {
-      throw new ConflictError("server with bindings cannot move pools");
+      throw new ConflictError("server with bindings cannot move pools", "SERVER_IN_USE");
     }
-    if (input.pool_id && !this.pools.findById(input.pool_id)) throw new Error("pool not found");
+    if (input.pool_id && !this.pools.findById(input.pool_id))
+      throw new RequestError("pool not found", "POOL_MISSING", 404);
     if (input.max_sandboxes !== undefined && input.max_sandboxes < this.bindings.countByServer(id)) {
-      throw new ConflictError("max_sandboxes cannot be below current bindings");
+      throw new ConflictError("max_sandboxes cannot be below current bindings", "BELOW_RESERVATIONS");
     }
     if (input.transport_mode === "tunnel" && current.transportMode === "direct") {
-      throw new ConflictError("use the tunnel endpoint to switch a direct server");
+      throw new ConflictError("use the tunnel endpoint to switch a direct server", "TUNNEL_REQUIRED");
     }
     if (input.transport_mode === "direct" && !(input.base_url ?? current.baseUrl)) {
-      throw new Error("base_url is required for direct transport");
+      throw new RequestError("base_url is required for direct transport", "ADDRESS_REQUIRED");
     }
     const capacity = this.capacity(input, input.pool_id ?? current.poolId, current);
     let apiKeyCiphertext: string | undefined;
@@ -138,11 +141,11 @@ export class ServerService {
   /** Reject tunnel migration while a direct Server is still reachable. */
   async ensureOfflineForTunnel(id: string): Promise<void> {
     const current = this.servers.findById(id);
-    if (!current) throw new Error("server not found");
+    if (!current) throw new RequestError("server not found", "SERVER_MISSING", 404);
     if (current.transportMode !== "direct" || !current.baseUrl) return;
     try {
       await this.fetchImpl(new URL("/health", current.baseUrl), { signal: AbortSignal.timeout(3000) });
-      throw new ConflictError("server must be offline before switching to tunnel");
+      throw new ConflictError("server must be offline before switching to tunnel", "TUNNEL_ONLINE");
     } catch (error) {
       if (error instanceof ConflictError) throw error;
       // Network failure or timeout is the expected offline state.
@@ -150,8 +153,10 @@ export class ServerService {
   }
 
   delete(id: string) {
-    if (this.bindings.hasServerReferences(id)) throw new ConflictError("server has active sandbox bindings");
-    return this.servers.delete(id);
+    if (this.bindings.hasServerReferences(id))
+      throw new ConflictError("server has active sandbox bindings", "SERVER_IN_USE");
+    const row = this.servers.delete(id);
+    return row ? this.publicRow(row) : undefined;
   }
 
   getCredentials(id: string) {
@@ -182,12 +187,12 @@ export class ServerService {
         lastError: healthy ? null : `HTTP ${response.status}`,
         updatedAt: Date.now(),
       });
-    } catch (error) {
-      logger.error("direct node health check failed", { serverId: id, error });
+    } catch {
+      logger.error("direct node health check failed", { serverId: id });
       this.servers.update(id, {
         healthStatus: "unhealthy",
         lastHealthAt: Date.now(),
-        lastError: error instanceof Error ? error.message : "health check failed",
+        lastError: "health check failed",
         updatedAt: Date.now(),
       });
     }
@@ -200,12 +205,15 @@ export class ServerService {
     current?: NonNullable<ReturnType<ServerRepository["findById"]>>,
   ) {
     const pool = this.pools.findById(poolId);
-    if (!pool) throw new Error("pool not found");
+    if (!pool) throw new RequestError("pool not found", "POOL_MISSING", 404);
     if (pool.schedulingMode === "count") {
       const max = input.max_sandboxes ?? current?.maxSandboxes;
       // 旧更新接口允许空闲节点缩容到 0；仅首次注册要求正整数。
       if (max === null || max === undefined || !Number.isInteger(max) || max < (current ? 0 : 1))
-        throw new Error(`max_sandboxes must be a ${current ? "non-negative" : "positive"} integer`);
+        throw new RequestError(
+          `max_sandboxes must be a ${current ? "non-negative" : "positive"} integer`,
+          "COUNT_LIMIT",
+        );
       return { maxSandboxes: max, cpuCapacity: null, memoryCapacityMb: null, diskCapacityGb: null, gpuCapacity: null };
     }
     const values = {
@@ -221,7 +229,7 @@ export class ServerService {
         value < (key === "gpuCapacity" ? 0 : Number.MIN_VALUE) ||
         (key === "gpuCapacity" && !Number.isInteger(value))
       )
-        throw new Error("invalid " + key);
+        throw new RequestError("invalid " + key, "RESOURCE_LIMIT");
     if (
       current &&
       !resourceFits(
@@ -234,7 +242,7 @@ export class ServerService {
         reservations(this.db, current.id),
       )
     )
-      throw new ConflictError("capacity cannot be below current reservations");
+      throw new ConflictError("capacity cannot be below current reservations", "BELOW_RESERVATIONS");
     return { maxSandboxes: null, ...values } as {
       maxSandboxes: null;
       cpuCapacity: number;
@@ -247,13 +255,21 @@ export class ServerService {
   private publicRow(row: NonNullable<ReturnType<ServerRepository["findById"]>>) {
     const { apiKeyCiphertext: _apiKeyCiphertext, ...publicRow } = row;
     const tunnelHealth = row.transportMode === "tunnel" ? this.tunnelConnections.findByServerId(row.id) : undefined;
+    const disconnected = tunnelHealth?.status === "disconnected";
+    const health = row.transportMode === "tunnel" ? tunnelHealth?.healthStatus : row.healthStatus;
     return {
       ...publicRow,
+      ...(disconnected
+        ? { lastErrorCode: "SERVER_DISCONNECTED" as const }
+        : health === "unhealthy"
+          ? { lastErrorCode: "SERVER_UNHEALTHY" as const }
+          : {}),
+      lastError: healthDiagnostic(row.lastError),
       ...(row.transportMode === "tunnel"
         ? {
             healthStatus: tunnelHealth?.healthStatus ?? "unknown",
             lastHealthAt: tunnelHealth?.lastHealthAt ?? null,
-            lastError: tunnelHealth?.lastError ?? null,
+            lastError: healthDiagnostic(tunnelHealth?.lastError),
           }
         : {}),
       currentSandboxes: this.bindings.countByServer(row.id),
@@ -265,10 +281,13 @@ export class ServerService {
 function normalizeWorkspaceRoot(value: string): string {
   const normalized = value.trim().replace(/\\/g, "/").replace(/\/+$/, "");
   if (!normalized.startsWith("/") || normalized.includes("\0")) {
-    throw new Error("workspace_root must be an absolute path");
+    throw new RequestError("workspace_root must be an absolute path", "WORKSPACE_ROOT");
   }
   if (normalized === "/" || normalized.includes("/../") || normalized.endsWith("/..")) {
-    throw new Error("workspace_root must not be the filesystem root or contain path traversal");
+    throw new RequestError(
+      "workspace_root must not be the filesystem root or contain path traversal",
+      "WORKSPACE_ROOT",
+    );
   }
   return normalized;
 }

@@ -25,9 +25,9 @@ export function createResourceService(deps: ExtensionResourceDependencies) {
     const row = await store.visible(scope, versionId);
     if (!row || (resourceId && row.resource.id !== resourceId) ||
       (agentVersionId ? !await authorizeAgent(scope, agentVersionId, versionId) : row.resource.currentVersionId !== versionId))
-      throw new PublicationError(404, "资源版本不可用");
+      throw new PublicationError(404, "资源版本不可用", "EXTENSION_RESOURCE_VERSION_MISSING");
     const type = resolve(types, row.version.definition);
-    if (!type) throw new PublicationError(404, "资源扩展不可用");
+    if (!type) throw new PublicationError(404, "资源扩展不可用", "EXTENSION_RESOURCE_UNAVAILABLE");
     return { row, type };
   }
 
@@ -35,7 +35,7 @@ export function createResourceService(deps: ExtensionResourceDependencies) {
   async function execute(check: () => ReturnType<typeof authorize>, input: unknown, signal: AbortSignal, tool?: string) {
     const { row, type } = await check();
     const { inputs, values } = row.version.definition;
-    if (tool !== undefined && tool !== type.tool) throw new PublicationError(422, "工具名称无效");
+    if (tool !== undefined && tool !== type.tool) throw new PublicationError(422, "工具名称无效", "EXTENSION_RESOURCE_TOOL_INVALID");
     const args = formValues(input, inputs, 2048);
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
     let text: string;
@@ -46,9 +46,9 @@ export function createResourceService(deps: ExtensionResourceDependencies) {
         new Promise<never>((_, reject) => deadline.addEventListener("abort", () => reject(deadline.reason), { once: true })),
       ]);
       if (typeof text !== "string" || text.length > 65_536) throw new Error();
-    } catch { throw new PublicationError(503, "资源调用失败"); }
+    } catch { throw new PublicationError(503, "资源调用失败", "EXTENSION_RESOURCE_CALL_FAILED"); }
     const latest = await check();
-    if (latest.type.generation !== type.generation || deadline.aborted) throw new PublicationError(404, "资源已发生变化");
+    if (latest.type.generation !== type.generation || deadline.aborted) throw new PublicationError(404, "资源已发生变化", "EXTENSION_RESOURCE_CHANGED");
     return { text };
   }
 

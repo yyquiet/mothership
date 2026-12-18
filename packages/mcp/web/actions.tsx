@@ -1,5 +1,6 @@
+import { FailureText } from "@mothership/ui";
 import type { ReactNode } from "react";
-import { errorMessage, translatedText, useT } from "@mothership/ui/i18n";
+import { translatedText, useT } from "@mothership/ui/i18n";
 import { Alert, Input, Modal, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import type { ResourceDependencyImpact, ResourceImpactProposal, ResourceReference } from "@mothership/publications/contracts";
@@ -52,7 +53,7 @@ export function McpActionDialog({ api, entry, action, publication, working, erro
       {(action.stop || action.deleteResource) && <section><Typography.Title level={5}>{t("common.referencedResources")}</Typography.Title>
         {refs.isSuccess ? <ResourceReferenceList api={api} references={refs.data}/> : t("common.loadingReferences")}</section>}
       {impact.data && <DependencyImpactList api={api} impacts={impact.data}/>}
-      {failure && <Alert type="error" showIcon title={errorMessage(failure)}/>}
+      {failure && <Alert type="error" showIcon title={<FailureText failure={failure}/>}/>}
     </div>
   </Modal>;
 }

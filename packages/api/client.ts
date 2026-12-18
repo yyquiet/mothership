@@ -1,8 +1,9 @@
-import type { ApiFailure, ApiPage, ApiSuccess, Pagination } from "./contracts";
+import { wireCodePattern } from "./contracts";
+import type { ApiPage, ApiSuccess, Pagination } from "./contracts";
 
 /** A server-declared failure. Account recovery relies on the status and stable error code. */
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string, readonly code?: string, readonly requestId?: string, readonly details?: ApiFailure["error"]["details"]) {
+  constructor(readonly status: number, message: string, readonly code?: string, readonly requestId?: string, readonly details?: unknown) {
     super(message);
   }
 }
@@ -37,7 +38,7 @@ async function envelope(response: Response): Promise<ApiSuccess<unknown> & { pag
   if (!response.ok) {
     const error = body.error;
     if (response.status < 400 || "data" in body || "pagination" in body || !record(error) ||
-        typeof error.code !== "string" || !/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/.test(error.code) ||
+        typeof error.code !== "string" || !wireCodePattern.test(error.code) ||
         typeof error.message !== "string" || !error.message.trim()) throw new ApiProtocolError(response.status);
     throw new ApiError(response.status, error.message, error.code, body.requestId, error.details);
   }
@@ -53,9 +54,14 @@ export async function readApiRaw(response: Response): Promise<Response> {
 
 /** Unwraps an ordinary JSON response. Domain-specific data validation belongs to its caller. */
 export async function readApiData<T>(response: Response): Promise<T> {
+  return (await readApiReceipt<T>(response)).data;
+}
+
+/** Keep the submission trace alongside partial failures without touching domain operation IDs. */
+export async function readApiReceipt<T>(response: Response): Promise<ApiSuccess<T>> {
   const body = await envelope(response);
   if ("pagination" in body) throw new ApiProtocolError(response.status);
-  return body.data as T;
+  return { data: body.data as T, requestId: body.requestId };
 }
 
 /** Requires both an array and valid page metadata, even when a page is empty. */

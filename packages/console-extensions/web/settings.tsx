@@ -1,8 +1,8 @@
 import { App, Alert, Button, Form, Input, InputNumber, Select, Space, Spin, Switch, Tag } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { WorkDrawer, type BrowserApi } from "@mothership/ui";
-import { currentLanguage, errorMessage, MessageError, translate, useT } from "@mothership/ui/i18n";
+import { FailureText, WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { currentLanguage, MessageError, translate, useT } from "@mothership/ui/i18n";
 import type { ConfigField, ConfigScope, Manifest } from "@mothership/console-sdk";
 import type { ConfigurationView } from "@mothership/console-sdk/web";
 import { extensionText } from "../contracts";
@@ -74,10 +74,11 @@ function Editor({ api, target, scope, close }: { api: BrowserApi; target: Target
       close();
     },
   });
+  const failure = query.error ?? save.error;
   return <WorkDrawer open title={t(labels[scope])} onClose={close} submitting={save.isPending}
     submitButtonProps={{ disabled: !data }} onSubmit={() => form.submit()}>
     {query.isPending && <Spin />}
-    {(query.error || save.error) && <Alert showIcon type="error" title={errorMessage(query.error ?? save.error)} />}
+    {failure && <Alert showIcon type="error" title={<FailureText failure={failure} />} />}
     {data && <Form form={form} layout="vertical" disabled={save.isPending} onFinish={() => save.mutate()}
       initialValues={Object.fromEntries(Object.entries(data.values).map(([k, v]) => [k, data.fields[k]?.type === "json" ? JSON.stringify(v, null, 2) : v]))}>
       {Object.entries(data.fields).map(([key, field]) => <Form.Item key={key} name={key} required={field.required}

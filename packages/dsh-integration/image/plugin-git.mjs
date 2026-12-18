@@ -22,7 +22,9 @@ export async function readPluginGit(directory, {
     const env = { PATH: [home && resolve(home, ".local/bin"), home && resolve(home, "bin"), process.env.PATH].filter(Boolean).join(delimiter),
       HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "/bin/false",
       SSH_ASKPASS: "/bin/false", GCM_INTERACTIVE: "Never", GIT_SSH_COMMAND: "ssh -oBatchMode=yes -oConnectTimeout=3",
-      GIT_CEILING_DIRECTORIES: allowed.join(delimiter), LC_ALL: "C" };
+      // At an allowed root Git ignores a ceiling equal to the starting directory.
+      // Stop at its parent so an enclosing repository is never mistaken for the member project.
+      GIT_CEILING_DIRECTORIES: allowed.map(base => base === path ? resolve(base, "..") : base).join(delimiter), LC_ALL: "C" };
     const git = async (...args) => (await execute(gitCommand, ["--no-optional-locks", "-c", "core.fsmonitor=false",
       "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-C", path, ...args],
       { env, signal, timeout: timeoutMs, maxBuffer: 128 * 1024 })).stdout.trim();

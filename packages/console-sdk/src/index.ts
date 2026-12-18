@@ -4,3 +4,4 @@ export { defineExtension, type Contracts, type Extension } from "./declaration";
 export { accepts, type ConfigField, type ConfigScope } from "./definitions";
 export { mismatch, ContractError, type WireSchema } from "./schema";
 export { maxBytes, pack, unpack } from "./archive";
+export { SdkError } from "./errors";

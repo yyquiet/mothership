@@ -6,6 +6,7 @@ import { createLogger } from "../logging/logger";
 import type { ClusterConfig } from "../types";
 import type { AllocationService } from "./allocation-service";
 import { uniqueNativeAttemptId } from "./native-attempt";
+import { errorKind as safeErrorKind } from "./request-error";
 import type { ServerService } from "./server-service";
 import { ServerTargetResolver } from "./server-target-resolver";
 
@@ -114,7 +115,7 @@ export class CountRecoveryService {
       }
       if (!this.inFlight.has(row.attemptId!)) this.allocations.rememberProviderId(row, providerId);
     } catch (error) {
-      const errorKind = error instanceof Error ? error.name : "UnknownError";
+      const errorKind = safeErrorKind(error);
       logger.error("count association recovery failed", {
         sandboxId: row.sandboxId,
         serverId: row.serverId,
@@ -127,7 +128,7 @@ export class CountRecoveryService {
         logger.error("count recovery retry scheduling failed", {
           sandboxId: row.sandboxId,
           attemptId: row.attemptId,
-          errorKind: retryError instanceof Error ? retryError.name : "UnknownError",
+          errorKind: safeErrorKind(retryError),
         });
       }
     }

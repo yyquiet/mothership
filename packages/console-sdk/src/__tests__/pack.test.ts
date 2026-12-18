@@ -186,3 +186,19 @@ test("任务可独立申请模型和存储，拒绝缺失声明、秒级计划�
     expect(() => pack({ ...data, contributes: { schedules } }, server)).toThrow();
   }
 });
+
+test("pack CLI prints stable English errors across locales without printing rejected manifest values", async () => {
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const cwd = await mkdtemp(join(tmpdir(), "sdk-diagnostic-"));
+  try {
+    await writeFile(join(cwd, "extension.ts"), "export default " + JSON.stringify({ ...manifest, name: "secret-marker", host: "^3" }));
+    for (const lang of ["en_US.UTF-8", "zh-CN", "C"]) {
+      const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "../pack.ts"), cwd], { cwd, env: { LC_ALL: lang } });
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout.toString()).toBe("");
+      expect(result.stderr.toString()).toBe("[SDK_VERSION_INCOMPATIBLE] The declared host contract version is incompatible.\n");
+    }
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});

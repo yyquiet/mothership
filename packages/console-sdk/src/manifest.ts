@@ -1,3 +1,4 @@
+import { SdkError } from "./errors";
 import { Cron } from "croner";
 import { z } from "zod";
 import { satisfies } from "semver";
@@ -8,6 +9,7 @@ import { ContractError, safeField as field } from "./schema";
 export const contractVersion = "2.0.0";
 // 格式 2 的早期服务端包使用同步配置接口；仅凭 host 范围无法识别该差异。
 export const workerContract = { runtime: "worker", contract: 1 } as const;
+const workerContractError = () => new ContractError("manifest.json.server", "服务端契约不兼容，请按 Worker 契约重新构建", "SDK_WORKER_INCOMPATIBLE");
 const slotPoints = ["knowledge.detail.tabs", "header.actions", "account.menu"] as const;
 const feature = key.optional();
 const permissions = z
@@ -108,28 +110,29 @@ export function validateGroupSet(manifests: readonly Manifest[]) {
   for (const m of manifests) {
     const local = new Set(builtins);
     for (const group of m.groups ?? []) {
-      if (local.has(group.key)) throw Error("导航分组重复或使用内置标识 " + group.key);
+      if (local.has(group.key)) throw new SdkError("SDK_GROUP_DUPLICATE", "导航分组重复或使用内置标识 " + group.key, { group: group.key });
       local.add(group.key);
       const other = shared.get(group.key);
       for (const field of ["title", "order", "icon"] as const) {
         if (other && other.group[field] !== group[field])
-          throw Error(
+          throw new SdkError("SDK_GROUP_CONFLICT",
             `导航分组 ${group.key} 的 ${field} 冲突（${other.owner} = ${other.group[field] ?? "未指定"}，${m.key} = ${group[field] ?? "未指定"}）`,
+            { group: group.key },
           );
       }
       shared.set(group.key, { owner: m.key, group });
     }
     const bound = new Set<string>();
     for (const entry of [...m.pages, ...m.resources]) {
-      if (entry.group != null && !local.has(entry.group)) throw Error("导航分组未声明 " + entry.group);
+      if (entry.group != null && !local.has(entry.group)) throw new SdkError("SDK_GROUP_MISSING", "导航分组未声明 " + entry.group, { group: entry.group });
       if ("area" in entry && entry.area === "work" && entry.group && builtins.includes(entry.group))
-        throw Error("导航工作区不能使用管理区内置分组 " + entry.group);
+        throw new SdkError("SDK_GROUP_SCOPE", "导航工作区不能使用管理区内置分组 " + entry.group, { group: entry.group });
     }
     for (const { pageKey } of m.resources) {
       if (!pageKey) continue;
       const page = m.pages.find((p) => p.key === pageKey);
-      if (bound.has(pageKey) || !page) throw Error("导航资源页面未声明或被重复绑定 " + pageKey);
-      if (page.area === "work" || (page.access ?? "platform") !== "platform") throw Error("导航资源页面必须使用管理区平台权限");
+      if (bound.has(pageKey) || !page) throw new SdkError("SDK_PAGE_BINDING", "导航资源页面未声明或被重复绑定 " + pageKey, { page: pageKey });
+      if (page.area === "work" || (page.access ?? "platform") !== "platform") throw new SdkError("SDK_PAGE_SCOPE", "导航资源页面必须使用管理区平台权限");
       bound.add(pageKey);
     }
   }
@@ -139,39 +142,44 @@ export function validateManifest(input: unknown, server?: string, web?: string):
   const parsed = manifestSchema.safeParse(input);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
+    if (parsed.error.issues.some(item => item.path[0] === "server"))
+      throw workerContractError();
     throw new ContractError("manifest.json." + (issue.path.join(".") || "root"), "声明无效");
   }
   const m = parsed.data;
-  if (!satisfies(contractVersion, m.host)) throw new ContractError("host", "宿主契约版本不兼容");
-  if (!!m.entry.server !== !!m.server)
-    throw new ContractError("manifest.json.server", "服务端契约不兼容，请按 Worker 契约重新构建");
+  if (!satisfies(contractVersion, m.host))
+    throw new ContractError("host", "宿主契约版本不兼容", "SDK_VERSION_INCOMPATIBLE", { declared: m.host, current: contractVersion });
+  if (!!m.entry.server !== !!m.server) throw workerContractError();
   checkDefinitions(m);
   try { validateGroupSet([m]); }
-  catch (error) { throw new ContractError("manifest.json.groups", (error as Error).message); }
+  catch (error) {
+    if (!(error instanceof SdkError)) throw error;
+    throw new ContractError("manifest.json.groups", error.message, error.code, error.params);
+  }
   for (const kind of ["pages", "slots", "operations", "resources", "schedules"] as const) {
     const keys = new Set<string>();
     for (const item of m[kind] ?? []) {
-      if (keys.has(item.key)) throw new ContractError(`${kind}.${item.key}`, "声明键重复");
+      if (keys.has(item.key)) throw new ContractError(`${kind}.${item.key}`, "声明键重复", "SDK_DUPLICATE_KEY");
       keys.add(item.key);
       if (item.feature && !Object.hasOwn(m.features ?? {}, item.feature)) throw new ContractError(`${kind}.${item.key}.feature`, "功能未声明");
     }
   }
-  if (!!m.capabilities?.scheduler !== !!m.schedules) throw new ContractError("schedules", "调度能力与任务必须同时提供");
+  if (!!m.capabilities?.scheduler !== !!m.schedules) throw new ContractError("schedules", "调度能力与任务必须同时提供", "SDK_SCHEDULE_REQUIRED");
   if (m.capabilities?.models && !m.schedules && !m.operations.some(op => op.method === "POST"))
-    throw new ContractError("capabilities.models", "模型需要 POST 操作或定时任务");
-  if (m.capabilities?.storage && !m.schedules && !m.operations.length) throw new ContractError("capabilities.storage", "文件需要服务端操作或定时任务");
+    throw new ContractError("capabilities.models", "模型需要 POST 操作或定时任务", "SDK_MODELS_REQUIRED");
+  if (m.capabilities?.storage && !m.schedules && !m.operations.length) throw new ContractError("capabilities.storage", "文件需要服务端操作或定时任务", "SDK_STORAGE_REQUIRED");
   for (const item of [...m.operations, ...(m.schedules ?? [])]) {
     if (item.storage && !Object.hasOwn(m.capabilities?.storage ?? {}, item.storage)) throw new ContractError(item.key + ".storage", "未声明文件空间");
   }
   for (const op of m.operations) {
     const path = `operations.${op.key}`;
-    if (op.stream && op.method !== "POST") throw new ContractError(path + ".stream", "流式操作仅支持 POST");
-    if (op.method === "PUT" && (op.access ?? "platform") !== "platform") throw new ContractError(path + ".access", "PUT 配置操作仅支持平台权限");
+    if (op.stream && op.method !== "POST") throw new ContractError(path + ".stream", "流式操作仅支持 POST", "SDK_STREAM_METHOD");
+    if (op.method === "PUT" && (op.access ?? "platform") !== "platform") throw new ContractError(path + ".access", "PUT 配置操作仅支持平台权限", "SDK_PUT_ACCESS");
     if (op.contract !== "operations." + op.key) throw new ContractError(path + ".contract", "操作契约引用不匹配");
   }
-  if (m.knowledgePolicy && !m.directory) throw new ContractError("knowledgePolicy", "策略缺少目录来源");
+  if (m.knowledgePolicy && !m.directory) throw new ContractError("knowledgePolicy", "策略缺少目录来源", "SDK_DIRECTORY_REQUIRED");
   const needsServer = !!(m.operations.length || m.resources.length || m.schedules || Object.keys(m.services?.provides ?? {}).length);
   if (needsServer !== !!server || !!m.entry.server !== !!server || !!(m.pages.length || m.slots.length) !== !!web ||
-    !!m.entry.web !== !!web || !(server || web || m.appearance || m.directory)) throw new ContractError("entry", "清单与入口文件不匹配");
+    !!m.entry.web !== !!web || !(server || web || m.appearance || m.directory)) throw new ContractError("entry", "清单与入口文件不匹配", "SDK_ENTRY_MISMATCH");
   return m;
 }

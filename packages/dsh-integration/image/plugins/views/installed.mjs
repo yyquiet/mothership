@@ -1,3 +1,5 @@
+import { installationError } from "../install-actions.mjs";
+import { pluginFeedback } from "../feedback.mjs";
 import { msg, displayLocale, subscribeLocale } from "../../locale.mjs";
 import { useSyncExternalStore, createElement as h, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button, Feedback, runtimeStatus, useMarketView } from "../view.mjs";
@@ -39,7 +41,7 @@ function EnterpriseTag({ children }) {
 }
 
 /** Read-only management facts; exceptional recovery stays inside the information panel. */
-function EnterpriseFacts({ row, actions, refresh }) {
+function EnterpriseFacts({ row, actions, refresh, onDenied }) {
   const enabled = row.nativeEnabled ?? row.userEnabled;
   const resumable = row.operationId && typeof row.phase === "string" &&
     (!["done", "restored", "failed"].includes(row.phase) || row.reason === "runtime-unavailable");
@@ -52,9 +54,11 @@ function EnterpriseFacts({ row, actions, refresh }) {
       row.runningVia?.length > 0 && h("div", null, h("dt", null, msg("usedBy2")), h("dd", null,
         h("ul", null, row.runningVia.map(name => h("li", { key: name }, name))))),
     ),
+    (row.phase === "failed" || row.phase === "restored") &&
+      h("p", { role: "status" }, installationError(row.phase === "restored" ? "restored" : row.reason)),
     resumable && actions.Continue
-      ? h(actions.Continue, { installation: { ...row, resumable: true }, refresh })
-      : row.manualEnableRequired && actions.Controls && h(actions.Controls, { installation: row, refresh, recoveryOnly: true }),
+      ? h(actions.Continue, { installation: { ...row, resumable: true }, refresh, onDenied })
+      : row.manualEnableRequired && actions.Controls && h(actions.Controls, { installation: row, refresh, onDenied, recoveryOnly: true }),
     h("p", { className: "mp-enterprise-help" }, msg("useTheNativeControlsOnThisPage")));
 }
 
@@ -67,7 +71,7 @@ export function InstalledActions({ subject, actions, connection }) {
       throw Error("Invalid enterprise ownership result");
     return result;
   }, [actions, subject.pkg]);
-  const { state, snapshot } = useMarketView(connection, resolve);
+  const { state, snapshot, onDenied } = useMarketView(connection, resolve);
   const row = snapshot.list?.data;
   const managed = (snapshot.list?.status === "ready" && row && typeof row.observed === "string" && typeof row.policy === "string") || !!snapshot.list?.retryBackground;
   const poll = !snapshot.denied && (managed || ["error", "unavailable"].includes(snapshot.list?.status));
@@ -92,7 +96,7 @@ export function InstalledActions({ subject, actions, connection }) {
     content = h(
       "div",
       { role: "status" },
-      msg("enterpriseManagementStatusUnavailable"),
+      pluginFeedback(snapshot.list?.failure, "enterpriseManagementStatusUnavailable"),
       h(Button, { onClick: refresh }, msg("retry")),
     );
   else if (snapshot.list?.status !== "ready")
@@ -101,6 +105,6 @@ export function InstalledActions({ subject, actions, connection }) {
       null,
       h(Feedback, { result: snapshot.list, denied: snapshot.denied, retry: refresh }),
     );
-  else content = h(EnterpriseFacts, { row, actions, refresh });
+  else content = h(EnterpriseFacts, { key: state.generation, row, actions, refresh, onDenied });
   return h(EnterpriseTag, null, content);
 }

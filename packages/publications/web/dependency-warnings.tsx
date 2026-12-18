@@ -1,4 +1,5 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { FailureText } from "@mothership/ui";
+import { useT } from "@mothership/ui/i18n";
 import { Alert, Button, Spin } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import type { BrowserApi } from "@mothership/ui";
@@ -13,7 +14,7 @@ export function useGrantCheck(api: BrowserApi, path: string, revision: number, e
 export function DependencyWarnings({ warnings, check }: { warnings?: string[]; check?: ReturnType<typeof useGrantCheck> }) {
   const t = useT();
   if (check?.isFetching) return <Spin size="small"/>;
-  if (check?.error) return <Alert type="error" showIcon title={errorMessage(check.error)}
+  if (check?.error) return <Alert type="error" showIcon title={<FailureText failure={check.error}/>}
     action={<Button onClick={() => void check.refetch()}>{t("common.retry")}</Button>}/>;
   const issues = check?.data?.dependencyWarnings ?? warnings;
   if (!issues?.length) return null;

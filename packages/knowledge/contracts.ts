@@ -45,6 +45,7 @@ export type KnowledgeDocument = {
   status: "ready" | "processing" | "failed" | "deleting";
   stage?: string;
   error?: string;
+  errorCode?: string;
   size?: number;
   updatedAt?: string;
   canRetry: boolean;
@@ -67,6 +68,14 @@ export type KnowledgeOperation = {
   upstreamId?: string;
   status: string;
   updatedAt: string;
+};
+
+/** The original document generation shown to an administrator before deletion or replacement cleanup. */
+export type KnowledgeOperationReview = {
+  operation: KnowledgeOperation;
+  revision: number;
+  deleteHistoryUnconfirmed?: true;
+  original?: { title: string; stamp: string; updatedAt?: string } | null;
 };
 
 /** A verified, currently readable upstream match with no anonymous upstream resource URLs. */

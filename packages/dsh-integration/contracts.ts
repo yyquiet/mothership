@@ -107,7 +107,31 @@ export type DshPersonalUsage = {
     organizations: DshUsageBucket[];
   };
   errors: { quota?: string; report?: string };
+  errorCodes?: { quota?: string; report?: string };
 };
+
+/** Only project codes for the matching failed section. Older model services and runtime packages omit them. */
+export const dshUsageReasons = {
+  quota: "MODEL_PERSONAL_QUOTA_UNAVAILABLE",
+  report: "MODEL_PERSONAL_REPORT_UNAVAILABLE",
+} as const;
+
+/** Share the same public projection between the gateway DTO and independently upgraded Clients. */
+export function dshUsageFailures(usage: Pick<DshPersonalUsage, "quota" | "report" | "errorCodes">) {
+  const { quota, report, errorCodes } = usage;
+  const codes = {
+    ...(!quota && errorCodes?.quota === dshUsageReasons.quota && { quota: dshUsageReasons.quota }),
+    ...(!report && errorCodes?.report === dshUsageReasons.report && { report: dshUsageReasons.report }),
+  };
+  // Keep the old public string fields, never arbitrary upstream diagnostics.
+  return {
+    errors: {
+      ...(!quota && { quota: "个人额度暂时不可用，请稍后重试。" }),
+      ...(!report && { report: "个人用量暂时不可用，请稍后重试。" }),
+    },
+    ...(Object.keys(codes).length > 0 && { errorCodes: codes }),
+  };
+}
 
 /** Native unary Remote carrying author operations on the fixed managed DSH image. */
 export const dshPluginAuthorMethod = "mothershipPluginAuthor/invoke";

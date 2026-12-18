@@ -1,9 +1,9 @@
-import { MessageError, errorMessage, translatedText, useT } from "@mothership/ui/i18n";
+import { MessageError, translatedText, useT } from "@mothership/ui/i18n";
 import { newRequestId } from "@mothership/api/client";
 import { Alert, Button, Collapse, Form, Input, Segmented, Space, Typography } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { FileButton, WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { FailureText, FileButton, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeDocument, KnowledgeEntry, KnowledgeTextDraft } from "../contracts";
 import { BatchResults } from "./presentation";
 import { byteSize, editableText, knowledgeName, knowledgePath, runBatch, textUpdate, type BatchItem } from "./view";
@@ -35,7 +35,7 @@ export function DocumentEditor({ api, entry, replace, editText, onClose, canWrit
         const data = new FormData();
         data.append("file", item.value);
         data.append("requestId", item.requestId);
-        await api(replace ? `${base}/${replace.id}/replace` : `${base}/files`, "POST", data);
+        return api.receipt(replace ? `${base}/${replace.id}/replace` : `${base}/files`, "POST", data);
       }, setFiles);
       setCompleted(results.every(item => item.state === "succeeded"));
     } else {
@@ -62,12 +62,12 @@ export function DocumentEditor({ api, entry, replace, editText, onClose, canWrit
         onClick={() => save.mutate()}>{hasResults ? t("common.retryFailedItemsOnly") : replace ? t("knowledge.confirmReplacement") : editText ? t("knowledge.saveAndReprocess") : t("knowledge.startProcessing")}</Button>}
     </Space>}>
     <Space orientation="vertical" size={16} className="ms-full-width">
-      {save.error && !("errorFields" in save.error) && <Alert type="error" showIcon title={errorMessage(save.error)}
+      {save.error && !("errorFields" in save.error) && <Alert type="error" showIcon title={<FailureText failure={save.error}/>}
         description={textConflict ? t("knowledge.draftKeptLoadAndReviewThe") : t("knowledge.inputKeptRetriesReuseTheOperation")}
         action={editText ? <Button loading={reloadText.isPending} onClick={() => reloadText.mutate()}>{t("knowledge.loadLatestSource")}</Button> : undefined}/>}
       {textConflict && !save.error && <Alert type="warning" showIcon title={t("knowledge.sourceChangedDraftKept")}
         description={t("knowledge.reviewTheLatestSourceFurtherEdits")} action={<Button loading={reloadText.isPending} onClick={() => reloadText.mutate()}>{t("knowledge.loadLatestSource")}</Button>}/>}
-      {reloadText.error && <Alert type="error" showIcon title={errorMessage(reloadText.error)} action={<Button onClick={() => reloadText.mutate()}>{t("knowledge.retryLoading")}</Button>}/>}
+      {reloadText.error && <Alert type="error" showIcon title={<FailureText failure={reloadText.error}/>} action={<Button onClick={() => reloadText.mutate()}>{t("knowledge.retryLoading")}</Button>}/>}
       {latestText && <>
         <Alert type="warning" showIcon title={t("knowledge.latestSourceLoadedDraftKept")} description={t("knowledge.reviewTheTitleAndFullText")}/>
         <Collapse items={[{ key: "current", label: t("knowledge.viewLatestSource", { title: latestText.document.title }), children: <pre className="knowledge-content">{latestText.content}</pre> }]}/>

@@ -167,10 +167,10 @@ test.skipIf(!url)("Worker 只接受宿主身份，不接收环境密钥或未声
   expect((await fixture.host.call(op + "forge", "GET", undefined, headers)).status).toBe(403);
   expect(Array.from(fixture.objects.keys()).some(key => key.endsWith("/forged"))).toBe(false);
   const retry = (generation = active.generation) => fixture.host.call(`${base}/${active.id}/worker-retries`, "POST", { generation });
-  expect((await retry()).status).toBe(403);
+  expect(await retry()).toMatchObject({ status: 403, error: { code: "PERMISSION_DENIED" } });
   fixture.permissions["extension.restart"] = "all";
-  expect((await retry()).status).toBe(409);
-  expect((await retry("bad")).status).toBe(422);
+  expect(await retry()).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
+  expect(await retry("bad")).toMatchObject({ status: 422, error: { code: "EXTENSION_WORKER_RETRY_INVALID" } });
   const crash = await fixture.host.call(op + "exit", "GET", undefined, headers);
   expect(crash.status).toBe(503);
   expect(crash.error.code).toBe("EXTENSION_WORKER_UNAVAILABLE");
@@ -191,7 +191,7 @@ test.skipIf(!url)("Worker 只接受宿主身份，不接收环境密钥或未声
   expect((await status()).every((row: { running: string | null; worker?: string }) => !row.running && !row.worker)).toBe(true);
   await fixture.host.close();
   fixture.host = await fixture.boot();
-  expect((await retry()).status).toBe(409);
+  expect(await retry()).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
   expect((await identity()).status).toBe(409);
 }, 15000);
 
@@ -247,8 +247,8 @@ test.skipIf(!url)("历史格式 2 不能选用同步服务端包，旧授权可�
   await fixture.db.insert(artifact).values({ key, version: manifest.version, digest, manifest });
   const result = await fixture.host.call(`${base}/${key}/selection`, "PUT", { revision: 1, digest });
   expect(result.status).toBe(422);
-  expect(result.error).toMatchObject({ code: "EXTENSION_CONTRACT_INVALID", details: { location: "manifest.json.server" } });
-  expect(await modelInstallations(fixture.db, [row.id])).toMatchObject([{ id: row.id, installed: false, active: false }]);
+  expect(result.error).toMatchObject({ code: "EXTENSION_SDK_WORKER_INCOMPATIBLE" });
+  expect(await modelInstallations(fixture.db, [row.id])).toEqual([]);
   expect((await fixture.host.call(base)).data.items[0].desired).toBeNull();
 });
 
@@ -407,7 +407,8 @@ test.skipIf(!url)("配置隔离、修订、密钥脱敏、混合生效和非法�
   permissions["extension.configure"] = "all";
   for (const bad of [{ size: 0 }, { data: [{ token: "opaque" }] }, { flags: ["x", "x"] }, { region: "c" }]) {
     const invalid = await form("platform", { token: "opaque", ...bad });
-    expect(invalid.error.code).toBe("EXTENSION_CONFIG_INVALID");
+    expect(invalid.error).toMatchObject({ code: "EXTENSION_CONFIG_INVALID",
+      details: { params: { location: "config." + Object.keys(bad)[0] } } });
     expect(invalid.text).not.toContain("opaque");
   }
   expect((await form("platform", { size: 1 })).status).toBe(422);
@@ -418,9 +419,9 @@ test.skipIf(!url)("配置隔离、修订、密钥脱敏、混合生效和非法�
   expect(saved.data.values).toEqual({ size: 4, region: "b", flags: ["x"], defaults: ["y"], data: { nested: { value: 1 } } });
   expect(saved.data.pending).toEqual(["region"]);
   expect(saved.text).not.toContain("opaque");
-  expect((await fixture.host.call(configBase + "/operations/invalid", "GET", undefined, first)).error).toMatchObject({
-    code: "EXTENSION_CONTRACT_INVALID", details: { location: "output.answer" },
-  });
+  const invalidOutput = (await fixture.host.call(configBase + "/operations/invalid", "GET", undefined, first)).error;
+  expect(invalidOutput).toMatchObject({ code: "EXTENSION_CONTRACT_INVALID", details: { params: { location: "output.answer" } } });
+  expect(invalidOutput.details.location).toBeUndefined();
   expect((await fixture.host.call(configBase + "/operations/read", "GET", undefined, first)).data).toEqual({ region: "a", size: 4 });
   await fixture.host.close();
   fixture.host = await boot();
@@ -494,9 +495,9 @@ test.skipIf(!url)(
     fixture.host = other;
     expect((await catalog()).data).toEqual([]);
     const failed = (await fixture.host.call(base)).data.items.find((i: { id: string }) => i.id === item.id);
-    expect(failed.failure).toContain("激活失败");
+    expect(failed.failure).toEqual({ code: "EXTENSION_ACTIVATION_FAILED" });
     expect(failed.running).toBeNull();
-    expect(failed.failure).not.toContain("opaque");
+    expect(JSON.stringify(failed.failure)).not.toContain("opaque");
     const select = (revision: number, digest: string | null) =>
       fixture.host.call(base + "/acme-langfuse/selection", "PUT", { revision, digest });
     expect((await select(1, item.digest)).status).toBe(409);
@@ -579,7 +580,9 @@ test.skipIf(!url)(
     fixture.host = await boot();
     expect(await fixture.host.appearance()).toBeNull();
     expect(await fixture.host.registry()).toEqual([]);
-    expect((await fixture.host.call(base)).text).toContain("归档摘要不符");
+    const tampered = (await fixture.host.call(base)).data.items as { key: string; failure: { code: string } | null }[];
+    expect(tampered.find(item => item.key === manifest.key)?.failure).toEqual({ code: "EXTENSION_ARCHIVE_DIGEST_MISMATCH" });
+    expect(tampered.find(item => item.key === "observer")?.failure).toEqual({ code: "EXTENSION_ARCHIVE_DIGEST_MISMATCH" });
   },
   15000,
 );
@@ -809,7 +812,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   function settle(index: number) {
     const stream = streams.get(index)!;
     stream.enqueue(delta("好"));
-    stream.enqueue(encoder.encode('data: {"choices":[],"usage":{"total_tokens":7}}\n\ndata: [DONE]\n\n'));
+    stream.enqueue(encoder.encode('data: {"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7,"prompt_tokens_details":{"cached_tokens":2}}}\n\ndata: [DONE]\n\n'));
     spend.set(String(calls[index].user), (index + 1) * 2);
     stream.close();
   }
@@ -1161,7 +1164,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   expect(restarts).toBe(2);
 }, 25000);
 
-test.skipIf(!url)("存量空模型声明不能使用或新增模型授权，仍可识别历史授权", async () => {
+test.skipIf(!url)("空模型声明不被视为模型扩展，不能使用或新增模型授权", async () => {
   const { client } = openDatabase(url!);
   await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
   await using isolated = await temporaryDatabase(url!, client);
@@ -1170,9 +1173,9 @@ test.skipIf(!url)("存量空模型声明不能使用或新增模型授权，仍�
   const [row] = await db.insert(installation).values({ key, desired: digest, running: digest, generation: crypto.randomUUID() }).returning();
   const manifest = unpack(await example("langfuse")).manifest;
   await db.insert(artifact).values({ key, version: manifest.version, digest, manifest: { ...manifest, key, capabilities: { models: {} } } });
-  expect(await modelInstallations(db)).toMatchObject([{ id: row.id, active: false, installed: false }]);
+  expect(await modelInstallations(db)).toEqual([]);
   await db.update(installation).set({ desired: null, running: null, generation: null });
-  expect(await modelInstallations(db, [row.id])).toMatchObject([{ id: row.id, active: false, installed: false }]);
+  expect(await modelInstallations(db, [row.id])).toEqual([]);
 });
 
 test.skipIf(!url)("扩展不再声明 models 后历史授权可保留或撤销，但不能新增且回退后恢复可用", async () => {

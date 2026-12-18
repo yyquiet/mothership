@@ -4,7 +4,7 @@ import { readRecord, writePrivate } from "../instance/storage.mjs";
 import { encoded, PlatformError, proof } from "../transport/platform.mjs";
 
 /** Start on the first authenticated connection and wake the same loop on each reconnect. */
-export function createCredentialRenewal({ identity, call, path, signal, issued, revoked }) {
+export function createCredentialRenewal({ identity, call, path, signal, issued, revoked, failed }) {
   let task;
   let scheduled;
   let connection = 0;
@@ -46,9 +46,10 @@ export function createCredentialRenewal({ identity, call, path, signal, issued, 
       } catch (error) {
         if (signal.aborted) break;
         if (error instanceof PlatformError && (error.status === 403 || error.code === "GENERATION_CHANGED")) {
-          revoked();
+          revoked(error);
           break;
         }
+        failed?.(error);
         const token = await readRecord(path).catch(() => null);
         if (token && !(Date.parse(token.expiresAt) > Date.now())) await unlink(path).catch(() => {});
         await sleep(retry, undefined, { signal }).catch(() => {});

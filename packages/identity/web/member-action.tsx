@@ -1,4 +1,5 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { FailureText } from "@mothership/ui";
+import { useT } from "@mothership/ui/i18n";
 import { useState } from "react";
 import { Alert, Modal, Radio, Space } from "antd";
 import { useMutation } from "@tanstack/react-query";
@@ -25,6 +26,6 @@ export function MemberActionModal({ action, member, workspace, canDeleteWorkspac
       {canDeleteWorkspace && <Radio value="delete">{t("identity.alsoDeleteWorkspace")}<small className="ms-cell-note">{t("identity.permanentlyDeleteTheWorkspaceAndAll")}</small></Radio>}
     </Space></Radio.Group>}
     {workspace && !workspace.persistent && (disable || (remove && choice === "retain")) && <Alert type="warning" title={t("identity.storagePersistenceHasNotBeenVerified")}/>}
-    {mutation.error && <Alert type="error" title={errorMessage(mutation.error)}/>}
+    {mutation.error && <Alert type="error" title={<FailureText failure={mutation.error}/>}/>}
   </Modal>;
 }

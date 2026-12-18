@@ -137,7 +137,7 @@ export function Catalog({ api, connection, actions }) {
     },
     [api],
   );
-  const { state, snapshot, section, position } = useMarketView(connection, load);
+  const { state, snapshot, section, position, onDenied } = useMarketView(connection, load);
   const listing = snapshot.list?.data;
   useLayoutEffect(() => {
     if (!listing || !actions?.inventory) return;
@@ -273,7 +273,7 @@ export function Catalog({ api, connection, actions }) {
               setSelection({ resourceId: row.resourceId, versionId: row.versionId, selected: row.versionId });
             } }, msg("viewDetails")),
             pending && actions?.Continue && h(actions.Continue, {
-              key: pending.operationId, installation: pending, refresh,
+              key: state.generation + ":" + pending.operationId, installation: pending, refresh, onDenied,
               label: pending.resumeAction === "install" ? msg("continueInstall") : msg("continueUpdate"),
             }),
             actions?.install &&
@@ -301,7 +301,7 @@ export function Catalog({ api, connection, actions }) {
           ),
           report.policy === "denied" && !report.resumable
             ? h("span", null, msg("restartTheWorkspaceManuallyToFinishDisabling"))
-            : h(actions.Continue, { installation: report, refresh }),
+            : h(actions.Continue, { key: state.generation + ":" + report.operationId, installation: report, refresh, onDenied }),
         ),
       ),
     snapshot.versionUnavailable && h("p", { role: "status" }, msg("versionUnlistedOrUnavailableRefreshTheCatalog")),

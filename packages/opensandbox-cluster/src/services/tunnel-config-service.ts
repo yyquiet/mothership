@@ -2,9 +2,10 @@ import { stringify } from "smol-toml";
 import type { ClusterDatabase } from "../db/client";
 import { ServerCredentialRepository } from "../repositories/server-credential-repository";
 import { ServerRepository } from "../repositories/server-repository";
-import { createNodeRegistrationToken } from "../security/node-registration-token";
+import { createNodeRegistrationToken, validateRegistrationId } from "../security/node-registration-token";
 import type { SecretBox } from "../security/secret-box";
 import type { ClusterConfig } from "../types";
+import { RequestError } from "./request-error";
 import type { ServerService } from "./server-service";
 
 export interface CreateTunnelServerInput {
@@ -48,7 +49,7 @@ export class TunnelConfigService {
     return this.db.transaction(
       () => {
         const server = this.servers.findById(serverId);
-        if (!server) throw new Error("server not found");
+        if (!server) throw new RequestError("server not found", "SERVER_MISSING", 404);
         const now = Date.now();
         const routeHost = server.routeHost ?? this.createRouteHost(serverId);
         if (!server.routeHost || server.transportMode !== "tunnel") {
@@ -73,6 +74,7 @@ export class TunnelConfigService {
   }
 
   async createTunnelServer(input: CreateTunnelServerInput) {
+    validateRegistrationId(input.id);
     const server = this.serverService.create({
       ...input,
       // The existing base_url column is NOT NULL; tunnel rows use an empty value.
@@ -88,7 +90,7 @@ export class TunnelConfigService {
     const summary = await this.prepare(serverId);
     const server = this.servers.findById(serverId);
     const credential = this.credentials.findByServerId(serverId);
-    if (!server || !credential) throw new Error("tunnel configuration is unavailable");
+    if (!server || !credential) throw new RequestError("tunnel configuration is unavailable", "TUNNEL_UNAVAILABLE");
     const token = this.secretBox.decryptCredential(credential.tokenCiphertext);
     const content = [
       `# credential_status=${credential.status}`,
@@ -124,7 +126,7 @@ export class TunnelConfigService {
 
   async rotateToken(serverId: string): Promise<TunnelSummary> {
     const server = this.servers.findById(serverId);
-    if (!server) throw new Error("server not found");
+    if (!server) throw new RequestError("server not found", "SERVER_MISSING", 404);
     const current = this.credentials.findByServerId(serverId);
     if (!current) {
       await this.prepare(serverId);
@@ -147,7 +149,7 @@ export class TunnelConfigService {
 
   async revokeToken(serverId: string): Promise<TunnelSummary> {
     const result = this.credentials.revoke(serverId, Date.now());
-    if (!result) throw new Error("tunnel credential not found");
+    if (!result) throw new RequestError("tunnel credential not found", "TUNNEL_CREDENTIAL", 404);
     return this.prepare(serverId);
   }
 

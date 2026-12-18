@@ -9,7 +9,7 @@ import { directUploadRepository } from "../repositories/direct-upload";
 import { reviewRepository } from "../repositories/review";
 import { lockPackageName, submissionRepository } from "../repositories/submissions";
 import { defaultArchiveLimits, inspectPluginArchive } from "./archive";
-import { checkDependencies, type PluginDependencies } from "./dependencies";
+import { dependencyPreview, type PluginDependencies } from "./dependencies";
 import { PluginInspectionError, type ArchiveLimits, type PluginCompatibility } from "./inspection-types";
 import { checkNewVersion, preparePublicationDraft, publicationStore } from "./publication-store";
 import { SubmissionError, validateInspectionMetadata, validText } from "./submission-types";
@@ -62,7 +62,7 @@ export function directUploadService({ db, identity, objectStore, compatibility, 
       withdrawnAt: prior.withdrawnAt?.toISOString() ?? null,
       enabled: entry.enabled, organizationIds: entry.organizationIds, userIds: entry.userIds ?? [],
     } : null;
-    const dependencyWarnings = await checkDependencies({
+    const advisory = await dependencyPreview({
       actor, connection: db, organizationIds: entry ? entry.organizationIds : [], userIds: entry?.userIds ?? [],
     }, definition.dependencies, sources);
     const name = entry?.name ?? Array.from(inspection.name.trim()).slice(0, 120).join("");
@@ -91,7 +91,7 @@ export function directUploadService({ db, identity, objectStore, compatibility, 
       throw new SubmissionError(503, "storage-unavailable");
     }
     await repo.inspected(id, inspection);
-    return { id, name, definition, current, dependencyWarnings, expiresAt: expiresAt.toISOString() };
+    return { id, name, definition, current, ...advisory, expiresAt: expiresAt.toISOString() };
   }
 
   async function publish(actor: Actor, id: string, input: PluginDirectPublishInput): Promise<PluginApprovalReply> {

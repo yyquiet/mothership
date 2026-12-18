@@ -4,6 +4,7 @@ import { createManagedModelService } from "./services/gateway";
 import { createGatewayRoutes } from "./routes/gateway";
 import type { GatewayManagement } from "./gateway-types";
 
+export { modelErrorCodes } from "./errors";
 export type { ModelDefinition, ModelGateway } from "./definition";
 
 /** Assembles the platform model catalog and its workspace runtime, even when LiteLLM is offline. */

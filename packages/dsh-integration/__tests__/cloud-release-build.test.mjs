@@ -5,6 +5,36 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
+import zh from "../image/locales/zh.json" with { type: "json" };
+import en from "../image/locales/en.json" with { type: "json" };
+
+// Execute the actual ModuleLoader registration, not a text search in esbuild output.
+function checkClient(name, contents) {
+  let entry, registered, dispose;
+  const window = { __ModuleLoader__: { load(value) { entry = value; } } };
+  new Function("window", contents)(window);
+  expect(entry.id).toBe("@mothership/dsh-" + name);
+  const client = entry.factory(id => {
+    if (id !== "react") throw Error("Unexpected client dependency " + id);
+    return {};
+  });
+  client.apply({
+    locale: {
+      register(namespace, packs) {
+        expect(namespace).toBe("mothership." + name);
+        registered = packs;
+        return () => { registered = null; };
+      },
+      bind: () => key => registered.en[key],
+    },
+    // The first effect owns the locale. DOM, transport and subscriptions are outside this loader probe.
+    effect(fn) { if (!registered) dispose = fn(); },
+    slots: { inject() {} }, connection: {},
+  });
+  expect(registered).toEqual({ zh, en });
+  dispose();
+  expect(registered).toBeNull();
+}
 
 test("the cloud release carries complete modules and identical inputs give identical bytes", async () => {
   const cli = fileURLToPath(new URL("../image/build/cloud-release.mjs", import.meta.url));
@@ -44,6 +74,15 @@ test("the cloud release carries complete modules and identical inputs give ident
       const size = Number.parseInt(archive.toString("ascii", offset + 124, offset + 136), 8);
       files.set(name, archive.subarray(offset + 512, offset + 512 + size).toString());
       offset += 512 + Math.ceil(size / 512) * 512;
+    }
+    const local = join(scratch, "local");
+    const builder = fileURLToPath(new URL("../image/build/local.mjs", import.meta.url));
+    const build = Bun.spawnSync(["node", builder, local, join(scratch, "first/node_modules")], { stderr: "pipe" });
+    expect(build.stderr.toString()).toBe("");
+    expect(build.exitCode).toBe(0);
+    for (const name of ["appearance", "plugins", "resources"]) {
+      checkClient(name, files.get(name + "/client.js"));
+      checkClient(name, await readFile(join(local, name, "client.js"), "utf8"));
     }
     expect(archive.subarray(offset).equals(Buffer.alloc(1024))).toBe(true);
     expect([...files.keys()]).toEqual([...files.keys()].sort());

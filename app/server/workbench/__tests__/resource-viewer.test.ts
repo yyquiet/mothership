@@ -64,6 +64,43 @@ async function fixture(viewer?: (request: Request, context: DshViewerContext) =>
   };
 }
 
+test("handoff renders stable errors in the browser and clears the ticket before exchange", async () => {
+  await using app = await fixture();
+  const page = await app.request("/_handoff?lang=en&returnTo=//other.test");
+  expect(page.headers.get("cache-control")).toBe("no-store");
+  expect(page.headers.get("referrer-policy")).toBe("no-referrer");
+  expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+  const denied = await app.request("/_handoff", { method: "POST", headers: { Origin: "https://other.test" }, body: "a".repeat(32) });
+  expect(denied.status).toBe(403);
+  expect(denied.headers.get("X-Mothership-Error-Code")).toBe("INVALID_ORIGIN");
+  const html = await page.text();
+  expect(await (await app.request("/_handoff?lang=zh")).text()).toBe(html);
+  const script = html.match(/<script>([\s\S]+?)<\/script>/)![1]!;
+  const run = new Function("location", "history", "document", "fetch", "sessionStorage", script);
+  for (const [lang, code, expected] of [
+    ["en", "NOT_READY", "not ready"], ["zh", "WORKBENCH_LOOKUP_FAILED", "无法查询"],
+    ["en", "WORKBENCH_PENDING_LIMIT", "Too many"], ["zh", "WORKBENCH_HANDOFF_EXPIRED", "已过期"],
+    ["other", "UNKNOWN", "无法连接"], ["en", "", "Connecting"], ["zh", "", "正在连接"],
+  ] as const) {
+    const state = { textContent: "" }, document = { documentElement: { lang: "" }, getElementById: () => state };
+    const storage = new Map<string, string>();
+    let path = "", destination = "", posted: unknown;
+    run({ search: "?lang=" + lang, hash: "#ticket", pathname: "/_handoff", replace: (url: string) => { destination = url; } },
+      { replaceState: (_: unknown, title: string, url: string) => { path = url; } }, document,
+      (url: string, options: RequestInit) => {
+        posted = { path, url, ...options };
+        return code ? new Response("private-marker", { status: 503, headers: { "X-Mothership-Error-Code": code } })
+          : new Response(null, { status: 204, headers: { "X-Mothership-Workbench-Context": "{}" } });
+      }, { setItem: storage.set.bind(storage) });
+    await Promise.resolve();
+    expect(posted).toEqual({ path: "/_handoff", url: "/_handoff", method: "POST", body: "ticket" });
+    expect(document.documentElement.lang).toBe(lang === "en" ? "en" : "zh-CN");
+    expect(state.textContent).toContain(expected);
+    expect(destination).toBe(code ? "" : "/");
+    expect(storage.get("mothership:handoff-language")).toBe(code ? undefined : lang);
+  }
+});
+
 test("cloud appearance uses handoff ownership and only publishes the selected brand", async () => {
   let selected = { name: "示例" };
   await using app = await fixture(undefined, undefined, undefined, () => selected);
@@ -185,7 +222,7 @@ test("member restart requires the current same-origin owner and instance, coales
     calls++;
     entered.resolve();
     await release.promise;
-    return new Response(null, { status: calls === 1 ? 502 : 202 });
+    return new Response(null, { status: calls === 1 ? 502 : calls === 2 ? 422 : 202 });
   });
   const path = dshWorkbenchRestartPath;
   const tag = (await app.request("/api/v1/workbench/resources/account")).headers.get(dshResourceBindingHeader)!;
@@ -205,7 +242,13 @@ test("member restart requires the current same-origin owner and instance, coales
     expect((await submit()).status).toBe(409);
     expect(calls).toBe(1);
   } finally { release.resolve(); }
-  expect((await first).status).toBe(503);
+  const unknown = await first;
+  expect(unknown.status).toBe(503);
+  expect(await unknown.json()).toMatchObject({ requestId: unknown.headers.get("X-Request-Id"), error: { code: "RESULT_UNKNOWN" } });
+  expect(calls).toBe(1);
+  const rejected = await submit();
+  expect(rejected.status).toBe(503);
+  expect(await rejected.json()).toMatchObject({ requestId: rejected.headers.get("X-Request-Id"), error: { code: "WORKBENCH_RESTART_REJECTED" } });
   const restarted = await submit();
   expect(restarted.status).toBe(200);
   expect(restarted.headers.get(dshResourceBindingHeader)).toBe(tag);
@@ -214,7 +257,22 @@ test("member restart requires the current same-origin owner and instance, coales
   expect((await submit()).status).toBe(401);
   app.revoke();
   expect((await submit()).status).toBe(401);
-  expect(calls).toBe(2);
+  expect(calls).toBe(3);
+});
+
+test("a transport error after sending restart keeps the original binding and never replays the command", async () => {
+  let calls = 0;
+  await using app = await fixture(async () => Response.json({}), async () => {
+    calls++;
+    // The gateway uses redirect: "error". Reject fetch after the fixture receives the POST.
+    return new Response(null, { status: 307, headers: { Location: "/unexpected" } });
+  });
+  const tag = (await app.request("/api/v1/workbench/resources/account")).headers.get(dshResourceBindingHeader)!;
+  const response = await app.request(dshWorkbenchRestartPath, { method: "POST", headers: { [dshResourceBindingHeader]: tag } });
+  expect(response.status).toBe(503);
+  expect(response.headers.get(dshResourceBindingHeader)).toBe(tag);
+  expect(await response.json()).toMatchObject({ requestId: response.headers.get("X-Request-Id"), error: { code: "RESULT_UNKNOWN" } });
+  expect(calls).toBe(1);
 });
 
 test("resource preference mutations require a same-origin request bound to the original workspace view", async () => {
@@ -306,7 +364,9 @@ test("connection recovery probes use the original workbench identity without exp
 test("an authorized workspace restarting is retryable instead of revoking the browser handoff", async () => {
   await using app = await fixture();
   app.restart();
-  expect((await app.request("/api/v1/workbench/connection")).status).toBe(503);
+  const response = await app.request("/api/v1/workbench/connection");
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ requestId: response.headers.get("X-Request-Id"), error: { code: "NOT_READY" } });
   app.revoke();
   expect((await app.request("/api/v1/workbench/connection")).status).toBe(401);
 });
@@ -314,5 +374,7 @@ test("an authorized workspace restarting is retryable instead of revoking the br
 test("connection recovery treats an unavailable identity backend as retryable", async () => {
   await using app = await fixture();
   app.identityUnavailable();
-  expect((await app.request("/api/v1/workbench/connection")).status).toBe(503);
+  const response = await app.request("/api/v1/workbench/connection");
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ requestId: response.headers.get("X-Request-Id"), error: { code: "WORKBENCH_LOOKUP_FAILED" } });
 });

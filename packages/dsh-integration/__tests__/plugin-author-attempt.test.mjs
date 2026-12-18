@@ -228,3 +228,65 @@ test("a confirmed intent freezes source metadata independently of later Git refr
   await flow.run();
   expect(sent.sourceCode).toEqual([{ projectId: "workspace/one", commit: "a".repeat(40), push: "not-pushed" }]);
 });
+
+test.each([401, 403])("hidden status check drops the draft and recovery credential at %d headers", async status => {
+  const { createSubmissionAttempt, settleHiddenAuthorAttempt } = await import("../image/plugins/author-attempt.mjs");
+  const { createMarketApi } = await import("../image/plugins/api.mjs");
+  const { createMarketState } = await import("../image/plugins/state.mjs");
+  const id = randomUUID(), requestId = randomUUID();
+  const headers = { "x-mothership-plugin-binding": "author" };
+  let stream, checks = 0, writes = 0;
+  const api = createMarketApi(async (url, init) => {
+    if (url.endsWith("/submissions")) return workbenchReply([], { headers });
+    if (init.method === "POST") {
+      writes++;
+      return workbenchReply({ id, status: "uploading", claimed: false, token: "a".repeat(43),
+        expiresAt: new Date().toISOString(), submissionId: null }, { headers });
+    }
+    if (++checks === 1) throw Error("lost status");
+    return new Response(new ReadableStream({ start(controller) { stream = controller; } }),
+      { status, headers: { "Content-Type": "application/json", "X-Request-Id": requestId } });
+  });
+  await api.submissions();
+  const flow = createSubmissionAttempt({ api, preview: { packageName: "weekly" }, fields: { notes: "private" } });
+  const draft = { notes: "private", attempt: flow, chosen: { projectId: "private" } };
+  await expect(flow.run()).rejects.toThrow("lost status");
+  await settleHiddenAuthorAttempt(draft, flow);
+  expect(Object.keys(draft)).toEqual(["denied"]);
+  expect(draft.denied.status).toBe(status);
+  const state = createMarketState();
+  state.denialHandler()(draft.denied);
+  expect(state.getSnapshot().denied).toBe(true);
+  if (status === 403) {
+    expect(state.getSnapshot().denialPending).toBe(true);
+    stream.enqueue(new TextEncoder().encode(JSON.stringify({ requestId, error: { code: "SUBMISSION_DENIED", message: "private" } })));
+    stream.close();
+    await draft.denied.denial;
+    expect(state.getSnapshot()).toEqual({ denied: true,
+      denial: { code: "submission-denied", wireCode: "SUBMISSION_DENIED", requestId } });
+  } else expect(state.getSnapshot()).toEqual({ denied: true });
+  expect([writes, checks]).toEqual([1, 2]);
+});
+
+test("late hidden rejection belongs only to the original draft and connection", async () => {
+  const { settleHiddenAuthorAttempt } = await import("../image/plugins/author-attempt.mjs");
+  const { createMarketState } = await import("../image/plugins/state.mjs");
+  const state = createMarketState();
+  const previous = state.denialHandler();
+  const check = Promise.withResolvers();
+  const old = { cancel: () => check.promise };
+  const draft = { attempt: old, notes: "old" };
+  const waiting = settleHiddenAuthorAttempt(draft, old);
+  state.reset();
+  await state.read("list", async () => ["new"]);
+  check.reject({ status: 403, code: "maintainer-required" });
+  await waiting;
+  expect(previous(draft.denied)).toBe(false);
+  expect(state.getSnapshot().list.data).toEqual(["new"]);
+  const next = { notes: "new", attempt: {} };
+  const replaced = { attempt: old };
+  const late = settleHiddenAuthorAttempt(replaced, old);
+  Object.assign(replaced, next);
+  await late;
+  expect(replaced).toEqual(next);
+});

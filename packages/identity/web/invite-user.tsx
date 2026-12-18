@@ -1,6 +1,6 @@
-import { MessageError, currentLanguage, errorMessage, translatedText, useT } from "@mothership/ui/i18n";
+import { MessageError, currentLanguage, translatedText, useT } from "@mothership/ui/i18n";
 import { roleDisplayName, roleOptions } from "./user-management-types";
-import { WorkDrawer, usePermissions } from "@mothership/ui";
+import { FailureText, WorkDrawer, usePermissions } from "@mothership/ui";
 import { Alert, Button, Descriptions, Form, Input, Radio, Select, Space, Typography } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
@@ -140,7 +140,7 @@ export function InviteUserDrawer({ api, users, organizations, preset, onClose, o
         </Form.Item>
       </>}
       <Typography.Paragraph type="secondary">{t("identity.newAccountRoles")}</Typography.Paragraph>
-      {invite.error && <Alert role="alert" showIcon type="error" title={t("identity.couldNotCreateInvitation")} description={errorMessage(invite.error)}/>}
+      {invite.error && <Alert role="alert" showIcon type="error" title={t("identity.couldNotCreateInvitation")} description={<FailureText failure={invite.error}/>}/>}
     </Form>}
   </WorkDrawer>;
 }

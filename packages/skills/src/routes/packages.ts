@@ -1,3 +1,4 @@
+import { SkillLimitError } from "../errors";
 import { IdentityError } from "@mothership/identity";
 import { PublicationError, requirePublicationPermission, uuid } from "@mothership/publications";
 import { Elysia, t } from "elysia";
@@ -38,11 +39,11 @@ function fileResponse(filename: string, bytes: Buffer, image: boolean) {
 
 async function multipart(request: Request) {
   const contentType = request.headers.get("Content-Type");
-  if (!contentType?.startsWith("multipart/form-data;")) throw new PublicationError(415, "请选择文件夹或 ZIP");
-  if (!request.body) throw new PublicationError(400, "上传表单无效");
+  if (!contentType?.startsWith("multipart/form-data;")) throw new PublicationError(415, "请选择文件夹或 ZIP", "SKILL_UPLOAD_FORMAT");
+  if (!request.body) throw new PublicationError(400, "上传表单无效", "SKILL_FORM_INVALID");
   // Multipart adds file headers and path metadata beyond the enforced file-byte limit.
   const maxBody = skillLimits.batch + 56 * 1024 * 1024;
-  const tooLarge = () => new PublicationError(413, "一次上传最多 200 MiB");
+  const tooLarge = () => new SkillLimitError("SKILL_BATCH_SIZE_LIMIT", { maxBytes: skillLimits.batch });
   if (Number(request.headers.get("Content-Length")) > maxBody) throw tooLarge();
   let bytes = 0;
   const stream = request.body.pipeThrough(new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
@@ -56,15 +57,15 @@ async function multipart(request: Request) {
   try { form = await new Response(stream, { headers: { "Content-Type": contentType } }).formData(); }
   catch (error) {
     if (error instanceof PublicationError) throw error;
-    throw new PublicationError(400, "上传表单无效");
+    throw new PublicationError(400, "上传表单无效", "SKILL_FORM_INVALID");
   }
   const files = form.getAll("files");
   const pathsField = form.get("paths");
   let paths: unknown;
   try { paths = typeof pathsField === "string" ? JSON.parse(pathsField) : null; }
-  catch { throw new PublicationError(422, "文件路径清单无效"); }
+  catch { throw new PublicationError(422, "文件路径清单无效", "SKILL_PATHS_INVALID"); }
   if (!files.every((file) => file instanceof File) || !Array.isArray(paths) || !paths.every((item) => typeof item === "string"))
-    throw new PublicationError(422, "文件路径清单无效");
+    throw new PublicationError(422, "文件路径清单无效", "SKILL_PATHS_INVALID");
   return { files, paths: paths as string[] };
 }
 
@@ -77,16 +78,16 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
 }) {
   const admin = async (request: Request) => {
     const actor = await identity.actor(request.headers);
-    if (!actor) throw new PublicationError(401, "Sign in required");
+    if (!actor) throw new PublicationError(401, "Sign in required", "SIGN_IN_REQUIRED");
     requirePublicationPermission(actor, "skill.read");
     return actor;
   };
-  const notFound = () => new PublicationError(404, "找不到 Skill 版本");
+  const notFound = () => new PublicationError(404, "找不到 Skill 版本", "SKILL_VERSION_MISSING");
   const definition = async (request: Request, id: string, versionId?: string, revision?: number) => {
     const entry = await store.get(await admin(request), id);
     if (!entry) throw notFound();
     if (revision !== undefined && entry.draft?.revision !== revision)
-      throw new PublicationError(409, "草稿已变更，请刷新后重新查看或下载。");
+      throw new PublicationError(409, "草稿已变更，请刷新后重新查看或下载。", "SKILL_DRAFT_CHANGED");
     const version = versionId ? entry.versions.find((item) => item.id === versionId) : entry.draft;
     if (!version) throw notFound();
     const key = "number" in version ? "enterprise-" + entry.key + "-v" + version.number : entry.key;
@@ -101,7 +102,7 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
       const entry = value.files.find(({ path }) => path === file);
       if (entry) return artifacts.read(value, entry);
     }
-    throw new PublicationError(404, "找不到 Skill 文件");
+    throw new PublicationError(404, "找不到 Skill 文件", "SKILL_FILE_MISSING");
   };
   const readFile = async (request: Request, id: string, query: { path: string; preview?: "image"; revision?: number }, versionId?: string) => {
     const current = await definition(request, id, versionId, versionId ? undefined : query.revision);
@@ -123,7 +124,7 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
 
   return new Elysia({ name: "mothership.skill-packages" })
     .onError(({ error, status }) => {
-      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
+      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message, code: error.code, ...(error instanceof SkillLimitError && { params: error.params }) });
     })
     .post(path + "/inspect", async ({ request, query }) => {
       const actor = await admin(request);
@@ -138,7 +139,7 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
       const entry = await store.get(actor, params.id);
       if (!entry) throw notFound();
       const { revision, ...proposed } = body;
-      if (entry.revision !== revision) throw new PublicationError(409, "Skill 已有变更，请刷新后重试");
+      if (entry.revision !== revision) throw new PublicationError(409, "Skill 已有变更，请刷新后重试", "SKILL_REVISION_CHANGED");
       const versionIds = entry.versions.map(({ id }) => id);
       if (proposed.withdrawnVersionId && !versionIds.includes(proposed.withdrawnVersionId)) throw notFound();
       return await dependencyImpact?.(actor, versionIds, proposed) ?? [];
@@ -152,13 +153,13 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
     .get(path + "/:id/references", async ({ request, params }) => {
       const actor = await admin(request);
       const entry = await store.get(actor, params.id);
-      if (!entry) throw new PublicationError(404, "找不到 Skill");
+      if (!entry) throw new PublicationError(404, "找不到 Skill", "SKILL_MISSING");
       return await dependencyReferences?.(actor, entry.versions.map(({ id }) => id)) ?? [];
     }, { params: resourceParams })
     .post(path + "/:id/draft/check", async ({ request, params, body }) => {
       const entry = await store.get(await admin(request), params.id);
-      if (!entry?.draft) throw new PublicationError(404, "找不到 Skill 草稿");
-      if (entry.revision !== body.revision) throw new PublicationError(409, "Skill 已有变更，请刷新后重试");
+      if (!entry?.draft) throw new PublicationError(404, "找不到 Skill 草稿", "SKILL_DRAFT_MISSING");
+      if (entry.revision !== body.revision) throw new PublicationError(409, "Skill 已有变更，请刷新后重试", "SKILL_REVISION_CHANGED");
       const current = entry.versions.find(({ id }) => id === entry.currentVersionId);
       const manifest = await checkSkillPublication(artifacts, entry.draft.definition, skillArtifactName(entry.key, entry.id), current?.definition);
       return { fileCount: manifest.files.length };
@@ -173,7 +174,7 @@ export function createSkillPackageRoutes({ identity, access, allowRuntimeVersion
     .get("/api/v1/runtime/skills/:versionId/file", async ({ request, params, query, set }) => {
       set.headers["Cache-Control"] = baseHeaders["Cache-Control"];
       const scope = await access?.(request);
-      if (!scope) throw new PublicationError(403, "Workspace not authorized");
+      if (!scope) throw new PublicationError(403, "Workspace not authorized", "SKILL_ACCESS_DENIED");
       const authorize = async () => {
         const active = await store.visible(scope, params.versionId);
         if (!active || active.resource.currentVersionId !== params.versionId && !await allowRuntimeVersion?.(scope, params.versionId))

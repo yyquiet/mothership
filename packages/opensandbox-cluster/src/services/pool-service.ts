@@ -2,6 +2,7 @@ import type { ClusterDatabase } from "../db/client";
 import { BindingRepository } from "../repositories/binding-repository";
 import { PoolRepository } from "../repositories/pool-repository";
 import { ServerRepository } from "../repositories/server-repository";
+import { ConflictError, RequestError } from "./request-error";
 
 export class PoolService {
   private readonly pools: PoolRepository;
@@ -32,6 +33,7 @@ export class PoolService {
     default_lease_seconds?: number;
     max_lease_seconds?: number;
   }) {
+    if (this.pools.findById(input.id)) throw new RequestError("pool ID already exists", "ID_IN_USE");
     this.validate(input);
     const now = Date.now();
     return this.pools.insert({
@@ -65,7 +67,7 @@ export class PoolService {
       input.scheduling_mode !== current.schedulingMode &&
       (this.bindings.countByPool(id) > 0 || this.servers.listByPool(id).length > 0)
     )
-      throw new ConflictError("remove pool servers and active bindings before changing scheduling_mode");
+      throw new ConflictError("remove pool servers and active bindings before changing scheduling_mode", "POOL_IN_USE");
     this.validate({
       scheduling_mode: input.scheduling_mode ?? current.schedulingMode,
       default_lease_seconds: input.default_lease_seconds ?? current.defaultLeaseSeconds ?? undefined,
@@ -84,14 +86,14 @@ export class PoolService {
 
   delete(id: string) {
     if (this.servers.listByPool(id).length > 0 || this.bindings.hasPoolReferences(id)) {
-      throw new ConflictError("pool has servers or active sandbox bindings");
+      throw new ConflictError("pool has servers or active sandbox bindings", "POOL_IN_USE");
     }
     return this.pools.delete(id);
   }
 
   private validate(input: { scheduling_mode?: string; default_lease_seconds?: number; max_lease_seconds?: number }) {
     if (input.scheduling_mode && !["count", "resources"].includes(input.scheduling_mode))
-      throw new Error("invalid scheduling_mode");
+      throw new RequestError("invalid scheduling_mode", "INVALID_MODE");
     if (
       input.scheduling_mode === "resources" &&
       (!Number.isInteger(input.default_lease_seconds) ||
@@ -99,7 +101,7 @@ export class PoolService {
         !Number.isInteger(input.max_lease_seconds) ||
         (input.max_lease_seconds ?? 0) < (input.default_lease_seconds ?? 0))
     )
-      throw new Error("invalid lease configuration");
+      throw new RequestError("invalid lease configuration", "LEASE_CONFIG");
   }
 
   private withCapacity(pool: ReturnType<PoolRepository["findById"]>) {
@@ -117,9 +119,7 @@ export class PoolService {
   }
 }
 
-export class ConflictError extends Error {
-  readonly code = "CONFLICT";
-}
+export { ConflictError };
 
 /** Bounds generic caller-owned labels without interpreting namespaces or values. */
 function poolTags(value: unknown): string[] {
@@ -134,6 +134,9 @@ function poolTags(value: unknown): string[] {
         [...tag].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127),
     )
   )
-    throw new Error("tags must contain at most 32 non-empty strings of up to 64 characters without control characters");
+    throw new RequestError(
+      "tags must contain at most 32 non-empty strings of up to 64 characters without control characters",
+      "INVALID_TAGS",
+    );
   return [...new Set(value as string[])];
 }

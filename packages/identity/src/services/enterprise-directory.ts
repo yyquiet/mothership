@@ -6,6 +6,7 @@ import { activePlatformPermission, assertGrantOrganizations, assertGrantUsers } 
 import { activeDirectoryMembers, storeEnterpriseSnapshot } from "../repositories/enterprise-directory";
 import { IdentityError, type Actor } from "../types";
 
+const relationLimit = 100_000;
 const stableId = z.string().min(1).max(160).refine(value => value === value.trim() && !/[\u0000-\u001f]/.test(value));
 const ids = z.array(stableId).max(10000);
 const schema = z.strictObject({
@@ -19,7 +20,7 @@ type Snapshot = z.infer<typeof schema>;
 type Database = PostgresJsDatabase;
 
 function distinct(ids: string[]) {
-  if (ids.length !== new Set(ids).size) throw new IdentityError(422, "目录快照包含重复映射");
+  if (ids.length !== new Set(ids).size) throw new IdentityError(422, "目录快照包含重复映射", "DIRECTORY_DUPLICATE_MAPPING");
   return ids;
 }
 
@@ -50,9 +51,10 @@ async function project(tx: Database, snapshot: Snapshot) {
     const scope = new Set(organizations);
     for (const id of distinct(members)) {
       const userId = idByExternal.get(id);
-      if (!userId) throw new IdentityError(422, "目录关系指向未映射的用户");
+      if (!userId) throw new IdentityError(422, "目录关系指向未映射的用户", "DIRECTORY_USER_UNMAPPED");
       for (const { organizationId, memberId, generation } of memberships.get(userId) ?? []) {
-        if (++checked > 100000) throw new IdentityError(422, "目录成员关系数量过多");
+        if (++checked > relationLimit) throw new IdentityError(422, "目录成员关系数量过多",
+          "DIRECTORY_RELATION_LIMIT", { limit: relationLimit });
         if (scope.has(organizationId)) relations.push({ kind, externalId, userId, memberId, generation, organizationId });
       }
     }
@@ -73,9 +75,9 @@ export async function directoryMembersWithPermission(tx: Database, action: strin
 /** Restrict each operation to the active host installation and a freshly verified actor. */
 export function createEnterpriseDirectory(db: Database) {
   function authorized<T>(actor: Actor, action: string, run: (tx: Database) => Promise<T>) {
-    if (!can(actor, action)) throw new IdentityError(403, "Permission denied");
+    if (!can(actor, action)) throw new IdentityError(403, "没有操作权限", "PERMISSION_DENIED");
     return db.transaction(async tx => {
-      if (!await activePlatformPermission(tx, actor.userId, action)) throw new IdentityError(403, "Permission denied");
+      if (!await activePlatformPermission(tx, actor.userId, action)) throw new IdentityError(403, "没有操作权限", "PERMISSION_DENIED");
       return run(tx);
     });
   }
@@ -83,8 +85,8 @@ export function createEnterpriseDirectory(db: Database) {
     const result = await authorized(actor, "extension.manage", async tx => {
       const repository = directoryRepository(tx);
       const current = await repository.lock(id);
-      if (!current?.active) throw new IdentityError(404, "目录来源不可用");
-      if (generation !== current.generation) throw new IdentityError(409, "目录来源已变更，请刷新");
+      if (!current?.active) throw new IdentityError(404, "目录来源不可用", "DIRECTORY_SOURCE_UNAVAILABLE");
+      if (generation !== current.generation) throw new IdentityError(409, "目录来源已变更，请刷新", "DIRECTORY_GENERATION_CHANGED");
       if (operation === "freeze") {
         await repository.freeze(id);
         return { id, revision: current.revision, frozen: true };
@@ -93,15 +95,15 @@ export function createEnterpriseDirectory(db: Database) {
       try {
         return await tx.transaction(async connection => {
           const parsed = schema.safeParse(value);
-          if (!parsed.success) throw new IdentityError(422, "请检查目录快照格式");
+          if (!parsed.success) throw new IdentityError(422, "请检查目录快照格式", "DIRECTORY_SNAPSHOT_INVALID");
           const snapshot = parsed.data;
           const { revision } = snapshot;
           const snapshotHash = createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
           if (revision < current.revision || revision === current.revision && snapshotHash !== current.snapshotHash)
-            throw new IdentityError(409, "请使用更高的目录修订号");
+            throw new IdentityError(409, "请使用更高的目录修订号", "DIRECTORY_REVISION_CONFLICT");
           if (revision === current.revision) return { id, revision, frozen: current.frozen };
           const expiresAt = new Date(snapshot.expiresAt);
-          if (!(expiresAt.getTime() > Date.now())) throw new IdentityError(422, "快照已过期");
+          if (!(expiresAt.getTime() > Date.now())) throw new IdentityError(422, "快照已过期", "DIRECTORY_SNAPSHOT_EXPIRED");
           const { subjects, relations } = await project(connection, snapshot);
           await storeEnterpriseSnapshot(connection, current.id, snapshot, actor.userId);
           await directoryRepository(connection).publish(current, { revision, expiresAt, snapshotHash, subjects }, relations);
@@ -110,7 +112,11 @@ export function createEnterpriseDirectory(db: Database) {
       } catch (error) {
         if (error instanceof IdentityError && error.status === 409) throw error;
         await repository.freeze(id);
-        return error instanceof IdentityError ? error : new IdentityError(503, "目录同步失败，已冻结来源");
+        if (!(error instanceof IdentityError)) return new IdentityError(503, "目录同步失败，已冻结来源", "DIRECTORY_SYNC_FAILED");
+        // Subject validation is also used by grant editors, where no source has been frozen.
+        if (error.code === "GRANT_USER_UNKNOWN") return new IdentityError(error.status, error.message, "DIRECTORY_USER_UNKNOWN");
+        if (error.code === "GRANT_ORGANIZATION_UNKNOWN") return new IdentityError(error.status, error.message, "DIRECTORY_ORGANIZATION_UNKNOWN");
+        return error;
       }
     });
     if (result instanceof IdentityError) throw result;

@@ -15,7 +15,11 @@ export type PluginAvailabilityAction =
   | { type: "withdraw" | "restore"; version: PluginVersion };
 
 /** Both responses are pinned together for the duration of one review. */
-export type PluginReview = { submission: PluginSubmission; entry: PluginEntry | null };
+export type PluginReview = { submission: PluginSubmission; entry: PluginEntry | null; requestId?: string };
+
+export function canReviewSubmission(submission: PluginSubmission, decision: "approve" | "reject") {
+  return submission.status === "pending" && (decision === "reject" || !submission.dependencyFailure);
+}
 
 /** The exact frozen package allowed by the file API. */
 export type PluginFileTarget = { submissionId: string } | { resourceId: string; versionId: string };
@@ -56,8 +60,8 @@ export function pluginAdminApi(api: BrowserApi) {
     },
     submissions: (signal?: AbortSignal) => api<PluginSubmission[]>(submissionsPath, "GET", undefined, signal),
     async review(id: string, signal?: AbortSignal): Promise<PluginReview> {
-      const submission = await api<PluginSubmission>(`${submissionsPath}/${id}`, "GET", undefined, signal);
-      return { submission, entry: submission.resourceId ? await entry(submission.resourceId, signal) : null };
+      const { data: submission, requestId } = await api.receipt<PluginSubmission>(`${submissionsPath}/${id}`, "GET", undefined, signal);
+      return { submission, requestId, entry: submission.resourceId ? await entry(submission.resourceId, signal) : null };
     },
     approve({ submission, entry }: PluginReview, operationId: string) {
       const input: PluginApprovalInput = {

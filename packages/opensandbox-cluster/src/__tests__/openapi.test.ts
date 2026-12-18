@@ -48,6 +48,17 @@ test("serves OpenAPI site and a usable public schema without weakening API authe
     const response = await read("/openapi/json");
     expect(response.status).toBe(200);
     const spec = (await response.json()) as Spec;
+    expect(spec.components.schemas.Error.properties.error).toMatchObject({
+      properties: {
+        details: {
+          properties: {
+            params: {
+              properties: { reason: { type: "string" }, limit: { minimum: 60 }, upstreamStatus: { maximum: 599 } },
+            },
+          },
+        },
+      },
+    });
     expect(spec.openapi).toBe("3.0.3");
     expect(spec.security).toEqual([{ BearerAuth: [] }]);
     expect(spec.components.securitySchemes.BearerAuth.scheme).toBe("bearer");

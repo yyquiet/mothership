@@ -1,3 +1,4 @@
+import { AuthorizationError } from "./errors";
 /** A binding belongs to a platform account or to one organization membership. */
 export type RoleScope = "platform" | "organization";
 /** Scope for a single operation, ordered by breadth in mergePermissions. */
@@ -89,7 +90,7 @@ export function can(actor: Principal | null | undefined, action: string, context
 
 /** Throws a transport-independent error when RBAC denies the requested operation. */
 export function requirePermission(actor: Principal, action: string, context?: PermissionContext) {
-  if (!can(actor, action, context)) throw new Error("Permission denied: " + action);
+  if (!can(actor, action, context)) throw new AuthorizationError("PERMISSION_DENIED", "Permission denied: " + action);
 }
 
 /** Preserves input order, allowing checks for different objects in the same batch. */
@@ -132,7 +133,7 @@ export function capabilities(actor: Principal, roles: readonly RoleDefinition[])
 
 function fields(input: unknown, keys: string[]) {
   if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !keys.includes(key))) {
-    throw new Error("Invalid authorization configuration, expected " + keys.join(", "));
+    throw new AuthorizationError("AUTHORIZATION_CONFIG_INVALID", "Invalid authorization configuration, expected " + keys.join(", "));
   }
   return input as Record<string, unknown>;
 }
@@ -140,24 +141,24 @@ function fields(input: unknown, keys: string[]) {
 /** Reject invalid patterns and ambiguous grants before writing any deployment state. */
 export function parseRoles(input: unknown): RoleDefinition[] {
   const { roles } = fields(input, ["roles"]);
-  if (!Array.isArray(roles) || !roles.length) throw new Error("Expected a non-empty roles list");
+  if (!Array.isArray(roles) || !roles.length) throw new AuthorizationError("AUTHORIZATION_CONFIG_INVALID", "Expected a non-empty roles list");
   const seen = new Set<string>();
   return roles.map(raw => {
     const { key, name, scope, permissions: grants } = fields(raw, ["key", "name", "scope", "permissions"]);
     if (typeof key !== "string" || !/^[a-z][a-z0-9_-]{0,63}$/.test(key) || seen.has(key)
       || typeof name !== "string" || !name.trim() || !Array.isArray(grants)
-      || (scope !== "platform" && scope !== "organization")) throw new Error("Invalid or duplicate role: " + key);
+      || (scope !== "platform" && scope !== "organization")) throw new AuthorizationError("AUTHORIZATION_ROLE_INVALID", "Invalid or duplicate role");
     seen.add(key);
     const permissions: Permissions = {};
     for (const rawGrant of grants) {
       const { key: action, scope: range } = fields(rawGrant, ["key", "scope"]);
       if (typeof action !== "string" || (range !== "self" && range !== "organization" && range !== "all")
-        || (scope === "organization" && range === "all")) throw new Error("Invalid grant scope in " + key);
+        || (scope === "organization" && range === "all")) throw new AuthorizationError("AUTHORIZATION_SCOPE_INVALID", "Invalid grant scope in " + key);
       const matches = permissionCatalog.filter(entry =>
         (action === "*" || action === entry.key || action === entry.key.split(".")[0] + ".*") && entry.scopes.includes(range));
-      if (!matches.length) throw new Error("Unknown or forbidden action in " + key + ": " + action);
+      if (!matches.length) throw new AuthorizationError("AUTHORIZATION_ACTION_INVALID", "Unknown or forbidden action in " + key);
       for (const match of matches) {
-        if (Object.hasOwn(permissions, match.key)) throw new Error("Duplicate action in " + key + ": " + match.key);
+        if (Object.hasOwn(permissions, match.key)) throw new AuthorizationError("AUTHORIZATION_ACTION_DUPLICATE", "Duplicate action in " + key + ": " + match.key);
         permissions[match.key] = range;
       }
     }

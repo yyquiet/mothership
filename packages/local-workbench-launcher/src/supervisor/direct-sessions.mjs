@@ -106,7 +106,7 @@ export function directSessions(identity, request, monotonic = () => performance.
     return { status: 200, key: entry.key, nonce: entry.pending.nonce };
   }
 
-  async function confirm(hostLogin, key, nonce) {
+  async function confirm(hostLogin, key, nonce, lang = "zh") {
     const entry = read(key);
     if (!entry || entry.loginRef !== hostLogin || !encoded(nonce, 24)) return denied;
     const { pending, active } = entry;
@@ -127,6 +127,7 @@ export function directSessions(identity, request, monotonic = () => performance.
       if (entry.active) disconnect(entry);
       entry.active = { session, context: pending.context };
     }
+    entry.active.lang = lang;
     entry.active.nonce = nonce;
     entry.verified = monotonic();
     entry.active.expiresAt = expiresAt;
@@ -141,7 +142,7 @@ export function directSessions(identity, request, monotonic = () => performance.
     const result = await (proxy ? verify(entry, "proxy") : check(entry));
     if (result.status !== 200) return result;
     const version = entry.version;
-    return { ...result, watch(close) {
+    return { ...result, lang: entry.active?.lang, watch(close) {
       if (!read(key)?.active || entry.version !== version) return;
       if (!entry.streams.size) {
         entry.interval = setInterval(() => {

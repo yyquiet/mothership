@@ -45,7 +45,7 @@ function createGatewayDataRepository(db: PostgresJsDatabase) {
     },
     async authorize(userId: string, actions: string[]) {
       for (const action of actions) {
-        if (!await activePlatformPermission(db, userId, action)) throw new GatewayError(403, "无权执行该模型操作。");
+        if (!await activePlatformPermission(db, userId, action)) throw new GatewayError(403, "MODEL_ACCESS_DENIED");
       }
     },
     activeMember: (directory: GatewayDirectory, scope: { organizationId: string; memberId: string }) => directory.member(scope, db),
@@ -60,19 +60,20 @@ function createGatewayDataRepository(db: PostgresJsDatabase) {
         id === undefined ? undefined : eq(gatewayModel.id, id)))
         .orderBy(gatewayModel.createdAt);
     },
-    async model(id: string) {
-      const rows = await db.select().from(gatewayModel).where(eq(gatewayModel.id, id));
+    async model(id: string, options?: { forUpdate: boolean }) {
+      const query = db.select().from(gatewayModel).where(eq(gatewayModel.id, id));
+      const rows = await (options?.forUpdate ? query.for("update") : query);
       return (await withGrants(rows))[0] ?? null;
     },
     async addModel(input: typeof gatewayModel.$inferInsert, scope: GrantScope) {
       const [row] = await db.insert(gatewayModel).values(input).onConflictDoNothing().returning();
-      if (!row) throw new GatewayError(409, "网关标识已存在。");
+      if (!row) throw new GatewayError(409, "MODEL_ALIAS_CONFLICT");
       await saveGrants(row.id, scope);
       return { ...row, ...scope };
     },
     async updateModel(id: string, patch: Partial<typeof gatewayModel.$inferInsert>, scope?: GrantScope) {
       const [row] = await db.update(gatewayModel).set({ ...patch, updatedAt: new Date() }).where(eq(gatewayModel.id, id)).returning();
-      if (!row) throw new GatewayError(404, "模型不存在。");
+      if (!row) throw new GatewayError(404, "MODEL_NOT_FOUND");
       if (scope) await saveGrants(id, scope);
       return (await withGrants([row]))[0]!;
     },

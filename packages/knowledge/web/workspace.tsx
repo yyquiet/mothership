@@ -1,10 +1,10 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { useT } from "@mothership/ui/i18n";
 import { Alert, Button, Descriptions, Dropdown, Space, Spin, Tabs, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { OrganizationScope, ResourceReferenceList, SystemResourceDrawer } from "@mothership/publications/web";
 import type { ResourceReference } from "@mothership/publications/contracts";
-import { usePermissions, WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { FailureText, usePermissions, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeDocument, KnowledgeEntry, KnowledgeTextDraft } from "../contracts";
 import type { KnowledgeAction } from "./actions";
 import { DocumentPreview } from "./document-preview";
@@ -70,7 +70,7 @@ export function KnowledgeWorkspace({ detailTabs, api, resourceId, initialTab, hi
           else onAction(entry, key === "unlink" ? "unlink" : entry.enabled ? "disable" : "enable");
         } }}><Button>{t("common.more")}</Button></Dropdown>
       </Space>}>
-      {detail.isPending ? <Spin/> : detail.error ? <Alert showIcon type="error" title={errorMessage(detail.error)}
+      {detail.isPending ? <Spin/> : detail.error ? <Alert showIcon type="error" title={<FailureText failure={detail.error}/>}
         action={<Button onClick={() => void detail.refetch()}>{t("common.retry")}</Button>}/> : entry && <Space orientation="vertical" size={20} className="ms-full-width">
         {problem && <Alert type="error" showIcon title={entry.upstreamStatus === "missing" ? t("common.upstreamLibraryMissing") : t("common.connectionError")} description={problem}/>}
         {entry.maintenance && <Alert type="warning" showIcon title={t("knowledge.documentMaintenanceInProgressSearchPaused")}
@@ -103,7 +103,7 @@ export function KnowledgeWorkspace({ detailTabs, api, resourceId, initialTab, hi
             ]}/>
             {permissions["knowledge.grant"] && permissions["extension.bindPolicy"] && <GroupPolicy api={api} entry={entry}/>}
             <Typography.Title level={5}>{t("common.currentReferences")}</Typography.Title>
-            {references.isPending ? <Spin/> : references.error ? <Alert type="error" title={errorMessage(references.error)} action={<Button onClick={() => void references.refetch()}>{t("common.retry")}</Button>}/>
+            {references.isPending ? <Spin/> : references.error ? <Alert type="error" title={<FailureText failure={references.error}/>} action={<Button onClick={() => void references.refetch()}>{t("common.retry")}</Button>}/>
               : <ResourceReferenceList api={api} references={references.data ?? []}/>}
           </Space> },
           ...extras,

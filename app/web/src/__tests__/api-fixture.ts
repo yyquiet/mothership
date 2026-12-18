@@ -17,6 +17,6 @@ export function page(data: unknown[], pagination: Pagination) {
 }
 
 /** Creates an ordinary failure in the same format as pre-download errors. */
-export function failure(status: number, code: string, message: string) {
-  return reply({ error: { code, message }, requestId: crypto.randomUUID() }, { status });
+export function failure(status: number, code: string, message: string, details?: ApiFailure["error"]["details"]) {
+  return reply({ error: { code, message, details }, requestId: crypto.randomUUID() }, { status });
 }

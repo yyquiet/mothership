@@ -48,6 +48,16 @@ DSH 企业界面使用 `packages/dsh-integration/image/locale.mjs` 的 `msg()` �
 - 展示 API 异常时调用 `errorMessage`。已有专用码在 `errors.json` 中翻译。仅有通用码且携带具体原因时显示服务端安全描述。权限、重试和会话恢复按状态和错误码判断。
 - 新增语言时，在语言目录提供翻译和 `index.ts`，并在 `packages/ui/src/i18n/registry.ts` 的 `languages` 中登记 BCP 47 代码、语言自称、Ant Design 语言包和翻译资源。在同一文件导入对应的 Day.js 语言包以支持月份和星期名称，英文已内置。`common.dateFormat` 采用 Day.js 的数字日期格式。两个选择入口读取同一份登记。缺少或为空的翻译逐条回退至简体中文。
 
+<a id="failure-display"></a>
+
+### 失败详情与语言切换
+
+- 按[业务错误码规范](development.md#business-errors)在 `packages/ui/src/i18n/locales/{zh-CN,en-US}/errors.json` 同步提供原因及可操作建议。例 `SKILL_BATCH_LIMIT` 对应「一次最多上传 {{limit}} 个 Skill」和 “You can upload up to {{limit}} skills at a time.”。数量按语言显示，`maxBytes` 传原始字节并在渲染时转换为含单位的值。只传已声明的参数，禁止把服务器对象直接作为 i18next 选项。
+- 异常用 `errorMessage(error)`，失败记录用 `failureMessage({ code, message, details })`。诊断区域从 `@mothership/ui` 引入 `FailureText`，传入已审查的 `failure`。默认展示当前语言的摘要，展开后只显示允许公开的原文、错误码和实际请求编号。登录和权限拒绝不展开敏感描述。不要向格式化函数传原始供应商异常。
+- 保留原始结构及业务状态。已打开的表格、抽屉、弹窗和持久通知订阅语言，在渲染时格式化。兼容旧文本、未知码和缺参，不出现空白、插值占位符或内部错误对象。不得按自然语言决定按钮、账号恢复、权限或重试。切换语言不触发额外请求，也不重置输入和选择。
+- 整体请求失败用 `ApiError.requestId`。成功响应内的单项失败需要追踪时，使用绑定账号的 `api.receipt<T>()` 取得 `{ data, requestId }`。按项保留原始提交编号，重试仅替换重试项的编号。报告与提交须对应同一次尝试。历史查询和轮询编号不能当作当初失败的编号。运行、尝试和幂等操作编号按原含义展示。
+- 构建后运行 `bun app/web/src/__tests__/batch-errors.browser.mjs` 与 `bun packages/identity/web/__tests__/identity-errors.browser.mjs`，验证桌面和手机的中英文切换、失败项重试、权限及真实提交次数。
+
 ### 国际化验收
 
 运行 `bun run check:i18n`（已纳入 `bun run typecheck`）。检查覆盖控制台与 DSH 企业界面中的中文字符串、JSX 和 `h()` 等展示位置的英文常量、模块顶层直接翻译、双语词典与参数、默认角色及语言同步。协议名、单位和示例地址等可保持原样。遇到误报时用最小示例补充检查规则和测试，避免跳过整个业务文件。

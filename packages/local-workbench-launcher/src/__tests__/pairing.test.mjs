@@ -48,7 +48,7 @@ test("recovers a committed redemption using the original private key without sto
       return success({ workbenchId: workbench, bindingGeneration: 1, instanceId });
     };
     const options = { root: directory, platform, workbench, pairing, code, projectDirectory: directory, releaseId: "fixture" };
-    await expect(pair(options, request)).rejects.toThrow("response lost");
+    await expect(pair(options, request)).rejects.toMatchObject({ key: "NETWORK" });
     const path = instancePath(directory, platform, workbench);
     const pending = await readFile(join(path, "identity", "pending.json"), "utf8");
     expect(pending).not.toContain(code);
@@ -98,12 +98,12 @@ test("resume preserves the active project during an interrupted rebind and promo
     };
     const original = await pair({ ...options, pairing: initial }, request);
     const rebind = { ...options, pairing: replacement, releaseId: "newer" };
-    await expect(pair(rebind, request)).rejects.toThrow("connection lost");
+    await expect(pair(rebind, request)).rejects.toMatchObject({ key: "NETWORK" });
     const existing = await resumeIdentity(path, platform, workbench, request);
     expect(existing).toEqual(original);
     expect(JSON.parse(await readFile(join(path, "config.json"), "utf8")).releaseId).toBe("earlier");
     responseLost = true;
-    await expect(pair(rebind, request)).rejects.toThrow("connection lost");
+    await expect(pair(rebind, request)).rejects.toMatchObject({ key: "NETWORK" });
     const recovered = await resumeIdentity(path, platform, workbench, request);
     expect(recovered.bindingGeneration).toBe(2);
     expect(recovered.instanceId).toBe(newOrigin);

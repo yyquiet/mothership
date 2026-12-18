@@ -1,4 +1,7 @@
+import type { FailureParams } from "@mothership/api/contracts";
 import type { ConfigScope, Contracts, Manifest } from "@mothership/console-sdk";
+
+export type LoadFailureRecord = { code: string; params?: FailureParams };
 
 export const extensionErrorCodes = ["EXTENSION_CONTRACT_INVALID", "EXTENSION_CONFIG_INVALID",
   "EXTENSION_WORKER_UNAVAILABLE", "EXTENSION_CALL_CANCELLED", "EXTENSION_CALL_FAILED"] as const;
@@ -46,6 +49,7 @@ export type ExtensionImpact = {
   grants: number | null;
   references: number | null;
   referenceLabels?: string[];
+  failure?: { code: string; message: string };
 };
 /** 仅记录未收尾的运行资源；卸载时的 ZIP 清理使用独立状态。时间为 Unix 毫秒。 */
 export type RuntimeCleanup = {

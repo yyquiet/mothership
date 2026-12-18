@@ -165,13 +165,16 @@ test("安装间并发额度独立，满载时拒绝新调用，完成后归还�
     const read = () => one.channel.request(call("read"), signal(), bind);
     const pending = Promise.all(Array.from({ length: 16 }, read));
     await full.promise;
-    await expect(read()).rejects.toMatchObject({ status: 429 });
+    await expect(read()).rejects.toMatchObject({ status: 429, code: "EXTENSION_CALL_LIMIT" });
     expect((await two.channel.request(call("read"), signal(), access))).toEqual(config);
     gate.resolve();
     expect(await pending).toEqual(Array(16).fill(config));
     expect(await read()).toEqual(config);
     const calls = Promise.all(Array.from({ length: 32 }, () => one.channel.request(call("pid"), signal())));
-    await expect(one.channel.request(call("pid"), signal())).rejects.toMatchObject({ status: 429 });
+    await expect(one.channel.request(call("pid"), signal())).rejects.toMatchObject({ status: 429, code: "EXTENSION_CALL_LIMIT" });
+    expect(() => one.channel.stream(call("stream", true), signal(), access)).toThrow(expect.objectContaining({
+      status: 429, code: "EXTENSION_CALL_LIMIT",
+    }));
     const pids = await calls;
     expect(await one.channel.request(call("pid"), signal())).toBe(pids[0]);
   } finally { gate.resolve(); await Promise.all([one.close(), two.close()]); }
@@ -235,7 +238,7 @@ test("模型增量不逐段查库，首段、尾帧和静默期间撤权仍终�
     await instance.start();
     expect(await request("all")).toBe("一".repeat(256));
     expect(checks).toBeLessThan(6);
-    await expect(request("parallel")).rejects.toMatchObject({ status: 429 });
+    await expect(request("parallel")).rejects.toMatchObject({ status: 429, code: "EXTENSION_MODEL_STREAM_LIMIT" });
     for (const mode of ["first", "tail", "idle"]) {
       allowed = true;
       await expect(request(mode)).rejects.toMatchObject({ status: mode === "idle" ? 403 : 502 });

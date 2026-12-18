@@ -1,6 +1,6 @@
 import { currentLanguage, translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Card, Space, Tag, Typography } from "antd";
-import { WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { FailureText, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import { Settings } from "./settings";
 import { declaresModels, extensionText, slotDefinitions, type Candidate, type Installation } from "../contracts";
 import { destinations, manifestOf, navigationChanges, slotTitle } from "./management";
@@ -26,7 +26,7 @@ export function Impact({ item }: { item: Installation }) {
             </Typography.Text>
           ))}
           {(i.resources === null || i.references === null) && (
-            <Alert type="warning" showIcon title={t("extensions.cannotVerifyFullImpactCheckAccess")} />
+            <Alert type="warning" showIcon title={i.failure ? <FailureText failure={i.failure} /> : t("extensions.cannotVerifyFullImpactCheckAccess")} />
           )}
         </>
       )}

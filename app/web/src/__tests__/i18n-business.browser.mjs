@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { failure, success } from "./api-fixture.ts";
+import { failure, page, success } from "./api-fixture.ts";
 
 const execute = promisify(execFile);
 const session = "business-i18n-" + crypto.randomUUID();
@@ -39,6 +39,14 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
       { id: "member", name: "Ada", active: true, role: "admin", roleName: "组织管理员" },
       { id: "custom", name: "Lin", active: true, role: "reviewer", roleName: "审阅员" },
     ]);
+    case "/api/scheduler/runs": {
+      const run = { ...task, taskId: task.id, trigger: "scheduled", actorId: null, scheduledAt: "2026-01-01T00:00:00Z",
+        startedAt: null, finishedAt: null, status: "skipped" };
+      return page([
+        { ...run, id: "run-current", reasonCode: "SCHEDULER_TASK_BUSY" },
+        { ...run, id: "run-timeout", status: "timeout", reasonCode: "SCHEDULER_TIMEOUT" },
+      ], { page: 1, pageSize: 20, total: 2 });
+    }
     case "/api/scheduler/status": return success({ enabled: true });
     case "/api/scheduler/tasks": return success({ tasks: [task], unavailable: [], failed: 0, success: 0 });
     case "/api/mcp": return success([service]);
@@ -85,6 +93,22 @@ try {
   assert.deepEqual(await statusOptions("执行状态"), ["执行中", "停止中", "成功", "失败", "已取消", "超时", "已跳过", "已中断"]);
 
   await changeLanguage("en-US");
+  await ready();
+  await browser("find", "role", "tab", "click", "--name", "Run history", "--exact");
+  await see("This task is already running.");
+  await see("The run exceeded its time limit.");
+  await ready();
+  await browser("scrollintoview", ".ms-failure-details summary");
+  await browser("click", ".ms-failure-details summary");
+  await see("SCHEDULER_TASK_BUSY");
+  await changeLanguage("zh-CN");
+  await see("同一任务正在执行");
+  await see("超过执行时限");
+  await see("run-current");
+  assert.equal(await evaluate("document.querySelector('.ms-failure-details[open]')?.innerText.includes('SCHEDULER_TASK_BUSY')"), true);
+  await changeLanguage("en-US");
+  await see("This task is already running.");
+  assert.deepEqual(writes, []);
   await browser("open", server.url.origin + "/skills");
   await browser("wait", ".skill-name-link");
   await browser("click", ".skill-name-link");
@@ -158,7 +182,7 @@ try {
     await wait('!document.querySelector(".organization-selector [aria-expanded=true]")');
   }
   assert.deepEqual(writes, []);
-  console.log("PASS organization role labels, scheduler filters, Skill file sorting, plugin denial, MCP keys and Agent validation across language changes");
+  console.log("PASS organization role labels, scheduler filters and history, Skill file sorting, plugin denial, MCP keys and Agent validation across language changes");
 } catch (error) {
   console.error(await browser("snapshot"));
   throw error;

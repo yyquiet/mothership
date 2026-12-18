@@ -1,3 +1,5 @@
+import { inspectionReasons, pluginReason, reasonKey } from "./failures.mjs";
+import { requestTrace } from "../api.mjs";
 import { publicPluginLocation } from "@mothership/plugins/sensitive-path";
 import { publicCompositionIssues, publicPluginDiagnostic } from "@mothership/plugins/diagnostics";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
@@ -9,22 +11,6 @@ import { InstallHost, installService } from "./install-host.mjs";
 const service = "mothershipPluginAuthor",
   pkg = "@mothership/dsh-plugins";
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
-const classifications = new Set([
-  "source-changed",
-  "unknown-project",
-  "unsafe-file",
-  "sensitive-file",
-  "archive-limit",
-  "open-dependency",
-  "pack-failed",
-  "missing-entry",
-  "manifest",
-  "install-script",
-  "reserved",
-  "dsh-version",
-  "archive-path",
-  "archive-type",
-]);
 export const inject = ["typert", "pluginManager", "profileContext"];
 
 /** Native RPC returns classified errors only. Requests and single-use credentials are never logged or persisted. */
@@ -91,13 +77,14 @@ class AuthorHost extends TypertRemoteService {
       return { ok: value };
     } catch (error) {
       const code = ["ELOOP", "ENOTDIR"].includes(error?.code) ? "unsafe-file" : error?.code;
+      const inspect = reasonKey(inspectionReasons, code) && code !== "sensitive-file";
       return {
-        error: classifications.has(code) ? code : "operation-failed",
-        location:
-          classifications.has(code) && code !== "sensitive-file" ? publicPluginLocation(error.location) : undefined,
+        error: pluginReason(code) ?? "operation-failed",
+        requestId: requestTrace(error?.requestId),
+        location: inspect ? publicPluginLocation(error.location) : undefined,
         issues: publicCompositionIssues(error?.issues),
-        status: Number.isInteger(error?.status) ? error.status : undefined,
-        diagnostic: classifications.has(code) && code !== "sensitive-file" ? publicPluginDiagnostic(error.diagnostic) : undefined,
+        status: Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : undefined,
+        diagnostic: inspect ? publicPluginDiagnostic(error.diagnostic) : undefined,
       };
     } finally {
       this.jobs.delete(input.requestId);

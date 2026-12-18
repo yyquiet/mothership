@@ -8,7 +8,7 @@ import { createServer } from "vite";
 const execute = promisify(execFile);
 const session = `agent-publication-${process.pid}`;
 const server = await createServer({ root: resolve(import.meta.dirname, "../.."),
-  configFile: resolve(import.meta.dirname, "../../vite.config.ts"), server: { host: "127.0.0.1", port: 0 } });
+  configFile: resolve(import.meta.dirname, "../../vite.config.ts"), server: { host: "127.0.0.1", port: 0, hmr: false } });
 await server.listen();
 const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
 const fixture = `${origin}/src/__tests__/agent-publication.html`;
@@ -37,6 +37,7 @@ async function click(name) {
 }
 async function selectTab(name) {
   await wait("!document.getAnimations().some(a => a.playState === 'running')");
+  await browser("eval", `[...document.querySelectorAll('[role="tab"]')].find(t => t.textContent === ${JSON.stringify(name)} && t.getClientRects().length)?.scrollIntoView({ block: 'nearest', inline: 'center' })`);
   await browser("find", "role", "tab", "click", "--name", name, "--exact");
   await wait(`[...document.querySelectorAll('[role="tab"]')].some(t => t.textContent === ${JSON.stringify(name)} && t.getAttribute('aria-selected') === 'true')`);
 }

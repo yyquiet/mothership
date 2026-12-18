@@ -1,12 +1,12 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { useT } from "@mothership/ui/i18n";
 import { newRequestId } from "@mothership/api/client";
 import { Alert, Button, Input, Modal, Select, Space, Table, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { usePermissions, TableDateTime, usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
+import { FailureText, usePermissions, TableDateTime, usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeDocument, KnowledgeEntry } from "../contracts";
 import { BatchResults, DocumentStatus } from "./presentation";
-import { byteSize, documentQuery, knowledgePath, runBatch, type BatchItem } from "./view";
+import { byteSize, documentQuery, knowledgePath, runBatch, settleDocument, type BatchItem } from "./view";
 
 export type DocumentOperation = { operation: "delete" | "retry"; documents: KnowledgeDocument[] };
 
@@ -39,7 +39,7 @@ export function DocumentList({ api, entry, canWrite, onAdd, onOpen, onOperation 
       ]}/>
       <Button onClick={() => void documents.refetch()} loading={documents.isFetching}>{t("common.refresh")}</Button>
     </div>
-    {documents.error && <Alert type="error" showIcon title={errorMessage(documents.error)} description={t("knowledge.documentListUnavailableContentsUnknown")}
+    {documents.error && <Alert type="error" showIcon title={<FailureText failure={documents.error}/>} description={t("knowledge.documentListUnavailableContentsUnknown")}
       action={<Button onClick={() => void documents.refetch()}>{t("common.retry")}</Button>}/>}
     {selection.length > 0 && <Space wrap><Typography.Text>{t("common.selected")} {selected.length} {t("knowledge.documents")}</Typography.Text>
       {permissions["knowledge.write"] && <Button disabled={!canWrite || !selected.some(item => item.canRetry)} onClick={() => onOperation({ operation: "retry", documents: selected.filter(item => item.canRetry) })}>{t("knowledge.retrySelected")}</Button>}
@@ -77,7 +77,7 @@ export function DocumentOperationDialog({ api, resourceId, operation, onClose, o
   const [started, setStarted] = useState(false);
   const save = useMutation({ mutationFn: async () => {
     setStarted(true);
-    const results = await runBatch(items, item => api<{ processing?: boolean; status?: KnowledgeDocument["status"] }>(`${knowledgePath}/${resourceId}/documents/${item.id}${operation.operation === "retry" ? "/retry" : ""}`,
+    const results = await runBatch(items, item => api.receipt<{ processing?: boolean; status?: KnowledgeDocument["status"] }>(`${knowledgePath}/${resourceId}/documents/${item.id}${operation.operation === "retry" ? "/retry" : ""}`,
       operation.operation === "retry" ? "POST" : "DELETE", { requestId: item.requestId }), setItems,
       result => operation.operation === "delete" ? result.processing === true : result.status !== "ready");
     await client.invalidateQueries({ queryKey: [knowledgePath] });
@@ -85,7 +85,7 @@ export function DocumentOperationDialog({ api, resourceId, operation, onClose, o
   } });
   usePageLeaveRegistration(true, { dirty: false, pending: save.isPending });
   const waiting = items.find(item => item.state === "waiting");
-  const progress = useQuery({ queryKey: [knowledgePath, resourceId, "batch-progress", waiting?.id, waiting?.requestId], enabled: !!waiting,
+  const progress = useQuery({ queryKey: [knowledgePath, resourceId, "batch-progress", waiting?.id, waiting?.requestId, waiting?.traceId], enabled: !!waiting,
     refetchInterval: 2500, queryFn: async ({ signal }) => {
       const entry = await api<KnowledgeEntry>(`${knowledgePath}/${resourceId}`, "GET", undefined, signal);
       if (entry.maintenance) return { pending: true };
@@ -99,17 +99,11 @@ export function DocumentOperationDialog({ api, resourceId, operation, onClose, o
     } });
   useEffect(() => {
     if (!waiting || !progress.data || progress.data.pending) return;
-    const document = progress.data.document;
-    const succeeded = operation.operation === "delete" ? !document : document?.status === "ready";
-    setItems(previous => previous.map(item => item.id !== waiting.id ? item : { ...item, state: succeeded ? "succeeded" : "failed",
-      requestId: !succeeded && document?.status === "failed" ? newRequestId() : item.requestId,
-      get error() {
-        if (succeeded) return undefined;
-        return document?.error ?? (document ? t("knowledge.documentStillExistsUpstreamCheckBefore") : t("knowledge.documentMissingRefreshToCheck"));
-      } }));
-    if (succeeded && operation.operation === "delete") onDeleted([waiting.id]);
+    const settled = settleDocument(waiting, operation.operation, progress.data.document);
+    setItems(previous => previous.map(item => item === waiting ? settled : item));
+    if (settled.state === "succeeded" && operation.operation === "delete") onDeleted([waiting.id]);
     void client.invalidateQueries({ queryKey: [knowledgePath, resourceId, "documents"] });
-  }, [progress.data, waiting?.id]);
+  }, [progress.data, waiting]);
   const complete = started && items.every(item => item.state === "succeeded");
   const title = operation.operation === "delete" ? t("knowledge.deleteDocument") : t("knowledge.retryProcessing");
   return <Modal open title={t("knowledge.documentCount", { title, value: items.length })} onCancel={onClose} closable={!save.isPending}
@@ -121,8 +115,8 @@ export function DocumentOperationDialog({ api, resourceId, operation, onClose, o
     <Space orientation="vertical" size={16} className="ms-full-width">
       {!started && <Alert showIcon type={operation.operation === "delete" ? "warning" : "info"} title={operation.operation === "delete" ? t("knowledge.deletionIsPermanent") : t("knowledge.reprocessWithCurrentUpstreamSettings")}
         description={operation.operation === "delete" ? t("knowledge.oldContentWillExpireSearchMay") : t("knowledge.onlyRetryableDocumentsWillBeSubmitted")}/>}
-      {save.error && <Alert type="error" showIcon title={errorMessage(save.error)}/>}
-      {progress.error && waiting && <Alert type="error" showIcon title={errorMessage(progress.error)} description={t("knowledge.awaitingVerificationOfTheUpstreamResult")}/>}
+      {save.error && <Alert type="error" showIcon title={<FailureText failure={save.error}/>}/>}
+      {progress.error && waiting && <Alert type="error" showIcon title={<FailureText failure={progress.error}/>} description={t("knowledge.awaitingVerificationOfTheUpstreamResult")}/>}
       <BatchResults items={items} successText={t("knowledge.completionVerified")}/>
       {waiting && <Typography.Text type="secondary">{t("knowledge.processingUpstreamVerificationRunsAutomaticallyContinue")}</Typography.Text>}
       {started && !complete && !save.isPending && !waiting && <Typography.Text type="warning">{t("knowledge.completedItemsWillBeSkippedContinue")}</Typography.Text>}

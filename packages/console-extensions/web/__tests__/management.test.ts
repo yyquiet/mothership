@@ -45,7 +45,7 @@ test("check startup identity and actual activation, including failed loads, roll
   expect(inspect([{ ...row, worker: "recovering" }])).toEqual(["demo"]);
   expect(inspect([])).toEqual(["demo"]);
   expect(inspect([{ ...row, desired: "a" }])).toEqual(["demo"]);
-  expect(inspect([{ ...row, running: null, failure: "failed" }])).toEqual(["demo"]);
+  expect(inspect([{ ...row, running: null, failure: { code: "EXTENSION_ACTIVATION_FAILED" } }])).toEqual(["demo"]);
   expect(intent({ ...row, desired: null })).toBe("待停用");
   expect(intent({ ...row, running: null })).toBe("待启用");
   const reselected = { ...row, generation: null, running: "b" };

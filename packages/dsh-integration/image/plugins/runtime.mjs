@@ -7,7 +7,7 @@ import { createRuntimeCredential } from "../runtime-credential.mjs";
 export function runtimeClient(signal, credentials = createRuntimeCredential()) {
   async function request(path, body, requestSignal = signal) {
     const { origin } = credentials;
-    const { token } = await credentials.read().catch(() => { throw Error("runtime-unavailable"); });
+    const { token } = await credentials.read().catch(() => { throw Object.assign(Error("runtime-unavailable"), { code: "runtime-unavailable" }); });
     const response = await fetch(new URL("/api/v1/runtime/plugins" + path, origin), {
       method: body ? "POST" : "GET",
       headers: { Authorization: "Bearer " + token, ...(body && { "content-type": "application/json" }) },
@@ -24,7 +24,7 @@ export function runtimeClient(signal, credentials = createRuntimeCredential()) {
         if (code === "VERSION_UNAVAILABLE")
           throw Object.assign(Error("version-unavailable"), { code: "version-unavailable", status: 404 });
         if (!response.bodyUsed) await response.body?.cancel();
-        throw Object.assign(Error("runtime-unavailable"), { status: 503 });
+        throw Object.assign(Error("runtime-unavailable"), { code: "runtime-unavailable", status: 503 });
       }
       const denied = await workspaceDenial(response);
       if (!response.bodyUsed) await response.body?.cancel();
@@ -51,7 +51,13 @@ export function runtimeClient(signal, credentials = createRuntimeCredential()) {
     binding: credentials.binding,
     instanceId: credentials.instanceId,
     policy: (body) => json("/policy", body),
-    limits: () => json("/limits"),
+    limits: async () => {
+      try { return await json("/limits"); }
+      catch (error) {
+        if ([401, 403].includes(error?.status)) throw error;
+        throw Object.assign(Error("limits-unavailable"), { code: "limits-unavailable", status: error?.status });
+      }
+    },
     context: () => json("/context"),
     exact: async (id, version) => json(versionPath(id, version)),
     download: (id, version) => request(versionPath(id, version) + "/download"),

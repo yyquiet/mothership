@@ -1,9 +1,10 @@
 import { useState } from "react";
 import type { ClusterClient } from "./api/client";
+import { LocalError } from "./api/errors";
 import type { Pool, Server } from "./api/types";
 import { Editor, Field, Select } from "./components";
 import { ConnectionHelp } from "./help";
-import { t } from "./i18n";
+import { stateLabel, t } from "./i18n";
 
 /** Pool editor validates scheduling mode and lease values using existing API rules. */
 export function PoolEditor({
@@ -28,7 +29,7 @@ export function PoolEditor({
       title={item ? t("编辑池") : t("新建池")}
       close={close}
       save={async () => {
-        if (mode === "resources" && maximum < lease) throw new Error(t("最大租期不能小于默认租期"));
+        if (mode === "resources" && maximum < lease) throw new LocalError("LEASE_CONFIG");
         await client.request(`/api/v1/pools${item ? `/${encodeURIComponent(item.id)}` : ""}`, {
           method: item ? "PUT" : "POST",
           body: {
@@ -68,8 +69,8 @@ export function PoolEditor({
       </Field>
       <Field label={t("状态")}>
         <Select aria-label={t("状态")} value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="active">active</option>
-          <option value="disabled">disabled</option>
+          <option value="active">{stateLabel("active")}</option>
+          <option value="disabled">{stateLabel("disabled")}</option>
         </Select>
       </Field>
       {mode === "resources" && (
@@ -202,7 +203,9 @@ export function ServerEditor({
       <Field label={t("状态")}>
         <Select aria-label={t("状态")} value={status} onChange={(e) => setStatus(e.target.value)}>
           {["active", "draining", "disabled"].map((v) => (
-            <option key={v}>{v}</option>
+            <option key={v} value={v}>
+              {stateLabel(v)}
+            </option>
           ))}
         </Select>
       </Field>

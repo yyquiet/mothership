@@ -9,7 +9,7 @@ import { KnowledgeError, type KnowledgeDependencies } from "../types";
 
 type Entry = SystemResourceEntry<KnowledgeBinding, KnowledgeBinding, Date>;
 type Candidate = { revision: number; policy: KnowledgeGroupCondition | null; previewId?: string };
-const changed = () => new KnowledgeError(409, "授权、目录或引用已变化，请重新预览");
+const changed = () => new KnowledgeError(409, "授权、目录或引用已变化，请重新预览", "knowledge_policy_changed");
 const same = (left: KnowledgeGroupCondition, right: KnowledgeGroupCondition) =>
   left.sourceId === right.sourceId && left.kind === right.kind && left.externalId === right.externalId;
 
@@ -19,10 +19,10 @@ export function createKnowledgeGroupPolicy(deps: KnowledgeDependencies,
   return (actor: Actor, resourceId: string, proposal?: Candidate) => systemPublicationTransaction(deps.db, async tx => {
     for (const action of ["knowledge.read", "knowledge.grant", "extension.bindPolicy"]) {
       requirePublicationPermission(actor, action);
-      if (!await deps.identity.activePlatformPermission(tx, actor.userId, action)) throw new KnowledgeError(403, "Permission denied");
+      if (!await deps.identity.activePlatformPermission(tx, actor.userId, action)) throw new KnowledgeError(403, "Permission denied", "permission_denied");
     }
     const entry = await get(actor, resourceId, tx);
-    if (!entry) throw new KnowledgeError(404, "Knowledge association not found");
+    if (!entry) throw new KnowledgeError(404, "Knowledge association not found", "knowledge_binding_not_found");
     const repository = directoryRepository(tx);
     const current = await repository.binding(entry.id);
     const previous = current?.policy ?? null;
@@ -45,7 +45,7 @@ export function createKnowledgeGroupPolicy(deps: KnowledgeDependencies,
       sourceId: selected.sourceId, digest: selected.digest, configRevision: selected.configRevision,
       kind: selected.kind, externalId: selected.externalId,
     } : null;
-    if (!deps.dependencyReferences) throw new KnowledgeError(503, "无法核对 Agent 与插件引用");
+    if (!deps.dependencyReferences) throw new KnowledgeError(503, "无法核对 Agent 与插件引用", "knowledge_references_unavailable");
     const references = await deps.dependencyReferences(actor, entry.versions.map(version => version.id), tx);
     // An unavailable policy has no current audience. Removing it can restore access and requires a preview too.
     const before = previous && live ? await repository.memberGenerations(previous) : new Set<string>();

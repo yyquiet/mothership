@@ -1,5 +1,6 @@
-import { installLocale, msg } from "../locale.mjs";
-import { createElement as h } from "react";
+import { installModelFeedback, localizedModelNode } from "./model-failure.mjs";
+import { installLocale, msg, displayLocale, subscribeLocale } from "../locale.mjs";
+import { createElement as h, useSyncExternalStore } from "react";
 import { createResourceViewerApi } from "./api.mjs";
 import { createResourceViewerState } from "./state.mjs";
 import { resourceStyles } from "./styles.mjs";
@@ -11,6 +12,10 @@ export const inject = ["locale", "slots", "layout", "connection"];
 /** Registers the resource panel within DSH's navigation, renderer, and connection lifetimes. */
 export function apply(ctx) {
   installLocale(ctx, "mothership.resources");
+  installModelFeedback(ctx.slots, (Native, props) => {
+    useSyncExternalStore(subscribeLocale, displayLocale);
+    return h(Native, { ...props, node: localizedModelNode(props.node) });
+  });
   const viewer = createResourceViewerState({ api: createResourceViewerApi() });
   const navigation = { category: "model", query: "", breakdown: false, scroll: 0 };
   const leave = () => ctx.layout.selectPanel(null);

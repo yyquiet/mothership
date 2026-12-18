@@ -1,7 +1,8 @@
+import { failureDetails, failureText } from "../failure-view.mjs";
 import { msg, displayLocale, subscribeLocale, formatter } from "../locale.mjs";
 import { createElement as h, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { KnowledgeDetail, ResourcePreference } from "./preferences.mjs";
-import { dshWorkbenchReconnectEvent } from "../../contracts.ts";
+import { dshUsageReasons, dshWorkbenchReconnectEvent } from "../../contracts.ts";
 
 const categories = [
   { id: "model", get label() { return msg("modelsUsage"); }, get title() { return msg("availableModels"); } },
@@ -49,6 +50,13 @@ export function ResourceIcon({ name, size = 18 }) {
     strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, h("path", { d: icons[name] }));
 }
 
+function resourceFailure(error, fallback) {
+  const code = error?.code;
+  const known = ["INVALID_REQUEST", "VALIDATION_FAILED", "PAYLOAD_TOO_LARGE", "CONFLICT", "UNAVAILABLE",
+    "UNSUPPORTED_MEDIA_TYPE", "BAD_GATEWAY", "RATE_LIMITED", "GATEWAY_TIMEOUT", "NOT_FOUND"].includes(code);
+  return h("div", null, failureText(error, fallback), failureDetails(error, known && code));
+}
+
 function ExtensionDetail({ snapshot, run }) {
   const { detail, result, runStatus } = snapshot;
   const pending = runStatus === "loading";
@@ -59,7 +67,7 @@ function ExtensionDetail({ snapshot, run }) {
     } }, Object.entries(detail.extensionInputs).map(([name, label]) =>
       h("label", { key: name }, label, h("input", { name, required: true, maxLength: 2048, readOnly: pending }))),
     h(Button, { type: "submit", disabled: pending }, pending ? msg("running") : msg("run")),
-    runStatus === "error" && h(Notice, { tone: "error" }, msg("couldNotRunCheckYourInputAnd")),
+    runStatus === "error" && h(Notice, { tone: "error" }, resourceFailure(snapshot.runFailure, "couldNotRunCheckYourInputAnd")),
     runStatus === "ready" && h("pre", { className: "msr-code", role: "status" }, result))
       : h("p", { className: "msr-muted" }, msg("onlyAgentsPinnedToThisVersionCan")));
 }
@@ -86,7 +94,7 @@ function Notice({ children, tone = "warning" }) {
 }
 
 function Placeholder({ title, message, action, onAction }) {
-  return h("div", { className: "msr-placeholder" }, h("strong", null, title), message && h("p", null, message),
+  return h("div", { className: "msr-placeholder" }, h("strong", null, title), message && h("div", null, message),
     action && h(Button, { onClick: onAction }, action));
 }
 
@@ -145,7 +153,7 @@ function BudgetCard({ quota, error, loading, retry }) {
       h("p", { className: "msr-muted" }, msg("nextResetShanghaiTime", { v0: dateText(time, quota.nextResetAt) })),
       quota.resetCount > 0 && h("p", { className: "msr-muted" }, msg("resetsThisPeriodActualSpendingIsRetained", { v0: quantity(quota.resetCount) })),
       quota.syncError && h(Notice, { tone: "error" }, msg("couldNotSyncModelQuotaTryAgain")))
-      : h(Placeholder, { title: loading ? msg("loadingQuota") : msg("quotaUnavailable"), message: error && msg("tryAgainLater"),
+      : h(Placeholder, { title: loading ? msg("loadingQuota") : msg("quotaUnavailable"), message: !loading && error,
         action: loading || !retry ? null : msg("retryLoadingQuota"), onAction: retry }));
 }
 
@@ -165,7 +173,7 @@ function UsageCard({ report, period, error, loading, retry }) {
       ].map(([label, value]) => h("div", { key: label }, h("dt", null, label), h("dd", null, value)))),
       totals.pending > 0 && h("p", { className: "msr-pending-note", role: "status" }, h(ResourceIcon, { name: "info", size: 14 }),
         msg("requestsAwaitingSettlementTheirChargesAndTokens", { v0: quantity(totals.pending) })))
-      : h(Placeholder, { title: loading ? msg("loadingUsage") : msg("usageUnavailable"), message: error && msg("tryAgainLater"),
+      : h(Placeholder, { title: loading ? msg("loadingUsage") : msg("usageUnavailable"), message: !loading && error,
         action: loading || !retry ? null : msg("retryLoadingUsage"), onAction: retry }));
 }
 
@@ -183,12 +191,19 @@ function UsageBuckets({ title, entries }) {
 }
 
 function Usage({ snapshot, expanded, toggle, retry }) {
-  const { quota, report, period, errors } = snapshot.usage ?? {};
+  const { quota, report, period, errors, errorCodes, requestId } = snapshot.usage ?? {};
+  const failed = snapshot.usageStatus === "error" ? snapshot.usageFailure ?? {} : null;
+  function sectionFailure(section, fallback) {
+    if (failed) return resourceFailure(failed, fallback);
+    if (!errors?.[section] && !errorCodes?.[section]) return null;
+    const known = errorCodes?.[section] === dshUsageReasons[section];
+    return h("div", null, msg(fallback), failureDetails({ requestId }, known && dshUsageReasons[section]));
+  }
   const loading = snapshot.usageStatus === "idle" || snapshot.usageStatus === "loading";
   const retryUsage = snapshot.status === "ready" ? retry : null;
   return h("section", { className: "msr-usage", "aria-label": msg("personalQuotaAndUsage") },
-    h("div", { className: "msr-pair" }, h(BudgetCard, { quota, error: errors?.quota || snapshot.usageStatus === "error", loading, retry: retryUsage }),
-      h(UsageCard, { report, period, error: errors?.report || snapshot.usageStatus === "error", loading, retry: retryUsage })),
+    h("div", { className: "msr-pair" }, h(BudgetCard, { quota, error: sectionFailure("quota", "quotaReadFailed"), loading, retry: retryUsage }),
+      h(UsageCard, { report, period, error: sectionFailure("report", "usageReadFailed"), loading, retry: retryUsage })),
     allowanceStatus(quota) && h(Notice, { tone: "error" }, msg("personalModelCallsAreRestrictedYouCan", { v0: allowanceStatus(quota) })),
     report && h(Button, { className: "msr-breakdown", icon: "next", "aria-expanded": expanded, onClick: toggle }, expanded ? msg("hideUsageDetails") : msg("viewUsageDetails")),
     report && expanded && h("div", { className: "msr-pair" }, h(UsageBuckets, { title: msg("byModel"), entries: report.models }),
@@ -309,7 +324,7 @@ function SkillDetail({ files, snapshot, select }) {
       filePath && h("div", { className: "msr-file" }, h("p", { className: "msr-file-path" }, h("strong", null, filePath),
         file && h("span", { className: "msr-muted" }, bytes(file.size))),
       fileStatus === "loading" && h("p", { className: "msr-muted", role: "status" }, msg("loadingFile")),
-      fileStatus === "error" && h(Placeholder, { title: msg("fileUnavailable"), action: msg("retryLoadingFile"), onAction: () => select(filePath) }),
+      fileStatus === "error" && h(Placeholder, { title: msg("fileUnavailable"), message: resourceFailure(snapshot.fileFailure, "tryAgainLater"), action: msg("retryLoadingFile"), onAction: () => select(filePath) }),
       file && (file.text === null ? h(Notice, null, file.reason === "binary" ? msg("binaryFilesCannotBePreviewed") : msg("filesOver2MiBCannotBePreviewed"))
         : h("pre", { className: "msr-code", tabIndex: 0, "aria-label": msg("file", { v0: filePath }) }, file.text)))));
 }
@@ -410,7 +425,7 @@ function DetailDialog({ snapshot, viewer, launcher, fallback }) {
           `${kindLabel[resource.kind]} · v${version.number} · ${version.current ? msg("currentRelease") : msg("previousVersion")}`))),
       description && h("p", { className: "msr-description" }, description),
       version.current && resource.preference && h(ResourcePreference, { item: resource, snapshot, change: viewer.setPreference }),
-      snapshot.preferenceError && h(Notice, { tone: "error" }, msg(snapshot.preferenceError)),
+      snapshot.preferenceError && h(Notice, { tone: "error" }, resourceFailure(snapshot.preferenceFailure, snapshot.preferenceError)),
       snapshot.preferenceNotice && h("p", { className: "msr-muted", role: "status" }, msg(snapshot.preferenceNotice)),
       resource.versions.length > 1 && h("div", { className: "msr-version-controls" }, h("label", { className: "msr-version" },
           h("span", null, msg("viewVersion")), h("select", { value: version.versionId, onChange: event => viewer.openVersion(event.target.value) },
@@ -421,7 +436,7 @@ function DetailDialog({ snapshot, viewer, launcher, fallback }) {
           [msg("viewVersion"), `v${version.number} · ${version.current ? msg("currentRelease") : msg("previousVersion")}`],
           [msg("scope"), ["skill", "mcp", "knowledge", "extensionResource"].includes(resource.kind) && !version.current ? msg("pinnedAgentDependency") : msg("organizationCatalog")]] })),
       snapshot.detailStatus === "loading" && h(Placeholder, { title: msg("loadingDetails") }),
-      snapshot.detailStatus === "error" && h(Placeholder, { title: msg("detailsUnavailable"), action: msg("retryLoadingDetails"), onAction: viewer.retryDetail }),
+      snapshot.detailStatus === "error" && h(Placeholder, { title: msg("detailsUnavailable"), message: resourceFailure(snapshot.detailFailure, "tryAgainLater"), action: msg("retryLoadingDetails"), onAction: viewer.retryDetail }),
       detail && bodies[detail.resource.kind](),
       resource.usedByAgents?.length > 0 && h("section", { className: "msr-detail-section" }, h("h3", null, msg("agentsUsingThisResource")),
         h("p", { className: "msr-muted" }, msg("theseAgentsUsePinnedSettingsRegardlessOf")),
@@ -479,20 +494,20 @@ export function ResourcePanel({ viewer, navigation, leave }) {
     h("div", { className: "msr-refresh-controls" }, h("span", { className: "msr-muted", role: "status" }, refreshing ? msg("refreshing")
       : catalog ? msg("catalogUpdatedShanghaiTime", { v0: dateText(time, catalog.updatedAt) }) : ""), status !== "denied" &&
       h(Button, { icon: "refresh", className: "msr-refresh", "aria-label": msg("refreshResourcesAndUsage"), onClick: viewer.refresh, disabled: refreshing }))),
-    status === "stale" && h(Notice, null, msg("cannotVerifyTheCatalogShowingTheLast")),
+    status === "stale" && h(Notice, null, msg("cannotVerifyTheCatalogShowingTheLast"), failureDetails(snapshot.catalogFailure)),
     snapshot.notice === "revoked" && h(Notice, null, msg("thisVersionIsNoLongerAccessible")),
-    snapshot.preferenceError && h(Notice, { tone: "error" }, msg(snapshot.preferenceError)),
+    snapshot.preferenceError && h(Notice, { tone: "error" }, resourceFailure(snapshot.preferenceFailure, snapshot.preferenceError)),
     snapshot.preferenceNotice && h("p", { className: "msr-preference-notice", role: "status" }, msg(snapshot.preferenceNotice)),
     status === "denied" ? h(Placeholder, { title: msg("workspaceAccessExpired"), message: msg("reconnectToTheWorkspace"),
       action: typeof window !== "undefined" && window.__MOTHERSHIP_APPEARANCE__?.consoleUrl ? msg("reconnect") : undefined,
       onAction: () => window.dispatchEvent(new Event(dshWorkbenchReconnectEvent)) })
-      : status === "unavailable" ? h(Placeholder, { title: msg("openTheWorkspaceFromMothership"), message: msg("resourcesAndPersonalUsageAreAvailableThrough") })
+      : status === "unavailable" ? h(Placeholder, { title: msg("openTheWorkspaceFromMothership"), message: resourceFailure(snapshot.catalogFailure, "resourcesAndPersonalUsageAreAvailableThrough") })
         : h("div", null, h(ResourceTabs, { category: categoryId, id, catalog, select: selectCategory }),
           h("div", { id: `${id}-content`, role: "tabpanel", "aria-labelledby": `${id}-${categoryId}`, "aria-busy": !catalog && status === "loading" },
             catalog ? h("div", null, categoryId === "model" && h(Usage, { snapshot, expanded: breakdown,
               toggle: () => { navigation.breakdown = !breakdown; changeBreakdown(!breakdown); }, retry: viewer.refreshUsage }),
             h(ResourceList, { key: category.id, category, snapshot, query, setQuery, open, refresh: viewer.refresh, changePreference: viewer.setPreference }))
-              : status === "offline" ? h(Placeholder, { title: msg("resourcesAndUsageUnavailable"), message: msg("returnWhenReconnected") })
+              : status === "offline" ? h(Placeholder, { title: msg("resourcesAndUsageUnavailable"), message: resourceFailure(snapshot.catalogFailure, "returnWhenReconnected") })
                 : h(Loading))),
   h("p", { className: "msr-page-foot" }, h(ResourceIcon, { name: "shield", size: 14 }),
     msg("mothershipManagesTheseResourcesViewPersonalConnections"))),

@@ -17,7 +17,13 @@ const fits = async () => assert(await evaluate("document.documentElement.scrollW
 // 入场准备帧已有完整尺寸但动画尚未开始，不能只看文字或 getAnimations()。
 async function clickAction(title) {
   const selector = `.ant-dropdown:not(.ant-dropdown-hidden):not(.ant-slide-up):not(.ant-slide-down) .extension-action-label[title="${title}"]`;
-  await browser("wait", selector);
+  await browser("tab", "t1");
+  await wait(`(() => {
+    const target = document.querySelector(${JSON.stringify(selector)});
+    if (!target) return false;
+    const { x, y, width, height } = target.getBoundingClientRect();
+    return target.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  })()`);
   await browser("click", selector);
 }
 const actor = { userId: crypto.randomUUID(), email: "admin@sample.test", name: "测试账号", platformRoles: [],
@@ -83,6 +89,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   if (path === "/api/console-extensions/install/worker-retries" && request.method === "POST") {
     const { generation } = await request.json();
     if (generation !== item.generation) return failure(409, "CONFLICT", "运行代次已变化");
+    if (++retries === 1) return failure(503, "EXTENSION_WORKER_UNAVAILABLE", "扩展进程不可用");
     worker = "running";
     return success({ id: item.id, generation });
   }
@@ -120,6 +127,8 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   if (path === "/api/v1/extensions/install/configurations/platform") {
     if (request.method === "PUT") {
       saves.push(await request.json());
+      if (saves.length === 1)
+        return failure(422, "EXTENSION_CONFIG_INVALID", "Invalid settings", { params: { location: "config.data" } });
       return success({ revision: 8 });
     }
     return success({ fields: { data: { type: "json", title: "参数", apply: "immediate", scope: "platform" } },
@@ -177,8 +186,23 @@ try {
   assert.equal(saves.length, 0);
   await browser("fill", ".ant-drawer textarea", JSON.stringify({ note: note + "x" }, null, 2));
   await saveSettings();
+  await waitText("配置字段无效");
+  await waitText("config.data");
+  await viewport(375);
+  for (const [language, text] of [["en-US", "Invalid configuration field"], ["zh-CN", "配置字段无效"]]) {
+    await browser("eval", `localStorage.setItem("mothership:language", "${language}");
+      window.dispatchEvent(new StorageEvent("storage", { key: "mothership:language", newValue: "${language}" }))`);
+    await waitText(text);
+    await waitText("config.data");
+    await fits();
+    assert.equal(await evaluate("location.pathname"), "/extensions/install/settings");
+    assert.equal(await evaluate("JSON.parse(document.querySelector('.ant-drawer textarea').value).note"), note + "x");
+    assert.equal(saves.length, 1, "切换语言不应重复提交配置");
+  }
+  await viewport(1440);
+  await saveSettings();
   await wait("!document.querySelector('.ant-drawer-mask')");
-  assert.deepEqual(saves, [{ revision: 7, values: { data: { note: note + "x" } } }]);
+  assert.deepEqual(saves, Array(2).fill({ revision: 7, values: { data: { note: note + "x" } } }));
   await selected("日志查询");
   assert(!(await evaluate("document.querySelector('.sidebar-navigation').innerText")).match(/扩展资源|替换页/));
   await fits();
@@ -209,6 +233,8 @@ try {
   await browser("wait", "#console-sidebar-expand");
   await browser("click", "#console-sidebar-expand");
   await browser("wait", ".mobile-navigation .sidebar-navigation");
+  await browser("tab", "t1");
+  await browser("scrollintoview", '.mobile-navigation .sidebar-navigation [title="审计日志"]');
   await wait(`document.querySelector('.mobile-navigation .sidebar-navigation [title="审计日志"]')?.getBoundingClientRect().left >= 0`);
   await clickPage("审计日志", ".mobile-navigation");
   await waitText("审计内容");
@@ -289,6 +315,17 @@ try {
   await waitText("重试扩展进程");
   await viewport(390);
   await fits();
+  await browser("find", "text", "重试扩展进程", "click", "--exact");
+  for (const [language, text] of [["zh-CN", "扩展进程不可用"], ["en-US", "Extension process unavailable"], ["zh-CN", "扩展进程不可用"]]) {
+    await browser("eval", `localStorage.setItem("mothership:language", "${language}");
+      window.dispatchEvent(new StorageEvent("storage", { key: "mothership:language", newValue: "${language}" }))`);
+    await waitText(text);
+    await fits();
+    assert.equal(retries, 1);
+  }
+  await browser("eval", `Array.from(document.querySelectorAll("button")).find(button => button.innerText.replaceAll(" ", "") === "刷新").click()`);
+  await wait("!document.body.innerText.includes('扩展进程不可用')");
+  assert.equal(retries, 1);
   await browser("find", "text", "重试扩展进程", "click", "--exact");
   await waitText("运行中");
   assert.equal(worker, "running");

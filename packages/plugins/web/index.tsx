@@ -1,10 +1,10 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { useT } from "@mothership/ui/i18n";
 import { pluginComponentCount } from "./localization";
 import { Alert, Button, Empty, Select, Space, Spin, Table, Tabs, Tag, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { OrganizationGrantDrawer, OrganizationScope, ResourceHistory } from "@mothership/publications/web";
-import { ArrowUpOutlined, usePermissions, PageHeader, TableDateTime, WorkDrawer, type BrowserApi } from "@mothership/ui";
+import { FailureText, ArrowUpOutlined, usePermissions, PageHeader, TableDateTime, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import type { PluginSubmission } from "../contracts";
 import { PluginAvailabilityDialog } from "./actions";
 import { PluginDetailDrawer, PluginPublicationStatus } from "./detail";
@@ -92,13 +92,13 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
     </Space>}/>
     {(users.error || organizations.error) && <Alert type="warning" showIcon title={t("plugins.couldNotLoadAuthorOrOrganization")}
       action={<Button onClick={() => { if (users.error) void users.refetch(); if (organizations.error) void organizations.refetch(); }}>{t("common.retry")}</Button>}/>}
-    {submissions.error && <Alert type="error" showIcon title={t("plugins.couldNotLoadSubmissions")} description={errorMessage(submissions.error)}
+    {submissions.error && <Alert type="error" showIcon title={t("plugins.couldNotLoadSubmissions")} description={<FailureText failure={submissions.error}/>}
       action={<Button loading={submissions.isFetching} onClick={() => void submissions.refetch()}>{t("common.retry")}</Button>}/>}
     <Tabs activeKey={tab} onChange={setTab} items={[
       { key: "published", label: t("plugins.publishedPlugins"), children: <div className="plugin-list-panel">
         <Typography.Text type="secondary">{t("plugins.eachRowManagesAnEntireBundle")}</Typography.Text>
         <p className="plugin-scroll-hint ms-cell-note">{t("plugins.scrollHorizontallyActionsStayOnThe")}</p>
-        {entries.error && <Alert type="error" showIcon title={t("plugins.couldNotLoadPublishedPlugins")} description={errorMessage(entries.error)}
+        {entries.error && <Alert type="error" showIcon title={t("plugins.couldNotLoadPublishedPlugins")} description={<FailureText failure={entries.error}/>}
           action={<Button loading={entries.isFetching} onClick={() => void entries.refetch()}>{t("common.retry")}</Button>}/>}
         <Table<PluginEntry> className="plugin-directory-table" rowKey="id" dataSource={entries.data} loading={entries.isFetching} tableLayout="fixed" scroll={{ x: 1200 }} pagination={{ hideOnSinglePage: true }}
           locale={{ emptyText: entries.isError ? t("common.couldNotLoadList") : <Empty description={t("plugins.noPublishedPluginsYet")}><Space wrap>
@@ -155,7 +155,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
       organizationName={organizationName} onClose={close} onChanged={refreshLists} onPublished={() => { close(); setTab("published"); }}/>}
     {overlay?.type === "detail" && (shown ? <PluginDetailDrawer open={grant === undefined} key={overlay.id} api={api} entry={shown}
       author={releaseAuthor(shown)} onClose={close}
-      readNotice={detail.error ? <Alert type="error" showIcon title={t("plugins.couldNotRefreshPluginDetails")} description={errorMessage(detail.error)}
+      readNotice={detail.error ? <Alert type="error" showIcon title={t("plugins.couldNotRefreshPluginDetails")} description={<FailureText failure={detail.error}/>}
         action={<Button loading={detail.isFetching} onClick={() => void detail.refetch()}>{t("common.retry")}</Button>}/>
         : detail.isFetching && <Alert type="info" showIcon title={t("plugins.loadingLatestPluginDetails")}/>}
       actions={permissions["plugin.grant"] && <Button disabled={!canChangeDetail} onClick={() => setGrant(shown)}>{t("common.access")}</Button>}
@@ -164,7 +164,7 @@ export function PluginsPage({ api }: { api: BrowserApi }) {
         {version.withdrawnAt ? t("common.restoreVersion") : t("plugins.unlistVersion")}
       </Button>}/>
       : <WorkDrawer open title={t("common.resourceDetails")} size={1080} footer={null} onClose={close}>
-        {detail.isError ? <Alert type="error" showIcon title={t("plugins.couldNotLoadPluginDetails")} description={errorMessage(detail.error)}
+        {detail.isError ? <Alert type="error" showIcon title={t("plugins.couldNotLoadPluginDetails")} description={<FailureText failure={detail.error}/>}
           action={<Button loading={detail.isFetching} onClick={() => void detail.refetch()}>{t("common.retry")}</Button>}/> : <Spin aria-label={t("plugins.loadPluginDetails")}/>}
       </WorkDrawer>)}
     {overlay?.type === "history" && <PublicationHistoryDrawer api={api} entries={entries.data ?? []} onClose={close}/>}

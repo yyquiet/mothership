@@ -1,5 +1,6 @@
 import type { ServerWebSocket } from "bun";
 import { eq } from "drizzle-orm";
+import { type ClusterCode, problemBody } from "../error-contract";
 import type { ClusterDatabase } from "./db/client";
 import { sandboxBinding } from "./db/schema";
 import { isValidClusterApiKey } from "./security/api-auth";
@@ -18,8 +19,8 @@ interface Connection {
   check(): boolean;
 }
 
-function problem(status: number, message: string) {
-  return Response.json({ error: { message } }, { status });
+function problem(status: number, code: ClusterCode, message: string) {
+  return Response.json(problemBody(code, message), { status });
 }
 
 /** Starts the HTTP app and a raw-frame WebSocket proxy for managed sandbox bindings. */
@@ -48,19 +49,23 @@ export function startClusterApi(
           server.timeout(request, 0);
         return response;
       }
-      if (!isValidClusterApiKey(request, config)) return problem(401, "invalid cluster service credentials");
+      if (!isValidClusterApiKey(request, config))
+        return problem(401, "UNAUTHORIZED", "invalid cluster service credentials");
       if (request.method !== "GET" || request.headers.get("upgrade")?.toLowerCase() !== "websocket")
-        return problem(426, "WebSocket upgrade required");
+        return problem(426, "WS_UPGRADE_REQUIRED", "WebSocket upgrade required");
       const [, id, portText, suffix = "/"] = match;
       const port = Number(portText);
-      if (port < 1 || port > 65535 || /%2f|%5c|%00/i.test(suffix)) return problem(400, "invalid sandbox service path");
+      if (port < 1 || port > 65535 || /%2f|%5c|%00/i.test(suffix))
+        return problem(400, "INVALID_REQUEST", "invalid sandbox service path");
 
       const row = binding(id!);
-      if (!row) return problem(404, "sandbox binding not found");
-      if (row.requestHash === null || !row.providerSandboxId) return problem(403, "managed sandbox binding required");
-      if ((row.expiresAt ?? 0) <= Date.now() || row.state === "released")
-        return problem(410, "sandbox allocation ended");
-      if (row.state !== "active") return problem(409, "sandbox allocation is not active");
+      if (!row) return problem(404, "NOT_FOUND", "sandbox binding not found");
+      if (row.requestHash === null || !row.providerSandboxId)
+        return problem(403, "FORBIDDEN", "managed sandbox binding required");
+      if (row.state !== "released" && (row.expiresAt ?? 0) <= Date.now())
+        return problem(410, "LEASE_EXPIRED", "sandbox allocation ended");
+      if (row.state === "released") return problem(410, "ALLOCATION_RELEASED", "sandbox allocation ended");
+      if (row.state !== "active") return problem(409, "ALLOCATION_INACTIVE", "sandbox allocation is not active");
 
       const check = () => {
         const current = binding(row.sandboxId);
@@ -73,9 +78,16 @@ export function startClusterApi(
           (current.expiresAt ?? 0) > Date.now()
         );
       };
-      const credentials = servers.getCredentials(row.serverId);
-      if (!credentials || credentials.status === "disabled") return problem(503, "sandbox node is unavailable");
-      if (pending + connections.size >= maxConnections) return problem(503, "WebSocket capacity reached");
+      let credentials: ReturnType<ServerService["getCredentials"]>;
+      try {
+        credentials = servers.getCredentials(row.serverId);
+      } catch {
+        return problem(502, "WS_HANDSHAKE_FAILED", "sandbox WebSocket unavailable");
+      }
+      if (!credentials || credentials.status === "disabled")
+        return problem(503, "SERVER_DISCONNECTED", "sandbox node is unavailable");
+      if (pending + connections.size >= maxConnections)
+        return problem(503, "WS_CAPACITY", "WebSocket capacity reached");
 
       const headers: Record<string, string> = { "OPEN-SANDBOX-API-KEY": credentials.apiKey };
       const privateHeaders = new Set([
@@ -128,8 +140,9 @@ export function startClusterApi(
           upstream!.addEventListener("error", () => complete(false), { once: true });
           upstream!.addEventListener("close", () => complete(false), { once: true });
         });
-        if (!connected) return problem(signal.aborted ? 504 : 502, "sandbox WebSocket handshake failed");
-        if (!check()) return problem(410, "sandbox allocation ended");
+        if (!connected)
+          return problem(signal.aborted ? 504 : 502, "WS_HANDSHAKE_FAILED", "sandbox WebSocket handshake failed");
+        if (!check()) return problem(410, "ALLOCATION_RELEASED", "sandbox allocation ended");
 
         upstream.addEventListener("message", ({ data }) => {
           if (!connection.downstream) return;
@@ -149,10 +162,10 @@ export function startClusterApi(
         const responseHeaders = new Headers();
         if (upstream.protocol) responseHeaders.set("Sec-WebSocket-Protocol", upstream.protocol);
         established = server.upgrade(request, { data: connection, headers: responseHeaders });
-        if (!established) return problem(400, "invalid WebSocket handshake");
+        if (!established) return problem(400, "WS_HANDSHAKE_FAILED", "invalid WebSocket handshake");
         return;
       } catch {
-        return problem(502, "sandbox WebSocket unavailable");
+        return problem(502, "WS_HANDSHAKE_FAILED", "sandbox WebSocket unavailable");
       } finally {
         pending--;
         if (!established) upstream?.close();

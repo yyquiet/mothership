@@ -1,7 +1,9 @@
 import { Elysia } from "elysia";
+import { problemBody } from "../../error-contract";
 import { bodyOf, type PoolInput, requireString, type ServerInput } from "../schemas/admin-schemas";
 import { isValidClusterApiKey } from "../security/api-auth";
-import { ConflictError, type PoolService } from "../services/pool-service";
+import type { PoolService } from "../services/pool-service";
+import { adminFailure, RequestError } from "../services/request-error";
 import type { ServerService } from "../services/server-service";
 import type { TunnelConfigService } from "../services/tunnel-config-service";
 import type { ClusterConfig } from "../types";
@@ -17,20 +19,10 @@ export function createAdminRoutes(
     .onBeforeHandle(({ request, set }) => {
       if (!isValidClusterApiKey(request, config)) {
         set.status = 401;
-        return { error: { code: "UNAUTHORIZED", message: "invalid cluster service credentials" } };
+        return problemBody("UNAUTHORIZED", "invalid cluster service credentials");
       }
     })
-    .onError(({ error, set }) => {
-      if (error instanceof ConflictError) set.status = 409;
-      else if (error instanceof Error && error.message.includes("not found")) set.status = 404;
-      else set.status = 400;
-      return {
-        error: {
-          code: error instanceof ConflictError ? "CONFLICT" : "INVALID_REQUEST",
-          message: error instanceof Error ? error.message : "request failed",
-        },
-      };
-    })
+    .onError(({ error, set }) => adminFailure(error, set))
     .post("/pools", ({ body }) => {
       const input = bodyOf<PoolInput>(body);
       return pools.create({
@@ -49,7 +41,7 @@ export function createAdminRoutes(
       ({ params }) =>
         pools.findById(params.poolId) ??
         (() => {
-          throw new Error("pool not found");
+          throw new RequestError("pool not found", "POOL_MISSING", 404);
         })(),
     )
     .put("/pools/:poolId", ({ params, body }) => {
@@ -68,7 +60,7 @@ export function createAdminRoutes(
       const input = bodyOf<ServerInput>(body);
       const transportMode = input.transport_mode ?? "direct";
       if (transportMode === "tunnel") {
-        if (!tunnels) throw new Error("tunnel service unavailable");
+        if (!tunnels) throw new RequestError("tunnel service unavailable", "TUNNEL_UNAVAILABLE");
         return tunnels.createTunnelServer({
           id: requireString(input.id, "id"),
           pool_id: requireString(input.pool_id, "pool_id"),
@@ -102,7 +94,7 @@ export function createAdminRoutes(
     .get("/servers", ({ query }) => servers.list(query.pool_id))
     .get("/servers/:serverId", ({ params, set }) => {
       const server = servers.findById(params.serverId);
-      if (!server) throw new Error("server not found");
+      if (!server) throw new RequestError("server not found", "SERVER_MISSING", 404);
       set.headers.etag = servers.configurationEtag(params.serverId)!;
       return server;
     })
@@ -110,7 +102,7 @@ export function createAdminRoutes(
     .delete("/servers/:serverId", ({ params }) => servers.delete(params.serverId))
     .post("/servers/:serverId/health-check", async ({ params }) => {
       const server = servers.findById(params.serverId);
-      if (!server) throw new Error("server not found");
+      if (!server) throw new RequestError("server not found", "SERVER_MISSING", 404);
       if (server.transportMode === "tunnel" && healthCheck) {
         await healthCheck(params.serverId);
         return servers.findById(params.serverId) ?? server;

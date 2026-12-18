@@ -42,3 +42,4 @@ export function createSkillsModule(deps: SkillsDependencies) {
     previewVersion: createSkillPreview(store, artifacts, deps.allowRuntimeVersion),
   };
 }
+export { skillErrorCodes } from "./errors";

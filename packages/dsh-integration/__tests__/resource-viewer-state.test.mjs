@@ -19,6 +19,23 @@ const report = { from: period.start, to: period.end, updatedAt: catalog.updatedA
 const quota = { budget: 8, configuredBudget: null, used: 0, remaining: 8, paused: false,
   resetCount: 0, nextResetAt: period.nextResetAt, syncError: null };
 
+test.each([401, 403])("resource denial %d purges the leased catalog before a stalled body completes", async status => {
+  let cancelled = false;
+  const api = createResourceViewerApi(async () => new Response(new ReadableStream({
+    cancel() { cancelled = true; },
+  }), { status }));
+  const viewer = createResourceViewerState({ api: { ...api, catalog: async () => catalog, usage: async () => ({ quota, report, period, errors: {} }) } });
+  try {
+    viewer.setActive(true);
+    await Bun.sleep(0);
+    expect(viewer.getSnapshot().usage).toBeTruthy();
+    viewer.open(skill.id, skill.versionId);
+    await Bun.sleep(0);
+    expect(viewer.getSnapshot()).toMatchObject({ status: "denied", catalog: null, usage: null, detail: null });
+    expect(cancelled).toBe(true);
+  } finally { viewer.dispose(); }
+});
+
 function fixture({ truncateDelay = false } = {}) {
   let now = 0;
   let nextTimer = 0;
@@ -621,4 +638,48 @@ test.each(["revoked", "new binding", "new connection", "explicit close"])("tab r
   expect(f.viewer.getSnapshot().stack).toEqual([]);
   expect(f.viewer.getSnapshot().detail).toBeNull();
   if (change === "revoked") expect(f.viewer.getSnapshot().notice).toBe("revoked");
+});
+
+test("a partial usage response retains only the current trace, never old error text or sync diagnostics", async () => {
+  const requestId = crypto.randomUUID();
+  const data = { quota: { ...quota, syncError: "PRIVATE_SYNC" }, report: null, period, errors: { report: "PRIVATE_PROVIDER" } };
+  const api = createResourceViewerApi(async () => Response.json({ requestId, data }, { headers: { "X-Request-Id": requestId } }));
+  const usage = await api.usage();
+  expect(usage).toMatchObject({ requestId, quota: { syncError: true }, errors: { report: "个人用量暂时不可用，请稍后重试。" } });
+  expect(JSON.stringify(usage)).not.toContain("PRIVATE");
+  data.quota.syncError = null;
+  data.report = report;
+  expect(await api.usage()).not.toHaveProperty("requestId");
+});
+
+test("a resource error stays on its original request and is cleared before retry, identity change or lease expiry", async () => {
+  const f = fixture();
+  await f.start();
+  const requestId = crypto.randomUUID();
+  f.viewer.open(skill.id, skill.versionId);
+  f.readNext("detail").reject({ status: 429, requestId });
+  await Promise.resolve();
+  expect(f.viewer.getSnapshot().detailFailure).toEqual({ status: 429, requestId });
+  f.viewer.retryDetail();
+  expect(f.viewer.getSnapshot().detailFailure).toBeNull();
+  await f.publish("detail", detail);
+  f.readNext("file").reject({ status: 503, requestId });
+  await Promise.resolve();
+  expect(f.viewer.getSnapshot().fileFailure.requestId).toBe(requestId);
+  f.elapseWithoutTimers(30_001);
+  expect(JSON.stringify(f.viewer.getSnapshot())).not.toContain(requestId);
+});
+
+test("a mixed-version usage gateway cannot swap quota and report codes or attach stale reasons to successful sections", async () => {
+  const errorCodes = { quota: "MODEL_PERSONAL_QUOTA_UNAVAILABLE", report: "MODEL_PERSONAL_REPORT_UNAVAILABLE" };
+  const data = { quota: null, report, period, errors: { quota: "PRIVATE" }, errorCodes };
+  const api = createResourceViewerApi(async () => workbenchReply(data));
+  expect((await api.usage()).errorCodes).toEqual({ quota: errorCodes.quota });
+  data.errorCodes.quota = errorCodes.report;
+  expect(await api.usage()).not.toHaveProperty("errorCodes");
+  delete data.errorCodes;
+  const legacy = await api.usage();
+  expect(legacy).not.toHaveProperty("errorCodes");
+  expect(legacy.report).toEqual(report);
+  expect(JSON.stringify(legacy)).not.toContain("PRIVATE");
 });

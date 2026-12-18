@@ -1,4 +1,4 @@
-const denials = {
+export const gatewayDenials = {
   mothership_account_paused: "企业模型访问已暂停，请联系系统管理员。",
   mothership_owner_inactive: "当前工作台或成员已停用。",
   mothership_model_unavailable: "此模型不可用或未向当前组织授权。",
@@ -13,7 +13,7 @@ function translate(event) {
   if (!match) return event;
   try {
     const data = JSON.parse(match[1]);
-    const message = Object.hasOwn(denials, data.code) ? denials[data.code] : undefined;
+    const message = typeof data.code === "string" && Object.hasOwn(gatewayDenials, data.code) ? gatewayDenials[data.code] : undefined;
     return message ? { ...event, reason: { ...event.reason, failure: { ...failure, code: "HTTP_403", message } } } : event;
   } catch { return event; }
 }

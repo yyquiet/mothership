@@ -1,4 +1,5 @@
 import { can } from "@mothership/authorization";
+import { ObjectStoreError } from "@mothership/oss";
 import { isDeepStrictEqual } from "node:util";
 import { ExtensionWorker } from "./worker/supervisor";
 import type { ResourceRegistry } from "@mothership/extension-resources";
@@ -6,6 +7,7 @@ import type { Provider } from "@mothership/scheduler";
 import type { CatalogItem } from "../../contracts";
 import { installations, type Row } from "../repositories/installations";
 import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
+import { loadError, activationFailure, loadFailure, type LoadFailure } from "../errors";
 import { readArchive } from "./archive";
 import { storageFor } from "./storage";
 import { configuration } from "../configuration";
@@ -51,21 +53,22 @@ export function createRuntime(deps: Dependencies) {
   let hasOrganizationEntries = false;
   async function start() {
     const rows = await repo.all();
-    const failures = new Map<string, string>();
+    const failures = new Map<string, LoadFailure>();
     // Validate all selected groups before importing modules. A conflict disables both owners.
     const archives = new Map<string, Archive>();
     for (const row of rows) {
       if (!row.desired) continue;
       if (deps.safe) {
-        failures.set(row.id, "安全模式，已跳过外部代码");
+        failures.set(row.id, loadFailure("EXTENSION_SAFE_MODE"));
         continue;
       }
       try {
         const archive = await readArchive(deps.objectStore, row.desired);
-        if (row.key !== archive.manifest.key) throw new ExtensionError(422, "包键不符");
+        if (row.key !== archive.manifest.key) throw loadError(422, "EXTENSION_KEY_MISMATCH");
         archives.set(row.id, archive);
       } catch (error) {
-        failures.set(row.id, error instanceof ExtensionError ? error.message : "归档读取失败");
+        failures.set(row.id, error instanceof ObjectStoreError && error.code === "missing"
+          ? loadFailure("EXTENSION_ARCHIVE_MISSING") : activationFailure(error, "EXTENSION_ARCHIVE_READ_FAILED"));
       }
     }
     type Group = NonNullable<Archive["manifest"]["groups"]>[number];
@@ -79,7 +82,8 @@ export function createRuntime(deps: Dependencies) {
     for (const entries of owners.values()) {
       const definition = entries[0]!.group;
       if (entries.some(({ group }) => !isDeepStrictEqual(group, definition))) {
-        for (const { id } of entries) failures.set(id, "导航分组冲突 " + definition.key + "，请调整扩展版本");
+        for (const { id } of entries)
+          failures.set(id, loadFailure("EXTENSION_GROUP_CONFLICT", { group: definition.key }));
       }
     }
     // 并行握手，按安装顺序发布。品牌仍由首个成功激活的安装独占。
@@ -89,10 +93,15 @@ export function createRuntime(deps: Dependencies) {
       if (!archive || failures.has(row.id)) return;
       try {
         configuration(deps.secret, row, archive.manifest);
+      } catch (error) {
+        failures.set(row.id, activationFailure(error, "EXTENSION_CONFIG_DECRYPT_FAILED"));
+        return;
+      }
+      try {
         return await activateLive(row, archive, async generation =>
           await published.promise && live.get(row.id)?.generation === generation && await repo.active(row.id, generation));
       } catch (error) {
-        failures.set(row.id, error instanceof ExtensionError ? error.message : "归档读取或配置解密失败");
+        failures.set(row.id, activationFailure(error, "EXTENSION_ACTIVATION_FAILED"));
       }
     }));
     let branded = false;
@@ -148,7 +157,7 @@ export function createRuntime(deps: Dependencies) {
   }
   async function find(id: string) {
     const match = (await current()).find((v) => v.row.id === id);
-    if (!match) throw new ExtensionError(404, "扩展未生效");
+    if (!match) throw new ExtensionError(404, "扩展未生效", "EXTENSION_INACTIVE");
     return match;
   }
   const registry: ResourceRegistry = async (db, actor) =>
@@ -170,7 +179,7 @@ export function createRuntime(deps: Dependencies) {
           packageKey: item.manifest.key,
           async run({ definition, input, signal }) {
             // 发布服务可能已持有旧的资源描述；执行时再核对停用与运行代次。
-            if (!await repo.active(item.id, item.generation)) throw new ExtensionError(409, "扩展已停用");
+            if (!await repo.active(item.id, item.generation)) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
             const result = await item.worker!.channel.request({ kind: "resource", key: r.key, definition, input },
               AbortSignal.any([signal, item.scope.signal]));
             if (typeof result !== "string") throw new ExtensionError(502, "资源返回格式无效");
@@ -221,7 +230,7 @@ export function createRuntime(deps: Dependencies) {
         async execute(context) {
           if (item.scope.signal.aborted) throw new ExtensionError(409, "扩展已停用");
           const currentRow = await repo.running(id, item.generation);
-          if (!currentRow.desired || live.get(id) !== item) throw new ExtensionError(409, "扩展已停用");
+          if (!currentRow.desired || live.get(id) !== item) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
           const { runId, scheduledAt, trigger } = context;
           await item.worker!.channel.request({ kind: "schedule", key: task.key, task: { runId, scheduledAt, trigger } },
             AbortSignal.any([context.signal, item.scope.signal]), signal => {
@@ -230,7 +239,7 @@ export function createRuntime(deps: Dependencies) {
               const config = () => snapshot ??= configuration(deps.secret, currentRow, manifest);
               return {
                 async authorize() {
-                  if (!await repo.active(id, item.generation)) throw new ExtensionError(409, "扩展已停用");
+                  if (!await repo.active(id, item.generation)) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
                 },
                 config: { read: async () => config().read() },
                 secrets: { get: async name => config().get(name) },
@@ -273,7 +282,7 @@ export function createRuntime(deps: Dependencies) {
     async retryWorker(id: string, generation: string, actorId: string) {
       const { item, row } = await find(id);
       if (!row.desired || generation !== item.generation || item.worker?.health !== "tripped")
-        throw new ExtensionError(409, "扩展状态已变化");
+        throw new ExtensionError(409, "扩展状态已变化", "EXTENSION_STATE_CHANGED");
       await item.worker.retry(() => repo.auditWorkerRetry(id, generation, actorId));
       return { id, generation };
     },
@@ -291,14 +300,14 @@ export function createRuntime(deps: Dependencies) {
       if (!row.desired || !row.generation || request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面");
       const view = project(actor, item);
       if (!view.configScopes?.includes(scope) || !(view.pages.length || view.slots.length || (scope === "platform" && can(actor, "extension.manage"))))
-        throw new ExtensionError(403, "没有配置权限");
+        throw new ExtensionError(403, "没有配置权限", "EXTENSION_CONFIG_ACCESS_DENIED");
       return settings(repo, deps.secret, row, item.manifest, actor, scope);
     },
     async asset(actor: ExtensionActor, id: string, digest: string) {
       const { item } = await find(id);
       const view = project(actor, item);
-      if (digest !== item.digest || !item.web) throw new ExtensionError(404, "入口不存在");
-      if (!(view.pages.length || view.slots.length)) throw new ExtensionError(403, "无页面权限");
+      if (digest !== item.digest || !item.web) throw new ExtensionError(404, "入口不存在", "EXTENSION_ENTRY_NOT_FOUND");
+      if (!(view.pages.length || view.slots.length)) throw new ExtensionError(403, "无页面权限", "PERMISSION_DENIED");
       return new Response(item.web, {
         headers: {
           "Content-Type": "text/javascript; charset=utf-8",

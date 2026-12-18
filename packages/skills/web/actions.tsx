@@ -1,4 +1,5 @@
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { FailureText } from "@mothership/ui";
+import { translate, useT } from "@mothership/ui/i18n";
 import { Alert, Form, Input, Modal, Space, Spin, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { DependencyImpactList, PublicationSummary, ResourceReferenceList } from "@mothership/publications/web";
@@ -66,7 +67,7 @@ export function SkillActionDialog({ api, entry, action, notes, onNotes, onClose,
     <Space orientation="vertical" className="ms-full-width" size={12}>
       {action.type === "publish" ? <>
         <PublicationSummary api={api} organizationIds={entry.organizationIds} userIds={entry.userIds} enabled={entry.enabled}
-          checks={check.error ? <Typography.Text type="danger">{errorMessage(check.error)}</Typography.Text> : check.isFetching || !check.data
+          checks={check.error ? <Alert type="error" showIcon title={<FailureText failure={check.error}/>}/> : check.isFetching || !check.data
             ? <Space size={8}><Spin size="small"/>{t("skills.validatingPackage")}</Space>
             : <Typography.Text type="success">{t("skills.skillMdPathsAndFilesVerified")} {check.data.fileCount} {t("skills.files")}</Typography.Text>}
           impact={t("skills.thisBecomesTheCurrentReleasePinned")}/>
@@ -84,7 +85,7 @@ export function SkillActionDialog({ api, entry, action, notes, onNotes, onClose,
       {action.type === "delete" && <section><Typography.Title level={5}>{t("common.referencedResources")}</Typography.Title>
         {references.isPending ? <Spin size="small"/> : references.isSuccess && <ResourceReferenceList api={api} references={references.data}/>}
       </section>}
-      {error && <Alert type="error" showIcon title={errorMessage(error)}/>}
+      {error && <Alert type="error" showIcon title={<FailureText failure={error}/>}/>}
     </Space>
   </Modal>;
 }

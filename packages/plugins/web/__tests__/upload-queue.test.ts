@@ -103,13 +103,14 @@ test("rejected previews must be rechecked before they can be selected again", as
   let requests = 0;
   async function publish(): Promise<never> {
     requests++;
-    throw new ApiError(409, "冲突", "RESOURCE_REVISION_CHANGED");
+    throw new ApiError(409, "冲突", "RESOURCE_REVISION_CHANGED", "recheck-id");
   }
   await publishPlugins(publish, [row], next => { row = next; }, false);
   await publishPlugins(publish, [row], next => { row = next; }, true);
   expect(requests).toBe(1);
   const remaining = remainingUploads([row]);
   expect(remaining[0].issue).toContain("重新检查");
+  expect(remaining[0].diagnostic?.requestId).toBe("recheck-id");
   expect(uploadSelection(remaining).canPublish).toBe(false);
 });
 

@@ -15,7 +15,7 @@ export const installation = pgTable("console_extension", {
   desired: text(),
   running: text(),
   generation: uuid(),
-  failure: text(),
+  failure: jsonb().$type<LoadFailureRecord>(),
   configRevision: integer("config_revision").default(0).notNull(),
   sealed: text(),
 });

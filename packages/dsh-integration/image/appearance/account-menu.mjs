@@ -22,6 +22,7 @@ export function glyph(name, className) {
 /** A native popover escapes the sidebar's overflow clip and handles outside clicks, focus order and Escape. */
 export function AccountMenu({ account, wide, consoleUrl, connection }) {
   const identity = useSyncExternalStore(account.subscribe, account.getSnapshot);
+  const failure = useSyncExternalStore(account.subscribe, account.getFailure);
   const connectionState = useSyncExternalStore(connection.subscribe, connection.getSnapshot);
   const [target, setTarget] = useState(null);
   const trigger = useRef(null), popup = useRef(null);
@@ -49,6 +50,7 @@ export function AccountMenu({ account, wide, consoleUrl, connection }) {
           h("span", { className: "ms-dsh-workbench-name" }, device.source === "cloud" ? deviceLabel : device.name))),
       wide && glyph("chevron", "ms-dsh-end-icon")),
     h("div", { popover: "auto", id, ref: popup, className: "ms-dsh-account-menu" },
+      failure && h("div", { className: "ms-dsh-menu-org", role: "status" }, msg(failure)),
       identity?.organizationName && h("div", { className: "ms-dsh-menu-org" }, identity.organizationName),
       consoleUrl && h("a", { href: consoleUrl, target: "_blank", rel: "noopener noreferrer", onClick: () => popup.current.hidePopover() },
         glyph("console"), msg("openConsole"), glyph("external", "ms-dsh-end-icon")),

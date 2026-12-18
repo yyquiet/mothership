@@ -1,7 +1,8 @@
 import { Cron } from "croner";
 import type { Overview, Overrides, Plan, Run } from "../../contracts";
 import type { Repository, Settings } from "../repositories/schedules";
-import { executor, SchedulerError, type Provider } from "./executor";
+import { invalidTimeout, SchedulerError } from "./errors";
+import { executor, type Provider } from "./executor";
 
 function calendar(pattern: string) {
   if (pattern.length <= 128 && /^[\d*/, \-]+$/.test(pattern)) {
@@ -10,7 +11,7 @@ function calendar(pattern: string) {
       if (cron.nextRun()) return cron;
     } catch { /* 统一返回可操作的校验提示，不透传解析器异常。 */ }
   }
-  throw new SchedulerError(422, "请输入有效的五段数字 Cron，如 0 2 * * *");
+  throw new SchedulerError(422, "请输入有效的五段数字 Cron，如 0 2 * * *", "SCHEDULER_INVALID_CRON");
 }
 function plan(defaults: Plan, settings: Overrides) {
   const cron = settings.cron ?? defaults.cron;
@@ -23,13 +24,13 @@ type Entry = ReturnType<typeof plan> & {
   provider: Provider; task: Provider["tasks"][number]; defaults: Plan; settings: Settings;
   next: Date | null; consumed: number; lastGranted: number;
 };
-const stale = () => new SchedulerError(409, "任务已变更，请刷新后重试");
+const stale = () => new SchedulerError(409, "任务已变更，请刷新后重试", "SCHEDULER_TASK_CHANGED");
 
 /** 启动后只计算未来的分钟。错过完整时间窗口时跳过，不创建补跑队列。 */
 export function registry(repo: Repository) {
   const entries = new Map<string, Entry>();
   const workers = executor(repo);
-  const unavailable: string[] = [];
+  const registrationFailures: NonNullable<Overview["registrationFailures"]> = [];
   let grantOrder = 0;
   function find(id: string, revision: number) {
     const entry = entries.get(id);
@@ -42,7 +43,7 @@ export function registry(repo: Repository) {
     const candidates = provider.tasks.map(task => {
       const defaults = { enabled: task.enabled ?? true, cron: task.cron, timeoutSeconds: task.timeoutSeconds ?? 600 };
       if (!Number.isInteger(defaults.timeoutSeconds) || defaults.timeoutSeconds < 1 || defaults.timeoutSeconds > 3600)
-        throw new SchedulerError(422, "超时时间应为 1 至 3600 秒");
+        throw invalidTimeout();
       const settings = rows.get(task.key)!;
       const initial = plan(defaults, settings);
       return { provider, task, defaults, settings, ...initial, next: initial.enabled ? initial.clock.nextRun() : null,
@@ -65,7 +66,7 @@ export function registry(repo: Repository) {
     const run: Run = {
       id: crypto.randomUUID(), taskId: settings.id, source: provider.source, ownerId: provider.ownerId, owner: provider.owner,
       version: provider.version, key: task.key, title: task.title, trigger: actorId ? "manual" : "scheduled", actorId,
-      scheduledAt: scheduledAt.toISOString(), startedAt: new Date().toISOString(), finishedAt: null, status: "running", reason: null,
+      scheduledAt: scheduledAt.toISOString(), startedAt: new Date().toISOString(), finishedAt: null, status: "running", reasonCode: null,
     };
     return workers.launch(run, entry.timeoutSeconds, task.execute);
   }
@@ -76,12 +77,14 @@ export function registry(repo: Repository) {
       const owners = new Set<string>();
       for (const provider of providers) {
         const identity = provider.source + ":" + provider.ownerId;
-        if (owners.has(identity)) throw new SchedulerError(409, "重复注册任务来源");
+        if (owners.has(identity)) throw new SchedulerError(409, "重复注册任务来源", "SCHEDULER_DUPLICATE_SOURCE");
         owners.add(identity);
         try { await register(provider); }
         catch (error) {
           if (provider.source !== "extension") throw error;
-          unavailable.push(provider.owner);
+          const failure = error instanceof SchedulerError ? error :
+            new SchedulerError(503, "扩展任务注册失败，请检查任务声明和数据库后重启", "SCHEDULER_REGISTRATION_FAILED");
+          registrationFailures.push({ owner: provider.owner, code: failure.code, message: failure.message });
           console.warn("扩展任务注册失败，请检查任务声明和数据库后重启，安装 ID：%s", provider.ownerId);
         }
       }
@@ -121,7 +124,7 @@ export function registry(repo: Repository) {
           overrides: { enabled: settings.enabled, cron: settings.cron, timeoutSeconds: settings.timeoutSeconds },
           next: next ? next.toISOString() : null, active, last: latest.get(id) ?? null });
       }
-      return { tasks, unavailable, ...stats };
+      return { tasks, unavailable: registrationFailures.map(item => item.owner), registrationFailures, ...stats };
     },
     async save(id: string, revision: number, changes: Overrides, actor: string) {
       const entry = find(id, revision);
