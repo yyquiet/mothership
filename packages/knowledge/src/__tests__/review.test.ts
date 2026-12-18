@@ -146,7 +146,10 @@ test.skipIf(!db)("I6 unknown replacement prevents unlink and validates the actua
   await expect(f.module.service.remove(f.actor, f.entry.id, (await f.get()).revision)).rejects.toThrow("unfinished");
   await expect(f.module.service.resolveOperation(f.actor, f.entry.id, requestId, { revision: (await f.get()).revision, decision: "verified", upstreamId: "new" })).rejects.toThrow("processing");
   f.documents.get("new")!.parse_status = "completed";
-  await f.module.service.resolveOperation(f.actor, f.entry.id, requestId, { revision: (await f.get()).revision, decision: "verified", upstreamId: "new" });
+  const reviewed = await f.module.service.reviewOperation(f.actor, f.entry.id, requestId);
+  await f.module.service.resolveOperation(f.actor, f.entry.id, requestId, {
+    revision: reviewed.revision, decision: "verified", upstreamId: "new", originalStamp: reviewed.original!.stamp,
+  });
   expect(f.documents.has("manual")).toBe(false); expect(f.counts().uploads).toBe(1); expect((await f.get()).maintenance).toBe(false);
 });
 test.skipIf(!db)("I4/I6 concurrent remote PATCH and physical unlink share one native binding lock", async () => {

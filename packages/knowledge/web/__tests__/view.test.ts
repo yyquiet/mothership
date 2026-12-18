@@ -96,6 +96,9 @@ describe("knowledge management view behavior", () => {
     expect(resolutionPayload(7, "verified", " actual-new-document ")).toEqual({ revision: 7, decision: "verified", upstreamId: "actual-new-document" });
     expect(resolutionPayload(7, "abandon", " actual-new-document ")).toEqual({ revision: 7, decision: "abandon", upstreamId: "actual-new-document" });
     expect(resolutionPayload(7, "abandon", "  ")).toEqual({ revision: 7, decision: "abandon" });
+    expect(resolutionPayload(7, "verified", "new", "reviewed-stamp")).toEqual({
+      revision: 7, decision: "verified", upstreamId: "new", originalStamp: "reviewed-stamp",
+    });
   });
 });
 

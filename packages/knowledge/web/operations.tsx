@@ -3,7 +3,7 @@ import { Alert, Button, Checkbox, Descriptions, Empty, Form, Input, Modal, Radio
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { FailureText, usePermissions, TableDateTime, usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
-import type { KnowledgeEntry, KnowledgeOperation } from "../contracts";
+import type { KnowledgeOperation, KnowledgeOperationReview } from "../contracts";
 import type { NativeAction } from "./presentation";
 import { canResolveOperation, knowledgePath, resolutionPayload } from "./view";
 
@@ -54,40 +54,45 @@ function ResolveOperationDialog({ api, resourceId, operation: openedOperation, c
   const t = useT();
   const permissions = usePermissions();
   const client = useQueryClient();
-  const [operation, setOperation] = useState(openedOperation);
+  const [review, setReview] = useState<KnowledgeOperationReview>();
+  const operation = review?.operation ?? openedOperation;
   const [decision, setDecision] = useState<"verified" | "abandon">();
   const [upstreamId, setUpstreamId] = useState(openedOperation.upstreamId ?? "");
   const [verifiedNative, setVerifiedNative] = useState(false);
   const [confirmCleanup, setConfirmCleanup] = useState(false);
-  const [entry, setEntry] = useState<KnowledgeEntry>();
+  const path = `${knowledgePath}/${resourceId}/operations/${operation.id}`;
+  const loadReview = () => api<KnowledgeOperationReview>(path);
   const reload = useMutation({ mutationFn: async () => {
-    const [current, tasks] = await Promise.all([api<KnowledgeEntry>(`${knowledgePath}/${resourceId}`), api<KnowledgeOperation[]>(`${knowledgePath}/${resourceId}/operations`)]);
-    setEntry(current);
-    setOperation(tasks.find(item => item.id === operation.id) ?? operation);
+    setReview(await loadReview());
+    setDecision(undefined);
     setVerifiedNative(false);
     setConfirmCleanup(false);
   } });
   const current = useQuery({ queryKey: [knowledgePath, resourceId, "resolution", operation.id], staleTime: 0,
-    queryFn: () => api<KnowledgeEntry>(`${knowledgePath}/${resourceId}`) });
-  useEffect(() => { if (!entry && current.data) setEntry(current.data); }, [entry, current.data]);
-  const reviewedEntry = entry;
-  const replacementAbandon = operation.kind === "replace" && decision === "abandon";
+    queryFn: loadReview });
+  useEffect(() => { if (!review && current.data) setReview(current.data); }, [review, current.data]);
+  const replacement = operation.kind === "replace";
+  const replacementAbandon = replacement && decision === "abandon";
+  const allowVerify = !replacement || operation.status !== "abandoning";
+  const allowAbandon = !replacement || operation.status !== "deleting";
   const verifyDelete = operation.kind === "delete" && decision === "verified";
   const additive = ["file", "text", "url"].includes(operation.kind);
   const abandonLabel = operation.kind === "replace" ? t("knowledge.deleteVerifiedReplacementKeepOriginalAnd")
     : additive ? t("knowledge.stopTrackingAndKeepAnyNew") : t("knowledge.stopTrackingAndKeepCurrentUpstream");
   const save = useMutation({ mutationFn: async () => {
-    if (!reviewedEntry || !configured || !decision || !verifiedNative) throw new MessageError("knowledge.verifyTheUpstreamResultAndChoose");
+    if (!review || !configured || !decision || !verifiedNative || (decision === "verified" ? !allowVerify : !allowAbandon))
+      throw new MessageError("knowledge.verifyTheUpstreamResultAndChoose");
     if (replacementAbandon && (!upstreamId.trim() || !confirmCleanup)) throw new MessageError("knowledge.enterTheVerifiedNewDocumentId");
-    return api(`${knowledgePath}/${resourceId}/operations/${operation.id}/resolve`, "POST", resolutionPayload(reviewedEntry.revision, decision, upstreamId));
+    return api(`${path}/resolve`, "POST", resolutionPayload(review.revision, decision, upstreamId, review.original?.stamp));
   }, onSuccess: async () => { await client.invalidateQueries({ queryKey: [knowledgePath] }); onClose(); } });
   usePageLeaveRegistration(true, { dirty: false, pending: save.isPending || reload.isPending });
   const operationError = save.error ?? current.error ?? reload.error;
   const busy = save.isPending || reload.isPending;
   return <Modal open title={t("knowledge.verifyUpstreamResult")} onCancel={onClose} closable={!busy} keyboard={!busy} mask={{ closable: !busy }}
     okText={verifyDelete ? t("knowledge.deleteDocument") : replacementAbandon ? t("knowledge.deleteReplacementAndStopTracking") : decision === "abandon" ? t("knowledge.confirmStopTracking") : t("knowledge.submitVerification")} cancelText={t("common.cancel")} confirmLoading={save.isPending} cancelButtonProps={{ disabled: busy }}
-    okButtonProps={{ disabled: busy || !reviewedEntry || !configured || !verifiedNative || !decision || !canResolveOperation(operation.status)
-      || replacementAbandon && (!upstreamId.trim() || !confirmCleanup), danger: replacementAbandon || verifyDelete }}
+    okButtonProps={{ disabled: busy || !review || !configured || !verifiedNative || !decision || !canResolveOperation(operation.status)
+      || (decision === "verified" ? !allowVerify : !allowAbandon) || replacementAbandon && (!upstreamId.trim() || !confirmCleanup),
+      danger: replacementAbandon || verifyDelete }}
     onOk={() => save.mutate()}>
     <Space orientation="vertical" size={16} className="ms-full-width">
       <Alert type="warning" showIcon title={t("knowledge.checkWeknoraBeforeSubmittingYourDecision")}
@@ -97,13 +102,16 @@ function ResolveOperationDialog({ api, resourceId, operation: openedOperation, c
         { key: "operation", label: t("common.task"), children: <span className="knowledge-break">{operationNames[operation.kind] ?? operation.kind} · {operation.id}</span> },
         { key: "status", label: t("knowledge.currentStatus"), children: statusNames[operation.status] ?? operation.status },
         { key: "target", label: t("knowledge.originalDocumentId"), children: <span className="knowledge-break">{operation.targetId ?? "—"}</span> },
+        ...(review?.original ? [{ key: "original", label: t("knowledge.originalDocumentVersion"),
+          children: <span className="knowledge-break">{review.original.title}{review.original.updatedAt && <> · <TableDateTime value={review.original.updatedAt}/></>}</span> }] : []),
       ]}/>
+      {(!allowVerify || !allowAbandon) && <Alert type="info" title={t("errors.KNOWLEDGE_REPLACEMENT_CLEANUP_PENDING")}/>}
       {operationError && <Alert type="error" showIcon title={<FailureText failure={operationError}/>}
         description={t("knowledge.selectionAndIdKeptReloadThe")}
         action={<Button disabled={busy} onClick={() => { save.reset(); reload.mutate(); }}>{t("knowledge.reloadStatus")}</Button>}/>}
       <Form layout="vertical" disabled={busy}>
         <Form.Item label={t("knowledge.verificationOutcome")} required><Radio.Group value={decision} onChange={event => { setDecision(event.target.value); setVerifiedNative(false); setConfirmCleanup(false); }}>
-          <Space orientation="vertical"><Radio value="verified">{operation.kind === "delete" ? t("knowledge.verifyOrRetryDelete") : t("knowledge.verifiedComplete")}</Radio><Radio value="abandon">{abandonLabel}</Radio></Space>
+          <Space orientation="vertical"><Radio value="verified" disabled={!allowVerify}>{operation.kind === "delete" ? t("knowledge.verifyOrRetryDelete") : t("knowledge.verifiedComplete")}</Radio><Radio value="abandon" disabled={!allowAbandon}>{abandonLabel}</Radio></Space>
         </Radio.Group></Form.Item>
         {decision && <Form.Item label={t("knowledge.newDocumentIdIfCreated")} required={replacementAbandon}
           extra={replacementAbandon ? t("knowledge.verifyTheReplacementIdOwnershipAnd")

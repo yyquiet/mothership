@@ -70,6 +70,13 @@ export type KnowledgeOperation = {
   updatedAt: string;
 };
 
+/** The original document generation shown to an administrator before replacement cleanup. */
+export type KnowledgeOperationReview = {
+  operation: KnowledgeOperation;
+  revision: number;
+  original?: { title: string; stamp: string; updatedAt?: string } | null;
+};
+
 /** A verified, currently readable upstream match with no anonymous upstream resource URLs. */
 export type KnowledgeSearchHit = {
   id: string;

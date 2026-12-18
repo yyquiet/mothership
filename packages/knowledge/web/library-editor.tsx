@@ -2,62 +2,94 @@ import { MessageError, translatedText, useT } from "@mothership/ui/i18n";
 import { ApiError, newRequestId } from "@mothership/api/client";
 import { Alert, Button, Form, Input, Select, Space, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { FailureText, usePermissions, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeEntry, KnowledgeSource } from "../contracts";
 import { ConfigurationSummary, type NativeAction } from "./presentation";
 import { basicPatch, knowledgeName, knowledgePath, sourceUnavailableReason, type BasicValues } from "./view";
 
-/** Keep an uncertain create visible across drawer closes within the current account page. */
-export type UnconfirmedCreation = { operationId: string; name: string; failure: ApiError };
+type LibraryValues = BasicValues & { templateId?: string };
+
+/** The submitted input is part of the server's idempotency check. Keep it with the operation ID. */
+export type LibraryCreationAttempt = {
+  input: { name: string; description: string; templateId?: string; requestId: string };
+  failure?: Error;
+};
+
+function unconfirmedCreation(error: unknown) {
+  return !(error instanceof ApiError) || error.status >= 500 || [408, 499].includes(error.status) ||
+    error.code === "OPERATION_UNKNOWN" || error.code === "OPERATION_PENDING";
+}
 
 /** Associates a native library or creates an empty library with optional copied configuration. */
-export function LibraryCreateDrawer({ api, mode, onClose, onSaved, onNative, nativeDisabled, serviceReady, unconfirmed, onUnconfirmed }: {
-  unconfirmed?: UnconfirmedCreation; onUnconfirmed: (value?: UnconfirmedCreation) => void;
+export function LibraryCreateDrawer({ api, mode, onClose, onSaved, onNative, nativeDisabled, serviceReady, attempt, onAttempt }: {
+  attempt?: LibraryCreationAttempt; onAttempt: (value?: LibraryCreationAttempt) => void;
   api: BrowserApi; mode: "associate" | "create"; onClose: () => void; onSaved: (entry: KnowledgeEntry) => void;
   onNative: NativeAction; nativeDisabled: boolean; serviceReady: boolean;
 }) {
   const t = useT();
   const permissions = usePermissions();
-  const [form] = Form.useForm<BasicValues & { templateId?: string }>();
-  const [requestId, setRequestId] = useState(() => newRequestId());
+  const [form] = Form.useForm<LibraryValues>();
+  const [associationId] = useState(() => newRequestId());
+  const submitting = useRef(false);
   const templateId = Form.useWatch("templateId", form);
   const catalog = useQuery({ queryKey: [knowledgePath, "catalog"], staleTime: 0,
     queryFn: () => api<KnowledgeSource[]>(`${knowledgePath}/catalog`) });
   const selected = catalog.data?.find(source => source.id === templateId);
-  const save = useMutation({ mutationFn: async (values: BasicValues & { templateId?: string }) => {
-    if (!serviceReady) throw new MessageError("knowledge.knowledgeServiceNotReadyInputKept");
-    const current = catalog.data?.find(source => source.id === values.templateId);
-    if ((mode === "associate" || values.templateId) && (!current || sourceUnavailableReason(current, mode))) throw new MessageError("knowledge.knowledgeBaseUnavailableRefreshAndChoose");
-    return api<KnowledgeEntry>(mode === "create" ? knowledgePath : `${knowledgePath}/associate`, "POST", mode === "create"
-      ? { name: values.name.trim(), description: values.description ?? "", templateId: values.templateId, requestId }
-      : { knowledgeBaseId: values.templateId, requestId });
-  }, onSuccess: onSaved, onError(error, values) {
-    if (mode === "create" && error instanceof ApiError && error.code === "OPERATION_UNKNOWN")
-      onUnconfirmed({ operationId: requestId, name: values.name.trim(), failure: error });
-  } });
+  const save = useMutation({ mutationFn: async (values: LibraryValues) => {
+    if (!attempt) {
+      if (!serviceReady) throw new MessageError("knowledge.knowledgeServiceNotReadyInputKept");
+      const current = catalog.data?.find(source => source.id === values.templateId);
+      if ((mode === "associate" || values.templateId) && (!current || sourceUnavailableReason(current, mode)))
+        throw new MessageError("knowledge.knowledgeBaseUnavailableRefreshAndChoose");
+    }
+    if (mode === "associate")
+      return api<KnowledgeEntry>(`${knowledgePath}/associate`, "POST", { knowledgeBaseId: values.templateId, requestId: associationId });
+
+    const input = attempt?.input ?? { name: values.name.trim(), description: values.description ?? "",
+      templateId: values.templateId, requestId: newRequestId() };
+    onAttempt({ input });
+    try {
+      const entry = await api<KnowledgeEntry>(knowledgePath, "POST", input);
+      if (typeof entry?.id !== "string" || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(entry.id))
+        throw new MessageError("errors.OPERATION_UNKNOWN_UNCONFIRMED");
+      onAttempt(undefined);
+      return entry;
+    } catch (error) {
+      const failure = error instanceof Error ? error : new MessageError("errors.OPERATION_UNKNOWN_UNCONFIRMED");
+      onAttempt(attempt || unconfirmedCreation(error) ? { input, failure } : undefined);
+      throw failure;
+    }
+  }, onSuccess: onSaved });
+  function submit(values: LibraryValues) {
+    if (submitting.current) return;
+    submitting.current = true;
+    save.mutate(values, { onSettled: () => { submitting.current = false; } });
+  }
+  const operationPending = attempt?.failure instanceof ApiError && attempt.failure.code === "OPERATION_PENDING";
   return <WorkDrawer open title={mode === "create" ? t("knowledge.createKnowledgeBase") : t("knowledge.linkExistingKnowledgeBase")} onClose={onClose}
-    onSubmit={() => form.submit()} submitting={save.isPending} submitText={mode === "create" ? selected ? t("knowledge.copySettingsAndCreate") : t("knowledge.createLibrary") : t("knowledge.link")}
-    submitButtonProps={{ disabled: !!unconfirmed || !serviceReady || ((mode === "associate" || !!templateId) && (catalog.isError || catalog.isPending || !selected || !!sourceUnavailableReason(selected, mode))) }} size={720}>
-    {unconfirmed && <Alert className="knowledge-section" type="warning" showIcon title={<FailureText failure={unconfirmed.failure}/>}
-      description={<Space orientation="vertical">
-        <span>{unconfirmed.name} · {t("knowledge.operationTaskId")} <code>{unconfirmed.operationId}</code></span>
-        <Button style={{ whiteSpace: "normal", height: "auto" }} onClick={() => {
-          save.reset(); setRequestId(newRequestId()); onUnconfirmed(undefined);
+    onSubmit={() => attempt ? submit(attempt.input) : form.submit()} submitting={save.isPending} dirty={attempt ? false : undefined}
+    submitText={attempt ? t("knowledge.retryPreviousCreation") : mode === "create" ? selected ? t("knowledge.copySettingsAndCreate") : t("knowledge.createLibrary") : t("knowledge.link")}
+    submitButtonProps={{ disabled: !attempt && (!serviceReady || ((mode === "associate" || !!templateId) && (catalog.isError || catalog.isPending || !selected || !!sourceUnavailableReason(selected, mode)))) }} size={720}>
+    {attempt?.failure && <Alert className="knowledge-section" type="warning" showIcon title={<FailureText failure={attempt.failure}/>}
+      description={<Space orientation="vertical" className="knowledge-break">
+        <span>{attempt.input.name} · {t("knowledge.operationTaskId")} <code>{attempt.input.requestId}</code></span>
+        <span>{t("knowledge.inputKeptRetriesUseTheSame")}</span>
+        <Button style={{ whiteSpace: "normal", height: "auto" }} disabled={save.isPending || operationPending} onClick={() => {
+          save.reset(); onAttempt(undefined);
         }}>{t("errors.knowledgeCreationChecked")}</Button>
       </Space>}/>}
-    <Form form={form} layout="vertical" disabled={save.isPending} onFinish={values => { if (!unconfirmed) save.mutate(values); }}>
-      {!unconfirmed && save.error && <Alert className="knowledge-section" type="error" showIcon title={<FailureText failure={save.error}/>}
-        description={t("knowledge.inputKeptRetriesUseTheSame")}/>}
+    <Form form={form} layout="vertical" initialValues={attempt?.input} disabled={save.isPending} onFinish={values => { if (!attempt) submit(values); }}>
+      {!attempt && save.error && <Alert className="knowledge-section" type="error" showIcon title={<FailureText failure={save.error}/>}/>}
       {catalog.error && <Alert className="knowledge-section" type="error" showIcon title={<FailureText failure={catalog.error}/>}
         action={<Button onClick={() => void catalog.refetch()}>{t("knowledge.retryLoading")}</Button>}/>}
       {mode === "create" && <>
-        <Form.Item label={t("knowledge.knowledgeBaseName")} name="name" rules={[{ required: true, whitespace: true, message: translatedText("knowledge.enterAKnowledgeBaseName") }, { max: 120, message: translatedText("common.maxLength", { max: 120 }) }]}><Input maxLength={120}/></Form.Item>
-        <Form.Item label={t("common.purpose2")} name="description" rules={[{ max: 2000, message: translatedText("common.maxLength", { max: 2000 }) }]}><Input.TextArea rows={3} maxLength={2000}/></Form.Item>
+        <Form.Item label={t("knowledge.knowledgeBaseName")} name="name" rules={[{ required: true, whitespace: true, message: translatedText("knowledge.enterAKnowledgeBaseName") }, { max: 120, message: translatedText("common.maxLength", { max: 120 }) }]}><Input maxLength={120} disabled={!!attempt}/></Form.Item>
+        <Form.Item label={t("common.purpose2")} name="description" rules={[{ max: 2000, message: translatedText("common.maxLength", { max: 2000 }) }]}><Input.TextArea rows={3} maxLength={2000} disabled={!!attempt}/></Form.Item>
       </>}
       <Form.Item label={mode === "create" ? t("knowledge.configurationTemplateOptional") : t("knowledge.weknoraKnowledgeBase")} name="templateId" rules={[{ required: mode === "associate", message: translatedText("knowledge.chooseAKnowledgeBase") }]}
         extra={mode === "create" ? t("knowledge.leaveBlankForWeknoraDefaultsOr") : undefined}>
-        <Select showSearch allowClear={mode === "create"} optionFilterProp="label" placeholder={mode === "create" ? t("knowledge.useDefaultSettingsIfEmpty") : t("knowledge.selectAnUnlinkedDocumentLibrary")}
+        <Select showSearch disabled={!!attempt} allowClear={mode === "create"} optionFilterProp="label" placeholder={mode === "create" ? t("knowledge.useDefaultSettingsIfEmpty") : t("knowledge.selectAnUnlinkedDocumentLibrary")}
           loading={catalog.isPending} options={catalog.data?.map(source => {
             const reason = sourceUnavailableReason(source, mode);
             return { value: source.id, label: `${source.name}${reason ? " · " + reason : ""}`, disabled: !!reason };

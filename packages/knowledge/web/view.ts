@@ -142,6 +142,7 @@ export function canResolveOperation(status: string) {
 }
 
 /** Keeps the explicitly selected recovery decision and its verified native locator together. */
-export function resolutionPayload(revision: number, decision: "verified" | "abandon", upstreamId: string) {
-  return { revision, decision, ...(upstreamId.trim() ? { upstreamId: upstreamId.trim() } : {}) };
+export function resolutionPayload(revision: number, decision: "verified" | "abandon", upstreamId: string, originalStamp?: string) {
+  return { revision, decision, ...(upstreamId.trim() ? { upstreamId: upstreamId.trim() } : {}),
+    ...(originalStamp && { originalStamp }) };
 }

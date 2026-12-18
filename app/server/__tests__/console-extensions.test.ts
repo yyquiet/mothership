@@ -472,7 +472,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   function settle(index: number) {
     const stream = streams.get(index)!;
     stream.enqueue(delta("好"));
-    stream.enqueue(encoder.encode('data: {"choices":[],"usage":{"total_tokens":7}}\n\ndata: [DONE]\n\n'));
+    stream.enqueue(encoder.encode('data: {"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7,"prompt_tokens_details":{"cached_tokens":2}}}\n\ndata: [DONE]\n\n'));
     spend.set(String(calls[index].user), (index + 1) * 2);
     stream.close();
   }

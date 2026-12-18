@@ -189,7 +189,7 @@ test("model probes use only the server system identity and accept valid reasonin
     if (path === "/proxy/v1/chat/completions") {
       auth.push(request.headers.get("authorization")); input = await request.json();
       return new Response('data: {"choices":[{"delta":{"reasoning_content":"A valid inference"}}]}\n\n' +
-        'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\n' + 'data: [DONE]\n\n',
+        'data: {"usage":{"prompt_tokens":3,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":2}}}\n\n' + 'data: [DONE]\n\n',
         { headers: { "Content-Type": "text/event-stream" } });
     }
     return Response.json({});
@@ -255,13 +255,27 @@ test("error-like model content, tool arguments, SSE comments and usage frames re
   }
 });
 
-test("SSE preserves a numeric usage-only frame but never accepts an error disguised as usage", async () => {
+test("SSE preserves usage-only frames with token details and rejects invalid details", async () => {
   const usage = { prompt_tokens: 3, completion_tokens: 1 };
-  for (const extra of [{}, { detail: "private" }, { error: { message: "private" } }]) {
-    const frame = "data: " + JSON.stringify({ usage: { ...usage, ...extra } }) + "\n\ndata: [DONE]\n\n";
+  const valid = [
+    usage,
+    { ...usage, total_tokens: 4, prompt_tokens_details: { cached_tokens: 2, audio_tokens: 0, cache_write_tokens: 1, image_tokens: 0, text_tokens: 3 },
+      completion_tokens_details: { reasoning_tokens: 1, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0, text_tokens: 0 } },
+    { ...usage, prompt_tokens_details: null, completion_tokens_details: null },
+  ];
+  const invalid = [
+    { ...usage, detail: "private" },
+    { ...usage, error: { message: "private" } },
+    { ...usage, prompt_tokens_details: { cached_tokens: "private" } },
+    { ...usage, prompt_tokens_details: { cached_tokens: 2, message: "private" } },
+    { ...usage, completion_tokens_details: { reasoning_tokens: -1 } },
+    { ...usage, completion_tokens_details: [] },
+  ];
+  for (const [counts, accepted] of [...valid.map(value => [value, true] as const), ...invalid.map(value => [value, false] as const)]) {
+    const frame = "data: " + JSON.stringify({ usage: counts }) + "\n\ndata: [DONE]\n\n";
     using server = withProxy(() => new Response(frame, { headers: { "Content-Type": "text/event-stream" } }));
     const text = await (await server.client.complete({}, "fixture", AbortSignal.timeout(5000))).text();
-    if (!Object.keys(extra).length) expect(text).toBe(frame);
+    if (accepted) expect(text).toBe(frame);
     else {
       expect(text).not.toContain("private");
       expect(text).toContain("stream failed");

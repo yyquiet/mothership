@@ -6,7 +6,7 @@ import { OrganizationScope } from "@mothership/publications/web";
 import { FailureText, usePermissions, PageHeader, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeEntry, KnowledgeServiceStatus } from "../contracts";
 import { KnowledgeActionDialog, type KnowledgeAction } from "./actions";
-import { LibraryCreateDrawer, type UnconfirmedCreation } from "./library-editor";
+import { LibraryCreateDrawer, type LibraryCreationAttempt } from "./library-editor";
 import { KnowledgeGrantDrawer } from "./grants";
 import { AccessStatus, DocumentCounts, ServiceDrawer } from "./presentation";
 import { filteredEntries, knowledgeName, knowledgePath } from "./view";
@@ -23,7 +23,7 @@ export function KnowledgePage({ api, detailTabs }: { api: BrowserApi; detailTabs
   const [organizationId, setOrganizationId] = useState("");
   const [workspace, setWorkspace] = useState<{ id: string; tab: KnowledgeTab }>();
   const [creating, setCreating] = useState<"create" | "associate">();
-  const [unconfirmed, setUnconfirmed] = useState<UnconfirmedCreation>();
+  const [creationAttempt, setCreationAttempt] = useState<LibraryCreationAttempt>();
   const [grant, setGrant] = useState<KnowledgeEntry>();
   const [pending, setPending] = useState<{ entry: KnowledgeEntry; action: KnowledgeAction }>();
   const [serviceOpen, setServiceOpen] = useState(false);
@@ -70,7 +70,7 @@ export function KnowledgePage({ api, detailTabs }: { api: BrowserApi; detailTabs
       extra={<Space size={8} wrap>
         <Button onClick={() => setServiceOpen(true)}>{t("knowledge.serviceStatus")}</Button>
         {permissions["knowledge.write"] && permissions["knowledge.publish"] && <Button disabled={!serviceReady} onClick={() => setCreating("associate")}>{t("knowledge.linkExistingLibrary")}</Button>}
-        {permissions["knowledge.write"] && permissions["knowledge.publish"] && <Button type="primary" disabled={!serviceReady} onClick={() => setCreating("create")}>{t("knowledge.createKnowledgeBase")}</Button>}
+        {permissions["knowledge.write"] && permissions["knowledge.publish"] && <Button type="primary" disabled={!serviceReady && !creationAttempt} onClick={() => setCreating("create")}>{t("knowledge.createKnowledgeBase")}</Button>}
       </Space>}/>
     {service.error && <Alert className="knowledge-section" type="error" showIcon title={<FailureText failure={service.error}/>}
       action={<Button onClick={() => void service.refetch()}>{t("knowledge.retryStatusCheck")}</Button>}/>}
@@ -116,7 +116,7 @@ export function KnowledgePage({ api, detailTabs }: { api: BrowserApi; detailTabs
       onClose={() => setWorkspace(undefined)} onGrant={entry => setGrant({ ...entry, name: knowledgeName(entry) })}
       onAction={(entry, action) => setPending({ entry, action })} onNative={id => void openNative(id)}/>}
     {creating && <LibraryCreateDrawer api={api} mode={creating} onClose={() => setCreating(undefined)} nativeDisabled={nativeDisabled} serviceReady={serviceReady}
-      unconfirmed={creating === "create" ? unconfirmed : undefined} onUnconfirmed={setUnconfirmed}
+      attempt={creating === "create" ? creationAttempt : undefined} onAttempt={setCreationAttempt}
       onNative={id => void openNative(id)} onSaved={entry => { setCreating(undefined); void reload(); open(entry.id, "documents"); }}/ >}
     {grant && <KnowledgeGrantDrawer api={api} entry={grant} onClose={() => setGrant(undefined)} serviceReady={serviceReady} configured={serviceConfigured}/>}
     {pending && <KnowledgeActionDialog api={api} entry={pending.entry} action={pending.action} onClose={() => setPending(undefined)}

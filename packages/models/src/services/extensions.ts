@@ -3,7 +3,7 @@ import { settlementResponse } from "../adapters/settlement";
 import type { Actor } from "@mothership/identity";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { ExtensionQuota } from "../../contracts";
-import { GatewayUpstreamError, managementFailure, type LiteLlmClient } from "../adapters/gateway";
+import { GatewayUpstreamError, isUsageOnlyCompletion, managementFailure, type LiteLlmClient } from "../adapters/gateway";
 import { GatewayError, type GatewayManagement } from "../gateway-types";
 import { createGatewayRepository } from "../repositories/gateway";
 import { modelRoute } from "./catalog";
@@ -149,6 +149,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
           }
           let frame;
           try { frame = JSON.parse(data); } catch { throw new GatewayError(502, "MODEL_STREAM_FAILED"); }
+          if (isUsageOnlyCompletion(frame)) continue;
           if (frame?.error || !Array.isArray(frame?.choices)) throw new GatewayError(502, "MODEL_STREAM_FAILED");
           const content = frame.choices[0]?.delta?.content;
           if (content == null || content === "") continue;

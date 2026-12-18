@@ -156,6 +156,7 @@
   "KNOWLEDGE_BINDING_INCOMPLETE": "知识库关联不完整，请检查配置。",
   "KNOWLEDGE_SOURCE_UNCHANGED": "上游来源未变化，请放弃未执行的操作。",
   "KNOWLEDGE_OPERATION_FINISHED": "操作已结束，请刷新后查看最新状态。",
+  "KNOWLEDGE_REPLACEMENT_CLEANUP_PENDING": "请先核实未确认的删除结果，再继续处理。",
   "KNOWLEDGE_ORIGINAL_UNREADABLE": "无法确认原文档可读，请保持维护状态。",
   "KNOWLEDGE_REPLACEMENT_REQUIRED": "无法确认原文档可读，不能放弃替换。",
   "KNOWLEDGE_ORIGINAL_MISSING": "原文档不存在，恢复时无法核对代次。",

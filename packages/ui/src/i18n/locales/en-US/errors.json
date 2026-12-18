@@ -156,6 +156,7 @@
   "KNOWLEDGE_BINDING_INCOMPLETE": "Knowledge association is incomplete.",
   "KNOWLEDGE_SOURCE_UNCHANGED": "Native source is unchanged; abandon the unexecuted operation instead.",
   "KNOWLEDGE_OPERATION_FINISHED": "Operation is already terminal; refresh its current generation.",
+  "KNOWLEDGE_REPLACEMENT_CLEANUP_PENDING": "Verify the outcome of the outstanding deletion before continuing.",
   "KNOWLEDGE_ORIGINAL_UNREADABLE": "Original document is not safely readable; keep the maintenance barrier.",
   "KNOWLEDGE_REPLACEMENT_REQUIRED": "Original document is not safely readable; the replacement cannot be abandoned.",
   "KNOWLEDGE_ORIGINAL_MISSING": "Original document no longer exists; recovery cannot verify its generation.",

@@ -147,17 +147,31 @@ function parseCompletion(text: string): unknown {
   return value;
 }
 
+const usageDetailFields: Readonly<Record<string, readonly string[]>> = {
+  prompt_tokens_details: ["audio_tokens", "cache_write_tokens", "cached_tokens", "image_tokens", "text_tokens"],
+  completion_tokens_details: ["accepted_prediction_tokens", "audio_tokens", "reasoning_tokens", "rejected_prediction_tokens", "text_tokens"],
+};
+
+/** Some gateways omit choices on the final usage frame. Only forward documented counters and token details. */
+export function isUsageOnlyCompletion(value: unknown) {
+  const result = object(value);
+  if (!result || Object.keys(result).length !== 1 || !Object.hasOwn(result, "usage")) return false;
+  const usage = object(result.usage);
+  return !!usage && count(usage.prompt_tokens) && count(usage.completion_tokens) &&
+    Object.entries(usage).every(([key, value]) => {
+      if (["prompt_tokens", "completion_tokens", "total_tokens"].includes(key)) return count(value);
+      if (!Object.hasOwn(usageDetailFields, key)) return false;
+      const details = object(value);
+      return value === null || (!!details && Object.entries(details).every(([field, tokens]) =>
+        usageDetailFields[key]!.includes(field) && count(tokens)));
+    });
+}
+
 // Inspect only protocol fields. Content, reasoning and tool arguments may themselves describe errors.
 function completionEnvelope(value: unknown, streaming = false) {
   const result = object(value);
   if (result?.error != null) return "error";
-  // Some gateways omit choices on the trailing usage-only frame. Permit only numeric counters there.
-  if (streaming && result && Object.keys(result).length === 1 && result.usage) {
-    const usage = object(result.usage);
-    if (usage && "prompt_tokens" in usage && "completion_tokens" in usage &&
-        Object.entries(usage).every(([key, count]) => ["prompt_tokens", "completion_tokens", "total_tokens"].includes(key)
-          && typeof count === "number" && Number.isSafeInteger(count) && count >= 0)) return "ok";
-  }
+  if (streaming && isUsageOnlyCompletion(result)) return "ok";
   if (!Array.isArray(result?.choices) || result.detail != null) return "invalid";
   for (const item of result.choices) {
     const choice = object(item);

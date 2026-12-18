@@ -34,6 +34,7 @@ function fixture(error: Error, supported = true) {
     updateOperation: (_: string, patch: object) => { operation = { ...operation, ...patch }; },
     finish: (_: string, _resource: string, status: string) => { operation = { ...operation, status }; maintenance = false; },
     binding: () => ({ ...binding, id: "association", maintenance }),
+    reserve: () => ({ id: "association" }),
     lock: (_: string, run: () => Promise<unknown>) => run(),
   } as unknown as Parameters<typeof createKnowledgeService>[1];
   const service = createKnowledgeService({ config: binding } as unknown as KnowledgeDependencies, repo, engine);
@@ -82,6 +83,23 @@ test("a template read failure leaves the key available and an uncertain duplicat
   await expect(f.service.create(actor, input)).rejects.toMatchObject({ code: "operation_unknown", status: 503 });
   await expect(f.service.create(actor, input)).rejects.toMatchObject({ code: "operation_unknown", status: 409 });
   expect([reads, f.writes()]).toEqual([2, 1]);
+});
+
+test("a created library keeps its original receipt when the follow-up patch is rejected", async () => {
+  const conflict = new KnowledgeError(409, "conflict", "upstream_conflict");
+  const f = fixture(conflict);
+  const input = { name: "Library", requestId: crypto.randomUUID() };
+  let creates = 0;
+  const patched: string[] = [];
+  f.engine.createLibrary = async () => { creates++; return "created-library"; };
+  f.engine.patchLibrary = async id => { patched.push(id); throw conflict; };
+  for (let attempt = 0; attempt < 2; attempt++)
+    await expect(f.service.create(actor, input)).rejects.toMatchObject({
+      status: 409, code: "operation_unknown", params: { reason: "UNCONFIRMED" },
+    });
+  expect(await f.repo.operation(input.requestId)).toMatchObject({ status: "created", upstreamId: "created-library" });
+  expect(creates).toBe(1);
+  expect(patched).toEqual(["created-library", "created-library"]);
 });
 
 test("a definitive DELETE conflict releases maintenance and only explicit resubmission retries", async () => {
@@ -134,6 +152,53 @@ test("replacement cleanup dispatches once even when its receipt is lost", async 
   expect([f.status(), f.maintenance(), f.writes()]).toEqual(["deleting", true, 1]);
 });
 
+test("an unconfirmed old-document delete still requires a readable replacement", async () => {
+  const f = fixture(new KnowledgeError(503, "timeout", "upstream_unavailable"));
+  const requestId = crypto.randomUUID();
+  const document = f.engine.document;
+  const missing = new Set<string>();
+  f.engine.upload = async () => document("new");
+  f.engine.document = async id => {
+    if (missing.has(id)) throw new KnowledgeError(404, "gone", "upstream_missing");
+    return document(id);
+  };
+  await expect(f.service.documentWrite(actor, "resource", "replace", {
+    requestId, documentId: "old", file: new File(["bytes"], "new.txt"),
+  })).rejects.toMatchObject({ code: "operation_unknown" });
+  missing.add("new");
+  const review = await f.service.reviewOperation(actor, "resource", requestId);
+  await expect(f.service.resolveOperation(actor, "resource", requestId, {
+    revision: review.revision, decision: "verified", originalStamp: review.original!.stamp,
+  })).rejects.toMatchObject({ code: "knowledge_replacement_cleanup_pending" });
+  missing.add("old");
+  await f.service.reconcile();
+  expect([f.status(), f.maintenance(), f.writes()]).toEqual(["deleting", true, 1]);
+  missing.delete("new");
+  await f.service.reconcile();
+  expect([f.status(), f.maintenance(), f.writes()]).toEqual(["complete", false, 1]);
+});
+
+test("a rejected manual replacement cleanup does not authorize automatic replay of an earlier unknown delete", async () => {
+  const f = fixture(new KnowledgeError(503, "timeout", "upstream_unavailable"));
+  const requestId = crypto.randomUUID();
+  f.engine.upload = async () => f.engine.document("new");
+  await expect(f.service.documentWrite(actor, "resource", "replace", {
+    requestId, documentId: "old", file: new File(["bytes"], "new.txt"),
+  })).rejects.toMatchObject({ code: "operation_unknown" });
+  await expect(f.service.resolveOperation(actor, "resource", requestId, { revision: 2, decision: "abandon" }))
+    .rejects.toMatchObject({ code: "knowledge_replacement_cleanup_pending" });
+  expect(f.writes()).toBe(1);
+  let retries = 0;
+  f.engine.deleteDocument = async () => { retries++; throw new KnowledgeError(409, "conflict", "upstream_conflict"); };
+  const review = await f.service.reviewOperation(actor, "resource", requestId);
+  await expect(f.service.resolveOperation(actor, "resource", requestId, {
+    revision: review.revision, decision: "verified", originalStamp: review.original!.stamp,
+  }))
+    .rejects.toMatchObject({ code: "operation_unknown" });
+  await f.service.reconcile();
+  expect([f.status(), f.maintenance(), retries]).toEqual(["deleting", true, 1]);
+});
+
 test("concurrent retries of a legacy rejected creation dispatch only once", async () => {
   const f = fixture(new KnowledgeError(503, "timeout", "upstream_unavailable"));
   const input = { name: "Library", requestId: crypto.randomUUID(), templateId: "template" };
@@ -157,6 +222,8 @@ test("abandonment probes a replacement after a lost cleanup receipt without dele
     .rejects.toMatchObject({ code: "operation_unknown" });
   await f.service.reconcile();
   expect(f.status()).toBe("abandoning");
+  await expect(f.service.resolveOperation(actor, "resource", requestId, { revision: 2, decision: "verified" }))
+    .rejects.toMatchObject({ code: "knowledge_replacement_cleanup_pending" });
   expect(deleted).toEqual(["new"]);
 });
 
