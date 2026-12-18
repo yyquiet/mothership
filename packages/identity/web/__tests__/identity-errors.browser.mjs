@@ -19,7 +19,7 @@ const pending = { id: "pending", role: "member", organizationId: "org", organiza
   createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString() };
 const writes = [];
 const dist = process.env.IDENTITY_WEB_DIST ?? "app/web/dist";
-let trace, signedIn = true;
+let trace, signedIn = true, loginUnavailable = false;
 function reply(data, code, status = code ? 409 : 200, params) {
   const requestId = crypto.randomUUID();
   if (code) trace = requestId;
@@ -34,6 +34,10 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     case "/api/console-extensions/appearance": return reply(null);
     case "/api/me": return signedIn ? reply(actor) : reply(null, "UNAUTHENTICATED", 401);
     case "/api/auth/sign-in/email":
+      if (loginUnavailable) {
+        trace = crypto.randomUUID();
+        return Response.json({ code: "INTERNAL_ERROR", error: "private-marker" }, { status: 500, headers: { "X-Request-Id": trace } });
+      }
       return Response.json({ code: "ACCOUNT_SESSION_LIMIT", error: "private-marker", params: { limit: 7 } }, { status: 409 });
     case "/api/console-extensions/directory-status": return reply({ hasDirectory: true });
     case "/api/enterprise-directories":
@@ -168,11 +172,24 @@ try {
   assert.equal(await evaluate("document.querySelector('input[type=password]').value"), "fixture-password");
   assert.equal(await evaluate("document.body.innerText.includes('private-marker')"), false);
   await fits();
+
+  loginUnavailable = true;
+  await browser("click", ".login-submit");
+  await see("服务内部错误");
+  await checkTrace();
+  const loginTrace = trace;
+  await browser("set", "viewport", "1440", "900");
+  await change("en-US");
+  await see("Internal server error");
+  await see(loginTrace);
+  assert.equal(await evaluate("document.querySelector('input[type=password]').value"), "fixture-password");
+  assert.equal(await evaluate("document.body.innerText.includes('private-marker')"), false);
+  await fits();
   assert.deepEqual(writes, ["/api/invitations/preview", "/api/invitations/preview", "/api/invitations/accept",
     "/api/invitations/preview", "/api/invitations/accept",
     "/api/organizations/org/invitations/pending", "/api/invitations/pending",
-    "/api/enterprise-directories/dir/snapshot", "/api/auth/sign-in/email"]);
-  console.log("Identity errors passed for invitations, both revoke dialogs, directory import and login capacity.");
+    "/api/enterprise-directories/dir/snapshot", "/api/auth/sign-in/email", "/api/auth/sign-in/email"]);
+  console.log("Identity errors passed for invitations, both revoke dialogs, directory import, login capacity and login trace.");
 } catch (error) {
   console.error((await browser("snapshot")).slice(-1300), writes);
   throw error;

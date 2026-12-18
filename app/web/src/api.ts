@@ -6,6 +6,7 @@ export { ApiError };
 export type RequestApi = BrowserApi;
 
 const pathnameOf = (path: string) => new URL(path, "https://console.invalid").pathname;
+const nativeRequestId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const changesAccount = (path: string, method: string) => method !== "GET" && (path.startsWith("/api/account-sessions/") ||
   ["/api/auth/sign-in/email", "/api/auth/sign-out", "/api/auth/change-password"].includes(path));
 
@@ -20,9 +21,14 @@ async function checkAuth(response: Response) {
   // their native payloads and must not be able to signal a console account change.
   const path = pathnameOf(response.url);
   const login = path === "/api/auth/sign-in/email";
+  const sessionMutation = login || path === "/api/auth/change-password" || path === "/api/auth/sign-out";
   const sameOrigin = typeof location === "undefined" || (!!response.url && new URL(response.url).origin === location.origin);
   if (sameOrigin && !response.redirected && typeof body?.error === "string" && !("message" in body)) {
-    if (login || path === "/api/auth/change-password" || path === "/api/auth/sign-out") {
+    if (status === 500 && code === "INTERNAL_ERROR" && (sessionMutation || path === "/api/auth/get-session")) {
+      const trace = response.headers.get("X-Request-Id");
+      throw new ApiError(status, "", code, trace && nativeRequestId.test(trace) ? trace : undefined);
+    }
+    if (sessionMutation) {
       if (status === 409 && code === "ACCOUNT_CHANGED") throw new ApiError(status, "", code);
       if (status === 401 && code === "UNAUTHENTICATED") throw new ApiError(status, "", code);
     }

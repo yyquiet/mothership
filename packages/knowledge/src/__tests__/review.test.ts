@@ -49,6 +49,10 @@ async function fixture() {
       row.title = input.title; row.metadata = { content: input.content, version: Number((row.metadata as { version: number }).version) + 1, updated_at: "2026-11-30T02:00:00Z" }; row.updated_at = "2026-11-30T02:00:00Z"; writes++;
       return failUpdate ? Response.json({ success: false }, { status: 500 }) : Response.json({ success: true, data: row });
     }
+    if (path === "/api/v1/knowledge/batch") {
+      const rows = uri.searchParams.getAll("ids").map(id => documents.get(id));
+      return Response.json({ success: true, data: rows.filter(row => row?.knowledge_base_id === uri.searchParams.get("kb_id")) });
+    }
     if (path.startsWith("/api/v1/knowledge/")) {
       const id = path.split("/").at(-1)!, row = documents.get(id);
       if (request.method === "DELETE") { documents.delete(id); return Response.json({ success: true, data: { task_id: "cleanup" } }); }

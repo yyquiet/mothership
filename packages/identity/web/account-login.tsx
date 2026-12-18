@@ -1,7 +1,7 @@
-import { errorMessage, translatedText, useT } from "@mothership/ui/i18n";
+import { translatedText, useT } from "@mothership/ui/i18n";
 import { Alert, Form, Input } from "antd";
 import { useMutation } from "@tanstack/react-query";
-import { WorkDrawer } from "@mothership/ui";
+import { FailureText, WorkDrawer } from "@mothership/ui";
 
 /** Adds an authenticated device account without signing out the existing browser identities. */
 export function AccountLoginDrawer({ api, onClose, onSignedIn }: {
@@ -25,8 +25,9 @@ export function AccountLoginDrawer({ api, onClose, onSignedIn }: {
       <Form.Item name="password" label={t("identity.password")} rules={[{ required: true, message: translatedText("identity.enterYourPassword") }]}>
         <Input.Password autoComplete="current-password" placeholder={t("identity.enterYourPassword")}/>
       </Form.Item>
-      {signIn.error && <Alert type="error" role="alert" title={t("identity.signInFailed")} description={"status" in signIn.error && signIn.error.status === 401 && !("code" in signIn.error && signIn.error.code === "UNAUTHENTICATED")
-        ? t("identity.incorrectEmailOrPasswordCheckAnd") : errorMessage(signIn.error)}/>}
+      {signIn.error && <Alert type="error" role="alert" title={t("identity.signInFailed")} description={<FailureText failure={signIn.error}
+        summary={"status" in signIn.error && signIn.error.status === 401 && !("code" in signIn.error && signIn.error.code === "UNAUTHENTICATED")
+          ? t("identity.incorrectEmailOrPasswordCheckAnd") : undefined}/>}/>}
     </Form>
   </WorkDrawer>;
 }

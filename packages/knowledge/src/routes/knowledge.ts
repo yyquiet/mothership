@@ -22,7 +22,7 @@ const schemas = {
   text: z.strictObject(textInput), url: z.strictObject({ requestId, url: z.url().max(2048).refine(value => ["http:", "https:"].includes(new URL(value).protocol)) }),
   textUpdate: z.strictObject({ ...textInput, stamp: z.string().min(1).max(4096) }),
   resolve: z.strictObject({ revision, decision: z.enum(["verified", "abandon"]), upstreamId: nativeId.optional(),
-    originalStamp: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
+    originalStamp: z.string().regex(/^[a-f0-9]{64}$/).optional(), deleteTasksSettled: z.literal(true).optional() }),
   search: z.strictObject({ query: z.string().trim().min(1).max(2000) }),
 };
 /** Parses untrusted JSON without echoing uploaded content, credentials or schema diagnostics. */

@@ -5,6 +5,7 @@ import { createSystemPublications, PublicationError, requirePublicationPermissio
 import type { OrganizationIds, SystemResourceEntry, SystemPublication } from "@mothership/publications/contracts";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { KnowledgeBinding, KnowledgeDocument, KnowledgeEntry, KnowledgeOperationReview, KnowledgeServiceStatus, KnowledgeSource } from "../../contracts";
+import type { KnowledgeOperationMarker } from "../../db/schema";
 import { KnowledgeError, type KnowledgeDependencies, type KnowledgeEngine } from "../types";
 import type { createKnowledgeRepository, KnowledgeOperation } from "../repositories/knowledge";
 import { createKnowledgeReader } from "./reads";
@@ -17,11 +18,17 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 const unknown = (status = 409) => new KnowledgeError(status, "Operation outcome is unknown; inspect the native service before continuing", "operation_unknown", { reason: "UNCONFIRMED" });
 // A missing response after dispatch is not a rejection. Keep the first attempt's HTTP status.
 const rejectedWrite = (error: unknown) => error instanceof KnowledgeError &&
-  (error.code === "upstream_conflict" || error.code === "upstream_missing" || error.code === "knowledge_source_id_invalid");
+  (error.code === "upstream_conflict" || error.code === "upstream_missing" || error.code === "knowledge_source_id_invalid" || error.code === "knowledge_delete_permission_denied");
 const unknownWrite = (error: unknown) => unknown(error instanceof KnowledgeError ? error.status : 503);
 const pending = () => new KnowledgeError(409, "Operation is still processing; refresh to check its actual state", "operation_pending");
 const cleanupPending = () => new KnowledgeError(409, "Verify the outcome of the outstanding deletion before continuing", "knowledge_replacement_cleanup_pending");
+const confirmDeletion = () => new KnowledgeError(409, "Confirm that the document has been deleted in WeKnora, then submit verification", "knowledge_delete_confirmation_required");
+const legacyCleanupPending = () => new KnowledgeError(409, "Confirm that delete tasks for both documents have settled in WeKnora", "knowledge_legacy_replacement_unconfirmed");
+const replacementUnreadable = () => new KnowledgeError(409, "Replacement document is not safely readable", "knowledge_replacement_unreadable");
 const absent = (error: unknown) => error instanceof KnowledgeError && error.code === "upstream_missing";
+// Older code could change the delete direction after it had recorded a new document ID.
+const needsDeleteHistoryReview = (operation: KnowledgeOperation) => operation.kind === "replace" && operation.marker?.deleteTarget === undefined &&
+  (!!operation.upstreamId || !["started", "unknown"].includes(operation.status));
 const documentReceipt = (operation: KnowledgeOperation, document: KnowledgeDocument) =>
   operation.kind === "replace" && ["uploaded", "deleting", "abandoning"].includes(operation.status) ? { ...document, processing: true } : document;
 
@@ -141,23 +148,26 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
   };
   const probeDocument = async (libraryId: string, documentId: string) => {
     try { return await ensureDocument(libraryId, documentId); }
-    catch (error) { if (absent(error)) return null; throw error; }
+    catch (error) {
+      // WeKnora's single-document route also returns 404 on some lookup failures.
+      if (!absent(error)) throw error;
+      const confirmed = await configured().findDocumentInLibrary(libraryId, documentId);
+      // Batch metadata confirms presence, while normal reads still require the single-document route.
+      return confirmed && { ...confirmed, readable: false };
+    }
   };
   // Persist intent before dispatch. A crash or missing receipt leaves a probe-only operation.
-  const dispatchDelete = async (operation: KnowledgeOperation, target: string, status: "deleting" | "abandoning", retry = false) => {
-    await repo.updateOperation(operation.id, { status });
+  const dispatchDelete = async (operation: KnowledgeOperation, marker: KnowledgeOperationMarker, target: string, deleteTarget: "original" | "replacement") => {
+    if (marker.deleteTarget !== null) throw cleanupPending();
+    await repo.updateOperation(operation.id, { status: deleteTarget === "original" ? "deleting" : "abandoning", marker: { ...marker, deleteTarget } });
     try { await configured().deleteDocument(target); }
     catch (error) {
-      // A rejected retry cannot settle an earlier DELETE whose receipt was lost.
-      if (!retry && rejectedWrite(error)) {
+      if (rejectedWrite(error)) {
         if (operation.kind === "delete") await finish(operation, "rejected");
-        // A rejected first abandonment leaves both documents intact. Keep maintenance
-        // and require a new decision: "uploaded" would let reconciliation delete the original.
-        if (operation.kind === "replace" && status === "abandoning")
-          await repo.updateOperation(operation.id, { status: "unknown" });
-        if (operation.kind === "replace" && status === "deleting") {
-          await repo.updateOperation(operation.id, { status: "uploaded" });
-          return false;
+        else {
+          // After a rejected abandonment wait for a new decision before touching the original.
+          await repo.updateOperation(operation.id, { status: deleteTarget === "original" ? "uploaded" : "unknown", marker });
+          if (deleteTarget === "original") return false;
         }
         throw error;
       }
@@ -167,7 +177,7 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     return true;
   };
   /** Only native identities and observed generations prove a task's progress; uncertain creates are never replayed. */
-  const reconcileOperation = async (operation: KnowledgeOperation, alreadyLocked = false, retryReplacementCleanup = false): Promise<void> => {
+  const reconcileOperation = async (operation: KnowledgeOperation, alreadyLocked = false): Promise<void> => {
     if (!operation.resourceId || !engine) return;
     const observed = await repo.binding(operation.resourceId); if (!observed || observed.instanceId !== deps.config?.instanceId) return;
     const run = async () => {
@@ -179,13 +189,18 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
         if (!current.marker && !row.maintenance && current.status === "started") await repo.updateOperation(current.id, { status: "rejected" });
         return;
       }
+      const marker = current.marker!;
+      if (needsDeleteHistoryReview(current)) return;
+      if (current.status === "started" && current.kind === "delete" && marker.deleteTarget == null) {
+        // Both versions persist the delete status before calling WeKnora.
+        await finish(current, "rejected");
+        return;
+      }
       const probe = (id: string) => probeDocument(row.knowledgeBaseId, id);
       if (current.status === "started") { await repo.updateOperation(current.id, { status: "unknown" }); current = { ...current, status: "unknown" }; }
-      if (current.status === "abandoning") {
-        if (!current.upstreamId) return;
-        if (current.kind === "replace" && current.targetId && !(await probe(current.targetId))?.readable) return;
-        const created = await probe(current.upstreamId);
-        if (!created) await finish(current, "abandoned");
+      if (marker.deleteTarget === "replacement") {
+        if (current.kind !== "replace" || !current.upstreamId || !current.targetId || current.upstreamId === current.targetId) return;
+        if (!await probe(current.upstreamId) && (await ensureDocument(row.knowledgeBaseId, current.targetId)).readable) await finish(current, "abandoned");
         return;
       }
       if (current.status === "unknown" && ["retry", "text-update"].includes(current.kind)) {
@@ -201,19 +216,23 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
         const replacement = await probe(current.upstreamId);
         if (!replacement || replacement.view.status === "failed") {
           const original = await probe(current.targetId);
-          if (original?.readable && current.status !== "deleting") await finish(current, "failed");
+          if (original?.readable && marker.deleteTarget === null && current.status !== "deleting") await finish(current, "failed");
           return;
         }
         if (!replacement.readable) return;
         const original = await probe(current.targetId);
-        if (!original) { await finish(current, "complete"); return; }
-        // A verified upload can start cleanup. Previously dispatched deletes require explicit recovery.
-        const canStart = current.status === "uploaded";
-        if (!canStart && !(retryReplacementCleanup && current.status === "deleting")) return;
-        if (original.view.status === "deleting") { await repo.updateOperation(current.id, { status: "deleting" }); return; }
-        if (current.marker?.beforeStamp !== undefined && original.stamp !== current.marker.beforeStamp) return;
-        if (!await dispatchDelete(current, current.targetId, "deleting", !canStart)) return;
-        if (!await probe(current.targetId)) await finish(current, "complete");
+        if (original) {
+          // Only a verified upload with no outstanding DELETE can start cleanup.
+          if (current.status !== "uploaded" || marker.deleteTarget !== null) return;
+          if (original.view.status === "deleting") {
+            await repo.updateOperation(current.id, { status: "deleting", marker: { ...marker, deleteTarget: "original" } });
+            return;
+          }
+          if (marker.beforeStamp !== undefined && original.stamp !== marker.beforeStamp) return;
+          if (!(await ensureDocument(row.knowledgeBaseId, current.upstreamId)).readable) return;
+          if (!await dispatchDelete(current, marker, current.targetId, "original") || await probe(current.targetId)) return;
+        }
+        if ((await ensureDocument(row.knowledgeBaseId, current.upstreamId)).readable) await finish(current, "complete");
         return;
       }
       const target = current.targetId ?? current.upstreamId;
@@ -241,27 +260,48 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     const review = { operation: presentOperation(operation), revision: state.entry.revision };
     if (!["replace", "delete"].includes(operation.kind) || !operation.targetId || !matchesMarker(operation, state.row)) return review;
     const original = await probeDocument(state.value.knowledgeBaseId, operation.targetId);
-    return { ...review, original: original ? { title: original.view.title, updatedAt: original.view.updatedAt, stamp: hash(original.stamp) } : null };
+    return { ...review, ...(needsDeleteHistoryReview(operation) ? { deleteHistoryUnconfirmed: true } : {}),
+      original: original ? { title: original.view.title, updatedAt: original.view.updatedAt, stamp: hash(original.stamp) } : null };
   };
   /** Manual recovery checks the current association, exact task generation and native terminal state before changing access. */
   const resolveOperation = (actor: Actor, id: string, operationId: string, input: {
-    revision: number; decision: "verified" | "abandon"; upstreamId?: string; originalStamp?: string;
+    revision: number; decision: "verified" | "abandon"; upstreamId?: string; originalStamp?: string; deleteTasksSettled?: true;
   }) => withBinding(actor, id, async state => {
     requirePublicationPermission(actor, "knowledge.write");
     await get(actor, id, input.revision);
     const operation = await operationFor(id, operationId);
     if (!["started", "unknown", "uploaded", "waiting", "deleting", "abandoning"].includes(operation.status)) throw new KnowledgeError(409, "Operation is already terminal; refresh its current generation", "knowledge_operation_finished");
     if (!matchesMarker(operation, state.row) || operation.marker!.resourceRevision > state.entry.revision) throw new KnowledgeError(409, "Operation association or generation changed", "operation_identity_changed", { reason: "ASSOCIATION" });
-    if (operation.kind === "replace" && (operation.status === "deleting" && input.decision === "abandon" ||
-        operation.status === "abandoning" && input.decision === "verified"))
-      throw cleanupPending();
-    const probe = (nativeId: string) => probeDocument(state.value.knowledgeBaseId, nativeId);
-    const terminal = (document: Awaited<ReturnType<typeof probe>>) => {
-      if (document && !["ready", "failed"].includes(document.view.status)) throw new KnowledgeError(409, "Native document is still processing; inspect it before resolving", "operation_processing");
-    };
+    const marker = operation.marker!;
+    const libraryId = state.value.knowledgeBaseId;
+    const probe = (nativeId: string) => probeDocument(libraryId, nativeId);
     const isCreate = ["file", "text", "url", "replace"].includes(operation.kind);
     const nativeId = operation.upstreamId ?? input.upstreamId;
     if (operation.upstreamId && input.upstreamId && input.upstreamId !== operation.upstreamId) throw new KnowledgeError(409, "Operation target changed", "operation_identity_changed", { reason: "TARGET" });
+    if (needsDeleteHistoryReview(operation)) {
+      if (!input.deleteTasksSettled) throw legacyCleanupPending();
+      if (!operation.targetId || !operation.upstreamId || operation.targetId === operation.upstreamId)
+        throw new KnowledgeError(409, "Operation target is missing or invalid", "operation_identity_changed", { reason: "TARGET" });
+      const keepOriginal = input.decision === "abandon";
+      const survivor = keepOriginal ? operation.targetId : operation.upstreamId;
+      const removed = keepOriginal ? operation.upstreamId : operation.targetId;
+      if (await probe(removed)) throw confirmDeletion();
+      if (!(await ensureDocument(libraryId, survivor)).readable) throw legacyCleanupPending();
+      await store.recordExternalChange(actor, id, input.revision);
+      await finish(operation, keepOriginal ? "abandoned" : "complete");
+      return presentOperation((await repo.operation(operation.id))!);
+    }
+    if (operation.kind === "delete") {
+      if (!operation.targetId) throw new KnowledgeError(409, "Operation target is missing", "operation_identity_changed", { reason: "TARGET" });
+      if (input.decision !== "verified") throw confirmDeletion();
+    }
+    const abandoning = operation.status === "abandoning" || marker.deleteTarget === "replacement";
+    const deletingOriginal = operation.kind === "replace" && (operation.status === "deleting" || marker.deleteTarget === "original");
+    if (deletingOriginal && input.decision === "abandon" || abandoning && input.decision === "verified")
+      throw cleanupPending();
+    const terminal = (document: Awaited<ReturnType<typeof probe>>) => {
+      if (document && !["ready", "failed"].includes(document.view.status)) throw new KnowledgeError(409, "Native document is still processing; inspect it before resolving", "operation_processing");
+    };
     if (input.decision === "abandon" && ["file", "text", "url"].includes(operation.kind)) {
       // New imports cannot invalidate an old document. Stop platform tracking while retaining every possible native result.
       if (nativeId) await probe(nativeId);
@@ -274,37 +314,52 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     if (isCreate) {
       if (!nativeId || nativeId === operation.targetId) throw new KnowledgeError(409, "Identify the actual created document; uncertain writes cannot be replayed", "operation_unknown", { reason: "IDENTIFY_CREATED" });
       if (!operation.upstreamId && (!created || created.ingestOperationId !== operation.id)) throw new KnowledgeError(409, "Created document does not prove this operation's identity", "operation_identity_changed", { reason: "CREATION_PROOF" });
+      if (created && abandoning) throw confirmDeletion();
       terminal(created);
     }
     // The first DELETE may still take effect. Only a readable replacement can satisfy recovery.
-    if (operation.kind === "replace" && operation.status === "deleting" && !created?.readable) throw cleanupPending();
+    if (deletingOriginal && !created?.readable) throw cleanupPending();
     const original = operation.targetId ? await probe(operation.targetId) : null;
+    // WeKnora binds queued DELETE to the library and document ID. The worker has
+    // no expected version, so recovery after dispatch only confirms absence.
+    if (original && (operation.kind === "delete" || deletingOriginal)) throw confirmDeletion();
     terminal(original);
     if (input.decision === "abandon" && operation.kind === "replace" && !original?.readable) throw new KnowledgeError(409, "Original document is not safely readable; the replacement cannot be abandoned", "knowledge_replacement_required");
     if (operation.kind === "replace" && (!created || created.view.status === "failed") && !original?.readable) throw new KnowledgeError(409, "Original document is not safely readable; keep the maintenance barrier", "knowledge_original_unreadable");
+    if (operation.kind === "replace" && input.decision === "verified" && created?.view.status === "ready" && !created.readable)
+      throw replacementUnreadable();
     if (["retry", "text-update"].includes(operation.kind) && !original) throw new KnowledgeError(409, "Original document no longer exists; recovery cannot verify its generation", "knowledge_original_missing");
     if (input.decision === "verified" && ["retry", "text-update"].includes(operation.kind)) {
       const stamp = operation.kind === "text-update" ? (await configured().text(operation.targetId!)).stamp : original!.stamp;
       if (!operation.marker?.beforeStamp || stamp === operation.marker.beforeStamp) throw new KnowledgeError(409, "Native source is unchanged; abandon the unexecuted operation instead", "knowledge_source_unchanged");
     }
     const verifiedReplacement = input.decision === "verified" && operation.kind === "replace" && created?.readable;
-    const verifiedDelete = input.decision === "verified" && operation.kind === "delete";
-    if ((verifiedReplacement || verifiedDelete) && original && input.originalStamp !== hash(original.stamp))
+    if (verifiedReplacement && original && input.originalStamp !== hash(original.stamp))
       throw new KnowledgeError(409, "Native source changed; compare the current fields before saving", "source_conflict");
     const reserved = await store.recordExternalChange(actor, id, input.revision);
-    await repo.updateOperation(operation.id, { ...(nativeId && isCreate ? { upstreamId: nativeId } : {}),
-      marker: { ...operation.marker!, resourceRevision: reserved.revision, ...(verifiedReplacement && original ? { beforeStamp: original.stamp } : {}) } });
-    if (input.decision === "abandon" && isCreate && created && created.view.status === "ready") {
+    const updatedMarker = { ...marker, resourceRevision: reserved.revision,
+      // With no saved replacement ID, the legacy code could not have dispatched either delete.
+      ...(operation.kind === "replace" && marker.deleteTarget === undefined ? { deleteTarget: null } : {}),
+      ...(verifiedReplacement && original ? { beforeStamp: original.stamp } : {}) };
+    const abandoningReadyReplacement = !abandoning && input.decision === "abandon" && isCreate && created?.view.status === "ready";
+    await repo.updateOperation(operation.id, {
+      ...(nativeId && isCreate ? { upstreamId: nativeId } : {}),
+      // Pause automatic replacement completion before re-checking the original document.
+      ...(abandoningReadyReplacement ? { status: "unknown" } : {}),
+      marker: updatedMarker,
+    });
+    if (abandoning) {
+      await reconcileOperation(operation, true);
+    } else if (abandoningReadyReplacement) {
       await repo.maintenance(id, true);
-      await dispatchDelete(operation, nativeId!, "abandoning", operation.status === "abandoning");
+      if (!(await ensureDocument(libraryId, operation.targetId!)).readable)
+        throw new KnowledgeError(409, "Original document is not safely readable; the replacement cannot be abandoned", "knowledge_replacement_required");
+      await dispatchDelete(operation, updatedMarker, nativeId!, "replacement");
       await reconcileOperation(operation, true);
     } else if (verifiedReplacement) {
-      const retryCleanup = operation.status === "deleting";
       await repo.maintenance(id, true);
-      await repo.updateOperation(operation.id, { status: retryCleanup ? "deleting" : "uploaded" });
-      await reconcileOperation(operation, true, retryCleanup);
-    } else if (verifiedDelete && original) {
-      await repo.maintenance(id, true); await dispatchDelete(operation, operation.targetId!, "deleting", true); await reconcileOperation(operation, true);
+      if (!deletingOriginal) await repo.updateOperation(operation.id, { status: "uploaded" });
+      await reconcileOperation(operation, true);
     } else await finish(operation, input.decision === "verified" ? "resolved" : "abandoned");
     return presentOperation((await repo.operation(operation.id))!);
   });
@@ -463,22 +518,24 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       const fileHash = input.file ? createHash("sha256").update(new Uint8Array(await input.file.arrayBuffer())).digest("hex") : undefined;
       const claim = await start(actor, input.requestId, kind, { ...input, file: undefined, fileHash, name: input.file?.name }, { resourceId: id, targetId: input.documentId });
       const operation = claim.operation;
-      let fresh = claim.fresh;
-      if (!fresh && operation.status === "rejected") { await repo.updateOperation(operation.id, { status: "started" }); fresh = true; }
-      if (!fresh) {
+      if (!claim.fresh) {
         if (["started", "unknown", "uploaded", "waiting", "deleting", "abandoning"].includes(operation.status)) await reconcileOperation(operation, true);
         const current = (await repo.operation(operation.id))!;
-        if (current.status === "unknown") throw unknown();
-        if (current.kind === "delete") {
-          if (current.status === "abandoned") throw new KnowledgeError(409, "Operation already finished", "knowledge_operation_finished");
-          return { id: input.documentId!, processing: current.status !== "complete" && current.status !== "resolved" };
+        if (current.status === "rejected") await repo.updateOperation(operation.id, { status: "started", marker: null });
+        else {
+          if (current.status === "unknown") throw unknown();
+          if (current.kind === "delete") {
+            if (current.status === "abandoned") throw new KnowledgeError(409, "Operation already finished", "knowledge_operation_finished");
+            return { id: input.documentId!, processing: current.status !== "complete" && current.status !== "resolved" };
+          }
+          if (current.upstreamId) return documentReceipt(current, (await ensureDocument(state.value.knowledgeBaseId, current.upstreamId)).view);
+          throw current.status === "started" ? pending() : unknown();
         }
-        if (current.upstreamId) return documentReceipt(current, (await ensureDocument(state.value.knowledgeBaseId, current.upstreamId)).view);
-        throw current.status === "started" ? pending() : unknown();
       }
       const mutating = ["retry", "text-update", "replace", "delete"].includes(kind);
-      if (state.row.maintenance) { await repo.updateOperation(operation.id, { status: "rejected" }); throw new KnowledgeError(409, "Knowledge base is under maintenance", "maintenance", { reason: "LIBRARY" }); }
+      if (state.row.maintenance && (await repo.binding(id))?.maintenance !== false) { await repo.updateOperation(operation.id, { status: "rejected" }); throw new KnowledgeError(409, "Knowledge base is under maintenance", "maintenance", { reason: "LIBRARY" }); }
       let beforeStamp: string | undefined;
+      let marker: KnowledgeOperationMarker;
       try {
         if (input.documentId) beforeStamp = (await ensureDocument(state.value.knowledgeBaseId, input.documentId)).stamp;
         if (kind === "text-update") {
@@ -489,14 +546,16 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
           beforeStamp = draft.stamp;
         }
         const reserved = await store.recordExternalChange(actor, id, state.entry.revision);
-        await repo.updateOperation(operation.id, { marker: { bindingId: state.row.id, instanceId: state.value.instanceId, knowledgeBaseId: state.value.knowledgeBaseId, resourceRevision: reserved.revision, beforeStamp } });
+        marker = { bindingId: state.row.id, instanceId: state.value.instanceId, knowledgeBaseId: state.value.knowledgeBaseId, resourceRevision: reserved.revision, beforeStamp,
+          ...(kind === "replace" || kind === "delete" ? { deleteTarget: null } : {}) };
+        await repo.updateOperation(operation.id, { marker });
       }
       catch (error) { await repo.updateOperation(operation.id, { status: "rejected" }); throw error; }
       if (mutating) await repo.maintenance(id, true);
       try {
         const native = configured();
         if (kind === "delete") {
-          await dispatchDelete(operation, input.documentId!, "deleting");
+          await dispatchDelete(operation, marker, input.documentId!, "original");
           await reconcileOperation(operation, true);
           return { id: input.documentId!, processing: (await repo.operation(operation.id))?.status !== "complete" };
         }

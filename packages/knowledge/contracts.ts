@@ -74,6 +74,7 @@ export type KnowledgeOperation = {
 export type KnowledgeOperationReview = {
   operation: KnowledgeOperation;
   revision: number;
+  deleteHistoryUnconfirmed?: true;
   original?: { title: string; stamp: string; updatedAt?: string } | null;
 };
 

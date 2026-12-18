@@ -1,6 +1,6 @@
-import { errorMessage, translatedText, useT } from "@mothership/ui/i18n";
+import { translatedText, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Form, Input } from "antd";
-import { Brand, BrandMark, LanguageSwitcher, useBrand } from "@mothership/ui";
+import { Brand, BrandMark, FailureText, LanguageSwitcher, useBrand } from "@mothership/ui";
 import { useMutation } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import "./login.css";
@@ -46,7 +46,7 @@ export function LoginPage({ api, onSignedIn, accountOptions, busy = false }: {
   const errorDescription = failure && "status" in failure && failure.status === 401
     ? t("identity.incorrectEmailOrPasswordCheckAnd")
     : failure && "status" in failure && failure.status === 429
-      ? t("identity.tooManySignInAttemptsTry") : errorMessage(failure);
+      ? t("identity.tooManySignInAttemptsTry") : undefined;
   return <main className="login-page">
       <section className="login-story" aria-label={t("identity.enterpriseAgentPlatform", { name: brand.name })}>
         {brand.loginBackground && <img className="login-background" src={brand.loginBackground} alt=""/>}
@@ -77,7 +77,8 @@ export function LoginPage({ api, onSignedIn, accountOptions, busy = false }: {
             <Form.Item name="password" label={t("identity.password")} rules={[{ required: true, message: translatedText("identity.enterYourPassword") }]}>
               <Input.Password autoComplete="current-password" placeholder={t("identity.enterYourPassword3")}/>
             </Form.Item>
-            {failure && <Alert className="login-error" role="alert" type="error" showIcon title={t("identity.signInFailed")} description={errorDescription}/>}
+            {failure && <Alert className="login-error" role="alert" type="error" showIcon title={t("identity.signInFailed")}
+              description={<FailureText failure={failure} summary={errorDescription}/>}/>}
             <Button className="login-submit" type="primary" htmlType="submit" loading={signIn.isPending} block aria-busy={signIn.isPending}>
               <span>{signIn.isPending ? t("identity.signingIn") : t("identity.signInToWorkspace")}</span>
               {!signIn.isPending && <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>}

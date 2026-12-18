@@ -6,20 +6,41 @@ import { createAccountQueryClient } from "../account-query-client";
 
 const initial = currentLanguage();
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(input) {
-  const { status, body, type = "application/json" } = await input.json();
-  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": type } });
+  const { status, body, type = "application/json", trace, redirect } = await input.json();
+  const url = new URL(input.url);
+  if (redirect && !url.searchParams.has("redirected")) {
+    url.searchParams.set("redirected", "1");
+    return Response.redirect(url, 307);
+  }
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": type, ...(trace ? { "X-Request-Id": trace } : {}) } });
 } });
 afterAll(() => server.stop(true));
 afterEach(() => selectLanguage(initial));
 
-async function reject(status: number, body: object, path = "sign-in/email", type?: string) {
-  const error = await request(new URL("/api/auth/" + path, server.url).href, "POST", { status, body, type }).catch(error => error);
+async function reject(status: number, body: object, path = "sign-in/email", type?: string, trace?: string, redirect = false) {
+  const error = await request(new URL("/api/auth/" + path, server.url).href, "POST", { status, body, type, trace, redirect }).catch(error => error);
   if (!(error instanceof ApiError)) throw new Error("Expected the authentication API to reject with ApiError");
   expect(error.status).toBe(status);
   expect(error.message).not.toContain("private-marker");
   expect(JSON.stringify(error)).not.toContain("private-marker");
   return error;
 }
+
+test("platform authentication failures keep the matching response trace without exposing native diagnostics", async () => {
+  const trace = crypto.randomUUID();
+  const body = { error: "private-marker", code: "INTERNAL_ERROR", requestId: "private-marker" };
+  for (const path of ["sign-in/email", "change-password", "sign-out", "get-session"]) {
+    const error = await reject(500, body, path, undefined, trace);
+    expect(error).toMatchObject({ code: "INTERNAL_ERROR", requestId: trace, message: "" });
+  }
+  for (const error of [
+    await reject(500, body, "sign-in/email", undefined, "private-marker"),
+    await reject(500, body, "sign-in/email", undefined, trace, true),
+    await reject(500, { ...body, message: "private-marker" }, "sign-in/email", undefined, trace),
+    await reject(500, { error: "server_error", code: "INTERNAL_ERROR" }, "oauth2/token", undefined, trace),
+    await reject(409, body, "sign-in/email", undefined, trace),
+  ]) expect(error.requestId).toBeUndefined();
+});
 
 test("native sign-in prechecks project only a positive limit and translate without replaying credentials", async () => {
   for (const limit of [5, 12]) {

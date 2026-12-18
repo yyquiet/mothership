@@ -31,6 +31,8 @@ export function createWeKnoraEngine(config: WeKnoraConfig): KnowledgeEngine {
     const headers = new Headers(options.headers); headers.set("X-API-Key", config.key); headers.set("Accept", "application/json");
     try { response = await fetch(new URL(path, config.baseURL), { ...options, headers, redirect: "error", signal: AbortSignal.timeout(30_000) }); }
     catch { throw unavailable(); }
+    if (options.method === "DELETE" && [401, 403].includes(response.status))
+      throw new KnowledgeError(403, "WeKnora denied document deletion", "knowledge_delete_permission_denied");
     if (response.status === 404) throw new KnowledgeError(404, "Native resource not found", "upstream_missing", { reason: "RESOURCE" });
     if (!response.ok) throw new KnowledgeError(response.status === 409 ? 409 : 503, response.status === 409 ? "Native resource conflicts with existing content" : "Knowledge engine unavailable", response.status === 409 ? "upstream_conflict" : "upstream_unavailable");
     const length = Number(response.headers.get("Content-Length"));
@@ -51,6 +53,11 @@ export function createWeKnoraEngine(config: WeKnoraConfig): KnowledgeEngine {
       ...(!value.type || value.type === "document" ? {} : { unsupportedReason: "Only document libraries are supported" }),
       configuration: { ...(value.embedding_model_id ? { embeddingModelId: value.embedding_model_id } : {}), ...(value.chunking_config ? { chunkSize: value.chunking_config.chunk_size, chunkOverlap: value.chunking_config.chunk_overlap ?? value.chunking_config.overlap } : {}),
         ...(value.vlm_config ? { ocrEnabled: value.vlm_config.enabled } : {}), ...(value.question_generation_config ? { questionGenerationEnabled: value.question_generation_config.enabled } : {}) }, documents: null };
+  };
+  const getLibrary = async (id: string) => {
+    const value = library((await request(`/api/v1/knowledge-bases/${pathId(id)}`)).data);
+    if (value.id !== id) throw invalid();
+    return value;
   };
   const document = (data: unknown): EngineDocument => {
     const parsed = documentSchema.safeParse(data); if (!parsed.success) throw invalid(); const row = parsed.data; own(row.tenant_id);
@@ -80,7 +87,7 @@ export function createWeKnoraEngine(config: WeKnoraConfig): KnowledgeEngine {
       }
       throw invalid();
     },
-    async library(id) { const value = library((await request(`/api/v1/knowledge-bases/${pathId(id)}`)).data); if (value.id !== id) throw invalid(); return value; },
+    library: getLibrary,
     async createLibrary(input) { const created = library((await request("/api/v1/knowledge-bases", json("POST", { ...input, type: "document" }))).data); if (!created.supported) throw invalid(); return created.id; },
     async patchLibrary(id, patch) { await request(`/api/v1/knowledge-bases/${pathId(id)}`, json("PATCH", patch)); },
     async duplicate(id) { const result = await request(`/api/v1/knowledge-bases/${pathId(id)}/duplicate`, json("POST"));
@@ -113,6 +120,19 @@ export function createWeKnoraEngine(config: WeKnoraConfig): KnowledgeEngine {
       return { items: items.slice((page - 1) * pageSize, end), total: groups.reduce((sum, group) => sum + group.total, 0), page, pageSize };
     },
     async document(id) { const row = document((await request(`/api/v1/knowledge/${pathId(id)}`)).data); if (row.view.id !== id) throw invalid(); return row; },
+    async findDocumentInLibrary(libraryId, documentId) {
+      // The scoped batch route propagates lookup errors and includes deleting rows.
+      const { data } = await request(`/api/v1/knowledge/batch?ids=${pathId(documentId)}&kb_id=${pathId(libraryId)}`);
+      if (!Array.isArray(data) || data.length > 1) throw invalid();
+      if (!data.length) {
+        // An empty result carries no tenant ID. Verify the bound library's workspace.
+        await getLibrary(libraryId);
+        return null;
+      }
+      const row = document(data[0]);
+      if (row.view.id !== documentId || row.libraryId !== libraryId) throw invalid();
+      return row;
+    },
     async text(id) {
       const raw = documentSchema.safeParse((await request(`/api/v1/knowledge/${pathId(id)}`)).data); if (!raw.success || raw.data.id !== id) throw invalid();
       const current = document(raw.data);

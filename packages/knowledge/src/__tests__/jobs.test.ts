@@ -17,6 +17,8 @@ async function fixture() {
   await client!`insert into users (id,name,email,email_verified,active,created_at,updated_at) values (${actor.userId},'Knowledge jobs',${actor.userId + '@example.test'},true,true,now(),now())`;
   const document = (id: string, status = "completed") => ({ id, knowledge_base_id: "library", tenant_id: 7, type: "file", title: id, file_name: id + ".txt", parse_status: status, enable_status: "enabled", updated_at: "2026-11-30T00:00:00Z" });
   const documents = new Map([ ["old", document("old")], ["second", document("second")] ]);
+  const singleReadNotFound = new Set<string>();
+  let batchFailureStatus: number | undefined;
   let uploads = 0, deletes = 0, creates = 0, failDeleteStatus: number | undefined, rejectUpload = false, uploadStatus = "processing";
   let beforeCreate: (() => Promise<void>) | undefined;
   let beforePatch: (() => Promise<void>) | undefined;
@@ -49,6 +51,11 @@ async function fixture() {
       const rows = [...documents.values()].filter(row => !uri.searchParams.get("parse_status") || row.parse_status === uri.searchParams.get("parse_status"));
       return Response.json({ success: true, data: rows, total: rows.length });
     }
+    if (path === "/api/v1/knowledge/batch") {
+      if (batchFailureStatus) return Response.json({ success: false }, { status: batchFailureStatus });
+      const rows = uri.searchParams.getAll("ids").map(id => documents.get(id));
+      return Response.json({ success: true, data: rows.filter(row => row?.knowledge_base_id === uri.searchParams.get("kb_id")) });
+    }
     if (path.startsWith("/api/v1/knowledge/")) {
       const id = path.split("/").at(-1)!, row = documents.get(id);
       if (request.method === "DELETE") {
@@ -61,17 +68,18 @@ async function fixture() {
         if (row) row.parse_status = "deleting";
         return Response.json({ success: true, data: { task_id: "native-task" } });
       }
-      return row ? Response.json({ success: true, data: row }) : Response.json({ success: false }, { status: 404 });
+      return row && !singleReadNotFound.has(id) ? Response.json({ success: true, data: row }) : Response.json({ success: false }, { status: 404 });
     }
     return Response.json({ success: false }, { status: 404 });
   } }); servers.push(server);
   const deps = { db: db!, identity: { activePlatformPermission: async () => true, activeMember: async () => actor, requireOrg: async () => ({}), actor: async () => actor }, access: async () => null,
     config: { baseURL: new URL(server.url), frontendURL: new URL("https://native.example"), key: "secret", workspaceId: "7", instanceId } } as unknown as KnowledgeDependencies;
   const module = createKnowledgeModule(deps), entry = await module.service.associate(actor, { knowledgeBaseId: "library", requestId: crypto.randomUUID() });
-  return { actor, module, entry, documents, deps, uploads: () => uploads, deletes: () => deletes,
+  return { actor, module, entry, documents, deps, singleReadNotFound, uploads: () => uploads, deletes: () => deletes,
     creates: () => creates, onCreate: (action: () => Promise<void>) => { beforeCreate = action; },
     patchedNames, onPatch: (action: () => Promise<void>) => { beforePatch = action; },
     completeUploads: () => { uploadStatus = "completed"; },
+    failBatchReads: (status?: number) => { batchFailureStatus = status; },
     failNextDelete: (status = 500) => { failDeleteStatus = status; }, rejectNextUpload: () => { rejectUpload = true; } };
 }
 test.skipIf(!db)("a live creation owns its request while an interrupted claim becomes unconfirmed without posting again", async () => {
@@ -253,7 +261,7 @@ test.skipIf(!db)("a definite native upload conflict preserves the original and c
   expect(f.deletes()).toBe(0);
 });
 
-test.skipIf(!db)("manual DELETE requires the reviewed native version even when the platform revision is unchanged", async () => {
+test.skipIf(!db)("manual DELETE verification waits for native absence even when the reviewed version matches", async () => {
   const f = await fixture(), requestId = crypto.randomUUID();
   f.failNextDelete();
   await expect(f.module.service.documentWrite(f.actor, f.entry.id, "delete", { requestId, documentId: "old" })).rejects.toThrow();
@@ -269,11 +277,154 @@ test.skipIf(!db)("manual DELETE requires the reviewed native version even when t
   f.documents.get("old")!.updated_at = "2026-12-01T00:00:00Z";
   const stale = await resolve(before.revision, before.original.stamp);
   expect(stale.status).toBe(409);
-  expect(await stale.json()).toMatchObject({ code: "source_conflict" });
+  expect(await stale.json()).toMatchObject({ code: "knowledge_delete_confirmation_required" });
   expect(f.deletes()).toBe(1);
   expect((await f.module.service.entry(f.actor, f.entry.id)).maintenance).toBe(true);
   const after = await review();
   expect(after.revision).toBe(before.revision);
-  expect((await resolve(after.revision, after.original.stamp)).status).toBe(200);
+  const stillPresent = await resolve(after.revision, after.original.stamp);
+  expect(stillPresent.status).toBe(409);
+  expect(await stillPresent.json()).toMatchObject({ code: "knowledge_delete_confirmation_required" });
+  expect(f.deletes()).toBe(1);
+  f.documents.delete("old");
+  const confirmed = await resolve(after.revision);
+  expect(confirmed.status).toBe(200);
+  expect(await confirmed.json()).toMatchObject({ status: "resolved" });
+  expect(f.deletes()).toBe(1);
+  expect((await f.module.service.entry(f.actor, f.entry.id)).maintenance).toBe(false);
+});
+
+test.skipIf(!db).each(["delete", "replace", "abandon"] as const)("%s recovery keeps maintenance when single-document lookup incorrectly returns 404", async kind => {
+  const f = await fixture(), { actor, entry, module } = f;
+  const requestId = crypto.randomUUID(), target = kind === "abandon" ? "new" : "old";
+  const operation = async () => (await module.service.operations(actor, entry.id)).items.find(item => item.id === requestId);
+  const currentEntry = () => module.service.entry(actor, entry.id);
+  if (kind === "delete") {
+    f.failNextDelete();
+    await expect(module.service.documentWrite(actor, entry.id, "delete", { requestId, documentId: "old" }))
+      .rejects.toMatchObject({ code: "operation_unknown" });
+  } else {
+    await module.service.documentWrite(actor, entry.id, "replace", { requestId, documentId: "old", file: new File(["new"], "new.txt") });
+    f.documents.get("new")!.parse_status = "completed";
+    if (kind === "abandon") {
+      await module.service.resolveOperation(actor, entry.id, requestId, { revision: (await currentEntry()).revision, decision: "abandon" });
+    } else await module.reconcile();
+  }
+  const pendingStatus = kind === "delete" ? "unknown" : kind === "replace" ? "deleting" : "abandoning";
+  expect((await operation())?.status).toBe(pendingStatus);
+  expect(f.deletes()).toBe(1);
+
+  f.singleReadNotFound.add(target);
+  const review = await module.service.reviewOperation(actor, entry.id, requestId);
+  expect(review.original).toMatchObject({ title: "old" });
+  const verify = () => module.service.resolveOperation(actor, entry.id, requestId, {
+    revision: review.revision, decision: kind === "abandon" ? "abandon" : "verified",
+  });
+  await expect(verify()).rejects.toMatchObject({ status: 409, code: "knowledge_delete_confirmation_required" });
+  await module.reconcile();
+  expect((await operation())?.status).toBe(pendingStatus);
+
+  f.failBatchReads(500);
+  await expect(verify()).rejects.toMatchObject({ status: 503, code: "upstream_unavailable" });
+  await module.reconcile();
+  expect((await operation())?.status).toBe(pendingStatus);
+  expect((await currentEntry()).maintenance).toBe(true);
+  expect(f.deletes()).toBe(1);
+
+  f.failBatchReads();
+  f.documents.delete(target);
+  if (kind === "replace") await module.reconcile();
+  else await verify();
+  expect((await operation())?.status).toBe(kind === "delete" ? "resolved" : kind === "replace" ? "complete" : "abandoned");
+  expect((await currentEntry()).maintenance).toBe(false);
+  expect(f.deletes()).toBe(1);
+});
+
+test.skipIf(!db)("a legacy replacement with a queued new-document delete cannot dispatch cleanup of the original", async () => {
+  const f = await fixture(), { actor, entry, module } = f;
+  const requestId = crypto.randomUUID();
+  await module.service.documentWrite(actor, entry.id, "replace", { requestId, documentId: "old", file: new File(["new"], "new.txt") });
+  // Older versions could persist uploaded after already queuing a delete of the new document.
+  await client!`update knowledge_operations set marker = marker - 'deleteTarget' where id = ${requestId}`;
+  f.documents.get("new")!.parse_status = "completed";
+  const restarted = createKnowledgeModule(f.deps);
+  const review = await restarted.service.reviewOperation(actor, entry.id, requestId);
+  expect(review).toMatchObject({ deleteHistoryUnconfirmed: true, operation: { status: "uploaded" } });
+  await restarted.reconcile();
+  await expect(restarted.service.resolveOperation(actor, entry.id, requestId, { revision: review.revision, decision: "verified" }))
+    .rejects.toMatchObject({ code: "knowledge_legacy_replacement_unconfirmed" });
+  await expect(restarted.service.resolveOperation(actor, entry.id, requestId, { revision: review.revision, decision: "abandon", deleteTasksSettled: true }))
+    .rejects.toMatchObject({ code: "knowledge_delete_confirmation_required" });
+  expect(f.deletes()).toBe(0);
+  expect((await restarted.service.entry(actor, entry.id)).maintenance).toBe(true);
+
+  f.documents.delete("new");
+  await restarted.reconcile();
+  expect((await restarted.service.entry(actor, entry.id)).maintenance).toBe(true);
+  const path = `http://localhost/api/knowledge/${entry.id}/operations/${requestId}/resolve`;
+  const resolved = await restarted.plugin.handle(new Request(path, { method: "POST",
+    headers: { Origin: "http://localhost", "Content-Type": "application/json" },
+    body: JSON.stringify({ revision: review.revision, decision: "abandon", deleteTasksSettled: true }) }));
+  expect(resolved.status).toBe(200);
+  expect(await resolved.json()).toMatchObject({ status: "abandoned" });
+  expect(f.documents.has("old")).toBe(true);
+  expect(f.deletes()).toBe(0);
+  expect((await restarted.service.entry(actor, entry.id)).maintenance).toBe(false);
+});
+
+test.skipIf(!db).each(["replace", "abandon"] as const)("%s cleanup requires the retained document to be normally readable", async decision => {
+  const f = await fixture(), { actor, entry, module } = f;
+  const requestId = crypto.randomUUID(), keep = decision === "replace" ? "new" : "old", remove = decision === "replace" ? "old" : "new";
+  const write = { requestId, documentId: "old", file: new File(["new"], "new.txt") };
+  await module.service.documentWrite(actor, entry.id, "replace", write);
+  f.documents.get("new")!.parse_status = "completed";
+  const review = await module.service.reviewOperation(actor, entry.id, requestId);
+  const resolve = () => module.service.resolveOperation(actor, entry.id, requestId, {
+    revision: review.revision, decision: decision === "replace" ? "verified" : "abandon", originalStamp: review.original?.stamp,
+  });
+  f.singleReadNotFound.add(keep);
+  if (decision === "replace") await module.reconcile();
+  await expect(resolve()).rejects.toMatchObject({ code: decision === "replace" ? "knowledge_replacement_unreadable" : "knowledge_replacement_required" });
+  expect(f.deletes()).toBe(0);
+
+  f.singleReadNotFound.delete(keep);
+  await resolve();
+  expect(f.deletes()).toBe(1);
+  f.documents.delete(remove);
+  f.singleReadNotFound.add(keep);
+  await module.reconcile();
+  expect((await module.service.entry(actor, entry.id)).maintenance).toBe(true);
+  f.singleReadNotFound.delete(keep);
+  await module.reconcile();
+  expect((await module.service.entry(actor, entry.id)).maintenance).toBe(false);
+  expect(f.deletes()).toBe(1);
+});
+
+test.skipIf(!db)("a native permission rejection allows the same ordinary delete after access is restored", async () => {
+  const f = await fixture(), { actor, entry, module } = f;
+  const input = { requestId: crypto.randomUUID(), documentId: "old" };
+  f.failNextDelete(403);
+  await expect(module.service.documentWrite(actor, entry.id, "delete", input))
+    .rejects.toMatchObject({ status: 403, code: "knowledge_delete_permission_denied" });
+  expect((await module.service.operations(actor, entry.id)).items.find(item => item.id === input.requestId)?.status).toBe("rejected");
+  expect((await module.service.entry(actor, entry.id)).maintenance).toBe(false);
+  expect(await module.service.documentWrite(actor, entry.id, "delete", input)).toMatchObject({ id: "old", processing: true });
   expect(f.deletes()).toBe(2);
+});
+
+test.skipIf(!db)("an interrupted ordinary delete can dispatch once after a crash before recording its delete intent", async () => {
+  const f = await fixture(), { actor, entry, module } = f;
+  const input = { requestId: crypto.randomUUID(), documentId: "old" };
+  const revision = (await module.service.store.recordExternalChange(actor, entry.id, entry.revision)).revision;
+  const [row] = await client!`update knowledge_bindings set maintenance = true where resource_id = ${entry.id} returning id`;
+  const marker = JSON.stringify({ bindingId: row!.id, instanceId: f.deps.config!.instanceId, knowledgeBaseId: "library", resourceRevision: revision });
+  const fingerprint = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+  await client!`insert into knowledge_operations (id, actor_id, fingerprint, kind, resource_id, target_id, marker)
+    values (${input.requestId}, ${actor.userId}, ${fingerprint}, 'delete', ${entry.id}, ${input.documentId}, ${marker}::jsonb)`;
+  const restarted = createKnowledgeModule(f.deps);
+  expect(await restarted.service.documentWrite(actor, entry.id, "delete", input)).toMatchObject({ id: "old", processing: true });
+  await restarted.reconcile();
+  expect(f.deletes()).toBe(1);
+  const [receipt] = await client!`select status, marker from knowledge_operations where id = ${input.requestId}`;
+  expect(receipt).toMatchObject({ status: "deleting", marker: { deleteTarget: "original" } });
 });
