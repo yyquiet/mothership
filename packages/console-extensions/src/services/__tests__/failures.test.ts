@@ -45,8 +45,7 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
     expect(marker).toBeGreaterThan(0);
     old.write('"legacy"', marker);
     const rejected = await upload(origin, new File([old], "fixture.zip"));
-    expect(rejected).toMatchObject({ status: 422, code: "EXTENSION_CONTRACT_INVALID",
-      details: { location: "manifest.json.server", params: { location: "manifest.json.server" } } });
+    expect(rejected).toMatchObject({ status: 422, code: "EXTENSION_SDK_WORKER_INCOMPATIBLE" });
     const stored = activationFailure(inspectError(old), "EXTENSION_ARCHIVE_READ_FAILED");
     expect(publicLoadFailure(stored.message, stored.code)).toEqual({
       failure: rejected.message, failureCode: "EXTENSION_SDK_WORKER_INCOMPATIBLE",
@@ -75,13 +74,13 @@ function inspectError(bytes: Uint8Array) {
   throw Error("Expected invalid manifest");
 }
 
-test("旧文本和未知码不反查原因，过期码与敏感数据不进入列表", () => {
-  for (const code of [null, "UNKNOWN", "EXTENSION_SAFE_MODE"]) {
+test("旧文本保留安全原文，错误码按自身白名单校验且与中文文案解耦", () => {
+  for (const code of [null, "UNKNOWN"]) {
     expect(publicLoadFailure("归档读取失败", code)).toEqual({ failure: "归档读取失败", failureCode: null });
   }
+  expect(publicLoadFailure("已调整后的展示文案", "EXTENSION_ARCHIVE_READ_FAILED"))
+    .toEqual({ failure: "扩展加载失败，请检查扩展包和配置", failureCode: "EXTENSION_ARCHIVE_READ_FAILED" });
   expect(publicLoadFailure(null, "EXTENSION_SAFE_MODE")).toEqual({ failure: null, failureCode: null });
-  expect(publicLoadFailure("缺少扩展点 future", "EXTENSION_SDK_VERSION_INCOMPATIBLE"))
-    .toEqual({ failure: "缺少扩展点 future", failureCode: null });
   for (const text of ["private-key", "SDK /private-key", "导航分组冲突 /private-key，请调整扩展版本"]) {
     expect(publicLoadFailure(text, null).failure).not.toContain("private");
   }

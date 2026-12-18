@@ -59,7 +59,7 @@ test("non-paged receipts do not replace operation IDs or accept mismatched trace
   await expect(readApiReceipt(Response.json({ ...result, pagination: {} }))).rejects.toBeInstanceOf(ApiProtocolError);
 });
 
-test("extension locations are scoped, bounded and mirrored only after validation", () => {
+test("extension locations are scoped, bounded and projected only under details.params", () => {
   const code = "EXTENSION_CONTRACT_INVALID";
   const project = (location: string) => apiResult("POST", "/api/console-extensions/packages", {
     code, error: "Invalid contract", location: "private/raw", params: { location, secret: "private" },
@@ -68,11 +68,12 @@ test("extension locations are scoped, bounded and mirrored only after validation
   expect(projectErrorParams(code, { location: "input" + ".x".repeat(17) })).toBeUndefined();
   expect(projectErrorParams(code, { location: deepest + ".x" })).toBeUndefined();
   for (const location of ["input.items.3.name", "output.answer", "contracts.json", deepest]) {
-    expect(project(location)).toMatchObject({ error: { details: { location, params: { location } } } });
-    expect(JSON.stringify(project(location))).not.toContain("private");
+    const body = project(location);
+    expect(body).toMatchObject({ error: { details: { params: { location } } } });
+    expect((body as { error: { details?: { location?: unknown } } }).error.details?.location).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain("private");
   }
-  for (const location of ["manifest.json.server", "capabilities.models"])
-    expect(projectErrorParams(code, { location })).toEqual({ location });
+  expect(projectErrorParams(code, { location: "capabilities.models" })).toEqual({ location: "capabilities.models" });
   expect(projectErrorParams(code, { location: "capabilities.models.private" })).toEqual({ location: "capabilities" });
   expect(projectErrorParams(code, { location: "manifest.json.config.private" })).toEqual({ location: "manifest.json" });
   for (const path of ["input.a/private", "output." + "a".repeat(65), "input..private", "private", "config.user/private"])

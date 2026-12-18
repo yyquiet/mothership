@@ -67,7 +67,7 @@ test("开流前保留接口错误和请求编号，开流后隐藏异常数据�
   } finally { selectLanguage(previous); }
 });
 
-test("extension failure locations follow the current language and accept safe legacy locations", () => {
+test("extension failure locations follow the current language via details.params.location only", () => {
   const previous = currentLanguage();
   try {
     const code = "EXTENSION_CONTRACT_INVALID";
@@ -79,8 +79,8 @@ test("extension failure locations follow the current language and accept safe le
       const current = failureMessage({ code, details: { params: { location } } });
       expect(current).toContain(location);
       expect(current).toContain(summary);
-      expect(failureMessage({ code, details: { location } })).toBe(current);
-      expect(failureMessage({ code, details: { location: "private/raw" } })).toBe(summary);
+      expect(failureMessage({ code, details: { location } })).toBe(summary);
+      expect(failureMessage({ code, details: { params: { location: "private/raw" } } })).toBe(summary);
       expect(failureMessage({ code: "EXTENSION_CONFIG_INVALID", details: { params: { location: "config.size" } } })).toContain("config.size");
     }
   } finally { selectLanguage(previous); }

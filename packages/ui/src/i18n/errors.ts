@@ -79,9 +79,7 @@ export function failureMessage(error: PublicFailure): string {
   if (Object.hasOwn(parameterFields, error.code) && !params) return message;
   const summary = translations.t(key, params ? interpolation(params) : {});
   if (error.code === "EXTENSION_CONTRACT_INVALID" || error.code === "EXTENSION_CONFIG_INVALID") {
-    const location = params?.location ?? projectErrorParams(error.code, details)?.location;
-    if (location === "manifest.json.server") return translate("errors.EXTENSION_SDK_WORKER_INCOMPATIBLE");
-    if (location) return translate("errors.detail", { summary, detail: location });
+    if (params?.location) return translate("errors.detail", { summary, detail: params.location });
   }
   // Older responses can carry actionable detail without a structured subtype.
   if (["NO_ELIGIBLE_NODE", "OPERATION_UNKNOWN", "OPERATION_IDENTITY_CHANGED", "MAINTENANCE", "UPSTREAM_MISSING", "INVALID_CUSTOM_TAG"].includes(error.code)

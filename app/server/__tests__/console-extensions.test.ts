@@ -205,7 +205,7 @@ test.skipIf(!url)("历史格式 2 不能选用同步服务端包，旧授权可�
   await fixture.db.insert(artifact).values({ key, version: manifest.version, digest, manifest });
   const result = await fixture.host.call(`${base}/${key}/selection`, "PUT", { revision: 1, digest });
   expect(result.status).toBe(422);
-  expect(result.error).toMatchObject({ code: "EXTENSION_CONTRACT_INVALID", details: { location: "manifest.json.server", params: { location: "manifest.json.server" } } });
+  expect(result.error).toMatchObject({ code: "EXTENSION_SDK_WORKER_INCOMPATIBLE" });
   expect(await modelInstallations(fixture.db, [row.id])).toMatchObject([{ id: row.id, installed: false, active: false }]);
   expect((await fixture.host.call(base)).data.items[0].desired).toBeNull();
 });
@@ -377,9 +377,9 @@ test.skipIf(!url)("配置隔离、修订、密钥脱敏、混合生效和非法�
   expect(saved.data.values).toEqual({ size: 4, region: "b", flags: ["x"], defaults: ["y"], data: { nested: { value: 1 } } });
   expect(saved.data.pending).toEqual(["region"]);
   expect(saved.text).not.toContain("opaque");
-  expect((await fixture.host.call(configBase + "/operations/invalid", "GET", undefined, first)).error).toMatchObject({
-    code: "EXTENSION_CONTRACT_INVALID", details: { location: "output.answer", params: { location: "output.answer" } },
-  });
+  const invalidOutput = (await fixture.host.call(configBase + "/operations/invalid", "GET", undefined, first)).error;
+  expect(invalidOutput).toMatchObject({ code: "EXTENSION_CONTRACT_INVALID", details: { params: { location: "output.answer" } } });
+  expect(invalidOutput.details.location).toBeUndefined();
   expect((await fixture.host.call(configBase + "/operations/read", "GET", undefined, first)).data).toEqual({ region: "a", size: 4 });
   await fixture.host.close();
   fixture.host = await boot();

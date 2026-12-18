@@ -92,12 +92,12 @@ test.skipIf(!url)("fresh installs omit the retired organization publication tabl
   }
 });
 
-test.skipIf(!url)("0009 preserves legacy descriptions, supports dual writes and allows old clients to write again", async () => {
+test.skipIf(!url)("upgrading from 0007_scheduler through 0008 and 0009 creates scoped config and preserves legacy descriptions", async () => {
   const admin = openDatabase(url!);
-  const previous = await mkdtemp(join(tmpdir(), "mothership-before-error-codes-"));
+  const previous = await mkdtemp(join(tmpdir(), "mothership-from-0007-"));
   try {
     const journal = await Bun.file(join(migrationsFolder, "meta/_journal.json")).json();
-    journal.entries = journal.entries.filter((entry: { idx: number }) => entry.idx < 9);
+    journal.entries = journal.entries.filter((entry: { idx: number }) => entry.idx <= 7);
     await mkdir(join(previous, "meta"));
     await writeFile(join(previous, "meta/_journal.json"), JSON.stringify(journal));
     for (const { tag } of journal.entries) await copyFile(join(migrationsFolder, tag + ".sql"), join(previous, tag + ".sql"));
@@ -111,6 +111,10 @@ test.skipIf(!url)("0009 preserves legacy descriptions, supports dual writes and 
     const snapshot = async () => (await db.execute(sql`select failure, failure_code, reason, reason_code
       from console_extension cross join scheduler_run where console_extension.key = 'old'`))[0];
     expect(await snapshot()).toEqual({ failure: "归档读取失败", failure_code: null, reason: "任务执行失败，请检查配置与授权", reason_code: null });
+    expect((await db.execute(sql`select count(*)::int as count from pg_constraint
+      where conrelid = 'console_extension_config'::regclass and contype in ('p','u','f')`))[0]?.count).toBe(3);
+    await db.execute(sql`insert into console_extension_config (installation_id, scope, owner_id, revision, sealed)
+      select id, 'user', 'owner', 1, 'fixture' from console_extension where key = 'old'`);
     await db.execute(sql`update console_extension set failure_code = 'EXTENSION_ARCHIVE_READ_FAILED'`);
     await db.execute(sql`update scheduler_run set reason_code = 'SCHEDULER_FAILED'`);
     await migrate(db, { migrationsFolder });

@@ -124,8 +124,6 @@ export function loadError(status: number, code: LoadCode) {
 
 /** Keep only SDK reasons explicitly registered by the host. Never forward a manifest value as the reason. */
 export function packageError(error: unknown) {
-  if (error instanceof ContractError && error.code === "SDK_WORKER_INCOMPATIBLE")
-    return new ExtensionError(422, loadMessages.EXTENSION_SDK_WORKER_INCOMPATIBLE, "EXTENSION_CONTRACT_INVALID", { location: "manifest.json.server" });
   if (error instanceof ContractError && error.code === "SDK_MANIFEST_INVALID")
     return new ExtensionError(422, loadMessages.EXTENSION_CONTRACT_INVALID, "EXTENSION_CONTRACT_INVALID", { location: error.location });
   if (error instanceof SdkError) {
@@ -144,17 +142,13 @@ export function loadFailure(code: LoadCode, message: string = loadMessages[code]
 }
 
 export function activationFailure(error: unknown, fallback: LoadCode): LoadFailure {
-  // 激活记录没有 params 列。保留可恢复原因，同时维持上传及版本选择接口的既有契约码。
-  if (error instanceof ExtensionError && error.code === "EXTENSION_CONTRACT_INVALID" &&
-      error.params && "location" in error.params && error.params.location === "manifest.json.server")
-    return loadFailure("EXTENSION_SDK_WORKER_INCOMPATIBLE");
   if (error instanceof ExtensionError && Object.hasOwn(loadMessages, error.code))
     return loadFailure(error.code as LoadCode, safePackageMessage(error.message, error.code)
       ? error.message : undefined);
   return loadFailure(fallback);
 }
 
-// Old hosts can overwrite the message without updating the code. Validate the pair, never infer a missing code.
+// Allowlist SDK package descriptions that contain safe identifiers only. Never infer a missing code from text.
 const sdkDescriptions = {
   EXTENSION_SDK_VERSION_INCOMPATIBLE: /^SDK [\d.v~^<>=*| xX-]{1,128} 与当前 \d+\.\d+\.\d+ 不兼容$/u,
   EXTENSION_SDK_POINT_MISSING: /^缺少扩展点 [A-Za-z][A-Za-z0-9.-]{0,63}$/u,
@@ -176,10 +170,8 @@ export function publicLoadFailure(failure: string | null, code: string | null) {
   if (!failure) return { failure: null, failureCode: null };
   const group = /^导航分组冲突 [a-z][a-z0-9-]{0,63}，请调整扩展版本$/u.test(failure);
   const sdk = safePackageMessage(failure);
-  const known = code && Object.hasOwn(loadMessages, code) && (
-    loadMessages[code as LoadCode] === failure || (code === "EXTENSION_GROUP_CONFLICT" && group) ||
-    (sdk && safePackageMessage(failure, code))
-  );
+  // 错误码只按自身白名单校验，不与中文文案耦合；2b2da1d 无错误码的旧记录保留安全原文。
+  const known = !!code && Object.hasOwn(loadMessages, code);
   return {
     failure: legacyMessages.has(failure) || group || sdk ? failure : "扩展加载失败，请检查扩展包和配置",
     failureCode: known ? code : null,

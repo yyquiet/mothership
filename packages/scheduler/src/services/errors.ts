@@ -34,10 +34,10 @@ export function outcome(reasonCode: ReasonCode) {
 
 export type RunResult = ReturnType<typeof outcome> | { status: "success"; reason: null; reasonCode: null };
 
-// 旧版写入不会清除新列。只公开该状态允许的原文，不用原文推测缺失的码。
+// 历史旧记录（2b2da1d）无 reason_code，保留安全原文；有 reason_code 时仅校验其与 status 一致，不与中文文案耦合。
 export function publicRun(row: Run): Run {
   const { status, reason, reasonCode } = row;
   const known = reasonCode && Object.hasOwn(reasons, reasonCode) ? reasons[reasonCode as ReasonCode] : undefined;
   const safe = Object.values(reasons).some(([state, text]) => status === state && reason === text);
-  return { ...row, reason: safe ? reason : null, reasonCode: known && known[0] === status && known[1] === reason ? reasonCode : null };
+  return { ...row, reason: safe ? reason : null, reasonCode: known && known[0] === status ? reasonCode : null };
 }

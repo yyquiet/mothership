@@ -10,7 +10,7 @@ export function validateSelection(candidate: Candidate, history: Candidate[], se
   const { manifest, digest } = candidate;
   // 历史版本从数据库直接选择，不经过 ZIP 预检，不能放行同步接口的开发包。
   if (manifest.entry?.server && !isDeepStrictEqual(manifest.server, workerContract))
-    throw new ExtensionError(422, "服务端契约不兼容，请按 Worker 契约重新构建", "EXTENSION_CONTRACT_INVALID", { location: "manifest.json.server" });
+    throw loadError(422, "EXTENSION_SDK_WORKER_INCOMPATIBLE");
   if (manifest.capabilities?.models && !declaresModels(manifest))
     throw new ExtensionError(422, "请声明模型用途及其 stream 开关，或移除 models", "EXTENSION_CONTRACT_INVALID", { location: "capabilities.models" });
   // 宿主尚无服务绑定。如果到启动时才失败，已确认的目标会替换可用版本。

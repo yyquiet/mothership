@@ -114,12 +114,14 @@ test("超时等待不释放槽，迟到的停止和处理器异常不能替换�
   ]);
 });
 
-test("历史不从文案补码，回退旧版后忽略过期的等待码和不可信诊断", () => {
+test("历史不从文案补码，错误码只按状态白名单校验且与文案解耦", () => {
   const record: Run = { ...run(), status: "interrupted", reason: "服务中断，未自动重试" };
   for (const reasonCode of [null, undefined, "SCHEDULER_CANCELLING", "UNKNOWN"]) {
     expect(publicRun({ ...record, reasonCode })).toMatchObject({ reason: record.reason, reasonCode: null });
   }
   expect(publicRun({ ...record, reasonCode: "SCHEDULER_INTERRUPTED" }).reasonCode).toBe("SCHEDULER_INTERRUPTED");
+  expect(publicRun({ ...record, reason: "文案已调整", reasonCode: "SCHEDULER_INTERRUPTED" }))
+    .toMatchObject({ reason: null, reasonCode: "SCHEDULER_INTERRUPTED" });
   expect(publicRun({ ...record, reason: "private-handler" }).reason).toBeNull();
   expect(publicRun({ ...record, status: "success", reasonCode: "SCHEDULER_TIMEOUT_PENDING" }))
     .toMatchObject({ reason: null, reasonCode: null });
