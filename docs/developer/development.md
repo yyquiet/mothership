@@ -65,6 +65,10 @@ Better Auth、原生知识库跳转和鉴权、模型推理、MCP、SSE、WebSoc
 
 先查 [公共码](../../packages/api/contracts.ts) 和[业务码清单](../../app/server/__tests__/error-catalog.ts)。按[错误路径与验证清单](error-coverage.md)沿着入口、服务、异常处理、存储、读取和界面核对字段。只改展示或历史记录时也要检查。错误码标识原因，权限、是否可重试、操作是否已完成由状态和业务规则判定。
 
+**语言与诊断边界**。服务端按稳定码和白名单参数表达原因，为兼容旧客户端，保留既有接口和历史记录中可安全公开的 `message` 原文。新诊断使用安全英文。禁止服务端按请求语言、进程区域设置或用户偏好选择错误文案。面向用户的控制台、工作台和本地启动器在客户端按码翻译。拒绝请求时区分来源无效 `INVALID_ORIGIN` 与权限不足 `PERMISSION_DENIED`，两者均保持 403。
+
+**启动和运维命令**。配置校验在 [configurationDiagnostics](../../app/server/operator-errors.ts) 登记具体原因，如 `throw new ConfigurationError("CONFIG_S3_BUCKET_INVALID")`。动态字段仅允许代码中确定的配置项名称。启动、迁移、部署、初始化、SDK 打包和启动器发布命令在标准错误输出 `[稳定码] 安全英文诊断`，保留非零退出状态和机器可读标准输出。独立命令在各自发布单元维护码表。外部异常只按可信错误码、阶段和状态归类，禁止回显参数值、凭据、SQL、堆栈或原始异常。在不同语言环境下触发同一失败，确认错误码、英文诊断和退出状态一致，并检查输出中没有敏感信息。
+
 1. 普通权限拒绝可复用 `PERMISSION_DENIED`，保留 403、归属检查和拒绝时的信息边界。同一原因的不同限制值用参数。需要不同建议时在所属包分别声明稳定码，例如同为 409 的 `INVITATION_ALREADY_ACCEPTED`、`INVITATION_REVOKED`、`INVITATION_EXPIRED`。保留已发布码的含义和历史翻译。
 2. 新码使用大写的“业务对象_失败原因”。包根公开导出码表，在 `businessReasons` 登记，包括只出现在成功响应中的失败码。规范化后必须匹配 `^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$`。同一原因跨场景共用声明。已有多义码需要细分时可用受限的 `params.reason`，如 `NO_ELIGIBLE_NODE` 的 `NODE_STORAGE`，原码继续控制分配建议。
 3. 业务层只构造可公开描述和必要参数。在[公开参数表](../../packages/api/error-params.ts)登记字段或子原因枚举，新字段同步更新 OpenAPI。路由交给统一包装器的内部值为 `{ error, code, params? }`。包装器提取允许的值写入 `error.details.params`。未知码、非法值和缺失参数不能放宽校验。保留既有安全诊断字段和 500 脱敏。不得把异常对象、凭据、请求体、内部路径、上游正文或任意翻译选项写入公开诊断。

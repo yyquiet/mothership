@@ -20,7 +20,7 @@ export const schedulerErrorCodes = [
 
 export class SchedulerError extends Error {
   constructor(readonly status: number, message: string,
-    readonly code: typeof schedulerErrorCodes[number] | "UNAUTHENTICATED" | "PERMISSION_DENIED") {
+    readonly code: typeof schedulerErrorCodes[number] | "UNAUTHENTICATED" | "PERMISSION_DENIED" | "INVALID_ORIGIN") {
     super(message);
   }
 }

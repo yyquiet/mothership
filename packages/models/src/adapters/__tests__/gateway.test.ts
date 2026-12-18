@@ -234,7 +234,7 @@ test("choice errors in any position and malformed SSE data never reach model cal
     const json = await server.client.complete({ stream: false }, "fixture", AbortSignal.timeout(2000));
     expect(await json.json()).toEqual({ error: { type: "upstream_error", code: "upstream_error", message: "上游模型调用失败。" } });
     const stream = await server.client.complete({ stream: true }, "fixture", AbortSignal.timeout(2000));
-    expect(await stream.text()).toBe(prefix + 'data: {"error":{"message":"LiteLLM completion stream failed"}}\n\n');
+    expect(await stream.text()).toBe(prefix + 'data: {"error":{"code":"upstream_error","type":"upstream_error","message":"LiteLLM completion stream failed"}}\n\n');
   }
 });
 

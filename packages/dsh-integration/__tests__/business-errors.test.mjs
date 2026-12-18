@@ -55,6 +55,7 @@ test("an unconfirmed restart keeps its trace and cannot change access or update 
   expect(updateFailureKey(failure, "restart")).toBe("restartCouldNotBeConfirmedReconnectTo");
   expect(updateFailureKey(failure, "check")).toBe("couldNotCheckForDSHUpdatesReopen");
   expect(updateFailureKey({ ...failure, status: 401 }, "restart")).toBe("workspaceAccessExpiredOpenTheWorkspaceAgain");
+  expect(updateFailureKey({ status: 503, code: "WORKBENCH_RESTART_REJECTED" }, "restart")).toBe("restartFailed");
   expect(updateFailureKey({ status: 503, code: "START_FAILED" }, "restart")).toBe("runtimeStartFailed");
 });
 

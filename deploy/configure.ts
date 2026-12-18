@@ -31,7 +31,7 @@ export async function configure(input: Record<string, string> = {}) {
   const port = (name: string) => {
     const number = Number(values[name]);
     if (!/^\d+$/.test(values[name]!) || number < 1 || number > 65535)
-      throw new ConfigurationError(`请将 ${name} 设为 1 到 65535 的整数。`, `Set ${name} to a TCP port between 1 and 65535.`);
+      throw new ConfigurationError("CONFIG_PORT_INVALID", name);
     return number;
   };
   // The public workbench port is advertised to clients and may belong to a reverse proxy.
@@ -39,20 +39,11 @@ export async function configure(input: Record<string, string> = {}) {
   const workspaceStart = port("SANDBOX_PORT_MIN"), workspaceEnd = port("SANDBOX_PORT_MAX");
   const toolStart = port("TOOL_SANDBOX_PORT_MIN"), toolEnd = port("TOOL_SANDBOX_PORT_MAX");
   if (workspaceEnd - workspaceStart < 100)
-    throw new ConfigurationError(
-      "请将 SANDBOX_PORT_MAX 设为至少比 SANDBOX_PORT_MIN 大 100。",
-      "Set SANDBOX_PORT_MAX at least 100 above SANDBOX_PORT_MIN.",
-    );
+    throw new ConfigurationError("CONFIG_SANDBOX_PORT_RANGE_INVALID");
   if (toolEnd - toolStart < 100)
-    throw new ConfigurationError(
-      "请将 TOOL_SANDBOX_PORT_MAX 设为至少比 TOOL_SANDBOX_PORT_MIN 大 100。",
-      "Set TOOL_SANDBOX_PORT_MAX at least 100 above TOOL_SANDBOX_PORT_MIN.",
-    );
+    throw new ConfigurationError("CONFIG_TOOL_PORT_RANGE_INVALID");
   if (toolStart <= workspaceEnd && workspaceStart <= toolEnd) {
-    throw new ConfigurationError(
-      "请确保 SANDBOX_PORT_MIN/MAX 和 TOOL_SANDBOX_PORT_MIN/MAX 的范围不重叠。",
-      "SANDBOX_PORT_MIN/MAX and TOOL_SANDBOX_PORT_MIN/MAX must not overlap",
-    );
+    throw new ConfigurationError("CONFIG_SANDBOX_PORT_RANGE_OVERLAP");
   }
   const publishedPorts = new Map<number, string>();
   for (const key of ["WEB_PORT", "API_PORT", "WORKBENCH_PORT", "POSTGRES_PORT", "CLUSTER_PORT", "NODE_PORT",
@@ -60,33 +51,18 @@ export async function configure(input: Record<string, string> = {}) {
     const value = port(key);
     const previous = publishedPorts.get(value);
     if (previous)
-      throw new ConfigurationError(
-        `${key} 与 ${previous} 冲突，请使用不同端口。`,
-        `${key} conflicts with ${previous}. Use distinct ports.`,
-      );
+      throw new ConfigurationError("CONFIG_PORT_CONFLICT", key, previous);
     if (value >= workspaceStart && value <= workspaceEnd)
-      throw new ConfigurationError(
-        `请将 ${key} 设在 SANDBOX_PORT_MIN/MAX 范围之外。`,
-        `${key} conflicts with SANDBOX_PORT_MIN/MAX`,
-      );
+      throw new ConfigurationError("CONFIG_SANDBOX_PORT_CONFLICT", key);
     if (value >= toolStart && value <= toolEnd)
-      throw new ConfigurationError(
-        `请将 ${key} 设在 TOOL_SANDBOX_PORT_MIN/MAX 范围之外。`,
-        `${key} conflicts with TOOL_SANDBOX_PORT_MIN/MAX`,
-      );
+      throw new ConfigurationError("CONFIG_TOOL_PORT_CONFLICT", key);
     publishedPorts.set(value, key);
   }
   for (const key of ["CLUSTER_POOL","NODE_ID","TOOL_CLUSTER_POOL","TOOL_NODE_ID"])
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(values[key]!))
-      throw new ConfigurationError(
-        `请为 ${key} 设置以字母或数字开头的有效资源标识。`,
-        `Set ${key} to a valid resource ID starting with a letter or digit.`,
-      );
+      throw new ConfigurationError("CONFIG_RESOURCE_ID_INVALID", key);
   if (values.CLUSTER_POOL === values.TOOL_CLUSTER_POOL || values.NODE_ID === values.TOOL_NODE_ID)
-    throw new ConfigurationError(
-      "请为工作台和工具配置不同的内置资源池标识和节点标识。",
-      "Workspace and tool builtin identities must be distinct",
-    );
+    throw new ConfigurationError("CONFIG_CLUSTER_ID_CONFLICT");
   const volumeDefaults = { POSTGRES_VOLUME: "mothership-postgres", LITELLM_DB_VOLUME: `${values.COMPOSE_PROJECT_NAME}-litellm-db`, CLUSTER_VOLUME: "mothership-cluster",
     DOCKER_VOLUME: "mothership-docker", OPENSANDBOX_VOLUME: "mothership-opensandbox", WORKSPACE_VOLUME: "mothership-workspace",
     TOOL_DOCKER_VOLUME: "mothership-tool-docker", TOOL_OPENSANDBOX_VOLUME: "mothership-tool-opensandbox", TOOL_WORKSPACE_VOLUME: "mothership-tool-workspace",
@@ -96,51 +72,30 @@ export async function configure(input: Record<string, string> = {}) {
     const name = values[key] || fallback;
     const previous = volumes.get(name);
     if (previous)
-      throw new ConfigurationError(
-        `${key} 与 ${previous} 冲突，请使用不同的数据卷。`,
-        `Resource data volume ${key} conflicts with ${previous}`,
-      );
+      throw new ConfigurationError("CONFIG_VOLUME_CONFLICT", key, previous);
     volumes.set(name, key);
   }
   if (values.RUSTFS_DATA_EXTERNAL_VOLUME !== "true" && values.RUSTFS_DATA_EXTERNAL_VOLUME !== "false") {
-    throw new ConfigurationError(
-      "请将 RUSTFS_DATA_EXTERNAL_VOLUME 设为 true 或 false。",
-      "Set RUSTFS_DATA_EXTERNAL_VOLUME to true or false.",
-    );
+    throw new ConfigurationError("CONFIG_RUSTFS_EXTERNAL_VOLUME_INVALID");
   }
   if (new TextEncoder().encode(values.CLUSTER_ENCRYPTION_KEY).length !== 32)
-    throw new ConfigurationError(
-      "请为 CLUSTER_ENCRYPTION_KEY 提供 32 字节的密钥。",
-      "CLUSTER_ENCRYPTION_KEY must contain exactly 32 bytes.",
-    );
+    throw new ConfigurationError("CONFIG_CLUSTER_KEY_INVALID");
   // These values are interpolated into PostgreSQL URLs and TOML, so keep them URL-safe.
   for (const key of ["POSTGRES_PASSWORD", "POSTGRES_DB", "LITELLM_DB_PASSWORD", "NODE_KEY", "TOOL_NODE_KEY"])
     if (!/^[A-Za-z0-9_-]+$/.test(values[key]!))
-      throw new ConfigurationError(
-        `${key} 只能包含字母、数字、下划线和短横线。`,
-        `${key} must contain only letters, numbers, _ and -`,
-      );
+      throw new ConfigurationError("CONFIG_UNSAFE_CHARACTERS", key);
   if (values.LITELLM_DB_PASSWORD === values.POSTGRES_PASSWORD)
-    throw new ConfigurationError(
-      "请为 LiteLLM 和应用数据库设置不同密码。",
-      "LiteLLM and application database passwords must be different",
-    );
+    throw new ConfigurationError("CONFIG_DATABASE_PASSWORD_REUSED");
   const rootCredentials = ["RUSTFS_ROOT_ACCESS_KEY", "RUSTFS_ROOT_SECRET_KEY"];
   for (const key of rootCredentials) {
     const value = values[key]!;
     if (!value || value.trim() !== value || /\p{Cc}/u.test(value))
-      throw new ConfigurationError(
-        `请设置 ${key} 并移除首尾空白和控制字符。`,
-        `Set ${key} without surrounding whitespace or control characters.`,
-      );
+      throw new ConfigurationError("CONFIG_RUSTFS_CREDENTIAL_INVALID", key);
   }
   for (const key of ["S3_ACCESS_KEY", "S3_SECRET_KEY"]) {
     const rootField = rootCredentials.find(field => values[field] === values[key]);
     if (rootField)
-      throw new ConfigurationError(
-        `${key} 不能与 ${rootField} 相同，请使用独立的应用凭据。`,
-        `${key} must differ from ${rootField}`,
-      );
+      throw new ConfigurationError("CONFIG_S3_CREDENTIAL_REUSED", key, rootField);
   }
   const consoleOrigin = values.MOTHERSHIP_URL ?? `http://localhost:${values.WEB_PORT}`;
   const resourceOrigin = values.MOTHERSHIP_RESOURCE_ORIGIN ?? `http://host.docker.internal:${values.API_PORT}`;
@@ -192,30 +147,18 @@ export async function configure(input: Record<string, string> = {}) {
   deploymentConfig(app);
   const encode = (record: Record<string, string>) => Object.entries(record).map(([key, value]) => {
     if (!/^[A-Z][A-Z0-9_]*$/.test(key) || /[\n\r\0']/.test(value))
-      throw new ConfigurationError(
-        "请使用大写字母开头的配置名，配置值不能包含单引号、换行或空字符。",
-        "Use uppercase configuration keys and single-line values without single quotes or null bytes.",
-      );
+      throw new ConfigurationError("CONFIG_ENV_VALUE_INVALID");
     return `${key}='${value}'`;
   }).join("\n") + "\n";
   await mkdir("deploy/private", { recursive: true, mode: 0o700 });
   await writeFile(resolve(process.env.STACK_ENV ?? "deploy/private/compose.env"), encode(values), { mode: 0o600 });
   await writeFile("deploy/app.env", encode(app), { mode: 0o600 });
   if (!/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}\/(?:[1-9]|[12][0-9]|3[0-2])$/.test(values.SANDBOX_BRIDGE_CIDR!))
-    throw new ConfigurationError(
-      "请使用 IPv4 CIDR 格式设置 SANDBOX_BRIDGE_CIDR。",
-      "Set SANDBOX_BRIDGE_CIDR to an IPv4 CIDR block.",
-    );
+    throw new ConfigurationError("CONFIG_SANDBOX_CIDR_INVALID");
   if (!/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}\/(?:[1-9]|[12][0-9]|3[0-2])$/.test(values.TOOL_SANDBOX_BRIDGE_CIDR!))
-    throw new ConfigurationError(
-      "请使用 IPv4 CIDR 格式设置 TOOL_SANDBOX_BRIDGE_CIDR。",
-      "Set TOOL_SANDBOX_BRIDGE_CIDR to an IPv4 CIDR block.",
-    );
+    throw new ConfigurationError("CONFIG_TOOL_CIDR_INVALID");
   if (values.DOCKER_STORAGE_DRIVER && !/^[a-z0-9_-]+$/.test(values.DOCKER_STORAGE_DRIVER))
-    throw new ConfigurationError(
-      "DOCKER_STORAGE_DRIVER 仅允许小写字母、数字、下划线和短横线。",
-      "Use lowercase letters, digits, underscores or hyphens for DOCKER_STORAGE_DRIVER.",
-    );
+    throw new ConfigurationError("CONFIG_STORAGE_DRIVER_INVALID");
   await writeFile("deploy/daemon.json", JSON.stringify({ bip: values.SANDBOX_BRIDGE_CIDR, ...(values.DOCKER_STORAGE_DRIVER ? {"storage-driver": values.DOCKER_STORAGE_DRIVER} : {}) })+"\n", { mode: 0o600 });
   await writeFile("deploy/sandbox.toml", `[server]\nhost = "0.0.0.0"\nport = 8080\napi_key = "${values.NODE_KEY}"\n\n[runtime]\ntype = "docker"\nexecd_image = "opensandbox/execd:v1.0.18"\n\n[docker]\nnetwork_mode = "mothership-sandboxes"\nhost_ip = "sandbox-node"\nport_range_min = ${values.SANDBOX_PORT_MIN}\nport_range_max = ${values.SANDBOX_PORT_MAX}\n\n[storage]\nallowed_host_paths = ["/workspace"]\n`, { mode: 0o600 });
   await writeFile("deploy/private/tool-daemon.json", JSON.stringify({ bip: values.TOOL_SANDBOX_BRIDGE_CIDR, ...(values.DOCKER_STORAGE_DRIVER ? {"storage-driver": values.DOCKER_STORAGE_DRIVER} : {}) })+"\n", { mode: 0o600 });
@@ -224,25 +167,16 @@ export async function configure(input: Record<string, string> = {}) {
 
 if (import.meta.main) await runOperatorCommand("CONFIG_READ", async stage => {
   if (process.argv.slice(2).some((argument) => argument !== "--update"))
-    throw new ConfigurationError(
-      "用法为 bun deploy/configure.ts [--update]。",
-      "Usage: bun deploy/configure.ts [--update]",
-    );
+    throw new ConfigurationError("CONFIG_ARGUMENTS_INVALID");
   const file = Bun.file(process.env.STACK_ENV ?? "deploy/private/compose.env");
   const update = process.argv.includes("--update");
   if (await file.exists() && !update)
-    throw new ConfigurationError(
-      "部署已配置。请编辑部署环境文件后运行 scripts/stack configure。",
-      "Deployment is already configured. Edit the deployment env file and run scripts/stack configure.",
-    );
+    throw new ConfigurationError("CONFIG_ALREADY_EXISTS");
   const input: Record<string, string> = update ? Object.fromEntries(
     (await file.text()).trim().split("\n").filter((line) => line && !line.startsWith("#")).map((line) => {
       const match = /^([A-Z][A-Z0-9_]*)='([^']*)'$/.exec(line);
       if (!match)
-        throw new ConfigurationError(
-          "请在部署环境文件中逐行填写 KEY='value'。",
-          "Use KEY='value' lines in the deployment env file",
-        );
+        throw new ConfigurationError("CONFIG_ENV_LINE_INVALID");
       return [match[1]!, match[2]!];
     }),
   ) : {};

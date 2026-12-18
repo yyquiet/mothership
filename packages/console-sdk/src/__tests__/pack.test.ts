@@ -83,20 +83,18 @@ test("定时任务可独立使用受控能力，拒绝多余入口、秒级计�
   }
 });
 
-test("pack CLI localizes stable errors without printing rejected manifest values", async () => {
+test("pack CLI prints stable English errors across locales without printing rejected manifest values", async () => {
   const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const cwd = await mkdtemp(join(tmpdir(), "sdk-diagnostic-"));
   try {
     await writeFile(join(cwd, "manifest.json"), JSON.stringify({ ...manifest, requires: ["secret-marker"] }));
-    for (const [lang, hint] of [["en_US.UTF-8", "extension point"], ["zh-CN", "扩展点"]]) {
+    for (const lang of ["en_US.UTF-8", "zh-CN", "C"]) {
       const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "../pack.ts")], { cwd, env: { LC_ALL: lang } });
       expect(result.exitCode).toBe(1);
-      const message = result.stderr.toString();
-      expect(message).toContain("SDK_POINT_MISSING");
-      expect(message).toContain(hint);
-      expect(message).not.toContain("secret-marker");
+      expect(result.stdout.toString()).toBe("");
+      expect(result.stderr.toString()).toBe("[SDK_POINT_MISSING] A required extension point is unavailable.\n");
     }
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });

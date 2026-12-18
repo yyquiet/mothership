@@ -1,17 +1,12 @@
 #!/bin/sh
 set -eu
-# Keep standalone scripts usable in minimal images and without a host Bun installation.
-case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
-  [Ee][Nn]|[Ee][Nn][-_.@]*) language=en ;;
-  *) language=zh ;;
-esac
 fail() {
-  if [ "$language" = en ]; then printf '%s\n' "$3" >&2; else printf '%s\n' "$2" >&2; fi
+  printf '[%s] %s\n' "$2" "$3" >&2
   exit "$1"
 }
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-test -f deploy/app.env && test -r deploy/app.env || fail 1 '请先运行 scripts/stack init 并检查 deploy/app.env 的读取权限。' 'Run scripts/stack init first and check read access to deploy/app.env.'
-command -v bun >/dev/null 2>&1 || fail 127 '找不到 Bun，请先安装并检查 PATH。' 'Install Bun and check PATH.'
+test -f deploy/app.env && test -r deploy/app.env || fail 1 DEV_ENV_UNREADABLE 'Run scripts/stack init first and check read access to deploy/app.env.'
+command -v bun >/dev/null 2>&1 || fail 127 DEV_BUN_MISSING 'Install Bun and check PATH.'
 app_env="$PWD/deploy/app.env"
 # A fresh development stack needs a complete runtime before it can allocate a verified workspace.
 if grep -q "^SANDBOX_VERIFIED_PERSISTENCE='true'" "$app_env" && [ -z "${MOTHERSHIP_DSH_RELEASE_DIR:-}" ] &&
@@ -21,8 +16,8 @@ if grep -q "^SANDBOX_VERIFIED_PERSISTENCE='true'" "$app_env" && [ -z "${MOTHERSH
     ./scripts/stack build-dsh-release "$MOTHERSHIP_DSH_RELEASE_DIR"
   fi
 fi
-bun --env-file="$app_env" run db:migrate || fail "$?" '开发环境迁移失败，请核对数据库和迁移记录。' 'Development migration failed. Check the database and migration history.'
-bun --env-file="$app_env" run admin:bootstrap || fail "$?" '管理员初始化失败，请检查账号和数据库配置。' 'Admin setup failed. Check account and database settings.'
+bun --env-file="$app_env" run db:migrate || fail "$?" DEV_MIGRATION_FAILED 'Development migration failed. Check the database and migration history.'
+bun --env-file="$app_env" run admin:bootstrap || fail "$?" DEV_ADMIN_SETUP_FAILED 'Admin setup failed. Check account and database settings.'
 (
   # Bun expands dollar references in env files, even in generated single-quoted credentials.
   while IFS= read -r line; do
@@ -41,4 +36,4 @@ api=$!
 bun --env-file="$app_env" run --cwd app dev:web &
 web=$!
 trap 'kill "$api" "$web" 2>/dev/null || true' EXIT INT TERM
-wait "$api" || fail "$?" '开发服务已异常退出，请检查启动配置和监听端口。' 'Development server exited unexpectedly. Check startup settings and ports.'
+wait "$api" || fail "$?" DEV_SERVER_EXITED 'Development server exited unexpectedly. Check startup settings and ports.'

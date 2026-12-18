@@ -14,8 +14,7 @@ function blobPath(id) {
 const read = (path) =>
   execFileSync("tar", ["-xOf", archive, path], { stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
 
-try {
-  if (!archive || !selected || !shape) throw new TypeError();
+function verifyArchive() {
   const [platform, layers] = shape.split(" ");
   // Docker's compatibility manifest names the raw configuration loaded by classic daemons.
   const entries = JSON.parse(read("manifest.json"));
@@ -48,18 +47,21 @@ try {
         JSON.stringify(entry.Layers),
     );
   }
-  console.log(configId);
-} catch (error) {
-  const { LC_ALL, LC_MESSAGES, LANG } = process.env;
-  const english = /^en(?:$|[-_.@])/i.test(LC_ALL || LC_MESSAGES || LANG || "en");
-  if (error instanceof ImageMismatch) {
-    console.error("[IMAGE_MISMATCH]", english
-      ? "Saved image differs from the verified platform image. Verify the platform and export it again."
-      : "归档与已验证的镜像不匹配。请核对目标平台后重新导出。");
+  return configId;
+}
+
+try {
+  if (!archive || !selected || !shape) {
+    console.error("[IMAGE_ARCHIVE_ARGUMENTS_MISSING] Provide the archive, image digest and platform metadata.");
+    process.exitCode = 1;
   } else {
-    console.error("[IMAGE_ARCHIVE]", english
-      ? "Cannot read the image archive. Check tar, the archive and the platform metadata."
-      : "无法读取镜像归档。请检查 tar、归档完整性和平台元数据。");
+    console.log(verifyArchive());
+  }
+} catch (error) {
+  if (error instanceof ImageMismatch) {
+    console.error("[IMAGE_MISMATCH] Saved image differs from the verified platform image. Verify the platform and export it again.");
+  } else {
+    console.error("[IMAGE_ARCHIVE_READ_FAILED] Cannot read the image archive. Check tar, the archive and the platform metadata.");
   }
   process.exitCode = 1;
 }

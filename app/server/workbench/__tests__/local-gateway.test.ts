@@ -33,7 +33,7 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
   let verifyHook = () => {};
   const controller = new AbortController();
   let allowed = true, controlTicket = true;
-  let delayBinding = false;
+  let delayBinding = false, lookupFailed = false;
   let revokeOnResponse = false;
   const cancelled = Promise.withResolvers<void>();
   const script = Buffer.alloc(12 * 1024 * 1024);
@@ -69,6 +69,7 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
       },
       catalog: {
         async bindingCurrent() {
+          if (lookupFailed) throw new Error("private-marker");
           if (delayBinding) await Bun.sleep(150);
           return allowed;
         },
@@ -158,6 +159,18 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
     const wrong = new URL(url);
     wrong.hostname = "l-" + crypto.randomUUID() + ".localhost";
     expect((await exchange(wrong)).status).toBe(401);
+    const current = (): ActiveDevice => active!;
+    current().dshState = "unknown";
+    const preparing = await exchange(url);
+    expect(preparing.status).toBe(503);
+    expect(preparing.headers.get("X-Mothership-Error-Code")).toBe("NOT_READY");
+    current().dshState = "ready";
+    lookupFailed = true;
+    const unavailable = await exchange(url);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get("X-Mothership-Error-Code")).toBe("WORKBENCH_LOOKUP_FAILED");
+    expect(await unavailable.text()).not.toContain("private-marker");
+    lookupFailed = false;
     const session = await exchange(url);
     expect(session.status).toBe(204);
     expect((await exchange(url)).status).toBe(401);
@@ -181,7 +194,6 @@ test("a local-only gateway brokers native DSH HTTP and WebSocket traffic without
     expect((await restart()).status).toBe(409);
     expect((await (await update()).json()).data).toBeNull();
     expect((await update(confirm)).status).toBe(404);
-    const current = (): ActiveDevice => active!;
     current().runtimeApi = 1;
     expect((await (await update()).json()).data).toMatchObject({ workspaceId: binding.workspaceId, instanceId: binding.originId, compatible: true });
     expect((await update(confirm, { Origin: platform.origin })).status).toBe(403);

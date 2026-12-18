@@ -10,16 +10,10 @@ import { ConfigurationError, runOperatorCommand } from "./operator-errors";
 await runOperatorCommand("SERVER_START", async stage => {
   const port = Number(process.env.PORT ?? "3000");
   if (!Number.isInteger(port) || port < 1 || port > 65535)
-    throw new ConfigurationError(
-      "请将 PORT 设为 1 到 65535 之间的整数。",
-      "Set PORT to an integer between 1 and 65535.",
-    );
+    throw new ConfigurationError("CONFIG_API_PORT_INVALID");
   const { DATABASE_URL, BETTER_AUTH_SECRET, MOTHERSHIP_URL } = process.env;
   if (!DATABASE_URL || !BETTER_AUTH_SECRET || !MOTHERSHIP_URL) {
-    throw new ConfigurationError(
-      "请设置 DATABASE_URL、BETTER_AUTH_SECRET 和 MOTHERSHIP_URL。",
-      "Set DATABASE_URL, BETTER_AUTH_SECRET and MOTHERSHIP_URL.",
-    );
+    throw new ConfigurationError("CONFIG_SERVER_INCOMPLETE");
   }
   const storage = storageConfig();
   stage("DATABASE_OPEN");

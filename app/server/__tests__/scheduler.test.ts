@@ -33,15 +33,17 @@ test.skipIf(!url)("内置调度按北京时间触发，不补跑、不重入；�
   await scheduler.start([provider]);
   await using close = { async [Symbol.asyncDispose]() { hold.resolve(); await scheduler.close(); } };
   const app = createApp(scheduler.plugin);
-  async function call(path: string, input?: unknown) {
+  async function call(path: string, input?: unknown, source = origin) {
     const response = await app.handle(new Request(origin + "/api/scheduler/" + path, { method: input ? "POST" : "GET",
-      headers: { origin, "Content-Type": "application/json" }, body: JSON.stringify(input) }));
+      headers: { origin: source, "Content-Type": "application/json" }, body: JSON.stringify(input) }));
     const text = await response.text();
     expect(text).not.toContain("confidential");
     return { status: response.status, ...JSON.parse(text) };
   }
   const overview = async () => (await call("tasks")).data as Overview;
   const [daily, error] = (await overview()).tasks;
+  expect(await call(`tasks/${daily.id}/run`, { revision: daily.revision }, "https://other.test"))
+    .toMatchObject({ status: 403, error: { code: "INVALID_ORIGIN" } });
   expect(daily.next).toEndWith("T00:00:00.000Z");
   expect(error.next).toBeNull();
   const due = Date.parse(daily.next!);

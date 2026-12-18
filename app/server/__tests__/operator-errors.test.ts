@@ -30,17 +30,14 @@ async function directory() {
   return { path, [Symbol.asyncDispose]: () => rm(path, { recursive: true, force: true }) };
 }
 
-test("authorization sync and startup report only localized, allowlisted role diagnostics", () => {
+test("authorization sync and startup report only allowlisted role diagnostics", () => {
   for (const code of authorizationErrorCodes) {
     const error = new Error(secret, { cause: new AuthorizationError(code, secret) });
     for (const stage of ["AUTHORIZATION_SYNC", "SERVER_START", "ADMIN_BOOTSTRAP"] as const) {
-      const zh = operatorMessage(stage, error, { LANG: "zh_CN" });
-      const en = operatorMessage(stage, error, { LANG: "en_US" });
-      expect(zh).toStartWith("[" + code + "] ");
-      expect(en).toStartWith("[" + code + "] ");
-      expect(zh).toMatch(/\p{Script=Han}/u);
-      expect(en).not.toMatch(/\p{Script=Han}/u);
-      expect(zh + en).not.toContain(secret);
+      const message = operatorMessage(stage, error);
+      expect(message).toStartWith("[" + code + "] ");
+      expect(message).not.toMatch(/\p{Script=Han}/u);
+      expect(message).not.toContain(secret);
     }
     expect(operatorMessage("DATABASE_OPEN", error)).toStartWith("[DATABASE_OPEN]");
   }
@@ -50,7 +47,7 @@ test("authorization sync and startup report only localized, allowlisted role dia
     throw new Error("Expected an invalid action");
   } catch (error) {
     expect(error).toBeInstanceOf(AuthorizationError);
-    expect(operatorMessage("AUTHORIZATION_SYNC", error, { LANG: "en" })).toStartWith("[AUTHORIZATION_ACTION_INVALID]");
+    expect(operatorMessage("AUTHORIZATION_SYNC", error)).toStartWith("[AUTHORIZATION_ACTION_INVALID]");
   }
   expect(operatorMessage("AUTHORIZATION_SYNC", new AuthorizationError("PERMISSION_DENIED", secret))).toStartWith("[AUTHORIZATION_SYNC]");
 });
@@ -61,30 +58,39 @@ test("only reviewed configuration labels and trusted database signals reach the 
     ["28P01", "DATABASE_AUTH"], ["3D000", "DATABASE_MISSING"], ["42501", "DATABASE_PERMISSION"],
     ["42P01", "DATABASE_SCHEMA"], ["P0001", "MIGRATION_BLOCKED"], [secret, "MIGRATION"],
   ]) {
-    const message = operatorMessage("MIGRATION", wrapped(code!), { LANG: "en" });
+    const message = operatorMessage("MIGRATION", wrapped(code!));
     expect(message).toStartWith("[" + expected + "]");
     expect(message.includes(secret)).toBe(false);
   }
-  expect(operatorMessage("API_LISTEN", wrapped("28P01"), { LANG: "zh" })).toContain("监听");
-  expect(operatorMessage("SERVER_START", { code: "28P01", message: secret }, { LANG: "fr" })).toContain("启动失败");
-  expect(operatorMessage("SERVER_START", new Error(secret), { LANG: "zh", LC_MESSAGES: "en_GB" })).toContain("Startup failed");
-  expect(operatorMessage("SERVER_START", new Error(secret), { LANG: "en", LC_ALL: "zh_CN" })).toContain("启动失败");
+  expect(operatorMessage("API_LISTEN", wrapped("28P01"))).toStartWith("[API_LISTEN]");
+  expect(operatorMessage("SERVER_START", { code: "28P01", message: secret })).toStartWith("[SERVER_START]");
+  expect(operatorMessage("SERVER_START", new Error(secret))).toContain("Startup failed");
   expect(() => bareOrigin("https://user:" + secret + "@example.org", secret)).toThrow(/^(?!.*sensitive-).*HTTP/);
 });
 
-for (const [LANG, zh] of [["zh_CN.UTF-8", true], ["en-US", false]] as const) {
+for (const LANG of ["zh_CN.UTF-8", "en-US"]) {
   test(LANG + " startup, migration and administrator commands fail safely without configured credentials", async () => {
-    for (const [path, field] of [["main", "PORT"], ["db/migrate", "DATABASE_URL"], ["db/bootstrap-admin", "ADMIN_EMAIL"]]) {
+    for (const [path, field, reason] of [
+      ["main", "PORT", "CONFIG_API_PORT_INVALID"],
+      ["db/migrate", "DATABASE_URL", "CONFIG_DATABASE_URL_REQUIRED"],
+      ["db/bootstrap-admin", "ADMIN_EMAIL", "CONFIG_ADMIN_INCOMPLETE"],
+    ] as const) {
       const result = await run([...bun, "app/server/" + path + ".ts"], { LANG, PORT: secret, ADMIN_PASSWORD: secret });
       expect(result.code).toBe(1);
       expect(result.out).toBe("");
-      expect(result.err).toStartWith("[CONFIG_INVALID]");
-      expect(result.err).toContain(field!);
-      expect(result.err).toContain(zh ? "请" : "Set ");
+      expect(result.err).toStartWith("[" + reason + "]");
+      expect(result.err).toContain(field);
+      expect(result.err).toContain("Set ");
     }
     const config = await run([...bun, "app/server/main.ts"], { ...fixture, LANG, MOTHERSHIP_URL: "https://user:" + secret + "@example.invalid" });
     expect(config.err).toContain("MOTHERSHIP_URL");
-    expect(config.err).toContain(zh ? "协议" : "scheme");
+    expect(config.err).toStartWith("[CONFIG_ORIGIN_INVALID]");
+    const bucket = await run([...bun, "app/server/main.ts"], {
+      ...fixture, LANG, LC_ALL: LANG, MOTHERSHIP_S3_ENDPOINT: "https://example.invalid",
+      MOTHERSHIP_S3_ACCESS_KEY: secret, MOTHERSHIP_S3_SECRET_KEY: secret, MOTHERSHIP_S3_BUCKET: secret + "!",
+    });
+    expect(bucket.code).toBe(1);
+    expect(bucket.err).toBe("[CONFIG_S3_BUCKET_INVALID] Use a valid S3 bucket name of 3 to 63 characters for MOTHERSHIP_S3_BUCKET.\n");
   });
 
   test(LANG + " deployment rejects unsafe input and keeps the existing env untouched", async () => {
@@ -96,7 +102,7 @@ for (const [LANG, zh] of [["zh_CN.UTF-8", true], ["en-US", false]] as const) {
     expect(missing.err).toStartWith("[CONFIG_READ]");
     for (const [line, message] of [
       ["bad=" + secret, "KEY="],
-      ["API_PORT='5173'", zh ? "冲突" : "conflicts"],
+      ["API_PORT='5173'", "conflicts"],
       ["MOTHERSHIP_URL='http://private.example'", "MOTHERSHIP_INTERNAL_HTTP_ORIGINS"],
     ] as const) {
       const content = "ADMIN_PASSWORD='" + secret + "'\n" + line + "\n";
@@ -116,11 +122,13 @@ for (const [LANG, zh] of [["zh_CN.UTF-8", true], ["en-US", false]] as const) {
     for (const child of [rust, cluster, archive]) {
       expect(child.code).toBe(1);
       expect(child.out).toBe("");
-      expect(/\p{Script=Han}/u.test(child.err)).toBe(zh);
+      expect(child.err).not.toMatch(/\p{Script=Han}/u);
     }
+    expect(rust.err).toStartWith("[RUSTFS_ENDPOINT_INVALID]");
     expect(rust.err).toContain("S3_ENDPOINT");
+    expect(cluster.err).toStartWith("[WORKSPACE_CLUSTER_CONFIG_INVALID]");
     expect(cluster.err).toContain("CLUSTER_URL");
-    expect(archive.err).toStartWith("[IMAGE_ARCHIVE]");
+    expect(archive.err).toStartWith("[IMAGE_ARCHIVE_READ_FAILED]");
   });
 
   test(LANG + " shell guards preserve child status and machine output without Docker access", async () => {
@@ -136,23 +144,34 @@ for (const [LANG, zh] of [["zh_CN.UTF-8", true], ["en-US", false]] as const) {
     const shell = (...args: string[]) => run(["/bin/sh", ...args], env, path);
     const dev = await shell("scripts/dev");
     expect(dev.code).toBe(1);
-    expect(dev.err).toContain(zh ? "请先运行" : "Run scripts/stack init");
+    expect(dev.err).toStartWith("[DEV_ENV_UNREADABLE]");
+    expect(dev.err).toContain("Run scripts/stack init");
     const invalid = await shell("scripts/stack", "up", secret);
     expect(invalid.code).toBe(1);
-    expect(invalid.err).toContain(zh ? "请使用" : "Use up");
+    expect(invalid.err).toStartWith("[STACK_UP_MODE_INVALID]");
+    expect(invalid.err).toContain("Use up");
     const status = await shell("scripts/stack", "status");
     expect(status.code).toBe(37);
     expect(status.out).toBe("machine-output\n");
-    expect(status.err).toContain(zh ? "服务状态" : "list services");
+    expect(status.err).toStartWith("[STACK_STATUS_FAILED]");
+    expect(status.err).toContain("list services");
+    await writeFile(join(path, "deploy/private.env"), "DSH_IMAGE='test'\n");
+    await writeFile(join(path, "docker"), '#!/bin/sh\necho machine-output\necho "[CONFIG_INVALID] $MARKER" >&2\necho "[PERSISTENCE_WRITE_FAILED] $MARKER" >&2\nexit 29\n', { mode: 0o700 });
+    const wrapped = await run(["/bin/sh", "scripts/stack", "verify-persistence"], { ...env, STACK_ENV: "deploy/private.env" }, path);
+    expect(wrapped.code).toBe(29);
+    expect(wrapped.out).toBe("machine-output\n");
+    expect(wrapped.err).toStartWith("[PERSISTENCE_WRITE_FAILED]");
     await writeFile(join(path, "deploy/app.env"), "ADMIN_PASSWORD='" + secret + "'\n");
     await writeFile(join(path, "bun"), "#!/bin/sh\nexit 43\n", { mode: 0o700 });
     const migrate = await shell("scripts/dev");
     expect(migrate.code).toBe(43);
-    expect(migrate.err).toContain(zh ? "迁移" : "migration");
+    expect(migrate.err).toStartWith("[DEV_MIGRATION_FAILED]");
+    expect(migrate.err).toContain("migration");
     const probe = await shell("deploy/verify-persistence.sh");
     await writeFile(join(path, "original.sh"), "set -eu\nimage=${1:?missing}\n");
     expect(probe.code).toBe((await shell("original.sh")).code);
-    expect(probe.err).toContain(zh ? "镜像" : "image");
+    expect(probe.err).toStartWith("[PERSISTENCE_IMAGE_MISSING]");
+    expect(probe.err).toContain("image");
   });
 }
 
@@ -161,7 +180,7 @@ test("CLI distinguishes PostgreSQL connection failures from query text without o
     const result = await run([...bun, "app/server/" + command + ".ts"], { ...fixture, LANG: "zh" });
     expect(result.code).toBe(1);
     expect(result.err).toStartWith("[DATABASE_CONNECT]");
-    expect(result.err).toContain("无法连接");
+    expect(result.err).toContain("Cannot reach PostgreSQL");
     expect(result.err).not.toContain("query");
   }
 });
@@ -188,8 +207,8 @@ test("the Cluster initializer preserves completed workspace output and stops on 
     });
     expect(result.code).toBe(1);
     expect(result.out).toBe("Cluster pool and node are ready.\n");
-    expect(result.err).toStartWith("[TOOL_CLUSTER_INIT]");
-    expect(result.err).toContain("用途");
+    expect(result.err).toStartWith("[TOOL_CLUSTER_REGISTRATION_CONFLICT]");
+    expect(result.err).toContain("purpose");
   } finally {
     await server.stop(true);
   }
@@ -220,4 +239,19 @@ test("node guards reject symlinks and a failed Docker probe cleans only its own 
   expect(probe.err).toContain("Write probe");
   expect(probe.out).toBe("");
   expect(await readdir(join(path, "volume/workspaces"))).toEqual([]);
+});
+
+test("operator entry points never select diagnostics from the process locale", async () => {
+  const entries = [
+    "app/server/operator-errors.ts", "app/server/config.ts", "app/server/internal-http.ts",
+    "app/server/main.ts", "app/server/db/migrate.ts", "app/server/db/bootstrap-admin.ts",
+    "deploy/configure.ts", "deploy/cluster-init.ts", "deploy/rustfs-init.ts", "deploy/image-archive-id.mjs",
+    "deploy/sandbox-node.sh", "deploy/verify-persistence.sh", "scripts/dev", "scripts/stack",
+    "packages/console-sdk/src/pack.ts", "packages/console-sdk/src/errors.ts",
+    "packages/local-workbench-launcher/src/install/build-release.mjs",
+  ];
+  for (const path of entries) {
+    const source = await Bun.file(join(root, path)).text();
+    expect(source, path).not.toMatch(/\b(?:LC_ALL|LC_MESSAGES|LANG)\b|Intl\.DateTimeFormat/);
+  }
 });

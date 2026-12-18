@@ -15,7 +15,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
   async function actor(request: Request, manage = false) {
     const user = await deps.identity.actor(request.headers);
     if (!user) throw new ExtensionError(401, "请先登录", "UNAUTHENTICATED");
-    if (request.method !== "GET" && request.headers.get("origin") !== deps.origin) throw new ExtensionError(403, "来源无效", "PERMISSION_DENIED");
+    if (request.method !== "GET" && request.headers.get("origin") !== deps.origin) throw new ExtensionError(403, "Invalid request origin", "INVALID_ORIGIN");
     if (manage && !can(user, "extension.manage")) throw new ExtensionError(403, "无扩展管理权限", "PERMISSION_DENIED");
     return user;
   }

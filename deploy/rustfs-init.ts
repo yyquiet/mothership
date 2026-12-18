@@ -11,37 +11,37 @@ type Settings = { endpoint: URL; region: string; bucket: string; root: Credentia
 
 // This entry is copied and bundled alone by the initializer image.
 class BootstrapError extends Error {
-  constructor(readonly zh: string, readonly en: string) { super(en); }
+  constructor(readonly code: string, message: string) { super(message); }
 }
 
 function readSettings(env: NodeJS.ProcessEnv): Settings {
   const required = (name: string) => {
     const value = env[name];
     if (!value || value.trim() !== value || /\p{Cc}/u.test(value)) {
-      throw new BootstrapError(`请设置 ${name} 并移除首尾空白和控制字符。`, `Missing or invalid ${name}`);
+      throw new BootstrapError('RUSTFS_SETTING_INVALID', `Missing or invalid ${name}`);
     }
     return value;
   };
   const endpoint = URL.parse(required('S3_ENDPOINT'));
   if (!endpoint || !['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password
       || endpoint.pathname !== '/' || endpoint.search || endpoint.hash) {
-    throw new BootstrapError('请将 S3_ENDPOINT 设为仅含协议、主机和可选端口的 HTTP(S) 源。', 'S3_ENDPOINT must be an HTTP(S) origin');
+    throw new BootstrapError('RUSTFS_ENDPOINT_INVALID', 'S3_ENDPOINT must be an HTTP(S) origin');
   }
   const bucket = env.S3_BUCKET ?? 'mothership';
   if (bucket.length < 3 || bucket.length > 63 || /^\d+\.\d+\.\d+\.\d+$/.test(bucket)
       || !bucket.split('.').every(label => /^[a-z\d](?:[a-z\d-]*[a-z\d])?$/.test(label))) {
-    throw new BootstrapError('请检查 S3_BUCKET 是否为有效的存储桶名。', 'Invalid S3_BUCKET');
+    throw new BootstrapError('RUSTFS_BUCKET_INVALID', 'Invalid S3_BUCKET');
   }
   const region = env.S3_REGION ?? 'us-east-1';
   if (!/^[a-z\d]+(?:-[a-z\d]+)*$/.test(region))
     throw new BootstrapError(
-      '请为 S3_REGION 使用小写字母、数字和分隔用的短横线。',
+      'RUSTFS_REGION_INVALID',
       'Invalid S3_REGION',
     );
   const root = { accessKeyId: required('RUSTFS_ROOT_ACCESS_KEY'), secretAccessKey: required('RUSTFS_ROOT_SECRET_KEY') };
   const app = { accessKeyId: required('S3_ACCESS_KEY'), secretAccessKey: required('S3_SECRET_KEY') };
   if (root.accessKeyId === app.accessKeyId || root.secretAccessKey === app.secretAccessKey) {
-    throw new BootstrapError('RustFS 根账号与应用账号必须使用不同的凭据。', 'RustFS root and application credentials must differ');
+    throw new BootstrapError('RUSTFS_CREDENTIALS_REUSED', 'RustFS root and application credentials must differ');
   }
   return { endpoint, region, bucket, root, app };
 }
@@ -78,7 +78,7 @@ function parseJSON(value: string): unknown {
   try {
     return JSON.parse(value);
   } catch {
-    throw new BootstrapError('RustFS 服务账号响应无效，请核对服务版本。', 'Invalid RustFS service account response');
+    throw new BootstrapError('RUSTFS_ACCOUNT_RESPONSE_INVALID', 'Invalid RustFS service account response');
   }
 }
 
@@ -99,7 +99,7 @@ function adminClient(settings: Settings) {
         method, headers: signed.headers, body, redirect: 'error', signal: AbortSignal.timeout(10_000),
       });
     } catch {
-      throw new BootstrapError('RustFS 管理请求失败，请检查服务地址和网络。', 'RustFS admin request failed');
+      throw new BootstrapError('RUSTFS_ADMIN_REQUEST_FAILED', 'RustFS admin request failed');
     }
   };
 }
@@ -110,13 +110,13 @@ async function ensureBucket(client: S3Client, bucket: string): Promise<void> {
     await client.send(new HeadBucketCommand(input), { abortSignal: AbortSignal.timeout(10_000) });
   } catch (error) {
     if (!(error instanceof S3ServiceException) || error.$metadata.httpStatusCode !== 404) {
-      throw new BootstrapError('无法检查 RustFS 存储桶，请核对服务地址和根账号凭据。', 'Cannot check RustFS bucket with root credentials');
+      throw new BootstrapError('RUSTFS_BUCKET_CHECK_FAILED', 'Cannot check RustFS bucket with root credentials');
     }
     try {
       await client.send(new CreateBucketCommand(input), { abortSignal: AbortSignal.timeout(10_000) });
     } catch (error) {
       if (!(error instanceof S3ServiceException) || error.name !== 'BucketAlreadyOwnedByYou') {
-        throw new BootstrapError('无法创建 RustFS 存储桶，请核对桶名和创建权限。', 'Cannot create RustFS bucket');
+        throw new BootstrapError('RUSTFS_BUCKET_CREATE_FAILED', 'Cannot create RustFS bucket');
       }
     }
   }
@@ -142,7 +142,7 @@ async function requirePrivateBucket(client: S3Client, bucket: string): Promise<v
     const { Policy } = await client.send(new GetBucketPolicyCommand(input), { abortSignal: AbortSignal.timeout(10_000) });
     if (!isDenyOnlyBucketPolicy(Policy)) {
       throw new BootstrapError(
-        '请将 RustFS 存储桶设为私有，桶策略仅可包含拒绝规则。',
+        'RUSTFS_BUCKET_POLICY_UNSAFE',
         'RustFS bucket must be private and its bucket policy may only deny access',
       );
     }
@@ -150,15 +150,15 @@ async function requirePrivateBucket(client: S3Client, bucket: string): Promise<v
     if (error instanceof BootstrapError) throw error;
     if (!(error instanceof S3ServiceException) || error.$metadata.httpStatusCode !== 404
         || error.name !== 'NoSuchBucketPolicy') {
-      throw new BootstrapError('无法核验 RustFS 存储桶策略，请检查策略读取权限。', 'Cannot verify RustFS bucket policy');
+      throw new BootstrapError('RUSTFS_BUCKET_POLICY_CHECK_FAILED', 'Cannot verify RustFS bucket policy');
     }
   }
   const { Owner, Grants } = await client.send(
     new GetBucketAclCommand(input), { abortSignal: AbortSignal.timeout(10_000) },
-  ).catch(() => { throw new BootstrapError('无法核验 RustFS 存储桶 ACL，请检查 ACL 读取权限。', 'Cannot verify RustFS bucket ACL'); });
+  ).catch(() => { throw new BootstrapError('RUSTFS_BUCKET_ACL_CHECK_FAILED', 'Cannot verify RustFS bucket ACL'); });
   if (!Owner?.ID || !Grants?.length
       || Grants.some(grant => grant.Grantee?.Type !== 'CanonicalUser' || grant.Grantee.ID !== Owner.ID)) {
-    throw new BootstrapError('请将 RustFS 存储桶 ACL 限制为仅所有者可访问。', 'RustFS bucket ACL must be private');
+    throw new BootstrapError('RUSTFS_BUCKET_ACL_UNSAFE', 'RustFS bucket ACL must be private');
   }
 }
 
@@ -172,11 +172,11 @@ async function ensureServiceAccount(settings: Settings): Promise<void> {
     if (response.status === 404 && body.includes('<Code>NoSuchResource</Code>')) return null;
     if (!response.ok)
       throw new BootstrapError(
-        `无法查询 RustFS 服务账号（HTTP ${response.status}），请检查管理权限。`,
+        'RUSTFS_ACCOUNT_INSPECT_FAILED',
         `Cannot inspect RustFS service account (HTTP ${response.status})`,
       );
     const result = parseJSON(body);
-    if (!isRecord(result)) throw new BootstrapError('RustFS 服务账号响应无效，请核对服务版本。', 'Invalid RustFS service account response');
+    if (!isRecord(result)) throw new BootstrapError('RUSTFS_ACCOUNT_RESPONSE_INVALID', 'Invalid RustFS service account response');
     return result;
   };
 
@@ -189,16 +189,16 @@ async function ensureServiceAccount(settings: Settings): Promise<void> {
     // RustFS reports a duplicate key as 400. Re-read to handle another initializer creating it.
     if (!response.ok && response.status !== 400) {
       throw new BootstrapError(
-        `无法创建 RustFS 服务账号（HTTP ${response.status}），请检查管理权限。`,
+        'RUSTFS_ACCOUNT_CREATE_FAILED',
         `Cannot create RustFS service account (HTTP ${response.status})`,
       );
     }
     account = await info();
-    if (!account) throw new BootstrapError('未确认创建 RustFS 服务账号，请核对账号状态和密钥冲突。', 'RustFS service account was not created');
+    if (!account) throw new BootstrapError('RUSTFS_ACCOUNT_CREATE_UNCONFIRMED', 'RustFS service account was not created');
   }
   if (account.parentUser !== settings.root.accessKeyId || account.impliedPolicy !== false
       || typeof account.policy !== 'string' || !matchesPolicy(parseJSON(account.policy), policy)) {
-    throw new BootstrapError('请核对 RustFS 服务账号的所属用户和访问策略。', 'RustFS service account parent or policy does not match');
+    throw new BootstrapError('RUSTFS_ACCOUNT_POLICY_MISMATCH', 'RustFS service account parent or policy does not match');
   }
 }
 
@@ -215,7 +215,7 @@ async function initialize(settings: Settings): Promise<void> {
       await app.send(new HeadBucketCommand({ Bucket: bucket }), { abortSignal: AbortSignal.timeout(10_000) });
     } catch {
       throw new BootstrapError(
-        '无法使用应用凭据访问 RustFS 存储桶，请检查应用密钥和授权。',
+        'RUSTFS_APP_ACCESS_FAILED',
         'Cannot access RustFS bucket with application credentials',
       );
     }
@@ -230,12 +230,10 @@ if (import.meta.main) {
     await initialize(readSettings(process.env));
     console.info('RustFS bucket and application service account are ready.');
   } catch (error) {
-    const { LC_ALL, LC_MESSAGES, LANG } = process.env;
-    const english = /^en(?:$|[-_.@])/i.test(LC_ALL || LC_MESSAGES || LANG || 'en');
     const failure = error instanceof BootstrapError ? error : new BootstrapError(
-      'RustFS 初始化失败，请检查服务状态和存储配置。', 'RustFS initialization failed. Check service health and storage settings.',
+      'RUSTFS_INIT_FAILED', 'RustFS initialization failed. Check service health and storage settings.',
     );
-    console.error('[RUSTFS_INIT]', english ? failure.en : failure.zh);
+    console.error(`[${failure.code}]`, failure.message);
     process.exitCode = 1;
   }
 }

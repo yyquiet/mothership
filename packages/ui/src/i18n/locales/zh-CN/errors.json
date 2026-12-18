@@ -302,6 +302,7 @@
   "LOCAL_OPEN_UNAVAILABLE": "本机入口暂不可用，请使用普通「打开」。",
   "WORKBENCH_LOOKUP_FAILED": "暂时无法获取工作台，请稍后重试。",
   "WORKBENCH_UPSTREAM_AUTH_FAILED": "工作台服务认证失败，请联系管理员检查服务凭据。",
+  "WORKBENCH_RESTART_REJECTED": "重启请求被拒绝，请检查工作台连接。",
   "RESULT_UNKNOWN": "尚未确认重启结果，请先核对设备状态，避免重复重启。",
   "WORKBENCH_MISSING": "工作台不可用，请刷新页面。",
   "WORKBENCH_HANDOFF_EXPIRED": "本机打开请求已失效，请重新打开。",

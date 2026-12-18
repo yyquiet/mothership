@@ -35,8 +35,15 @@ test("release CLI and both archives carry standalone launcher messages, never te
   try {
     const output = join(root, "output");
     const env = environment(root, "en_US.UTF-8");
-    await failure("node", [builder, root, "!" + marker], env, /Usage/);
-    await failure("node", [builder, root, "!" + marker], environment(root, "zh_CN"), /用法/);
+    for (const locale of ["en_US.UTF-8", "zh_CN"]) {
+      const settings = environment(root, locale);
+      await failure("node", [builder, root, "!" + marker], settings, /^\[LAUNCHER_RELEASE_ARGUMENTS_INVALID\] Usage: node /);
+      await failure("node", [builder, output, "fixture"], {
+        ...settings, MOTHERSHIP_LOCAL_RUNTIME_SIGNING_KEY_FILE: join(root, marker), MOTHERSHIP_LOCAL_RUNTIME_SEQUENCE: "1",
+      }, /^\[LAUNCHER_RELEASE_SIGNING_KEY_UNAVAILABLE\] Cannot access the signing key\. Check its path and permissions\.\n$/);
+      await failure("node", [builder, output, "fixture", join(root, marker)], settings,
+        /^\[LAUNCHER_RELEASE_BUILD_FAILED\] Release build failed\. Check inputs, output path and archive tools\.\n$/);
+    }
     await run("node", [builder, output, "fixture"], { env });
     const source = join(output, "releases/fixture");
     const version = join(output, "v1");

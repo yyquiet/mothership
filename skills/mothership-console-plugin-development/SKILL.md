@@ -9,7 +9,7 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 
 ## 错误处理
 
-先读[业务错误码与公开参数](../../docs/developer/development.md#business-errors)、[失败展示](../../docs/developer/ui-guidelines.md#failure-display)和[扩展兼容规则](../../docs/developer/console-plugin-development.md#错误与兼容)。在独立仓库中按对应 SDK 版本的指南复核。宿主错误保留状态、稳定码和请求编号，扩展自有失败遵循操作声明并提供本地文案，禁止透传异常和密钥。重试与鉴权按协议判断，不匹配中英文提示，不因切换语言重放写入。测试旧包、拒绝、停用、代次变化及未知码。
+先读[业务错误码与公开参数](../../docs/developer/development.md#business-errors)、[失败展示](../../docs/developer/ui-guidelines.md#failure-display)和[扩展兼容规则](../../docs/developer/console-plugin-development.md#错误与兼容)。在独立仓库中按对应 SDK 版本的指南复核。宿主错误保留状态、稳定码和请求编号，扩展自有失败遵循操作声明，由客户端按码提供本地文案。服务端禁止根据语言选择错误消息，SDK 打包命令输出稳定错误码和安全英文诊断，禁止透传异常和密钥。重试与鉴权按协议判断，不匹配中英文提示，不因切换语言重放写入。测试旧包、拒绝、停用、代次变化及未知码。
 
 ## 从交付物开始
 

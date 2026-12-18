@@ -10,7 +10,7 @@
 
 **错误详情升级（0008_business_error_codes）** 按[迁移文件](../../app/drizzle/0008_business_error_codes.sql)给 `console_extension` 和 `scheduler_run` 分别增加可空的 `failure_code`、`reason_code`。先备份、停止旧进程，再迁移并启动新版。保留原文本，无需回填。旧记录可能显示原语言。回退应用时保留这两列即可，其他跨版本迁移仍遵守对应的回退要求。恢复后核对扩展代次、加载诊断和调度终态，不为补充文案重跑任务。
 
-启动、迁移和管理员初始化失败时，优先记录命令退出码、公开诊断码和失败阶段。终端提示按 `LC_ALL`、`LC_MESSAGES`、`LANG` 选择语言。控制台排障时提供失败项的请求编号，避免复制密钥、Cookie 或原始响应。[本地启动器](../../packages/local-workbench-launcher/README.md)独立发布和验证。
+启动、迁移和管理员初始化失败时，优先记录命令退出码、公开诊断码和失败阶段。启动和运维命令在标准错误输出固定的英文诊断，例如 `[CONFIG_S3_BUCKET_INVALID]` 表示存储桶名称无效。自动化按退出状态和方括号内的码判断，语言环境不影响结果。控制台排障时提供失败项的请求编号，避免复制密钥、Cookie 或原始响应。[本地启动器](../../packages/local-workbench-launcher/README.md)独立发布和验证。
 
 **工作台资源偏好升级（0003_workspace_preferences）** 先备份数据库并停止旧版控制层。仅当 `dsh_resource_preferences` 为空时才自动升级。检测到任何偏好记录时，迁移会报错并回滚，原数据和表结构保留，新版控制层不会启动。重复执行不会清空数据。
 

@@ -1,23 +1,33 @@
 #!/bin/sh
 # Docker-only bootstrap; Bun is required on the host only for source development.
 set -eu
-# Keep standalone scripts usable in minimal images and without a host Bun installation.
-case "${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}" in
-  [Ee][Nn]|[Ee][Nn][-_.@]*) language=en ;;
-  *) language=zh ;;
-esac
 fail() {
-  if [ "$language" = en ]; then printf '%s\n' "$3" >&2; else printf '%s\n' "$2" >&2; fi
+  printf '[%s] %s\n' "$2" "$3" >&2
   exit "$1"
 }
 
 # Docker and Compose diagnostics can contain the original command, env lines or credentials.
 # Preserve stdout and the actual exit status. Report only the operation that failed.
 checked() {
-  zh=$1 en=$2
+  code=$1 message=$2
   shift 2
-  "$@" 2>/dev/null || fail "$?" "$zh" "$en"
+  "$@" 2>/dev/null || fail "$?" "$code" "$message"
 }
+# Docker also writes untrusted diagnostics to stderr. Extract only the expected
+# component's bracketed code. Keep the original stdout on fd 3 and never echo the body.
+checked_component() {
+  family=$1 fallback=$2 hint=$3
+  shift 3
+  diagnostics=$("$@" 2>&1 >&3) || {
+    status=$?
+    reason=$(printf '%s\n' "$diagnostics" | awk -v family="$family" '
+      /^\[[A-Z][A-Z0-9_]*\] / && length($1) <= 80 {
+        code = substr($1, 2, length($1) - 2)
+        if (code ~ ("^(" family ")_")) { print code; exit }
+      }')
+    fail "$status" "${reason:-$fallback}" "$hint"
+  }
+} 3>&1
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 export STACK_ENV="${STACK_ENV:-deploy/private/compose.env}"
 action="${1:-help}"
@@ -25,17 +35,19 @@ mode="${2:-deps}"
 compose_file=compose.dependencies.yaml
 if [ "$mode" = all ]; then compose_file=compose.yaml; fi
 read_setting() {
-  checked '无法读取部署配置，请检查 STACK_ENV 和读取权限。' \
+  checked STACK_SETTINGS_READ_FAILED \
     'Cannot read deployment settings. Check STACK_ENV and permissions.' sed -n "s/^$1='\([^']*\)'$/\1/p" "$STACK_ENV"
 }
 compose() { docker compose --env-file "$STACK_ENV" -f "$compose_file" "$@"; }
-up_dependencies() { checked '服务启动失败。请检查 Compose 服务健康状态、端口和挂载。' 'Startup failed. Check Compose service health, ports and mounts.' compose up -d --wait "$@" postgres sandbox-node tool-sandbox-node sandbox-cluster model-gateway rustfs; }
+up_dependencies() { checked STACK_STARTUP_FAILED 'Startup failed. Check Compose service health, ports and mounts.' compose up -d --wait "$@" postgres sandbox-node tool-sandbox-node sandbox-cluster model-gateway rustfs; }
 configure() {
-  if command -v bun >/dev/null 2>&1; then bun deploy/configure.ts "$@";
+  if command -v bun >/dev/null 2>&1; then
+    # The local command already emits a sanitized, reason-specific configuration code.
+    bun deploy/configure.ts "$@"
   else
-    checked '配置容器运行失败。请检查 Docker、STACK_ENV、部署变量和写入权限。' \
+    checked_component 'CONFIG' STACK_CONFIG_CONTAINER_FAILED \
       'Configuration container failed. Check Docker, STACK_ENV, deployment settings and write permissions.' \
-      docker run --rm -e LANG="$language" --user "$(id -u):$(id -g)" -e STACK_ENV -v "$PWD:/repo" -w /repo oven/bun:1.4.3 bun deploy/configure.ts "$@"
+      docker run --rm --user "$(id -u):$(id -g)" -e STACK_ENV -v "$PWD:/repo" -w /repo oven/bun:1.4.3 bun deploy/configure.ts "$@"
   fi
 }
 case "$action" in
@@ -44,67 +56,67 @@ case "$action" in
   build-dsh-release)
     release_dir=${2:-data/cloud-dsh-release}
     case "$release_dir" in /*) ;; *) release_dir="$PWD/$release_dir" ;; esac
-    test ! -e "$release_dir" || fail 1 '输出目录已存在，请选择新的发布目录。' 'Choose a new release output directory.'
-    checked '构建云端 DSH 运行包失败。请检查 Docker、构建依赖和输出目录。' 'Cloud DSH build failed. Check Docker, build dependencies and the output directory.' docker build --target cloud-release --output "type=local,dest=$release_dir" .
+    test ! -e "$release_dir" || fail 1 STACK_RELEASE_DIR_EXISTS 'Release output directory already exists. Choose a new directory.'
+    checked STACK_RELEASE_BUILD_FAILED 'Cloud DSH build failed. Check Docker, build dependencies and the output directory.' docker build --target cloud-release --output "type=local,dest=$release_dir" .
     printf 'Cloud DSH release: %s\n' "$release_dir"
     ;;
   up)
-    if [ "$mode" != deps ] && [ "$mode" != all ]; then fail 1 '请使用 up deps 或 up all。' 'Use up deps or up all.'; fi
-    checked '无法校验 Compose 配置。请检查 Docker Compose、STACK_ENV 和必填变量。' 'Cannot validate Compose settings. Check Docker Compose, STACK_ENV and required variables.' compose config --quiet
+    if [ "$mode" != deps ] && [ "$mode" != all ]; then fail 1 STACK_UP_MODE_INVALID 'Use up deps or up all.'; fi
+    checked STACK_COMPOSE_CONFIG_INVALID 'Cannot validate Compose settings. Check Docker Compose, STACK_ENV and required variables.' compose config --quiet
     if [ "${STACK_BUILD:-true}" = true ]; then
       if [ "$mode" = all ]; then
         export MOTHERSHIP_VERSION="${MOTHERSHIP_VERSION:-$(sed -n 's/^  "version": "\([^"]*\)",$/\1/p' package.json)}"
         export MOTHERSHIP_GIT_REVISION="${MOTHERSHIP_GIT_REVISION:-$(git rev-parse --verify HEAD 2>/dev/null || true)}"
       fi
-      checked '服务镜像构建失败。请检查 Docker、镜像源和可用空间。' 'Service image build failed. Check Docker, registry access and free space.' compose build
+      checked STACK_IMAGE_BUILD_FAILED 'Service image build failed. Check Docker, registry access and free space.' compose build
     fi
     # Read a single non-secret value without evaluating operator-owned env as shell code.
     dsh_image=$(read_setting DSH_IMAGE)
-    test -n "$dsh_image" || fail 1 '请在部署配置中设置 DSH_IMAGE。' 'Set DSH_IMAGE in the deployment configuration.'
+    test -n "$dsh_image" || fail 1 STACK_DSH_IMAGE_MISSING 'Set DSH_IMAGE in the deployment configuration.'
     dsh_build=${DSH_BUILD:-auto}
     if [ "$dsh_build" = auto ] && [ "${STACK_BUILD:-true}" = false ]; then dsh_build=false; fi
     case "$dsh_build" in
       auto) docker image inspect "$dsh_image" >/dev/null 2>&1 || dsh_build=true ;;
       true|false) ;;
-      *) fail 1 '请将 DSH_BUILD 设为 auto、true 或 false。' 'DSH_BUILD must be auto, true or false.' ;;
+      *) fail 1 STACK_DSH_BUILD_INVALID 'DSH_BUILD must be auto, true or false.' ;;
     esac
     if [ "$dsh_build" = true ]; then
-      checked 'DSH 基础镜像构建失败。请检查 Docker 和镜像源。' 'DSH base build failed. Check Docker and registry access.' docker build --target cloud-base -t "$dsh_image" -f packages/dsh-integration/image/Dockerfile .
+      checked STACK_DSH_BUILD_FAILED 'DSH base build failed. Check Docker and registry access.' docker build --target cloud-base -t "$dsh_image" -f packages/dsh-integration/image/Dockerfile .
     fi
-    verified_dsh=$(checked '无法读取 DSH 镜像。请核对 DSH_IMAGE 和本地镜像。' 'Cannot inspect the DSH image. Check DSH_IMAGE and local images.' docker image inspect --format "{{.Id}}" "$dsh_image")
-    checked 'DSH 镜像验证失败。请检查镜像版本或设置 DSH_BUILD=true 重新构建。' 'DSH verification failed. Check the image version or rebuild with DSH_BUILD=true.' scripts/verify-dsh-image "$verified_dsh"
+    verified_dsh=$(checked STACK_DSH_INSPECT_FAILED 'Cannot inspect the DSH image. Check DSH_IMAGE and local images.' docker image inspect --format "{{.Id}}" "$dsh_image")
+    checked STACK_DSH_VERIFY_FAILED 'DSH verification failed. Check the image version or rebuild with DSH_BUILD=true.' scripts/verify-dsh-image "$verified_dsh"
     runner_image=$(read_setting MOTHERSHIP_MCP_RUNNER_IMAGE)
     runner_image=${runner_image:-mothership-mcp-runner:1.0.0}
     if [ "${MCP_RUNNER_BUILD:-${STACK_BUILD:-true}}" = true ]; then
-      checked '工具镜像构建失败。请检查 Docker 和镜像源。' 'Runner build failed. Check Docker and registry access.' docker build -t "$runner_image" packages/mcp/runner
+      checked STACK_RUNNER_BUILD_FAILED 'Runner build failed. Check Docker and registry access.' docker build -t "$runner_image" packages/mcp/runner
     else
-      checked '未找到工具镜像。请检查 MOTHERSHIP_MCP_RUNNER_IMAGE 或设置 MCP_RUNNER_BUILD=true。' 'Check MOTHERSHIP_MCP_RUNNER_IMAGE or rebuild with MCP_RUNNER_BUILD=true.' docker image inspect "$runner_image" >/dev/null
+      checked STACK_RUNNER_INSPECT_FAILED 'Check MOTHERSHIP_MCP_RUNNER_IMAGE or rebuild with MCP_RUNNER_BUILD=true.' docker image inspect "$runner_image" >/dev/null
     fi
     up_dependencies
     # Transfer across the separate DinD daemon; a host image is invisible inside the node.
-    checked '工作台镜像传输失败。请核对镜像一致性和节点存储空间。' 'Workspace image transfer failed. Check image consistency and node storage.' scripts/transfer-node-image "$compose_file" sandbox-node "$dsh_image" "$verified_dsh" "$verified_dsh"
-    checked '工具镜像传输失败。请核对镜像一致性和节点存储空间。' 'Tool image transfer failed. Check image consistency and node storage.' scripts/transfer-node-image "$compose_file" tool-sandbox-node "$runner_image" "$verified_dsh"
+    checked_component 'IMAGE' STACK_WORKSPACE_TRANSFER_FAILED 'Workspace image transfer failed. Check image consistency and node storage.' scripts/transfer-node-image "$compose_file" sandbox-node "$dsh_image" "$verified_dsh" "$verified_dsh"
+    checked_component 'IMAGE' STACK_TOOL_TRANSFER_FAILED 'Tool image transfer failed. Check image consistency and node storage.' scripts/transfer-node-image "$compose_file" tool-sandbox-node "$runner_image" "$verified_dsh"
     if [ "$mode" = deps ]; then
-      checked '资源池初始化失败。请核对 Cluster 密钥、节点用途和健康状态。' \
+      checked_component 'TOOL_CLUSTER|WORKSPACE_CLUSTER' STACK_CLUSTER_INIT_FAILED \
         'Pool initialization failed. Check Cluster credentials, node purpose and health.' \
-        compose run --rm -e LANG="$language" cluster-init
-      checked 'RustFS 初始化失败。请检查存储桶私有策略、根账号和应用凭据。' \
+        compose run --rm -T cluster-init
+      checked_component 'RUSTFS' STACK_RUSTFS_INIT_FAILED \
         'RustFS initialization failed. Check private bucket policies, root and application credentials.' \
-        compose run --rm -T -e LANG="$language" rustfs-init
+        compose run --rm -T rustfs-init
       up_dependencies --remove-orphans
     else
-      checked '服务启动失败。请检查 Compose 服务健康状态、端口和挂载。' 'Startup failed. Check Compose service health, ports and mounts.' compose up -d --wait --remove-orphans
+      checked STACK_STARTUP_FAILED 'Startup failed. Check Compose service health, ports and mounts.' compose up -d --wait --remove-orphans
     fi
     ;;
   verify-persistence)
     dsh_image=$(read_setting DSH_IMAGE)
-    test -n "$dsh_image" || fail 1 '请在部署配置中设置 DSH_IMAGE。' 'Set DSH_IMAGE in the deployment configuration.'
-    checked '持久化验证失败。请核对节点状态、工作台挂载和 UID 1000 的读写权限。' \
+    test -n "$dsh_image" || fail 1 STACK_DSH_IMAGE_MISSING 'Set DSH_IMAGE in the deployment configuration.'
+    checked_component 'PERSISTENCE' STACK_PERSISTENCE_CHECK_FAILED \
       'Persistence check failed. Check node status, workspace mounts and UID 1000 access.' \
-      compose exec -T -e LANG="$language" sandbox-node sh -s -- "$dsh_image" < deploy/verify-persistence.sh
+      compose exec -T sandbox-node sh -s -- "$dsh_image" < deploy/verify-persistence.sh
     ;;
-  status) checked '无法查询服务状态。请检查 Docker 和部署配置。' 'Cannot list services. Check Docker and deployment settings.' compose ps -a ;;
-  stop) checked '无法停止服务。请检查 Docker 权限和服务状态。' 'Cannot stop services. Check Docker permissions and service status.' compose stop ;;
-  logs) checked '无法读取日志。请检查 Docker 权限和服务状态。' 'Cannot read logs. Check Docker permissions and service status.' compose logs --tail=100 -f ;;
+  status) checked STACK_STATUS_FAILED 'Cannot list services. Check Docker and deployment settings.' compose ps -a ;;
+  stop) checked STACK_STOP_FAILED 'Cannot stop services. Check Docker permissions and service status.' compose stop ;;
+  logs) checked STACK_LOGS_FAILED 'Cannot read logs. Check Docker permissions and service status.' compose logs --tail=100 -f ;;
   *) echo 'Usage: scripts/stack init | configure | up [all|deps] | build-dsh-release [output-directory] | verify-persistence | status [all|deps] | stop [all|deps] | logs [all|deps]' ;;
 esac

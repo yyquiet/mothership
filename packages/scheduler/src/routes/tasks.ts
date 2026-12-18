@@ -29,8 +29,10 @@ export function taskRoutes({ identity, origin, enabled }: Access, service: Regis
   async function actor(request: Request, action?: "scheduler.manage" | "scheduler.run") {
     const user = await identity.actor(request.headers);
     if (!user) throw new SchedulerError(401, "请先登录", "UNAUTHENTICATED");
-    if (!can(user, "scheduler.read") || (action && (!can(user, action) || request.headers.get("origin") !== origin)))
-      throw new SchedulerError(403, "无调度权限或请求来源无效", "PERMISSION_DENIED");
+    if (!can(user, "scheduler.read") || (action && !can(user, action)))
+      throw new SchedulerError(403, "Scheduler permission denied", "PERMISSION_DENIED");
+    if (action && request.headers.get("origin") !== origin)
+      throw new SchedulerError(403, "Invalid request origin", "INVALID_ORIGIN");
     return user.userId;
   }
   const plugin = new Elysia({ name: "scheduler" })

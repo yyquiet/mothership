@@ -16,6 +16,6 @@ try {
   console.info("extension.zip", new Bun.CryptoHasher("sha256").update(bytes).digest("hex"));
 } catch (error) {
   const code = error instanceof SdkError ? error.code : error instanceof ZodError ? "SDK_MANIFEST_INVALID" : stage;
-  console.error(packDiagnostic(code, process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || "zh"));
+  console.error(packDiagnostic(code));
   process.exitCode = 1;
 }

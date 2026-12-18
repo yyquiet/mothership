@@ -33,7 +33,7 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
     return { status: response.status, ...result.error };
   };
   try {
-    expect(await upload("http://other.test")).toMatchObject({ status: 403, code: "PERMISSION_DENIED" });
+    expect(await upload("http://other.test")).toMatchObject({ status: 403, code: "INVALID_ORIGIN" });
     expect(await upload(origin)).toMatchObject({ status: 422, code: "EXTENSION_PACKAGE_SIZE_LIMIT", details: { params: { maxBytes } } });
     const invalid = await upload(origin, new File(["private-input"], "private-name.zip"));
     expect(invalid).toMatchObject({ status: 422, code: "EXTENSION_PACKAGE_INVALID" });

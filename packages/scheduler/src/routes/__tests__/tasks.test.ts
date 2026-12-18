@@ -35,7 +35,7 @@ test("调度路由区分鉴权、计划校验、旧修订、手动冲突和迟�
     expect(overview.unavailable).toEqual(["Broken"]);
     expect(overview.registrationFailures).toMatchObject([{ owner: "Broken", code: "SCHEDULER_REGISTRATION_FAILED" }]);
     expect(JSON.stringify(overview)).not.toContain("private");
-    expect(await call("/run", {}, "http://other.test")).toMatchObject({ status: 403, code: "PERMISSION_DENIED" });
+    expect(await call("/run", {}, "http://other.test")).toMatchObject({ status: 403, code: "INVALID_ORIGIN" });
     expect(await call("/run", {})).toMatchObject({ status: 422, code: "SCHEDULER_INVALID_INPUT" });
     expect(await call("", { revision: 1, cron: null, enabled: null, timeoutSeconds: 0 }))
       .toMatchObject({ status: 422, code: "SCHEDULER_INVALID_TIMEOUT" });

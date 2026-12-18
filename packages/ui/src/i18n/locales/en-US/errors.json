@@ -302,6 +302,7 @@
   "LOCAL_OPEN_UNAVAILABLE": "Direct access is unavailable. Use Open instead.",
   "WORKBENCH_LOOKUP_FAILED": "Could not look up the workspace. Try again later.",
   "WORKBENCH_UPSTREAM_AUTH_FAILED": "Workspace service authentication failed. Ask an administrator to check the service credentials.",
+  "WORKBENCH_RESTART_REJECTED": "Restart request rejected. Check the workspace connection.",
   "RESULT_UNKNOWN": "Restart unconfirmed. Check the device status before trying again.",
   "WORKBENCH_MISSING": "Workspace unavailable. Refresh the page.",
   "WORKBENCH_HANDOFF_EXPIRED": "The direct access request expired. Open the workspace again.",

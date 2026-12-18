@@ -6,7 +6,7 @@ import { openDatabase } from "./database";
 
 await runOperatorCommand("DATABASE_OPEN", async stage => {
   const url = process.env.DATABASE_URL;
-  if (!url) throw new ConfigurationError("请设置 DATABASE_URL。", "Set DATABASE_URL before running migrations.");
+  if (!url) throw new ConfigurationError("CONFIG_DATABASE_URL_REQUIRED");
   const { db, client } = openDatabase(url);
   try {
     stage("MIGRATION");

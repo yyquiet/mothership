@@ -189,7 +189,7 @@ async function safeCompletion(response: Response): Promise<Response> {
   }
 
   const encoder = new TextEncoder();
-  const streamError = encoder.encode('data: {"error":{"message":"LiteLLM completion stream failed"}}\n\n');
+  const streamError = encoder.encode('data: {"error":{"code":"upstream_error","type":"upstream_error","message":"LiteLLM completion stream failed"}}\n\n');
   let buffer = "";
   const stream = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream<string, Uint8Array>({
     transform(chunk, controller) {
