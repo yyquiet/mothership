@@ -45,9 +45,19 @@ configure() {
     # The local command already emits a sanitized, reason-specific configuration code.
     bun deploy/configure.ts "$@"
   else
-    checked_component 'CONFIG' STACK_CONFIG_CONTAINER_FAILED \
-      'Configuration container failed. Check Docker, STACK_ENV, deployment settings and write permissions.' \
-      docker run --rm --user "$(id -u):$(id -g)" -e STACK_ENV -v "$PWD:/repo" -w /repo oven/bun:1.4.3 bun deploy/configure.ts "$@"
+    # Only configure.ts writes the marked diagnostic to stdout. Docker and runtime errors
+    # stay on stderr and may contain credentials, arguments or local paths.
+    output=$(docker run --rm --user "$(id -u):$(id -g)" -e STACK_ENV -e MOTHERSHIP_CONFIG_REPORT=container \
+      -v "$PWD:/repo" -w /repo oven/bun:1.4.3 bun deploy/configure.ts "$@" 2>/dev/null) || {
+      status=$?
+      case "$output" in
+        *'
+'*) ;;
+        "MS_CONFIG [CONFIG_"*"] "*) printf '%s\n' "${output#MS_CONFIG }" >&2; exit "$status" ;;
+      esac
+      fail "$status" STACK_CONFIG_CONTAINER_FAILED 'Configuration container failed. Check Docker, STACK_ENV, deployment settings and write permissions.'
+    }
+    printf '%s\n' "$output"
   fi
 }
 case "$action" in

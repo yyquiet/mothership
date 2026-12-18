@@ -4,10 +4,9 @@ import { deploymentConfig, storageConfig } from "../app/server/config";
 import { ConfigurationError, runOperatorCommand } from "../app/server/operator-errors";
 import { bareOrigin } from "../app/server/internal-http";
 
-/** Writes operator-owned secrets and derives host/container configuration from one input. */
-export async function configure(input: Record<string, string> = {}) {
+function deploymentDefaults() {
   const secret = () => crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
-  const values: Record<string, string> = {
+  return {
     COMPOSE_PROJECT_NAME: "mothership", APP_BIND: "127.0.0.1",
     WEB_PORT: "5173", API_PORT: "3000", WORKBENCH_PORT: "3001", WORKBENCH_PUBLIC_PORT: "3001", POSTGRES_PORT: "15432",
     CLUSTER_PORT: "19228", NODE_PORT: "19229", TOOL_NODE_PORT: "19429", GATEWAY_PORT: "14000",
@@ -26,8 +25,25 @@ export async function configure(input: Record<string, string> = {}) {
     WORKBENCH_DOMAIN: "localhost", MOTHERSHIP_INTERNAL_HTTP: "true",
     SANDBOX_VERIFIED_PERSISTENCE: "false",
     MOTHERSHIP_SKILL_ARTIFACT_DIR: "data/skills", MOTHERSHIP_MCP_RUNNER_IMAGE: "mothership-mcp-runner:1.0.0",
-    ...input,
   };
+}
+
+const knowledgeFields = ["KNOWLEDGE_PROVIDER", "WEKNORA_URL", "WEKNORA_FRONTEND_URL", "WEKNORA_API_KEY", "WEKNORA_INSTANCE_ID",
+  "WEKNORA_WORKSPACE_ID", "WEKNORA_OIDC_CLIENT_ID", "WEKNORA_OIDC_CLIENT_SECRET", "WEKNORA_MCP_ENDPOINT_ID", "WEKNORA_MCP_TOKEN"];
+const pluginFields = ["COMPRESSED_BYTES", "UNPACKED_BYTES", "FILE_BYTES", "FILES"].map(suffix => "MOTHERSHIP_PLUGIN_" + suffix);
+const optionalFields = new Set([...knowledgeFields, ...pluginFields, "MOTHERSHIP_URL", "MOTHERSHIP_RESOURCE_ORIGIN",
+  "MOTHERSHIP_DSH_RELEASE_ORIGIN", "MOTHERSHIP_INTERNAL_HTTP_ORIGINS", "DOCKER_STORAGE_DRIVER", "EXTERNAL_VOLUMES",
+  "LITELLM_DB_EXTERNAL_VOLUME", "SKILL_ARTIFACT_EXTERNAL_VOLUME"]);
+
+// Unknown env names can themselves contain credentials. Never echo a caller-supplied label.
+function fieldLabel(key: string, defaults: ReturnType<typeof deploymentDefaults>) {
+  return Object.hasOwn(defaults, key) || optionalFields.has(key) ? key : "the configuration entry";
+}
+
+/** Writes operator-owned secrets and derives host/container configuration from one input. */
+export async function configure(input: Record<string, string> = {}) {
+  const defaults = deploymentDefaults();
+  const values: Record<string, string> = { ...defaults, ...input };
   const port = (name: string) => {
     const number = Number(values[name]);
     if (!/^\d+$/.test(values[name]!) || number < 1 || number > 65535)
@@ -135,19 +151,14 @@ export async function configure(input: Record<string, string> = {}) {
   storageConfig(app);
   if (values.MOTHERSHIP_DSH_RELEASE_ORIGIN !== undefined)
     app.MOTHERSHIP_DSH_RELEASE_ORIGIN = values.MOTHERSHIP_DSH_RELEASE_ORIGIN;
-  for (const suffix of ["COMPRESSED_BYTES", "UNPACKED_BYTES", "FILE_BYTES", "FILES"]) {
-    const key = "MOTHERSHIP_PLUGIN_" + suffix;
-    if (values[key] !== undefined) app[key] = values[key]!;
-  }
-  // The knowledge engine is operated independently; never add it to the required Compose services.
-  for (const key of ["KNOWLEDGE_PROVIDER", "WEKNORA_URL", "WEKNORA_FRONTEND_URL", "WEKNORA_API_KEY", "WEKNORA_INSTANCE_ID",
-    "WEKNORA_WORKSPACE_ID", "WEKNORA_OIDC_CLIENT_ID", "WEKNORA_OIDC_CLIENT_SECRET", "WEKNORA_MCP_ENDPOINT_ID", "WEKNORA_MCP_TOKEN"]) {
+  for (const key of [...pluginFields, ...knowledgeFields]) {
     if (values[key] !== undefined) app[key] = values[key]!;
   }
   deploymentConfig(app);
   const encode = (record: Record<string, string>) => Object.entries(record).map(([key, value]) => {
-    if (!/^[A-Z][A-Z0-9_]*$/.test(key) || /[\n\r\0']/.test(value))
-      throw new ConfigurationError("CONFIG_ENV_VALUE_INVALID");
+    if (!/^[A-Z][A-Z0-9_]*$/.test(key)) throw new ConfigurationError("CONFIG_ENV_KEY_INVALID");
+    if (/[\n\r\0']/.test(value))
+      throw new ConfigurationError("CONFIG_ENV_VALUE_INVALID", record === app || Object.hasOwn(volumeDefaults, key) ? key : fieldLabel(key, defaults));
     return `${key}='${value}'`;
   }).join("\n") + "\n";
   await mkdir("deploy/private", { recursive: true, mode: 0o700 });
@@ -165,6 +176,7 @@ export async function configure(input: Record<string, string> = {}) {
   await writeFile("deploy/private/tool-sandbox.toml", `[server]\nhost = "0.0.0.0"\nport = 8080\napi_key = "${values.TOOL_NODE_KEY}"\n\n[runtime]\ntype = "docker"\nexecd_image = "opensandbox/execd:v1.0.18"\n\n[docker]\nnetwork_mode = "mothership-sandboxes"\nhost_ip = "tool-sandbox-node"\nport_range_min = ${values.TOOL_SANDBOX_PORT_MIN}\nport_range_max = ${values.TOOL_SANDBOX_PORT_MAX}\n\n[storage]\nallowed_host_paths = ["/workspace"]\n`, { mode: 0o600 });
 }
 
+// Only this entry point supplies the container's diagnostic channel. Docker's own stderr is untrusted.
 if (import.meta.main) await runOperatorCommand("CONFIG_READ", async stage => {
   if (process.argv.slice(2).some((argument) => argument !== "--update"))
     throw new ConfigurationError("CONFIG_ARGUMENTS_INVALID");
@@ -175,12 +187,14 @@ if (import.meta.main) await runOperatorCommand("CONFIG_READ", async stage => {
   const input: Record<string, string> = update ? Object.fromEntries(
     (await file.text()).trim().split("\n").filter((line) => line && !line.startsWith("#")).map((line) => {
       const match = /^([A-Z][A-Z0-9_]*)='([^']*)'$/.exec(line);
-      if (!match)
-        throw new ConfigurationError("CONFIG_ENV_LINE_INVALID");
+      if (!match) {
+        const field = /^([A-Z][A-Z0-9_]*)=/.exec(line)?.[1];
+        throw new ConfigurationError("CONFIG_ENV_LINE_INVALID", field ? fieldLabel(field, deploymentDefaults()) : "the configuration entry");
+      }
       return [match[1]!, match[2]!];
     }),
   ) : {};
   stage("CONFIG_WRITE");
   await configure(input);
   console.info("Private configuration written. Review deploy/private/compose.env; credentials are in deploy/app.env.");
-});
+}, process.env.MOTHERSHIP_CONFIG_REPORT === "container" ? message => console.log("MS_CONFIG " + message) : console.error);

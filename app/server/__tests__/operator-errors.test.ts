@@ -2,6 +2,9 @@ import { expect, test } from "bun:test";
 import { copyFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { openDatabase } from "../db/database";
+import { enterpriseFixture } from "./enterprise-fixture";
+import { temporaryDatabase } from "./temporary-database";
 import { bareOrigin } from "../internal-http";
 import { operatorMessage } from "../operator-errors";
 import { AuthorizationError, authorizationErrorCodes, parseRoles } from "@mothership/authorization";
@@ -56,12 +59,15 @@ test("only reviewed configuration labels and trusted database signals reach the 
   const wrapped = (code: string) => new Error(secret, { cause: Object.assign(new Error(secret), { code, detail: secret }) });
   for (const [code, expected] of [
     ["28P01", "DATABASE_AUTH"], ["3D000", "DATABASE_MISSING"], ["42501", "DATABASE_PERMISSION"],
-    ["42P01", "DATABASE_SCHEMA"], ["P0001", "MIGRATION_BLOCKED"], [secret, "MIGRATION"],
+    ["42P01", "DATABASE_SCHEMA"], ["P0001", "MIGRATION"], [secret, "MIGRATION"],
   ]) {
     const message = operatorMessage("MIGRATION", wrapped(code!));
     expect(message).toStartWith("[" + expected + "]");
     expect(message.includes(secret)).toBe(false);
   }
+  const conflict = wrapped("ACCOUNT_BOOTSTRAP_CONFLICT");
+  expect(operatorMessage("ADMIN_BOOTSTRAP", conflict)).toStartWith("[ACCOUNT_BOOTSTRAP_CONFLICT] ADMIN_EMAIL already belongs");
+  expect(operatorMessage("SERVER_START", conflict)).toStartWith("[SERVER_START]");
   expect(operatorMessage("API_LISTEN", wrapped("28P01"))).toStartWith("[API_LISTEN]");
   expect(operatorMessage("SERVER_START", { code: "28P01", message: secret })).toStartWith("[SERVER_START]");
   expect(operatorMessage("SERVER_START", new Error(secret))).toContain("Startup failed");
@@ -90,7 +96,9 @@ for (const LANG of ["zh_CN.UTF-8", "en-US"]) {
       MOTHERSHIP_S3_ACCESS_KEY: secret, MOTHERSHIP_S3_SECRET_KEY: secret, MOTHERSHIP_S3_BUCKET: secret + "!",
     });
     expect(bucket.code).toBe(1);
-    expect(bucket.err).toBe("[CONFIG_S3_BUCKET_INVALID] Use a valid S3 bucket name of 3 to 63 characters for MOTHERSHIP_S3_BUCKET.\n");
+    expect(bucket.err).toStartWith("[CONFIG_S3_BUCKET_INVALID] Set MOTHERSHIP_S3_BUCKET");
+    expect(bucket.err).toContain("3-63");
+    expect(bucket.err).toContain("IPv4");
   });
 
   test(LANG + " deployment rejects unsafe input and keeps the existing env untouched", async () => {
@@ -102,6 +110,10 @@ for (const LANG of ["zh_CN.UTF-8", "en-US"]) {
     expect(missing.err).toStartWith("[CONFIG_READ]");
     for (const [line, message] of [
       ["bad=" + secret, "KEY="],
+      ["ADMIN_PASSWORD='invalid'" + secret + "'", "Check ADMIN_PASSWORD."],
+      ["RUSTFS_ROOT_SECRET_KEY=''", "RUSTFS_ROOT_SECRET_KEY to a nonempty value"],
+      ["CLUSTER_POOL='-bad'", "1-120"],
+      ["PRIVATE_UNKNOWN_FIELD=bad", "Check the configuration entry."],
       ["API_PORT='5173'", "conflicts"],
       ["MOTHERSHIP_URL='http://private.example'", "MOTHERSHIP_INTERNAL_HTTP_ORIGINS"],
     ] as const) {
@@ -253,5 +265,70 @@ test("operator entry points never select diagnostics from the process locale", a
   for (const path of entries) {
     const source = await Bun.file(join(root, path)).text();
     expect(source, path).not.toMatch(/\b(?:LC_ALL|LC_MESSAGES|LANG)\b|Intl\.DateTimeFormat/);
+  }
+});
+
+test("env encoding reports known field names only, even for syntactically valid unknown keys", async () => {
+  await using dir = await directory();
+  const source = new URL("../../../deploy/configure.ts", import.meta.url).href;
+  const script = `import { configure } from "${source}";
+    import { runOperatorCommand } from "${new URL("../operator-errors.ts", import.meta.url).href}";
+    await runOperatorCommand("CONFIG_WRITE", () => configure({ [process.env.FIELD]: process.env.VALUE }));`;
+  for (const [field, code, label] of [
+    ["ADMIN_PASSWORD", "CONFIG_ENV_VALUE_INVALID", "ADMIN_PASSWORD"],
+    ["UNKNOWN_PRIVATE_NAME", "CONFIG_ENV_VALUE_INVALID", "the configuration entry"],
+    ["bad-" + secret, "CONFIG_ENV_KEY_INVALID", "uppercase letter"],
+  ] as const) {
+    const result = await run([...bun, "-e", script], { FIELD: field, VALUE: secret + "'" }, dir.path);
+    expect(result.code).toBe(1);
+    expect(result.err).toStartWith("[" + code + "]");
+    expect(result.err).toContain(label);
+    expect(result.err).not.toContain("UNKNOWN_PRIVATE_NAME");
+  }
+});
+
+test("Docker configuration preserves the reviewed field pair and rejects Docker stderr and unrelated stdout", async () => {
+  await using dir = await directory();
+  const path = dir.path;
+  await mkdir(join(path, "scripts"));
+  await copyFile(join(root, "scripts/stack"), join(path, "scripts/stack"));
+  for (const name of ["dirname", "id"]) await symlink("/usr/bin/" + name, join(path, name));
+  const command = ["/bin/sh", "scripts/stack", "configure"];
+  const env = { PATH: path, MARKER: secret, BUN_BIN: process.execPath, CONFIG: join(root, "deploy/configure.ts") };
+  await writeFile(join(path, "deploy.env"), "API_PORT='5173'\n");
+  await writeFile(join(path, "docker"), `#!/bin/sh
+echo "[CONFIG_PORT_CONFLICT] $MARKER" >&2
+for option in "$@"; do
+  if [ "$option" = MOTHERSHIP_CONFIG_REPORT=container ]; then export MOTHERSHIP_CONFIG_REPORT=container; fi
+done
+exec "$BUN_BIN" --no-env-file "$CONFIG" --update
+`, { mode: 0o700 });
+  const conflict = await run(command, { ...env, STACK_ENV: "deploy.env" }, path);
+  expect(conflict.code).toBe(1);
+  expect(conflict.err).toBe("[CONFIG_PORT_CONFLICT] API_PORT conflicts with WEB_PORT. Use distinct ports.\n");
+  expect(conflict.out).toBe("");
+  await writeFile(join(path, "docker"), '#!/bin/sh\necho "[CONFIG_PORT_CONFLICT] $MARKER" >&2\necho "$MARKER"\nexit 37\n', { mode: 0o700 });
+  const failure = await run(command, env, path);
+  expect(failure.code).toBe(37);
+  expect(failure.err).toStartWith("[STACK_CONFIG_CONTAINER_FAILED]");
+  expect(failure.out).toBe("");
+});
+
+const databaseURL = process.env.MOTHERSHIP_TEST_DATABASE_URL;
+test.skipIf(!databaseURL)("bootstrap identifies an existing non-admin without printing its email or granting access", async () => {
+  const admin = openDatabase(databaseURL!);
+  try {
+    await using database = await temporaryDatabase(databaseURL!, admin.client);
+    const { identity, subscriber, signInMember } = await enterpriseFixture(database.db);
+    const result = await run([...bun, "app/server/db/bootstrap-admin.ts"], {
+      ...fixture, DATABASE_URL: database.url, ADMIN_EMAIL: subscriber,
+    });
+    expect(result.code).toBe(1);
+    expect(result.err).toStartWith("[ACCOUNT_BOOTSTRAP_CONFLICT] ADMIN_EMAIL already belongs to a non-administrator account.");
+    expect(result.err + result.out).not.toContain(subscriber);
+    const member = await identity.actor(new Headers({ cookie: await signInMember() }));
+    expect(member?.platformAdmin).toBe(false);
+  } finally {
+    await admin.client.end();
   }
 });

@@ -117,10 +117,12 @@ export function knowledgeConfig(input: Record<string, string | undefined> = proc
   if (provider !== "weknora")
     throw new ConfigurationError("CONFIG_KNOWLEDGE_PROVIDER_INVALID");
   const { WEKNORA_URL, WEKNORA_API_KEY, WEKNORA_FRONTEND_URL } = input;
-  if (!WEKNORA_URL || !WEKNORA_API_KEY?.trim() || !WEKNORA_FRONTEND_URL || /[\r\n\0]/.test(WEKNORA_API_KEY)) {
+  if (!WEKNORA_URL || !WEKNORA_API_KEY || !WEKNORA_FRONTEND_URL) {
     throw new ConfigurationError("CONFIG_WEKNORA_INCOMPLETE");
   }
 
+  if (!WEKNORA_API_KEY.trim() || /[\r\n\0]/.test(WEKNORA_API_KEY))
+    throw new ConfigurationError("CONFIG_WEKNORA_API_KEY_INVALID");
   const instanceId = input.WEKNORA_INSTANCE_ID ?? "weknora";
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(instanceId))
     throw new ConfigurationError("CONFIG_WEKNORA_INSTANCE_ID_INVALID");
@@ -129,8 +131,11 @@ export function knowledgeConfig(input: Record<string, string | undefined> = proc
     throw new ConfigurationError("CONFIG_WEKNORA_WORKSPACE_ID_INVALID");
   const endpointId = input.WEKNORA_MCP_ENDPOINT_ID, mcpToken = input.WEKNORA_MCP_TOKEN;
   if (endpointId || mcpToken) {
-    if (!endpointId || !/^[a-zA-Z0-9_-]{1,160}$/.test(endpointId) || !mcpToken || mcpToken.length < 16 || /[\r\n\0]/.test(mcpToken))
-      throw new ConfigurationError("CONFIG_WEKNORA_MCP_INVALID");
+    if (!endpointId || !mcpToken) throw new ConfigurationError("CONFIG_WEKNORA_MCP_INCOMPLETE");
+    if (!/^[a-zA-Z0-9_-]{1,160}$/.test(endpointId))
+      throw new ConfigurationError("CONFIG_WEKNORA_MCP_INVALID", "WEKNORA_MCP_ENDPOINT_ID");
+    if (mcpToken.length < 16 || /[\r\n\0]/.test(mcpToken))
+      throw new ConfigurationError("CONFIG_WEKNORA_MCP_INVALID", "WEKNORA_MCP_TOKEN");
   }
   const frontendURL = policy.origin("WEKNORA_FRONTEND_URL", WEKNORA_FRONTEND_URL);
   // The native gateway checks the existing host-only platform cookie on every browser request.

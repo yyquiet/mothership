@@ -35,6 +35,15 @@ test.skipIf(!url)("workspace migration blocks repeated upgrades without losing m
       history: [...await db.execute(sql`select * from drizzle.__drizzle_migrations order by id`)],
     });
     const before = await snapshot();
+    const command = Bun.spawn([process.execPath, "--no-env-file", fileURLToPath(new URL("../db/migrate.ts", import.meta.url))], {
+      env: { DATABASE_URL: database.url }, stdout: "ignore", stderr: "pipe",
+    });
+    const message = await new Response(command.stderr).text();
+    expect(await command.exited).toBe(1);
+    expect(message).toContain("[MIGRATION_BLOCKED] Migration 0003_workspace_preferences");
+    expect(message).toContain("Data was preserved. See docs/operations/deployment.md.");
+    expect(message).not.toMatch(/LOCK TABLE|RAISE EXCEPTION|postgres:\/\//);
+    expect(await snapshot()).toEqual(before);
     for (let attempt = 0; attempt < 2; attempt++) {
       await expect(migrate(db, { migrationsFolder })).rejects.toMatchObject({
         cause: { code: "P0001", message: expect.stringContaining("0003_workspace_preferences 检测到已有资源偏好") },
