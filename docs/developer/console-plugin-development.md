@@ -24,7 +24,7 @@ export default defineExtension({
 ```
 
 - `key` 是安装标识对应的稳定包键，`version` 是包版本，`host` 是宿主契约 semver 范围。说明、作者和变更记录用 `description`、`author`、`changelog`。声明键用小写字母开头，允许小写字母、数字和短横线，最长 64 字符。换包键会产生不同安装 ID。
-- `entry.server`、`entry.web` 是相对源码路径。`contributes` 收纳页面、操作、任务、分组、挂载项、品牌、目录、策略和资源；不再重复列举扩展点。构建生成格式 2 的 `manifest.json` 和 `contracts.json`，按需加入独立 ESM `server.mjs`、`web.mjs`。禁止外部导入、远程脚本和自带 React。确定性无压缩 ZIP 上限 64 MiB（含头），不要手工重压。宿主不执行入口即可复核声明、契约、导出、权限目录、资源和品牌。
+- `entry.server`、`entry.web` 是相对源码路径。`contributes` 收纳页面、操作、任务、分组、挂载项、品牌、目录、策略和资源；不再重复列举扩展点。构建生成格式 2 的 `manifest.json` 和 `contracts.json`，按需加入独立 ESM `server.mjs`、`web.mjs`。含服务端入口的包由构建工具自动写入 `server: { runtime: "worker", contract: 1 }`，标识异步服务端契约；缺少或不匹配时拒绝加载，纯页面不带此标识。禁止外部导入、远程脚本和自带 React。确定性无压缩 ZIP 上限 64 MiB（含头），不要手工重压。宿主不执行入口即可复核声明、契约、导出、权限目录、资源和品牌。
 - 用工作区导出的 `z` 写 `z.strictObject` 输入、输出。支持嵌套严格对象、数组、字符串、布尔、数字、整数、字符串枚举、可选字段、可空值、长度和包含端点的数值限制。禁止转换、非严格对象、自定义校验和异步校验。用 `Handlers<typeof extension>` 与 `WebHost<typeof extension>` 约束服务端处理器和前端调用；用 `import type` 引用声明。操作、流式数据块都按同一份接口检查。错误码 `EXTENSION_CONTRACT_INVALID` 或 `EXTENSION_CONFIG_INVALID` 的 `details.location` 指向声明、文件或字段，不含输入值。
 - `features` 按键声明名称、`requires` 与 `optional`，引用如 `features.search`、`models.answer`、`storage.docs`、`scheduler`、`services.audit`，禁止重复、未知引用和环。入口用 `feature` 引用功能。`services.provides` 声明本包命名空间或平台契约、精确版本及方法输入输出；`consumes` 声明契约、版本范围、方法名和可选性。仅支持声明校验，不代表已授权；服务绑定尚未开放，含服务的包在宿主预检时拒绝。功能开关、按用途绑定及计费不由本构建工具提供。
 - `locales` 以语言代码分组，使用 `name`、`description`、`pages.键`、`groups.键`、`slots.键`、`config.键` 等词条。页面组件内调用 `const text = useText()`，用 `text("help", "帮助")` 取得当前语言、zh-CN 或默认文案。不要单独保存语言或按语言重建组件。
@@ -36,7 +36,7 @@ export default defineExtension({
 
 每个安装最多同时执行 32 个服务端调用、16 个向宿主发起的能力请求。每次调用最多同时打开 4 个模型流。超限会拒绝新请求（普通 HTTP 操作返回 429），不排队。按需控制并发，退出流时归还迭代器。
 
-服务端 `config.read()` 和 `secrets.get(key)` 都是异步调用。早期 2.0 开发包如同步读取，需改为 `const { values } = await config.read()` 和 `const token = await secrets.get("token")`，再递增版本重新打包。每次读取都经过宿主，不缓存跨用户状态。返回结果前等待所有业务操作完成，不在处理器外保留代理。流按消费速度推进。不要依赖 `console` 文本传递业务数据：宿主仅记录日志级别、调用标识和耗时，不接收原始参数或异常栈。
+服务端 `config.read()` 和 `secrets.get(key)` 都是异步调用。早期 2.0 开发包如同步读取，需改为 `const { values } = await config.read()` 和 `const token = await secrets.get("token")`，再递增版本重新打包。每次读取都由宿主复核权限；一次操作或任务的配置和密钥取自同一作用域的同一修订。即使中途更新，当前调用仍读原快照，新调用才读取新修订。写入仍须通过数据库修订检查。返回结果前等待所有业务操作完成，不在处理器外保留代理。流按消费速度推进。不要依赖 `console` 文本传递业务数据：宿主仅记录日志级别、调用标识和耗时，不接收原始参数或异常栈。
 
 ## 定时任务
 
@@ -81,7 +81,7 @@ if (await storage.exists("index/v1/data.bin")) await storage.delete("index/v1/da
 
 ## 服务端文本对话
 
-在 `capabilities.models` 按用途声明如 `answer: { name: "问答", purpose: "回答文档问题", type: "chat", stream: true }`，并声明 POST 操作或任务。平台管理员在「模型网关 → 模型接入 → 授权 → 指定扩展」选择安装实例，再到「扩展预算」设置正数月预算。模型 ID 是模型的 UUID，不是别名；由扩展自己的管理流程选择，不能让普通请求指定上游地址或密钥。
+每个模型用途必须显式填写 `stream`。仅普通聊天填 `false`；至少一个用途填 `true` 才会提供 `models.stream()`。这和页面操作是否使用 SSE 无关。在 `capabilities.models` 按用途声明如 `answer: { name: "问答", purpose: "回答文档问题", type: "chat", stream: true }`，并声明 POST 操作或任务。平台管理员在「模型网关 → 模型接入 → 授权 → 指定扩展」选择安装实例，再到「扩展预算」设置正数月预算。模型 ID 是模型的 UUID，不是别名；由扩展自己的管理流程选择，不能让普通请求指定上游地址或密钥。
 
 ```js
 // 在服务端 handlers 中注册。modelId 来自扩展维护的受信任设置。
@@ -102,6 +102,7 @@ const createAsk = modelId => async function ask({ models, input }) {
 const createAnswer = modelId => async function* answer({ models, input }) {
   yield { kind: "progress", text: "正在生成回答" };
   const messages = [{ role: "user", content: input.question }];
+  if (!models?.stream) throw new Error("未声明模型流式能力");
   for await (const { content } of models.stream({ modelId, messages })) {
     yield { kind: "text", text: content };
   }
@@ -115,7 +116,7 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 }
 ```
 
-流式操作只能用 `api.stream()`，普通操作仍用 `api.call()`。提前退出循环或页面卸载会取消接收。处理器应把 `signal` 传给外部请求，并在 `finally` 中清理资源。单次最长 5 分钟，连续 60 秒没有业务输出或累计数据帧超过 4 MiB 时中断。心跳不延长时限。流中异常或缺少结束帧时迭代抛错，页面应标记回答不完整，不要自动重试。问答页面将按钮标为「停止接收」，并提示「停止接收后，已发出的请求仍可能继续生成并计费」。取消后不能再发起模型调用；宿主只在上游时限内读取已发出的流以结算，不再交给扩展，结算结束后回收临时凭据。
+流式操作只能用 `api.stream()`，普通操作仍用 `api.call()`。提前退出循环或页面卸载会取消接收。处理器应把 `signal` 传给外部请求，并在 `finally` 中清理资源。单次最长 5 分钟，连续 60 秒没有业务输出或累计数据帧超过 4 MiB 时中断。心跳不延长时限。流中异常或缺少结束帧时迭代抛错，页面应标记回答不完整，不要自动重试。问答页面将按钮标为「停止接收」，并提示「停止接收后，已发出的请求仍可能继续生成并计费」。取消后不能再发起模型调用。尚未收到响应头时中止上游请求；已经收到响应的流只在上游时限内继续读取以结算，不再交给扩展，结算结束后回收临时凭据。
 
 <a id="navigation"></a>
 

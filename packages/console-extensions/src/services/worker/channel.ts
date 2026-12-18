@@ -141,7 +141,9 @@ export class Channel {
       if (sent) this.send({ type: "ack", id });
       else {
         sent = true;
-        this.send({ type: "run", id, call, storage: !!capabilities?.access.storage, models: !!capabilities?.access.models });
+        const models = capabilities?.access.models;
+        this.send({ type: "run", id, call, storage: !!capabilities?.access.storage,
+          models: !models ? false : models.stream ? "stream" : "chat" });
       }
       return step.promise;
     };

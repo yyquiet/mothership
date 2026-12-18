@@ -14,7 +14,17 @@ export class ExtensionWorker {
   private readonly callbacks = { pending: 0 };
   private retryTimer?: ReturnType<typeof setTimeout>;
 
-  constructor(private readonly boot: Boot, private readonly label: string, private readonly policy = defaults) {}
+  private transition = Promise.resolve();
+
+  constructor(private readonly boot: Boot, private readonly label: string,
+    private readonly canRecover: () => Promise<boolean>, private readonly policy = defaults) {}
+
+  // 单控制层实例内，同一安装的停用提交与重新激活互斥。不要在等待进程握手时持有数据库连接。
+  exclusive<T>(action: () => Promise<T>) {
+    const result = this.transition.then(action);
+    this.transition = result.then(() => {}, () => {});
+    return result;
+  }
 
   get health() { return this.state === "starting" || this.state === "stopped" ? undefined : this.state; }
 
@@ -31,15 +41,19 @@ export class ExtensionWorker {
     }
   }
 
-  async retry() {
-    if (this.state !== "tripped") throw new ExtensionError(409, "扩展状态已变化");
-    this.attempts = [];
-    this.state = "recovering";
-    try { await this.launch(); }
-    catch {
-      this.recover();
-      throw unavailable();
-    }
+  retry(audit: () => Promise<void>) {
+    return this.exclusive(async () => {
+      if (this.state !== "tripped" || !await this.canRecover()) throw new ExtensionError(409, "扩展状态已变化");
+      await audit();
+      if (this.state !== "tripped") throw unavailable();
+      this.attempts = [];
+      this.state = "recovering";
+      try { await this.launch(); }
+      catch {
+        this.recover();
+        throw unavailable();
+      }
+    });
   }
 
   async close() {
@@ -57,8 +71,17 @@ export class ExtensionWorker {
     console.warn("[extension]", this.label, this.state);
     if (delay === undefined) return;
     this.retryTimer = setTimeout(() => {
-      this.attempts.push(performance.now());
-      void this.launch().catch(() => this.recover());
+      void this.exclusive(async () => {
+        if (this.state !== "recovering") return;
+        this.attempts.push(performance.now());
+        const allowed = await this.canRecover();
+        if (this.state !== "recovering") return;
+        if (!allowed) {
+          this.state = "tripped";
+          return;
+        }
+        await this.launch();
+      }).catch(() => this.recover());
     }, delay);
   }
 

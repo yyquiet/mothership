@@ -47,6 +47,7 @@ const requests = [];
 const saves = [];
 const note = "a".repeat(8180);
 let restarts = 0, unavailableUntil = 0, interruptedReads = 0;
+let restartMode = "automatic", recoveryReads = 0;
 let worker = "running";
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
@@ -74,6 +75,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   }`, { headers: { "Content-Type": "text/javascript" } });
   if (path === "/api/console-extensions/restart") {
     restarts++;
+    recoveryReads = 2;
     unavailableUntil = Date.now() + 1500;
     return success({});
   }
@@ -83,13 +85,17 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     worker = "running";
     return success({ id: item.id, generation });
   }
-  if (path === "/api/console-extensions") return success({
-    items: [{ id: item.id, key: item.key, generation: item.generation, worker, desired: item.digest, running: item.digest,
-      revision: 1, configRevision: 0, failure: null, uninstalled: false, cleanupPending: false, bindings: 0,
-      history: [{ manifest: navigation, digest: item.digest, available: true }] }],
-    builtins: [], storage: true, safe: false, contractVersion: "2.0.0",
-    restart: { pending: false, mode: "automatic", bootId: String(restarts), snapshot: "test" },
-  });
+  if (path === "/api/console-extensions") {
+    const health = recoveryReads > 0 ? "recovering" : worker;
+    if (recoveryReads > 0) recoveryReads--;
+    return success({
+      items: [{ id: item.id, key: item.key, generation: item.generation, worker: health, desired: item.digest, running: item.digest,
+        revision: 1, configRevision: 0, failure: null, uninstalled: false, cleanupPending: false, bindings: 0,
+        history: [{ manifest: navigation, digest: item.digest, available: true }] }],
+      builtins: [], storage: true, safe: false, contractVersion: "2.0.0",
+      restart: { pending: false, mode: restartMode, bootId: String(restarts), snapshot: "test" },
+    });
+  }
   if (path === "/api/console-extensions/appearance") return success(null);
   if (path === "/api/console-extensions/catalog") {
     const result = success(catalog);
@@ -291,6 +297,17 @@ try {
   await waitText("控制台已恢复，已核对全部扩展的运行状态。");
   assert.equal(restarts, 1);
   assert(interruptedReads > 0);
+  restartMode = "manual";
+  await browser("reload");
+  await waitText("查看重启指引");
+  await browser("find", "text", "查看重启指引", "click", "--exact");
+  await waitText("已操作，检查状态");
+  restarts++;
+  recoveryReads = 1;
+  await browser("find", "text", "已操作，检查状态", "click", "--exact");
+  await waitText("正在等待控制台恢复");
+  await waitText("控制台已恢复，已核对全部扩展的运行状态。");
+  assert.equal(restarts, 2);
   actor.permissions = {};
   catalog = [shortcuts];
   await open("/extensions/tools/shortcuts");

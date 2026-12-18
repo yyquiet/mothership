@@ -55,7 +55,7 @@ class Execution {
     } : undefined;
     const chat: Invocation["models"] = models ? {
       chat: input => request("chat", input),
-      async *stream(input) {
+      stream: models === "stream" ? async function* (input) {
         const stream = await request<string>("stream", input);
         try {
           while (true) {
@@ -64,7 +64,7 @@ class Execution {
             yield part;
           }
         } finally { if (!signal.aborted) await request("return", stream); }
-      },
+      } : undefined,
     } : undefined;
     const capabilities = { signal, storage: files, models: chat,
       secrets: { get: (name: string) => request<string | undefined>("secret", name) } };

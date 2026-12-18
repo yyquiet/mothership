@@ -67,8 +67,10 @@ const chatInput = z.strictObject({
 });
 
 /** 用户调用与调度任务复用同一输入校验、预算归属、代次和撤销信号；模型生命周期单独计入重启等待。 */
-export function modelAccess(chat: Dependencies["models"], row: Row, signal: AbortSignal, retain: (work: Promise<unknown>) => void): Invocation["models"] {
-  if (!chat) return;
+export function modelAccess(chat: Dependencies["models"], manifest: Manifest, row: Row, signal: AbortSignal,
+  retain: (work: Promise<unknown>) => void): Invocation["models"] {
+  const purposes = manifest.capabilities?.models;
+  if (!chat || !purposes) return;
   const parseChat = (input: unknown) => {
     signal.throwIfAborted();
     const parsed = chatInput.safeParse(input);
@@ -82,11 +84,11 @@ export function modelAccess(chat: Dependencies["models"], row: Row, signal: Abor
       try { return await chat.chat(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
     },
-    async *stream(input) {
+    stream: Object.values(purposes).some(model => model.stream) ? async function* (input) {
       const checked = parseChat(input);
       try { yield* chat.stream(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
-    },
+    } : undefined,
   };
 }
 
@@ -132,11 +134,12 @@ export async function invoke(
     return current.userId === actor.userId && permitted(current, op) && (!member ||
       (current.member?.id === member.id && current.member.organizationId === member.organizationId && current.member.generation === member.generation));
   };
-  // 不能把配置缓存进 Worker。持有会话的宿主每次重新读取当前修订和作用域。
+  // 只在宿主内按调用共享同一修订；并行读取也共享第一次加载。权限仍由每次 RPC 重验。
   const configurable = scope === "platform" || Object.values(manifest.config).some(f => f.scope === scope);
-  const config = async () => {
+  let snapshot: ReturnType<typeof settings> | undefined;
+  const config = () => {
     if (!configurable) denyConfiguration();
-    return settings(repo, deps.secret, await repo.running(row.id, row.generation!), manifest, actor, scope);
+    return snapshot ??= settings(repo, deps.secret, row, manifest, actor, scope);
   };
   const bind: Bind = active => ({
     async authorize() {
@@ -144,8 +147,7 @@ export async function invoke(
       if (!await repo.active(row.id, row.generation!)) throw new ExtensionError(403, "扩展已停用");
     },
     storage: storageFor(deps.objectStore, row.id, active, op.method !== "GET", manifest, op.storage),
-    models: modelAccess(chat, row, active, retain),
-    allowModelStream: Object.values(manifest.capabilities?.models ?? {}).some(model => model.stream),
+    models: modelAccess(chat, manifest, row, active, retain),
     secrets: { get: async name => (await config()).get(name) },
     config: {
       read: async () => (await config()).read(),

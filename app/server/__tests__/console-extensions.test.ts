@@ -114,7 +114,7 @@ async function packageHost() {
     return host.call(base + "/packages", "POST", form);
   }
   const catalog = () => host.call(base + "/catalog");
-  return { objects, permissions, session, team, identity, boot, upload, catalog,
+  return { db: isolated.db, objects, permissions, session, team, identity, boot, upload, catalog,
     get host() { return host; }, set host(next) { host = next; },
     async [Symbol.asyncDispose]() {
       try { await host.close(); } finally { await disposeDatabase(); }
@@ -173,6 +173,15 @@ test.skipIf(!url)("Worker 只接受宿主身份，不接收环境密钥或未声
   const crash = await fixture.host.call(op + "exit", "GET", undefined, headers);
   expect(crash.status).toBe(503);
   expect(crash.error.code).toBe("EXTENSION_WORKER_UNAVAILABLE");
+  const select = (revision: number, digest: string | null) => fixture.host.call(`${base}/worker-test/selection`, "PUT", { revision, digest });
+  expect((await select(active.revision, null)).status).toBe(200);
+  const until = performance.now() + 3000;
+  while ((await status())[1].worker === "recovering" && performance.now() < until) await Bun.sleep(50);
+  expect((await status())[1].worker).toBe("tripped");
+  expect((await retry()).status).toBe(409);
+  expect((await select(active.revision + 1, active.running)).status).toBe(200);
+  expect((await retry()).status).toBe(200);
+  expect((await identity()).data.pid).not.toBe(result.data.pid);
   expect((await fixture.catalog()).data.some((v: CatalogItem) => v.id === webOnly.id)).toBe(true);
   await fixture.host.close();
   fixture.host = await fixture.boot(true);
@@ -183,6 +192,23 @@ test.skipIf(!url)("Worker 只接受宿主身份，不接收环境密钥或未声
   expect((await retry()).status).toBe(409);
   expect((await identity()).status).toBe(409);
 }, 15000);
+
+test.skipIf(!url)("历史格式 2 不能选用同步服务端包，旧授权可撤销但不能再授予", async () => {
+  await using fixture = await packageHost();
+  const key = "legacy-server", digest = "a".repeat(64);
+  const [row] = await fixture.db.insert(installation).values({ key, revision: 1 }).returning();
+  const manifest = unpack(pack({ key, host: "^2", name: "历史", version: "1.0.0",
+    capabilities: { models: { chat: { name: "普通", purpose: "摘要", type: "chat", stream: false } } },
+    contributes: { operations: [{ key: "ask", method: "POST", output: z.strictObject({}) }] },
+  }, "export function activate(){return {handlers:{ask(){return {}}}}}")).manifest;
+  delete manifest.server;
+  await fixture.db.insert(artifact).values({ key, version: manifest.version, digest, manifest });
+  const result = await fixture.host.call(`${base}/${key}/selection`, "PUT", { revision: 1, digest });
+  expect(result.status).toBe(422);
+  expect(result.error).toMatchObject({ code: "EXTENSION_CONTRACT_INVALID", details: { location: "manifest.json.server" } });
+  expect(await modelInstallations(fixture.db, [row.id])).toMatchObject([{ id: row.id, installed: false, active: false }]);
+  expect((await fixture.host.call(base)).data.items[0].desired).toBeNull();
+});
 
 test.skipIf(!url)("组织和个人配置在预检、确认和等待切版时均须兼容目标版本", async () => {
   await using fixture = await packageHost();
@@ -239,6 +265,50 @@ test.skipIf(!url)("组织和个人配置在预检、确认和等待切版时均�
   const saved = await fixture.host.call(url + "/configurations/" + team, "GET", undefined, { "X-Mothership-Generation": active.generation });
   expect(saved.data.values).toEqual({ shared: 3 });
 }, 15000);
+
+test.skipIf(!url)("任务和操作按调用绑定配置与密钥，同一修订写入后新调用读取新值", async () => {
+  await using fixture = await packageHost();
+  const bytes = pack({ key: "rotation", name: "轮换", version: "1.0.0", host: "^2",
+    config: { endpoint: { title: "地址", type: "string" }, token: { title: "凭据", type: "secret" } },
+    capabilities: { scheduler: { purpose: "检查配置" } },
+    contributes: { pages: [{ key: "home", title: "轮换" }],
+      schedules: [{ key: "daily", title: "轮换", cron: "0 8 * * *" }],
+      operations: [
+        { key: "rotate", method: "PUT", output: z.strictObject({ consistent: z.boolean() }) },
+        { key: "read", method: "GET", output: z.strictObject({ current: z.boolean() }) },
+      ] },
+  }, `export function activate(){
+    const started = Promise.withResolvers(), changed = Promise.withResolvers();
+    return { schedules: { async daily({config,secrets}) {
+      const {values} = await config.read();
+      started.resolve(); await changed.promise;
+      if(values.endpoint !== 'old' || await secrets.get('token') !== 'previous') throw Error('混用修订');
+    } }, handlers: {
+      async rotate({config,secrets}) {
+        await started.promise;
+        const {revision,values} = await config.read();
+        try { await config.update(revision,{endpoint:'new',token:'next'}); } finally { changed.resolve(); }
+        return {consistent:values.endpoint==='old' && await secrets.get('token')==='previous' && (await config.read()).revision===revision};
+      },
+      async read({config,secrets}) {return {current:(await config.read()).values.endpoint==='new' && await secrets.get('token')==='next'}}
+    }}
+  }`, "export function register(){}");
+  const { id } = (await fixture.upload(bytes)).data;
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  const headers = { "X-Mothership-Generation": (await fixture.catalog()).data[0].generation };
+  const path = "/api/v1/extensions/" + id;
+  expect((await fixture.host.call(path + "/configurations/platform", "PUT", {
+    revision: 0, values: { endpoint: "old", token: "previous" },
+  }, headers)).status).toBe(200);
+  const [provider] = await fixture.host.schedules();
+  const [, rotation] = await Promise.all([
+    provider.tasks[0].execute({ trigger: "scheduled", runId: crypto.randomUUID(), scheduledAt: new Date().toISOString(), signal: AbortSignal.timeout(3000) }),
+    fixture.host.call(path + "/operations/rotate", "PUT", {}, headers),
+  ]);
+  expect(rotation.data).toEqual({ consistent: true });
+  expect((await fixture.host.call(path + "/operations/read", "GET", undefined, headers)).data).toEqual({ current: true });
+});
 
 test.skipIf(!url)("配置隔离、修订、密钥脱敏、混合生效和非法输出", async () => {
   await using fixture = await packageHost();
@@ -687,6 +757,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const spend = new Map<string, number>();
   const usageUsers: (string | null)[] = [];
   let deleted = 0, restarts = 0;
+  let beforeHeaders: { started: () => void; cancelled: () => void; released: () => void } | undefined;
   let restarted = Promise.withResolvers<void>();
   let blockedDelete: Record<"arrived" | "gate" | "done", ReturnType<typeof Promise.withResolvers<void>>> | undefined;
   const streams = new Map<number, ReadableStreamDefaultController<Uint8Array>>();
@@ -715,12 +786,22 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
         await blockedDelete.gate.promise;
         blockedDelete.done.resolve();
       }
+      if (beforeHeaders) {
+        beforeHeaders.released();
+        return Response.json({});
+      }
       released[deleted - 1]?.resolve();
       deleted++;
       return Response.json({});
     }
     if (pathname === "/v1/chat/completions" && req.headers.get("authorization") === "Bearer sk-temporary") {
       const body = await req.json() as Record<string, unknown>;
+      if (body.stream && beforeHeaders) {
+        beforeHeaders.started();
+        await new Promise<void>(resolve => req.signal.addEventListener("abort", () => resolve(), { once: true }));
+        beforeHeaders.cancelled();
+        return new Response(null, { status: 499 });
+      }
       // 账单时间取模型请求开始时刻，不能在用量查询窗口关闭后重新生成。
       calls.push({ ...body, startTime: new Date().toISOString() });
       if (body.stream) {
@@ -882,8 +963,19 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const resetData = (await reset.json()).data as ExtensionQuota;
   expect(resetData).toMatchObject({ remaining: 2, used: 0 });
   policyRevision = resetData.revision;
-  // 不发送尾帧，直到消费端确实拿到进度和首段。取消及撤权都不能提前回收计费用的 Key。
   await adjustOK(20);
+  // 已发请求但尚无响应头：客户端取消须中止真实上游连接，并释放临时 Key。
+  const started = Promise.withResolvers<void>(), cancelledFetch = Promise.withResolvers<void>(), removed = Promise.withResolvers<void>();
+  beforeHeaders = { started: started.resolve, cancelled: cancelledFetch.resolve, released: removed.resolve };
+  const waiting = (await live()).body!.getReader();
+  expect((await waiting.read()).done).toBe(false);
+  const pending = waiting.read();
+  await started.promise;
+  await waiting.cancel();
+  expect((await pending).done).toBe(true);
+  await Promise.all([cancelledFetch.promise, removed.promise]);
+  beforeHeaders = undefined;
+  // 响应头已到：不发送尾帧，直到消费端确实拿到进度和首段。取消及撤权都不能提前回收计费用的 Key。
   async function begin(modelId = model.id) {
     const response = await live("live/stream", headers, modelId);
     expect(response.headers.get("content-type")).toStartWith("text/event-stream");

@@ -4,7 +4,6 @@ import { ExtensionError } from "../../types";
 /** 只存在宿主内存中，整个授权范围由请求创建者决定。每个调用独享流句柄和撤销信号。 */
 export type Access = Pick<Invocation, "storage" | "models" | "secrets"> & {
   config: Pick<Invocation["config"], "read"> & Partial<Pick<Invocation["config"], "update">>;
-  allowModelStream: boolean;
   authorize(): Promise<void>;
 };
 export type Bind = (signal: AbortSignal) => Access;
@@ -43,6 +42,11 @@ export class Capabilities {
     }
     stream.reading = true;
     try {
+      // 惰性迭代器首次推进才真正发起计费请求。等待首段期间仍可能撤权，返回后还要复核。
+      if (stream.first) {
+        await this.access.authorize();
+        this.signal.throwIfAborted();
+      }
       const chunk = await stream.iterator.next();
       if (stream.first || chunk.done) await this.access.authorize();
       this.signal.throwIfAborted();
@@ -72,7 +76,7 @@ export class Capabilities {
     if (args.length !== 1) throw denied();
     // 模型参数在 modelAccess 中按严格契约重新解析；网关仅接收解析结果。
     if (models && method === "chat") return models.chat(first as ChatInput);
-    if (models && this.access.allowModelStream && method === "stream") {
+    if (models?.stream && method === "stream") {
       if (this.streams.size >= 4) throw new ExtensionError(429, "并行模型流过多");
       const id = crypto.randomUUID();
       this.streams.set(id, { iterator: models.stream(first as ChatInput)[Symbol.asyncIterator](), reading: false, first: true });

@@ -32,7 +32,7 @@ export function accepts(field: ConfigField, value: unknown) {
   }
 }
 const feature = z.strictObject({ name: label, description: purpose.optional(), requires: z.array(label).max(64).optional(), optional: z.array(label).max(64).optional() });
-const model = z.strictObject({ name: label, purpose, type: z.literal("chat"), stream: z.boolean().optional() });
+const model = z.strictObject({ name: label, purpose, type: z.literal("chat"), stream: z.boolean() });
 const space = z.strictObject({ purpose, permissions: z.array(z.enum(["read", "write", "delete"])).min(1).max(3).refine(v => new Set(v).size === v.length) });
 const service = z.strictObject({ contract: z.string().regex(/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/).max(128), version,
   methods: z.array(safeField).min(1).max(64).refine(v => new Set(v).size === v.length) });

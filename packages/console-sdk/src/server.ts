@@ -30,10 +30,10 @@ export interface Invocation {
   /** 仅声明 models 的 POST 操作和定时任务可用，生命周期与本次操作一致。 */
   models?: {
     chat(input: ChatInput): Promise<{ content: string }>;
-    /** 只交付文本增量。取消后不再交付，已发出的模型请求仍可能继续生成并计费。 */
-    stream(input: ChatInput): AsyncIterable<{ content: string }>;
+    /** 仅至少一个用途声明 stream: true 时提供。停止交付后，上游已接受的请求仍可能计费。 */
+    stream?(input: ChatInput): AsyncIterable<{ content: string }>;
   };
-  /** 操作仅获取其作用域的运行值，平台 PUT 可按修订写入。 */
+  /** 同一次调用共用当前作用域的配置与密钥快照，平台 PUT 写入的新修订对后续调用可见。 */
   config: {
     read(): Promise<{ revision: number; values: Record<string, unknown>; configured: string[]; pending: string[] }>;
     update(expectedRevision: number, patch: Record<string, unknown>): Promise<number>;

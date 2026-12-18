@@ -40,7 +40,9 @@ test("check startup identity and actual activation, including failed loads, roll
     compareRestart(ticket, { ...data, restart: { ...data.restart, bootId: "new" }, items });
   expect(inspect([{ ...row, running: "b" }])).toEqual([]);
   expect(inspect([{ ...row, running: "b", worker: "tripped" }])).toEqual(["demo"]);
-  expect(inspect([{ ...row, running: "b", worker: "recovering" }])).toEqual(["demo"]);
+  expect(inspect([{ ...row, running: "b", worker: "recovering" }])).toBe("recovering");
+  expect(inspect([{ ...row, running: "b", worker: "running" }])).toEqual([]);
+  expect(inspect([{ ...row, worker: "recovering" }])).toEqual(["demo"]);
   expect(inspect([])).toEqual(["demo"]);
   expect(inspect([{ ...row, desired: "a" }])).toEqual(["demo"]);
   expect(inspect([{ ...row, running: null, failure: "failed" }])).toEqual(["demo"]);

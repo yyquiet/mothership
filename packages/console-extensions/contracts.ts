@@ -5,7 +5,9 @@ export const extensionErrorCodes = ["EXTENSION_CONTRACT_INVALID", "EXTENSION_CON
 /** 旧归档可能带有空对象，不能据此展示或授予模型能力。 */
 export function declaresModels(manifest: Manifest | null | undefined) {
   const models = manifest?.capabilities?.models;
-  return !!models && Object.keys(models).length > 0;
+  if (!models || !manifest?.server) return false;
+  const purposes = Object.values(models);
+  return purposes.length > 0 && purposes.every(model => typeof model.stream === "boolean");
 }
 
 /** 按当前安装版本解析，不向全局翻译表注册扩展词条。 */

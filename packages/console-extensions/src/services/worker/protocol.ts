@@ -14,7 +14,7 @@ export type Command =
   | { type: "boot"; boot: Boot }
   | { type: "ping"; nonce: number }
   | { type: "shutdown" }
-  | { type: "run"; id: string; call: Call; storage: boolean; models: boolean }
+  | { type: "run"; id: string; call: Call; storage: boolean; models: false | "chat" | "stream" }
   | { type: "ack" | "cancel"; id: string }
   | { type: "reply"; id: string; seq: number; value?: unknown; failure?: string };
 

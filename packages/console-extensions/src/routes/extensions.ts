@@ -119,6 +119,10 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
       return manage.write(async () => {
         const current = (await runtime.repo.all()).find((entry) => entry.key === params.key);
         if (current && current.running !== result.data.digest) await manage.checkImpact(user, current.id);
+        if (result.data.digest === null) {
+          if (!current) throw new ExtensionError(404, "未安装此扩展");
+          return runtime.disable(current, result.data.revision, user.userId, result.data.configRevision);
+        }
         return runtime.repo.select(
           params.key,
           result.data.digest,

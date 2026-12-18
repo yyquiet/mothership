@@ -22,16 +22,17 @@ type Live = Archive & {
 };
 
 /** 纯页面和声明式包不创建进程。服务端代码只能由受监督的子进程导入。 */
-async function activateLive(row: Row, archive: Archive): Promise<Live> {
+async function activateLive(row: Row, archive: Archive, canRecover: (generation: string) => Promise<boolean>): Promise<Live> {
   const { server, manifest } = archive;
+  const generation = crypto.randomUUID();
   const worker = server ? new ExtensionWorker({
     installationId: row.id, source: server,
     handlers: manifest.operations.map(op => op.key),
     resources: manifest.resources.map(resource => resource.key),
     schedules: manifest.schedules?.map(task => task.key) ?? [],
-  }, `${row.key}@${manifest.version}`) : undefined;
+  }, `${row.key}@${manifest.version}`, () => canRecover(generation)) : undefined;
   await worker?.start();
-  return { ...archive, generation: crypto.randomUUID(), id: row.id, worker, abort: new AbortController() };
+  return { ...archive, generation, id: row.id, worker, abort: new AbortController() };
 }
 
 /** Stage on boot, atomically switch durable generations and policy sources, then publish. */
@@ -74,12 +75,14 @@ export function createRuntime(deps: Dependencies) {
       }
     }
     // 并行握手，按安装顺序发布。品牌仍由首个成功激活的安装独占。
+    const published = Promise.withResolvers<boolean>();
     const staged = await Promise.all(rows.map(async row => {
       const archive = archives.get(row.id);
       if (!archive || failures.has(row.id)) return;
       try {
         configuration(deps.secret, row, archive.manifest);
-        return await activateLive(row, archive);
+        return await activateLive(row, archive, async generation =>
+          await published.promise && live.get(row.id)?.generation === generation && await repo.active(row.id, generation));
       } catch (error) {
         failures.set(row.id, error instanceof ExtensionError ? error.message : "归档读取或配置解密失败");
       }
@@ -111,9 +114,11 @@ export function createRuntime(deps: Dependencies) {
       })),
       failures,
     ).catch(async error => {
+      published.resolve(false);
       await close();
       throw error;
     });
+    published.resolve(true);
   }
   async function close() {
     const workers = Array.from(live.values(), item => {
@@ -207,16 +212,17 @@ export function createRuntime(deps: Dependencies) {
           const { runId, scheduledAt, trigger } = context;
           await item.worker!.channel.request({ kind: "schedule", key: task.key, task: { runId, scheduledAt, trigger } },
             AbortSignal.any([context.signal, item.abort.signal]), signal => {
-              const config = async () => configuration(deps.secret, await repo.running(id, item.generation), manifest);
+              // 仅首次访问时解密任务分派时的配置，避免并发轮换造成地址和密钥跨版本混用。
+              let snapshot: ReturnType<typeof configuration> | undefined;
+              const config = () => snapshot ??= configuration(deps.secret, currentRow, manifest);
               return {
                 async authorize() {
                   if (!await repo.active(id, item.generation)) throw new ExtensionError(409, "扩展已停用");
                 },
-                config: { read: async () => (await config()).read() },
-                secrets: { get: async name => (await config()).get(name) },
+                config: { read: async () => config().read() },
+                secrets: { get: async name => config().get(name) },
                 storage: storageFor(deps.objectStore, id, signal, true, manifest, task.storage),
-                ...(manifest.capabilities?.models && { models: modelAccess(deps.models, currentRow, signal, manage.retain) }),
-                allowModelStream: Object.values(manifest.capabilities?.models ?? {}).some(model => model.stream),
+                models: modelAccess(deps.models, manifest, currentRow, signal, manage.retain),
               };
             });
         },
@@ -239,12 +245,16 @@ export function createRuntime(deps: Dependencies) {
     },
     hasOrganizationEntries: () => hasOrganizationEntries,
     close,
+    disable(row: Row, revision: number, actorId: string, configRevision?: number) {
+      const worker = live.get(row.id)?.worker;
+      const commit = () => repo.select(row.key, null, revision, actorId, undefined, configRevision);
+      return worker ? worker.exclusive(commit) : commit();
+    },
     async retryWorker(id: string, generation: string, actorId: string) {
       const { item, row } = await find(id);
       if (!row.desired || generation !== item.generation || item.worker?.health !== "tripped")
         throw new ExtensionError(409, "扩展状态已变化");
-      await repo.auditWorkerRetry(id, generation, actorId);
-      await item.worker.retry();
+      await item.worker.retry(() => repo.auditWorkerRetry(id, generation, actorId));
       return { id, generation };
     },
     async hasDirectory() {

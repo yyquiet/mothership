@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { ExtensionWorker } from "../worker/supervisor";
-import type { Access } from "../worker/capabilities";
+import { Capabilities, type Access } from "../worker/capabilities";
 import type { Call } from "../worker/protocol";
 
 // 仅压缩监督时钟，执行与生产相同的 Bun 入口、IPC 和强制退出路径。
 const policy = { startup: 2000, heartbeat: 120, shutdown: 150, window: 30_000, delays: [10, 20, 30] };
-const worker = (source: string, timing = policy) => new ExtensionWorker({
+const worker = (source: string, timing = policy, allowed = async () => true) => new ExtensionWorker({
   installationId: crypto.randomUUID(), source, handlers: ["run"], resources: [], schedules: [],
-}, "fixture@1", timing);
+}, "fixture@1", allowed, timing);
 const call = (mode: string, stream = false): Call => ({ kind: "operation", key: "run", requestId: crypto.randomUUID(),
   input: { mode }, actor: { userId: "reader" }, stream });
 const signal = () => AbortSignal.timeout(3000);
@@ -62,11 +62,42 @@ test("两个安装拥有独立进程，死循环和退出不阻塞其他安装�
     while (bad.health === "recovering" && performance.now() < deadline) await Bun.sleep(10);
     expect(bad.health).toBe("tripped");
     expect(() => bad.channel).toThrow("扩展进程不可用");
-    await bad.retry();
+    let retries = 0;
+    const audit = async () => { retries++; };
+    await bad.retry(audit);
     expect(await bad.channel.request(call("read"), signal())).toMatchObject({ count: 1 });
-    await expect(bad.retry()).rejects.toMatchObject({ status: 409 });
+    await expect(bad.retry(audit)).rejects.toMatchObject({ status: 409 });
+    expect(retries).toBe(1);
     expect(await read()).toMatchObject({ pid: a.pid, count: 3 });
   } finally { await Promise.all([bad.close(), good.close()]); }
+});
+
+test("退避期间停用后自动恢复和手动重试均不激活，重试握手中停用须等待", async () => {
+  let enabled = true;
+  const checked = Promise.withResolvers<void>();
+  const instance = worker(source, policy, async () => { checked.resolve(); return enabled; });
+  try {
+    await instance.start();
+    await instance.exclusive(async () => {
+      await expect(instance.channel.request(call("exit"), signal())).rejects.toMatchObject({ status: 503 });
+      enabled = false;
+    });
+    await checked.promise;
+    await expect(instance.retry(async () => { throw Error("不应记录重试"); })).rejects.toMatchObject({ status: 409 });
+    expect(instance.health).toBe("tripped");
+    enabled = true;
+    const audited = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const retry = instance.retry(async () => { audited.resolve(); await resume.promise; });
+    await audited.promise;
+    const disable = instance.exclusive(async () => { enabled = false; return instance.health; });
+    resume.resolve();
+    await retry;
+    expect(await disable).toBe("running");
+    await expect(instance.channel.request(call("exit"), signal())).rejects.toMatchObject({ status: 503 });
+    const until = performance.now() + 1000;
+    while (instance.health === "recovering" && performance.now() < until) await Bun.sleep(10);
+    expect(instance.health).toBe("tripped");
+  } finally { await instance.close(); }
 });
 
 test("业务异常和请求超时不重启进程，错误不透传私密内容", async () => {
@@ -83,7 +114,7 @@ test("业务异常和请求超时不重启进程，错误不透传私密内容",
 
 const config = { revision: 1, values: {}, pending: [], configured: [] };
 const access = (): Access => ({
-  authorize: async () => {}, allowModelStream: false,
+  authorize: async () => {},
   config: { read: async () => config }, secrets: { get: async () => undefined },
 });
 
@@ -92,7 +123,7 @@ test("心跳正常但忽略取消时回收进程，普通请求立即结束，�
     source: `export function activate() { return {
       handlers: { run: ({input}) => input.mode === 'hang' ? new Promise(()=>{}) : process.pid },
       schedules: { hang: () => new Promise(()=>{}) }
-    }; }` }, "hung@1", policy);
+    }; }` }, "hung@1", async () => true, policy);
   try {
     await instance.start();
     const pid = () => instance.channel.request(call("read"), signal());
@@ -142,6 +173,35 @@ test("安装间并发额度独立，满载时拒绝新调用，完成后归还�
   } finally { gate.resolve(); await Promise.all([one.close(), two.close()]); }
 });
 
+test("仅声明普通聊天时 Worker 不暴露流式方法，直接请求也被宿主拒绝", async () => {
+  const instance = worker(`export function activate(){return {handlers:{run:({models}) => typeof models.stream}}}`);
+  const bind = () => ({ ...access(), models: { async chat() { return { content: "普通回答" }; } } });
+  try {
+    await instance.start();
+    expect(await instance.channel.request(call("probe"), signal(), bind)).toBe("undefined");
+    const caps = new Capabilities(bind(), signal());
+    await expect(caps.handle("stream", [{}])).rejects.toMatchObject({ status: 403 });
+    expect(await caps.handle("chat", [{}])).toEqual({ content: "普通回答" });
+  } finally { await instance.close(); }
+});
+
+test("注册流后至首次拉取前撤权，不发起上游计费请求", async () => {
+  let allowed = true, started = 0;
+  const caps = new Capabilities({ ...access(),
+    async authorize() { if (!allowed) throw Error("已撤权"); },
+    models: {
+      async chat() { throw Error("不应调用普通对话"); },
+      async *stream() { started++; yield { content: "不应交付" }; },
+    },
+  }, signal());
+  try {
+    const handle = await caps.handle("stream", [{}]);
+    allowed = false;
+    await expect(caps.handle("next", [handle])).rejects.toThrow("已撤权");
+    expect(started).toBe(0);
+  } finally { caps.close(); }
+});
+
 test("模型增量不逐段查库，首段、尾帧和静默期间撤权仍终止交付", async () => {
   const instance = worker(`export function activate(){return {handlers:{async run({models,input}) {
     if (input.mode === 'parallel') {
@@ -155,7 +215,7 @@ test("模型增量不逐段查库，首段、尾帧和静默期间撤权仍终�
   }}}}`);
   let checks = 0, allowed = true;
   const request = (mode: string) => instance.channel.request(call(mode), AbortSignal.timeout(6500), signal => ({
-    ...access(), allowModelStream: true,
+    ...access(),
     async authorize() { checks++; if (!allowed) throw Error("失效"); },
     models: {
       async chat() { throw Error("不应调用普通对话"); },
@@ -194,7 +254,7 @@ test("流按需推进，调用完成后旧代理失效，重新读取时执行�
   const bind = (): Access => ({
     authorize: async () => { if (!allowed) throw Error("denied"); },
     config: { read: async () => ({ revision: 1, values: {}, pending: [], configured: [] }) },
-    secrets: { get: async () => undefined }, allowModelStream: false,
+    secrets: { get: async () => undefined },
   });
   try {
     await instance.start();
