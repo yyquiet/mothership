@@ -14,7 +14,7 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 ## 先决定入口和数据归属
 
 - 先检查宿主是否支持清单中的新扩展点。`area: "work"` 把页面放到工作区，省略分组时显示为一级入口；默认 `manage` 为管理区。工作区只绑定自定义分组。`slots` 统一声明 `at`、键、标题及可选的 `order`、`icon`、`access` 和 `requires`。顶栏 `header.actions` 和账号菜单 `account.menu` 打开无参数抽屉，知识库详情 `knowledge.detail.tabs` 仅接收 `{ knowledgeId }`。
-- 页面、挂载项、操作分别声明 `access`。`authenticated` 允许无组织的登录账号；`organization` 要求有效成员；`organizationAdmin` 还要 `organizationExtension.manage`；缺省 `platform` 保持 `extension.read`。任何声明都不能绕过宿主最低权限，知识库页签始终要求平台 `extension.read` 和 `knowledge.read`。组织操作只信任宿主验证的 `actor.organizationId`、`actor.memberId` 和 `actor.generation`。业务输入用 POST，安装配置只允许平台操作读取，PUT 额外要求 `extension.configure`。
+- 页面、挂载项、操作分别声明 `access`。`authenticated` 允许无组织的登录账号；`organization` 要求有效成员；`organizationAdmin` 还要 `organizationExtension.manage`；缺省 `platform` 保持 `extension.read`。任何声明都不能绕过宿主最低权限，知识库页签始终要求平台 `extension.read` 和 `knowledge.read`。组织操作只信任宿主验证的 `actor.organizationId`、`actor.memberId` 和 `actor.generation`。业务输入用 POST，配置按操作范围隔离；PUT 仅限平台操作，额外要求 `extension.configure`。
 - 管理区普通页省略 `group` 进入控制台扩展，资源默认进入资源管理。`group: null` 为独立入口。已有分组键是 `organization`、`resources`、`extensions`。新增组时设置 `"groups":[{"key":"analytics","title":"分析","order":300}]`，条目用 `"group":"analytics"`。共享键在各包重复声明一致的标题、图标和顺序。不要覆盖内置组、嵌套分组或写入任意路由。
 - 使用平台发布、授权与 Agent 固定版本时，声明 `resources[]`，让平台按类型生成独立页面。自定义管理界面可将 `resources[].pageKey` 绑定本包唯一页面。沿用资源标题、位置和版本语义，同时校验页面权限。绑定不会生成管理 API。
 - 保存即生效的业务只需普通页，可设 `"group":"resources"`。通过声明的操作对接自有后端，自行校验主体、归属与访问权。不要声明虚构的无版本字段，也不要承诺自动获得平台 ACL 或工具调用。
@@ -28,7 +28,7 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 - **定时任务**。声明 `capabilities.scheduler` 用途与任务清单，在 `activate()` 返回同键 `schedules` 处理器，不私建定时器。任务无用户身份，配置只读，模型和文件仍需包声明与授权。响应 `signal` 并等待全部操作退出。参见[任务契约](../../docs/developer/console-plugin-development.md#定时任务)。
 - **文件存储**。在 `capabilities.storage` 分空间声明用途、权限并用 `storage` 指定空间后服务端操作可用 `storage.read/readBytes/exists/list`，POST 和 PUT 还可用 `write/delete`。路径相对于本安装实例，单文件最多 16 MiB。版本切换和重装不回滚文件；自行维护数据格式兼容和用户、组织间的访问控制。
 - **API**。`contributes.operations` 使用严格 Zod 对象声明输入输出，GET 不传输入。`server.mjs` 命名导出 `activate({installationId})`，返回 `{handlers:{键:函数},resources:{键:函数},dispose?}`，只保留用到的项。激活期不写业务数据。使用 SDK 的 `/server` 与 `/web` 类型入口核对签名。
-- **配置**。`config` 按字段声明 title、type、scope、apply。平台、组织、用户独立，secret 不回显。handler 接收 `{actor,input,config,secrets,signal}`。`config.read()` 返回 revision、values、configured。PUT 调用 `await config.update(input.revision, patch)`。秘密只在服务端平台操作中通过 `secrets.get(key)` 使用，不放进清单、日志、响应或工具参数。`requires` 只能收紧对应范围内的动作，不能替代资源授权。
+- **配置**。`config` 按字段声明 title、type、scope、apply。平台、组织、用户独立，secret 不回显。handler 接收 `{actor,input,config,secrets,signal}`。`config.read()` 返回 revision、values、configured。PUT 调用 `await config.update(input.revision, patch)`。服务端按实际归属声明并用 `secrets.get(key)` 读取密钥：平台操作和定时任务仅读平台密钥，`authenticated` 仅读当前用户密钥，`organization` 和 `organizationAdmin` 仅读当前组织密钥。不为跨范围访问把用户或组织密钥提升到平台；密钥不得进入清单、日志、响应或工具参数。`requires` 只能收紧对应范围内的动作，不能替代资源授权。
 - **目录与范围**。声明 `"directory":true`，需要约束知识库再加 `"knowledgePolicy":true`。此包不声明 config。管理员在「组织与访问 → 企业目录」导入完整快照，显式映射用户、组织、部门与组，使用递增 revision 和 expiresAt。在知识库授权与引用中预览并确认策略。策略只能收窄已有 ACL。组织关系与角色由平台管理。
 - **只读资源**。例如 `"resources":[{"key":"report","title":"报表","protocol":1,"fields":{"title":"标题"},"inputs":{"period":"周期"},"tool":"report","description":"生成报表"}]`。在 `resources.report({definition,input,signal})` 中用冻结的 definition 和本次 input 返回文本。限制为每类一个只读工具、每张表单最多 16 个必填字符串、10 秒、65536 字符。工具语义变化要更新 protocol。验证直接调用与 Agent 分别使用当前和固定版本。
 

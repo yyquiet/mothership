@@ -81,7 +81,7 @@ function Entry({ api, item, name, source, context }: {
           canCall: (key) => item.operations.some((o) => o.key === key),
           async call(key, input, signal) {
             const targetOp = target(key, false, signal);
-            return api(targetOp.path, targetOp.method, input ?? (targetOp.method === "POST" ? {} : undefined),
+            return api(targetOp.path, targetOp.method, targetOp.method === "GET" ? undefined : input ?? {},
               targetOp.signal, { "X-Mothership-Generation": item.generation });
           },
           stream(key, input, signal) {

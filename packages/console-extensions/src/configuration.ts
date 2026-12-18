@@ -1,14 +1,14 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { accepts, type ConfigField, type ConfigScope, type Manifest } from "@mothership/console-sdk";
-import type { Row } from "../repositories/installations";
-import { ExtensionError } from "../types";
+import { ExtensionError } from "./types";
 
 type Value = { kind: ConfigField["type"]; value: unknown; pending?: { generation: string; previous?: unknown } };
 export type Owner = { scope: Exclude<ConfigScope, "platform">; id: string };
-export type Stored = { revision: number; sealed: string | null };
+type Stored = { revision: number; sealed: string | null };
+type ConfigInstallation = { id: string; generation: string | null; configRevision: number; sealed: string | null };
 
 /** 保留平台原有加密域；其他作用域的密文不能在账号、组织或安装之间交换。 */
-export function configuration(secret: string, row: Row, manifest: Manifest, owner?: Owner, stored?: Stored) {
+export function configuration(secret: string, row: ConfigInstallation, manifest: Manifest, owner?: Owner, stored?: Stored) {
   const scope = owner?.scope ?? "platform";
   const revision = owner ? stored?.revision ?? 0 : row.configRevision;
   const sealed = owner ? stored?.sealed : row.sealed;
@@ -25,11 +25,15 @@ export function configuration(secret: string, row: Row, manifest: Manifest, owne
   }
   let values: Record<string, Value> = {};
   if (sealed) {
-    const data = Buffer.from(sealed, "base64");
-    const cipher = createDecipheriv("aes-256-gcm", key, data.subarray(0, 12));
-    cipher.setAAD(aad);
-    cipher.setAuthTag(data.subarray(12, 28));
-    values = JSON.parse(Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]).toString());
+    try {
+      const data = Buffer.from(sealed, "base64");
+      const cipher = createDecipheriv("aes-256-gcm", key, data.subarray(0, 12));
+      cipher.setAAD(aad);
+      cipher.setAuthTag(data.subarray(12, 28));
+      values = JSON.parse(Buffer.concat([cipher.update(data.subarray(28)), cipher.final()]).toString());
+    } catch {
+      throw new ExtensionError(409, "无法验证保留配置，请检查部署密钥");
+    }
   }
   for (const [name, storedValue] of Object.entries(values)) {
     const field = manifest.config[name];
@@ -48,7 +52,9 @@ export function configuration(secret: string, row: Row, manifest: Manifest, owne
     for (const [name, field] of Object.entries(fields)) {
       const value = effective(name, field, saved);
       if (value !== undefined && value !== "") configured.push(name);
-      if (value !== undefined && field.type !== "secret") visible[name] = value;
+      // 处理器对读取结果的修改不得污染下一次保存、待重启值或清单默认值。
+      if (value !== undefined && field.type !== "secret")
+        visible[name] = value !== null && typeof value === "object" ? structuredClone(value) : value;
       if (values[name]?.pending?.generation === row.generation) pending.push(name);
     }
     return { revision, values: visible, configured, pending };

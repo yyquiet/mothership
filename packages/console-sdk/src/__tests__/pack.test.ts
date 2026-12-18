@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { defineExtension, maxBytes, mismatch, pack, unpack, z } from "../index";
-import type { Handlers } from "../server";
-import type { WebHost } from "../web";
+import type { Activate, Handlers } from "../server";
+import type { Register, WebHost } from "../web";
 
 const base = { name: "品牌", key: "brand", version: "1.0.0", host: "^2" };
 const manifest = { ...base, contributes: { appearance: { name: "ACME" } } };
@@ -16,6 +16,29 @@ const ask = defineExtension({ ...base, contributes: { operations: [
     output: z.strictObject({ hits: z.array(z.strictObject({ label: z.enum(["a", "b"]).nullable() })).max(2) }) },
   { key: "progress", method: "POST", stream: true, output: z.strictObject({ step: z.number() }) },
 ] } });
+
+const typedExtension = defineExtension({ ...base, contributes: { operations: [
+  ask.contributes.operations[0],
+  { key: "status", method: "GET", input: z.strictObject({}), output: z.strictObject({ ready: z.boolean() }) },
+  { key: "version", method: "GET", output: z.strictObject({ version: z.string() }) },
+  { key: "reset", method: "PUT", output: z.strictObject({}) },
+] } });
+
+// 两端入口都必须保留声明推导的类型，不能为满足宿主宽签名而放弃检查。
+const activate: Activate<typeof typedExtension> = () => ({ handlers: {
+  ask: ({ input }) => ({ hits: input.query ? [{ label: "a" }] : [] }),
+  status: () => ({ ready: true }), version: () => ({ version: "1" }), reset: () => ({}),
+} satisfies Handlers<typeof typedExtension> });
+const register: Register<typeof typedExtension> = ({ api }: WebHost<typeof typedExtension>) => {
+  const status: Promise<{ ready: boolean }> = api.call("status");
+  api.call("version");
+  api.call("reset");
+  // @ts-expect-error GET 即使声明了空对象也不发送请求体
+  api.call("status", {});
+  // @ts-expect-error 结果必须保留声明的字段类型
+  const wrong: Promise<string> = api.call("status");
+  return {};
+};
 
 // 必须由类型检查拒绝，不能到运行时才发现调用错位。
 function typed({ api }: WebHost<typeof ask>) {
@@ -76,6 +99,33 @@ test("普通、流式和服务方法共用严格契约，包括嵌套、空值�
   expect(mismatch(output, { hits: [{ label: "c" }] }, "output")).toBe("output.hits.0.label");
   expect(mismatch(output, { hits: [{ label: "a", extra: true }] }, "output")).toBe("output.hits.0");
   expect(mismatch(contracts.operations.progress.output, { step: false }, "chunk")).toBe("chunk.step");
+});
+
+test("可空字段仅在构建时规范化，可选 undefined 与 JSON 省略一致", () => {
+  const output = z.strictObject({ note: z.string().nullable(), flag: z.boolean().optional(), list: z.array(z.number().nullable()) });
+  const bytes = pack({ ...base, contributes: { operations: [{ key: "status", method: "GET", output }] } }, server);
+  const schema = unpack(bytes).contracts.operations.status.output;
+  expect(mismatch(schema, { note: null, flag: undefined, list: [1, null] }, "output")).toBeUndefined();
+  expect(mismatch(schema, { note: "ok", list: [] }, "output")).toBeUndefined();
+  expect(mismatch(schema, { note: undefined, list: [] }, "output")).toBe("output.note");
+  expect(mismatch(schema, { note: 1, list: [] }, "output")).toBe("output.note");
+  expect(mismatch(schema, { note: null, list: [], extra: undefined }, "output")).toBe("output");
+  const files = unzipSync(bytes);
+  const raw = JSON.parse(new TextDecoder().decode(files["contracts.json"]));
+  raw.operations.status.output.properties.note = { type: ["string", "null"] };
+  files["contracts.json"] = strToU8(JSON.stringify(raw));
+  expect(() => unpack(zipSync(files, { level: 0 }))).toThrow("operations.status.output.properties.note");
+});
+
+test("操作长度按码点校验，单个补充平面字符和 ASCII 的上下界一致", () => {
+  for (const text of [z.string().max(1), z.string().min(2)]) {
+    const output = z.strictObject({ text });
+    const { contracts } = unpack(pack({ ...base, contributes: { operations: [{ key: "status", method: "GET", output }] } }, server));
+    for (const value of ["a", "\u{20000}", "a\u{20000}"]) {
+      expect(mismatch(contracts.operations.status.output, { text: value }, "output")).toBe(
+        text.safeParse(value).success ? undefined : "output.text");
+    }
+  }
 });
 
 test("拒绝不可无损表达的校验、转换、未知依赖、功能环和密钥默认值", () => {

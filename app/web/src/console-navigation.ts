@@ -81,7 +81,12 @@ export function contributions(permissions: Permissions, items: CatalogItem[], ty
       view = `/extensions/${resource.installationId}/${bound.key}`;
       aliases.set(view, path);
     }
-    for (const group of resource.groups ?? []) custom.set(`custom:${group.key}`, group);
+    for (const group of resource.groups ?? []) {
+      const key = `custom:${group.key}` as const;
+      if (!custom.has(key)) custom.set(key, { ...group,
+        title: extensionText(item?.locales ?? group.locales, currentLanguage(), "groups." + group.key, group.title),
+      });
+    }
     dynamic.set(path, { view, resource, key: resource.type, label: resource.title, icon: resource.icon ?? "ReadOutlined",
       area: "manage", scope: "platform", group: groupKey(resource.group === undefined ? "resources" : resource.group), order: resource.order });
   }

@@ -8,7 +8,7 @@ import type { Row, installations } from "../repositories/installations";
 import { ExtensionError, type ExtensionActor, type Dependencies } from "../types";
 import { streamOperation } from "./stream";
 import { storageFor } from "./storage";
-import { configuration, type Owner } from "./configuration";
+import { configuration, type Owner } from "../configuration";
 
 type Entry = { access?: Manifest["pages"][number]["access"]; requires: string[]; method?: string; at?: Manifest["slots"][number]["at"] };
 

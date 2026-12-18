@@ -9,7 +9,7 @@ import { installations, type Row } from "../repositories/installations";
 import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
 import { readArchive } from "./archive";
 import { storageFor } from "./storage";
-import { configuration } from "./configuration";
+import { configuration } from "../configuration";
 import { canConfigure, settings, permitted, invoke, organizationEntry, modelAccess } from "./operations";
 import type { ConfigScope } from "@mothership/console-sdk";
 import { management } from "./management";
@@ -165,7 +165,14 @@ export function createRuntime(deps: Dependencies) {
         .filter((r) => !actor || !r.pageKey || item.manifest.pages.some((p) => p.key === r.pageKey && permitted(actor, p)))
         .map((r) => ({
           ...r,
-          groups: item.manifest.groups?.filter((group) => group.key === r.group),
+          groups: item.manifest.groups?.filter(group => group.key === r.group).map(group => {
+            // 纯资源包不进入页面目录，只投影当前分组对应的词条。
+            const key = "groups." + group.key;
+            const translations = Object.entries(item.manifest.locales ?? {}).filter(([, dict]) => dict[key]);
+            return translations.length ? { ...group, locales: Object.fromEntries(
+              translations.map(([language, dict]) => [language, { [key]: dict[key] }]),
+            ) } : group;
+          }),
           installationId: item.id,
           generation: item.generation,
           packageKey: item.manifest.key,

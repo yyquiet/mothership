@@ -59,8 +59,13 @@ export interface Contribution {
   >;
   dispose?: () => void | Promise<void>;
 }
-/** Activation is registration only. Business operations run with a verified invocation. */
-export type Activate = (context: { installationId: string }) => Contribution | Promise<Contribution>;
+type Activated<T extends Extension | undefined> = T extends Extension
+  ? Omit<Contribution, "handlers"> & ([OperationOf<T>] extends [never] ? { handlers?: never } : { handlers: Handlers<T> })
+  : Contribution;
+
+/** 作者传入 typeof extension 校验处理器，宿主在校验输入后才使用通用分派签名。 */
+export type Activate<T extends Extension | undefined = undefined> =
+  (context: { installationId: string }) => Activated<T> | Promise<Activated<T>>;
 
 /** 处理器按声明键穷举，普通返回值与流式数据块分别约束。 */
 export type Handlers<T extends Extension> = {

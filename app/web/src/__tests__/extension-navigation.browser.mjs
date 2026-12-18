@@ -34,7 +34,8 @@ const langfuse = { ...await example("langfuse"),
 const inspector = { id: "inspector", key: "inspector", generation: "one", digest: "new", operations: [],
   pages: [{ key: "observability", title: "独立页面" }],
   slots: [{ at: "knowledge.detail.tabs", key: "observability", title: "诊断", icon: "ReadOutlined", order: 0 }] };
-const item = { id: "install", generation: "one", key: "acme", digest: "sha", slots: [], operations: [{ key: "progress", method: "POST", stream: true }],
+const item = { id: "install", generation: "one", key: "acme", digest: "sha", slots: [], configScopes: ["platform"],
+  operations: [{ key: "progress", method: "POST", stream: true }, { key: "status", method: "GET" }, { key: "reset", method: "PUT" }],
   groups: [{ key: "observability", title: "可观测性", order: 300, icon: "LineChartOutlined" }],
   pages: [{ key: "settings", title: "日志查询", group: "observability" },
     { key: "audit", title: "审计日志", group: null }, { key: "custom", title: "替换页", resourceType: "acme.report" }] };
@@ -43,6 +44,8 @@ const report = { key: "report", title: "报表模板", installationId: item.id, 
 const draft = { ...report, key: "draft", type: "acme.draft", title: "工作模板", pageKey: undefined };
 let catalog = [item], types = [report, draft], fail = false, catalogDelay = 0;
 const requests = [];
+const saves = [];
+const note = "a".repeat(8180);
 let restarts = 0, unavailableUntil = 0, interruptedReads = 0;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
@@ -91,6 +94,17 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     { headers: { "Content-Type": "text/javascript" } });
   if (path === "/api/v1/extensions/install/assets/next") return new Response('export function register() { return { pages: { custom: () => "升级后的报表" } } }',
     { headers: { "Content-Type": "text/javascript" } });
+  if (path === "/api/v1/extensions/install/configurations/platform") {
+    if (request.method === "PUT") {
+      saves.push(await request.json());
+      return success({ revision: 8 });
+    }
+    return success({ fields: { data: { type: "json", title: "参数", apply: "immediate", scope: "platform" } },
+      values: { data: { note } }, revision: 7, configured: ["data"], pending: [] });
+  }
+  if (path === "/api/v1/extensions/install/operations/status" && request.method === "GET" && !request.body) return success({ ready: true });
+  if (path === "/api/v1/extensions/install/operations/reset" && request.method === "PUT" && (await request.text()) === "{}")
+    return success({ reset: true });
   if (path === "/api/v1/extensions/install/operations/progress/stream") {
     if (request.method !== "POST" || request.headers.get("X-Mothership-Generation") !== "one" || (await request.json()).query !== "日志")
       return failure(409, "CONFLICT", "流式操作上下文不匹配");
@@ -101,6 +115,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     function Settings() {
       const [result, set] = React.useState("日志内容");
       return React.createElement("button", { onClick: async () => {
+        if (!(await api.call("status", {})).ready || !(await api.call("reset")).reset) return;
         for await (const part of api.stream("progress", {query:"日志"})) set(old => old + part.text);
         set(old => old + "，已完成");
       } }, result);
@@ -121,6 +136,26 @@ try {
   await waitText("日志内容");
   await browser("find", "text", "日志内容", "click", "--exact");
   await waitText("日志内容查询成功，已完成");
+  const openSettings = async () => {
+    await browser("find", "text", "平台设置", "click", "--exact");
+    await browser("wait", ".ant-drawer textarea");
+    await wait(`document.querySelector('.ant-drawer .ant-btn-primary')?.getBoundingClientRect().right <= innerWidth &&
+      !document.querySelector('.ant-drawer-content-wrapper[class*=motion]')`);
+  };
+  const saveSettings = () => browser("click", ".ant-drawer .ant-btn-primary");
+  await openSettings();
+  await saveSettings();
+  await wait("!document.querySelector('.ant-drawer-mask')");
+  assert.equal(saves.length, 0, "未修改的表单不能推进修订");
+  await openSettings();
+  await browser("fill", ".ant-drawer textarea", JSON.stringify({ note: note + "xx" }, null, 2));
+  await saveSettings();
+  await waitText("去除格式化空白后的 JSON 不能超过 8192 个字符。");
+  assert.equal(saves.length, 0);
+  await browser("fill", ".ant-drawer textarea", JSON.stringify({ note: note + "x" }, null, 2));
+  await saveSettings();
+  await wait("!document.querySelector('.ant-drawer-mask')");
+  assert.deepEqual(saves, [{ revision: 7, values: { data: { note: note + "x" } } }]);
   await selected("日志查询");
   assert(!(await evaluate("document.querySelector('.sidebar-navigation').innerText")).match(/扩展资源|替换页/));
   await fits();

@@ -158,7 +158,7 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 | `organizationAdmin` | 有效成员且具备 `organizationExtension.manage` | 维护本团队的报表规则 |
 | `platform` 或省略 | `extension.read`；PUT 还要 `extension.configure` | 查看或配置实例级数据 |
 
-组织操作从 `actor` 读取 `organizationId`、`memberId` 和加入代次 `generation`。宿主用 `organizationId` 查询参数指定目标组织，服务端按会话重新解析，跨组织请求不沿用原成员身份。业务数据仍需由处理器按该组织隔离。其他范围只有 `actor.userId`。非平台操作即使由平台管理员调用，也不能读取安装配置、取密钥或更新配置。
+组织操作从 `actor` 读取 `organizationId`、`memberId` 和加入代次 `generation`。宿主用 `organizationId` 查询参数指定目标组织，服务端按会话重新解析，跨组织请求不沿用原成员身份。业务数据仍需由处理器按该组织隔离。其他范围只有 `actor.userId`。`config.read()` 和 `secrets.get(key)` 按操作范围读取：平台操作和定时任务仅读平台值，`authenticated` 仅读本人值，组织操作仅读当前组织值。即使调用者是平台管理员也不能跨范围读取。处理器仅能在平台 PUT 操作中更新配置。
 
 ### 资源页怎么选
 
@@ -187,7 +187,7 @@ for await (const part of api.stream("answer", { question }, controller.signal)) 
 | `handlers[key]({actor,input,config,secrets,signal})` | 使用宿主验证的 actor，返回声明的业务对象。不要自行包装 HTTP 响应，也不能把页面传入的资源 ID 当成授权证明 |
 | `config` | 字段类型为 string、number、boolean、secret、select、multiSelect 或 json。`config.read()` 返回 revision、公开 values 和已填写字段名 configured。PUT 内调用 `await config.update(input.revision, patch)`，冲突重读后再提交。`secrets.get(key)` 仅供服务端使用 |
 
-TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/console-sdk/web` 分别导入类型 Activate 和 Register。使用 `import type`，确保不会打包第二个运行时。
+TypeScript 项目可从 `@mothership/console-sdk/server` 和 `@mothership/console-sdk/web` 分别导入 `Activate<typeof extension>` 和 `Register<typeof extension>` 作为入口签名。GET 无论省略输入声明还是声明空对象，都用 `api.call("status")`，不传请求体。未声明输入的 PUT 和 POST 由宿主发送空对象。使用 `import type`，确保不会打包第二个运行时。
 
 条目上的 `requires` 可增加必须同时具备的平台动作，组织范围还可追加 `member.read` 等组织动作。禁止未知动作及需要资源 ACL 或本人归属校验的动作。操作仅处理本包逻辑，涉及既有业务资源的新读写需要主线提供受控接口。
 

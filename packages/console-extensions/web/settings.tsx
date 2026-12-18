@@ -33,7 +33,7 @@ function control(field: ConfigField, configured: boolean) {
     case "number": return <InputNumber min={field.min} max={field.max} className="ms-full-width" />;
     case "multiSelect": case "select": return <Select mode={field.type === "multiSelect" ? "multiple" : undefined}
       options={field.options.map(value => ({ value, label: value }))} />;
-    case "json": return <Input.TextArea rows={5} maxLength={8192} />;
+    case "json": return <Input.TextArea rows={5} />;
     case "string": return <Input maxLength={8192} />;
   }
 }
@@ -58,12 +58,17 @@ function Editor({ api, target, scope, close }: { api: BrowserApi; target: Target
         if (field.type === "json") {
           try { values[key] = JSON.parse(value); }
           catch { throw new MessageError("extensions.invalidJson"); }
+          // 编辑器为方便阅读加了缩进，限制仅针对与服务端相同的紧凑表示。
+          if (JSON.stringify(values[key]).length > 8192) throw new MessageError("extensions.jsonTooLong");
         } else values[key] = value;
       }
+      const keys = Object.keys(values);
+      if (!keys.length) return;
       await client.update(data!.revision, values);
-      return Object.keys(values).some(k => data!.fields[k]!.apply === "restart");
+      return keys.some(k => data!.fields[k]!.apply === "restart");
     },
     onSuccess(restart) {
+      if (restart === undefined) return close();
       void message.success(t(restart ? "extensions.savedRestartTheConsoleToApply" : "extensions.settingsSaved"));
       void cache.invalidateQueries({ queryKey: [path] });
       close();

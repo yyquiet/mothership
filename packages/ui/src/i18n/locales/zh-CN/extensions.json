@@ -119,6 +119,7 @@
   "userSettings": "个人设置",
   "keepSecret": "已配置，留空保留原值",
   "invalidJson": "请填写有效的 JSON。",
+  "jsonTooLong": "去除格式化空白后的 JSON 不能超过 8192 个字符。",
   "settingsSaved": "配置已保存。",
   "pendingValue": "已保存，待重启",
   "restartField": "重启后生效",

@@ -15,7 +15,8 @@ export type ResourceNavigation = {
   icon?: string;
   order?: number;
   pageKey?: string;
-  groups?: { key: string; title: string; icon?: string; order?: number }[];
+  /** 仅携带所属分组的译文，资源可见不代表有权读取同包页面的词典。 */
+  groups?: { key: string; title: string; icon?: string; order?: number; locales?: Record<string, Record<string, string>> }[];
 };
 
 /** Immutable compatibility requirements without template content or grants. */

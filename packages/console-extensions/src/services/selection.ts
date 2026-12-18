@@ -2,9 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { validateGroupSet, type Manifest } from "@mothership/console-sdk";
 import type { ResourceProtocol } from "@mothership/extension-resources";
 import type { Candidate } from "../../contracts";
-import type { Row } from "../repositories/installations";
 import { ExtensionError } from "../types";
-import { configuration } from "./configuration";
 
 /** Validate the prospective set, replacing the previous selection of the same package. */
 export function validateSelection(candidate: Candidate, history: Candidate[], selected: Manifest[]) {
@@ -24,13 +22,7 @@ export function validateSelection(candidate: Candidate, history: Candidate[], se
 }
 
 /** Match retained data without loading or executing either the old or the new package. */
-export function validateReinstall(secret: string, row: Row, manifest: Manifest, retained: readonly ResourceProtocol[]) {
-  try {
-    configuration(secret, row, manifest).validateRetained();
-  } catch (error) {
-    if (error instanceof ExtensionError) throw error;
-    throw new ExtensionError(409, "无法验证保留配置，请检查部署密钥");
-  }
+export function validateReinstall(manifest: Manifest, retained: readonly ResourceProtocol[]) {
   for (const prior of retained) {
     const next = manifest.resources.find((resource) => resource.key === prior.key);
     if (

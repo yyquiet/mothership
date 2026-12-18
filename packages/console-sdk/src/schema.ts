@@ -75,6 +75,21 @@ function checkSource(schema: z.ZodType, path: string, depth = 0) {
     schema instanceof z.ZodNumber && (!schema.format || schema.format === "safeint"))) throw new ContractError(path, "不支持该 Schema 类型");
 }
 
+// Zod 在执行 override 后才会把无额外约束的可空类型压缩成类型数组。
+// 仅在构建端还原，上传契约仍须通过原有的严格白名单。
+function normalizeNullable(schema: z.core.JSONSchema._JSONSchema) {
+  if (typeof schema === "boolean") return;
+  const { type } = schema;
+  if (Array.isArray(type) && type.length === 2 && type[1] === "null" && Object.keys(schema).length === 1) {
+    delete schema.type;
+    schema.anyOf = [{ type: type[0] }, { type: "null" }];
+    return;
+  }
+  if (schema.properties) for (const child of Object.values(schema.properties)) normalizeNullable(child);
+  if (schema.items && !Array.isArray(schema.items)) normalizeNullable(schema.items);
+  schema.anyOf?.forEach(normalizeNullable);
+}
+
 export function toWire(schema: z.ZodType, path: string): WireSchema {
   checkSource(schema, path);
   const { $schema, ...data } = z.toJSONSchema(schema, {
@@ -82,10 +97,11 @@ export function toWire(schema: z.ZodType, path: string): WireSchema {
       if (jsonSchema.type === "object" && !jsonSchema.required) jsonSchema.required = [];
     },
   });
+  normalizeNullable(data);
   return parseSchema(data, path);
 }
 
-/** 返回第一个不匹配字段，不拼接不可信的值。长度与 Zod 一致，按 JS 字符串长度计。 */
+/** 返回第一个不匹配字段，不拼接不可信的值。字符串长度与 Zod 一致，按 Unicode 码点计。 */
 export function mismatch(s: WireSchema, value: unknown, path: string): string | undefined {
   if ("anyOf" in s) return value === null ? undefined : mismatch(s.anyOf[0], value, path);
   switch (s.type) {
@@ -93,8 +109,12 @@ export function mismatch(s: WireSchema, value: unknown, path: string): string | 
     case "number":
     case "integer": return typeof value === "number" && Number.isFinite(value) && (s.type !== "integer" || Number.isSafeInteger(value)) &&
       value >= (s.minimum ?? -Infinity) && value <= (s.maximum ?? Infinity) ? undefined : path;
-    case "string": return typeof value === "string" && value.length >= (s.minLength ?? 0) && value.length <= (s.maxLength ?? Infinity) &&
-      (!s.enum || s.enum.includes(value)) ? undefined : path;
+    case "string": {
+      if (typeof value !== "string" || (s.enum && !s.enum.includes(value))) return path;
+      if (s.minLength === undefined && s.maxLength === undefined) return;
+      const length = z.util.codePointLength(value);
+      return length >= (s.minLength ?? 0) && length <= (s.maxLength ?? Infinity) ? undefined : path;
+    }
     case "array": {
       if (!Array.isArray(value) || value.length < (s.minItems ?? 0) || value.length > (s.maxItems ?? Infinity)) return path;
       for (let i = 0; i < value.length; i++) {
@@ -108,6 +128,8 @@ export function mismatch(s: WireSchema, value: unknown, path: string): string | 
       for (const k of s.required) if (!Object.hasOwn(value, k)) return `${path}.${k}`;
       for (const [k, v] of Object.entries(value)) {
         if (!Object.hasOwn(s.properties, k)) return path;
+        // JSON 序列化会省略可选属性的 undefined，但未知键和必填键仍需拒绝。
+        if (v === undefined && !s.required.includes(k)) continue;
         const failure = mismatch(s.properties[k]!, v, `${path}.${k}`);
         if (failure) return failure;
       }
