@@ -95,7 +95,8 @@ export function compareRestart(ticket: ReturnType<typeof restartTicket>, data: S
   return ticket.targets
     .filter((target) => {
       const item = data.items.find((row) => row.key === target.key);
-      return !item || item.uninstalled || item.failure || item.running !== target.desired || item.desired !== target.desired;
+      return !item || item.uninstalled || item.failure || item.worker === "tripped" || item.worker === "recovering" ||
+        item.running !== target.desired || item.desired !== target.desired;
     })
     .map((t) => t.key);
 }

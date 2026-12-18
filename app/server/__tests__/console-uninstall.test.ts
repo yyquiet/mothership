@@ -30,10 +30,10 @@ const code = `export function activate() {
   return {
     handlers: {
       async write({config}) { await config.update(0,{token:"retained-value"}); return {}; },
-      check({secrets}) { return {configured:secrets.get("token")==="retained-value"}; },
+      async check({secrets}) { return {configured:await secrets.get("token")==="retained-value"}; },
     },
-    schedules: {check({ actor, config, secrets }) {
-      if (actor || config.update || config.read().revision !== 1 || secrets.get("token") !== "retained-value" || secrets.get("other"))
+    schedules: {async check({ actor, config, secrets }) {
+      if (actor || config.update || (await config.read()).revision !== 1 || await secrets.get("token") !== "retained-value" || await secrets.get("other"))
         throw Error("retained-value");
     }},
     resources: {report() {return "report";}},
@@ -213,7 +213,11 @@ test.skipIf(!url)(
     expect((await call("/api/scheduler/runs")).data).toHaveLength(1);
     const [upgraded] = await plans();
     expect(upgraded.enabled).toBe(true);
+    const [resource] = await host.registry();
+    const run = async () => resource.run({ definition: {}, input: {}, signal: new AbortController().signal });
+    expect(await run()).toBe("report");
     expect((await select(2, null)).status).toBe(200);
+    await expect(run()).rejects.toThrow("扩展已停用");
     expect((await plans())[0].id).toBe(job.id);
     expect((await uninstall(3)).status).toBe(409);
     await restart(true);

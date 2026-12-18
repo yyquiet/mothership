@@ -1,12 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import { validateGroupSet, type Manifest } from "@mothership/console-sdk";
 import type { ResourceProtocol } from "@mothership/extension-resources";
-import type { Candidate } from "../../contracts";
+import { declaresModels, type Candidate } from "../../contracts";
 import { ExtensionError } from "../types";
 
 /** Validate the prospective set, replacing the previous selection of the same package. */
 export function validateSelection(candidate: Candidate, history: Candidate[], selected: Manifest[]) {
   const { manifest, digest } = candidate;
+  // 选择历史版本时不会重新解包，须拒绝早期允许的空模型声明。
+  if (manifest.capabilities?.models && !declaresModels(manifest))
+    throw new ExtensionError(422, "请至少声明一个模型用途，或移除 models", "capabilities.models", "EXTENSION_CONTRACT_INVALID");
   // 宿主尚无服务绑定。如果到启动时才失败，已确认的目标会替换可用版本。
   if (Object.keys(manifest.services?.provides ?? {}).length || Object.keys(manifest.services?.consumes ?? {}).length)
     throw new ExtensionError(422, "当前宿主尚不支持服务绑定", "services", "EXTENSION_CONTRACT_INVALID");

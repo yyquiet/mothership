@@ -73,7 +73,7 @@ mothership/
 | --- | --- | --- |
 | `authorization` | [角色配置与授权](authorization.md)、角色绑定、数据范围及资源 ACL | PostgreSQL |
 | `scheduler` | 调度中心：管理内置模块和控制台扩展的任务、计划覆盖、并发与运行记录；不替代系统必要的后台维护 | 应用传入任务来源和身份服务，单控制层进程执行，PostgreSQL 持久化 |
-| `console-extensions` | 归档确认、版本选择、代次切换、加密配置、按安装隔离的文件存储、恢复、目录和页面加载 | Cordis、身份、授权、存储、扩展契约、共享品牌和资源契约 |
+| `console-extensions` | 归档确认、版本选择、代次切换、按安装监督 Bun 子进程、受控调用、加密配置、文件存储、恢复、目录和页面加载 | Bun IPC、身份、授权、存储、扩展契约、共享品牌和资源契约 |
 | `console-sdk` | 主仓内部类型、静态契约检查与 ZIP 构建，不独立发布 | Bun，不依赖平台内部包 |
 | `extension-resources` | 根据生效的工具声明发布资源，核验直接和 Agent 调用 | 统一发布、受控类型读取和 Agent 授权回调 |
 | `identity` | 拥有账号、姓名与密码修改、邀请、组织和成员关系；提供当前组织与角色的可信查询。平台用户管理、组织管理和成员管理都属于此包 | Better Auth、PostgreSQL |

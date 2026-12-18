@@ -50,6 +50,8 @@ export const definitions = {
 
 /** 功能依赖是包内有向图；跨包提供方选择和循环由宿主服务绑定时检查。 */
 export function checkDefinitions(m: z.infer<z.ZodObject<typeof definitions>> & { key: string }) {
+  if (m.capabilities?.models && !Object.keys(m.capabilities.models).length)
+    throw new ContractError("capabilities.models", "请至少声明一个模型用途，或移除 models");
   for (const [id, field] of Object.entries(m.config)) {
     if ((field.type === "number" && (field.min ?? -Infinity) > (field.max ?? Infinity)) ||
       ("default" in field && field.default !== undefined && !accepts(field, field.default))) throw new ContractError("config." + id, "配置范围或默认值无效");

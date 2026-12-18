@@ -47,6 +47,7 @@ const requests = [];
 const saves = [];
 const note = "a".repeat(8180);
 let restarts = 0, unavailableUntil = 0, interruptedReads = 0;
+let worker = "running";
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
   requests.push(path);
@@ -76,8 +77,17 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     unavailableUntil = Date.now() + 1500;
     return success({});
   }
+  if (path === "/api/console-extensions/install/worker-retries" && request.method === "POST") {
+    const { generation } = await request.json();
+    if (generation !== item.generation) return failure(409, "CONFLICT", "运行代次已变化");
+    worker = "running";
+    return success({ id: item.id, generation });
+  }
   if (path === "/api/console-extensions") return success({
-    items: [], builtins: [], storage: true, safe: false, contractVersion: "2.0.0",
+    items: [{ id: item.id, key: item.key, generation: item.generation, worker, desired: item.digest, running: item.digest,
+      revision: 1, configRevision: 0, failure: null, uninstalled: false, cleanupPending: false, bindings: 0,
+      history: [{ manifest: navigation, digest: item.digest, available: true }] }],
+    builtins: [], storage: true, safe: false, contractVersion: "2.0.0",
     restart: { pending: false, mode: "automatic", bootId: String(restarts), snapshot: "test" },
   });
   if (path === "/api/console-extensions/appearance") return success(null);
@@ -255,8 +265,22 @@ try {
   await browser("find", "text", "放弃修改并离开", "click", "--exact");
   await wait('location.pathname === "/workbench"');
   actor.permissions["extension.manage"] = "all";
-  actor.permissions["extension.restart"] = "all";
   await open("/console-extensions");
+  await waitText("运行中");
+  // 已打开的管理页要主动发现后台熔断，不能依靠重新导航或手动刷新。
+  worker = "tripped";
+  await waitText("进程异常，已停止重试");
+  assert(!await evaluate("document.body.innerText.includes('重试扩展进程')"));
+  actor.permissions["extension.restart"] = "all";
+  await browser("reload");
+  await waitText("重试扩展进程");
+  await viewport(390);
+  await fits();
+  await browser("find", "text", "重试扩展进程", "click", "--exact");
+  await waitText("运行中");
+  assert.equal(worker, "running");
+  assert.equal(restarts, 0);
+  await viewport(1440);
   await waitText("重启控制台");
   await waitText("企业扩展安装包为 ZIP，最大 64 MiB");
   await browser("find", "text", "重启控制台", "click", "--exact");

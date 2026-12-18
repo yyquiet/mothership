@@ -142,6 +142,11 @@ test("拒绝不可无损表达的校验、转换、未知依赖、功能环和�
 
 test("流式操作和模型限 POST，文件授权校验到空间", () => {
   expect(() => pack({ ...manifest, capabilities: { models } })).toThrow("POST");
+  expect(() => pack({ ...ask, capabilities: { models: {} } }, server)).toThrow("capabilities.models");
+  const files = unzipSync(pack({ ...ask, capabilities: { models } }, server));
+  const raw = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
+  raw.capabilities.models = {};
+  expect(() => unpack(zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 }))).toThrow("capabilities.models");
   expect(() => pack({ ...manifest, capabilities: { storage } })).toThrow("服务端操作");
   for (const method of ["GET", "PUT"] as const) {
     const op = { ...ask.contributes.operations[1], method };

@@ -35,10 +35,11 @@ export interface Invocation {
   };
   /** 操作仅获取其作用域的运行值，平台 PUT 可按修订写入。 */
   config: {
-    read(): { revision: number; values: Record<string, unknown>; configured: string[]; pending: string[] };
+    read(): Promise<{ revision: number; values: Record<string, unknown>; configured: string[]; pending: string[] }>;
     update(expectedRevision: number, patch: Record<string, unknown>): Promise<number>;
   };
-  secrets: { get(key: string): string | undefined };
+  /** 仅按需读取本次授权范围内的扩展密钥，不下发宿主凭据。 */
+  secrets: { get(key: string): Promise<string | undefined> };
 }
 /** 后台任务没有用户身份，手动触发者只记入平台审计。返回前须等待全部业务操作，并响应取消。 */
 export interface ScheduleInvocation extends Pick<Invocation, "models" | "storage" | "secrets" | "signal"> {

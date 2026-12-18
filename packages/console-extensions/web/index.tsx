@@ -116,11 +116,21 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
   const summary = useQuery({
     queryKey: [path],
     queryFn: ({ signal }) => api<Summary>(path, "GET", undefined, signal),
+    refetchInterval: query => {
+      const items = query.state.data?.items;
+      if (items?.some(item => item.worker === "recovering")) return 3000;
+      return items?.some(item => item.worker) ? 15_000 : false;
+    },
     staleTime: 0,
     retry: false,
   });
   const data = summary.data;
   const restart = useRestart(api, userId, data);
+  const retryWorker = useMutation({
+    mutationFn: ({ id, generation }: Installation) => api(`${path}/${id}/worker-retries`, "POST", { generation }),
+    onError: error => { void message.error(errorMessage(error)); },
+    onSettled: async () => { await summary.refetch(); },
+  });
   const review = useMutation({
     mutationFn: async (file: File) => {
       const form = new FormData();
@@ -179,7 +189,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
     chooseTab(key);
     archive(false);
   }
-  const disabled = restart.pending || save.isPending || review.isPending || !!summary.error;
+  const disabled = restart.pending || save.isPending || review.isPending || retryWorker.isPending || !!summary.error;
   const built = tab === "builtin";
   const q = query.trim().toLowerCase();
   const installed = data?.items.filter((i) => !i.uninstalled) ?? [];
@@ -308,6 +318,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                   const active = i.history.find((h) => h.digest === i.running);
                   const reusable = i.history.filter((h) => h.available);
                   const failed = !!i.failure;
+                  const tripped = i.worker === "tripped";
                   return (
                     <article className="console-ext-row" key={i.id}>
                       <div className="console-ext-icon">
@@ -324,9 +335,13 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                       </div>
                       <div className="console-ext-ops">
                         <Badge
-                          status={failed || i.cleanupPending ? "error" : waiting ? "warning" : i.running ? "success" : "default"}
-                          text={intent(i)}
+                          status={failed || tripped || i.cleanupPending ? "error" : i.worker === "recovering" ? "processing" : waiting ? "warning" : i.running ? "success" : "default"}
+                          text={tripped ? t("extensions.workerTripped") : i.worker === "recovering" ? t("extensions.workerRecovering") : intent(i)}
                         />
+                        {tripped && i.desired && permissions["extension.restart"] && (
+                          <Button disabled={disabled} loading={retryWorker.isPending && retryWorker.variables?.id === i.id}
+                            onClick={() => retryWorker.mutate(i)}>{t("extensions.retryWorker")}</Button>
+                        )}
                         {i.uninstalled ? (
                           i.cleanupPending ? (
                             permissions["extension.uninstall"] && (

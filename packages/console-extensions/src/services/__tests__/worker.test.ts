@@ -1,0 +1,210 @@
+import { expect, test } from "bun:test";
+import { ExtensionWorker } from "../worker/supervisor";
+import type { Access } from "../worker/capabilities";
+import type { Call } from "../worker/protocol";
+
+// 仅压缩监督时钟，执行与生产相同的 Bun 入口、IPC 和强制退出路径。
+const policy = { startup: 2000, heartbeat: 120, shutdown: 150, window: 30_000, delays: [10, 20, 30] };
+const worker = (source: string, timing = policy) => new ExtensionWorker({
+  installationId: crypto.randomUUID(), source, handlers: ["run"], resources: [], schedules: [],
+}, "fixture@1", timing);
+const call = (mode: string, stream = false): Call => ({ kind: "operation", key: "run", requestId: crypto.randomUUID(),
+  input: { mode }, actor: { userId: "reader" }, stream });
+const signal = () => AbortSignal.timeout(3000);
+const source = `export function activate() {
+  let count = 0;
+  return { handlers: { async run({input, signal, actor}) {
+    if (input.mode === "loop") for (;;) {}
+    if (input.mode === "exit") process.exit(7);
+    if (input.mode === "fault") throw Error("private-value");
+    if (input.mode === "cancel") await new Promise(resolve => signal.addEventListener("abort", resolve));
+    return {pid:process.pid, count:++count, userId:actor.userId, host:!!process.env.MOTHERSHIP_TEST_DATABASE_URL};
+  } } };
+}`;
+async function running(instance: ExtensionWorker) {
+  const deadline = performance.now() + 2500;
+  while (instance.health === "recovering" && performance.now() < deadline) await Bun.sleep(10);
+  expect(instance.health).toBe("running");
+}
+
+test("激活死循环有界终止，处理器缺失不发布，清理卡死也可退出", async () => {
+  const hung = worker("export function activate(){for (;;) {}}", { ...policy, startup: 300 });
+  await expect(hung.start()).rejects.toThrow("启动超时");
+  const missing = worker("export function activate(){return {handlers:{other(){}}}}");
+  await expect(missing.start()).rejects.toThrow("激活失败");
+  const stuck = worker("export function activate(){return {handlers:{run(){}},dispose(){for (;;) {}}}}");
+  await stuck.start();
+  const old = stuck.channel;
+  await stuck.close();
+  await expect(old.request(call("read"), signal())).rejects.toMatchObject({ status: 503 });
+});
+
+test("两个安装拥有独立进程，死循环和退出不阻塞其他安装，三次恢复后熔断且可以手动重试", async () => {
+  const bad = worker(source), good = worker(source);
+  try {
+    await Promise.all([bad.start(), good.start()]);
+    const read = () => good.channel.request(call("read"), signal());
+    const a = await read() as { pid: number };
+    const b = await bad.channel.request(call("read"), signal()) as { pid: number };
+    expect(a.pid).not.toBe(process.pid);
+    expect(b.pid).not.toBe(a.pid);
+    expect(a).toMatchObject({ count: 1, host: false, userId: "reader" });
+    const blocked = bad.channel.request(call("loop"), signal());
+    const interrupted = blocked.catch(error => error);
+    expect(await read()).toMatchObject({ pid: a.pid, count: 2 });
+    expect(await interrupted).toMatchObject({ code: "EXTENSION_WORKER_UNAVAILABLE" });
+    for (let n = 0; n < 3; n++) {
+      await running(bad);
+      expect(await bad.channel.request(call("read"), signal())).toMatchObject({ count: 1 });
+      await expect(bad.channel.request(call("exit"), signal())).rejects.toMatchObject({ status: 503 });
+    }
+    const deadline = performance.now() + 1000;
+    while (bad.health === "recovering" && performance.now() < deadline) await Bun.sleep(10);
+    expect(bad.health).toBe("tripped");
+    expect(() => bad.channel).toThrow("扩展进程不可用");
+    await bad.retry();
+    expect(await bad.channel.request(call("read"), signal())).toMatchObject({ count: 1 });
+    await expect(bad.retry()).rejects.toMatchObject({ status: 409 });
+    expect(await read()).toMatchObject({ pid: a.pid, count: 3 });
+  } finally { await Promise.all([bad.close(), good.close()]); }
+});
+
+test("业务异常和请求超时不重启进程，错误不透传私密内容", async () => {
+  const instance = worker(source);
+  try {
+    await instance.start();
+    const { channel } = instance;
+    const before = await channel.request(call("read"), signal()) as { pid: number };
+    await expect(channel.request(call("fault"), signal())).rejects.toMatchObject({ status: 502, message: "扩展执行失败" });
+    await expect(channel.request(call("cancel"), AbortSignal.timeout(50))).rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" });
+    expect(await channel.request(call("read"), signal())).toMatchObject({ pid: before.pid });
+  } finally { await instance.close(); }
+});
+
+const config = { revision: 1, values: {}, pending: [], configured: [] };
+const access = (): Access => ({
+  authorize: async () => {}, allowModelStream: false,
+  config: { read: async () => config }, secrets: { get: async () => undefined },
+});
+
+test("心跳正常但忽略取消时回收进程，普通请求立即结束，任务等到退出才释放", async () => {
+  const instance = new ExtensionWorker({ installationId: crypto.randomUUID(), handlers: ["run"], schedules: ["hang"], resources: [],
+    source: `export function activate() { return {
+      handlers: { run: ({input}) => input.mode === 'hang' ? new Promise(()=>{}) : process.pid },
+      schedules: { hang: () => new Promise(()=>{}) }
+    }; }` }, "hung@1", policy);
+  try {
+    await instance.start();
+    const pid = () => instance.channel.request(call("read"), signal());
+    const first = await pid();
+    const lost = instance.channel.request(call("hang"), AbortSignal.timeout(40));
+    const interrupted = instance.channel.request(call("hang"), signal()).catch(error => error);
+    await expect(lost).rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" });
+    expect(await pid()).toBe(first);
+    expect(await interrupted).toMatchObject({ code: "EXTENSION_WORKER_UNAVAILABLE" });
+    await running(instance);
+    const second = await pid();
+    expect(second).not.toBe(first);
+    const scheduled: Call = { kind: "schedule", key: "hang", task: {
+      runId: crypto.randomUUID(), scheduledAt: new Date().toISOString(), trigger: "scheduled",
+    } };
+    await expect(instance.channel.request(scheduled, AbortSignal.timeout(40))).rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" });
+    await running(instance);
+    expect(await pid()).not.toBe(second);
+  } finally { await instance.close(); }
+});
+
+test("安装间并发额度独立，满载时拒绝新调用，完成后归还双向额度", async () => {
+  const script = `export function activate(){return {handlers:{run:({config,input})=>input.mode==='read'?config.read():process.pid}}}`;
+  const one = worker(script), two = worker(script);
+  const gate = Promise.withResolvers<void>();
+  const full = Promise.withResolvers<void>();
+  let reads = 0;
+  const bind = () => ({ ...access(), config: { async read() {
+    if (++reads === 16) full.resolve();
+    await gate.promise;
+    return config;
+  } } });
+  try {
+    await Promise.all([one.start(), two.start()]);
+    const read = () => one.channel.request(call("read"), signal(), bind);
+    const pending = Promise.all(Array.from({ length: 16 }, read));
+    await full.promise;
+    await expect(read()).rejects.toMatchObject({ status: 429 });
+    expect((await two.channel.request(call("read"), signal(), access))).toEqual(config);
+    gate.resolve();
+    expect(await pending).toEqual(Array(16).fill(config));
+    expect(await read()).toEqual(config);
+    const calls = Promise.all(Array.from({ length: 32 }, () => one.channel.request(call("pid"), signal())));
+    await expect(one.channel.request(call("pid"), signal())).rejects.toMatchObject({ status: 429 });
+    const pids = await calls;
+    expect(await one.channel.request(call("pid"), signal())).toBe(pids[0]);
+  } finally { gate.resolve(); await Promise.all([one.close(), two.close()]); }
+});
+
+test("模型增量不逐段查库，首段、尾帧和静默期间撤权仍终止交付", async () => {
+  const instance = worker(`export function activate(){return {handlers:{async run({models,input}) {
+    if (input.mode === 'parallel') {
+      const streams = Array.from({length:5}, () => models.stream({}));
+      try { for (const stream of streams) await stream.next(); }
+      finally { for (const stream of streams) await stream.return(); }
+    }
+    let text = '';
+    for await (const part of models.stream({})) text += part.content;
+    return text;
+  }}}}`);
+  let checks = 0, allowed = true;
+  const request = (mode: string) => instance.channel.request(call(mode), AbortSignal.timeout(6500), signal => ({
+    ...access(), allowModelStream: true,
+    async authorize() { checks++; if (!allowed) throw Error("失效"); },
+    models: {
+      async chat() { throw Error("不应调用普通对话"); },
+      async *stream() {
+        if (mode === "first") allowed = false;
+        for (let i = 0; i < 256; i++) yield { content: "一" };
+        if (mode === "tail" || mode === "idle") allowed = false;
+        if (mode === "idle") await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    },
+  }));
+  try {
+    await instance.start();
+    expect(await request("all")).toBe("一".repeat(256));
+    expect(checks).toBeLessThan(6);
+    await expect(request("parallel")).rejects.toMatchObject({ status: 429 });
+    for (const mode of ["first", "tail", "idle"]) {
+      allowed = true;
+      await expect(request(mode)).rejects.toMatchObject({ status: mode === "idle" ? 403 : 502 });
+    }
+    expect(instance.health).toBe("running");
+  } finally { await instance.close(); }
+}, 9000);
+
+test("流按需推进，调用完成后旧代理失效，重新读取时执行最新授权", async () => {
+  const instance = worker(`export function activate(){
+    let prior, step = 0;
+    return {handlers:{run({input,config}) {
+      if (input.mode === "step") return step;
+      if (input.mode === "late") return prior.read();
+      prior = config;
+      return (async function*(){yield ++step; step++; yield await config.read()})();
+    }}};
+  }`);
+  let allowed = true;
+  const bind = (): Access => ({
+    authorize: async () => { if (!allowed) throw Error("denied"); },
+    config: { read: async () => ({ revision: 1, values: {}, pending: [], configured: [] }) },
+    secrets: { get: async () => undefined }, allowModelStream: false,
+  });
+  try {
+    await instance.start();
+    const { channel } = instance;
+    const stream = channel.stream(call("stream", true), signal(), bind);
+    expect((await stream.next()).value).toBe(1);
+    expect(await channel.request(call("step"), signal())).toBe(1);
+    allowed = false;
+    await expect(stream.next()).rejects.toMatchObject({ status: 502 });
+    allowed = true;
+    await expect(channel.request(call("late"), signal(), bind)).rejects.toMatchObject({ status: 502 });
+  } finally { await instance.close(); }
+});

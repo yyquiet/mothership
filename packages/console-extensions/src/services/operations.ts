@@ -1,8 +1,12 @@
 import { mismatch, type Contracts, type ConfigScope } from "@mothership/console-sdk";
 import { z } from "zod";
 import type { Manifest } from "@mothership/console-sdk";
-import type { Contribution, Invocation } from "@mothership/console-sdk/server";
+import type { Invocation } from "@mothership/console-sdk/server";
+import type { ExtensionWorker } from "./worker/supervisor";
+import type { Bind } from "./worker/capabilities";
+import { unavailable } from "./worker/channel";
 import { can } from "@mothership/authorization";
+import { requestIdFor } from "@mothership/api/server";
 import { slotDefinitions } from "../../contracts";
 import type { Row, installations } from "../repositories/installations";
 import { ExtensionError, type ExtensionActor, type Dependencies } from "../types";
@@ -93,62 +97,74 @@ export async function invoke(
   row: Row,
   manifest: Manifest,
   contracts: Contracts,
-  contribution: Contribution,
+  worker: ExtensionWorker | undefined,
   actor: ExtensionActor,
   request: Request,
   key: string,
   data: unknown,
   retain: (work: Promise<unknown>) => void,
-  stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void },
-  installationSignal?: AbortSignal,
+  principal: () => Promise<ExtensionActor>,
+  trackStream: ((signal: AbortSignal) => void) | undefined,
+  installationSignal: AbortSignal,
 ) {
   const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
-  if (!op || !!op.stream !== !!stream) throw new ExtensionError(404, "操作不存在");
+  if (!op || !!op.stream !== !!trackStream) throw new ExtensionError(404, "操作不存在");
   if (!permitted(actor, op)) throw new ExtensionError(403, "没有操作权限");
+  if (!row.desired) throw new ExtensionError(403, "扩展已停用");
   const contract = contracts.operations[key]!;
   const failure = mismatch(contract.input, data, "input");
   if (failure) throw new ExtensionError(422, "操作参数无效", failure, "EXTENSION_CONTRACT_INVALID");
   const member = organizationEntry(op) ? actor.member : undefined;
   const scope = member ? "organization" : op.access === "authenticated" ? "user" : "platform";
-  const config = scope === "platform" || Object.values(manifest.config).some(f => f.scope === scope)
-    ? await settings(repo, deps.secret, row, manifest, actor, scope) : undefined;
+  if (!worker) throw unavailable();
+  const channel = worker.channel;
   const chat = op.method === "POST" && manifest.capabilities?.models ? deps.models : undefined;
   const lifetime = new AbortController();
-  const signal = AbortSignal.any([request.signal, lifetime.signal, AbortSignal.timeout(stream ? 300_000 : chat ? 60_000 : 10_000), ...(installationSignal ? [installationSignal] : [])]);
-  signal.throwIfAborted();
-  const work = async () => contribution.handlers![key]({
+  const signal = AbortSignal.any([request.signal, lifetime.signal, installationSignal,
+    AbortSignal.timeout(trackStream ? 300_000 : chat ? 60_000 : 10_000)]);
+  const call = {
+    kind: "operation" as const, key, requestId: requestIdFor(request), stream: !!trackStream,
     actor: { userId: actor.userId, ...(member && { organizationId: member.organizationId, memberId: member.id, generation: member.generation }) },
-    signal,
-    storage: storageFor(deps.objectStore, row.id, signal, op.method !== "GET", manifest, op.storage),
     input: data as Record<string, unknown>,
-    ...(chat && { models: modelAccess(chat, row, signal, retain) }),
-    secrets: { get: config?.get ?? denyConfiguration },
+  };
+  const allowed = async () => {
+    const current = await principal();
+    return current.userId === actor.userId && permitted(current, op) && (!member ||
+      (current.member?.id === member.id && current.member.organizationId === member.organizationId && current.member.generation === member.generation));
+  };
+  // 不能把配置缓存进 Worker。持有会话的宿主每次重新读取当前修订和作用域。
+  const configurable = scope === "platform" || Object.values(manifest.config).some(f => f.scope === scope);
+  const config = async () => {
+    if (!configurable) denyConfiguration();
+    return settings(repo, deps.secret, await repo.running(row.id, row.generation!), manifest, actor, scope);
+  };
+  const bind: Bind = active => ({
+    async authorize() {
+      if (!await allowed()) throw new ExtensionError(403, "没有操作权限");
+      if (!await repo.active(row.id, row.generation!)) throw new ExtensionError(403, "扩展已停用");
+    },
+    storage: storageFor(deps.objectStore, row.id, active, op.method !== "GET", manifest, op.storage),
+    models: modelAccess(chat, row, active, retain),
+    allowModelStream: Object.values(manifest.capabilities?.models ?? {}).some(model => model.stream),
+    secrets: { get: async name => (await config()).get(name) },
     config: {
-      read: config?.read ?? denyConfiguration,
+      read: async () => (await config()).read(),
       async update(expected, patch) {
-        signal.throwIfAborted();
-        if (!config || op.method !== "PUT") throw new ExtensionError(403, "只读操作");
-        return config.update(expected, patch);
+        if (op.method !== "PUT") throw new ExtensionError(403, "只读操作");
+        const target = await config();
+        active.throwIfAborted();
+        return target.update(expected, patch);
       },
     },
   });
-  if (stream) {
-    if (!row.desired) throw new ExtensionError(403, "扩展已停用");
-    stream.track(signal);
-    return streamOperation(work, value => !mismatch(contract.output, value, "output"), signal, lifetime, async () => {
-      const current = await stream.principal();
-      return current.userId === actor.userId && permitted(current, op) &&
-        (!member || (current.member?.id === member.id && current.member.generation === member.generation)) &&
-        await repo.active(row.id, row.generation!);
-    });
+  if (trackStream) {
+    trackStream(signal);
+    return streamOperation(async () => channel.stream(call, signal, bind), value => !mismatch(contract.output, value, "output"),
+      signal, lifetime, async () => await allowed() && await repo.active(row.id, row.generation!));
   }
-  const { promise, reject } = Promise.withResolvers<never>();
-  signal.addEventListener("abort", () => reject(new ExtensionError(503, "操作已取消或超时")), { once: true });
-  const result = await Promise.race([work(), promise]).finally(() => lifetime.abort());
-  let snapshot: unknown;
-  try { snapshot = structuredClone(result); }
-  catch { throw new ExtensionError(502, "扩展返回格式无效", "output", "EXTENSION_CONTRACT_INVALID"); }
-  const invalid = mismatch(contract.output, snapshot, "output");
+  // IPC 已复制返回值，不能接受子进程提供的状态码、错误文本或响应头。
+  const result = await channel.request(call, signal, bind);
+  const invalid = mismatch(contract.output, result, "output");
   if (invalid) throw new ExtensionError(502, "扩展返回格式无效", invalid, "EXTENSION_CONTRACT_INVALID");
-  return snapshot;
+  return result;
 }

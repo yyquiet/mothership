@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { createConsoleExtensions, modelInstallations } from "@mothership/console-extensions";
 import { createModelsModule } from "@mothership/models";
 import { gatewayModel } from "../../../packages/models/db/schema";
-import { pack, z, defineExtension } from "@mothership/console-sdk";
+import { artifact, installation } from "../../../packages/console-extensions/db/schema";
+import { pack, unpack, z, defineExtension } from "@mothership/console-sdk";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import type { Permissions } from "@mothership/authorization";
 import { createApp } from "../app";
@@ -121,6 +122,68 @@ async function packageHost() {
   };
 }
 
+test.skipIf(!url)("Worker 只接受宿主身份，不接收环境密钥或未声明能力，重试绑定权限和代次", async () => {
+  await using fixture = await packageHost();
+  const page = { key: "home", title: "测试", access: "authenticated" as const };
+  const web = "export function register(){}";
+  const bytes = pack({ key: "worker-test", name: "进程", version: "1.0.0", host: "^2",
+    contributes: { pages: [page], operations: [
+      { key: "identity", method: "POST", access: "authenticated", input: z.strictObject({ userId: z.string() }),
+        output: z.strictObject({ userId: z.string(), pid: z.number(), exposed: z.boolean() }) },
+      { key: "forge", method: "GET", output: z.strictObject({}) },
+      { key: "exit", method: "GET", output: z.strictObject({}) },
+    ] },
+  }, `export function activate(){
+    // 模拟绕开 SDK 直发消息。收到调用标识也不得凭空增加文件能力。
+    process.on("message", msg => {
+      if (msg.type === "run" && msg.call.key === "forge")
+        process.send({type:"cap",id:msg.id,seq:1,method:"write",args:["forged","leak"],actor:{userId:"owner"}});
+      if (msg.type === "reply") process.send({type:"error",id:msg.id,failure:msg.failure});
+    });
+    return {handlers:{
+      identity({actor,models,storage}) { return {userId:actor.userId,pid:process.pid,
+        exposed:!!(models || storage || process.env.MOTHERSHIP_TEST_DATABASE_URL || process.env.DATABASE_URL)}; },
+      forge(){return new Promise(()=>{})}, exit(){process.exit(2)}
+    }};
+  }`, web);
+  expect((await fixture.upload(bytes)).status).toBe(200);
+  expect((await fixture.upload(pack({ key: "web-only", name: "页面", host: "^2", version: "1.0.0",
+    contributes: { pages: [page] } }, undefined, web))).status).toBe(200);
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  const status = async () => (await fixture.host.call(base)).data.items;
+  const [webOnly, active] = await status();
+  expect(webOnly.running).toBeTruthy();
+  expect(webOnly.worker).toBeUndefined();
+  expect(active.worker).toBe("running");
+  const headers = { "X-Mothership-Generation": active.generation };
+  const op = `/api/v1/extensions/${active.id}/operations/`;
+  const identity = () => fixture.host.call(op + "identity", "POST", { userId: "owner" }, headers);
+  fixture.session.account = "reader";
+  const result = await identity();
+  expect(result.data).toMatchObject({ userId: "reader", exposed: false });
+  expect(result.data.pid).not.toBe(process.pid);
+  expect((await fixture.host.call(op + "forge", "GET", undefined, headers)).status).toBe(403);
+  expect(Array.from(fixture.objects.keys()).some(key => key.endsWith("/forged"))).toBe(false);
+  const retry = (generation = active.generation) => fixture.host.call(`${base}/${active.id}/worker-retries`, "POST", { generation });
+  expect((await retry()).status).toBe(403);
+  fixture.permissions["extension.restart"] = "all";
+  expect((await retry()).status).toBe(409);
+  expect((await retry("bad")).status).toBe(422);
+  const crash = await fixture.host.call(op + "exit", "GET", undefined, headers);
+  expect(crash.status).toBe(503);
+  expect(crash.error.code).toBe("EXTENSION_WORKER_UNAVAILABLE");
+  expect((await fixture.catalog()).data.some((v: CatalogItem) => v.id === webOnly.id)).toBe(true);
+  await fixture.host.close();
+  fixture.host = await fixture.boot(true);
+  expect((await fixture.catalog()).data).toEqual([]);
+  expect((await status()).every((row: { running: string | null; worker?: string }) => !row.running && !row.worker)).toBe(true);
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  expect((await retry()).status).toBe(409);
+  expect((await identity()).status).toBe(409);
+}, 15000);
+
 test.skipIf(!url)("组织和个人配置在预检、确认和等待切版时均须兼容目标版本", async () => {
   await using fixture = await packageHost();
   const build = (version: string, max: number) => pack({
@@ -196,9 +259,9 @@ test.skipIf(!url)("配置隔离、修订、密钥脱敏、混合生效和非法�
       { key: "change", method: "PUT", output: z.strictObject({}) },
     ] },
   }), `export function activate(){return {handlers:{
-    read({config}){const {region,size}=config.read().values;return {region,size}}, invalid(){return {answer:1}},
+    async read({config}){const {region,size}=(await config.read()).values;return {region,size}}, invalid(){return {answer:1}},
     async change({config}) {
-      const {values, revision} = config.read();
+      const {values, revision} = await config.read();
       values.flags.push("x"); values.defaults.push("x"); values.data.nested.value = 0;
       await config.update(revision, {size: 4, region: "b"}); return {};
     }
@@ -528,7 +591,7 @@ test.skipIf(!url)("无组织账号、成员和组织管理员直调扩展时按�
     search: ({input}) => ({matched: input.query === "首页"}),
     team: ({actor}) => ({organizationId: actor.organizationId, memberId: actor.memberId}),
     publish: ({actor}) => ({organizationId: actor.organizationId}), settings: () => ({}),
-    config: ({config}) => { config.read(); return {}; }, secret: ({secrets}) => { secrets.get("token"); return {}; },
+    config: async ({config}) => { await config.read(); return {}; }, secret: async ({secrets}) => { await secrets.get("token"); return {}; },
     update: async ({config}) => { await config.update(0, {}); return {}; }
   } }; }`;
   const web = await Bun.file(new URL("navigation/web.mjs", examples)).text();
@@ -880,7 +943,9 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const disabled = await request(app, base + "/chat-test/selection", { cookie, method: "PUT", body: { digest: null, revision: 1 } });
   expect(disabled.status).toBe(200);
   expect((await disabled.json()).data.revision).toBe(2);
-  expect((await ask()).status).toBe(503);
+  expect((await ask()).status).toBe(403);
+  expect((await live()).status).toBe(403);
+  expect((await request(app, operations + "info", { method: "GET", cookie: member, headers })).status).toBe(403);
   await expect(daily()).rejects.toThrow("扩展已停用");
   expect(calls).toHaveLength(5);
   await restart();
@@ -961,6 +1026,20 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   }
   expect(restarts).toBe(2);
 }, 25000);
+
+test.skipIf(!url)("存量空模型声明不能使用或新增模型授权，仍可识别历史授权", async () => {
+  const { client } = openDatabase(url!);
+  await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
+  await using isolated = await temporaryDatabase(url!, client);
+  const { db } = isolated;
+  const key = "old-empty-models", digest = "b".repeat(64);
+  const [row] = await db.insert(installation).values({ key, desired: digest, running: digest, generation: crypto.randomUUID() }).returning();
+  const manifest = unpack(await example("langfuse")).manifest;
+  await db.insert(artifact).values({ key, version: manifest.version, digest, manifest: { ...manifest, key, capabilities: { models: {} } } });
+  expect(await modelInstallations(db)).toMatchObject([{ id: row.id, active: false, installed: false }]);
+  await db.update(installation).set({ desired: null, running: null, generation: null });
+  expect(await modelInstallations(db, [row.id])).toMatchObject([{ id: row.id, active: false, installed: false }]);
+});
 
 test.skipIf(!url)("扩展不再声明 models 后历史授权可保留或撤销，但不能新增且回退后恢复可用", async () => {
   const { client } = openDatabase(url!);
