@@ -1,7 +1,7 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { useT } from "@mothership/ui/i18n";
 import { Alert, Button, Descriptions, Empty, Space, Spin, Table, Tabs, Tag, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
-import { TableDateTime, usePermissions, type BrowserApi } from "@mothership/ui";
+import { FailureText, TableDateTime, usePermissions, type BrowserApi } from "@mothership/ui";
 import { referenceLabel, OrganizationScope, ResourceHistory, SystemResourceDrawer } from "@mothership/publications/web";
 import type { ResourceReference } from "@mothership/publications/contracts";
 import type { ReactNode } from "react";
@@ -43,7 +43,7 @@ function References({ entry, api }: { entry: Entry; api: BrowserApi }) {
     queryFn: ({ signal }) => api<ResourceReference[]>(path + "/" + entry.id + "/references", "GET", undefined, signal) });
   if (!allowed) return <Alert type="info" showIcon title={t("extensionResources.agentReadAccessRequiredToView")}/>;
   if (references.isPending) return <Spin/>;
-  if (references.error) return <Alert type="error" showIcon title={errorMessage(references.error)}
+  if (references.error) return <Alert type="error" showIcon title={<FailureText failure={references.error}/>}
     action={<Button onClick={() => void references.refetch()}>{t("common.retry")}</Button>}/>;
   return <Space orientation="vertical" className="ms-full-width" size={16}>
     <Typography.Text type="secondary">{t("extensionResources.agentsPinTheSelectedVersionNew")}</Typography.Text>

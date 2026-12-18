@@ -1,15 +1,20 @@
-import { httpErrors, wireCode, type ApiFailure, type ApiSuccess, type ApiPage } from "./contracts";
+import { httpErrors, wireCode, wireCodePattern, projectErrorParams, type ApiFailure, type ApiSuccess, type ApiPage } from "./contracts";
 import { classify, isCreation, isDocumentWrite } from "./routes";
 
 function failure(status: number, value: unknown): ApiFailure["error"] {
   const [fallback, description] = httpErrors[status as keyof typeof httpErrors] ?? httpErrors[500];
   if (status === 500 || !value || typeof value !== "object") return { code: fallback, message: description };
   const body = value as Record<string, unknown>;
-  const code = typeof body.code === "string" && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(body.code)
+  const candidate = typeof body.code === "string" && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(body.code)
     ? wireCode(body.code) : fallback;
-  const message = typeof body.error === "string" && body.error ? body.error : description;
+  const code = wireCodePattern.test(candidate) ? candidate : fallback;
+  const message = typeof body.error === "string" && body.error.trim() ? body.error : description;
   // Only these domain projections are safe to return. Never spread validation diagnostics.
-  const details = Object.fromEntries(["binding", "location", "diagnostic"].filter(key => key in body).map(key => [key, body[key]]));
+  const details = Object.fromEntries(["binding", "location", "diagnostic"].filter(key => Object.hasOwn(body, key)).map(key => [key, body[key]]));
+  const params = projectErrorParams(code, body.params);
+  if (params) details.params = params;
+  // Extension contract/config errors expose location only via details.params.location.
+  if (code === "EXTENSION_CONFIG_INVALID" || code === "EXTENSION_CONTRACT_INVALID") delete details.location;
   return Object.keys(details).length ? { code, message, details } : { code, message };
 }
 

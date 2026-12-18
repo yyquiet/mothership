@@ -1,5 +1,5 @@
-import { errorMessage, translatedText, useT } from "@mothership/ui/i18n";
-import { CalendarInput, WorkDrawer, usePermissions } from "@mothership/ui";
+import { translatedText, useT } from "@mothership/ui/i18n";
+import { FailureText, CalendarInput, WorkDrawer, usePermissions } from "@mothership/ui";
 import { useState } from "react";
 import { Alert, Button, Checkbox, Form, InputNumber, Select, Space, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
@@ -74,7 +74,7 @@ export function WorkspaceForm({ api, base, options, members, workspace: w, onClo
         if (pool && ms > Date.now() + pool.maxLeaseSeconds * 1000) return Promise.reject(translatedText("sandboxes.expiryExceedsTheMaximumLease"));
       } }]}><CalendarInput withTime onChange={() => form.setFieldValue("preset", "custom")}/></Form.Item>
       {!w && mayStart && <Form.Item name="startNow" valuePropName="checked"><Checkbox>{t("sandboxes.startImmediatelyAfterAssignment")}</Checkbox></Form.Item>}
-      {save.error && <Alert type="error" title={errorMessage(save.error)} description={admissionHelp(save.error, pool, !!w)}/>}
+      {save.error && <Alert type="error" title={<FailureText failure={save.error}/>} description={admissionHelp(save.error, pool, !!w)}/>}
     </Form>
   </WorkDrawer>;
 }

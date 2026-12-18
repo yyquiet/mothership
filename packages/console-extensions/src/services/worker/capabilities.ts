@@ -8,7 +8,7 @@ export type Access = Pick<Invocation, "storage" | "models" | "secrets"> & {
 };
 export type Bind = (signal: AbortSignal) => Access;
 
-const denied = () => new ExtensionError(403, "无扩展能力权限");
+const denied = () => new ExtensionError(403, "无扩展能力权限", "PERMISSION_DENIED");
 
 export class Capabilities {
   private readonly streams = new Map<string, { iterator: AsyncIterator<{ content: string }>; reading: boolean; first: boolean }>();
@@ -77,7 +77,7 @@ export class Capabilities {
     // 模型参数在 modelAccess 中按严格契约重新解析；网关仅接收解析结果。
     if (models && method === "chat") return models.chat(first as ChatInput);
     if (models?.stream && method === "stream") {
-      if (this.streams.size >= 4) throw new ExtensionError(429, "并行模型流过多");
+      if (this.streams.size >= 4) throw new ExtensionError(429, "并行模型流过多", "EXTENSION_MODEL_STREAM_LIMIT");
       const id = crypto.randomUUID();
       this.streams.set(id, { iterator: models.stream(first as ChatInput)[Symbol.asyncIterator](), reading: false, first: true });
       this.watch();

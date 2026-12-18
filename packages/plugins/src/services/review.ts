@@ -20,7 +20,7 @@ import { reviewRepository } from "../repositories/review";
 import { submissionRepository } from "../repositories/submissions";
 import { checkMaintainer } from "./maintainer";
 import { preparePublicationDraft, publicationStore } from "./publication-store";
-import { checkDependencies, type PluginDependencies } from "./dependencies";
+import { dependencyPreview, type PluginDependencies } from "./dependencies";
 import { SubmissionError, validText } from "./submission-types";
 
 type Actor = SystemPublicationContext<PluginDefinition>["actor"];
@@ -111,16 +111,19 @@ export function reviewService({
   }
   return {
     async preview(actor: Actor, submission: PluginSubmission) {
-      if (submission.status !== "pending" || !submission.resourceId || !submission.definition.dependencies.length) return submission;
-      const entry = await publicationStore(db, identity, sources).get(actor, submission.resourceId);
-      if (!entry) return submission;
+      if (submission.status !== "pending" || !submission.definition.dependencies.length) return submission;
+      const entry = submission.resourceId ? await publicationStore(db, identity, sources).get(actor, submission.resourceId) : null;
+      if (submission.resourceId && !entry) return submission;
       try {
-        const dependencyWarnings = await checkDependencies({ actor, connection: db,
-          organizationIds: entry.organizationIds, userIds: entry.userIds }, submission.definition.dependencies, sources);
-        return dependencyWarnings.length ? { ...submission, dependencyWarnings } : submission;
+        const advisory = await dependencyPreview({ actor, connection: db,
+          organizationIds: entry ? entry.organizationIds : [], userIds: entry?.userIds ?? [] }, submission.definition.dependencies, sources);
+        return advisory.dependencyWarnings.length ? { ...submission, ...advisory } : submission;
       } catch (error) {
         // An invalid dependency must not prevent inspection or rejection of a pending submission.
-        if (error instanceof PublicationError) return { ...submission, dependencyWarnings: [error.message] };
+        if (error instanceof PublicationError) {
+          const code = error.code ?? (error.status === 503 ? "DEPENDENCY_SERVICE_UNAVAILABLE" : "PLUGIN_DEPENDENCY_UNAVAILABLE");
+          return { ...submission, dependencyFailure: { code, status: error.status, message: error.message } };
+        }
         throw error;
       }
     },

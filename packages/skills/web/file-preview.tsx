@@ -1,4 +1,5 @@
-import { errorMessage, useLanguage, useT } from "@mothership/ui/i18n";
+import { FailureText } from "@mothership/ui";
+import { useLanguage, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Empty, Input, Segmented, Space, Spin, Tree, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type Key } from "react";
@@ -24,7 +25,7 @@ export function SkillDownload({ api, url, filename, small, children }: {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   } });
   return <><Button size={small ? "small" : "middle"} loading={download.isPending} onClick={() => download.mutate()}>{children}</Button>
-    {download.error && <Typography.Text type="danger" role="alert">{errorMessage(download.error)}</Typography.Text>}</>;
+    {download.error && <Alert type="error" showIcon title={<FailureText failure={download.error}/>}/>}</>;
 }
 
 function PackageImage({ api, url, alt, draft }: { api: BrowserApi; url: string; alt: string; draft: boolean }) {
@@ -37,7 +38,7 @@ function PackageImage({ api, url, alt, draft }: { api: BrowserApi; url: string; 
     const value = URL.createObjectURL(image.data); setSource(value); setFailed(false);
     return () => URL.revokeObjectURL(value);
   }, [image.data]);
-  return image.error ? <Typography.Text type="danger" role="alert">{errorMessage(image.error)}</Typography.Text>
+  return image.error ? <Alert type="error" showIcon title={<FailureText failure={image.error}/>}/>
     : failed ? <Typography.Text type="warning" role="alert">{draft ? t("skills.couldNotReadImageRefreshThe") : t("skills.cannotDisplayImageDownloadToView")}</Typography.Text>
     : source ? <img src={source} alt={alt} loading="lazy" onError={() => setFailed(true)}/> : <Typography.Text type="secondary">{t("skills.loadingImage")}</Typography.Text>;
 }
@@ -90,7 +91,7 @@ function FilePreview({ api, file, base, files, revision }: { api: BrowserApi; fi
       <><PackageImage api={api} url={skillFileUrl(base, file.path, revision, "image")} draft={revision !== undefined} alt={file.path.split("/").at(-1)!}/>
         <Typography.Text type="secondary">{t("skills.imageOnlyEmbeddedScriptsAreDisabled")}</Typography.Text></>
       : needsText && content.isPending ? <Spin description={t("skills.readingFile")} spinning><div className="skill-preview-loading"/></Spin>
-      : content.error ? <Alert type="error" showIcon title={errorMessage(content.error)}/>
+      : content.error ? <Alert type="error" showIcon title={<FailureText failure={content.error}/>}/>
       : contents !== undefined && contents !== null ?
         <>{renderMarkdown && <Segmented aria-label={t("skills.markdownView")} value={mode} onChange={setMode}
           options={[{ value: "render", label: t("skills.rendered") }, { value: "source", label: t("skills.source") }]}/>}

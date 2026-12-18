@@ -1,6 +1,8 @@
 import { Elysia } from "elysia";
+import { problemBody } from "../../error-contract";
 import { isValidClusterApiKey } from "../security/api-auth";
 import { AllocationError, type AllocationService } from "../services/allocation-service";
+import { RequestError } from "../services/request-error";
 import { LifecycleError } from "../services/resource-allocation";
 import type { ClusterConfig } from "../types";
 
@@ -9,27 +11,24 @@ export function createAllocationRoutes(config: ClusterConfig, allocations: Alloc
     .onBeforeHandle(({ request, set }) => {
       if (!isValidClusterApiKey(request, config)) {
         set.status = 401;
-        return { error: { code: "UNAUTHORIZED", message: "invalid cluster service credentials" } };
+        return problemBody("UNAUTHORIZED", "invalid cluster service credentials");
       }
     })
     .onError(({ error, set }) => {
-      const message = error instanceof Error ? error.message : "request failed";
-      const notFound = message === "pool not found" || message === "allocation not found";
-      set.status =
-        error instanceof LifecycleError ? error.status : error instanceof AllocationError ? 409 : notFound ? 404 : 400;
-      return {
-        error: {
-          code:
-            error instanceof LifecycleError
-              ? error.code
-              : error instanceof AllocationError
-                ? "NO_CAPACITY"
-                : notFound
-                  ? "NOT_FOUND"
-                  : "INVALID_REQUEST",
-          message,
-        },
-      };
+      if (error instanceof LifecycleError || error instanceof AllocationError) {
+        set.status = error instanceof LifecycleError ? error.status : 409;
+        return problemBody(
+          error.code,
+          error.message,
+          error instanceof LifecycleError ? error.params : { reason: error.reason },
+        );
+      }
+      set.status = 400;
+      return problemBody(
+        "INVALID_REQUEST",
+        "invalid request",
+        error instanceof RequestError ? { reason: error.reason } : undefined,
+      );
     })
     .post("/pools/:poolId/sandboxes/:sandboxId/allocate", ({ params, request }) =>
       allocations.allocate(params.poolId, params.sandboxId, request.headers.get("if-none-match") === "*"),
@@ -39,13 +38,19 @@ export function createAllocationRoutes(config: ClusterConfig, allocations: Alloc
       ({ params }) =>
         allocations.find(params.sandboxId) ??
         (() => {
-          throw new Error("allocation not found");
+          throw new LifecycleError("NOT_FOUND", 404, "allocation not found", { reason: "ALLOCATION_MISSING" });
         })(),
     )
     .delete("/sandboxes/:sandboxId/allocation", ({ params, request }) => {
       const match = request.headers.get("if-match");
-      const expected: unknown = match === null ? undefined : JSON.parse(match);
-      if (expected !== undefined && typeof expected !== "string") throw new Error("invalid If-Match");
+      let expected: unknown;
+      try {
+        expected = match === null ? undefined : JSON.parse(match);
+      } catch {
+        throw new RequestError("invalid If-Match", "INVALID_ETAG");
+      }
+      if (expected !== undefined && typeof expected !== "string")
+        throw new RequestError("invalid If-Match", "INVALID_ETAG");
       return allocations.release(params.sandboxId, expected);
     });
 }

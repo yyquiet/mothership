@@ -1,7 +1,15 @@
 import { boolean, index, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 
 /** Non-content write evidence used to bind recovery to one association and observed native generation. */
-export type KnowledgeOperationMarker = { bindingId: string; instanceId: string; knowledgeBaseId: string; resourceRevision: number; beforeStamp?: string };
+export type KnowledgeOperationMarker = {
+  bindingId: string;
+  instanceId: string;
+  knowledgeBaseId: string;
+  resourceRevision: number;
+  beforeStamp?: string;
+  /** Null means there is no outstanding deletion. Older tasks lack this evidence. */
+  deleteTarget?: "original" | "replacement" | null;
+};
 
 /** Only native identity and a conservative access barrier; no upstream configuration or document catalog. */
 export const knowledgeBinding = pgTable("knowledge_bindings", {

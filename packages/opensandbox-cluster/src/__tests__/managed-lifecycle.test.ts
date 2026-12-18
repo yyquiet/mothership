@@ -14,7 +14,8 @@ test("rejected image creates return errors without retaining allocations", async
   );
   await expect(lifecycle.create("p", input("invalid"))).rejects.toMatchObject({
     code: "CREATE_FAILED",
-    message: "image does not exist",
+    message: "image pull failed",
+    params: { reason: "IMAGE_PULL", upstreamStatus: 500 },
   });
   expect(lifecycle.find("invalid")).toBeUndefined();
   fail = false;

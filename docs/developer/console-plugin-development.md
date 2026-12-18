@@ -25,9 +25,15 @@ export default defineExtension({
 
 - `key` 是安装标识对应的稳定包键，`version` 是包版本，`host` 是宿主契约 semver 范围。说明、作者和变更记录用 `description`、`author`、`changelog`。声明键用小写字母开头，允许小写字母、数字和短横线，最长 64 字符。换包键会产生不同安装 ID。
 - `entry.server`、`entry.web` 是相对源码路径。`contributes` 收纳页面、操作、任务、分组、挂载项、品牌、目录、策略和资源；不再重复列举扩展点。构建生成格式 2 的 `manifest.json` 和 `contracts.json`，按需加入独立 ESM `server.mjs`、`web.mjs`。含服务端入口的包由构建工具自动写入 `server: { runtime: "worker", contract: 1 }`，标识异步服务端契约；缺少或不匹配时拒绝加载，纯页面不带此标识。禁止外部导入、远程脚本和自带 React。确定性无压缩 ZIP 上限 64 MiB（含头），不要手工重压。宿主不执行入口即可复核声明、契约、导出、权限目录、资源和品牌。
-- 用工作区导出的 `z` 写 `z.strictObject` 输入、输出。支持嵌套严格对象、数组、字符串、布尔、数字、整数、字符串枚举、可选字段、可空值、长度和包含端点的数值限制。禁止转换、非严格对象、自定义校验和异步校验。用 `Handlers<typeof extension>` 与 `WebHost<typeof extension>` 约束服务端处理器和前端调用；用 `import type` 引用声明。操作、流式数据块都按同一份接口检查。错误码 `EXTENSION_CONTRACT_INVALID` 或 `EXTENSION_CONFIG_INVALID` 的 `details.location` 指向声明、文件或字段，不含输入值。
+- 用工作区导出的 `z` 写 `z.strictObject` 输入、输出。支持嵌套严格对象、数组、字符串、布尔、数字、整数、字符串枚举、可选字段、可空值、长度和包含端点的数值限制。禁止转换、非严格对象、自定义校验和异步校验。用 `Handlers<typeof extension>` 与 `WebHost<typeof extension>` 约束服务端处理器和前端调用；用 `import type` 引用声明。操作、流式数据块都按同一份接口检查。错误码 `EXTENSION_CONTRACT_INVALID` 或 `EXTENSION_CONFIG_INVALID` 的 `details.params.location` 只返回声明区段、文件或已声明的字段路径，不含输入值。
 - `features` 按键声明名称、`requires` 与 `optional`，引用如 `features.search`、`models.answer`、`storage.docs`、`scheduler`、`services.audit`，禁止重复、未知引用和环。入口用 `feature` 引用功能。`services.provides` 声明本包命名空间或平台契约、精确版本及方法输入输出；`consumes` 声明契约、版本范围、方法名和可选性。仅支持声明校验，不代表已授权；服务绑定尚未开放，含服务的包在宿主预检时拒绝。功能开关、按用途绑定及计费不由本构建工具提供。
 - `locales` 以语言代码分组，使用 `name`、`description`、`pages.键`、`groups.键`、`slots.键`、`config.键` 等词条。页面组件内调用 `const text = useText()`，用 `text("help", "帮助")` 取得当前语言、zh-CN 或默认文案。不要单独保存语言或按语言重建组件。
+
+## 错误与兼容
+
+控制台宿主遵循[业务错误码与公开参数](development.md#business-errors)及[失败展示](ui-guidelines.md#failure-display)。扩展按操作声明返回自有数据，业务失败保留可判定的状态、稳定原因和允许公开的参数。扩展页面自行提供相应的语言资源。禁止回显异常、资源凭据和上游原始响应，禁止按提示文本决定鉴权或重试。不要用宿主账号错误码表示扩展的上游认证失败。旧包缺少新增字段时应能继续查看安全说明。已开始的流按原有事件结束，切换语言不重新提交。
+
+打包命令失败时在标准错误输出稳定的 SDK 错误码和固定的安全英文建议。检查清单、入口与权限时使用标识和字段结构，保留原有退出码及成功输出。验证旧包、停用重启、代次变化、卸载清理失败与重装。
 
 ## 稳定键、入口与信任
 
@@ -94,6 +100,8 @@ const createAsk = modelId => async function ask({ models, input }) {
 只有声明能力的服务端 POST 处理器和定时任务收到 `models`。传入 1–32 条 `system`、`user` 或 `assistant` 纯文本消息，每条 1–8192 字符。`models.chat()` 返回完整文本，`models.stream()` 只返回文本增量。每次调用最多生成 2048 Tokens，累计 `content` 不超过 8192 字符。不接受额外参数、工具或自定义认证。操作结束、请求取消或超时后，不可复用调用能力。SDK 不保存对话；费用计入安装实例，已发往上游的请求仍可能计费。扩展服务端在独立 Bun 子进程中运行，不是安全沙箱，只安装可信代码。`models` 至少要声明一个用途，不需要时省略该字段。
 
 ## 流式操作
+
+同一安装最多同时执行 32 个调用。普通和流式操作在申请调用槽时满载均返回 HTTP 429 和 `EXTENSION_CALL_LIMIT`。已开始传输的 SSE 仍通过空的 `error` 事件报告中断，不传递处理器异常。
 
 进度通知不需要模型授权。在 `contributes.operations` 中声明 `{ key: "answer", method: "POST", stream: true, access: "authenticated", input: z.strictObject({ question: z.string() }), output: z.strictObject({ kind: z.string(), text: z.string() }) }`。`output` 约束每一段，不能漏字段或多传字段。需要模型时再声明 `models` 并完成授权和预算设置。
 

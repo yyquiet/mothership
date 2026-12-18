@@ -12,8 +12,13 @@ export type Workspace = WorkspaceConfig & {
   id: string; memberId: string; member: Member; state: string; persistent: boolean; retained: boolean;
   poolId: string | null; nodeId: string | null; updatedAt: string;
   actions: { edit: boolean; remove: boolean };
-  operation: "start" | "stop" | "restart" | "retain" | "delete" | null; pendingConfig: WorkspaceConfig | null; error: string | null;
+  operation: "start" | "stop" | "restart" | "retain" | "delete" | null; pendingConfig: WorkspaceConfig | null; error: string | null; errorCode?: string;
+  details?: { params: { reason: string } };
 };
+/** Keep the public subtype when moving a workspace from a command receipt to a card or drawer. */
+export function workspaceFailure(w: Workspace) {
+  return { code: w.errorCode, message: w.error, details: w.details };
+}
 type Allocation = { capacity: Resources; allocated: Resources; reservedDiskGb: number; inventoryComplete: boolean };
 /** protected identifies a built-in resource that cannot be deleted; editing remains available. */
 type RuntimeResource = { id: string; name: string; mode: "count" | "resources"; protected: boolean; active: boolean; allocatedCount: number; countInventoryComplete: boolean };

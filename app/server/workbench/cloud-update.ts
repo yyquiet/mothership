@@ -36,6 +36,11 @@ export function dshUpdateError(status: number, code: string) {
   });
 }
 
+/** A restart may have reached the runtime even when its receipt never reached the gateway. */
+export function restartUnknown() {
+  return Response.json({ code: "RESULT_UNKNOWN", error: "未能确认 DSH 重启结果，请重新连接工作台查看。" }, { status: 503 });
+}
+
 /** Parses a bounded update confirmation without forwarding any caller-provided properties. */
 export async function readDshUpdateRequest(request: Request): Promise<DshUpdateRequest | Response> {
   if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
@@ -79,11 +84,15 @@ type RelayRequest = (path: string, method: string, timeout: number, body?: unkno
 
 /** Projects the authenticated Bootstrap status and dispatches only the currently deployed artifact. */
 export async function serveDshUpdate({
-  workspaceId, instanceId, release, confirm, relay, verify, invalidateSessions,
+  workspaceId, instanceId, release, confirm, relay, verify, connected, invalidateSessions,
 }: {
   workspaceId: string; instanceId: string; release: DshReleaseDescriptor | LocalRuntimeRelease; confirm?: DshUpdateRequest;
-  relay: RelayRequest; verify: () => Promise<boolean>; invalidateSessions?: (completion?: string) => void;
+  relay: RelayRequest; verify: () => Promise<boolean>; connected?: () => boolean; invalidateSessions?: (completion?: string) => void;
 }) {
+  async function checkAccess() {
+    if (!await verify()) return dshUpdateError(401, "WORKSPACE_UNAVAILABLE");
+    if (connected && !connected()) return dshUpdateError(503, "RELAY_UNREACHABLE");
+  }
   try {
     if (confirm?.expectedInstanceId !== undefined && confirm.expectedInstanceId !== instanceId)
       return dshUpdateError(409, "INSTANCE_CHANGED");
@@ -98,7 +107,8 @@ export async function serveDshUpdate({
 
     const runtime = diagnostic.runtimeUpdate;
     if (runtime === null && "baseSha256" in release) {
-      if (!await verify()) return dshUpdateError(401, "WORKSPACE_UNAVAILABLE");
+      const failure = await checkAccess();
+      if (failure) return failure;
       return confirm ? dshUpdateError(404, "WORKSPACE_UNAVAILABLE") :
         Response.json(null, { headers: { "Cache-Control": "no-store" } });
     }
@@ -120,7 +130,8 @@ export async function serveDshUpdate({
     const compatible = sameBase && !stale;
     const active = operation(runtime.operation);
     if (runtime.operation !== null && !active) return dshUpdateError(503, "RELAY_UNREACHABLE");
-    if (!await verify()) return dshUpdateError(401, "WORKSPACE_UNAVAILABLE");
+    const failure = await checkAccess();
+    if (failure) return failure;
     if (active && !dshUpdateInProgress(active.phase)) invalidateSessions?.(`${active.requestId}:${active.phase}`);
 
     if (!confirm) {
@@ -138,7 +149,8 @@ export async function serveDshUpdate({
     const submitted = await relay("/__mothership/dsh-update", "POST", 5000, { ...confirm, release });
     const result: unknown = await submitted.json().catch(() => null);
     if (submitted.status === 202) invalidateSessions?.();
-    if (!await verify()) return dshUpdateError(401, "WORKSPACE_UNAVAILABLE");
+    const afterSubmit = await checkAccess();
+    if (afterSubmit) return afterSubmit;
     if (submitted.status === 202 && isRecord(result) && result.requestId === confirm.requestId && result.targetSha256 === release.sha256) {
       return Response.json({ requestId: confirm.requestId, targetSha256: release.sha256 }, { status: 202, headers: { "Cache-Control": "no-store" } });
     }

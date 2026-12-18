@@ -155,7 +155,10 @@ export async function prepareRelay({ relayKey, bundle, manifest, environment, sc
       if (req.url === "/__mothership/diagnostic" && req.method === "GET") {
         let sync = resourceConfig.origin || resourceConfig.credential ? "unknown" : "disabled";
         if (managed?.status) {
-          try { sync = JSON.parse(await readFile(managed.status, "utf8")).sync; }
+          try {
+            const value = JSON.parse(await readFile(managed.status, "utf8")).sync;
+            sync = ["current", "pending"].includes(value) ? value : "unknown";
+          }
           catch { sync = "unknown"; }
         }
         json(res, 200, { dsh: token ? "ready" : "starting", sync });

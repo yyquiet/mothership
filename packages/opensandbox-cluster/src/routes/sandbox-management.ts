@@ -1,4 +1,5 @@
 import { Elysia, t } from "elysia";
+import { problemBody } from "../../error-contract";
 import { managedErrorResponses, managedHeaders } from "../schemas/managed-schemas";
 import { isValidClusterApiKey } from "../security/api-auth";
 import { ProxyError } from "../services/proxy-service";
@@ -19,6 +20,7 @@ const allocation = t.Object({
   allocation_etag: t.String(),
   provider_sandbox_id: t.Nullable(t.String()),
   state: t.String(),
+  failure_code: t.Optional(t.String()),
   expires_at: t.Nullable(t.Number()),
 });
 /** Authenticated allocation queries for the management UI. */
@@ -27,18 +29,20 @@ export function createSandboxManagementRoutes(config: ClusterConfig, management:
     .onBeforeHandle(({ request, set }) => {
       if (!isValidClusterApiKey(request, config)) {
         set.status = 401;
-        return { error: { code: "UNAUTHORIZED", message: "invalid cluster service credentials" } };
+        return problemBody("UNAUTHORIZED", "invalid cluster service credentials");
       }
     })
     .onError(({ error, code, set }) => {
-      const known = error instanceof LifecycleError || error instanceof ProxyError;
-      set.status = known ? error.status : code === "VALIDATION" ? 400 : 500;
-      return {
-        error: {
-          code: known ? error.code : code === "VALIDATION" ? "INVALID_REQUEST" : "INTERNAL_ERROR",
-          message: known ? error.message : code === "VALIDATION" ? "invalid request" : "sandbox management failed",
-        },
-      };
+      if (error instanceof LifecycleError || error instanceof ProxyError) {
+        set.status = error.status;
+        return problemBody(error.code, error.message, error.params);
+      }
+      if (code === "VALIDATION" || code === "PARSE") {
+        set.status = 400;
+        return problemBody("INVALID_REQUEST", "invalid request");
+      }
+      set.status = 500;
+      return problemBody("INTERNAL_ERROR", "internal Cluster error");
     })
     .get("/sandbox-allocations", ({ query }) => management.list(query), {
       headers: managedHeaders,

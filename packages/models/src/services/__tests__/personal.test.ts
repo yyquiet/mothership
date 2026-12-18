@@ -33,6 +33,7 @@ test("a failed usage report keeps the real quota instead of replacing either val
   expect(result.quota?.remaining).toBe(153.72);
   expect(result.report).toBeNull();
   expect(result.errors.report).toBeTruthy();
+  expect(result.errorCodes).toEqual({ report: "MODEL_PERSONAL_REPORT_UNAVAILABLE" });
   expect(JSON.stringify(result)).not.toContain("apiKey");
 });
 
@@ -42,6 +43,7 @@ test("quota failure keeps the settled report and does not expose underlying acco
   expect(result.quota).toBeNull();
   expect(result.report?.totals.spend).toBe(68.90);
   expect(result.errors.quota).toBeTruthy();
+  expect(result.errorCodes).toEqual({ quota: "MODEL_PERSONAL_QUOTA_UNAVAILABLE" });
   expect(JSON.stringify(result)).not.toContain("private-provider");
 });
 

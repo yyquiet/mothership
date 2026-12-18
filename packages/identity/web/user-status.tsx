@@ -1,4 +1,5 @@
-import { errorMessage, useT } from "@mothership/ui/i18n";
+import { FailureText } from "@mothership/ui";
+import { useT } from "@mothership/ui/i18n";
 import { Alert, Modal, Typography } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { IdentityApi, PlatformUser } from "./user-management-types";
@@ -21,6 +22,6 @@ export function UserStatusModal({ user, api, onClose }: { user: PlatformUser; ap
       ? t("identity.disablingRevokesAllSessionsBlocksSign")
       : t("identity.signInAgainAfterRestorationDisabled")}</Typography.Paragraph>
     {user.active && user.role && <Alert type="warning" showIcon title={t("identity.disablingAlsoRevokesAccessGrantedBy")}/>}
-    {mutation.error && <Alert type="error" showIcon title={t("identity.actionUnsuccessful")} description={errorMessage(mutation.error)}/>}
+    {mutation.error && <Alert type="error" showIcon title={t("identity.actionUnsuccessful")} description={<FailureText failure={mutation.error}/>}/>}
   </Modal>;
 }

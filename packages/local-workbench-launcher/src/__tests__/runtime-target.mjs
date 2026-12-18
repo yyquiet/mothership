@@ -48,6 +48,7 @@ try {
     await runtime.idle();
     const diagnostic = (await runtime.command("diagnostic")).body.runtimeUpdate;
     assert.equal(diagnostic.operation.phase, "rolledBack");
+    assert.deepEqual(runtime.diagnostic(), { phase: "rolledBack", errorCode: "START_FAILED" });
     assert.equal(diagnostic.runningSha256, current);
     assert.notEqual(runtime.target().cookie, before.cookie);
   }

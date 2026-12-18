@@ -1,9 +1,10 @@
+import { SdkError } from "./errors";
 import { z } from "zod";
 
 /** 只把静态字段路径交给宿主；Zod 原始错误可能含业务值。 */
-export class ContractError extends Error {
-  constructor(readonly location: string, reason: string) {
-    super(`${location}: ${reason}`);
+export class ContractError extends SdkError {
+  constructor(readonly location: string, reason: string, code: SdkError["code"] = "SDK_MANIFEST_INVALID", params?: Readonly<Record<string, string>>) {
+    super(code, `${location}: ${reason}`, params);
   }
 }
 

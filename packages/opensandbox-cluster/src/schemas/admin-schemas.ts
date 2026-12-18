@@ -1,3 +1,4 @@
+import { RequestError } from "../services/request-error";
 export interface PoolInput {
   id: string;
   name: string;
@@ -25,16 +26,17 @@ export interface ServerInput {
 }
 
 export function bodyOf<T>(body: unknown): T {
-  if (!body || typeof body !== "object") throw new Error("request body must be an object");
+  if (!body || typeof body !== "object") throw new RequestError("request body must be an object", "INVALID_BODY");
   return body as T;
 }
 
 export function requireString(value: unknown, field: string): string {
-  if (typeof value !== "string" || value.length === 0) throw new Error(`${field} is required`);
+  if (typeof value !== "string" || value.length === 0) throw new RequestError(`${field} is required`, "REQUIRED_FIELD");
   return value;
 }
 
 export function requirePositiveInteger(value: unknown, field: string): number {
-  if (!Number.isInteger(value) || (value as number) <= 0) throw new Error(`${field} must be a positive integer`);
+  if (!Number.isInteger(value) || (value as number) <= 0)
+    throw new RequestError(`${field} must be a positive integer`, "REQUIRED_FIELD");
   return value as number;
 }

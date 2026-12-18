@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import type { Workspace } from "../../types";
+import { WorkspaceError, type Workspace } from "../../types";
+import { createCluster, type Cluster } from "../../adapters/cluster";
+import { createWorkspaceService } from "../workspaces";
 import { cleanupWorkspace } from "../workspace-cleanup";
 
 /** Keeps durable business state separate from the simulated native execution node. */
@@ -42,8 +44,110 @@ function fixture() {
     },
   };
   const run = (image = "trusted:test") => cleanupWorkspace(api, row, image, async cleanup => { row = { ...row, cleanup, revision: row.revision + 1 }; });
-  return { controls, images, run, row: () => row };
+  return { controls, images, run, api, row: () => row };
 }
+
+function worker(initial: Workspace, api: ReturnType<typeof fixture>["api"], create?: Cluster["create"]) {
+  let row = initial;
+  let erased = false;
+  const repo = {
+    read: async () => ({ ...row }), candidates: async () => [row],
+    update: async (_: Workspace, patch: Partial<Workspace>) => row = { ...row, ...patch, revision: row.revision + 1 },
+    rejectAttempt: async (_: Workspace, error: string) => row = {
+      ...row, error, revision: row.revision + 1, instanceId: null, createPending: false, state: "failed",
+    },
+    erase: async () => { erased = true; },
+  };
+  const deps = { image: row.image, cluster: { runtime: api, create }, identity: {
+    workspaceMember: async () => ({ active: true }), activeMember: async () => true,
+  } };
+  const runtime = {
+    images: [row.image], verifyLocation: async () => {}, getPool: async () => ({}),
+    select: async () => { if (create) return; throw new WorkspaceError(409, "safe", "NO_ELIGIBLE_NODE", { reason: "NODE" }); },
+  };
+  type Args = Parameters<typeof createWorkspaceService>;
+  const service = () => createWorkspaceService(deps as unknown as Args[0], repo as unknown as Args[1],
+    runtime as unknown as Args[2], async run => run());
+  return { service, read: repo.read, erased: () => erased };
+}
+
+test("a cleanup configuration failure survives a worker restart and clears on verified progress", async () => {
+  const f = fixture();
+  const state = worker({ ...f.row(), cleanup: { phase: "ready", providerId: "helper", attemptId: "test",
+    nodeEtag: '"previous"', image: f.row().image } }, f.api);
+  expect((await state.service().reconcileSuspensions()).failed).toBe(1);
+  const saved = await state.read();
+  expect(saved.cleanup?.failureCode).toBe("SANDBOX_CLEANUP_NODE_CHANGED");
+  const fresh = state.service();
+  const view = await fresh.view(saved);
+  expect(view.errorCode).toBe("SANDBOX_CLEANUP_NODE_CHANGED");
+  expect(view.error).toContain("清理期间");
+  expect(view).not.toHaveProperty("cleanup");
+  const malformed = { ...saved, cleanup: { ...saved.cleanup!, failureCode: "ACCOUNT_CHANGED" } } as unknown as Workspace;
+  expect((await fresh.view(malformed)).errorCode).toBe("SANDBOX_OPERATION_FAILED");
+  expect(f.controls.proofs).toBe(0);
+  expect(state.erased()).toBeFalse();
+  const original = f.api.node;
+  f.api.node = async () => ({ ...await original(), configurationEtag: '"previous"' });
+  f.api.native = async (_, path, init) => {
+    if (init.method === "POST" && path.endsWith("/test")) return Response.json({ attempt_id: "test", empty: true });
+    return new Response(null, { status: init.method === "DELETE" ? 204 : 404 });
+  };
+  expect((await fresh.reconcileSuspensions()).failed).toBe(0);
+  expect(state.erased()).toBeTrue();
+  expect((await state.read()).cleanup?.failureCode).toBeUndefined();
+  expect((await state.read()).error).toBeNull();
+});
+
+test("polling retains a worker admission subtype only for the matching workspace revision", async () => {
+  const f = fixture();
+  const state = worker({ ...f.row(), operation: "start" }, f.api);
+  const service = state.service();
+  expect((await service.reconcileSuspensions()).failed).toBe(1);
+  const row = await state.read();
+  expect(row.error).toBe("safe");
+  expect(await service.view(row)).toMatchObject({
+    errorCode: "NO_ELIGIBLE_NODE", details: { params: { reason: "NODE" } },
+  });
+  const newer = await service.view({ ...row, revision: row.revision + 1 });
+  expect(newer.errorCode).toBe("SANDBOX_OPERATION_FAILED");
+  expect(newer).not.toHaveProperty("details");
+  expect(await service.view({ ...row, error: null })).not.toHaveProperty("errorCode");
+});
+
+test("worker preserves only approved Cluster rejection reasons for the matching create attempt", async () => {
+  let response: Response;
+  let posts = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() { posts++; return response; } });
+  const cluster = createCluster({ url: server.url, key: "fixture", relaySecret: "fixture", poolId: "pool", cpu: 1, memoryMb: 512, diskGb: 1 });
+  try {
+    for (const [status, code, reason, expected, subtype] of [
+      [409, "NO_CAPACITY", "NO_SLOT", "NO_ELIGIBLE_NODE", "NODE_SLOTS"],
+      [409, "NO_CAPACITY", "NO_RESOURCES", "NO_ELIGIBLE_NODE", "NODE_RESOURCES"],
+      [409, "NO_CAPACITY", "IMAGE_PULL", "NO_ELIGIBLE_NODE", "NODE"],
+      [502, "CREATE_FAILED", "IMAGE_PULL", "SANDBOX_IMAGE_PULL_FAILED"],
+      [502, "CREATE_FAILED", "START_FAILED", "SANDBOX_START_FAILED"],
+      [409, "CREATE_FAILED", "ACCOUNT_CHANGED", "SANDBOX_CREATE_REJECTED"],
+      [504, "CREATE_FAILED", "IMAGE_PULL", "SANDBOX_RUNTIME_REQUEST_FAILED"],
+    ] as const) {
+      response = Response.json({ error: { code, message: "DO_NOT_ECHO", details: { params: { reason, token: "DO_NOT_ECHO" } } } }, { status });
+      const f = fixture();
+      const state = worker({ ...f.row(), operation: "start", expiresAt: new Date(Date.now() + 300000) }, f.api, cluster.create);
+      const service = state.service();
+      const before = posts;
+      expect((await service.reconcileSuspensions()).failed).toBe(1);
+      const row = await state.read();
+      const view = await service.view(row);
+      expect(posts).toBe(before + 1);
+      expect(row.createPending).toBe(status === 504);
+      expect(!!row.instanceId).toBe(status === 504);
+      expect(view.errorCode).toBe(expected);
+      expect("details" in view ? view.details : undefined).toEqual(subtype ? { params: { reason: subtype } } : undefined);
+      expect(JSON.stringify(view)).not.toContain("DO_NOT_ECHO");
+      expect((await state.service().view(row)).errorCode).toBe("SANDBOX_OPERATION_FAILED");
+    }
+  } finally { await server.stop(true); }
+});
 
 test("lost helper create recovers from durable business state and completed cleanup stays idempotent", async () => {
   const f = fixture();

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { GatewayModel, QuotaAccount } from "../../contracts";
-import { canEnableCandidate, currency, modelPrice, previewQuota, quotaAccess, quotaRows, resolveScope, usageQuery, validateUsageDates } from "../gateway-view";
+import { testRequestId, canEnableCandidate, currency, modelPrice, previewQuota, quotaAccess, quotaRows, resolveScope, usageQuery, validateUsageDates } from "../gateway-view";
 
 const model: GatewayModel = {
   id: "model-id", name: "Writer", alias: "writer", hasApiKey: true, enabled: true, organizationIds: null,
@@ -16,6 +16,13 @@ const account: QuotaAccount = {
 };
 
 describe("model gateway view rules", () => {
+  test("a test receipt requires matching model, revision and result timestamp", () => {
+    const receipt = { id: model.id, revision: model.revision, testedAt: model.testedAt!, requestId: "submission" };
+    expect(testRequestId(model, receipt)).toBe("submission");
+    expect(testRequestId(model)).toBeUndefined();
+    for (const change of [{ id: "other" }, { revision: 4 }, { testedAt: "old" }, { testResult: null }])
+      expect(testRequestId({ ...model, ...change }, receipt)).toBeUndefined();
+  });
   test("displays RMB without applying an exchange rate to stored prices, budgets or settled spend", () => {
     expect(currency(2.5)).toMatch(/^[¥￥]2\.50$/);
     expect(currency(0.00001234)).toMatch(/^[¥￥]0\.00$/);

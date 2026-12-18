@@ -173,5 +173,10 @@
   "addHeader": "Add header",
   "addParameter": "Add URL parameter",
   "addVariable": "Add environment variable",
-  "invalidUrl": "Enter a valid URL"
+  "invalidUrl": "Enter a valid URL",
+  "attemptId": "Test attempt ID",
+  "stderrAuth": "Authentication failed",
+  "stderrMissing": "File or command not found",
+  "stderrTimeout": "Request timed out",
+  "stderrOther": "The process wrote to stderr"
 }

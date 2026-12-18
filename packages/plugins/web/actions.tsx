@@ -1,10 +1,10 @@
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
+import { translate, useT } from "@mothership/ui/i18n";
 import { DependencyWarnings, useGrantCheck } from "@mothership/publications/web";
 import { pluginComponentCount } from "./localization";
 import { Alert, Descriptions, Modal, Space, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { useRef } from "react";
-import { usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
+import { FailureText, usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
 import { currentPluginVersion, pluginAdminApi, type PluginAvailabilityAction, type PluginEntry } from "./resource";
 
 const messages = {
@@ -70,7 +70,7 @@ export function PluginAvailabilityDialog({ api, entry, action, refresh, onClose 
       {recheck && <DependencyWarnings check={grants}/>}
       <Typography.Text type="secondary">{message.impact}</Typography.Text>
       {error && <Alert type={conflict ? "warning" : "error"} showIcon title={conflict ? t("plugins.pluginStatusChanged") : t("plugins.actionIncomplete")}
-        description={conflict ? t("plugins.closeAndReopenToReviewThe") : errorMessage(error)}/>}
+        description={<FailureText failure={error} summary={conflict ? t("plugins.closeAndReopenToReviewThe") : undefined}/>}/>}
     </Space>
   </Modal>;
 }

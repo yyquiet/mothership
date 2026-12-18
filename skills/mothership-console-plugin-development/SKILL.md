@@ -7,6 +7,10 @@ description: 在独立企业仓库开发、审查、打包或升级 Mothership �
 
 先看目标安装入口。「管理 → 控制台扩展 → 扩展管理」接受本 Skill 的 ZIP。成员在 DSH 安装的应用走原生插件流程。若任务是平台新增扩展点，先说明现有契约缺什么，不在企业包里引用平台源码或访问内部表。
 
+## 错误处理
+
+先读[业务错误码与公开参数](../../docs/developer/development.md#business-errors)、[失败展示](../../docs/developer/ui-guidelines.md#failure-display)和[扩展兼容规则](../../docs/developer/console-plugin-development.md#错误与兼容)。按目标宿主契约版本复核。宿主错误保留状态、稳定码和请求编号，扩展自有失败遵循操作声明，由客户端按码提供本地文案。服务端禁止根据语言选择错误消息，SDK 打包命令输出稳定错误码和安全英文诊断，禁止透传异常和密钥。重试与鉴权按协议判断，不匹配中英文提示，不因切换语言重放写入。测试旧包、拒绝、停用、代次变化及未知码。
+
 ## 从主仓构建
 
 确认目标宿主契约版本。参照 examples/console-extensions，在 extension.ts 中从 @mothership/console-sdk 导入 defineExtension 和 z，默认导出声明。稳定包键、名称、版本、host: "^2"、entry 和 contributes 分开声明。不安装独立 SDK 或 CLI，不手写交付 JSON。格式 1 需迁移并递增包版本，不直接加载。页面通过 useText() 跟随宿主语言。功能和服务声明不等于实际绑定。

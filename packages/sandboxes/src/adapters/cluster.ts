@@ -30,10 +30,17 @@ export interface Cluster {
   forgetReleased(proof: { instanceId: string; providerId: string; poolId: string; nodeId: string }): Promise<void>;
   remove(instanceId: string): Promise<boolean>;
 }
+type CreateRejection = "NO_SLOT" | "NO_RESOURCES" | "IMAGE_PULL" | "START_FAILED" | "NO_CAPACITY";
+function createRejection(code: unknown, reason: unknown): CreateRejection | undefined {
+  if (code === "NO_CAPACITY") return reason === "NO_SLOT" || reason === "NO_RESOURCES" ? reason : "NO_CAPACITY";
+  if (code === "CREATE_FAILED" && (reason === "IMAGE_PULL" || reason === "START_FAILED")) return reason;
+}
+
 export class ClusterError extends Error {
   constructor(
     readonly definitive: boolean,
     readonly status = 502,
+    readonly rejection?: CreateRejection,
   ) {
     super("Sandbox cluster request failed");
   }
@@ -134,7 +141,7 @@ export function createCluster(options: {
           (response.status === 404 && code === "NOT_FOUND") ||
           (response.status === 409 && (code === "NO_CAPACITY" || code === "CREATE_FAILED")) ||
           (response.status === 502 && code === "CREATE_FAILED");
-        throw new ClusterError(definitive, response.status);
+        throw new ClusterError(definitive, response.status, definitive ? createRejection(code, body?.error?.details?.params?.reason) : undefined);
       }
       return parse(response, instanceId);
     },

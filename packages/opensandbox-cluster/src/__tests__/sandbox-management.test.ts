@@ -240,8 +240,8 @@ test("conditional native rejection rolls back only the management allocation", a
     expect(res.headers.get("X-Cluster-Create-Rejected")).toBe(id === "managed" ? "true" : null);
   }
 });
-// 并发请求不能重复创建；超时后清理本次绑定，不需要管理员手工解绑。
-test("conditional create is claimed once and cleans transport failures", async () => {
+// 转发断连无法证明节点拒绝创建，旧请求和新分配都不能抢占此绑定。
+test("conditional create is claimed once and retains the binding on transport failure", async () => {
   let posts = 0;
   let finish: () => void = () => {};
   const { req, allocate } = fixture(async () => {
@@ -262,10 +262,13 @@ test("conditional create is claimed once and cleans transport failures", async (
   finish();
   const failed = await first;
   expect(failed.status).toBe(502);
-  expect(failed.headers.get("X-Cluster-Create-Rejected")).toBe("true");
-  expect((await create()).status).toBe(404);
+  expect(failed.headers.has("X-Cluster-Create-Rejected")).toBe(false);
+  expect((await create()).status).toBe(409);
+  expect(
+    (await req("/api/v1/pools/p/sandboxes/job/allocate", "POST", undefined, true, { "If-None-Match": "*" })).status,
+  ).toBe(409);
   expect(posts).toBe(1);
-  expect((await req("/api/v1/sandboxes/job/allocation")).status).toBe(404);
+  expect(await (await req("/api/v1/sandboxes/job/allocation")).json()).toMatchObject({ state: "uncertain" });
 });
 // 转发前节点不可用也属于确定未创建，管理请求应释放本次数量绑定。
 test("conditional creation cleans its slot when the node is unavailable before forwarding", async () => {

@@ -3,7 +3,7 @@ import { Channel, unavailable } from "./channel";
 import type { Boot, Command, Event } from "./protocol";
 
 const defaults = { startup: 10_000, heartbeat: 5_000, shutdown: 5_000, window: 300_000, delays: [1000, 3000, 10_000] };
-const invalid = () => new ExtensionError(422, "激活失败，请检查服务端入口和处理器声明");
+const invalid = () => new ExtensionError(422, "激活失败，请检查服务端入口和处理器声明", "EXTENSION_ACTIVATION_FAILED");
 
 /** 一个已核验的安装版本独占进程。恢复只使用原始入口，不重读期望版本、不重放调用。 */
 export class ExtensionWorker {
@@ -43,7 +43,7 @@ export class ExtensionWorker {
 
   retry(audit: () => Promise<void>) {
     return this.exclusive(async () => {
-      if (this.state !== "tripped" || !await this.canRecover()) throw new ExtensionError(409, "扩展状态已变化");
+      if (this.state !== "tripped" || !await this.canRecover()) throw new ExtensionError(409, "扩展状态已变化", "EXTENSION_STATE_CHANGED");
       await audit();
       if (this.state !== "tripped") throw unavailable();
       this.attempts = [];
@@ -129,7 +129,7 @@ export class ExtensionWorker {
       serialization: "advanced", ipc: receive,
       onDisconnect: () => { if (!stopping) fail(started ? unavailable() : invalid()); },
     });
-    const timeout = setTimeout(() => fail(new ExtensionError(503, "激活失败，扩展进程启动超时")), this.policy.startup);
+    const timeout = setTimeout(() => fail(new ExtensionError(503, "激活失败，扩展进程启动超时", "EXTENSION_ACTIVATION_TIMEOUT")), this.policy.startup);
     const exited = proc.exited.then(() => {
       clearTimeout(force);
       clearInterval(heartbeat);

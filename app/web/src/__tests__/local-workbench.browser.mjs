@@ -123,7 +123,7 @@ try {
         return success(operation, { status: 202 });
       }
       if (path === base + "/" + failing.id + "/operations/" + operation?.id)
-        return success({ ...operation, status: "failed", finishedAt: new Date().toISOString(), errorCode: "START_FAILURE" });
+        return success({ ...operation, status: "failed", finishedAt: new Date().toISOString(), errorCode: "DSH_STATE" });
     }
     if (path === "/native") return new Response("<meta charset=utf-8><h1>原生工作台夹具</h1>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
     if (path.startsWith("/api/")) return success(null);
@@ -352,7 +352,14 @@ try {
   await click("重启 DSH");
   await wait("重启会中断这台设备");
   await modalAccept();
-  await wait("DSH 重启失败");
+  await wait("本次未再次重启");
+  const failedRestart = operation.id;
+  await switchLanguage("en-US");
+  await wait("DSH changed state");
+  assert.equal((await browser("eval", "document.documentElement.scrollWidth <= innerWidth")).stdout.trim(), "true");
+  await switchLanguage("zh-CN");
+  await wait("本次未再次重启");
+  assert.equal(operation.id, failedRestart);
   const viewport = (await browser("eval", "document.documentElement.scrollWidth <= document.documentElement.clientWidth")).stdout.trim();
   assert.equal(viewport, "true");
   console.log("PASS restart is limited to its row and the mobile viewport has no horizontal overflow");

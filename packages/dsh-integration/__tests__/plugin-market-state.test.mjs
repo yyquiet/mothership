@@ -39,6 +39,81 @@ function fixture() {
     },
   };
 }
+test.each([401, 403])("submission denial %d clears private rows at headers and fences late reasons", async status => {
+  let body;
+  const state = createMarketState();
+  const api = createMarketApi(async () => new Response(new ReadableStream({ start(controller) { body = controller; } }),
+    { status, headers: { "Content-Type": "application/json" } }));
+  await state.read("list", async () => [row]);
+  const pending = state.read("detail", signal => api.submission(rid, signal));
+  await Bun.sleep(0);
+  expect(state.getSnapshot()).toEqual(status === 403 ? { denied: true, denialPending: true } : { denied: true });
+  state.reset();
+  await state.read("list", async () => ["new"]);
+  const reopened = state.getSnapshot();
+  if (status === 403) {
+    body.enqueue(new TextEncoder().encode(JSON.stringify({ requestId: rid, error: { code: "SUBMISSION_DENIED", message: "private" } })));
+    body.close();
+  }
+  await pending;
+  await Bun.sleep(0);
+  expect(state.getSnapshot()).toBe(reopened);
+  expect(reopened.list.data).toEqual(["new"]);
+});
+
+test("a stalled 403 explanation is cancelled without restoring the previous submission", async () => {
+  let cancelled = false;
+  const state = createMarketState();
+  const api = createMarketApi(async () => new Response(new ReadableStream({
+    start(controller) {
+      // A syntactically valid prefix must not count as a complete response after cancellation.
+      controller.enqueue(new TextEncoder().encode(JSON.stringify({ requestId: rid, error: { code: "SUBMISSION_DENIED", message: "private" } })));
+    },
+    cancel() { cancelled = true; },
+  }), { status: 403, headers: { "Content-Type": "application/json" } }));
+  const settled = Promise.withResolvers();
+  state.subscribe(() => {
+    const snapshot = state.getSnapshot();
+    if (snapshot.denied && !snapshot.denialPending) settled.resolve(snapshot);
+  });
+  await state.read("list", async () => [row]);
+  await state.read("detail", signal => api.submission(rid, signal));
+  expect(state.getSnapshot()).toEqual({ denied: true, denialPending: true });
+  expect(await settled.promise).toEqual({ denied: true });
+  expect(cancelled).toBe(true);
+});
+
+test("package-specific rejection remains available to the author form and never accepts a mismatched trace", async () => {
+  const api = trace => createMarketApi(async () => Response.json({
+    requestId: rid, error: { code: "MAINTAINER_REQUIRED", message: "private" },
+  }, { status: 403, headers: { "X-Request-Id": trace } }));
+  await expect(api(rid).target("weekly")).rejects.toEqual({
+    status: 403, code: "maintainer-required", wireCode: "MAINTAINER_REQUIRED", requestId: rid,
+  });
+  await expect(api(vid).target("weekly")).rejects.toEqual({ status: 403 });
+});
+
+test("only verified submission denials explain a cleared view without retaining server text or replaying a write", async () => {
+  for (const [code, trace, expected] of [
+    ["SUBMISSION_DENIED", rid, "submission-denied"], ["MAINTAINER_REQUIRED", rid, "maintainer-required"],
+    ["SUBMISSION_DENIED", vid], ["UNRECOGNIZED", rid],
+  ]) {
+    let writes = 0;
+    const api = createMarketApi(async (_, init) => {
+      if (init.method === "GET") return workbenchReply([], { headers: { "x-mothership-plugin-binding": "scope" } });
+      writes++;
+      return Response.json({ requestId: rid, error: { code, message: "private" } }, { status: 403, headers: { "X-Request-Id": trace } });
+    });
+    const state = createMarketState();
+    await state.read("list", api.submissions);
+    await state.read("withdraw", signal => api.withdraw({ id: rid, revision: 1 }, signal));
+    await Bun.sleep(0);
+    expect(state.getSnapshot()).toEqual(expected
+      ? { denied: true, denial: { code: expected, wireCode: code, requestId: rid } } : { denied: true });
+    expect(writes).toBe(1);
+  }
+});
+
 test("late tab reads cannot replace a newer response or reopen a closed detail", async () => {
   const { state, requests, load } = fixture();
   const a = load("list"),
@@ -140,8 +215,8 @@ test("a confirmed managed detail retries transient background failures without r
   const state = createMarketState();
   await state.read("list", async () => ({ observed: "running" }));
   for (let attempt = 0; attempt < 2; attempt++) {
-    await state.read("list", async () => { throw {status:503}; }, true);
-    expect(state.getSnapshot().list).toEqual({status:"error", retryBackground:true});
+    await state.read("list", async () => { throw {status:503, message:"PRIVATE", requestId:"PRIVATE", code:"PRIVATE", wireCode:"PRIVATE"}; }, true);
+    expect(state.getSnapshot().list).toEqual({status:"error", failure: { status: 503 }, retryBackground:true});
   }
   await state.read("list", async () => null, true);
   expect(state.getSnapshot().list).toEqual({status:"ready",data:null});

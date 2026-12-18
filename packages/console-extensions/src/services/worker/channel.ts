@@ -2,10 +2,10 @@ import { ExtensionError } from "../../types";
 import { Capabilities, type Bind } from "./capabilities";
 import type { Call, Command, Event } from "./protocol";
 
-export const unavailable = () => new ExtensionError(503, "扩展进程不可用", undefined, "EXTENSION_WORKER_UNAVAILABLE");
-const cancelled = () => new ExtensionError(503, "操作已取消或超时", undefined, "EXTENSION_CALL_CANCELLED");
-const failed = () => new ExtensionError(502, "扩展执行失败", undefined, "EXTENSION_CALL_FAILED");
-const busy = () => new ExtensionError(429, "扩展并发调用过多");
+export const unavailable = () => new ExtensionError(503, "扩展进程不可用", "EXTENSION_WORKER_UNAVAILABLE");
+const cancelled = () => new ExtensionError(503, "操作已取消或超时", "EXTENSION_CALL_CANCELLED");
+const failed = () => new ExtensionError(502, "扩展执行失败", "EXTENSION_CALL_FAILED");
+const busy = () => new ExtensionError(429, "扩展并发调用过多", "EXTENSION_CALL_LIMIT");
 // 限制两个方向的并发；不在宿主排队积压请求体或延长已失效的授权。
 const maxCalls = 32, maxCallbacks = 16;
 
@@ -43,7 +43,7 @@ export class Channel {
     const streaming = call.kind === "operation" && call.stream;
     // SSE 已在 streamOperation 中周期复核；普通操作和任务在打开模型流时才需要计时器。
     const capabilities = bind && new Capabilities(bind(lifetime.signal), lifetime.signal,
-      streaming ? undefined : () => cancel(new ExtensionError(403, "扩展调用权限已失效")));
+      streaming ? undefined : () => cancel(new ExtensionError(403, "扩展调用权限已失效", "PERMISSION_DENIED")));
     let grace: ReturnType<typeof setTimeout> | undefined;
     const started = performance.now();
     let waiting: ReturnType<typeof Promise.withResolvers<Step>> | undefined;
@@ -76,6 +76,8 @@ export class Channel {
     };
     const cancel = (reason: ExtensionError) => {
       if (terminal || !this.calls.has(id)) return;
+      // 响应建立后、首次拉取前也可能取消。未通知子进程时无需等待取消回执。
+      if (!sent) return finish(reason);
       terminal = reason;
       release();
       // HTTP 立即结束，但保留调用槽直到收到处理器终态。任务还需占住调度槽，避免重入。
@@ -93,7 +95,7 @@ export class Channel {
       const { seq, method, args } = message;
       if (lifetime.signal.aborted) return;
       try {
-        if (!capabilities) throw new ExtensionError(403, "无扩展能力权限");
+        if (!capabilities) throw new ExtensionError(403, "无扩展能力权限", "PERMISSION_DENIED");
         if (this.callbacks.pending >= maxCallbacks) throw busy();
         this.callbacks.pending++;
         try {
@@ -154,14 +156,17 @@ export class Channel {
     return (await this.open(call, signal, bind).next()).value;
   }
 
-  async *stream(call: Call, signal: AbortSignal, bind: Bind) {
+  stream(call: Call, signal: AbortSignal, bind: Bind) {
+    // 在发送 SSE 响应头前占用调用槽，满载时仍可返回 HTTP 429。
     const stream = this.open(call, signal, bind);
-    try {
-      while (true) {
-        const result = await stream.next();
-        if (result.done) return;
-        yield result.value;
-      }
-    } finally { stream.cancel(); }
+    return (async function* () {
+      try {
+        while (true) {
+          const result = await stream.next();
+          if (result.done) return;
+          yield result.value;
+        }
+      } finally { stream.cancel(); }
+    })();
   }
 }

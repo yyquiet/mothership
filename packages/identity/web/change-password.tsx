@@ -1,10 +1,11 @@
-import { errorMessage, translate, translatedText, useT } from "@mothership/ui/i18n";
-import { WorkDrawer } from "@mothership/ui";
+import { translate, translatedText, useT } from "@mothership/ui/i18n";
+import { FailureText, WorkDrawer } from "@mothership/ui";
 import { Alert, Form, Input } from "antd";
 import { useMutation } from "@tanstack/react-query";
 
 type Passwords = { currentPassword: string; newPassword: string; confirmation: string };
 const errors: Record<string, string> = {
+  get CREDENTIAL_ACCOUNT_NOT_FOUND() { return translate("identity.passwordUnavailable"); },
   get INVALID_PASSWORD() { return translate("identity.incorrectCurrentPasswordTryAgain"); },
   get PASSWORD_TOO_SHORT() { return translate("identity.useAtLeast8CharactersFor"); },
   get PASSWORD_TOO_LONG() { return translate("identity.newPasswordsCanHaveUpTo"); },
@@ -27,8 +28,8 @@ export function ChangePasswordDrawer({ api, onClose }: {
   const failure = change.error;
   const code = failure && "code" in failure ? String(failure.code) : "";
   const status = failure && "status" in failure ? failure.status : undefined;
-  const description = errors[code] ?? (status === 401 ? t("identity.sessionExpiredSignInAgainTo") :
-    status === 429 ? t("identity.tooManyAttemptsTryAgainLater") : errorMessage(failure));
+  const description = Object.hasOwn(errors, code) ? errors[code] : (status === 401 ? t("identity.sessionExpiredSignInAgainTo") :
+    status === 429 ? t("identity.tooManyAttemptsTryAgainLater") : undefined);
   return <WorkDrawer dirty={change.isSuccess ? false : undefined} open title={t("common.changePassword")} onClose={onClose} onSubmit={change.isSuccess ? onClose : undefined}
     submitText={change.isSuccess ? t("common.done") : t("common.confirmChanges")}
     cancelButtonProps={{ disabled: change.isPending, style: change.isSuccess ? { display: "none" } : undefined }}
@@ -51,7 +52,8 @@ export function ChangePasswordDrawer({ api, onClose }: {
         ]}>
           <Input.Password autoComplete="new-password"/>
         </Form.Item>
-        {failure && <Alert type="error" role="alert" showIcon title={t("identity.updateFailed")} description={description}/>}
+        {failure && <Alert type="error" role="alert" showIcon title={t("identity.updateFailed")}
+          description={<FailureText failure={failure} summary={description}/>}/>}
       </Form>}
   </WorkDrawer>;
 }

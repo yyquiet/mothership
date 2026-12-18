@@ -1,4 +1,5 @@
 {
+  "dependencyGrantGap": "依赖「{{dependency}}」未覆盖全部受众，缺少授权的成员无法使用该版本。",
   "listPlugin": "上架插件",
   "confirmListing": "确认上架",
   "keepExistingGrantsPreviouslyDisabledInstallations": "保持当前使用授权。先前被平台停用的安装不会自动开启。",

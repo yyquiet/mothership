@@ -1,3 +1,4 @@
+export { FailureText } from "./failure-text";
 export { ThemeProvider, useBrand } from "./provider";
 export { LanguageSwitcher } from "./language-switcher";
 export { AppearanceSwitcher } from "./appearance-switcher";

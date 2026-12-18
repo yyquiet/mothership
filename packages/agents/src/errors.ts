@@ -1,0 +1,14 @@
+
+/** Stable reasons emitted by this module, including failures in successful responses. */
+export const agentErrorCodes = [
+  "AGENT_INSTRUCTIONS_REQUIRED",
+  "AGENT_DEPENDENCY_NOT_CURRENT",
+  "AGENT_DEPENDENCY_CHANGED",
+  "AGENT_DEPENDENCY_MISSING",
+  "AGENT_DEPENDENCY_WITHDRAWN",
+  "AGENT_DEPENDENCY_DISABLED",
+  "AGENT_DEPENDENCY_INVALID",
+  "AGENT_DEPENDENCY_UNPINNED",
+  "AGENT_DEPENDENCY_MISMATCH",
+  "AGENT_DUPLICATE_SKILL",
+] as const;

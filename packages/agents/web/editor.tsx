@@ -1,5 +1,5 @@
-import { errorMessage, requiredTextRules, translatedText, useIssue, useT } from "@mothership/ui/i18n";
-import { usePermissions, WorkDrawer } from "@mothership/ui";
+import { requiredTextRules, translatedText, useIssue, useT } from "@mothership/ui/i18n";
+import { FailureText, usePermissions, WorkDrawer } from "@mothership/ui";
 import { Alert, Button, Checkbox, Descriptions, Form, Input, Modal, Space, Tag, Typography } from "antd";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
@@ -225,7 +225,7 @@ export function AgentEditor({ api, path, entry, catalog, refreshDependencies, re
     </div>}>
     {confirmation}
     {reviewEntry ? <RevisionReview api={api} entry={reviewEntry} catalog={catalog} onAccept={acceptRevision}/>
-      : (save.error || lifecycleError) && <Alert type="error" showIcon title={lifecycleError ?? errorMessage(save.error)} className="ms-section-error"
+      : (save.error || lifecycleError) && <Alert type="error" showIcon title={lifecycleError ?? (save.error && <FailureText failure={save.error}/>)} className="ms-section-error"
         action={(conflict || unverified) && <Button size="small" loading={reloading} disabled={save.isPending}
           onClick={() => void reload()}>{conflict ? t("agents.checkResourcesAgain") : t("agents.reloadDependencies")}</Button>}/>}
     <Form<Fields> form={form} layout="vertical" initialValues={initial} onValuesChange={() => setNavigationDirty(true)} onFinish={() => void submit()} disabled={pending || !!reviewEntry}>

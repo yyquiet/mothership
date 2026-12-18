@@ -4,6 +4,7 @@ import { directoryRepository, syncDirectorySources, type DirectoryActivation } f
 import { installation, artifact, extensionEvent, scopedConfig } from "../../db/schema";
 import { configuration, type Owner } from "../configuration";
 import { declaresModels, type Candidate, type Installation } from "../../contracts";
+import { loadError, publicLoadFailure, type LoadFailure } from "../errors";
 import { removeArchive, saveArchive, verifyOrRepairArchive } from "../services/archive";
 import { validateReinstall, validateSelection } from "../services/selection";
 import { ExtensionError, type Dependencies } from "../types";
@@ -11,8 +12,8 @@ import { ExtensionError, type Dependencies } from "../types";
 /** A generation belongs to one successful activation, including restarts of identical code. */
 export type Row = typeof installation.$inferSelect;
 type DB = PostgresJsDatabase;
-const changed = () => new ExtensionError(409, "扩展状态已变化，请刷新后重试");
-const pending = () => new ExtensionError(409, "扩展包清理未完成，请重试清理后再安装");
+const changed = () => new ExtensionError(409, "扩展状态已变化，请刷新后重试", "EXTENSION_STATE_CHANGED");
+const pending = () => new ExtensionError(409, "扩展包清理未完成，请重试清理后再安装", "EXTENSION_CLEANUP_PENDING");
 const selectionLock = sql`select pg_advisory_xact_lock(78269134)`;
 
 /** 管理端保留停用与历史记录；事务调用只锁请求涉及的安装，按 ID 排序。 */
@@ -32,8 +33,7 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     const option = options.get(row.id) ?? { id: row.id, key: row.key, installationRevision: row.installationRevision,
       installed: false, active: false, generation: row.generation, everModels: false };
     states.set(row.id, { desired: row.desired, running: row.running, uninstalled: row.uninstalled });
-    // 旧空声明可能已有授权，仍允许管理员查到并撤销，但不能新增或使用。
-    if (row.manifest?.capabilities?.models) option.everModels = true;
+    if (declaresModels(row.manifest)) option.everModels = true;
     if (!row.uninstalled && declaresModels(row.manifest) && row.digest && row.available) {
       if (row.desired !== null) {
         if (row.desired === row.digest || row.running === row.digest) option.installed = true;
@@ -107,7 +107,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
   /** Previews and locked confirmations apply the same rules to the prospective selection. */
   async function check(tx: DB, row: Row | undefined, candidate: Candidate, history: Candidate[]) {
     if (row?.cleanupDigests.length) throw pending();
-    if (candidate.manifest.format !== 2) throw new ExtensionError(422, "请按当前契约重新构建扩展");
+    if (candidate.manifest.format !== 2) throw new ExtensionError(422, "请按当前契约重新构建扩展", "EXTENSION_CONTRACT_INVALID");
     if (deps && row) {
       // 历史字段不能通过换作用域变成其他账号或组织的公开配置。
       for (const entry of history) {
@@ -115,7 +115,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         for (const [name, field] of Object.entries(entry.manifest.config)) {
           const next = candidate.manifest.config[name];
           if (next && (field.scope !== next.scope || field.type !== next.type))
-            throw new ExtensionError(409, "配置类型或范围不兼容，请使用新字段", "config." + name, "EXTENSION_CONFIG_INVALID");
+            throw new ExtensionError(409, "配置类型或范围不兼容，请使用新字段", "EXTENSION_CONFIG_INVALID", { location: "config." + name });
         }
       }
       await checkConfigurations(tx, deps.secret, row, candidate);
@@ -132,7 +132,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       selected.map((item) => item.manifest),
     );
     if (row?.uninstalled) {
-      if (!deps) throw new ExtensionError(503, "无法检查保留数据");
+      if (!deps) throw new ExtensionError(503, "无法检查保留数据", "EXTENSION_RETAINED_DATA_UNAVAILABLE");
       const protocols = deps.protocols ? await deps.protocols(row.id, tx) : history.flatMap((item) => item.manifest.resources);
       validateReinstall(candidate.manifest, protocols);
     }
@@ -202,7 +202,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         cleanupPending: cleanupDigests.length > 0,
         desired,
         running,
-        failure,
+        failure: publicLoadFailure(failure),
         bindings: policies.filter((p) => p.policy?.sourceId === id).length,
         history: history.filter((a) => a.key === key).map(({ manifest, digest, available }) => ({ manifest, digest, available: available && manifest.format === 2 })),
       }));
@@ -223,7 +223,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       configRevision?: number,
     ) {
       if (candidate && (!digest || candidate.digest !== digest || candidate.manifest.key !== key))
-        throw new ExtensionError(422, "确认摘要不匹配");
+        throw new ExtensionError(422, "确认摘要不匹配", "EXTENSION_CONFIRMATION_MISMATCH");
       let upload: string | undefined;
       try {
         return await db.transaction(async (tx) => {
@@ -235,9 +235,9 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             .from(installation)
             .where(eq(installation.key, key))
             .for("update", candidate ? { skipLocked: true } : {});
-          if (!row) throw candidate ? changed() : new ExtensionError(404, "未安装此扩展");
+          if (!row) throw candidate ? changed() : new ExtensionError(404, "未安装此扩展", "EXTENSION_NOT_INSTALLED");
           if (row.cleanupDigests.length) throw pending();
-          if (row.uninstalled && !candidate) throw new ExtensionError(409, "此扩展已卸载，请重新上传并确认信任");
+          if (row.uninstalled && !candidate) throw new ExtensionError(409, "此扩展已卸载，请重新上传并确认信任", "EXTENSION_UNINSTALLED");
           if (configRevision !== undefined && row.configRevision !== configRevision) throw changed();
           if (row.desired === digest) {
             if (candidate && row.revision === revision) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
@@ -252,7 +252,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             await check(tx, row, target, history);
             if (candidate && existing?.available) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
             else if (candidate) {
-              if (!store) throw new ExtensionError(503, "未配置对象存储");
+              if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
               const { manifest } = candidate;
               if (existing) await tx.update(artifact).set({ available: true }).where(eq(artifact.id, existing.id));
               else await tx.insert(artifact).values({ key, version: manifest.version, digest, manifest });
@@ -270,23 +270,23 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       } catch (error) {
         if (!upload) throw error;
         await discardUpload(key, upload, actorId).catch(() => {
-          throw new ExtensionError(503, "未能确认扩展包清理结果，请检查对象存储");
+          throw new ExtensionError(503, "未能确认扩展包清理结果，请检查对象存储", "EXTENSION_CLEANUP_UNKNOWN");
         });
         if (error instanceof ExtensionError) throw error;
-        throw new ExtensionError(503, "保存扩展包失败，请检查对象存储");
+        throw new ExtensionError(503, "保存扩展包失败，请检查对象存储", "EXTENSION_ARCHIVE_SAVE_FAILED");
       }
     },
 
     /** Commit revocation before deleting ZIPs. The same installation lock fences retries from trusted re-uploads. */
     async uninstall(id: string, revision: number, actorId: string) {
-      if (deps?.safe) throw new ExtensionError(409, "请退出安全模式并确认已停用后再卸载");
+      if (deps?.safe) throw new ExtensionError(409, "请退出安全模式并确认已停用后再卸载", "EXTENSION_UNINSTALL_SAFE_MODE");
       const next = await db.transaction(async (tx) => {
         await tx.execute(selectionLock);
         const [row] = await tx.select().from(installation).where(eq(installation.id, id)).for("update");
-        if (!row) throw new ExtensionError(404, "未安装此扩展");
+        if (!row) throw new ExtensionError(404, "未安装此扩展", "EXTENSION_NOT_INSTALLED");
         if (row.revision !== revision) throw changed();
         if (row.uninstalled) return row.revision;
-        if (row.desired || row.running || row.generation) throw new ExtensionError(409, "请先停用扩展并重启，确认停用后再卸载");
+        if (row.desired || row.running || row.generation) throw new ExtensionError(409, "请先停用扩展并重启，确认停用后再卸载", "EXTENSION_UNINSTALL_ACTIVE");
         await deps?.models?.uninstall(tx, id, actorId);
         const removed = await tx
           .update(artifact)
@@ -316,7 +316,8 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             for (const digest of row.cleanupDigests) await removeArchive(store, digest);
           } catch {
             await audit(tx, id, "cleanup-failed", null, actorId);
-            return { id, revision: next, cleanupPending: true };
+            return { id, revision: next, cleanupPending: true, code: "EXTENSION_CLEANUP_FAILED",
+              message: "已卸载，安装包清理未完成，请重试清理" };
           }
           await tx.update(installation).set({ cleanupDigests: [] }).where(eq(installation.id, id));
           await audit(tx, id, "cleanup", null, actorId);
@@ -330,13 +331,14 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         .values({ actorId, requestId, action: "restart" })
         .onConflictDoNothing({ target: extensionEvent.requestId })
         .returning({ id: extensionEvent.id });
-      if (!event) throw new ExtensionError(409, "该重启请求已受理，请重新检查状态");
+      if (!event) throw new ExtensionError(409, "该重启请求已受理，请重新检查状态", "EXTENSION_RESTART_ACCEPTED");
     },
-    async publish(rows: Row[], active: DirectoryActivation[], failures: Map<string, string>) {
+    async publish(rows: Row[], active: DirectoryActivation[], failures: ReadonlyMap<string, LoadFailure>) {
       await db.transaction(async (tx) => {
         await tx.execute(selectionLock);
         for (const row of rows) {
           const item = active.find((a) => a.id === row.id);
+          const failure = item || !row.desired ? undefined : failures.get(row.id);
           const [current] = await tx.select().from(installation).where(eq(installation.id, row.id)).for("update");
           if (current.revision !== row.revision || current.configRevision !== row.configRevision) throw changed();
           await tx
@@ -344,11 +346,11 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             .set({
               generation: item ? String(item.generation) : null,
               running: item?.digest ?? null,
-              failure: failures.get(row.id) ?? null,
+              failure: failure ?? null,
             })
             .where(eq(installation.id, row.id));
           if (row.desired || row.running)
-            await audit(tx, row.id, item ? "activate" : failures.has(row.id) ? "failed" : "disabled", row.desired);
+            await audit(tx, row.id, item ? "activate" : failure ? "failed" : "disabled", row.desired);
         }
         await syncDirectorySources(tx, active);
       });

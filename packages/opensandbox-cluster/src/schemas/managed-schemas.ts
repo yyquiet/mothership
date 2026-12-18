@@ -1,6 +1,20 @@
 import { t } from "elysia";
 /** Shared raw Cluster lifecycle error response. */
-export const managedErrorSchema = t.Object({ error: t.Object({ code: t.String(), message: t.String() }) });
+export const managedErrorSchema = t.Object({
+  error: t.Object({
+    code: t.String(),
+    message: t.String(),
+    details: t.Optional(
+      t.Object({
+        params: t.Object({
+          reason: t.Optional(t.String()),
+          limit: t.Optional(t.Integer({ minimum: 60 })),
+          upstreamStatus: t.Optional(t.Integer({ minimum: 400, maximum: 599 })),
+        }),
+      }),
+    ),
+  }),
+});
 /** Four resource values use platform units; count-mode budgets are null. */
 export const resourceViewSchema = t.Object({
   cpu: t.Nullable(t.Number()),
@@ -15,6 +29,7 @@ export const managedSandboxSchema = t.Object({
   server_id: t.String(),
   allocation_mode: t.String(),
   state: t.String(),
+  failure_code: t.Optional(t.String()),
   resources: resourceViewSchema,
   expires_at: t.Nullable(t.Number()),
   provider_sandbox_id: t.Nullable(t.String()),

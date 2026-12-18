@@ -39,7 +39,7 @@ export function createSystemPublicationRoutes<Schema extends TSchema, Definition
   const storeFor = (request: Request) => typeof store === "function" ? store(request) : store;
   const actor = async (request: Request) => {
     const current = await identity.actor(request.headers);
-    if (!current) throw new PublicationError(401, "Sign in required");
+    if (!current) throw new PublicationError(401, "Sign in required", "SIGN_IN_REQUIRED");
     return current;
   };
   const showVersion = (version: SystemVersion<Definition, Date>) => presentVersion ? { ...version, definition: presentVersion(version.definition) } : version;
@@ -56,13 +56,13 @@ export function createSystemPublicationRoutes<Schema extends TSchema, Definition
   };
   const get = async (request: Request, id: string) => {
     const entry = await storeFor(request).get(await actor(request), id);
-    if (!entry) throw new PublicationError(404, "Resource not found");
+    if (!entry) throw new PublicationError(404, "Resource not found", "PUBLICATION_RESOURCE_MISSING");
     return entry;
   };
   const plugin = new Elysia({ name: `mothership.system-publication.${kind}` })
     .onError(({ error, status, code }) => {
-      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
-      if (options.reviewedOnly && code === "UNKNOWN") return status(503, { error: "Publication service unavailable" });
+      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
+      if (options.reviewedOnly && code === "UNKNOWN") return status(503, { error: "Publication service unavailable", code: "PUBLICATION_UNAVAILABLE" });
     });
   if (!options.reviewedOnly && options.draftWrites !== false) plugin
     .post(path, async ({ request, body }) => mutate(request, current => storeFor(request).create(current,

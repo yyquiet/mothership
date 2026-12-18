@@ -1,5 +1,5 @@
-import { dshExtensionResourcesHeader, dshResourceBindingHeader, dshResourceViewerPath } from "../../contracts.ts";
-import { apiData } from "../api.mjs";
+import { dshUsageFailures, dshExtensionResourcesHeader, dshResourceBindingHeader, dshResourceViewerPath } from "../../contracts.ts";
+import { apiData, gatewayFailure, requestTrace } from "../api.mjs";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const textFields = (value, keys) => isRecord(value) && keys.every(key => typeof value[key] === "string");
@@ -61,7 +61,7 @@ export function createResourceViewerApi(fetcher = fetch) {
     } catch {
       throw { transport: true };
     }
-    if (!response.ok) throw { status: response.status };
+    if (!response.ok) throw await gatewayFailure(response);
     if (init.binding && response.headers.get(dshResourceBindingHeader) !== init.binding) throw { status: 401 };
     let envelope;
     try {
@@ -73,6 +73,16 @@ export function createResourceViewerApi(fetcher = fetch) {
     try { data = apiData(envelope, response); }
     catch { throw { invalid: true }; }
     if (data === null || !validate(data)) throw { invalid: true };
+    if (path === "/usage") {
+      // Per-section presence is the old and new failure signal. Never render or retain provider diagnostics.
+      const { quota, report, period } = data;
+      const requestId = requestTrace(envelope.requestId);
+      return {
+        period, report, quota: quota && { ...quota, syncError: !!quota.syncError },
+        ...dshUsageFailures(data),
+        ...(requestId && (!quota || !report) && { requestId }),
+      };
+    }
     return data;
   }
 

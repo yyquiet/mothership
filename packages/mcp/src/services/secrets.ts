@@ -1,5 +1,5 @@
+import { McpOperationError } from "../errors";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { PublicationError } from "@mothership/publications";
 import type { McpConfig } from "../definition";
 
 /** Uses an independent authenticated key and binds the ciphertext to its immutable configuration reference. */
@@ -23,7 +23,7 @@ export function mcpSecrets(secret: string) {
         decipher.setAuthTag(Buffer.from(tag, "base64url"));
         return JSON.parse(Buffer.concat([decipher.update(Buffer.from(data, "base64url")), decipher.final()]).toString("utf8"));
       } catch {
-        throw new PublicationError(503, "MCP configuration could not be decrypted");
+        throw new McpOperationError(503, "MCP_CONFIG_UNREADABLE");
       }
     },
   };

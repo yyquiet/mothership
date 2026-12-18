@@ -34,7 +34,7 @@ export function permitted(actor: ExtensionActor, item: Entry) {
 }
 
 function denyConfiguration(): never {
-  throw new ExtensionError(403, "无当前范围的配置权限");
+  throw new ExtensionError(403, "无当前范围的配置权限", "EXTENSION_CONFIG_ACCESS_DENIED");
 }
 
 /** 目标归属只取自本次已核验的身份。组织配置的编辑面仅开放给具备组织管理动作的成员。 */
@@ -54,7 +54,7 @@ export async function settings(repo: ReturnType<typeof installations>, secret: s
     ...config,
     async update(expected: number, patch: Record<string, unknown>) {
       if (!canConfigure(actor, scope)) denyConfiguration();
-      if (expected !== config.read().revision) throw new ExtensionError(409, "配置已变更，请刷新");
+      if (expected !== config.read().revision) throw new ExtensionError(409, "配置已变更，请刷新", "EXTENSION_STATE_CHANGED");
       return repo.configure(row, actor.userId, config.seal(patch), expected, owner);
     },
   };
@@ -74,10 +74,10 @@ export function modelAccess(chat: Dependencies["models"], manifest: Manifest, ro
   const parseChat = (input: unknown) => {
     signal.throwIfAborted();
     const parsed = chatInput.safeParse(input);
-    if (!parsed.success) throw new ExtensionError(422, "模型请求参数无效");
+    if (!parsed.success) throw new ExtensionError(422, "模型请求参数无效", "EXTENSION_MODEL_INPUT_INVALID");
     return parsed.data;
   };
-  const failed = () => new ExtensionError(503, "模型调用失败，请检查扩展授权、预算和模型状态");
+  const failed = () => new ExtensionError(503, "模型调用失败，请检查扩展授权、预算和模型状态", "EXTENSION_MODEL_FAILED");
   return {
     async chat(input) {
       const checked = parseChat(input);
@@ -110,12 +110,12 @@ export async function invoke(
   installationSignal: AbortSignal,
 ) {
   const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
-  if (!op || !!op.stream !== !!trackStream) throw new ExtensionError(404, "操作不存在");
-  if (!permitted(actor, op)) throw new ExtensionError(403, "没有操作权限");
-  if (!row.desired) throw new ExtensionError(403, "扩展已停用");
+  if (!op || !!op.stream !== !!trackStream) throw new ExtensionError(404, "操作不存在", "EXTENSION_OPERATION_NOT_FOUND");
+  if (!permitted(actor, op)) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
+  if (!row.desired) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
   const contract = contracts.operations[key]!;
   const failure = mismatch(contract.input, data, "input");
-  if (failure) throw new ExtensionError(422, "操作参数无效", failure, "EXTENSION_CONTRACT_INVALID");
+  if (failure) throw new ExtensionError(422, "操作参数无效", "EXTENSION_CONTRACT_INVALID", { location: failure });
   const member = organizationEntry(op) ? actor.member : undefined;
   const scope = member ? "organization" : op.access === "authenticated" ? "user" : "platform";
   if (!worker) throw unavailable();
@@ -143,8 +143,8 @@ export async function invoke(
   };
   const bind: Bind = active => ({
     async authorize() {
-      if (!await allowed()) throw new ExtensionError(403, "没有操作权限");
-      if (!await repo.active(row.id, row.generation!)) throw new ExtensionError(403, "扩展已停用");
+      if (!await allowed()) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
+      if (!await repo.active(row.id, row.generation!)) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
     },
     storage: storageFor(deps.objectStore, row.id, active, op.method !== "GET", manifest, op.storage),
     models: modelAccess(chat, manifest, row, active, retain),
@@ -152,7 +152,7 @@ export async function invoke(
     config: {
       read: async () => (await config()).read(),
       async update(expected, patch) {
-        if (op.method !== "PUT") throw new ExtensionError(403, "只读操作");
+        if (op.method !== "PUT") throw new ExtensionError(403, "只读操作", "EXTENSION_CONFIG_READ_ONLY");
         const target = await config();
         active.throwIfAborted();
         return target.update(expected, patch);
@@ -161,12 +161,18 @@ export async function invoke(
   });
   if (trackStream) {
     trackStream(signal);
-    return streamOperation(async () => channel.stream(call, signal, bind), value => !mismatch(contract.output, value, "output"),
-      signal, lifetime, async () => await allowed() && await repo.active(row.id, row.generation!));
+    try {
+      const source = channel.stream(call, signal, bind);
+      return streamOperation(async () => source, value => !mismatch(contract.output, value, "output"),
+        signal, lifetime, async () => await allowed() && await repo.active(row.id, row.generation!));
+    } catch (error) {
+      lifetime.abort();
+      throw error;
+    }
   }
   // IPC 已复制返回值，不能接受子进程提供的状态码、错误文本或响应头。
   const result = await channel.request(call, signal, bind);
   const invalid = mismatch(contract.output, result, "output");
-  if (invalid) throw new ExtensionError(502, "扩展返回格式无效", invalid, "EXTENSION_CONTRACT_INVALID");
+  if (invalid) throw new ExtensionError(502, "扩展返回格式无效", "EXTENSION_CONTRACT_INVALID", { location: invalid });
   return result;
 }

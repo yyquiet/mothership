@@ -16,16 +16,16 @@ const selection = z.strictObject({ digest: sha.nullable(), revision: revisionSch
 export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof createRuntime>) {
   async function actor(request: Request, manage = false) {
     const user = await deps.identity.actor(request.headers);
-    if (!user) throw new ExtensionError(401, "请先登录");
-    if (request.method !== "GET" && request.headers.get("origin") !== deps.origin) throw new ExtensionError(403, "来源无效");
-    if (manage && !can(user, "extension.manage")) throw new ExtensionError(403, "无扩展管理权限");
+    if (!user) throw new ExtensionError(401, "请先登录", "UNAUTHENTICATED");
+    if (request.method !== "GET" && request.headers.get("origin") !== deps.origin) throw new ExtensionError(403, "Invalid request origin", "INVALID_ORIGIN");
+    if (manage && !can(user, "extension.manage")) throw new ExtensionError(403, "无扩展管理权限", "PERMISSION_DENIED");
     return user;
   }
   async function principal(request: Request): Promise<ExtensionActor> {
     const user = await actor(request);
     const ids = new URL(request.url).searchParams.getAll("organizationId");
     if (!ids.length) return user;
-    if (ids.length !== 1 || !organization.safeParse(ids[0]).success) throw new ExtensionError(422, "组织标识无效");
+    if (ids.length !== 1 || !organization.safeParse(ids[0]).success) throw new ExtensionError(422, "组织标识无效", "EXTENSION_ORGANIZATION_INVALID");
     if (!runtime.hasOrganizationEntries()) return user;
     const member = await deps.identity.membership(ids[0], user.userId);
     return member ? { ...user, member } : user;
@@ -37,9 +37,9 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     const user = await principal(request);
     const params = new URL(request.url).searchParams;
     if ([...params.keys()].some(key => key !== "organizationId" || scope !== "organization"))
-      throw new ExtensionError(422, "配置目标无效", "scope", "EXTENSION_CONFIG_INVALID");
+      throw new ExtensionError(422, "配置目标无效", "EXTENSION_CONFIG_INVALID", { location: "scope" });
     const target = configScope.safeParse(scope);
-    if (!target.success) throw new ExtensionError(422, "配置范围无效");
+    if (!target.success) throw new ExtensionError(422, "配置范围无效", "EXTENSION_CONFIG_INVALID", { location: "scope" });
     return runtime.configurationFor(user, request, id, target.data);
   }
   return new Elysia({ name: "console-extensions" })
@@ -47,9 +47,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
       set.headers["Cache-Control"] = "no-store";
     })
     .onError(({ error, status }) => {
-      if (error instanceof ExtensionError) return status(error.status, {
-        error: error.message, code: error.code, ...(error.location && { location: error.location }),
-      });
+      if (error instanceof ExtensionError) return status(error.status, { error: error.message, code: error.code, ...(error.params && { params: error.params }) });
     })
     .get("/api/console-extensions/appearance", () => runtime.appearance())
     .get("/api/console-extensions/catalog", async ({ request }) => runtime.catalog(await principal(request)))
@@ -63,16 +61,16 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     .post("/api/console-extensions/restart", async ({ request, body }) => manage.restart(await actor(request, true), body))
     .post("/api/console-extensions/:id/worker-retries", async ({ request, params, body }) => {
       const user = await actor(request, true);
-      if (!can(user, "extension.restart")) throw new ExtensionError(403, "没有重启权限");
+      if (!can(user, "extension.restart")) throw new ExtensionError(403, "没有重启权限", "PERMISSION_DENIED");
       const retry = z.strictObject({ generation: z.uuid() }).safeParse(body);
-      if (!retry.success || !z.uuid().safeParse(params.id).success) throw new ExtensionError(422, "无效的重试请求");
+      if (!retry.success || !z.uuid().safeParse(params.id).success) throw new ExtensionError(422, "无效的重试请求", "EXTENSION_WORKER_RETRY_INVALID");
       return manage.write(() => runtime.retryWorker(params.id, retry.data.generation, user.userId));
     })
     .post("/api/console-extensions/:id/uninstall", async ({ request, params, body }) => {
       const user = await actor(request, true);
-      if (!can(user, "extension.uninstall")) throw new ExtensionError(403, "没有卸载权限");
+      if (!can(user, "extension.uninstall")) throw new ExtensionError(403, "没有卸载权限", "PERMISSION_DENIED");
       const result = z.strictObject({ revision: revisionSchema }).safeParse(body);
-      if (!result.success || !z.uuid().safeParse(params.id).success) throw new ExtensionError(422, "无效的卸载请求");
+      if (!result.success || !z.uuid().safeParse(params.id).success) throw new ExtensionError(422, "无效的卸载请求", "EXTENSION_UNINSTALL_INVALID");
       return manage.write(async () => {
         await manage.checkImpact(user, params.id);
         return runtime.repo.uninstall(params.id, result.data.revision, user.userId);
@@ -89,14 +87,14 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
           configRevision?: string;
         };
         if (!(file instanceof File) || file.size > maxBytes)
-          throw new ExtensionError(422, `需要 ${maxBytes / 1024 / 1024} MiB 以内的扩展包`, "extension.zip", "EXTENSION_CONTRACT_INVALID");
+          throw new ExtensionError(422, `需要 ${maxBytes / 1024 / 1024} MiB 以内的 SDK 扩展包`, "EXTENSION_PACKAGE_SIZE_LIMIT", { maxBytes });
         const bytes = new Uint8Array(await file.arrayBuffer());
         const archive = inspect(bytes);
         const candidate = { manifest: archive.manifest, digest: archive.digest };
         if (digest === undefined) return { ...candidate, contracts: archive.contracts, ...(await runtime.repo.preview(candidate)) };
-        if (configRevision !== undefined && !/^\d+$/.test(configRevision)) throw new ExtensionError(422, "无效的配置修订");
+        if (configRevision !== undefined && !/^\d+$/.test(configRevision)) throw new ExtensionError(422, "无效的配置修订", "EXTENSION_CONFIG_REVISION_INVALID");
         if (!sha.safeParse(digest).success || !revision || !/^\d+$/.test(revision))
-          throw new ExtensionError(422, "需要确认摘要和安装修订");
+          throw new ExtensionError(422, "需要确认摘要和安装修订", "EXTENSION_CONFIRMATION_REQUIRED");
         return manage.write(async () => {
           const old = (await runtime.repo.all()).find((row) => row.key === candidate.manifest.key);
           if (old?.running && old.running !== digest) await manage.checkImpact(user, old.id);
@@ -115,12 +113,12 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     .put("/api/console-extensions/:key/selection", async ({ request, params, body }) => {
       const user = await actor(request, true);
       const result = selection.safeParse(body);
-      if (!result.success) throw new ExtensionError(422, "版本选择无效");
+      if (!result.success) throw new ExtensionError(422, "版本选择无效", "EXTENSION_SELECTION_INVALID");
       return manage.write(async () => {
         const current = (await runtime.repo.all()).find((entry) => entry.key === params.key);
         if (current && current.running !== result.data.digest) await manage.checkImpact(user, current.id);
         if (result.data.digest === null) {
-          if (!current) throw new ExtensionError(404, "未安装此扩展");
+          if (!current) throw new ExtensionError(404, "未安装此扩展", "EXTENSION_NOT_INSTALLED");
           return runtime.disable(current, result.data.revision, user.userId, result.data.configRevision);
         }
         return runtime.repo.select(
@@ -137,7 +135,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     .put(configPath, async ({ request, params, body }) => manage.write(async () => {
       const fields = await configuration(request, params.id, params.scope);
       const data = patch.safeParse(body);
-      if (!data.success) throw new ExtensionError(422, "配置格式无效", "config", "EXTENSION_CONFIG_INVALID");
+      if (!data.success) throw new ExtensionError(422, "配置格式无效", "EXTENSION_CONFIG_INVALID", { location: "config" });
       return { revision: await fields.update(data.data.revision, data.data.values) };
     }))
     .get("/api/v1/extensions/:id/assets/:digest", async ({ request, params }) =>

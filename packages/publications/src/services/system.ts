@@ -58,12 +58,12 @@ export type SystemPublicationDependencies = Omit<PublicationDependencies, "ident
 
 /** Checks access for a platform resource administration operation. */
 export function requirePublicationPermission(actor: Actor, action: string) {
-  if (!can(actor, action)) throw new PublicationError(403, "Permission denied");
+  if (!can(actor, action)) throw new PublicationError(403, "Permission denied", "PERMISSION_DENIED");
 }
 
 function validName(value: string) {
   const name = value.trim();
-  if (!name || Array.from(name).length > 120) throw new PublicationError(422, "A name between 1 and 120 characters is required");
+  if (!name || Array.from(name).length > 120) throw new PublicationError(422, "A name between 1 and 120 characters is required", "PUBLICATION_NAME_INVALID");
   return name;
 }
 
@@ -80,7 +80,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     requirePublicationPermission(actor, permission);
     return systemPublicationTransaction(db, async (connection) => {
       if (!await identity.activePlatformPermission(connection, actor.userId, permission))
-        throw new PublicationError(403, "Permission denied");
+        throw new PublicationError(403, "Permission denied", "PERMISSION_DENIED");
       return run(repository(connection, actor), connection);
     });
   };
@@ -88,9 +88,9 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
   const draftAction = kind === "plugin" ? "publish" : "write";
   const find = async (store: Repository, id: string, revision?: number) => {
     const [entry] = await store.entries(id);
-    if (!entry) throw new PublicationError(404, "Resource not found");
+    if (!entry) throw new PublicationError(404, "Resource not found", "PUBLICATION_RESOURCE_MISSING");
     await store.authorizeWrite?.(entry);
-    if (revision !== undefined && revision !== entry.revision) throw new PublicationError(409, "Resource revision changed; reload and retry");
+    if (revision !== undefined && revision !== entry.revision) throw new PublicationError(409, "Resource revision changed; reload and retry", "PUBLICATION_STALE_REVISION");
     return entry;
   };
   const record = (store: Repository, actor: Actor, resourceId: string, operation: SystemPublicationOperation, versionId?: string,
@@ -104,9 +104,9 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
   const findRemoval = async (store: Repository, id: string, revision: number) => {
     const state = await store.deletionState(id);
     const [entry] = state ? await store.entries(id, true) : [];
-    if (!state || !entry) throw new PublicationError(404, "Resource not found");
+    if (!state || !entry) throw new PublicationError(404, "Resource not found", "PUBLICATION_RESOURCE_MISSING");
     await store.authorizeWrite?.(entry);
-    if (!state.deletedAt && revision !== entry.revision) throw new PublicationError(409, "Resource revision changed; reload and retry");
+    if (!state.deletedAt && revision !== entry.revision) throw new PublicationError(409, "Resource revision changed; reload and retry", "PUBLICATION_STALE_REVISION");
     return { entry, deleted: state.deletedAt !== null };
   };
   const removalContext = (actor: Actor, connection: PostgresJsDatabase, entry: Entry<Draft, Definition>) => ({
@@ -125,7 +125,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     try { await hooks.afterDelete?.(afterDelete); }
     catch {
       // The tombstone is already committed; callers can retry runtime cleanup using the old revision.
-      throw new PublicationError(503, "Resource deleted; runtime cleanup failed; retry deletion");
+      throw new PublicationError(503, "Resource deleted; runtime cleanup failed; retry deletion", "PUBLICATION_CLEANUP_FAILED");
     }
   };
   const authorized = async <Output>(scope: ResourceScope,
@@ -137,7 +137,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     write(actor, "publish", async (store, connection) => {
       const entry = await find(store, id, revision);
       const version = entry.versions.find((item) => item.id === versionId);
-      if (!version) throw new PublicationError(404, "Version not found");
+      if (!version) throw new PublicationError(404, "Version not found", "PUBLICATION_VERSION_MISSING");
       if (withdraw === (version.withdrawnAt !== null)) return version;
       const changed = { ...version, withdrawnAt: withdraw ? new Date() : null };
       if (!withdraw) await hooks.validateOrganizations?.({ ...context(actor, connection, entry, undefined, undefined, [...activeVersions(entry), changed]),
@@ -159,8 +159,8 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     async create(actor: Actor, input: { key: string; name: string; definition: Draft }) {
       return write(actor, draftAction, async (store, connection) => {
         const name = validName(input.name), { key } = input;
-        if (!keyPattern.test(key)) throw new PublicationError(422, "Invalid resource key");
-        if (await store.keyExists(key)) throw new PublicationError(409, "Resource key already exists");
+        if (!keyPattern.test(key)) throw new PublicationError(422, "Invalid resource key", "PUBLICATION_KEY_INVALID");
+        if (await store.keyExists(key)) throw new PublicationError(409, "Resource key already exists", "PUBLICATION_KEY_TAKEN");
         const id = crypto.randomUUID(), revision = 1, organizationIds: string[] = [];
         const definition = hooks.prepareDraft ? await hooks.prepareDraft(input.definition,
           { actor, connection, resourceId: id, key, revision, entry: null, organizationIds, userIds: [], versions: [] }) : input.definition;
@@ -181,12 +181,12 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     },
     async publishDraft(actor: Actor, id: string, revision: number, notes?: string) {
       if (notes !== undefined && (typeof notes !== "string" || Array.from(notes).length > 2000)) {
-        throw new PublicationError(422, "Publication notes must contain at most 2000 characters");
+        throw new PublicationError(422, "Publication notes must contain at most 2000 characters", "PUBLICATION_NOTES_LIMIT");
       }
       return write(actor, "publish", async (store, connection) => {
         const entry = await find(store, id, revision);
         const draft = entry.draft;
-        if (!draft) throw new PublicationError(409, "No draft to publish");
+        if (!draft) throw new PublicationError(409, "No draft to publish", "PUBLICATION_DRAFT_REQUIRED");
         const latest = context(actor, connection, entry);
         const definition = hooks.preparePublish ? await hooks.preparePublish(draft.definition, latest) : draft.definition as unknown as Definition;
         const version: Version<Definition> = { id: crypto.randomUUID(), resourceId: id, number: (entry.versions[0]?.number ?? 0) + 1,
@@ -204,7 +204,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       const entry = await find(repository(), id, proposal.revision);
       const versionId = proposal.restoredVersionId;
       const versions = versionId ? entry.versions.filter(item => item.id === versionId) : activeVersions(entry);
-      if (versionId && !versions.length) throw new PublicationError(404, "Version not found");
+      if (versionId && !versions.length) throw new PublicationError(404, "Version not found", "PUBLICATION_VERSION_MISSING");
       const dependencyWarnings = await hooks.validateOrganizations?.({
         ...context(actor, db, entry), versions, versionId,
         organizationIds: proposal.organizationIds === undefined ? entry.organizationIds : proposal.organizationIds,
@@ -254,9 +254,9 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       return write(actor, "write", async (store, connection) => {
         const entry = await find(store, id, revision);
         const source = entry.versions.find((item) => item.id === versionId);
-        if (!source) throw new PublicationError(404, "Version not found");
-        if (source.withdrawnAt) throw new PublicationError(409, "A withdrawn version cannot be copied");
-        if (!hooks.copyVersionToDraft) throw new PublicationError(409, "This resource does not support converting a version to a draft");
+        if (!source) throw new PublicationError(404, "Version not found", "PUBLICATION_VERSION_MISSING");
+        if (source.withdrawnAt) throw new PublicationError(409, "A withdrawn version cannot be copied", "PUBLICATION_WITHDRAWN_COPY");
+        if (!hooks.copyVersionToDraft) throw new PublicationError(409, "This resource does not support converting a version to a draft", "PUBLICATION_COPY_UNSUPPORTED");
         const nextRevision = entry.revision + 1;
         const latest = { ...context(actor, connection, entry, nextRevision), operation: "copyDraft" as const };
         const converted = await hooks.copyVersionToDraft(latest, source);
@@ -270,10 +270,10 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       const committed = await write(actor, "write", async (store, connection) => {
         const { entry, deleted } = await findRemoval(store, id, revision);
         if (deleted) {
-          if (entry.versions.length) throw new PublicationError(404, "Resource not found");
+          if (entry.versions.length) throw new PublicationError(404, "Resource not found", "PUBLICATION_RESOURCE_MISSING");
           return removalContext(actor, connection, entry);
         }
-        if (!entry.draft) throw new PublicationError(409, "There is no draft to discard");
+        if (!entry.draft) throw new PublicationError(409, "There is no draft to discard", "PUBLICATION_NOTHING_TO_DISCARD");
         await hooks.validateDelete?.(context(actor, connection, entry));
         // The legacy endpoint also deletes never-published resources, so it must perform full cleanup.
         if (!entry.versions.length) return deleteEntry(store, removalContext(actor, connection, entry), "deleteDraft");
@@ -308,7 +308,7 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
     async history(actor: Actor, id: string) {
       requirePublicationPermission(actor, kind + ".read");
       const events = await repository().history(id);
-      if (!events) throw new PublicationError(404, "Resource not found");
+      if (!events) throw new PublicationError(404, "Resource not found", "PUBLICATION_RESOURCE_MISSING");
       return events;
     },
     /** Looks up one enabled, unwithdrawn version for platform dependency checks. */

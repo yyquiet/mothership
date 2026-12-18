@@ -34,11 +34,11 @@ export function compileDeclaration(source: Extension, server?: string, web?: str
   const { entry, contributes, services, ...metadata } = source;
   if (!contributes || typeof contributes !== "object") throw new ContractError("contributes", "缺少扩展声明");
   if ((entry?.server && !server) || (entry?.web && !web))
-    throw new ContractError(entry.server && !server ? "entry.server" : "entry.web", "缺少入口内容");
+    throw new ContractError(entry.server && !server ? "entry.server" : "entry.web", "缺少入口内容", "SDK_ENTRY_MISMATCH");
   const contracts: Contracts = { operations: Object.create(null), services: Object.create(null) };
   const operations = contributes.operations?.map(({ input, output, ...op }) => {
     const contract = "operations." + op.key;
-    if (Object.hasOwn(contracts.operations, op.key)) throw new ContractError(contract, "声明键重复");
+    if (Object.hasOwn(contracts.operations, op.key)) throw new ContractError(contract, "声明键重复", "SDK_DUPLICATE_KEY");
     contracts.operations[op.key] = signature({ input, output }, contract);
     return { ...op, contract };
   });
@@ -78,7 +78,7 @@ export function parseContracts(manifest: Manifest, input: unknown): Contracts {
   return {
     operations: Object.fromEntries(manifest.operations.map(op => {
       const pair = resolve(operations, op.key, op.contract);
-      if (op.method === "GET" && Object.keys(pair.input.properties).length) throw new ContractError(op.contract, "GET 不接受输入");
+      if (op.method === "GET" && Object.keys(pair.input.properties).length) throw new ContractError(op.contract, "GET 不接受输入", "SDK_GET_INPUT");
       return [op.key, pair];
     })),
     services: Object.fromEntries(providers.map(([id, provider]) => {

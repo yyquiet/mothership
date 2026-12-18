@@ -1,9 +1,9 @@
 import { hasGrantGap, type PublicationScope, PublicationError, type SystemPublicationContext, type ResourceScope } from "@mothership/publications";
-import type { PluginDefinition, PluginDependency } from "../../contracts";
+import type { PluginDefinition, PluginDependency, PluginGrantGap } from "../../contracts";
 /** Agent pins also include control-plane tools that native plugin manifests cannot select directly. */
 export type PolicyReference = PluginDependency | { kind: "extensionResource"; resourceId: string; versionId: string };
 type Context = SystemPublicationContext<PluginDefinition>;
-type Pin = { resource: PublicationScope & { id: string }; version: { id: string }; dependencyWarnings?: string[] };
+type Pin = { resource: PublicationScope & { id: string }; version: { id: string }; dependencyWarnings?: string[]; dependencyGaps?: { name: string; number: number }[] };
 type GrantContext = Pick<Context, "actor" | "connection" | "organizationIds" | "userIds">;
 type DependencySource = {
   publishedVersion(versionId: string, connection: Context["connection"]): Promise<Pin | null>;
@@ -38,17 +38,23 @@ export async function validatePluginGrants(context: Context, sources?: PluginDep
 
 /** A pending submission is checked against the resource's existing audience before approval. */
 export async function checkDependencies(context: GrantContext, dependencies: PluginDependency[], sources?: PluginDependencies) {
-  const warnings = new Set<string>();
+  return (await dependencyPreview(context, dependencies, sources)).dependencyWarnings;
+}
+
+/** Keep legacy descriptions and structured labels together through deduplication. */
+export async function dependencyPreview(context: GrantContext, dependencies: PluginDependency[], sources?: PluginDependencies) {
+  const warnings = new Map<string, PluginGrantGap | null>();
   for (const dep of dependencies) {
-    if (!sources) throw new PublicationError(503, "Dependency catalog unavailable");
+    if (!sources) throw new PublicationError(503, "Dependency catalog unavailable", "DEPENDENCY_SERVICE_UNAVAILABLE");
     const pin = dep.kind === "agent"
       ? await sources.agent.publishedForGrant(dep.versionId, context)
       : await sources[dep.kind].publishedVersion(dep.versionId, context.connection);
     if (!pin || pin.resource.id !== dep.resourceId || pin.version.id !== dep.versionId)
-      throw new PublicationError(422, "固定依赖版本不可用");
+      throw new PublicationError(422, "固定依赖版本不可用", "PLUGIN_DEPENDENCY_UNAVAILABLE");
     if (hasGrantGap(context, pin.resource))
-      warnings.add("依赖 " + dep.kind + "（" + dep.versionId + "）未覆盖全部受众，缺少授权的成员无法使用该版本。");
-    for (const warning of pin.dependencyWarnings ?? []) warnings.add(warning);
+      warnings.set("依赖 " + dep.kind + "（" + dep.versionId + "）未覆盖全部受众，缺少授权的成员无法使用该版本。",
+        { kind: dep.kind, versionId: dep.versionId });
+    pin.dependencyWarnings?.forEach((warning, index) => warnings.set(warning, pin.dependencyGaps?.[index] ?? warnings.get(warning) ?? null));
   }
-  return [...warnings];
+  return { dependencyWarnings: [...warnings.keys()], ...(warnings.size && { dependencyGaps: [...warnings.values()] }) };
 }

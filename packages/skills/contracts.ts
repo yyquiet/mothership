@@ -52,11 +52,11 @@ export type SkillInspection = {
     diff: { added: string[]; changed: string[]; removed: string[] };
     unchanged: boolean;
   }[];
-  failures: { name: string; error: string }[];
+  failures: { name: string; error: string; code?: string; details?: unknown }[];
 };
 
 /** Independent result for one explicitly selected package. */
 export type SkillImportResult = { id: string } & (
   { status: "created" | "updated" | "unchanged"; resourceId: string } |
-  { status: "failed"; error: string; reinspectionRequired?: boolean }
+  { status: "failed"; error: string; code?: string; details?: unknown; reinspectionRequired?: boolean }
 );

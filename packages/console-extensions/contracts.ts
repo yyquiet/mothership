@@ -1,4 +1,7 @@
+import type { FailureParams } from "@mothership/api/contracts";
 import type { ConfigScope, Contracts, Manifest } from "@mothership/console-sdk";
+
+export type LoadFailureRecord = { code: string; params?: FailureParams };
 
 export const extensionErrorCodes = ["EXTENSION_CONTRACT_INVALID", "EXTENSION_CONFIG_INVALID",
   "EXTENSION_WORKER_UNAVAILABLE", "EXTENSION_CALL_CANCELLED", "EXTENSION_CALL_FAILED"] as const;
@@ -46,6 +49,7 @@ export type ExtensionImpact = {
   grants: number | null;
   references: number | null;
   referenceLabels?: string[];
+  failure?: { code: string; message: string };
 };
 /** Persisted intent is separate from the code activated by the last startup. */
 export type Installation = {
@@ -59,7 +63,7 @@ export type Installation = {
   canConfigure?: boolean;
   uninstalled: boolean;
   cleanupPending: boolean;
-  failure: string | null;
+  failure: LoadFailureRecord | null;
   /** 仅包含生效版本的进程状态，纯前端或未激活的安装不返回。 */
   worker?: "running" | "recovering" | "tripped";
   history: (Candidate & { available: boolean })[];

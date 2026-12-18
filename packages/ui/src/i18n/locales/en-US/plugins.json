@@ -1,4 +1,5 @@
 {
+  "dependencyGrantGap": "Some members lack access to “{{dependency}}” and cannot use this version.",
   "listPlugin": "List plugin",
   "confirmListing": "Confirm listing",
   "keepExistingGrantsPreviouslyDisabledInstallations": "Keep existing grants. Previously disabled installations require manual activation.",

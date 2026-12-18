@@ -2,10 +2,13 @@ import { dshUsageRequestTimeoutMs } from "../../contracts.ts";
 
 const pollInterval = 15_000;
 const leaseLimit = 30_000;
-const emptyDetail = { runStatus: "idle", result: null, stack: [], restoringDetail: false, detail: null, detailStatus: "idle", filePath: null, file: null, fileStatus: "idle" };
-const emptyUsage = { usage: null, usageStatus: "idle" };
-const emptyPreferences = { preferencePending: null, preferenceError: null, preferenceNotice: null };
-const emptyData = { catalog: null, ...emptyUsage, ...emptyDetail, ...emptyPreferences };
+const emptyDetail = {
+  runFailure: null, runStatus: "idle", result: null, stack: [], restoringDetail: false,
+  detailFailure: null, detail: null, detailStatus: "idle", fileFailure: null, filePath: null, file: null, fileStatus: "idle",
+};
+const emptyUsage = { usageFailure: null, usage: null, usageStatus: "idle" };
+const emptyPreferences = { preferenceFailure: null, preferencePending: null, preferenceError: null, preferenceNotice: null };
+const emptyData = { catalogFailure: null, catalog: null, ...emptyUsage, ...emptyDetail, ...emptyPreferences };
 
 function hasVersion(catalog, { id, versionId }) {
   return catalog?.resources.some(resource => resource.id === id && resource.versions.some(version => version.versionId === versionId));
@@ -124,7 +127,7 @@ export function createResourceViewerState({
     requests.set(channel, pending);
     pending.timer = setTimer(() => {
       controller.abort();
-      finish({ transport: true });
+      finish({ transport: true, timeout: true });
     }, channel === "usage" ? dshUsageRequestTimeoutMs : leaseLimit);
     api[channel](args, controller.signal).then(data => finish(null, data), finish);
     return pending;
@@ -155,7 +158,7 @@ export function createResourceViewerState({
 
   function readUsage(retryPrevious = true) {
     if (!canOpen() || requests.has("usage")) return;
-    publish({ usageStatus: "loading" });
+    publish({ usageStatus: "loading", usageFailure: null });
     request("usage", undefined, usage => {
       if (!canOpen()) return;
       if (!previousPeriod(usage, snapshot.catalog)) {
@@ -168,7 +171,7 @@ export function createResourceViewerState({
         publish({ usage: null, usageStatus: "error" });
       }
     }, error => {
-      publish({ usage: null, usageStatus: "error", ...(error.transport ? clearDetails() : {}) });
+      publish({ usage: null, usageStatus: "error", usageFailure: error, ...(error.transport ? clearDetails() : {}) });
     });
   }
 
@@ -176,11 +179,11 @@ export function createResourceViewerState({
     resumeDetail = undefined;
     cancel("usage");
     if (error.status === 404 || error.invalid) {
-      publish({ ...purge(), status: "unavailable", refreshing: false, notice: null });
+      publish({ ...purge(), catalogFailure: error, status: "unavailable", refreshing: false, notice: null });
     } else {
       const retained = hasLease();
       publish({ ...(retained ? clearDetails() : purge()), status: retained ? "stale" : "offline",
-        refreshing: false, notice: null,
+        refreshing: false, notice: null, catalogFailure: error,
         ...(retained && snapshot.usageStatus === "loading" && { usageStatus: snapshot.usage ? "ready" : "error" }) });
     }
   }
@@ -216,7 +219,7 @@ export function createResourceViewerState({
     const sameScope = resume && sameContext(resume.context, catalog.context);
     const canResume = sameScope && resume.stack.every(item => hasVersion(catalog, item));
     if (sameScope && !canResume) updates.notice = "revoked";
-    publish({ ...updates, restoringDetail: !!canResume, status: "ready", catalog, refreshing: false });
+    publish({ ...updates, restoringDetail: !!canResume, status: "ready", catalog, catalogFailure: null, refreshing: false });
     if (shouldReadUsage) readUsage();
     if (canResume) moveTo(resume.stack, resume.filePath);
   }
@@ -252,7 +255,7 @@ export function createResourceViewerState({
     }, error => {
       if (error.status === 404) revokeDetail();
       else if (error.transport) catalogFailed(error);
-      else publish({ detailStatus: "error" });
+      else publish({ detailStatus: "error", detailFailure: error });
     });
   }
 
@@ -273,13 +276,13 @@ export function createResourceViewerState({
   function openFile(path) {
     const target = current();
     if (!canOpen() || !target || !snapshot.detail?.files?.some(file => file.path === path)) return;
-    publish({ file: null, filePath: path, fileStatus: "loading" });
+    publish({ file: null, fileFailure: null, filePath: path, fileStatus: "loading" });
     request("file", { ...target, path }, file => {
       if (canOpen() && hasVersion(snapshot.catalog, target)) publish({ file, fileStatus: "ready" });
     }, error => {
       if (error.status === 404) revokeDetail();
       else if (error.transport) catalogFailed(error);
-      else publish({ file: null, fileStatus: "error" });
+      else publish({ file: null, fileStatus: "error", fileFailure: error });
     });
   }
 
@@ -287,19 +290,19 @@ export function createResourceViewerState({
     const target = current();
     if (!canOpen() || !target || snapshot.runStatus === "loading" ||
       snapshot.detail?.resource.kind !== "extensionResource" || !snapshot.detail.version.current) return;
-    publish({ runStatus: "loading", result: null });
+    publish({ runStatus: "loading", runFailure: null, result: null });
     request("run", { ...target, input, binding: snapshot.catalog.context.binding }, result => {
       if (canOpen() && hasVersion(snapshot.catalog, target)) publish({ runStatus: "ready", result: result.text });
     }, error => {
       if (error.status === 404) revokeDetail();
-      else publish({ runStatus: "error", result: null });
+      else publish({ runStatus: "error", runFailure: error, result: null });
     });
   }
 
   function setPreference(id, enabled) {
     const item = snapshot.catalog?.resources.find(resource => resource.id === id);
     if (!canOpen() || snapshot.preferencePending || !item?.preference || typeof enabled !== "boolean" || item.preference.enabled === enabled) return;
-    publish({ preferencePending: id, preferenceError: null, preferenceNotice: null });
+    publish({ preferencePending: id, preferenceFailure: null, preferenceError: null, preferenceNotice: null });
     request("preference", { id, enabled, revision: item.preference.revision, binding: snapshot.catalog.context.binding }, result => {
       publish({ preferencePending: null });
       if (!canOpen()) {
@@ -317,7 +320,7 @@ export function createResourceViewerState({
         preferenceNotice: applicable ? "preferenceSavedTheWorkspaceWillSyncAutomatically" : "theCatalogHasChangedYourLatestChoices" });
       readCatalog(refreshUsage);
     }, error => {
-      publish({ preferencePending: null, preferenceError: error.status === 409
+      publish({ preferencePending: null, preferenceFailure: error, preferenceError: error.status === 409
         ? "yourPreferenceChangedElsewhereRefreshingTheCatalog" : "couldNotConfirmTheSaveRefreshThe" });
       if (error.status === 409) { cancel("catalog"); readCatalog(); }
     });

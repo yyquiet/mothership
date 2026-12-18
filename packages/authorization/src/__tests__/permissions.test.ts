@@ -72,3 +72,20 @@ test("default member lifecycle actions and administrator boundaries stay separat
   }
   expect(can({ userId: "profile-only" }, "user.read")).toBe(false);
 });
+
+test("denials use the shared code and malformed role configuration carries a specific operator reason", () => {
+  const role = roles.roles[0];
+  const grant = (key: string, scope = "organization") => ({ key, scope });
+  const configuration = (...permissions: object[]) => ({ roles: [{ ...role, permissions }] });
+  for (const [input, code] of [
+    [null, "AUTHORIZATION_CONFIG_INVALID"],
+    [{ roles: [role, role] }, "AUTHORIZATION_ROLE_INVALID"],
+    [configuration(grant("member.read", "all")), "AUTHORIZATION_SCOPE_INVALID"],
+    [configuration(grant("user.update")), "AUTHORIZATION_ACTION_INVALID"],
+    [configuration(grant("member.*"), grant("member.read")), "AUTHORIZATION_ACTION_DUPLICATE"],
+  ] as const) {
+    expect(() => parseRoles(input)).toThrow(expect.objectContaining({ code }));
+  }
+  expect(() => requirePermission({ permissions: { "member.read": "organization" }, organizationId: "a" },
+    "member.read", { organizationId: "b" })).toThrow(expect.objectContaining({ code: "PERMISSION_DENIED" }));
+});

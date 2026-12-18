@@ -1,4 +1,5 @@
 {
+  "refreshInvitationAndCheckAccount": "暂时无法接受邀请。请刷新页面，重新核对邀请和当前登录账号。",
   "signInAndSwitch": "登录并切换",
   "otherAccountsStaySignedIn": "现有账号保持登录",
   "youllSwitchToTheNewAccount": "添加成功后会切换到新账号，之后可以在右上角快速切回。最多保留 5 个账号。",
@@ -43,7 +44,7 @@
   "confirmMappingsAndImport": "确认映射并导入",
   "reviewIdMappingsACompleteSnapshot": "请核对 ID 映射，完整快照将替换修订 {{revision}}",
   "omittedRelationshipsExpireImmediatelyImportingDoes": "未列入的关系将立即失效。不会创建账号、加入组织或授予角色。同步失败会冻结来源，恢复时须提交更高修订的有效快照。",
-  "chooseAJsonFileUpTo": "选择 JSON 文件（最多 2 MiB），或直接粘贴完整快照",
+  "chooseAJsonFileUpTo": "选择 JSON 文件（最多 {{maxBytes}}），或直接粘贴完整快照",
   "checkFileSizeAndReadPermissions": "请检查文件大小和读取权限",
   "fullDirectorySnapshot": "完整目录快照",
   "snapshotExpired": "快照已失效",
@@ -263,5 +264,9 @@
   "revokePrompt": "确认撤回发给 {{email}} 的邀请？",
   "revokeConsequence": "撤回后链接立即失效，已注册账号和成员关系保留。",
   "membershipCount": "所属组织（{{count}}）",
-  "libraryCount": "关联知识库（{{count}}）"
+  "libraryCount": "关联知识库（{{count}}）",
+  "revokeAccepted": "邀请已被接受，无法撤销，请刷新列表。",
+  "revokeRevoked": "邀请已撤销，无需再次操作，请刷新列表。",
+  "revokeExpired": "邀请已过期，无法撤销。请刷新列表，如有需要可重新邀请。",
+  "passwordUnavailable": "当前账号未设置登录密码，请联系管理员。"
 }

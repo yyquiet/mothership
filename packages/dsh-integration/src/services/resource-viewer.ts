@@ -4,6 +4,7 @@ import { projectMemberMcp } from "@mothership/mcp";
 import type { BudgetPeriod, PersonalModelUsage, UsageBucket, UsageTotals, WorkspaceModel } from "@mothership/models/contracts";
 import { PublicationError, type ResourceScope } from "@mothership/publications";
 import { skillVersionFiles, type SkillDefinition, type createSkillsModule } from "@mothership/skills";
+import { dshUsageFailures } from "../../contracts";
 import type { DshPersonalUsage, DshResourceCatalog, DshResourceDetail, DshResourcePreference, DshResourceSummary, DshResourceVersion, DshWorkbenchAccount, DshWorkbenchLabel } from "../../contracts";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { DshResourcePreferences } from "./resource-preferences";
@@ -149,7 +150,8 @@ function usageBucket({ id, name, ...totals }: UsageBucket) {
   return { id, name, ...usageTotals(totals) };
 }
 
-function usageDto({ quota, period, report, errors }: PersonalModelUsage): DshPersonalUsage {
+function usageDto(usage: PersonalModelUsage): DshPersonalUsage {
+  const { quota, period, report } = usage;
   const { start, end, nextResetAt, timeZone }: BudgetPeriod = period;
   return {
     quota: quota && { budget: quota.budget, configuredBudget: quota.configuredBudget, used: quota.used,
@@ -158,7 +160,7 @@ function usageDto({ quota, period, report, errors }: PersonalModelUsage): DshPer
     period: { start, end, nextResetAt, timeZone },
     report: report && { from: report.from, to: report.to, updatedAt: report.updatedAt, totals: usageTotals(report.totals),
       models: report.models.map(usageBucket), organizations: report.organizations.map(usageBucket) },
-    errors: { quota: errors.quota, report: errors.report },
+    ...dshUsageFailures(usage),
   };
 }
 

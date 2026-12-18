@@ -34,7 +34,7 @@ function workspaceVersionId(id: string, revision: number) {
 /** Resolves pinned models by gateway ID under the same grants as the workspace catalog. */
 export function createManagedModelService(deps: PublicationDependencies & { gateway: ModelGateway | null; management: GatewayManagement }) {
   const { identity, management } = deps, repository = createGatewayRepository(deps.db), secrets = modelSecrets(management.secret);
-  const unavailable = async (): Promise<never> => { throw new GatewayError(503, "尚未配置 LiteLLM 服务，请联系部署管理员。"); };
+  const unavailable = async (): Promise<never> => { throw new GatewayError(503, "MODEL_GATEWAY_UNCONFIGURED"); };
   const client: LiteLlmClient = deps.gateway ? createLiteLlmClient(deps.gateway) : {
     upsertModel: unavailable, deleteModel: unavailable, testModel: unavailable, setUser: unavailable, userSpend: unavailable,
     createKey: unavailable, updateKey: unavailable, deleteKey: unavailable, usage: unavailable, complete: unavailable,
@@ -83,7 +83,7 @@ export function createManagedModelService(deps: PublicationDependencies & { gate
     },
     async listForOrganization(actor: import("@mothership/identity").Actor, organizationId: string) {
       const org = await identity.requireOrg(actor, organizationId, "model.catalog");
-      if (!org.active) throw new GatewayError(409, "Organization is suspended");
+      if (!org.active) throw new GatewayError(409, "MODEL_ORGANIZATION_SUSPENDED");
       const rows = await repository.allowedModels(organizationId);
       return rows.map(row => {
         const { resource, version } = asPublication(row, organizationId);
@@ -101,7 +101,7 @@ export function createManagedModelService(deps: PublicationDependencies & { gate
       const outcomes = await Promise.allSettled([runtime.refresh(), catalog.reconcileDeletions()]);
       if (outcomes[0].status === "fulfilled")
         for (const row of await repository.models()) if (row.lastError === syncMessage()) await repository.updateModel(row.id, { lastError: null });
-      if (outcomes.some(result => result.status === "rejected")) throw new GatewayError(503, syncMessage());
+      if (outcomes.some(result => result.status === "rejected")) throw new GatewayError(503, "MODEL_SYNC_FAILED");
     },
   };
 }

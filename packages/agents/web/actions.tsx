@@ -1,5 +1,5 @@
-import { errorMessage, translate, useT } from "@mothership/ui/i18n";
-import { usePermissions } from "@mothership/ui";
+import { translate, useT } from "@mothership/ui/i18n";
+import { FailureText, usePermissions } from "@mothership/ui";
 import { Alert, Button, Input, Modal, Space, Spin, Tag, Typography, theme } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -40,7 +40,7 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
   const [notes, setNotes] = useState(initialNotes ?? "");
   const check = useQuery({
     queryKey: [path, entry.id, "publish-check", entry.revision], enabled: publishing, staleTime: 0,
-    queryFn: () => api<{ issues: string[]; dependencyWarnings?: string[] }>(base + "/publish-check"),
+    queryFn: () => api<{ issues: string[]; issueCodes?: string[]; dependencyWarnings?: string[] }>(base + "/publish-check"),
   });
   const mutation = useMutation({
     mutationFn: async () => {
@@ -83,14 +83,14 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
     okButtonProps={{ danger: disable || action.type === "discard" || action.type === "delete" || action.type === "withdraw", disabled: blocked }}
     onOk={() => { if (!blocked) mutation.mutate(); }}>
     <Space orientation="vertical" size={16} className="ms-full-width">
-      {mutation.error && <Alert type="error" showIcon title={errorMessage(mutation.error)}/>}
+      {mutation.error && <Alert type="error" showIcon title={<FailureText failure={mutation.error}/>}/>}
       {recheck && <DependencyWarnings check={grants}/>}
       {publishing && <>
         <DependencyWarnings warnings={check.data?.dependencyWarnings}/>
-        {check.error && <Alert type="error" showIcon title={errorMessage(check.error)}
+        {check.error && <Alert type="error" showIcon title={<FailureText failure={check.error}/>}
           action={<Button size="small" onClick={() => void check.refetch()}>{t("agents.retryCheck")}</Button>}/>}
         {publishIssues.length > 0 && <Alert type="warning" showIcon title={t("agents.publicationCheckFailed")} description={<>
-          <ul className="agent-change-list">{publishIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul>
+          <ul className="agent-change-list">{publishIssues.map((issue, index) => <li key={issue}><FailureText failure={{ message: issue, code: check.data?.issueCodes?.[index] }}/></li>)}</ul>
           <div>{t("agents.draftSavedReturnToEditingAt")}</div>
         </>}/>}
         <PublicationSummary api={api} organizationIds={entry.organizationIds} userIds={entry.userIds} enabled={entry.enabled}
@@ -108,7 +108,7 @@ export function AgentActionModal({ api, path, entry, action, catalog, initialNot
       </>}
       {needsImpact && (impact.isPending || impact.fetchStatus !== "idle"
         ? <Space><Spin size="small"/>{t("agents.loadingImpactPreview")}</Space>
-        : impact.error ? <Alert type="error" showIcon title={errorMessage(impact.error)}
+        : impact.error ? <Alert type="error" showIcon title={<FailureText failure={impact.error}/>}
           action={<Button size="small" onClick={() => void impact.refetch()}>{t("agents.retryPreview")}</Button>}/>
           : impact.data.length ? <DependencyImpactList api={api} impacts={impact.data}/>
             : <Typography.Text type="secondary">{t("agents.noPluginReferencesAffected")}</Typography.Text>)}

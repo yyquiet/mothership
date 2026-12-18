@@ -201,6 +201,31 @@ docker run --rm --entrypoint node \
 
 启用外观插件并提供控制台地址后，控制台打开的工作台使用浏览器消息同步中英文。控制台使用 `zh-CN`、`en-US`，工作台使用 `zh`、`en`。控制台偏好保存在本机浏览器，工作台原生设置仍由 DSH 保存。仅打开工作台时，保留已保存的其他原生语言。控制台从打开新窗口时开始记录语言选择，覆盖工作台启动、等待连接地址和插件加载阶段。取得并核验交接地址后才开始握手。打开或刷新期间的最后一次主动选择，在收到并验证该窗口的就绪消息后只补发一次。若双方在首次握手前都操作过，以工作台的主动选择为准。就绪消息只标记是否有本地操作，不传递其他原生语言的标识。用户在工作台选择其他语言后，即使 DSH 尚未确认保存，切回标签页也不会覆盖这次选择。用户在任一端明确选择中英文可恢复同步。工作台加载设置期间，保留控制台最后一次明确选择，后续焦点握手不会覆盖它。切换语言无需重启。禁用外观插件时，资源和企业插件仍跟随 DSH 自己的语言设置。关闭原控制台标签页或两端同时刷新丢失窗口引用时，从控制台重新打开工作台即可重新连接。
 
+### 失败提示与兼容性
+
+新增可见失败时，先区分平台 JSON、原生 RPC、运行包诊断与本地状态，再检查现有原因和对应的恢复动作。三个客户端由 [Locale 适配](image/locale.mjs) 分别注册 [中文](image/locales/zh.json) 和 [英文](image/locales/en.json)。保存状态、已审核的码和必要的标识，在渲染时调用 `msg`。切换语言只更新显示，不重放请求。审核意见、包名、用户输入和第三方自有文案保留原义。
+
+| 入口 | 信号、展示与恢复 | 主要验证 |
+| --- | --- | --- |
+| 交接后的账号、重连 | 浏览器工作台入口负责交接页。外观插件清除失效账号，按连接状态提示。探测 401 后等用户显式重连，临时断线保留退避与截止时间。窗口、来源和握手仍由原有语言同步核验 | `appearance-account`、`language-sync`、`native-recovery-adapter`、`workbench-recovery` |
+| 更新与重启 | [运行包原因](image/appearance/failures.mjs) 区分检查、重启、更新被拒和已受理的结果。先判断当前可用性，再展示候选包失败或回退原因。本地旧启动器返回空状态时仍可重启。运行包更新回执丢失只按原操作编号查询。设备换连时返回 503，仍须通过原会话和绑定校验。重启发出后无法确认结果时返回 503 和 `RESULT_UNKNOWN`，提示重新连接核对状态，不重放重启 | `cloud-release-update`、`cloud-dsh-menu.browser` |
+| Relay、Bootstrap、安装器 | 就绪探针、HTTP 和 WebSocket 仍按原协议传输。同步状态限于 `current/pending/disabled/unknown`。安装器 IPC 只公开已知运行包原因，文件系统异常按校验失败处理。日志和机器字段不翻译 | `business-errors`、`cloud-release-install`、`runtime-websocket-relay` |
+| 目录、文件、详情、偏好、扩展运行和用量 | [资源面板](image/resources/view.mjs) 按操作展示超时、限流、无效响应或安全摘要。401/403 清理视图，详情 404 移除失效版本，偏好 409 刷新目录。额度和用量按各自结果判定可用性。`errors.quota/report` 保留公开文本，`errorCodes.quota/report` 只接受对应的 `MODEL_PERSONAL_QUOTA_UNAVAILABLE` 和 `MODEL_PERSONAL_REPORT_UNAVAILABLE`。旧响应缺码时按分区显示，恢复成功不保留旧码。重新请求、身份切换和租期到期清除失效的详情 | `resource-viewer-state`、`resource-viewer-view`、`viewer` |
+| 企业插件、投稿、撤回、安装、恢复 | [插件原因表](image/plugins/failures.mjs) 分开维护投稿、检查和安装分类。网关码在客户端转为原生短码。Host 只传公开位置、规则和过滤后的诊断，英文整改步骤在 [诊断词典](image/locales/diagnostics-en.json)。保留投稿意图、安装操作编号和账本阶段。原生 RPC 只抛普通异常时，以当前绑定只读复核已安装清单，禁止从英文句子推断权限或重放写入 | `plugin-author-diagnostics`、`plugin-packager`、`plugin-market-state`、`plugin-installer` |
+| 企业模型 | 原生适配器将托管网关四种已知拒绝映射为 `HTTP_403` 和固定安全描述。原生聊天节点只保留这两项。[资源插件](image/resources/model-failure.mjs) 仅对该码下的已审核原文做显示翻译，复用原生失败与重试组件。无兼容插槽时沿用安全原文。不得据此判权、重试或改写会话历史、工具结果和模型输入 | `business-errors`、`runtime-gateway-errors` |
+
+[浏览器失败投影](image/api.mjs) 校验内容类型、响应结构、错误码和请求编号一致性。只对明确支持的原因给出专用提示，500、未知码或旧响应按状态和操作回退。详情只展示可确认的码和当前请求的 UUID。操作编号与 HTTP 请求编号分开，禁止把查询编号当成历史失败编号。不要将响应正文、异常对象、上游诊断、路径、凭据或任意参数直接传给翻译函数。新增参数必须逐字段校验，并补两种语言的占位符和缺参用例。
+
+从仓库根目录运行以下检查。`cloud-release-build.test.mjs` 使用离线适配器夹具，分别加载云端归档和本地目录中的三个 ModuleLoader 入口，检查词典注册和卸载。真实宿主验收还需要使用锁定的原生 DSH 依赖构建运行包，在隔离工作台复核桌面、手机、浮层开关、切换语言和请求次数。运行包构建方式及镜像探针见本包的外观、插件和模型章节。
+
+```sh
+bun test packages/dsh-integration
+bun run check:api
+bun run check:i18n
+bun run check:ui
+bun packages/dsh-integration/__tests__/cloud-dsh-menu.browser.mjs
+```
+
 ## 资源与用量插件
 
 `@mothership/dsh-resources` 使用原生 `sidebar.panellist` 和 `main` 扩展增加「资源与用量」，保留原生侧栏、折叠按钮、会话和模型选择。默认显示当前组织的授权模型和本人跨组织共享的额度、本周期实际消费、输入/输出 Tokens、请求数及待结算数量；Skills、MCP、知识库、Agents 分别支持搜索和资源详情。Skill 预览原始文本文件，MCP 查看已发布工具定义，知识库显示绑定版本及只读检索能力，Agent 查看指令及 Skill/MCP/知识库的精确版本依赖。详情版本切换只改变预览，不升级或安装资源。
@@ -249,7 +274,7 @@ bun app/server/workbench/__tests__/resource-viewer.preview.ts
 
 [部署、环境配置与运行约束](../../docs/operations/deployment.md)
 
-托管模型适配保留原生 QUOTA、AUTH 和 RATE_LIMIT 分类，仅将平台权限业务码显示为对应中文提示；普通 stream 与 prepared call 使用同一包装。真实适配回归：
+托管模型适配保留原生 QUOTA、AUTH 和 RATE_LIMIT 分类，平台权限拒绝按上文的工作台语言规则展示。普通 stream 与 prepared call 使用同一包装。真实适配回归：
 
 ```sh
 docker run --rm --network none --entrypoint node \

@@ -1,5 +1,6 @@
+import { pluginReason } from "./failures.mjs";
 import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
-import { apiData } from "../api.mjs";
+import { apiData, apiError, gatewayFailure, requestTrace } from "../api.mjs";
 
 const uuid = (value) => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 const strings = (row, fields) => row && fields.every((key) => typeof row[key] === "string");
@@ -44,6 +45,37 @@ const uploadState = (row) =>
 const intentPath = (id) => "/upload-intents/" + encodeURIComponent(id);
 const versionPath = (id) => "/catalog/" + encodeURIComponent(id) + "/versions";
 
+// A submission denial clears the view at headers. Only its bounded, verified reason can follow.
+async function submissionDenial(response) {
+  if (!response.body || response.body.locked) return;
+  const reader = response.body.getReader();
+  let expired = false;
+  const timer = setTimeout(() => {
+    expired = true;
+    void reader.cancel().catch(() => {});
+  }, 3000);
+  try {
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let json = "", size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (expired) return;
+      if (done) break;
+      size += value.byteLength;
+      if (size > 16384) return;
+      json += decoder.decode(value, { stream: true });
+    }
+    const body = JSON.parse(json + decoder.decode());
+    const wireCode = apiError(body, response)?.code;
+    if (wireCode === "SUBMISSION_DENIED" || wireCode === "MAINTAINER_REQUIRED")
+      return { status: 403, code: pluginReason(wireCode), wireCode, requestId: requestTrace(body.requestId) };
+  } catch { /* An unreadable explanation cannot undo a denial. */ }
+  finally {
+    clearTimeout(timer);
+    void reader.cancel().catch(() => {});
+  }
+}
+
 /** Uses the original browser handoff. The first verified scope is pinned for the lifetime of the Client contribution. */
 export function createMarketApi(fetcher = fetch) {
   let binding;
@@ -63,7 +95,17 @@ export function createMarketApi(fetcher = fetch) {
       signal,
       body: body && JSON.stringify(body),
     });
-    if (!response.ok) throw { status: response.status };
+    if (!response.ok) {
+      if (response.status === 403 && /^\/(?:submissions|author-targets|submission-target|upload-intents)(?:[/?]|$)/.test(path)) {
+        const denial = submissionDenial(response);
+        // A package lookup can reject just this target without invalidating the author's draft.
+        if (path.startsWith("/submission-target?")) throw (await denial) ?? { status: 403 };
+        throw { status: 403, denial };
+      }
+      const { code: wireCode, ...failure } = await gatewayFailure(response);
+      const code = pluginReason(wireCode);
+      throw code ? { ...failure, code, wireCode } : failure;
+    }
     const tag = response.headers.get(pluginBrowserBindingHeader);
     if (!tag || (binding && binding !== tag)) throw { status: 401 };
     let data;

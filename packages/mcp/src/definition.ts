@@ -1,11 +1,11 @@
+import { McpOperationError, mcpLimits } from "./errors";
 import { z } from "zod";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-import { PublicationError } from "@mothership/publications";
 import { httpAuthMode, privateMcpField, type McpAuth, type McpConfigInput, type McpConnection, type McpField, type McpFieldEdits, type McpPublishedConfig } from "../contracts";
 
 const text = (limit: number) => z.string().max(limit).refine(value => !value.includes("\0"));
 const secretFields = z.record(text(128).min(1), z.union([text(4096).nullable(), z.strictObject({ value: text(4096), sensitive: z.boolean() })]))
-  .refine(value => Object.keys(value).length <= 50);
+  .refine(value => Object.keys(value).length <= mcpLimits.fields, { params: { code: "MCP_FIELD_LIMIT" } });
 const http = z.strictObject({
   transport: z.literal("http"), clearMissingQuery: z.boolean().optional(), description: text(1000).optional(), auth: z.enum(["none", "bearer", "headers"]).optional(), query: secretFields.optional(), url: text(2048).optional(), bearer: text(4096).nullable().optional(), headers: secretFields.optional(),
 });
@@ -36,7 +36,6 @@ const reservedHeaders = new Set(["accept", "connection", "content-encoding", "co
 const fieldPattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const envPattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const imagePattern = /^[A-Za-z0-9][A-Za-z0-9._@:/-]*$/;
-const malformed = () => new PublicationError(422, "MCP connection settings are invalid");
 
 /** Only values explicitly classified as ordinary may leave the encrypted configuration. */
 function merge(previous: Record<string, string> | undefined, ordinary: string[] | undefined, edits: McpFieldEdits | undefined,
@@ -49,17 +48,17 @@ function merge(previous: Record<string, string> | undefined, ordinary: string[] 
     const classified = typeof edit === "object" && edit !== null ? edit : undefined;
     const value = classified ? classified.value : edit as string | null;
     validate(key, value);
-    if (visited.has(name)) throw malformed();
+    if (visited.has(name)) throw new McpOperationError(422, "MCP_FIELD_DUPLICATE");
     visited.add(name);
     if (value === null) { rows.delete(name); visible.delete(name); continue; }
     const sensitive = privateMcpField(key) || (classified?.sensitive ?? !visible.has(name));
     if (!sensitive && prior && !visible.has(name) && !value)
-      throw new PublicationError(422, "原私密值转为普通配置需要重新输入。");
+      throw new McpOperationError(422, "MCP_FIELD_PRIVATE");
     if (sensitive) visible.delete(name);
     else visible.add(name);
     rows.set(name, { key: prior?.key ?? key, value: sensitive && value === "" ? prior?.value ?? "" : value });
   }
-  if (rows.size > 50) throw malformed();
+  if (rows.size > mcpLimits.fields) throw new McpOperationError(422, "MCP_FIELD_LIMIT");
   return { values: Object.fromEntries([...rows.values()].map(({ key, value }) => [key, value])),
     ordinary: [...rows].filter(([name, { key }]) => visible.has(name) && !privateMcpField(key)).map(([, row]) => row.key) };
 }
@@ -70,10 +69,10 @@ function fields(entries: Iterable<[string, string]>, ordinary?: string[]): McpFi
 }
 
 function parseUrl(value: string | undefined) {
-  if (!value || !URL.canParse(value)) throw new PublicationError(422, "Enter a valid HTTP or HTTPS MCP endpoint");
+  if (!value || !URL.canParse(value)) throw new McpOperationError(422, "MCP_ENDPOINT_INVALID");
   const url = new URL(value);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash)
-    throw new PublicationError(422, "MCP endpoint must use HTTP or HTTPS without address credentials or a fragment");
+    throw new McpOperationError(422, "MCP_ENDPOINT_UNSAFE");
   return url;
 }
 
@@ -92,7 +91,7 @@ export function prepareConfig(input: McpConfigInput, previous: McpConfig | undef
     const url = parseUrl(input.url?.trim() || prior?.url);
     const headers = merge(prior?.headers, prior?.ordinaryHeaders, input.headers, key => key.toLowerCase(), (key, value) => {
       if (!fieldPattern.test(key) || reservedHeaders.has(key.toLowerCase()) || key.toLowerCase().startsWith("x-forwarded-") ||
-          (value !== null && /[^\x09\x20-\x7e\x80-\xff]/.test(value))) throw malformed();
+          (value !== null && /[^\x09\x20-\x7e\x80-\xff]/.test(value))) throw new McpOperationError(422, "MCP_HEADER_INVALID");
     });
     const storedAuth = previous?.transport === "http" ? previous.auth : undefined;
     // A legacy client's first save records "none"; its next save may explicitly add credentials without a mode.
@@ -101,12 +100,12 @@ export function prepareConfig(input: McpConfigInput, previous: McpConfig | undef
     const requested = input.auth ?? (input.bearer ? "bearer" : addedCredential ? "headers" : input.bearer === null ? "none" : storedAuth);
     const auth = httpAuthMode(requested, !!prior?.bearer, Object.keys(headers.values));
     const bearer = auth === "bearer" && input.bearer !== null ? input.bearer?.trim() || prior?.bearer : undefined;
-    if (bearer && !/^[A-Za-z0-9._~+\/-]+=*$/.test(bearer)) throw malformed();
-    if (bearer && Object.keys(headers.values).some(key => key.toLowerCase() === "authorization")) throw malformed();
+    if (bearer && !/^[A-Za-z0-9._~+\/-]+=*$/.test(bearer)) throw new McpOperationError(422, "MCP_BEARER_INVALID");
+    if (bearer && Object.keys(headers.values).some(key => key.toLowerCase() === "authorization")) throw new McpOperationError(422, "MCP_AUTH_CONFLICT");
     // Classified clients edit URL parameters separately. Preserve repeated query parameters from legacy endpoints.
     const params = input.query !== undefined && !url.search && prior ? new URL(prior.url).searchParams : url.searchParams;
     const query = merge(Object.fromEntries(params), prior?.ordinaryQuery, input.query, key => key, (key) => {
-      if (!key.trim() || key.length > 128 || /[\x00-\x1f\x7f]/.test(key)) throw malformed();
+      if (!key.trim() || key.length > 128 || /[\x00-\x1f\x7f]/.test(key)) throw new McpOperationError(422, "MCP_QUERY_INVALID");
     });
     const next = new URLSearchParams(params);
     for (const [key, edit] of Object.entries(input.query ?? {})) {
@@ -118,20 +117,21 @@ export function prepareConfig(input: McpConfigInput, previous: McpConfig | undef
       }
     }
     url.search = next.toString();
-    if (url.href.length > 16384) throw malformed();
+    if (url.href.length > 16384) throw new McpOperationError(422, "MCP_ENDPOINT_TOO_LONG");
     return activeHttpConfig({ transport: "http", description, url: url.href, missingLegacyQuery: !!prior?.missingLegacyQuery && !input.clearMissingQuery, auth, bearer, headers: headers.values, ordinaryHeaders: headers.ordinary, ordinaryQuery: query.ordinary });
   }
 
   const prior = previous?.transport === "stdio" ? previous : undefined;
   const image = input.environment === "default" ? defaultImage : input.image?.trim() || (prior?.environment === "custom" ? prior.image : "");
   const command = input.command.trim();
-  if (!imagePattern.test(image) || image.includes("://") || !command || /[\x00-\x1f\x7f]/.test(command)) throw malformed();
+  if (!imagePattern.test(image) || image.includes("://")) throw new McpOperationError(422, "MCP_IMAGE_INVALID");
+  if (!command || /[\x00-\x1f\x7f]/.test(command)) throw new McpOperationError(422, "MCP_COMMAND_INVALID");
   const env = merge(prior?.env, prior?.ordinaryEnv, input.env, key => key, key => {
-    if (!envPattern.test(key)) throw malformed();
+    if (!envPattern.test(key)) throw new McpOperationError(422, "MCP_ENV_INVALID");
   });
   const argsSensitive = input.argsSensitive ?? prior?.argsSensitive ?? true;
   if (!argsSensitive && prior?.argsSensitive !== false && (prior?.args.length || prior?.missingArgs) && input.args === undefined)
-    throw new PublicationError(422, "原敏感参数转为普通配置需要重新输入。");
+    throw new McpOperationError(422, "MCP_ARGS_PRIVATE");
   return { transport: "stdio", description, environment: input.environment, image, command, args: input.args ?? prior?.args ?? [],
     argsSensitive, missingArgs: !!prior?.missingArgs && input.args === undefined, env: env.values, ordinaryEnv: env.ordinary };
 }
@@ -168,7 +168,7 @@ export function presentConnection(connection: McpConnection): McpConnection {
 /** Hides the private connection reference from administrative API responses. */
 export function presentVersion(definition: McpDefinition): McpPublishedConfig {
   return isManaged(definition) ? { ...presentConnection(definition.connection), tools: definition.tools } :
-    { transport: "unconfigured", tools: [], message: "请重新配置、测试并发布此 MCP。" };
+    { transport: "unconfigured", tools: [], code: "MCP_REPUBLISH_REQUIRED", message: "请重新配置、测试并发布此 MCP。" };
 }
 
 /** A candidate may be saved incomplete, but cannot connect with absent required credentials. */

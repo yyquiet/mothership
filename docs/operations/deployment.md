@@ -8,7 +8,11 @@
 
 首次部署和后续升级时，Compose 的 `migrate` 服务会先运行 `bun run db:migrate`，应用 [app/drizzle/](../../app/drizzle/) 中尚未执行的迁移，再运行 `bun run admin:bootstrap`。两步成功后，控制层才会启动。
 
-**工作台资源偏好升级（0003_workspace_preferences）** 先备份数据库并停止旧版控制层。仅当 `dsh_resource_preferences` 为空时才自动升级。检测到任何偏好记录时，迁移会报错并回滚，原数据和表结构保留，新版控制层不会启动。重复执行不会清空数据。
+**错误详情升级（0009_business_error_codes）** 按[迁移文件](../../app/drizzle/0009_business_error_codes.sql)将 `console_extension.failure` 替换为可空的 `jsonb` 结构化错误记录（`{ code, params? }`），并将 `scheduler_run.reason` 替换为可空的 `reason_code`。先备份、停止旧进程，再迁移并启动新版。恢复后核对扩展代次、加载诊断和调度终态，不为补充文案重跑任务。
+
+启动、迁移和管理员初始化失败时，优先记录命令退出码、公开诊断码和失败阶段。启动和运维命令在标准错误输出固定的英文诊断，例如 `[CONFIG_S3_BUCKET_INVALID]` 表示存储桶名称无效。自动化按退出状态和方括号内的码判断，语言环境不影响结果。控制台排障时提供失败项的请求编号，避免复制密钥、Cookie 或原始响应。[本地启动器](../../packages/local-workbench-launcher/README.md)独立发布和验证。
+
+**工作台资源偏好升级（0003_workspace_preferences）** 先备份数据库并停止旧版控制层。仅当 `dsh_resource_preferences` 为空时才自动升级。检测到任何偏好记录时，迁移命令报告 `MIGRATION_BLOCKED` 并回滚，原数据和表结构保留，新版控制层不会启动。重复执行不会清空数据。
 
 遇到该提示时，可用 `SELECT EXISTS (SELECT 1 FROM dsh_resource_preferences);` 核对是否存在旧偏好。旧记录缺少工作台归属，无法自动分配。需要保留旧选择时，继续使用原版本和原数据库。仅在确认允许重置选择、已备份并验证可恢复后，由数据库管理员在维护窗口单独处理旧记录，确认表为空后再重试升级。不要删除表或手动修改迁移历史。升级后所有工作台的已授权资源默认开启。新旧控制层禁止混跑，回退时恢复升级前的数据库和对应控制层版本。
 

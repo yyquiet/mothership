@@ -13,33 +13,41 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const npmRegistry = "https://registry.npmmirror.com/";
 const signingKey = process.env.MOTHERSHIP_LOCAL_RUNTIME_SIGNING_KEY_FILE;
 const [destination, releaseId, managed] = process.argv.slice(2);
-if (!destination || !releaseId || !/^[a-zA-Z0-9]/.test(releaseId) || !portableName(releaseId))
-  throw new Error("Usage: node src/install/build-release.mjs OUTPUT_DIRECTORY RELEASE_ID [MANAGED_ASSET_DIRECTORY]");
-const out = resolve(destination);
-await mkdir(dirname(out), { recursive: true });
-const stage = await mkdtemp(join(dirname(out), ".mothership-release-"));
-const packageDir = join(stage, "package");
-const result = join(stage, "release");
-const artifacts = join(result, "releases", releaseId);
-const current = join(result, "v1");
 
-async function manifestEntry(name) {
-  const bytes = await readFile(join(artifacts, name));
-  return { url: "/downloads/local-workbench/releases/" + releaseId + "/" + name,
-    bytes: bytes.length, sha256: sha256(bytes) };
+const diagnostics = {
+  LAUNCHER_RELEASE_MANAGED_DIRECTORY_REQUIRED: "Expected a managed directory.",
+  LAUNCHER_RELEASE_MANAGED_TREE_INVALID: "Invalid managed runtime tree.",
+  LAUNCHER_RELEASE_ASSET_INVALID: "Runtime assets must be regular files.",
+  LAUNCHER_RELEASE_FILES_INVALID: "Invalid or oversized runtime files.",
+  LAUNCHER_RELEASE_JSON_LIMIT: "Oversized runtime JSON.",
+  LAUNCHER_RELEASE_ARCHIVE_LIMIT: "Oversized runtime archive.",
+  LAUNCHER_RELEASE_SIGNING_CONFIG_INVALID: "Signed runtime releases require an Ed25519 private key file and positive sequence.",
+  LAUNCHER_RELEASE_SIGNING_KEY_INVALID: "Cannot read the signing key. Check its format and permissions.",
+  LAUNCHER_RELEASE_SIGNING_KEY_TYPE_INVALID: "An Ed25519 runtime key is required.",
+  LAUNCHER_RELEASE_ARGUMENTS_INVALID: "Usage: node src/install/build-release.mjs OUTPUT_DIRECTORY RELEASE_ID [MANAGED_ASSET_DIRECTORY]",
+  LAUNCHER_RELEASE_SIGNING_KEY_UNAVAILABLE: "Cannot access the signing key. Check its path and permissions.",
+  LAUNCHER_RELEASE_UNSAFE_ENTRY: "Signing keys and links cannot be included in a signed release.",
+  LAUNCHER_RELEASE_BUILD_FAILED: "Release build failed. Check inputs, output path and archive tools.",
+};
+
+class ReleaseError extends Error {
+  constructor(code) {
+    super(diagnostics[code]);
+    this.code = code;
+  }
 }
 
-async function runtimeArchive(sequence) {
+async function runtimeArchive(packageDir, sequence) {
   const paths = [...sources];
   async function visit(directory) {
-    if (!(await lstat(join(packageDir, directory))).isDirectory()) throw new Error("Expected a managed directory.");
+    if (!(await lstat(join(packageDir, directory))).isDirectory()) throw new ReleaseError("LAUNCHER_RELEASE_MANAGED_DIRECTORY_REQUIRED");
     for (const entry of await readdir(join(packageDir, directory), { withFileTypes: true })) {
       const path = directory + "/" + entry.name;
       if (!portableName(entry.name) || path.length > 240 || paths.length >= limits.files)
-        throw new Error("Invalid managed runtime tree.");
+        throw new ReleaseError("LAUNCHER_RELEASE_MANAGED_TREE_INVALID");
       if (entry.isDirectory()) await visit(path);
       else if (entry.isFile()) paths.push(path);
-      else throw new Error("Runtime assets must be regular files.");
+      else throw new ReleaseError("LAUNCHER_RELEASE_ASSET_INVALID");
     }
   }
   if (managed) await visit("managed");
@@ -49,28 +57,33 @@ async function runtimeArchive(sequence) {
     const source = join(packageDir, path);
     const stat = await lstat(source);
     size += 4 * Math.ceil(stat.size / 3);
-    if (!stat.isFile() || size > limits.json) throw new Error("Invalid or oversized runtime files.");
+    if (!stat.isFile() || size > limits.json) throw new ReleaseError("LAUNCHER_RELEASE_FILES_INVALID");
     files.push([path, await readFile(source, "base64")]);
   }
-  checkFiles(files);
+  try { checkFiles(files); }
+  catch { throw new ReleaseError("LAUNCHER_RELEASE_FILES_INVALID"); }
   const json = Buffer.from(JSON.stringify({ sequence, files }));
-  if (json.length > limits.json) throw new Error("Oversized runtime JSON.");
+  if (json.length > limits.json) throw new ReleaseError("LAUNCHER_RELEASE_JSON_LIMIT");
   const bytes = gzipSync(json, { level: 9 });
   bytes[9] = 255; // Normalize the gzip OS field for reproducible releases.
-  if (bytes.length > limits.compressed) throw new Error("Oversized runtime archive.");
+  if (bytes.length > limits.compressed) throw new ReleaseError("LAUNCHER_RELEASE_ARCHIVE_LIMIT");
   return bytes;
 }
 
-async function signRuntime(dshVersion, lockfile) {
+async function signRuntime(packageDir, artifacts, dshVersion, lockfile) {
   const value = process.env.MOTHERSHIP_LOCAL_RUNTIME_SEQUENCE;
   if (signingKey === undefined && value === undefined) return;
   const sequence = Number(value);
   if (!signingKey || !/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(sequence))
-    throw new Error("Signed runtime releases require an Ed25519 private key file and positive sequence.");
-  const key = createPrivateKey(await readFile(signingKey));
-  if (key.asymmetricKeyType !== "ed25519") throw new Error("An Ed25519 runtime key is required.");
+    throw new ReleaseError("LAUNCHER_RELEASE_SIGNING_CONFIG_INVALID");
+  let key;
+  try { key = createPrivateKey(await readFile(signingKey)); }
+  catch {
+    throw new ReleaseError("LAUNCHER_RELEASE_SIGNING_KEY_INVALID");
+  }
+  if (key.asymmetricKeyType !== "ed25519") throw new ReleaseError("LAUNCHER_RELEASE_SIGNING_KEY_TYPE_INVALID");
   const publicKey = createPublicKey(key);
-  const bytes = await runtimeArchive(sequence);
+  const bytes = await runtimeArchive(packageDir, sequence);
   const bootstrapApi = 1;
   const baseSha256 = sha256(JSON.stringify({ bootstrapApi, nodeVersion, dshVersion, lockSha256: lockfile.sha256 }));
   const release = { format: 1, bootstrapApi, dshVersion, sha256: sha256(bytes), bytes: bytes.length,
@@ -92,47 +105,74 @@ function substitute(template, targets, installer) {
     .replace("@INSTALLER_BASE64@", installer);
 }
 
-try {
-  const secret = signingKey && await stat(signingKey, { bigint: true });
-  async function publishable(path) {
-    if (!secret) return true;
-    const entry = await lstat(path, { bigint: true });
-    if ((!entry.isFile() && !entry.isDirectory()) || (secret.dev === entry.dev && secret.ino === entry.ino))
-      throw new Error("Signing keys and links cannot be included in a signed release.");
-    return true;
+async function build() {
+  if (!destination || !releaseId || !/^[a-zA-Z0-9]/.test(releaseId) || !portableName(releaseId))
+    throw new ReleaseError("LAUNCHER_RELEASE_ARGUMENTS_INVALID");
+  const out = resolve(destination);
+  await mkdir(dirname(out), { recursive: true });
+  const stage = await mkdtemp(join(dirname(out), ".mothership-release-"));
+  const packageDir = join(stage, "package");
+  const result = join(stage, "release");
+  const artifacts = join(result, "releases", releaseId);
+  const current = join(result, "v1");
+
+  async function manifestEntry(name) {
+    const bytes = await readFile(join(artifacts, name));
+    return { url: "/downloads/local-workbench/releases/" + releaseId + "/" + name,
+      bytes: bytes.length, sha256: sha256(bytes) };
   }
-  await Promise.all([mkdir(artifacts, { recursive: true }), mkdir(current, { recursive: true }), mkdir(packageDir)]);
-  await cp(join(root, "src"), join(packageDir, "src"), { recursive: true,
-    filter: path => !path.split(/[\\/]/).includes("__tests__") && !path.endsWith("build-release.mjs") && publishable(path) });
-  await copyFile(join(root, "package.json"), join(packageDir, "package.json"));
-  if (managed) await cp(resolve(managed), join(packageDir, "managed"), { recursive: true, filter: publishable });
-  await copyFile(join(root, "package-lock.json"), join(artifacts, "package-lock.json"));
-  const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-  const dshVersion = pkg.dependencies["@deepseek-ai/dsh"];
-  const lockfile = await manifestEntry("package-lock.json");
-  const runtime = await signRuntime(dshVersion, lockfile);
-  await Promise.all([
-    run("tar", ["-czf", join(artifacts, "launcher.tar.gz"), "-C", packageDir, "."], {
-      env: { ...process.env, COPYFILE_DISABLE: "1", COPY_EXTENDED_ATTRIBUTES_DISABLE: "1" },
-    }),
-    run("zip", ["-q", "-r", join(artifacts, "launcher.zip"), "."], { cwd: packageDir }),
-  ]);
-  const [posix, windows] = await Promise.all(["launcher.tar.gz", "launcher.zip"].map(manifestEntry));
-  const targets = nodeTargets.map(({ os, arch, node }) => ({ os, arch, node, launcher: os === "windows" ? windows : posix, lockfile }));
-  const release = { format: 1, releaseId, launcherVersion: pkg.version, dshVersion,
-    pnpmVersion: pkg.dependencies.pnpm, nodeVersion, npmRegistry, targets, runtime };
-  const installer = (await readFile(join(root, "src/install/bootstrap-install.mjs"))).toString("base64");
-  const shTargets = nodeTargets.filter(({ os }) => os !== "windows").map(({ os, arch, node }) =>
-    "    " + os + "-" + arch + ") url='" + node.url + "'; bytes=" + node.bytes + "; hash='" + node.sha256 + "' ;;").join("\n");
-  const psTargets = nodeTargets.filter(({ os }) => os === "windows").map(({ arch, node }) =>
-    "    '" + (arch === "x64" ? "AMD64" : "ARM64") + "' { $arch='" + arch + "'; $url='" + node.url + "'; $bytes=" +
-    node.bytes + "; $hash='" + node.sha256 + "' }").join("\n");
-  const manifest = JSON.stringify(release, null, 2) + "\n";
-  await Promise.all([
-    writeFile(join(current, "release.json"), manifest),
-    writeFile(join(artifacts, "release.json"), manifest),
-    writeFile(join(current, "bootstrap.sh"), substitute(await readFile(join(root, "bootstrap/bootstrap.sh"), "utf8"), shTargets, installer)),
-    writeFile(join(current, "bootstrap.ps1"), "\ufeff" + substitute(await readFile(join(root, "bootstrap/bootstrap.ps1"), "utf8"), psTargets, installer)),
-  ]);
-  await rename(result, out);
-} finally { await rm(stage, { recursive: true, force: true }); }
+
+  try {
+    const secret = signingKey && await stat(signingKey, { bigint: true }).catch(() => {
+      throw new ReleaseError("LAUNCHER_RELEASE_SIGNING_KEY_UNAVAILABLE");
+    });
+    async function publishable(path) {
+      if (!secret) return true;
+      const entry = await lstat(path, { bigint: true });
+      if ((!entry.isFile() && !entry.isDirectory()) || (secret.dev === entry.dev && secret.ino === entry.ino))
+        throw new ReleaseError("LAUNCHER_RELEASE_UNSAFE_ENTRY");
+      return true;
+    }
+    await Promise.all([mkdir(artifacts, { recursive: true }), mkdir(current, { recursive: true }), mkdir(packageDir)]);
+    await cp(join(root, "src"), join(packageDir, "src"), { recursive: true,
+      filter: path => !path.split(/[\\/]/).includes("__tests__") && !path.endsWith("build-release.mjs") && publishable(path) });
+    await copyFile(join(root, "package.json"), join(packageDir, "package.json"));
+    if (managed) await cp(resolve(managed), join(packageDir, "managed"), { recursive: true, filter: publishable });
+    await copyFile(join(root, "package-lock.json"), join(artifacts, "package-lock.json"));
+    const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+    const dshVersion = pkg.dependencies["@deepseek-ai/dsh"];
+    const lockfile = await manifestEntry("package-lock.json");
+    const runtime = await signRuntime(packageDir, artifacts, dshVersion, lockfile);
+    await Promise.all([
+      run("tar", ["-czf", join(artifacts, "launcher.tar.gz"), "-C", packageDir, "."], {
+        env: { ...process.env, COPYFILE_DISABLE: "1", COPY_EXTENDED_ATTRIBUTES_DISABLE: "1" },
+      }),
+      run("zip", ["-q", "-r", join(artifacts, "launcher.zip"), "."], { cwd: packageDir }),
+    ]);
+    const [posix, windows] = await Promise.all(["launcher.tar.gz", "launcher.zip"].map(manifestEntry));
+    const targets = nodeTargets.map(({ os, arch, node }) => ({ os, arch, node, launcher: os === "windows" ? windows : posix, lockfile }));
+    const release = { format: 1, releaseId, launcherVersion: pkg.version, dshVersion,
+      pnpmVersion: pkg.dependencies.pnpm, nodeVersion, npmRegistry, targets, runtime };
+    const installer = (await readFile(join(root, "src/install/bootstrap-install.mjs"))).toString("base64");
+    const shTargets = nodeTargets.filter(({ os }) => os !== "windows").map(({ os, arch, node }) =>
+      "    " + os + "-" + arch + ") url='" + node.url + "'; bytes=" + node.bytes + "; hash='" + node.sha256 + "' ;;").join("\n");
+    const psTargets = nodeTargets.filter(({ os }) => os === "windows").map(({ arch, node }) =>
+      "    '" + (arch === "x64" ? "AMD64" : "ARM64") + "' { $arch='" + arch + "'; $url='" + node.url + "'; $bytes=" +
+      node.bytes + "; $hash='" + node.sha256 + "' }").join("\n");
+    const manifest = JSON.stringify(release, null, 2) + "\n";
+    await Promise.all([
+      writeFile(join(current, "release.json"), manifest),
+      writeFile(join(artifacts, "release.json"), manifest),
+      writeFile(join(current, "bootstrap.sh"), substitute(await readFile(join(root, "bootstrap/bootstrap.sh"), "utf8"), shTargets, installer)),
+      writeFile(join(current, "bootstrap.ps1"), "\ufeff" + substitute(await readFile(join(root, "bootstrap/bootstrap.ps1"), "utf8"), psTargets, installer)),
+    ]);
+    await rename(result, out);
+  } finally { await rm(stage, { recursive: true, force: true }); }
+}
+
+try { await build(); }
+catch (error) {
+  const code = error instanceof ReleaseError ? error.code : "LAUNCHER_RELEASE_BUILD_FAILED";
+  console.error(`[${code}] ${diagnostics[code]}`);
+  process.exitCode = 1;
+}

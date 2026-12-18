@@ -1,3 +1,4 @@
+import { accountSessionLimit } from "../../limits";
 import { betterAuth } from "better-auth";
 import { APIError, createAuthEndpoint, getSessionFromCtx } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
@@ -15,6 +16,14 @@ export function createAuthFactory({ baseURL, secret, oidc }: Omit<IdentityDepend
   const oidcPlugins = oidc ? createOidcPlugins(baseURL, oidc) : [];
   return (connection: PostgresJsDatabase) => betterAuth({
     baseURL, secret, emailAndPassword: { enabled: true }, rateLimit: { enabled: true },
+    // Better Auth may log emails and query arguments. Keep only fixed diagnostic events.
+    logger: { log(level) {
+      if (level === "error") console.error(JSON.stringify({ event: "BETTER_AUTH_ERROR" }));
+      if (level === "warn") console.warn(JSON.stringify({ event: "BETTER_AUTH_WARNING" }));
+    } },
+    // Otherwise better-call also prints uncaught exceptions directly to stderr.
+    // Its router still serializes native APIError responses (including credential failures).
+    onAPIError: { throw: true },
     database: drizzleAdapter(connection, { provider: "pg", schema: { user, session, account, verification,
       ...(oidc ? { oauthApplication, oauthAccessToken, oauthConsent, jwks } : {}) } }),
     databaseHooks: { session: { create: { before: async (value) => {
@@ -23,7 +32,7 @@ export function createAuthFactory({ baseURL, secret, oidc }: Omit<IdentityDepend
         code: "INVALID_EMAIL_OR_PASSWORD", message: "Invalid email or password",
       });
     } } } },
-    plugins: [...oidcPlugins, multiSession({ maximumSessions: 5 }), {
+    plugins: [...oidcPlugins, multiSession({ maximumSessions: accountSessionLimit }), {
       id: "mothership-active-account",
       endpoints: { deactivateAccount: createAuthEndpoint("/multi-session/deactivate", { method: "POST", requireHeaders: true }, async ctx => {
         // Invitation registration needs a guest context while retaining other accounts and open workbenches.

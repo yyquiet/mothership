@@ -1,3 +1,4 @@
+import { McpOperationError, mcpLimits } from "../errors";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { IdentityError, type Actor } from "@mothership/identity";
 import { createSystemPublicationRoutes, PublicationError, requirePublicationPermission, uuid, type SystemPublicationDependencies } from "@mothership/publications";
@@ -38,36 +39,45 @@ export function createMcpRoutes(identity: Identity, service: ReturnType<typeof c
   runtime: ReturnType<typeof createMcpRuntime>, dependencyImpact?: McpDependencyImpact, dependencyReferences?: McpDependencyReferences) {
   const actor = async (request: Request) => {
     const current = await identity.actor(request.headers);
-    if (!current) throw new PublicationError(401, "Sign in required");
+    if (!current) throw new McpOperationError(401, "SIGN_IN_REQUIRED");
     requirePublicationPermission(current, "mcp.read");
     return current;
   };
   const input = async <Schema extends typeof createInput | typeof saveInput>(request: Request, schema: Schema): Promise<z.infer<Schema>> => {
     if (request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
-      throw new PublicationError(415, "JSON required");
-    const value = await readMcpJson(request, 512 * 1024).catch(error => {
-      if (error instanceof RangeError) throw new PublicationError(413, "MCP configuration is too large");
-      throw new PublicationError(400, "Invalid JSON");
+      throw new McpOperationError(415, "MCP_JSON_REQUIRED");
+    const value = await readMcpJson(request, mcpLimits.configBytes).catch(error => {
+      if (error instanceof RangeError) throw new McpOperationError(413, "MCP_CONFIG_TOO_LARGE");
+      throw new McpOperationError(400, "MCP_JSON_INVALID");
     });
     const parsed = schema.safeParse(value);
-    if (!parsed.success) throw new PublicationError(422, "MCP configuration is invalid");
+    if (!parsed.success) {
+      if (parsed.error.issues.some(issue => issue.code === "custom" && issue.params?.code === "MCP_FIELD_LIMIT"))
+        throw new McpOperationError(422, "MCP_FIELD_LIMIT");
+      throw new McpOperationError(422, "MCP_CONFIG_INVALID");
+    }
     return parsed.data as z.infer<Schema>;
   };
 
   const requireVersion = async (request: Request, id: string, versionId: string) => {
     const admin = await actor(request);
     const entry = await service.entry(admin, id);
-    if (!entry.versions.some(version => version.id === versionId)) throw new PublicationError(404, "Version not found");
+    if (!entry.versions.some(version => version.id === versionId)) throw new McpOperationError(404, "MCP_VERSION_MISSING");
     return admin;
   };
   const shared = createSystemPublicationRoutes({ identity, kind: "mcp", path, store: service.store, draftWrites: false,
     schema: t.Unsafe<McpDraft>({}), presentDraft, presentVersion,
   });
   return new Elysia({ name: "mothership.mcp" })
-    .onError(({ error, status, code }) => {
-      if (error instanceof PublicationError || error instanceof IdentityError) return status(error.status, { error: error.message, ...(error instanceof IdentityError && error.code ? { code: error.code } : {}) });
-      if (code === "VALIDATION") return status(422, { error: "MCP request is invalid" });
-      return status(503, { error: "MCP operation unavailable" });
+    .onError(({ error, status, code, request }) => {
+      const native = new URL(request.url).pathname.startsWith("/api/v1/runtime/mcp/");
+      if (error instanceof PublicationError || error instanceof IdentityError) {
+        const reason = (!native || error instanceof IdentityError) && "code" in error ? error.code : undefined;
+        const params = !native && "params" in error ? error.params : undefined;
+        return status(error.status, { error: error.message, ...(reason ? { code: reason } : {}), ...(params ? { params } : {}) });
+      }
+      if (code === "VALIDATION") return status(422, { error: "MCP request is invalid", ...(!native && { code: "MCP_REQUEST_INVALID" }) });
+      return status(503, { error: "MCP operation unavailable", ...(!native && { code: "MCP_OPERATION_UNAVAILABLE" }) });
     })
     .post(path, async ({ request }) =>
       presentEntry(await service.store.create(await actor(request), await input(request, createInput))), { parse: "none" })
@@ -89,7 +99,7 @@ export function createMcpRoutes(identity: Identity, service: ReturnType<typeof c
       const admin = await actor(request);
       const entry = await service.entry(admin, id);
       const ids = entry.versions.map(version => version.id);
-      if (versionId && !ids.includes(versionId)) throw new PublicationError(404, "Version not found");
+      if (versionId && !ids.includes(versionId)) throw new McpOperationError(404, "MCP_VERSION_MISSING");
       return await dependencyReferences?.(admin, versionId ? [versionId] : ids) ?? [];
     }, { params, query: t.Object({ versionId: t.Optional(uuid) }) })
     .get(path + "/:id/versions/:versionId/sessions", async ({ request, params: { id, versionId } }) => {
@@ -104,9 +114,9 @@ export function createMcpRoutes(identity: Identity, service: ReturnType<typeof c
       const current = await actor(request);
       const entry = await service.entry(current, id);
       const { revision: observed, ...proposal } = body;
-      if (observed !== entry.revision) throw new PublicationError(409, "Resource revision changed; reload and retry");
+      if (observed !== entry.revision) throw new McpOperationError(409, "MCP_REVISION_CHANGED");
       if (proposal.withdrawnVersionId && !entry.versions.some(version => version.id === proposal.withdrawnVersionId))
-        throw new PublicationError(404, "Version not found");
+        throw new McpOperationError(404, "MCP_VERSION_MISSING");
       const candidates = entry.versions.filter(version => !version.withdrawnAt && isManaged(version.definition));
       return await dependencyImpact?.(current, "mcp", candidates.map(version => version.id), proposal) ?? [];
     }, { params, body: impactInput })

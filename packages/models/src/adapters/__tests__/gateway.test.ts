@@ -1,5 +1,6 @@
+import { createParser } from "eventsource-parser";
 import { expect, test } from "bun:test";
-import { createLiteLlmClient, GatewayUpstreamError } from "../gateway";
+import { createLiteLlmClient, GatewayUpstreamError, safeCompletion } from "../gateway";
 
 const model = {
   id: "candidate-id", alias: "candidate-alias", apiKey: "provider-secret",
@@ -106,6 +107,42 @@ test("upstream errors never disclose provider credentials or follow a redirect",
   expect(await completionError.text()).not.toContain("provider-secret");
 });
 
+test("non-stream completions redact HTTP 200 errors and malformed bodies but preserve successful bytes", async () => {
+  const ok = ' { "choices": [{"message":{"content":"error: example"}}], "usage": {"total_tokens": 12} }\n';
+  const type = "application/json; charset=utf-8";
+  const bodies = [
+    JSON.stringify({ error: { message: "provider-secret", code: "ACCOUNT_CHANGED" }, choices: [] }),
+    JSON.stringify({ error: "provider-secret" }),
+    JSON.stringify({ detail: "provider-secret" }),
+    "provider-secret",
+    ok,
+  ];
+  using server = withProxy(() => new Response(bodies.shift(), { headers: { "Content-Type": type } }));
+  for (const status of [200, 200, 502, 502]) {
+    const response = await server.client.complete({ stream: false }, "virtual-key", AbortSignal.timeout(2000));
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual({ error: { type: "upstream_error", code: "upstream_error", message: "上游模型调用失败。" } });
+  }
+  const success = await server.client.complete({}, "virtual-key", AbortSignal.timeout(2000));
+  expect(success.headers.get("content-type")).toBe(type);
+  expect(await success.text()).toBe(ok);
+  expect(bodies).toHaveLength(0);
+});
+
+test("non-stream validation bounds chunked JSON without trusting a Content-Length header", async () => {
+  const block = new Uint8Array(1024 * 1024).fill(32);
+  using server = withProxy(() => new Response(new ReadableStream({
+    start(controller) {
+      for (let n = 0; n < 32; n++) controller.enqueue(block);
+      controller.enqueue(new TextEncoder().encode('{"choices":[]}'));
+      controller.close();
+    },
+  }), { headers: { "Content-Type": "application/json" } }));
+  const response = await server.client.complete({}, "fixture", AbortSignal.timeout(5000));
+  expect(response.status).toBe(502);
+  expect(await response.json()).toMatchObject({ error: { code: "upstream_error" } });
+});
+
 test("a provider error inside a successful SSE response is replaced without dropping earlier completion data", async () => {
   using server = withProxy(() => new Response(new ReadableStream({ start(controller) {
     const encoder = new TextEncoder();
@@ -153,7 +190,7 @@ test("model probes use only the server system identity and accept valid reasonin
     if (path === "/proxy/v1/chat/completions") {
       auth.push(request.headers.get("authorization")); input = await request.json();
       return new Response('data: {"choices":[{"delta":{"reasoning_content":"A valid inference"}}]}\n\n' +
-        'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\n' + 'data: [DONE]\n\n',
+        'data: {"usage":{"prompt_tokens":3,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":2}}}\n\n' + 'data: [DONE]\n\n',
         { headers: { "Content-Type": "text/event-stream" } });
     }
     return Response.json({});
@@ -178,4 +215,131 @@ test("native budget denials keep quota semantics while rate limits stay distinct
     else expect(body.error.code).toBe("insufficient_quota");
     expect(JSON.stringify(body)).not.toContain("provider-secret");
   }
+});
+
+test("choice errors in any position and malformed SSE data never reach model callers", async () => {
+  const good = { index: 0, message: { content: "ok" } };
+  const failures = [
+    { choices: [good, { index: 1, error: { message: "provider-secret" } }] },
+    { choices: [{ finish_reason: "error", message: { content: "provider-secret" } }] },
+    { choices: [{ finish_reason: "error", error: { message: "provider-secret" } }] },
+    { detail: "provider-secret" },
+    { choices: [], detail: "provider-secret" },
+  ];
+  for (const failure of failures) {
+    const prefix = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n';
+    using server = withProxy(async (_, request) => (await request.json()).stream
+      ? new Response(prefix + "data: " + JSON.stringify(failure) + "\n\ndata: [DONE]\n\n",
+        { headers: { "Content-Type": "text/event-stream" } })
+      : Response.json(failure));
+    const json = await server.client.complete({ stream: false }, "fixture", AbortSignal.timeout(2000));
+    expect(await json.json()).toEqual({ error: { type: "upstream_error", code: "upstream_error", message: "上游模型调用失败。" } });
+    const stream = await server.client.complete({ stream: true }, "fixture", AbortSignal.timeout(2000));
+    expect(await stream.text()).toBe(prefix + 'data: {"error":{"code":"upstream_error","type":"upstream_error","message":"LiteLLM completion stream failed"}}\n\n');
+  }
+});
+
+test("error-like model content, tool arguments, SSE comments and usage frames remain byte-identical", async () => {
+  const content = JSON.stringify({ error: "示例", finish_reason: "error" });
+  const message = { content, reasoning_content: content, tool_calls: [{ function: { name: "explain", arguments: content } }] };
+  const usage = { prompt_tokens: 5, completion_tokens: 2 };
+  const json = "  " + JSON.stringify({ choices: [{ message, finish_reason: "tool_calls" }], usage }) + "\n";
+  const sse = [": keepalive", "data: " + JSON.stringify({ choices: [{ delta: message }] }),
+    'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+    "data: " + JSON.stringify({ choices: [], usage }), "data: [DONE]", ""].join("\r\n\r\n");
+  using server = withProxy(async (_, request) => (await request.json()).stream
+    ? new Response(sse, { headers: { "Content-Type": "text/event-stream; charset=utf-8" } })
+    : new Response(json, { headers: { "Content-Type": "application/json" } }));
+  for (const stream of [true, false]) {
+    const response = await server.client.complete({ stream }, "fixture", AbortSignal.timeout(2000));
+    expect(await response.text()).toBe(stream ? sse : json);
+  }
+});
+
+test("SSE preserves usage-only frames with token details and rejects invalid details", async () => {
+  const usage = { prompt_tokens: 3, completion_tokens: 1 };
+  const valid = [
+    usage,
+    { ...usage, total_tokens: 4, prompt_tokens_details: { cached_tokens: 2, audio_tokens: 0, cache_write_tokens: 1, image_tokens: 0, text_tokens: 3 },
+      completion_tokens_details: { reasoning_tokens: 1, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0, text_tokens: 0 } },
+    { ...usage, prompt_tokens_details: null, completion_tokens_details: null },
+  ];
+  const invalid = [
+    { ...usage, detail: "private" },
+    { ...usage, error: { message: "private" } },
+    { ...usage, prompt_tokens_details: { cached_tokens: "private" } },
+    { ...usage, prompt_tokens_details: { cached_tokens: 2, message: "private" } },
+    { ...usage, completion_tokens_details: { reasoning_tokens: -1 } },
+    { ...usage, completion_tokens_details: [] },
+  ];
+  for (const [counts, accepted] of [...valid.map(value => [value, true] as const), ...invalid.map(value => [value, false] as const)]) {
+    const frame = "data: " + JSON.stringify({ usage: counts }) + "\n\ndata: [DONE]\n\n";
+    using server = withProxy(() => new Response(frame, { headers: { "Content-Type": "text/event-stream" } }));
+    const text = await (await server.client.complete({}, "fixture", AbortSignal.timeout(5000))).text();
+    if (accepted) expect(text).toBe(frame);
+    else {
+      expect(text).not.toContain("private");
+      expect(text).toContain("stream failed");
+    }
+  }
+});
+
+test("duplicate JSON keys cannot hide diagnostics in preserved completion bytes", async () => {
+  for (const body of [
+    '{"usage":{"prompt_tokens":"private-marker","prompt_tokens":3,"completion_tokens":1}}',
+    '{"choices":[{"error":"private-marker","err\\u006fr":null}]}',
+    '{"error":{"message":"private-marker"},"error":null,"choices":[]}',
+  ]) {
+    using server = withProxy(async (_, request) => (await request.json()).stream
+      ? new Response("data: " + body + "\n\ndata: [DONE]\n\n", { headers: { "Content-Type": "text/event-stream" } })
+      : new Response(body, { headers: { "Content-Type": "application/json" } }));
+    for (const stream of [true, false]) {
+      const response = await server.client.complete({ stream }, "fixture", AbortSignal.timeout(5000));
+      const text = await response.text();
+      expect(text).not.toContain("private-marker");
+      expect(text).toContain(stream ? "stream failed" : "upstream_error");
+    }
+  }
+});
+
+test("SSE sanitizes upstream failures across CR, LF, CRLF and mixed line endings", async () => {
+  for (const [line, end] of [["\r", "\n\n"], ["\r", "\r\r"], ["\n", "\n\n"], ["\r\n", "\r\n\r\n"], ["\n", "\n\r\n"]] as const) {
+    const prefix = 'data: {"choices":' + line + 'data: []}' + end;
+    const failure = 'event: message' + line + 'data: {"error":' + line + 'data: {"message":"private-marker"}}' + end;
+    using server = withProxy(() => new Response(prefix + failure, { headers: { "Content-Type": "text/event-stream" } }));
+    const text = await (await server.client.complete({ stream: true }, "fixture", AbortSignal.timeout(5000))).text();
+    expect(text).not.toContain("private-marker");
+    expect(text.startsWith(prefix)).toBe(true);
+    const events: string[] = [];
+    createParser({ onEvent: event => events.push(event.data) }).feed(text);
+    expect(events.map(data => JSON.parse(data))).toMatchObject([{ choices: [] }, { error: { code: "upstream_error" } }]);
+  }
+});
+
+test("SSE keeps split CRLF intact and validates every event before forwarding", async () => {
+  const prefix = ': heartbeat\r\ndata: {"choices":[]}\r\n\r\n';
+  const failure = 'event: message\rdata: {"error":"private-marker"}\r\n\r\n';
+  const body = new ReadableStream<Uint8Array>({ start(controller) {
+    for (const byte of new TextEncoder().encode(prefix + failure)) controller.enqueue(Uint8Array.of(byte));
+    controller.close();
+  } });
+  const response = await safeCompletion(new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
+  const text = await response.text();
+  expect(text.startsWith(prefix)).toBe(true);
+  expect(text).toContain("upstream_error");
+  expect(text).not.toContain("private-marker");
+});
+
+test("SSE accepts padded terminators and Unicode separators in content but blocks data-less error events", async () => {
+  const content = "a\u2028event: error\u2029b";
+  const frame = "data: " + JSON.stringify({ choices: [{ delta: { content } }] }) + "\n\n";
+  const read = async (text: string) => (await safeCompletion(new Response(text, {
+    headers: { "Content-Type": "text/event-stream" },
+  }))).text();
+  const valid = frame + "data:  [DONE]\n\n";
+  expect(await read(valid)).toBe(valid);
+  const result = await read(frame + "event: error\rid: private-marker\r\r");
+  expect(result.startsWith(frame)).toBe(true);
+  expect(result).toContain("upstream_error");
+  expect(result).not.toContain("private-marker");
 });

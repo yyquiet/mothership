@@ -15,35 +15,26 @@ export function handleProxyRequest(
   if (!serverMatch && !sandboxMatch) return;
   if (!isValidClusterApiKey(request, config)) {
     set.status = 401;
-    return Response.json(
-      { error: { code: "UNAUTHORIZED", message: "invalid cluster service credentials" } },
-      { status: 401 },
-    );
+    return new ProxyError(401, "invalid cluster service credentials", "UNAUTHORIZED").response();
   }
   if (
     serverMatch &&
     request.headers.get("x-cluster-native-admin") === "true" &&
     (request.headers.has("origin") || [...request.headers.keys()].some((name) => name.startsWith("sec-fetch-")))
   )
-    return Response.json(
-      { error: { code: "FORBIDDEN", message: "node administration requires a service request" } },
-      { status: 403 },
-    );
+    return new ProxyError(403, "node administration requires a service request", "FORBIDDEN").response();
   const target = serverMatch ?? sandboxMatch;
   let id: string;
   try {
     id = decodeURIComponent(target![1]!);
   } catch {
-    return Response.json({ error: { code: "INVALID_REQUEST", message: "invalid resource ID" } }, { status: 400 });
+    return new ProxyError(400, "invalid resource ID", "INVALID_REQUEST").response();
   }
   return proxy
     .proxy(request, target?.[2] ?? "", serverMatch ? id : undefined, sandboxMatch ? id : undefined)
     .catch((error: unknown) => {
       recordRequestError(request, error);
       const proxyError = error instanceof ProxyError ? error : new ProxyError(502, "proxy request failed");
-      return Response.json(
-        { error: { code: proxyError.code, message: proxyError.message } },
-        { status: proxyError.status },
-      );
+      return proxyError.response();
     });
 }

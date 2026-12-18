@@ -15,11 +15,19 @@ export function encoded(value, length) {
 /** Applies the server wire protocol's bounded generation range. */
 export const generation = (value) => Number.isSafeInteger(value) && value > 0 && value <= 2147483647;
 
+// Also shipped in signed runtimes, which cannot import the fixed launcher's dictionaries.
+export class DeviceProtocolError extends Error {
+  constructor(key, message) {
+    super(message);
+    this.key = key;
+  }
+}
+
 /** Accepts only an explicit canonical HTTP or HTTPS origin as the platform's identity. */
 export function platformOrigin(value) {
-  const url = new URL(value);
-  if (!["http:", "https:"].includes(url.protocol) || url.href !== url.origin + "/" || value !== url.origin)
-    throw new Error("The platform must be a canonical HTTP or HTTPS origin.");
+  const url = URL.canParse(value) ? new URL(value) : null;
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.href !== url.origin + "/" || value !== url.origin)
+    throw new DeviceProtocolError("PLATFORM", "The platform must be a canonical HTTP or HTTPS origin.");
   return url.origin;
 }
 
@@ -32,8 +40,9 @@ export function platformSocketUrl(platform, path) {
 
 /** Preserves the device API's status and machine-readable error for recovery and revocation. */
 export class PlatformError extends Error {
-  constructor(status, code) {
-    super("Platform request failed (" + status + (code ? ", " + code : "") + ").");
+  constructor(status, code, requestId) {
+    super("Platform request failed (" + status + ").");
+    this.requestId = requestId;
     this.status = status;
     this.code = code;
   }
@@ -45,10 +54,17 @@ export function platformClient(platform, request = fetch, signal) {
     const headers = { "Content-Type": "application/json" };
     if (key) headers["Idempotency-Key"] = key;
     const deadline = AbortSignal.timeout(10_000);
-    const response = await request(platform + devicePath + suffix, {
-      method: "POST", body: JSON.stringify(body), headers, redirect: "error",
-      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
-    });
+    let response;
+    try {
+      response = await request(platform + devicePath + suffix, {
+        method: "POST", body: JSON.stringify(body), headers, redirect: "error",
+        signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      });
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw new DeviceProtocolError(deadline.aborted || error?.name === "TimeoutError" ? "TIMEOUT" : "NETWORK",
+        "Device request failed.");
+    }
     const value = await response.json().catch(() => null);
     const trace = response.headers.get("X-Request-Id");
     const traced = /^application\/json(?:;|$)/i.test(response.headers.get("Content-Type") ?? "") &&
@@ -59,11 +75,11 @@ export function platformClient(platform, request = fetch, signal) {
       const error = value?.error;
       const valid = response.status >= 400 && traced && !Object.hasOwn(value, "data") && typeof error?.message === "string" &&
         error.message.trim() && typeof error.code === "string" && /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/.test(error.code);
-      throw new PlatformError(response.status, valid ? error.code : undefined);
+      throw new PlatformError(response.status, valid ? error.code : undefined, valid ? value.requestId : undefined);
     }
     if (![200, 201, 202].includes(response.status) || !traced || Object.hasOwn(value, "error") ||
         !value.data || typeof value.data !== "object" || Array.isArray(value.data))
-      throw new Error("Invalid response from the platform.");
+      throw new DeviceProtocolError("RESPONSE", "Invalid response from the platform.");
     return value.data;
   };
 }
@@ -75,7 +91,7 @@ export async function proof(platform, call, purpose, identity) {
   const challenge = await call("/challenges", pairScope ? { purpose, workbenchId, pairingId, redemptionId, publicKey } :
     { purpose, workbenchId, bindingGeneration });
   if (!uuid(challenge.challengeId) || !encoded(challenge.nonce, 32) || !(Date.parse(challenge.expiresAt) > Date.now()))
-    throw new Error("Invalid device challenge.");
+    throw new DeviceProtocolError("CHALLENGE", "Invalid device challenge.");
   const fingerprint = createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("base64url");
   const message = ["mothership-local-workbench-v1", platform, purpose, workbenchId, pairScope ? pairingId : "-",
     pairScope ? redemptionId : "-", pairScope ? "-" : bindingGeneration, fingerprint, challenge.challengeId, challenge.nonce].join("\n");

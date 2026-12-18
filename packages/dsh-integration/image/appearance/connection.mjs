@@ -1,7 +1,45 @@
 import { createWorkbenchRecovery } from "./recovery.mjs";
+import { msg } from "../locale.mjs";
+import zh from "../locales/zh.json" with { type: "json" };
+import en from "../locales/en.json" with { type: "json" };
+
+// Native Gateway also uses this code. Only localize the launcher's two public
+// fallback messages, at delivery time, without changing the carrier or sending a locale frame.
+function directMessage(event) {
+  const data = event.data;
+  if (typeof data !== "string" || data.length > 4096 || !data.includes("gateway/service-unavailable")) return event;
+  let frame;
+  try { frame = JSON.parse(data); } catch { return event; }
+  const error = frame?.error;
+  if (frame?.type !== "error" || typeof frame.streamId !== "string" || error?.code !== "gateway/service-unavailable" ||
+      ![zh.directStreamUnavailable, en.directStreamUnavailable].includes(error.message) ||
+      !error.details || typeof error.details !== "object" || Array.isArray(error.details) || Object.keys(error.details).length) return event;
+  const message = msg("directStreamUnavailable");
+  if (message === error.message) return event;
+  error.message = message;
+  return { data: JSON.stringify(frame) };
+}
+
+/** Preserve the public ConnectionWebSocket listener contract, including removal by the original callback. */
+function directSocket(socket) {
+  const listeners = new WeakMap();
+  return {
+    get readyState() { return socket.readyState; },
+    send: data => socket.send(data),
+    close: (...args) => socket.close(...args),
+    addEventListener(type, listener, options) {
+      if (type !== "message") return socket.addEventListener(type, listener, options);
+      if (!listeners.has(listener)) listeners.set(listener, event => listener(directMessage(event)));
+      socket.addEventListener(type, listeners.get(listener), options);
+    },
+    removeEventListener(type, listener) {
+      socket.removeEventListener(type, type === "message" ? listeners.get(listener) ?? listener : listener);
+    },
+  };
+}
 
 /** Adapts the public Connection lifecycle before Gateway starts after loader readiness; native transport and generations stay intact. */
-export function installWorkbenchConnection(connection, { check, reconnect, ...timing }) {
+export function installWorkbenchConnection(connection, { check, reconnect, direct = false, ...timing }) {
   const originalStart = connection.start, originalReconnect = connection.reconnect, originalOpen = connection.openWebSocket;
   const state = connection.state;
   const originalSnapshot = state.getSnapshot, originalSubscribe = state.subscribe;
@@ -40,7 +78,7 @@ export function installWorkbenchConnection(connection, { check, reconnect, ...ti
     const lost = () => { if (owner && !disposed && socket === activeSocket) recovery.interrupted(); };
     socket.addEventListener("close", lost);
     socket.addEventListener("error", lost);
-    return socket;
+    return direct ? directSocket(socket) : socket;
   };
   const connectionState = () => {
     const status = recovery.getSnapshot().status;

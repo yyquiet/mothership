@@ -59,6 +59,11 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   serve(release);
 }
 
+/** Older or unavailable Relays may omit sync. Never echo an arbitrary child diagnostic. */
+export function relaySync(value) {
+  return ["current", "pending", "disabled"].includes(value) ? value : "unknown";
+}
+
 /** Keep the authenticated control path available even when the downloaded runtime cannot load. */
 function serve(config) {
   const address = Object.values(networkInterfaces()).flat().find(entry => entry?.family === "IPv4" && !entry.internal)?.address;
@@ -88,7 +93,7 @@ function serve(config) {
         const sync = await previous?.sync().catch(() => "unknown");
         const runtimeUpdate = update.status();
         const dsh = runtimeUpdate.runningSha256 ? "ready" : update.active() ? "starting" : "failed";
-        return json(200, { dsh, sync: previous === update.serving() && sync || "unknown", runtimeUpdate });
+        return json(200, { dsh, sync: previous === update.serving() ? relaySync(sync) : "unknown", runtimeUpdate });
       }
       if (req.url === "/__mothership/restart" && req.method === "POST")
         return res.writeHead(update.restart() ? 202 : 409).end();

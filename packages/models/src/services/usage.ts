@@ -31,19 +31,19 @@ export function createGatewayUsage(repository: ReturnType<typeof createGatewayRe
     },
     async report(actor: Actor, query: Record<string, string | undefined>, personal = false, now?: Date): Promise<UsageReport> {
       if (personal && Object.keys(query).some(key => !["period", "from", "to"].includes(key)))
-        throw new GatewayError(400, "个人用量只能查询本人，支持时间范围筛选。");
+        throw new GatewayError(400, "MODEL_USAGE_PERSONAL_FILTER");
       reportWindow(query, now);
-      if (query.extensionId && (query.accountId || query.organizationId)) throw new GatewayError(422, "扩展不能和账号或组织同时筛选。");
+      if (query.extensionId && (query.accountId || query.organizationId)) throw new GatewayError(422, "MODEL_USAGE_FILTER_CONFLICT");
       const instances = personal || query.accountId || query.organizationId ? [] : await extensions?.() ?? [];
       const extensionMap = new Map(instances.map(item => [extensionPrefix + item.id, item]));
-      if (query.extensionId && !extensionMap.has(extensionPrefix + query.extensionId)) throw new GatewayError(422, "扩展不存在。");
+      if (query.extensionId && !extensionMap.has(extensionPrefix + query.extensionId)) throw new GatewayError(422, "MODEL_USAGE_EXTENSION_MISSING");
       const accounts = query.extensionId ? [] : personal ? [await directory.account(actor.userId)].filter(account => account !== null) : await directory.accounts(actor);
       const accountMap = new Map(accounts.map(account => [account.id, account]));
-      if (query.accountId && !accountMap.has(query.accountId)) throw new GatewayError(422, "账号不存在。");
+      if (query.accountId && !accountMap.has(query.accountId)) throw new GatewayError(422, "MODEL_ACCOUNT_NOT_FOUND");
       const organizations = query.extensionId ? [] : personal ? accounts.flatMap(account => account.organizations) : await directory.organizations(actor);
-      if (query.organizationId && !organizations.some(org => org.id === query.organizationId)) throw new GatewayError(422, "组织不存在。");
+      if (query.organizationId && !organizations.some(org => org.id === query.organizationId)) throw new GatewayError(422, "MODEL_USAGE_ORGANIZATION_MISSING");
       const models = await repository.models(true), modelMap = new Map(models.map(model => [model.id, model]));
-      if (query.modelId && !modelMap.has(query.modelId)) throw new GatewayError(422, "模型不存在。");
+      if (query.modelId && !modelMap.has(query.modelId)) throw new GatewayError(422, "MODEL_NOT_FOUND");
       const accountId = personal ? actor.userId : query.accountId;
       const { window, rows } = await this.rows(query, accountId, now);
       const orgMap = new Map(organizations.map(org => [org.id, org]));

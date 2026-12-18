@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { ClusterApiError, type ClusterClient } from "./api/client";
+import { type Failure, failure, LocalError } from "./api/errors";
 import type { Allocation } from "./api/types";
 import { t } from "./i18n";
 
 interface NativeStatus {
   state?: string;
-  error?: string;
+  error?: Failure;
+  destroyed?: boolean;
 }
 type Target = Pick<
   Allocation,
@@ -59,13 +61,13 @@ export function useSandboxStatus(client: ClusterClient, items?: Allocation[], re
                 `${item.proxy_url}/v1/sandboxes/${encodeURIComponent(item.provider_sandbox_id!)}`,
                 { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) },
               );
-              if (typeof result?.status?.state !== "string") throw new Error(t("节点未返回运行状态"));
+              if (typeof result?.status?.state !== "string") throw new LocalError("STATUS_MISSING");
               value = { state: result.status.state };
             } catch (error) {
               value =
-                error instanceof ClusterApiError && error.status === 404
-                  ? { state: t("已销毁") }
-                  : { error: error instanceof Error ? error.message : t("状态查询失败") };
+                error instanceof ClusterApiError && error.native && error.status === 404
+                  ? { destroyed: true }
+                  : { error: failure(error) };
             }
             if (!controller.signal.aborted) {
               const key = identity(item);
@@ -87,6 +89,7 @@ export function useSandboxStatus(client: ClusterClient, items?: Allocation[], re
     if (["released", "expired", "failed"].includes(item.state)) return { state: t("已销毁") };
     if (!item.provider_sandbox_id || item.state !== "active") return { state: t("待确认") };
     if (item.expires_at && item.expires_at <= Date.now()) return { state: t("待回收") };
-    return statuses[identity(item)] ?? {};
+    const current = statuses[identity(item)];
+    return current?.destroyed ? { ...current, state: t("已销毁") } : (current ?? {});
   };
 }

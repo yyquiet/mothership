@@ -1,3 +1,4 @@
+import { pluginFeedback } from "../feedback.mjs";
 import { msg, displayLocale, subscribeLocale } from "../../locale.mjs";
 import { useSyncExternalStore, createElement as h, useLayoutEffect, useRef, useState } from "react";
 import { Button, Dialog, Empty, Feedback, pluginDate, useMarketView } from "../view.mjs";
@@ -18,7 +19,7 @@ export async function withdrawSubmission(state, row, api, settled) {
 /** Author-only browser records. A packaging extension may contribute its project form above the list. */
 export function Submissions({ api, connection, AuthorForm, authorDraft }) {
   useSyncExternalStore(subscribeLocale, displayLocale);
-  const { state, snapshot, section, position } = useMarketView(connection, api.submissions);
+  const { state, snapshot, section, position, onDenied } = useMarketView(connection, api.submissions);
   const [id, setId] = useState(null);
   const [formKey, resetForm] = useState(0);
   const [confirm, setConfirm] = useState(false);
@@ -86,6 +87,10 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
     close(); resetForm(key => key + 1);
   }
   const busy = snapshot.withdraw?.status === "loading";
+  if (snapshot.denialPending || snapshot.denial)
+    return h("section", { className: "ms-plugin-market", ref: section },
+      h("div", { className: "mp-feedback", role: "status" }, snapshot.denialPending ? msg("loading")
+        : pluginFeedback(snapshot.denial, "accessExpiredReopenTheWorkspace")));
   return h(
     "section",
     { className: "ms-plugin-market", ref: section },
@@ -97,16 +102,15 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
       list?.status === "ready" &&
       !snapshot.denied &&
       h(AuthorForm, {
-        key: (resubmit?.id ?? "new") + ":" + formKey,
+        key: state.generation + ":" + (resubmit?.id ?? "new") + ":" + formKey,
         api,
         records: list.data,
         memory,
         draftRecord: resubmit,
         onViewSubmission: open,
         onResubmit: resubmitRecord,
-        onDenied: () => {
-          authorDraft.clear();
-          state.reset(true);
+        onDenied: error => {
+          if (onDenied(error)) authorDraft.clear();
         },
         onAbandoned: () => {
           authorDraft.clear();
@@ -187,7 +191,7 @@ export function Submissions({ api, connection, AuthorForm, authorDraft }) {
               ],
             },
             h("p", null, msg("withdrawPendingVersionOf"), row.name, " v", row.packageVersion, msg("confirmend")),
-            snapshot.withdraw?.status === "error" && h("p", { role: "alert" }, msg("couldNotWithdrawCloseAndRefreshThe")),
+            snapshot.withdraw?.status === "error" && h("div", { role: "alert" }, pluginFeedback(snapshot.withdraw.failure, "couldNotWithdrawCloseAndRefreshThe")),
           ),
       ),
   );
