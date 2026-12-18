@@ -331,4 +331,29 @@ test("first abandonment pauses automatic replacement even if the pre-delete orig
   await expect(f.service.resolveOperation(actor, "resource", requestId, { revision: review.revision, decision: "abandon" }))
     .resolves.toMatchObject({ status: "abandoned" });
   expect([f.maintenance(), deleted]).toEqual([false, ["new"]]);
+  await expect(f.service.documentWrite(actor, "resource", "replace", { requestId, documentId: "old", file: new File(["x"], "file") }))
+    .rejects.toMatchObject({ status: 409, code: "knowledge_operation_finished" });
+});
+
+test("unconfirmed replace upload without a created document can be abandoned only when the original stays readable", async () => {
+  const f = fixture(new KnowledgeError(503, "timeout", "upstream_unavailable"));
+  const requestId = crypto.randomUUID();
+  const document = f.engine.document;
+  let originalReadable = false;
+  f.engine.document = async id => ({ ...await document(id), readable: id !== "old" || originalReadable });
+  await expect(f.service.documentWrite(actor, "resource", "replace", {
+    requestId, documentId: "old", file: new File(["bytes"], "new.txt"),
+  })).rejects.toMatchObject({ code: "operation_unknown" });
+  expect([f.status(), f.maintenance()]).toEqual(["unknown", true]);
+  const review = await f.service.reviewOperation(actor, "resource", requestId);
+  await expect(f.service.resolveOperation(actor, "resource", requestId, { revision: review.revision, decision: "abandon" }))
+    .rejects.toMatchObject({ status: 409, code: "knowledge_replacement_required" });
+  expect([f.status(), f.maintenance()]).toEqual(["unknown", true]);
+  originalReadable = true;
+  await expect(f.service.resolveOperation(actor, "resource", requestId, { revision: review.revision, decision: "abandon" }))
+    .resolves.toMatchObject({ status: "abandoned" });
+  expect(f.maintenance()).toBe(false);
+  await expect(f.service.documentWrite(actor, "resource", "replace", {
+    requestId, documentId: "old", file: new File(["bytes"], "new.txt"),
+  })).rejects.toMatchObject({ status: 409, code: "knowledge_operation_finished" });
 });

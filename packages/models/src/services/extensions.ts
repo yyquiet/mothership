@@ -151,7 +151,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
         for await (const { data, event } of events) {
           delivery.throwIfAborted();
           if (event === "error") throw new GatewayError(502, "MODEL_STREAM_FAILED");
-          if (data === "[DONE]") {
+          if (data.trimStart() === "[DONE]") {
             await check();
             delivery.throwIfAborted();
             return;

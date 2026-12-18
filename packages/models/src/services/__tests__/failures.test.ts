@@ -207,3 +207,25 @@ test("a sync failure written between the retest read and save waits for the mode
     expect(row.testResult.ok).toBe(ok);
   }
 });
+
+test("runtime chat completions map GatewayUpstreamError to OpenAI-compatible 502/504 upstream_error", async () => {
+  for (const [upstreamStatus, expectedStatus] of [[502, 502], [504, 504], [503, 502]] as const) {
+    const service = {
+      runtime: {
+        async complete() {
+          throw new GatewayUpstreamError(upstreamStatus, "secret-upstream-detail", upstreamStatus === 504 ? "timeout" : "connection");
+        },
+      },
+    };
+    const response = await createGatewayRoutes({ actor: async () => null } as never, async () => null, service as never)
+      .handle(new Request("http://localhost/api/v1/runtime/models/00000000-0000-4000-8000-000000000001/chat/completions", {
+        method: "POST",
+        headers: { Authorization: "Bearer fixture", "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "alias", messages: [] }),
+      }));
+    expect(response.status).toBe(expectedStatus);
+    const body = await response.json();
+    expect(body).toMatchObject({ error: { code: "upstream_error", type: "upstream_error" } });
+    expect(JSON.stringify(body)).not.toContain("secret-upstream-detail");
+  }
+});

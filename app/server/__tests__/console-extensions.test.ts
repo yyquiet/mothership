@@ -193,7 +193,7 @@ test.skipIf(!url)("Worker 只接受宿主身份，不接收环境密钥或未声
   expect((await identity()).status).toBe(409);
 }, 15000);
 
-test.skipIf(!url)("历史格式 2 不能选用同步服务端包，旧授权可撤销但不能再授予", async () => {
+test.skipIf(!url)("历史格式 2 不能选用同步服务端包，也不视为有效模型扩展", async () => {
   await using fixture = await packageHost();
   const key = "legacy-server", digest = "a".repeat(64);
   const [row] = await fixture.db.insert(installation).values({ key, revision: 1 }).returning();
@@ -206,7 +206,7 @@ test.skipIf(!url)("历史格式 2 不能选用同步服务端包，旧授权可�
   const result = await fixture.host.call(`${base}/${key}/selection`, "PUT", { revision: 1, digest });
   expect(result.status).toBe(422);
   expect(result.error).toMatchObject({ code: "EXTENSION_SDK_WORKER_INCOMPATIBLE" });
-  expect(await modelInstallations(fixture.db, [row.id])).toMatchObject([{ id: row.id, installed: false, active: false }]);
+  expect(await modelInstallations(fixture.db, [row.id])).toEqual([]);
   expect((await fixture.host.call(base)).data.items[0].desired).toBeNull();
 });
 

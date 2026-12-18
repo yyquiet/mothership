@@ -55,6 +55,7 @@ export async function serveLocalRuntime({
         }
         await Bun.sleep(500);
       }
+      if (!await verify()) return denied();
       return dshUpdateError(504, "RELAY_UNREACHABLE");
     }
     if (!release || device?.runtimeApi !== 1 || device.runtimeSigned === false) {

@@ -310,6 +310,18 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       await finish(operation, "abandoned");
       return presentOperation((await repo.operation(operation.id))!);
     }
+    if (input.decision === "abandon" && operation.kind === "replace" && !nativeId && !deletingOriginal && !abandoning &&
+      (marker.deleteTarget === null || marker.deleteTarget === undefined)) {
+      const original = operation.targetId ? await probe(operation.targetId) : null;
+      terminal(original);
+      if (!original?.readable) throw new KnowledgeError(409, "Original document is not safely readable; the replacement cannot be abandoned", "knowledge_replacement_required");
+      const reserved = await store.recordExternalChange(actor, id, input.revision);
+      await repo.updateOperation(operation.id, {
+        marker: { ...marker, resourceRevision: reserved.revision, ...(marker.deleteTarget === undefined ? { deleteTarget: null } : {}) },
+      });
+      await finish(operation, "abandoned");
+      return presentOperation((await repo.operation(operation.id))!);
+    }
     const created = isCreate && nativeId ? await probe(nativeId) : null;
     if (isCreate) {
       if (!nativeId || nativeId === operation.targetId) throw new KnowledgeError(409, "Identify the actual created document; uncertain writes cannot be replayed", "operation_unknown", { reason: "IDENTIFY_CREATED" });
@@ -524,8 +536,8 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
         if (current.status === "rejected") await repo.updateOperation(operation.id, { status: "started", marker: null });
         else {
           if (current.status === "unknown") throw unknown();
+          if (current.status === "abandoned") throw new KnowledgeError(409, "Operation already finished", "knowledge_operation_finished");
           if (current.kind === "delete") {
-            if (current.status === "abandoned") throw new KnowledgeError(409, "Operation already finished", "knowledge_operation_finished");
             return { id: input.documentId!, processing: current.status !== "complete" && current.status !== "resolved" };
           }
           if (current.upstreamId) return documentReceipt(current, (await ensureDocument(state.value.knowledgeBaseId, current.upstreamId)).view);

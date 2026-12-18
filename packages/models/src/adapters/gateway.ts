@@ -212,6 +212,7 @@ export async function safeCompletion(response: Response): Promise<Response> {
   });
   const stream = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream<string, Uint8Array>({
     transform(chunk, controller) {
+      if (!chunk) return;
       // Preserve the second half of a split CRLF already counted as the final CR of a frame.
       if (trailingCR && chunk.startsWith("\n")) {
         controller.enqueue(encoder.encode("\n"));

@@ -38,6 +38,8 @@ export function createGatewayRoutes(identity: PublicationDependencies["identity"
         return status(error.status, { error: error.message, ...(error.code ? { code: error.code } : {}) });
       // Chat completions keep their native body. Management calls never forward provider 401s.
       if (new URL(request.url).pathname.startsWith("/api/v1/runtime/")) {
+        if (error instanceof GatewayUpstreamError)
+          return status(error.status === 504 ? 504 : 502, { error: { code: "upstream_error", type: "upstream_error", message: "上游模型调用失败。" } });
         if (error instanceof GatewayError) return status(error.status, { error: error.message });
         return;
       }

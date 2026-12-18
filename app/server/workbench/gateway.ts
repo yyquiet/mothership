@@ -215,7 +215,10 @@ export function createWorkbench(options: {
     try {
       const response = await sendRelay(target, "/__mothership/restart", "POST", 15_000);
       if (response.status === 409) return busy();
-      if (response.status >= 500 || response.status === 408 || response.status === 499) return restartUnknown();
+      if (response.status >= 500 || response.status === 408 || response.status === 499) {
+        clearDshCookies(target.instanceId);
+        return restartUnknown();
+      }
       if (response.status !== 202) return viewerError(503, "DSH restart rejected. Check the workspace connection.", "WORKBENCH_RESTART_REJECTED");
       // The sandbox id survives a process restart, but the old native Web login may no longer work.
       clearDshCookies(target.instanceId);
@@ -226,6 +229,7 @@ export function createWorkbench(options: {
       } while (Date.now() < deadline);
       return viewerError(504, "已发起重启，DSH 尚未就绪。请稍后重新连接工作台。");
     } catch {
+      clearDshCookies(target.instanceId);
       return restartUnknown();
     } finally {
       restarting.delete(target.instanceId);

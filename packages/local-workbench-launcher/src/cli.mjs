@@ -105,7 +105,7 @@ async function main() {
         continue;
       }
     }
-    lastStatus = status;
+    if (status) lastStatus = status;
     if (status?.revoked || (!status?.stopping && status?.dshState === "failed")) return failure(statusText(status));
     if (status?.dshState === "ready" && status.connected) {
       console.log(text("CONNECTED"));

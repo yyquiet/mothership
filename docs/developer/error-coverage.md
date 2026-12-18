@@ -1,6 +1,6 @@
 # 错误路径与验证清单
 
-新增失败分支时，先读[业务错误码与公开参数](development.md#业务错误码与公开参数)和[界面规范](ui-guidelines.md#failure-display)。下表按产生原因的模块查找测试。各行列出代表性分支，完整路由以运行时登记为准，码表以[各包公开导出](../../app/server/__tests__/error-catalog.ts)为准。测试文件名相对于所属模块的 `__tests__/` 或应用的 `app/server/__tests__/`、`app/web/src/__tests__/`。
+新增失败分支时，先读[业务错误码与公开参数](development.md#business-errors)和[界面规范](ui-guidelines.md#failure-display)。下表按产生原因的模块查找测试。各行列出代表性分支，完整路由以运行时登记为准，码表以[各包公开导出](../../app/server/__tests__/error-catalog.ts)为准。测试文件名相对于所属模块的 `__tests__/` 或应用的 `app/server/__tests__/`、`app/web/src/__tests__/`。
 
 ## 从接口查到使用者
 
