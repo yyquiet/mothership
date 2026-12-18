@@ -2,7 +2,7 @@ import { MessageError, errorMessage, translate, type PublicFailure } from "@moth
 import { ApiError, newRequestId } from "@mothership/api/client";
 import type { ApiSuccess } from "@mothership/api/contracts";
 import type { BrowserApi } from "@mothership/ui";
-import type { KnowledgeDocument, KnowledgeEntry, KnowledgeSource, KnowledgeTextDraft } from "../contracts";
+import type { KnowledgeDocument, KnowledgeEntry, KnowledgeOperation, KnowledgeOperationReview, KnowledgeSource, KnowledgeTextDraft } from "../contracts";
 
 export const knowledgePath = "/api/knowledge";
 export type BasicValues = { name: string; description: string };
@@ -145,4 +145,69 @@ export function canResolveOperation(status: string) {
 export function resolutionPayload(revision: number, decision: "verified" | "abandon", upstreamId: string, originalStamp?: string) {
   return { revision, decision, ...(upstreamId.trim() ? { upstreamId: upstreamId.trim() } : {}),
     ...(originalStamp && { originalStamp }) };
+}
+
+export type ReplacementAbandonMode = "no-replacement" | "delete-replacement";
+
+export type ResolutionFormInput = {
+  operation: Pick<KnowledgeOperation, "kind" | "status" | "upstreamId">;
+  review?: Pick<KnowledgeOperationReview, "revision" | "deleteHistoryUnconfirmed" | "original">;
+  configured: boolean;
+  decision?: "verified" | "abandon";
+  abandonMode?: ReplacementAbandonMode;
+  upstreamId: string;
+  verifiedNative: boolean;
+  confirmCleanup: boolean;
+};
+
+/** Derives recovery modal constraints so replacement abandonment never infers "not created" from an empty ID box. */
+export function resolutionFormState(input: ResolutionFormInput) {
+  const { operation, review, configured, decision, abandonMode, upstreamId, verifiedNative, confirmCleanup } = input;
+  const replacement = operation.kind === "replace";
+  const deletion = operation.kind === "delete";
+  const reviewDeleteHistory = review?.deleteHistoryUnconfirmed === true;
+  const confirmingAbandonment = replacement && operation.status === "abandoning";
+  const confirmingDeletion = reviewDeleteHistory || deletion || confirmingAbandonment || (replacement && operation.status === "deleting");
+  const allowVerify = reviewDeleteHistory || !replacement || operation.status !== "abandoning";
+  const allowAbandon = reviewDeleteHistory || (!deletion && (!replacement || operation.status !== "deleting"));
+  const replacementAbandon = replacement && decision === "abandon" && !confirmingDeletion;
+  const canAbandonWithoutReplacement = replacementAbandon && !operation.upstreamId;
+  const effectiveAbandonMode: ReplacementAbandonMode | undefined = !replacementAbandon
+    ? undefined
+    : operation.upstreamId ? "delete-replacement" : abandonMode;
+  const abandonWithoutReplacement = replacementAbandon && effectiveAbandonMode === "no-replacement";
+  const abandonDeleteReplacement = replacementAbandon && effectiveAbandonMode === "delete-replacement";
+  const effectiveUpstreamId = confirmingDeletion ? operation.upstreamId ?? ""
+    : abandonWithoutReplacement ? "" : upstreamId;
+  const showUpstreamInput = !!decision && !deletion && !reviewDeleteHistory
+    && (!replacementAbandon || abandonDeleteReplacement);
+  const canSubmit = !!review && configured && !!decision && verifiedNative && canResolveOperation(operation.status)
+    && (decision === "verified" ? allowVerify : allowAbandon)
+    && (!replacementAbandon || abandonWithoutReplacement || (abandonDeleteReplacement && !!upstreamId.trim() && confirmCleanup));
+  return {
+    replacement, deletion, reviewDeleteHistory, confirmingAbandonment, confirmingDeletion,
+    allowVerify, allowAbandon, replacementAbandon, canAbandonWithoutReplacement,
+    effectiveAbandonMode, abandonWithoutReplacement, abandonDeleteReplacement,
+    effectiveUpstreamId, showUpstreamInput, canSubmit,
+  };
+}
+
+/** Validates and builds the recovery payload using the exact same rules as the modal submit button. */
+export function buildResolutionRequest(input: ResolutionFormInput) {
+  const state = resolutionFormState(input);
+  const { review, configured, decision, upstreamId, verifiedNative, confirmCleanup } = input;
+  if (!review || !configured || !decision || !verifiedNative || !canResolveOperation(input.operation.status)
+    || (decision === "verified" ? !state.allowVerify : !state.allowAbandon)) {
+    throw new MessageError("knowledge.verifyTheUpstreamResultAndChoose");
+  }
+  if (state.replacementAbandon && !state.effectiveAbandonMode) {
+    throw new MessageError("knowledge.chooseWhetherAReplacementWasCreated");
+  }
+  if (state.abandonDeleteReplacement && (!upstreamId.trim() || !confirmCleanup)) {
+    throw new MessageError("knowledge.enterTheVerifiedNewDocumentId");
+  }
+  if (state.reviewDeleteHistory) {
+    return { revision: review.revision, decision, deleteTasksSettled: true as const };
+  }
+  return resolutionPayload(review.revision, decision, state.effectiveUpstreamId, review.original?.stamp);
 }

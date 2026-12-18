@@ -3,8 +3,8 @@ import { ApiError } from "@mothership/api/client";
 import { describe, expect, test } from "bun:test";
 import type { KnowledgeDocument, KnowledgeEntry, KnowledgeSource } from "../../contracts";
 import type { BrowserApi } from "@mothership/ui";
-import { basicPatch, documentFailure, documentStage, filteredEntries, sourceUnavailableReason, runBatch, settleDocument,
-  isGrantReduction, textUpdate, editableText, canResolveOperation, resolutionPayload, type BatchItem } from "../view";
+import { basicPatch, buildResolutionRequest, documentFailure, documentStage, filteredEntries, sourceUnavailableReason, runBatch, settleDocument,
+  isGrantReduction, textUpdate, editableText, canResolveOperation, resolutionFormState, resolutionPayload, type BatchItem } from "../view";
 
 const source: KnowledgeSource = { id: "native-1", name: "上游名称", description: "上游说明", type: "document", supported: true,
   configuration: { chunkSize: 800, ocrEnabled: true }, documents: { total: 3, ready: 1, processing: 1, failed: 1 } };
@@ -188,4 +188,39 @@ test("continuation submits queued documents before retrying a persistent failure
   const continued = await submit([settleDocument(retry[0], "retry", items[0].value), ...retry.slice(1)]);
   expect(continued[2]).toBe(third[2]);
   expect(calls).toEqual(["a", "b", "c", "a", "b"]);
+});
+
+test("replacement abandonment requires explicit confirmation to omit upstreamId and still guards deletion path", () => {
+  const unknownReplace = { kind: "replace", status: "unknown", upstreamId: undefined };
+  const review = { revision: 5, original: { title: "Old", stamp: "stamp-1" } };
+  const base = { operation: unknownReplace, review, configured: true, decision: "abandon" as const, upstreamId: "", verifiedNative: true, confirmCleanup: false };
+
+  // Never infer "not created" just because the ID box is empty.
+  expect(resolutionFormState(base)).toMatchObject({ canAbandonWithoutReplacement: true, abandonWithoutReplacement: false, abandonDeleteReplacement: false, canSubmit: false });
+  expect(() => buildResolutionRequest(base)).toThrow();
+
+  // Explicit "no-replacement" path allows submitting without upstreamId or delete confirmation, and strips any draft ID.
+  const noReplacement = { ...base, abandonMode: "no-replacement" as const, upstreamId: "stale-draft-id" };
+  expect(resolutionFormState(noReplacement)).toMatchObject({ abandonWithoutReplacement: true, showUpstreamInput: false, canSubmit: true });
+  expect(buildResolutionRequest(noReplacement)).toEqual({ revision: 5, decision: "abandon", originalStamp: "stamp-1" });
+  expect(resolutionFormState({ ...noReplacement, verifiedNative: false }).canSubmit).toBe(false);
+
+  // Explicit "delete-replacement" path requires both a verified ID and permanent deletion confirmation.
+  const deleteReplacement = { ...base, abandonMode: "delete-replacement" as const };
+  expect(resolutionFormState(deleteReplacement)).toMatchObject({ abandonDeleteReplacement: true, showUpstreamInput: true, canSubmit: false });
+  expect(() => buildResolutionRequest(deleteReplacement)).toThrow();
+  expect(resolutionFormState({ ...deleteReplacement, upstreamId: "new-doc" }).canSubmit).toBe(false);
+  expect(() => buildResolutionRequest({ ...deleteReplacement, upstreamId: "new-doc" })).toThrow();
+  expect(resolutionFormState({ ...deleteReplacement, upstreamId: " new-doc ", confirmCleanup: true }).canSubmit).toBe(true);
+  expect(buildResolutionRequest({ ...deleteReplacement, upstreamId: " new-doc ", confirmCleanup: true })).toEqual({
+    revision: 5, decision: "abandon", upstreamId: "new-doc", originalStamp: "stamp-1",
+  });
+
+  // When the server already recorded a replacement ID, the "no-replacement" path is unavailable.
+  const knownReplace = { ...base, operation: { kind: "replace", status: "uploaded", upstreamId: "recorded-new" }, abandonMode: "no-replacement" as const };
+  expect(resolutionFormState(knownReplace)).toMatchObject({ canAbandonWithoutReplacement: false, abandonDeleteReplacement: true, canSubmit: false });
+  expect(() => buildResolutionRequest(knownReplace)).toThrow();
+  expect(buildResolutionRequest({ ...knownReplace, upstreamId: "recorded-new", confirmCleanup: true })).toEqual({
+    revision: 5, decision: "abandon", upstreamId: "recorded-new", originalStamp: "stamp-1",
+  });
 });

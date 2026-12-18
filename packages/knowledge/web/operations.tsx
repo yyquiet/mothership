@@ -1,11 +1,11 @@
-import { MessageError, translate, useT } from "@mothership/ui/i18n";
+import { translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Checkbox, Descriptions, Empty, Form, Input, Modal, Radio, Space, Table, Tag, Typography } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { FailureText, usePermissions, TableDateTime, usePageLeaveRegistration, type BrowserApi } from "@mothership/ui";
 import type { KnowledgeOperation, KnowledgeOperationReview } from "../contracts";
 import type { NativeAction } from "./presentation";
-import { canResolveOperation, knowledgePath, resolutionPayload } from "./view";
+import { buildResolutionRequest, canResolveOperation, knowledgePath, resolutionFormState, type ReplacementAbandonMode } from "./view";
 
 const operationNames: Record<string, string> = { get file() { return translate("knowledge.uploadFiles"); }, get text() { return translate("knowledge.addText"); }, get url() { return translate("knowledge.importWebpage"); }, get retry() { return translate("knowledge.retryProcessing"); },
   get "text-update"() { return translate("knowledge.editText2"); }, get replace() { return translate("knowledge.replaceDocument2"); }, get delete() { return translate("knowledge.deleteDocument"); }, get create() { return translate("knowledge.createFromSettings"); }, get associate() { return translate("knowledge.linkExistingLibrary"); } };
@@ -57,51 +57,52 @@ function ResolveOperationDialog({ api, resourceId, operation: openedOperation, c
   const [review, setReview] = useState<KnowledgeOperationReview>();
   const operation = review?.operation ?? openedOperation;
   const [decision, setDecision] = useState<"verified" | "abandon">();
+  const [abandonMode, setAbandonMode] = useState<ReplacementAbandonMode>();
   const [upstreamId, setUpstreamId] = useState(openedOperation.upstreamId ?? "");
   const [verifiedNative, setVerifiedNative] = useState(false);
   const [confirmCleanup, setConfirmCleanup] = useState(false);
   const path = `${knowledgePath}/${resourceId}/operations/${operation.id}`;
   const loadReview = () => api<KnowledgeOperationReview>(path);
   const reload = useMutation({ mutationFn: async () => {
-    setReview(await loadReview());
+    const next = await loadReview();
+    setReview(next);
+    if (next.operation.upstreamId) setUpstreamId(next.operation.upstreamId);
     setDecision(undefined);
+    setAbandonMode(undefined);
     setVerifiedNative(false);
     setConfirmCleanup(false);
   } });
   const current = useQuery({ queryKey: [knowledgePath, resourceId, "resolution", operation.id], staleTime: 0,
     queryFn: loadReview });
-  useEffect(() => { if (!review && current.data) setReview(current.data); }, [review, current.data]);
-  const replacement = operation.kind === "replace";
-  const deletion = operation.kind === "delete";
-  const reviewDeleteHistory = review?.deleteHistoryUnconfirmed === true;
-  const confirmingAbandonment = replacement && operation.status === "abandoning";
-  const confirmingDeletion = reviewDeleteHistory || deletion || confirmingAbandonment || replacement && operation.status === "deleting";
-  const replacementId = confirmingDeletion ? operation.upstreamId ?? "" : upstreamId;
-  const replacementAbandon = replacement && decision === "abandon" && !confirmingDeletion;
-  const allowVerify = reviewDeleteHistory || !replacement || operation.status !== "abandoning";
-  const allowAbandon = reviewDeleteHistory || !deletion && (!replacement || operation.status !== "deleting");
+  useEffect(() => {
+    if (!review && current.data) {
+      setReview(current.data);
+      if (current.data.operation.upstreamId && !upstreamId) setUpstreamId(current.data.operation.upstreamId);
+    }
+  }, [review, current.data, upstreamId]);
+  const formInput = { operation, review, configured, decision, abandonMode, upstreamId, verifiedNative, confirmCleanup };
+  const {
+    deletion, reviewDeleteHistory, confirmingAbandonment, confirmingDeletion,
+    allowVerify, allowAbandon, replacementAbandon, canAbandonWithoutReplacement,
+    abandonWithoutReplacement, abandonDeleteReplacement, effectiveUpstreamId, showUpstreamInput, canSubmit,
+  } = resolutionFormState(formInput);
   const additive = ["file", "text", "url"].includes(operation.kind);
   const verifyLabel = reviewDeleteHistory ? t("knowledge.keepReplacementDocument")
     : confirmingDeletion && allowVerify ? t("knowledge.verifyNativeDeletion") : t("knowledge.verifiedComplete");
   const abandonLabel = reviewDeleteHistory ? t("knowledge.keepOriginalDocument")
     : confirmingAbandonment ? t("knowledge.verifyNativeDeletion")
-    : operation.kind === "replace" ? t("knowledge.deleteVerifiedReplacementKeepOriginalAnd")
+    : operation.kind === "replace"
+      ? (operation.upstreamId ? t("knowledge.deleteVerifiedReplacementKeepOriginalAnd") : t("knowledge.abandonReplacementKeepOriginalAndStop"))
     : additive ? t("knowledge.stopTrackingAndKeepAnyNew") : t("knowledge.stopTrackingAndKeepCurrentUpstream");
   const save = useMutation({ mutationFn: async () => {
-    if (!review || !configured || !decision || !verifiedNative || (decision === "verified" ? !allowVerify : !allowAbandon))
-      throw new MessageError("knowledge.verifyTheUpstreamResultAndChoose");
-    if (replacementAbandon && (!upstreamId.trim() || !confirmCleanup)) throw new MessageError("knowledge.enterTheVerifiedNewDocumentId");
-    if (reviewDeleteHistory) return api(`${path}/resolve`, "POST", { revision: review.revision, decision, deleteTasksSettled: true });
-    return api(`${path}/resolve`, "POST", resolutionPayload(review.revision, decision, replacementId, review.original?.stamp));
+    return api(`${path}/resolve`, "POST", buildResolutionRequest(formInput));
   }, onSuccess: async () => { await client.invalidateQueries({ queryKey: [knowledgePath] }); onClose(); } });
   usePageLeaveRegistration(true, { dirty: false, pending: save.isPending || reload.isPending });
   const operationError = save.error ?? current.error ?? reload.error;
   const busy = save.isPending || reload.isPending;
   return <Modal open title={t("knowledge.verifyUpstreamResult")} onCancel={onClose} closable={!busy} keyboard={!busy} mask={{ closable: !busy }}
-    okText={replacementAbandon ? t("knowledge.deleteReplacementAndStopTracking") : decision === "abandon" && !confirmingDeletion ? t("knowledge.confirmStopTracking") : t("knowledge.submitVerification")} cancelText={t("common.cancel")} confirmLoading={save.isPending} cancelButtonProps={{ disabled: busy }}
-    okButtonProps={{ disabled: busy || !review || !configured || !verifiedNative || !decision || !canResolveOperation(operation.status)
-      || (decision === "verified" ? !allowVerify : !allowAbandon) || replacementAbandon && (!upstreamId.trim() || !confirmCleanup),
-      danger: replacementAbandon }}
+    okText={abandonDeleteReplacement ? t("knowledge.deleteReplacementAndStopTracking") : decision === "abandon" && !confirmingDeletion ? t("knowledge.confirmStopTracking") : t("knowledge.submitVerification")} cancelText={t("common.cancel")} confirmLoading={save.isPending} cancelButtonProps={{ disabled: busy }}
+    okButtonProps={{ disabled: busy || !canSubmit, danger: abandonDeleteReplacement }}
     onOk={() => save.mutate()}>
     <Space orientation="vertical" size={16} className="ms-full-width">
       <Alert type="warning" showIcon title={t("knowledge.checkWeknoraBeforeSubmittingYourDecision")}
@@ -121,23 +122,37 @@ function ResolveOperationDialog({ api, resourceId, operation: openedOperation, c
         description={t("knowledge.selectionAndIdKeptReloadThe")}
         action={<Button disabled={busy} onClick={() => { save.reset(); reload.mutate(); }}>{t("knowledge.reloadStatus")}</Button>}/>}
       <Form layout="vertical" disabled={busy}>
-        <Form.Item label={t("knowledge.verificationOutcome")} required><Radio.Group value={decision} onChange={event => { setDecision(event.target.value); setVerifiedNative(false); setConfirmCleanup(false); }}>
+        <Form.Item label={t("knowledge.verificationOutcome")} required><Radio.Group value={decision} onChange={event => { setDecision(event.target.value); setAbandonMode(undefined); setVerifiedNative(false); setConfirmCleanup(false); }}>
           <Space orientation="vertical"><Radio value="verified" disabled={!allowVerify}>{verifyLabel}</Radio>
             {!deletion && <Radio value="abandon" disabled={!allowAbandon}>{abandonLabel}</Radio>}</Space>
         </Radio.Group></Form.Item>
-        {decision && !deletion && !reviewDeleteHistory && <Form.Item label={t("knowledge.newDocumentIdIfCreated")} required={replacementAbandon}
-          extra={replacementAbandon ? t("knowledge.verifyTheReplacementIdOwnershipAnd")
-            : t("knowledge.onlyEnterAnIdVerifiedIn")}>
-          <Input value={replacementId} readOnly={confirmingDeletion} onChange={event => { setUpstreamId(event.target.value); setVerifiedNative(false); setConfirmCleanup(false); }} placeholder={t("knowledge.doNotGuessOrUseAn")}/>
+        {canAbandonWithoutReplacement && <Form.Item label={t("knowledge.replacementAbandonModeLabel")} required>
+          <Radio.Group value={abandonMode} onChange={event => { setAbandonMode(event.target.value); setVerifiedNative(false); setConfirmCleanup(false); }}>
+            <Space orientation="vertical">
+              <Radio value="no-replacement">{t("knowledge.replacementNotCreatedKeepOriginal")}</Radio>
+              <Radio value="delete-replacement">{t("knowledge.replacementCreatedDeleteAndKeepOriginal")}</Radio>
+            </Space>
+          </Radio.Group>
         </Form.Item>}
-        {decision === "abandon" && !confirmingDeletion && <Alert type="warning" showIcon title={replacementAbandon ? t("knowledge.deleteVerifiedReplacementAndKeepOriginal") : t("knowledge.stopPlatformTrackingOnlyUpstreamProcessing")}
-          description={replacementAbandon ? t("knowledge.theServerVerifiesOwnershipStatusAnd")
-            : additive ? t("knowledge.allCreatedDocumentsAreRetainedNo")
-              : t("knowledge.keepCurrentUpstreamStateOngoingProcessing")}/>}
+        {showUpstreamInput && <Form.Item label={t("knowledge.newDocumentIdIfCreated")} required={abandonDeleteReplacement}
+          extra={abandonDeleteReplacement ? t("knowledge.verifyTheReplacementIdOwnershipAnd")
+            : t("knowledge.onlyEnterAnIdVerifiedIn")}>
+          <Input value={effectiveUpstreamId} readOnly={confirmingDeletion} onChange={event => { setUpstreamId(event.target.value); setVerifiedNative(false); setConfirmCleanup(false); }} placeholder={t("knowledge.doNotGuessOrUseAn")}/>
+        </Form.Item>}
+        {decision === "abandon" && !confirmingDeletion && (!replacementAbandon || abandonWithoutReplacement || abandonDeleteReplacement) && <Alert type="warning" showIcon
+          title={abandonDeleteReplacement ? t("knowledge.deleteVerifiedReplacementAndKeepOriginal")
+            : abandonWithoutReplacement ? t("knowledge.keepOriginalWithoutDeletingTitle")
+              : t("knowledge.stopPlatformTrackingOnlyUpstreamProcessing")}
+          description={abandonDeleteReplacement ? t("knowledge.theServerVerifiesOwnershipStatusAnd")
+            : abandonWithoutReplacement ? t("knowledge.keepOriginalWithoutDeletingDescription")
+              : additive ? t("knowledge.allCreatedDocumentsAreRetainedNo")
+                : t("knowledge.keepCurrentUpstreamStateOngoingProcessing")}/>}
         <Checkbox checked={verifiedNative} onChange={event => setVerifiedNative(event.target.checked)}>
-          {t(reviewDeleteHistory ? "knowledge.iCheckedBothDeleteTasksInWeKnora" : "knowledge.iVerifiedTheResultInWeknora")}
+          {t(reviewDeleteHistory ? "knowledge.iCheckedBothDeleteTasksInWeKnora"
+            : abandonWithoutReplacement ? "knowledge.iVerifiedNoReplacementCreatedAndOriginalReadable"
+              : "knowledge.iVerifiedTheResultInWeknora")}
         </Checkbox>
-        {replacementAbandon && <Checkbox checked={confirmCleanup} onChange={event => setConfirmCleanup(event.target.checked)}>
+        {abandonDeleteReplacement && <Checkbox checked={confirmCleanup} onChange={event => setConfirmCleanup(event.target.checked)}>
           {t("knowledge.permanentlyDeleteThisVerifiedReplacementAnd")}
         </Checkbox>}
       </Form>

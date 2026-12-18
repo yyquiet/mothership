@@ -538,7 +538,9 @@ test.skipIf(!url)(
     fixture.host = await boot();
     expect(await fixture.host.appearance()).toBeNull();
     expect(await fixture.host.registry()).toEqual([]);
-    expect((await fixture.host.call(base)).text).toContain("归档摘要不符");
+    const tampered = (await fixture.host.call(base)).data.items as { key: string; failure: { code: string } | null }[];
+    expect(tampered.find(item => item.key === manifest.key)?.failure).toEqual({ code: "EXTENSION_ARCHIVE_DIGEST_MISMATCH" });
+    expect(tampered.find(item => item.key === "observer")?.failure).toEqual({ code: "EXTENSION_ARCHIVE_DIGEST_MISMATCH" });
   },
   15000,
 );
