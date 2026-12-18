@@ -1,7 +1,8 @@
-import { and, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
-import { installation, artifact, extensionEvent } from "../../db/schema";
+import { installation, artifact, extensionEvent, scopedConfig } from "../../db/schema";
+import { configuration, type Owner } from "../configuration";
 import type { Candidate, Installation } from "../../contracts";
 import { removeArchive, saveArchive, verifyOrRepairArchive } from "../services/archive";
 import { validateReinstall, validateSelection } from "../services/selection";
@@ -31,7 +32,7 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     const option = options.get(row.id) ?? { id: row.id, key: row.key, installationRevision: row.installationRevision,
       installed: false, active: false, generation: row.generation, everModels: false };
     states.set(row.id, { desired: row.desired, running: row.running, uninstalled: row.uninstalled });
-    const models = !!row.manifest?.requires.includes("models");
+    const models = !!row.manifest?.capabilities?.models;
     if (models) option.everModels = true;
     if (!row.uninstalled && models && row.digest && row.available) {
       if (row.desired !== null) {
@@ -63,8 +64,8 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     for (const option of disabled) {
       const digest = latest.get(option.id);
       option.installed = digest === undefined
-        ? rows.some((row) => row.id === option.id && row.available && !!row.manifest?.requires.includes("models"))
-        : rows.some((row) => row.id === option.id && row.digest === digest && row.available && !!row.manifest?.requires.includes("models"));
+        ? rows.some((row) => row.id === option.id && row.available && !!row.manifest?.capabilities?.models)
+        : rows.some((row) => row.id === option.id && row.digest === digest && row.available && !!row.manifest?.capabilities?.models);
     }
   }
   return [...options.values()].filter((option) => option.everModels).map(({ everModels: _, ...option }) => option);
@@ -74,13 +75,52 @@ export async function modelInstallations(db: DB, ids?: string[]) {
 export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "objectStore" | "safe" | "protocols" | "models">) {
   const all = () => db.select().from(installation).orderBy(installation.key);
   const store = deps?.objectStore ?? null;
+  async function scoped(tx: DB, id: string, owner: Owner) {
+    const [stored] = await tx.select().from(scopedConfig).where(and(eq(scopedConfig.installationId, id),
+      eq(scopedConfig.scope, owner.scope), eq(scopedConfig.ownerId, owner.id)));
+    return stored;
+  }
+
   async function audit(tx: DB, installationId: string, action: string, digest: string | null, actorId?: string) {
     await tx.insert(extensionEvent).values({ installationId, action, digest, actorId });
+  }
+
+  /** 确认时持有安装行锁，和所有配置写入互斥；逐批解密，避免一次加载全部成员密文。 */
+  async function checkConfigurations(tx: DB, secret: string, row: Row, { manifest }: Candidate) {
+    const platform = configuration(secret, row, manifest);
+    if (row.uninstalled) platform.validateRetained();
+    const batchSize = 100;
+    let cursor: string | undefined;
+    for (;;) {
+      const batch = await tx.select().from(scopedConfig).where(and(eq(scopedConfig.installationId, row.id),
+        cursor ? gt(scopedConfig.id, cursor) : undefined)).orderBy(scopedConfig.id).limit(batchSize);
+      for (const stored of batch) {
+        const { scope, ownerId } = stored;
+        if (scope !== "organization" && scope !== "user") throw changed();
+        const config = configuration(secret, row, manifest, { scope, id: ownerId }, stored);
+        if (row.uninstalled) config.validateRetained();
+      }
+      if (batch.length < batchSize) return;
+      cursor = batch[batchSize - 1].id;
+    }
   }
 
   /** Previews and locked confirmations apply the same rules to the prospective selection. */
   async function check(tx: DB, row: Row | undefined, candidate: Candidate, history: Candidate[]) {
     if (row?.cleanupDigests.length) throw pending();
+    if (candidate.manifest.format !== 2) throw new ExtensionError(422, "请按当前契约重新构建扩展");
+    if (deps && row) {
+      // 历史字段不能通过换作用域变成其他账号或组织的公开配置。
+      for (const entry of history) {
+        if (entry.manifest.format !== 2) continue;
+        for (const [name, field] of Object.entries(entry.manifest.config)) {
+          const next = candidate.manifest.config[name];
+          if (next && (field.scope !== next.scope || field.type !== next.type))
+            throw new ExtensionError(409, "配置类型或范围不兼容，请使用新字段", "config." + name, "EXTENSION_CONFIG_INVALID");
+        }
+      }
+      await checkConfigurations(tx, deps.secret, row, candidate);
+    }
     const selected = await tx
       .select({ manifest: artifact.manifest })
       .from(installation)
@@ -95,7 +135,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
     if (row?.uninstalled) {
       if (!deps) throw new ExtensionError(503, "无法检查保留数据");
       const protocols = deps.protocols ? await deps.protocols(row.id, tx) : history.flatMap((item) => item.manifest.resources);
-      validateReinstall(deps.secret, row, candidate.manifest, protocols);
+      validateReinstall(candidate.manifest, protocols);
     }
   }
 
@@ -141,7 +181,8 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         db.select().from(artifact).orderBy(artifact.key, artifact.version, artifact.digest),
         directoryRepository(db).boundResources(),
       ]);
-      return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, desired, running, failure }) => ({
+      return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, desired, running, generation, failure }) => ({
+        generation,
         id,
         key,
         revision,
@@ -152,7 +193,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         running,
         failure,
         bindings: policies.filter((p) => p.policy?.sourceId === id).length,
-        history: history.filter((a) => a.key === key).map(({ manifest, digest, available }) => ({ manifest, digest, available })),
+        history: history.filter((a) => a.key === key).map(({ manifest, digest, available }) => ({ manifest, digest, available: available && manifest.format === 2 })),
       }));
     },
     async preview(candidate: Candidate) {
@@ -301,20 +342,30 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         await syncDirectorySources(tx, active);
       });
     },
-    async configure(row: Row, actorId: string, sealed: string, expectedRevision: number) {
+    async scoped(row: Row, owner: Owner) {
+      return scoped(db, row.id, owner);
+    },
+    async configure(row: Row, actorId: string, sealed: string, expectedRevision: number, owner?: Owner) {
       return db.transaction(async (tx) => {
         const [current] = await tx.select().from(installation).where(eq(installation.id, row.id)).for("update");
-        if (
-          !row.generation ||
-          current.generation !== row.generation ||
-          current.configRevision !== expectedRevision ||
-          row.configRevision !== expectedRevision
-        )
-          throw changed();
-        await tx
-          .update(installation)
-          .set({ sealed, configRevision: expectedRevision + 1 })
-          .where(eq(installation.id, row.id));
+        if (!row.generation || !current?.desired || current.generation !== row.generation) throw changed();
+        // 运行版已校验过补丁。切版前仍可保存，但新密文也必须能被目标版本读取。
+        if (current.desired !== current.running) {
+          const [target] = await tx.select({ manifest: artifact.manifest }).from(artifact).where(eq(artifact.digest, current.desired));
+          if (!deps || !target) throw changed();
+          if (owner) configuration(deps.secret, current, target.manifest, owner, { sealed, revision: expectedRevision + 1 });
+          else configuration(deps.secret, { ...current, sealed }, target.manifest);
+        }
+        if (owner) {
+          const previous = await scoped(tx, row.id, owner);
+          if ((previous?.revision ?? 0) !== expectedRevision) throw changed();
+          const values = { sealed, revision: expectedRevision + 1 };
+          if (previous) await tx.update(scopedConfig).set(values).where(eq(scopedConfig.id, previous.id));
+          else await tx.insert(scopedConfig).values({ ...values, installationId: row.id, ownerId: owner.id, scope: owner.scope });
+        } else {
+          if (current.configRevision !== expectedRevision || row.configRevision !== expectedRevision) throw changed();
+          await tx.update(installation).set({ sealed, configRevision: expectedRevision + 1 }).where(eq(installation.id, row.id));
+        }
         await audit(tx, row.id, "configure", row.running, actorId);
         return expectedRevision + 1;
       });

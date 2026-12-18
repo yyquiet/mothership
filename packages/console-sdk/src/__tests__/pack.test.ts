@@ -1,84 +1,169 @@
 import { expect, test } from "bun:test";
-import { strToU8, zipSync } from "fflate";
-import { maxBytes, pack, unpack } from "../index";
+import { strToU8, unzipSync, zipSync } from "fflate";
+import { defineExtension, maxBytes, mismatch, pack, unpack, z } from "../index";
+import type { Activate, Handlers } from "../server";
+import type { Register, WebHost } from "../web";
 
-const manifest = { format: 1, key: "brand", version: "1.0.0", sdk: "^1", appearance: { name: "ACME" } };
-test("canonical, data-only archives reject other files and incompatible contracts", () => {
+const base = { name: "品牌", key: "brand", version: "1.0.0", host: "^2" };
+const manifest = { ...base, contributes: { appearance: { name: "ACME" } } };
+const page = { ...base, contributes: { pages: [{ key: "settings", title: "Sample" }] } };
+const server = 'throw Error("静态检查不能执行入口"); export function activate(){}';
+const web = "export function register(){}";
+const models = { chat: { name: "问答", purpose: "摘要", type: "chat" as const } };
+const storage = { docs: { purpose: "文档", permissions: ["read" as const] } };
+const ask = defineExtension({ ...base, contributes: { operations: [
+  { key: "ask", method: "POST", input: z.strictObject({ query: z.string().min(1), limit: z.int().min(1).optional() }),
+    output: z.strictObject({ hits: z.array(z.strictObject({ label: z.enum(["a", "b"]).nullable() })).max(2) }) },
+  { key: "progress", method: "POST", stream: true, output: z.strictObject({ step: z.number() }) },
+] } });
+
+const typedExtension = defineExtension({ ...base, contributes: { operations: [
+  ask.contributes.operations[0],
+  { key: "status", method: "GET", input: z.strictObject({}), output: z.strictObject({ ready: z.boolean() }) },
+  { key: "version", method: "GET", output: z.strictObject({ version: z.string() }) },
+  { key: "reset", method: "PUT", output: z.strictObject({}) },
+] } });
+
+// 两端入口都必须保留声明推导的类型，不能为满足宿主宽签名而放弃检查。
+const activate: Activate<typeof typedExtension> = () => ({ handlers: {
+  ask: ({ input }) => ({ hits: input.query ? [{ label: "a" }] : [] }),
+  status: () => ({ ready: true }), version: () => ({ version: "1" }), reset: () => ({}),
+} satisfies Handlers<typeof typedExtension> });
+const register: Register<typeof typedExtension> = ({ api }: WebHost<typeof typedExtension>) => {
+  const status: Promise<{ ready: boolean }> = api.call("status");
+  api.call("version");
+  api.call("reset");
+  // @ts-expect-error GET 即使声明了空对象也不发送请求体
+  api.call("status", {});
+  // @ts-expect-error 结果必须保留声明的字段类型
+  const wrong: Promise<string> = api.call("status");
+  return {};
+};
+
+// 必须由类型检查拒绝，不能到运行时才发现调用错位。
+function typed({ api }: WebHost<typeof ask>) {
+  // @ts-expect-error 未声明的操作
+  api.call("other");
+  // @ts-expect-error 缺少 query
+  api.call("ask", { limit: 1 });
+  // @ts-expect-error 流式操作不能作为普通操作使用
+  api.call("progress");
+  // @ts-expect-error 返回值不是结果列表
+  const handler: Handlers<typeof ask>["ask"] = () => ({ hits: true });
+  return handler;
+}
+
+test("纯声明包确定性、版本限制、旧包拒绝与归档完整性", () => {
   const bytes = pack(manifest);
+  expect(bytes).toEqual(pack(manifest));
   expect(unpack(bytes).manifest.key).toBe("brand");
-  expect(() => pack({ ...manifest, sdk: "^2" })).toThrow("SDK");
-  expect(() => pack({ ...manifest, requires: ["missing"] })).toThrow("missing");
+  expect(() => pack({ ...manifest, host: "^1" })).toThrow("host");
+  expect(() => unpack(zipSync({ "manifest.json": strToU8('{"format":1}') }, { level: 0 }))).toThrow("manifest.json.format");
   expect(() => unpack(zipSync({ "../server.mjs": bytes }))).toThrow();
+  const files = unzipSync(pack(ask, server));
+  for (const file of ["contracts.json", "server.mjs"]) {
+    const partial = { ...files };
+    delete partial[file];
+    expect(() => unpack(zipSync(partial, { level: 0 }))).toThrow(file);
+  }
   bytes[50] ^= 1;
   expect(() => unpack(bytes)).toThrow();
 });
 
-test("旧知识库页签 ZIP 可直接加载，新增的可选字段不改变原始摘要", () => {
-  // 固定旧版打包器的字段顺序和缺省值，不让当前 pack 同时生成输入和预期结果。
-  const slot = { key: "status", title: "观测", requires: [], at: "knowledge.detail.tabs" as const };
-  const web = 'export function register(){return {slots:{status:({knowledgeId})=>knowledgeId}}}';
-  for (const sdk of ["1.0.0", "1.1.0"]) {
-    const legacy = { format: 1, key: "observer", version: "1.0.0", sdk, requires: [slot.at],
-      config: {}, operations: [], pages: [], slots: [slot], resources: [] };
-    const bytes = zipSync({ "manifest.json": strToU8(JSON.stringify(legacy)), "web.mjs": strToU8(web) },
-      { level: 0, mtime: new Date(2000, 0, 1) });
-    expect(unpack(bytes).manifest.slots).toEqual([slot]);
-  }
-});
-
-test("console packages allow 64 MiB including ZIP headers and retain large inline web assets", () => {
+test("完整 ZIP 上限 64 MiB，保留大于 4 MiB 的页面", () => {
   expect(maxBytes).toBe(64 * 1024 * 1024);
-  const page = { ...manifest, pages: [{ key: "settings", title: "Sample" }] };
-  const web = 'export function register(){return "' + "a".repeat(4 * 1024 * 1024) + '"}';
-  expect(unpack(pack(page, undefined, web)).web).toBe(web);
+  const code = 'export function register(){return "' + "a".repeat(4 * 1024 * 1024) + '"}';
+  expect(unpack(pack(page, undefined, code)).web).toBe(code);
   expect(() => unpack(new Uint8Array(maxBytes + 1))).toThrow("64 MiB");
 });
 
-test("single-file bundles must export the correct entrypoints without external runtimes", () => {
-  const page = { ...manifest, pages: [{ key: "settings", title: "Sample" }] };
+test("入口必须独立且导出匹配，不执行入口，重复键拒绝", () => {
   expect(() => pack(page, undefined, "export function mount(){}")).toThrow("register");
-  expect(() => pack(page, undefined, 'import React from "react"; export function register(){return React}')).toThrow("独立模块");
-  expect(() => pack(page, undefined, 'export function register(){ return import("https://example.invalid/x") }')).toThrow("独立模块");
-  expect(() => pack({ ...page, pages: [...page.pages, ...page.pages] }, undefined, "export function register(){}")).toThrow("重复");
+  for (const code of ['import React from "react"; export function register(){return React}',
+    'export function register(){ return import("https://example.invalid/x") }'])
+    expect(() => pack(page, undefined, code)).toThrow("独立模块");
+  const pages = page.contributes.pages;
+  expect(() => pack({ ...page, contributes: { pages: [...pages, ...pages] } }, undefined, web)).toThrow("重复");
+  expect(unpack(pack(ask, server)).manifest.operations[1].stream).toBe(true);
 });
 
-test("模型能力只能通过新版的服务端 POST 操作声明", () => {
-  const input = { ...manifest, requires: ["models"], operations: [{ key: "ask", method: "POST", output: { content: "string" } }] };
-  const server = "export function activate() { return {handlers:{ask: ({models, input}) => models.chat(input)}} }";
-  expect(() => pack({ ...input, sdk: "1.0.0" }, server)).toThrow("SDK");
-  expect(() => pack({ ...manifest, requires: ["models"] })).toThrow("POST");
-  expect(() => pack({ ...input, operations: [{ ...input.operations[0], method: "GET" }] }, server)).toThrow("POST");
+test("普通、流式和服务方法共用严格契约，包括嵌套、空值和上下界", () => {
+  const source = { ...ask, services: { provides: { search: { contract: "brand.search", version: "1.0.0", methods: { find: ask.contributes.operations[0] } } } } };
+  const contracts = unpack(pack(source, server)).contracts;
+  const { input, output } = contracts.operations.ask;
+  expect(contracts.services.search.find).toEqual({ input, output });
+  expect(mismatch(input, { query: "服务" }, "input")).toBeUndefined();
+  expect(mismatch(input, { query: "a", limit: 0 }, "input")).toBe("input.limit");
+  expect(mismatch(input, { query: "" }, "input")).toBe("input.query");
+  expect(mismatch(output, { hits: [{ label: null }, { label: "b" }] }, "output")).toBeUndefined();
+  expect(mismatch(output, { hits: [{ label: "c" }] }, "output")).toBe("output.hits.0.label");
+  expect(mismatch(output, { hits: [{ label: "a", extra: true }] }, "output")).toBe("output.hits.0");
+  expect(mismatch(contracts.operations.progress.output, { step: false }, "chunk")).toBe("chunk.step");
 });
 
-test("流式进度不依赖模型，且不能用于读取或写配置", () => {
-  const op = { key: "progress", stream: true, method: "POST", output: { step: "number" } };
-  const server = "export function activate(){return {handlers:{async *progress(){yield {step:1}}}}}";
-  const build = (method: string) => pack({ ...manifest, operations: [{ ...op, method }] }, server);
-  expect(unpack(build("POST")).manifest.operations[0].stream).toBe(true);
-  for (const method of ["GET", "PUT"]) expect(() => build(method)).toThrow("POST");
+test("可空字段仅在构建时规范化，可选 undefined 与 JSON 省略一致", () => {
+  const output = z.strictObject({ note: z.string().nullable(), flag: z.boolean().optional(), list: z.array(z.number().nullable()) });
+  const bytes = pack({ ...base, contributes: { operations: [{ key: "status", method: "GET", output }] } }, server);
+  const schema = unpack(bytes).contracts.operations.status.output;
+  expect(mismatch(schema, { note: null, flag: undefined, list: [1, null] }, "output")).toBeUndefined();
+  expect(mismatch(schema, { note: "ok", list: [] }, "output")).toBeUndefined();
+  expect(mismatch(schema, { note: undefined, list: [] }, "output")).toBe("output.note");
+  expect(mismatch(schema, { note: 1, list: [] }, "output")).toBe("output.note");
+  expect(mismatch(schema, { note: null, list: [], extra: undefined }, "output")).toBe("output");
+  const files = unzipSync(bytes);
+  const raw = JSON.parse(new TextDecoder().decode(files["contracts.json"]));
+  raw.operations.status.output.properties.note = { type: ["string", "null"] };
+  files["contracts.json"] = strToU8(JSON.stringify(raw));
+  expect(() => unpack(zipSync(files, { level: 0 }))).toThrow("operations.status.output.properties.note");
 });
 
-test("文件存储要求兼容的 SDK 和服务端操作", () => {
-  const input = { ...manifest, requires: ["storage"] };
-  expect(() => pack(input)).toThrow("服务端操作");
-  const operation = { key: "read", method: "GET", output: { value: "string" } };
-  expect(() => pack({ ...input, sdk: "1.0.0", operations: [operation] }, "export function activate(){}")).toThrow("SDK");
+test("操作长度按码点校验，单个补充平面字符和 ASCII 的上下界一致", () => {
+  for (const text of [z.string().max(1), z.string().min(2)]) {
+    const output = z.strictObject({ text });
+    const { contracts } = unpack(pack({ ...base, contributes: { operations: [{ key: "status", method: "GET", output }] } }, server));
+    for (const value of ["a", "\u{20000}", "a\u{20000}"]) {
+      expect(mismatch(contracts.operations.status.output, { text: value }, "output")).toBe(
+        text.safeParse(value).success ? undefined : "output.text");
+    }
+  }
 });
 
-test("定时任务可独立使用受控能力，拒绝多余入口、秒级计划、重名及越界声明", () => {
-  const task = { key: "daily", title: "日报", cron: "0 8 * * 1-5" };
-  const data = { ...manifest, requires: ["schedules", "models", "storage"], schedules: [task] };
-  const server = "export function activate(){return {schedules:{daily(){}}}}";
+test("拒绝不可无损表达的校验、转换、未知依赖、功能环和密钥默认值", () => {
+  for (const bad of [z.object({}), z.string().refine(async () => true), z.string().transform(v => v.length), z.string().trim(), z.coerce.string()]) {
+    const op = { ...ask.contributes.operations[0], input: z.strictObject({ bad }) };
+    expect(() => pack({ ...base, contributes: { operations: [op] } }, server)).toThrow("operations.ask.input.bad");
+  }
+  for (const dep of ["models.missing", "features.one"]) {
+    expect(() => pack({ ...manifest, features: { one: { name: "自身", requires: [dep] } } })).toThrow("features.one");
+  }
+  const token = { type: "secret" as const, title: "密钥", default: "forbidden" };
+  expect(() => pack({ ...manifest, config: { token } })).toThrow("config.token");
+});
+
+test("流式操作和模型限 POST，文件授权校验到空间", () => {
+  expect(() => pack({ ...manifest, capabilities: { models } })).toThrow("POST");
+  expect(() => pack({ ...manifest, capabilities: { storage } })).toThrow("服务端操作");
+  for (const method of ["GET", "PUT"] as const) {
+    const op = { ...ask.contributes.operations[1], method };
+    expect(() => pack({ ...base, contributes: { operations: [op] } }, server)).toThrow("POST");
+  }
+  const op = { ...ask.contributes.operations[0], storage: "missing" };
+  expect(() => pack({ ...base, capabilities: { storage }, contributes: { operations: [op] } }, server)).toThrow("ask.storage");
+});
+
+test("任务可独立申请模型和存储，拒绝缺失声明、秒级计划、重名及越界声明", () => {
+  const task = { key: "daily", title: "日报", cron: "0 8 * * 1-5", storage: "docs" };
+  const data = { ...base, capabilities: { scheduler: { purpose: "日报" }, models, storage }, contributes: { schedules: [task] } };
   expect(unpack(pack(data, server)).manifest.schedules).toEqual([task]);
-  expect(() => pack({ ...data, sdk: "1.0.0" }, server)).toThrow("SDK");
   expect(() => pack(data)).toThrow("入口");
-  expect(() => pack({ ...data, requires: [] }, server)).toThrow("schedules");
-  expect(() => pack({ ...manifest, requires: ["schedules"] }, server)).toThrow("schedules");
-  const missingCapability = zipSync({ "manifest.json": strToU8(JSON.stringify({ ...data, requires: [] })),
-    "server.mjs": strToU8(server) }, { level: 0 });
-  expect(() => unpack(missingCapability)).toThrow("schedules");
+  expect(() => pack({ ...data, capabilities: {} }, server)).toThrow("schedules");
+  expect(() => pack({ ...manifest, capabilities: data.capabilities }, server)).toThrow("schedules");
+  const files = unzipSync(pack(data, server));
+  const raw = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
+  delete raw.capabilities.scheduler;
+  expect(() => unpack(zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 }))).toThrow("schedules");
   for (const schedules of [[task, task], [{ ...task, cron: "* * * * * *" }], [{ ...task, cron: "70 2 * * *" }],
     [{ ...task, timeoutSeconds: 3601 }], Array.from({ length: 11 }, (_, i) => ({ ...task, key: "task" + i }))]) {
-    expect(() => pack({ ...data, schedules }, server)).toThrow();
+    expect(() => pack({ ...data, contributes: { schedules } }, server)).toThrow();
   }
 });

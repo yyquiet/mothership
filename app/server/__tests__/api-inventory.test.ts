@@ -1,5 +1,6 @@
 import { createScheduler } from "@mothership/scheduler";
 import { createConsoleExtensions } from "@mothership/console-extensions";
+import { extensionErrorCodes } from "@mothership/console-extensions/contracts";
 import { createExtensionResourcesModule } from "@mothership/extension-resources";
 import { checkErrorCodes } from "@mothership/api/contracts";
 import { updateErrorCodes } from "../workbench/cloud-update";
@@ -142,7 +143,7 @@ test.each(["/users", "/api/Bad_Name", "/api/runtime/manifest", "/api/local-workb
 
 test("public error codes have one owner, including after wire normalization", () => {
   expect(() => checkErrorCodes({ identityErrorCodes, knowledgeErrorCodes, pluginErrorCodes,
-    workspaceErrorCodes, workbenchErrorCodes, updateErrorCodes })).not.toThrow();
+    workspaceErrorCodes, workbenchErrorCodes, updateErrorCodes, extensionErrorCodes })).not.toThrow();
   expect(() => checkErrorCodes({ one: ["invalid-tag"], two: ["INVALID_TAG"] })).toThrow("INVALID_TAG");
   expect(() => checkErrorCodes({ other: ["not_found"] })).toThrow("NOT_FOUND");
   expect(() => checkErrorCodes({ other: ["bad code"] })).toThrow("bad code");

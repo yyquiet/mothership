@@ -1,8 +1,16 @@
 import { test, expect } from "bun:test";
 import { compareRestart, intent, navigationChanges, restartTicket } from "../management";
-import type { Installation, Summary } from "../../contracts";
+import { extensionText, type Installation, type Summary } from "../../contracts";
 import { pack, unpack } from "@mothership/console-sdk";
 
+test("同名词条按扩展版本隔离，当前语言缺译时回退中文和声明", () => {
+  const a = { "en-US": { title: "A" }, "zh-CN": { title: "甲" } };
+  const b = { "zh-CN": { title: "乙" } };
+  expect(extensionText(a, "en-US", "title", "菜单")).toBe("A");
+  expect(extensionText(b, "en-US", "title", "菜单")).toBe("乙");
+  expect(extensionText(a, "zh-CN", "title", "菜单")).toBe("甲");
+  expect(extensionText(b, "zh-CN", "missing", "菜单")).toBe("菜单");
+});
 const row: Installation = {
   id: "id",
   key: "demo",
@@ -20,7 +28,7 @@ const data: Summary = {
   items: [row],
   storage: true,
   safe: false,
-  sdkVersion: "1.1.0",
+  contractVersion: "2.0.0",
   builtins: [],
   hasDirectory: false,
   restart: { pending: false, mode: "automatic", snapshot: "1", bootId: "old" },
@@ -42,7 +50,7 @@ test("show explicit group moves, removed entries, fallback and top-level placeme
   const manifest = (group?: string | null) =>
     unpack(
       pack(
-        { format: 1, key: "test", version: "1.0.0", sdk: "^1", pages: [{ key: "p", title: "成本", group }] },
+        { name: "测试", key: "test", version: "1.0.0", host: "^2", contributes: { pages: [{ key: "p", title: "成本", group }] } },
         undefined,
         "export function register(){}",
       ),
@@ -53,11 +61,11 @@ test("show explicit group moves, removed entries, fallback and top-level placeme
 });
 
 test("安装预览区分工作区和三个挂载点的同名入口", () => {
-  const { manifest } = unpack(pack({ format: 1, key: "demo", sdk: "^1", version: "1.0.0",
+  const { manifest } = unpack(pack({ name: "导航", key: "demo", host: "^2", version: "1.0.0", contributes: {
     pages: [{ key: "help", title: "帮助", area: "work", access: "authenticated" }],
     slots: [{ key: "help", title: "帮助", at: "header.actions" }, { key: "profile", title: "帮助", at: "account.menu" },
       { key: "guide", title: "帮助", at: "knowledge.detail.tabs", access: "authenticated" }],
-  }, undefined, "export function register(){}"));
+  } }, undefined, "export function register(){}"));
   expect(navigationChanges(undefined, manifest)).toEqual([
     "新增　工作区 / 帮助", "新增　顶栏 / 帮助", "新增　账号菜单 / 帮助", "新增　知识库详情 / 帮助",
   ]);

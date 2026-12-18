@@ -86,7 +86,7 @@ HTTP 通配规则只在读取配置时匹配。不要用它匹配请求的 Host�
 - 内置业务在 [business-plugins.ts](../../app/server/business-plugins.ts) 中调用 `host.install(name, requires, create, configure)`。按构造顺序列出必需依赖，create 同步返回业务接口，configure 中用 life.mount、life.every、life.close 登记路由、任务和清理。不要在 main.ts 追加业务计时器。异步初始化前先登记清理。新增路由同步更新 API 清单测试。
 - 反向权限和引用检查用请求时回调，调用者已开启发布事务时传递同一连接。必需处理器缺失时拒绝操作，不能把未知影响当成无影响。
 - 页面从功能包的 web 入口导出。在 [business-pages.tsx](../../app/web/src/business-pages.tsx) 登记渲染，在 [business-navigation.ts](../../app/web/src/business-navigation.ts) 登记路径、描述、图标、分组和入口权限。控制台壳负责身份、范围、深链、切换保护及缓存。企业包用目录和统一动态路由，不逐包写页面分支。新增内置业务要同步内置清单的中文说明和部署条件。修改 SDK 导航时验证缺省分组、显式 null、跨包同名分组、旧地址与可见权限。版本化资源由资源包按类型校验归属，单独提供业务页面的插件自行处理数据与授权。
-- 需要新扩展点时，先写一个最小消费样例和拒绝用例。更新 SDK 清单和类型，在业务所属包增加受控接口，然后在宿主接入。同步更新版本、专题、指南、示例与 Skill。破坏性调整提升 SDK 主版本，列出需迁移的字段、接口和旧包停用表现。
+- 需要新扩展点时，先写一个最小消费样例和拒绝用例。更新主仓扩展声明和类型，在业务所属包增加受控接口，然后在宿主接入。同步更新版本、专题、指南、示例与 Skill。破坏性调整提升 SDK 主版本，列出需迁移的字段、接口和旧包停用表现。
 - 设置专用的 `MOTHERSHIP_TEST_DATABASE_URL` 后运行以下用例。另跑 `bun run typecheck`、`bun run --cwd app build:web` 和受影响的浏览器检查。
 
 ```sh

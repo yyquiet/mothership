@@ -1,5 +1,5 @@
 import { can } from "@mothership/authorization";
-import { sdkVersion } from "@mothership/console-sdk";
+import { contractVersion } from "@mothership/console-sdk";
 import type { Actor } from "@mothership/identity";
 import { z } from "zod";
 import type { Summary } from "../../contracts";
@@ -25,9 +25,10 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
       throw new ExtensionError(409, "无法核实关联资源和 Agent 引用，暂不能执行此操作");
   }
   async function summary(actor: Actor): Promise<Summary> {
-    const items = await repo.list();
+    const items: Summary["items"] = await repo.list();
     // Keep the recovery UI available if a dependent module cannot supply impact information.
     for (const item of items) {
+      item.canConfigure = !!item.generation && !!item.desired && can(actor, "extension.read") && can(actor, "extension.configure");
       if (deps.impact && item.history.some((h) => h.manifest.resources.length)) {
         item.impact = await deps.impact(actor, item.id).catch(() => unknownImpact);
       }
@@ -49,7 +50,7 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
     const snapshot = new Bun.CryptoHasher("sha256").update(JSON.stringify(state)).digest("hex");
     return {
       items,
-      sdkVersion,
+      contractVersion,
       storage: !!deps.objectStore,
       safe: !!deps.safe,
       builtins: deps.builtins?.() ?? [],

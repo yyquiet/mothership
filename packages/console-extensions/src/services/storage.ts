@@ -1,4 +1,5 @@
 import type { ExtensionStorage } from "@mothership/console-sdk/server";
+import type { Manifest } from "@mothership/console-sdk";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import { ExtensionError } from "../types";
 
@@ -14,12 +15,24 @@ function relativePath(path: string) {
 }
 
 /** 扩展无法指定桶、安装 ID 或版本。所有操作共用本次调用的取消信号。 */
-export function extensionStorage(store: ObjectStore | null, id: string, signal: AbortSignal, writable: boolean): ExtensionStorage {
+export function storageFor(store: ObjectStore | null, id: string, signal: AbortSignal, writable: boolean, manifest: Manifest, space?: string) {
+  if (!space) return;
+  const declaration = manifest.capabilities?.storage?.[space];
+  if (!declaration) throw new ExtensionError(403, "未声明文件空间");
+  return extensionStorage(store, id, signal, writable, space, declaration.permissions);
+}
+
+export function extensionStorage(store: ObjectStore | null, id: string, signal: AbortSignal, writable: boolean,
+  space = "default", permissions: ("read" | "write" | "delete")[] = ["read", "write", "delete"]): ExtensionStorage {
   if (!store) throw new ExtensionError(503, "未配置对象存储");
-  const root = `console-extension-data/${id}/`;
-  function key(path: string, write = false) {
+  // 默认空间保留存量路径；命名空间单独分区，默认空间的遍历不能读到它们。
+  const root = space === "default" ? `console-extension-data/${id}/` : `console-extension-spaces/${id}/${space}/`;
+  function check(action: "read" | "write" | "delete") {
     signal.throwIfAborted();
-    if (write && !writable) throw new ExtensionError(403, "GET 操作不能修改扩展文件");
+    if (!permissions.includes(action) || (action !== "read" && !writable)) throw new ExtensionError(403, "无文件操作权限");
+  }
+  function key(path: string, action: "read" | "write" | "delete" = "read") {
+    check(action);
     const value = root + relativePath(path);
     if (Buffer.byteLength(value) > 1024) throw invalid();
     return value;
@@ -50,7 +63,7 @@ export function extensionStorage(store: ObjectStore | null, id: string, signal: 
       catch { throw new ExtensionError(422, "文件不是 UTF-8 文本，请使用 readBytes"); }
     },
     async write(path, data) {
-      const name = key(path, true);
+      const name = key(path, "write");
       const text = typeof data === "string";
       if (!text && !(data instanceof Uint8Array)) throw new ExtensionError(422, "文件内容应为字符串或字节数组");
       const size = text ? Buffer.byteLength(data) : data.byteLength;
@@ -62,7 +75,7 @@ export function extensionStorage(store: ObjectStore | null, id: string, signal: 
       return await store.head(key(path), signal) !== null;
     },
     async list(directory = "") {
-      signal.throwIfAborted();
+      check("read");
       if (typeof directory !== "string") throw invalid();
       const prefix = directory === "" ? root : key(directory.replace(/\/$/, "")) + "/";
       const paths: string[] = [];
@@ -73,7 +86,7 @@ export function extensionStorage(store: ObjectStore | null, id: string, signal: 
       return paths;
     },
     async delete(path) {
-      await store.delete(key(path, true), signal);
+      await store.delete(key(path, "delete"), signal);
     },
   };
 }

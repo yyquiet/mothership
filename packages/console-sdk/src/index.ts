@@ -1,2 +1,6 @@
-export { sdkVersion, points, validateGroupSet, type Manifest } from "./manifest";
+export { z } from "zod";
+export { contractVersion, validateGroupSet, type Manifest } from "./manifest";
+export { defineExtension, type Contracts, type Extension } from "./declaration";
+export { accepts, type ConfigField, type ConfigScope } from "./definitions";
+export { mismatch, ContractError, type WireSchema } from "./schema";
 export { maxBytes, pack, unpack } from "./archive";

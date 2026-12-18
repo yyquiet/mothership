@@ -16,7 +16,9 @@
     "app/**/*.tsx",
     "packages/*/src/**/*.ts",
     "packages/*/web/**/*.tsx",
-    "deploy/*.ts"
+    "deploy/*.ts",
+    "examples/console-extensions/**/*.ts",
+    "examples/console-extensions/**/*.tsx"
   ],
   "exclude": [
     "packages/opensandbox-cluster",

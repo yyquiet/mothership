@@ -1,4 +1,4 @@
-import { boolean, integer, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
+import { boolean, foreignKey, integer, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 import type { Manifest } from "@mothership/console-sdk";
 
 /** Installation identity survives package upgrades and deactivation. */
@@ -17,6 +17,18 @@ export const installation = pgTable("console_extension", {
   sealed: text(),
 });
 
+/** 组织及个人的密文与修订按归属独立保存，不随每次读取安装记录加载。 */
+export const scopedConfig = pgTable("console_extension_config", {
+  id: uuid().defaultRandom().primaryKey(),
+  installationId: uuid("installation_id").notNull(),
+  scope: text().notNull(),
+  ownerId: text("owner_id").notNull(),
+  revision: integer().notNull(),
+  sealed: text().notNull(),
+}, table => [
+  unique().on(table.installationId, table.scope, table.ownerId),
+  foreignKey({ name: "extension_config_installation_fk", columns: [table.installationId], foreignColumns: [installation.id] }),
+]);
 /** Only confirmed immutable artifacts enter the rollback history. */
 export const artifact = pgTable(
   "console_extension_artifact",

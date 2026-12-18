@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createConsoleExtensions, modelInstallations } from "@mothership/console-extensions";
 import { createModelsModule } from "@mothership/models";
 import { gatewayModel } from "../../../packages/models/db/schema";
-import { pack } from "@mothership/console-sdk";
+import { pack, z, defineExtension } from "@mothership/console-sdk";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import type { Permissions } from "@mothership/authorization";
 import { createApp } from "../app";
@@ -18,7 +18,7 @@ const base = "/api/console-extensions";
 const examples = new URL("../../../examples/console-extensions/", import.meta.url);
 async function example(folder: string, version = "1.0.0", override?: string) {
   const file = (name: string) => Bun.file(new URL(folder + "/" + name, examples));
-  const manifest = await file("manifest.json").json();
+  const manifest = (await import(new URL(folder + "/extension.ts", examples).href)).default;
   return pack(
     { ...manifest, version },
     override ?? (await file("server.mjs").text()),
@@ -47,88 +47,247 @@ function archiveStore(objects: Map<string, Uint8Array>): ObjectStore {
   };
 }
 
+async function packageHost() {
+  const { client } = openDatabase(url!);
+
+  const isolated = await temporaryDatabase(url!, client).catch(async error => {
+    await client.end();
+    throw error;
+  });
+  async function disposeDatabase() {
+    try { await isolated[Symbol.asyncDispose](); } finally { await client.end(); }
+  }
+  const objects = new Map<string, Uint8Array>();
+  const objectStore = archiveStore(objects);
+  const permissions: Permissions = {
+    "extension.read": "all",
+    "extension.manage": "all",
+    "extension.configure": "all",
+    "knowledge.read": "all",
+  };
+  const session = { loggedIn: true, account: "owner", teamAdmin: true };
+  const team = crypto.randomUUID();
+  const identity = {
+    actor: async () =>
+      session.loggedIn ? { userId: session.account, name: "Admin", email: "user@example.test", platformAdmin: false, permissions } : null,
+    membership: async (organizationId: string) => organizationId === team && session.account === "owner" ? {
+      organizationId, id: "member", generation: "one", permissions: session.teamAdmin ? { "organizationExtension.manage": "organization" as const } : {} as Permissions,
+    } : null,
+  };
+  const deps = { db: isolated.db, secret: crypto.randomUUID(), identity, origin, objectStore };
+  async function boot(safe = false) {
+    const ext = createConsoleExtensions({ ...deps, safe });
+    try { await ext.start(); } catch (error) {
+      await ext.close();
+      throw error;
+    }
+    const app = createApp(ext.plugin);
+    const call = async (path: string, method = "GET", input?: unknown, headers: Record<string, string> = {}) => {
+      const raw = input instanceof FormData;
+      const response = await app.handle(
+        new Request(origin + path, {
+          method,
+          headers: { origin, ...(raw ? {} : { "content-type": "application/json" }), ...headers },
+          body: raw ? input : JSON.stringify(input),
+        }),
+      );
+      const text = await response.text();
+      const json = response.headers.get("content-type")?.includes("json") ? JSON.parse(text) : {};
+      return { text, status: response.status, data: json.data, error: json.error };
+    };
+    return { ...ext, call };
+  }
+  // 初始化未成功时，调用方还没有拿到可释放的夹具。
+  let host = await boot().catch(async error => {
+    await disposeDatabase();
+    throw error;
+  });
+
+  async function upload(bytes: Uint8Array, revision = 0, confirm = true) {
+    const form = new FormData();
+    form.set("file", new File([Buffer.from(bytes)], "extension.zip"));
+    const preview = await host.call(base + "/packages", "POST", form);
+    if (!confirm || preview.status !== 200) return preview;
+    form.set("digest", preview.data.digest);
+    form.set("revision", String(revision));
+    return host.call(base + "/packages", "POST", form);
+  }
+  const catalog = () => host.call(base + "/catalog");
+  return { objects, permissions, session, team, identity, boot, upload, catalog,
+    get host() { return host; }, set host(next) { host = next; },
+    async [Symbol.asyncDispose]() {
+      try { await host.close(); } finally { await disposeDatabase(); }
+    },
+  };
+}
+
+test.skipIf(!url)("组织和个人配置在预检、确认和等待切版时均须兼容目标版本", async () => {
+  await using fixture = await packageHost();
+  const build = (version: string, max: number) => pack({
+    key: "limits", name: "限额", version, host: "^2",
+    config: {
+      personal: { title: "个人", type: "number", scope: "user", max },
+      shared: { title: "组织", type: "number", scope: "organization", max },
+      limit: { title: "平台", type: "number", max },
+    },
+    contributes: { pages: [{ key: "home", title: "限额", access: "authenticated" }],
+      operations: [{ key: "raise", method: "PUT", output: z.strictObject({}) }] },
+  }, `export function activate() { return { handlers: {
+    async raise({config}) { await config.update(0, {limit:10}); return {}; }
+  } } }`, "export function register(){}");
+  await fixture.upload(build("1.0.0", 10));
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  const [item] = (await fixture.catalog()).data;
+  const url = `/api/v1/extensions/${item.id}`;
+  const headers = { "X-Mothership-Generation": item.generation };
+  const candidate = build("2.0.0", 5);
+  const preview = () => fixture.upload(candidate, 1, false);
+  const team = "organization?organizationId=" + fixture.team;
+  const save = (scope: string, revision: number, value: number) => fixture.host.call(url + "/configurations/" + scope, "PUT",
+    { revision, values: scope === team ? { shared: value } : { personal: value } }, headers);
+  const before = await preview();
+  expect(before.status).toBe(200);
+  expect((await save(team, 0, 10)).status).toBe(200);
+  expect((await preview()).status).toBe(409);
+  // 跳过第二次预检，用旧预览的摘要确认，不能绕过安装锁内的检查。
+  const form = new FormData();
+  form.set("file", new File([Buffer.from(candidate)], "limits.zip"));
+  form.set("digest", before.data.digest);
+  form.set("revision", "1");
+  expect((await fixture.host.call(base + "/packages", "POST", form)).status).toBe(409);
+  expect((await save(team, 1, 5)).status).toBe(200);
+  fixture.session.account = "another";
+  expect((await save("user", 0, 10)).status).toBe(200);
+  fixture.session.account = "owner";
+  expect((await preview()).status).toBe(409);
+  fixture.session.account = "another";
+  expect((await save("user", 1, 4)).status).toBe(200);
+  fixture.session.account = "owner";
+  expect((await fixture.upload(candidate, 1)).status).toBe(200);
+  expect((await save(team, 2, 10)).status).toBe(409);
+  expect((await save("user", 0, 10)).status).toBe(409);
+  expect((await fixture.host.call(url + "/operations/raise", "PUT", {}, headers)).status).toBe(409);
+  expect((await save(team, 2, 3)).data.revision).toBe(3);
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  const [active] = (await fixture.catalog()).data;
+  expect(active.digest).toBe(before.data.digest);
+  const saved = await fixture.host.call(url + "/configurations/" + team, "GET", undefined, { "X-Mothership-Generation": active.generation });
+  expect(saved.data.values).toEqual({ shared: 3 });
+}, 15000);
+
+test.skipIf(!url)("配置隔离、修订、密钥脱敏、混合生效和非法输出", async () => {
+  await using fixture = await packageHost();
+  const { session, team, permissions, boot, upload, catalog } = fixture;
+  const scoped = pack(defineExtension({ key: "scoped", name: "配置", version: "1.0.0", host: "^2",
+    config: {
+      region: { title: "区域", type: "select", options: ["a", "b"], default: "a", apply: "restart" },
+      token: { title: "密钥", type: "secret", required: true },
+      size: { title: "大小", type: "number", min: 1 },
+      flags: { title: "选项", type: "multiSelect", options: ["x", "y"] },
+      defaults: { title: "默认", type: "multiSelect", options: ["x", "y"], default: ["y"] },
+      data: { title: "选项", type: "json" },
+      nickname: { title: "姓名", type: "string", scope: "user" },
+      shared: { title: "共享", type: "boolean", scope: "organization" },
+    }, contributes: { pages: [{ key: "home", title: "配置", access: "authenticated" }], operations: [
+      { key: "read", method: "GET", output: z.strictObject({ region: z.string(), size: z.number() }) },
+      { key: "invalid", method: "GET", output: z.strictObject({ answer: z.string() }) },
+      { key: "change", method: "PUT", output: z.strictObject({}) },
+    ] },
+  }), `export function activate(){return {handlers:{
+    read({config}){const {region,size}=config.read().values;return {region,size}}, invalid(){return {answer:1}},
+    async change({config}) {
+      const {values, revision} = config.read();
+      values.flags.push("x"); values.defaults.push("x"); values.data.nested.value = 0;
+      await config.update(revision, {size: 4, region: "b"}); return {};
+    }
+  }}}`, "export function register(){}");
+  const preview = await upload(scoped, 0, false);
+  expect(preview.data.contracts.operations.read.output.required).toContain("region");
+  expect((await fixture.host.call(base)).data.items).toEqual([]);
+  const scopedId = (await upload(scoped)).data.id;
+  await fixture.host.close();
+  fixture.host = await boot();
+  const configBase = "/api/v1/extensions/" + scopedId;
+  const generation = async () => ({ "X-Mothership-Generation": (await catalog()).data[0].generation });
+  const first = await generation();
+  const form = (scope: string, values?: object, revision = 0) => fixture.host.call(configBase + "/configurations/" + scope,
+    values ? "PUT" : "GET", values ? { revision, values } : undefined, first);
+  const teamScope = "organization?organizationId=" + team;
+  expect((await form(teamScope, { shared: true })).status).toBe(200);
+  expect((await form("organization?organizationId=" + crypto.randomUUID())).status).toBe(403);
+  session.teamAdmin = false;
+  expect((await form(teamScope)).status).toBe(403);
+  expect((await form("user", { nickname: "私有" })).status).toBe(200);
+  expect((await form("user?userId=another")).status).toBe(422);
+  expect((await form("user", { shared: true }, 1)).status).toBe(422);
+  session.account = "another";
+  expect((await form("user")).data).toMatchObject({ revision: 0, values: {} });
+  expect((await form("user", { nickname: "其他" })).status).toBe(200);
+  session.account = "owner";
+  expect((await form("user")).data.values).toEqual({ nickname: "私有" });
+  delete permissions["extension.configure"];
+  expect((await form("platform")).status).toBe(403);
+  permissions["extension.configure"] = "all";
+  for (const bad of [{ size: 0 }, { data: [{ token: "opaque" }] }, { flags: ["x", "x"] }, { region: "c" }]) {
+    const invalid = await form("platform", { token: "opaque", ...bad });
+    expect(invalid.error.code).toBe("EXTENSION_CONFIG_INVALID");
+    expect(invalid.text).not.toContain("opaque");
+  }
+  expect((await form("platform", { size: 1 })).status).toBe(422);
+  expect((await form("platform", { size: 2, region: "b", token: "opaque", flags: ["x"], data: { nested: { value: 1 } } })).status).toBe(200);
+  expect((await form("platform", { size: 3 })).status).toBe(409);
+  expect((await fixture.host.call(configBase + "/operations/change", "PUT", {}, first)).status).toBe(200);
+  const saved = await form("platform");
+  expect(saved.data.values).toEqual({ size: 4, region: "b", flags: ["x"], defaults: ["y"], data: { nested: { value: 1 } } });
+  expect(saved.data.pending).toEqual(["region"]);
+  expect(saved.text).not.toContain("opaque");
+  expect((await fixture.host.call(configBase + "/operations/invalid", "GET", undefined, first)).error).toMatchObject({
+    code: "EXTENSION_CONTRACT_INVALID", details: { location: "output.answer" },
+  });
+  expect((await fixture.host.call(configBase + "/operations/read", "GET", undefined, first)).data).toEqual({ region: "a", size: 4 });
+  await fixture.host.close();
+  fixture.host = await boot();
+  expect((await form("user")).status).toBe(409);
+  expect((await fixture.host.call(configBase + "/operations/read", "GET", undefined, await generation())).data).toEqual({ region: "b", size: 4 });
+}, 15000);
+
 test.skipIf(!url)(
   "offline package review, restart, scoped APIs, rollback, safe boot and generation revocation",
   async () => {
-    const { client } = openDatabase(url!);
-    await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
-    await using isolated = await temporaryDatabase(url!, client);
-    const objects = new Map<string, Uint8Array>();
-    const objectStore = archiveStore(objects);
-    const permissions: Permissions = {
-      "extension.read": "all",
-      "extension.manage": "all",
-      "extension.configure": "all",
-      "knowledge.read": "all",
-    };
-    let loggedIn = true;
-    const identity = {
-      actor: async () =>
-        loggedIn ? { userId: "owner", name: "Admin", email: "user@example.test", platformAdmin: false, permissions } : null,
-      membership: async () => null,
-    };
-    const deps = { db: isolated.db, secret: crypto.randomUUID(), identity, origin, objectStore };
-    async function boot(safe = false) {
-      const ext = createConsoleExtensions({ ...deps, safe });
-      await ext.start();
-      const app = createApp(ext.plugin);
-      const call = async (path: string, method = "GET", input?: unknown, headers: Record<string, string> = {}) => {
-        const raw = input instanceof FormData;
-        const response = await app.handle(
-          new Request(origin + path, {
-            method,
-            headers: { origin, ...(raw ? {} : { "content-type": "application/json" }), ...headers },
-            body: raw ? input : JSON.stringify(input),
-          }),
-        );
-        const text = await response.text();
-        const json = response.headers.get("content-type")?.includes("json") ? JSON.parse(text) : {};
-        return { text, status: response.status, data: json.data, error: json.error };
-      };
-      return { ...ext, call };
-    }
-    let host = await boot();
-    await using finish = { [Symbol.asyncDispose]: () => host.close() };
-    async function upload(bytes: Uint8Array, revision = 0, confirm = true) {
-      const form = new FormData();
-      form.set("file", new File([Buffer.from(bytes)], "extension.zip"));
-      const preview = await host.call(base + "/packages", "POST", form);
-      if (!confirm || preview.status !== 200) return preview;
-      form.set("digest", preview.data.digest);
-      form.set("revision", String(revision));
-      return host.call(base + "/packages", "POST", form);
-    }
-    const catalog = () => host.call(base + "/catalog");
+    await using fixture = await packageHost();
+    const { session, objects, permissions, boot, upload, catalog } = fixture;
     const original = await example("langfuse");
-    loggedIn = false;
+    session.loggedIn = false;
     expect((await catalog()).status).toBe(401);
-    expect((await host.call(base + "/appearance")).data).toBeNull();
-    loggedIn = true;
+    expect((await fixture.host.call(base + "/appearance")).data).toBeNull();
+    session.loggedIn = true;
     delete permissions["extension.manage"];
     expect((await upload(original)).status).toBe(403);
-    expect((await host.call(base)).status).toBe(403);
+    expect((await fixture.host.call(base)).status).toBe(403);
     permissions["extension.manage"] = "all";
     expect((await upload(original, 0, false)).status).toBe(200);
     expect(objects.size).toBe(0);
     expect((await upload(original)).data.revision).toBe(1);
     expect((await upload(original)).data.revision).toBe(1);
     expect((await upload(await example("enterprise"))).status).toBe(200);
-    const conflict = pack({ format: 1, key: "another-brand", sdk: "^1", version: "1.0.0", appearance: { name: "Other" } });
+    const conflict = pack({ name: "品牌", key: "another-brand", host: "^2", version: "1.0.0", contributes: { appearance: { name: "Other" } } });
     expect((await upload(conflict)).status).toBe(409);
     expect((await catalog()).data).toEqual([]);
-    await host.close();
-    host = await boot();
+    await fixture.host.close();
+    fixture.host = await boot();
     const [item] = (await catalog()).data;
     expect(item.key).toBe("acme-langfuse");
     expect(item.slots).toHaveLength(1);
-    expect((await host.call(base + "/appearance")).data.name).toBe("青屿协作");
-    const [type] = await host.registry();
+    expect((await fixture.host.call(base + "/appearance")).data.name).toBe("青屿协作");
+    const [type] = await fixture.host.registry();
     expect(
       await type.run({ definition: { template: "v1 {period}" }, input: { period: "2026" }, signal: new AbortController().signal }),
     ).toBe("v1 2026");
     const prefix = "/api/v1/extensions/" + item.id;
     const asset = prefix + "/assets/" + item.digest;
-    expect((await host.call(asset)).text).toContain("function register");
+    expect((await fixture.host.call(asset)).text).toContain("function register");
     delete permissions["knowledge.read"];
     const [settingsOnly] = (await catalog()).data as CatalogItem[];
     expect(settingsOnly.slots).toEqual([]);
@@ -136,115 +295,116 @@ test.skipIf(!url)(
     permissions["knowledge.read"] = "all";
     const headers = { "X-Mothership-Generation": item.generation };
     const write = (h = headers) =>
-      host.call(prefix + "/operations/settings", "PUT", { project: "demo", secretKey: "opaque", revision: 0 }, h);
+      fixture.host.call(prefix + "/operations/settings", "PUT", { project: "demo", secretKey: "opaque", revision: 0 }, h);
     const read = (generation: string) =>
-      host.call(prefix + "/operations/status", "GET", undefined, { "X-Mothership-Generation": generation });
+      fixture.host.call(prefix + "/operations/status", "GET", undefined, { "X-Mothership-Generation": generation });
     delete permissions["extension.configure"];
     expect((await write()).status).toBe(403);
     delete permissions["extension.read"];
     expect((await catalog()).data).toEqual([]);
     expect((await read(item.generation)).status).toBe(403);
-    expect((await host.call(asset)).status).toBe(403);
+    expect((await fixture.host.call(asset)).status).toBe(403);
     permissions["extension.read"] = permissions["extension.configure"] = "all";
     expect((await write({ ...headers, origin: "http://other.test" } as typeof headers)).status).toBe(403);
     expect((await write()).data.revision).toBe(1);
     expect((await write()).status).toBe(409);
     expect((await read(item.generation)).data).toEqual({ project: "demo", configured: true, revision: 1 });
-    expect((await host.call(base)).text).not.toContain("opaque");
+    expect((await fixture.host.call(base)).text).not.toContain("opaque");
     const broken = 'export function activate() { throw Error("opaque") }';
     expect((await upload(await example("langfuse", "1.0.0", broken), 1)).status).toBe(409);
     expect((await upload(await example("langfuse", "1.1.0", broken), 1)).status).toBe(200);
     const other = await boot();
     expect((await read(item.generation)).status).toBe(404);
-    await host.close();
-    host = other;
+    await fixture.host.close();
+    fixture.host = other;
     expect((await catalog()).data).toEqual([]);
-    const failed = (await host.call(base)).data.items.find((i: { id: string }) => i.id === item.id);
+    const failed = (await fixture.host.call(base)).data.items.find((i: { id: string }) => i.id === item.id);
     expect(failed.failure).toContain("激活失败");
     expect(failed.running).toBeNull();
     expect(failed.failure).not.toContain("opaque");
     const select = (revision: number, digest: string | null) =>
-      host.call(base + "/acme-langfuse/selection", "PUT", { revision, digest });
+      fixture.host.call(base + "/acme-langfuse/selection", "PUT", { revision, digest });
     expect((await select(1, item.digest)).status).toBe(409);
     expect((await select(2, item.digest)).status).toBe(200);
-    await host.close();
-    host = await boot();
+    await fixture.host.close();
+    fixture.host = await boot();
     expect((await write()).status).toBe(409);
     const [restored] = (await catalog()).data;
     expect((await read(restored.generation)).data.configured).toBe(true);
     expect((await upload(await example("langfuse", "1.2.0"), 3)).status).toBe(200);
     expect((await read(restored.generation)).status).toBe(200);
-    await host.close();
-    host = await boot();
+    await fixture.host.close();
+    fixture.host = await boot();
     const [upgraded] = (await catalog()).data;
     expect(upgraded.id).toBe(item.id);
     expect(upgraded.digest).not.toBe(item.digest);
     expect((await read(upgraded.generation)).data.project).toBe("demo");
-    expect((await host.call(asset)).status).toBe(404);
+    expect((await fixture.host.call(asset)).status).toBe(404);
     expect((await select(4, null)).status).toBe(200);
-    await host.close();
-    host = await boot();
-    expect((await host.call(asset)).status).toBe(404);
+    await fixture.host.close();
+    fixture.host = await boot();
+    expect((await fixture.host.call(asset)).status).toBe(404);
     expect((await read(restored.generation)).status).toBe(404);
-    await host.close();
+    await fixture.host.close();
     const enterprise = (file: string) => Bun.file(new URL("enterprise/" + file, examples));
-    const manifest = await enterprise("manifest.json").json();
+    const manifest = (await import("../../../examples/console-extensions/enterprise/extension")).default;
     const groups = [{ key: "analytics", title: "数据分析", order: 300 }];
     const custom = pack(
       {
-        ...manifest, sdk: "^1.1.0", version: "1.1.0", groups,
+        ...manifest, version: "1.1.0", locales: { "en-US": { "groups.analytics": "Analytics", "pages.templates": "Templates" } },
+        contributes: { ...manifest.contributes, groups,
         pages: [{ key: "templates", title: "自定义模板", requires: ["extension.configure"] }],
-        resources: [{ ...manifest.resources[0], pageKey: "templates", group: "analytics" }],
+        resources: [{ ...manifest.contributes.resources[0], pageKey: "templates", group: "analytics" }] },
       },
       await enterprise("server.mjs").text(),
       "export function register(){}",
     );
-    host = await boot();
+    fixture.host = await boot();
     expect((await upload(custom, 1)).status).toBe(200);
-    await host.close();
-    host = await boot();
+    await fixture.host.close();
+    fixture.host = await boot();
     expect((await catalog()).data).toEqual([]);
     permissions["extensionResource.read"] = "all";
     const [bound] = (await catalog()).data;
     expect(bound.pages[0].resourceType).toBe("acme-enterprise.report");
-    const actor = (await identity.actor())!;
-    const [registered] = await host.registry(undefined, actor);
-    expect(registered?.groups).toEqual(groups);
+    const actor = (await fixture.identity.actor())!;
+    const [registered] = await fixture.host.registry(undefined, actor);
+    expect(registered?.groups).toEqual([{ ...groups[0], locales: { "en-US": { "groups.analytics": "Analytics" } } }]);
     expect(registered?.pageKey).toBe("templates");
     delete permissions["extension.configure"];
-    expect(await host.registry(undefined, actor)).toEqual([]);
+    expect(await fixture.host.registry(undefined, actor)).toEqual([]);
     expect((await catalog()).data).toEqual([]);
-    expect((await host.call("/api/v1/extensions/" + bound.id + "/assets/" + bound.digest)).status).toBe(403);
+    expect((await fixture.host.call("/api/v1/extensions/" + bound.id + "/assets/" + bound.digest)).status).toBe(403);
 
     // 单独发布页签，确保模块下载不能依靠同包其他页面的权限通过。
-    const tabs = pack({ format: 1, key: "observer", version: "1.0.0", sdk: "^1", slots: [
+    const tabs = pack({ name: "页签", key: "observer", version: "1.0.0", host: "^2", contributes: { slots: [
       { at: "knowledge.detail.tabs", key: "status", title: "观测", access: "authenticated" },
       { at: "knowledge.detail.tabs", key: "report", title: "报表", requires: ["extension.configure"] },
-    ] }, undefined, "export function register(){return {slots:{status:()=>null,report:()=>null}}}");
+    ] } }, undefined, "export function register(){return {slots:{status:()=>null,report:()=>null}}}");
     expect((await upload(tabs)).status).toBe(200);
-    await host.close();
-    host = await boot();
+    await fixture.host.close();
+    fixture.host = await boot();
     const [observer] = (await catalog()).data as CatalogItem[];
     expect(observer.slots.map(s => s.key)).toEqual(["status"]);
     const tabAsset = `/api/v1/extensions/${observer.id}/assets/${observer.digest}`;
-    expect((await host.call(tabAsset)).status).toBe(200);
+    expect((await fixture.host.call(tabAsset)).status).toBe(200);
     for (const permission of ["extension.read", "knowledge.read"]) {
       delete permissions[permission];
       expect((await catalog()).data).toEqual([]);
-      expect((await host.call(tabAsset)).status).toBe(403);
+      expect((await fixture.host.call(tabAsset)).status).toBe(403);
       permissions[permission] = "all";
     }
-    await host.close();
-    host = await boot(true);
-    expect(await host.registry()).toEqual([]);
-    expect(await host.appearance()).toBeNull();
-    expect((await host.call(base)).data.safe).toBe(true);
-    await host.close();
+    await fixture.host.close();
+    fixture.host = await boot(true);
+    expect(await fixture.host.registry()).toEqual([]);
+    expect(await fixture.host.appearance()).toBeNull();
+    expect((await fixture.host.call(base)).data.safe).toBe(true);
+    await fixture.host.close();
     for (const bytes of objects.values()) bytes[0] ^= 1;
-    host = await boot();
-    expect(await host.appearance()).toBeNull();
-    expect(await host.registry()).toEqual([]);
-    expect((await host.call(base)).text).toContain("归档摘要不符");
+    fixture.host = await boot();
+    expect(await fixture.host.appearance()).toBeNull();
+    expect(await fixture.host.registry()).toEqual([]);
+    expect((await fixture.host.call(base)).text).toContain("归档摘要不符");
   },
   15000,
 );
@@ -269,13 +429,14 @@ test.skipIf(!url)("安装实例隔离文件，重复安装、升级、回退、�
     return (await (await request(app, base + "/catalog", { cookie: member })).json()).data as CatalogItem[];
   }
   function build(key: string, version = "1.0.0", requires = ["storage"]) {
-    return pack({ format: 1, key, version, sdk: "^1.1.0", requires,
+    const storage = requires.length ? "default" : undefined;
+    return pack({ name: key, key, version, host: "^2", capabilities: storage ? { storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } } } : undefined, contributes: {
       pages: [{ key: "home", title: "资料", access: "authenticated" }],
       operations: [
-        { key: "save", method: "PUT", input: { text: "string" }, output: {} },
-        { key: "read", method: "GET", access: "authenticated", output: { text: "string", paths: "string" } },
-        { key: "erase", method: "GET", access: "authenticated", output: {} },
-      ] }, `export function activate() {
+        { key: "save", storage, method: "PUT", input: z.strictObject({ text: z.string() }), output: z.strictObject({}) },
+        { key: "read", storage, method: "GET", access: "authenticated", output: z.strictObject({ text: z.string(), paths: z.string() }) },
+        { key: "erase", storage, method: "GET", access: "authenticated", output: z.strictObject({}) },
+      ] } }, `export function activate() {
         const file = "docs/指南.md";
         return { handlers: {
           async save({ storage, input }) { await storage.write(file, input.text); return {}; },
@@ -344,8 +505,8 @@ test.skipIf(!url)("无组织账号、成员和组织管理员直调扩展时按�
   const installer = createConsoleExtensions(deps);
   await installer.start();
   const app = createApp(installer.plugin);
-  const manifest = {
-    format: 1, key: "portal", sdk: "^1", version: "1.0.0",
+  const manifest = defineExtension({
+    name: "入口", key: "portal", host: "^2", version: "1.0.0", contributes: {
     groups: [{ key: "team", title: "团队" }],
     pages: [{ key: "home", title: "首页", area: "work", access: "authenticated" },
       { key: "team", title: "团队", area: "work", access: "organization", group: "team" },
@@ -354,15 +515,15 @@ test.skipIf(!url)("无组织账号、成员和组织管理员直调扩展时按�
       { key: "staff", title: "成员目录", at: "account.menu", access: "organization", requires: ["member.read"] },
       { key: "audit", title: "知识审计", at: "knowledge.detail.tabs", access: "organizationAdmin" }],
     operations: [
-      { key: "search", method: "POST", access: "authenticated", input: { query: "string" }, output: { matched: "boolean" } },
-      { key: "team", method: "GET", access: "organization", output: { organizationId: "string", memberId: "string" } },
-      { key: "publish", method: "POST", access: "organizationAdmin", output: { organizationId: "string" } },
-      { key: "settings", method: "PUT", output: {} },
-      { key: "config", method: "GET", access: "authenticated", output: {} },
-      { key: "secret", method: "GET", access: "organization", output: {} },
-      { key: "update", method: "POST", access: "authenticated", output: {} },
+      { key: "search", method: "POST", access: "authenticated", input: z.strictObject({ query: z.string() }), output: z.strictObject({ matched: z.boolean() }) },
+      { key: "team", method: "GET", access: "organization", output: z.strictObject({ organizationId: z.string(), memberId: z.string() }) },
+      { key: "publish", method: "POST", access: "organizationAdmin", output: z.strictObject({ organizationId: z.string() }) },
+      { key: "settings", method: "PUT", output: z.strictObject({}) },
+      { key: "config", method: "GET", access: "authenticated", output: z.strictObject({}) },
+      { key: "secret", method: "GET", access: "organization", output: z.strictObject({}) },
+      { key: "update", method: "POST", access: "authenticated", output: z.strictObject({}) },
     ],
-  };
+  } });
   const server = `export function activate() { return { handlers: {
     search: ({input}) => ({matched: input.query === "首页"}),
     team: ({actor}) => ({organizationId: actor.organizationId, memberId: actor.memberId}),
@@ -380,12 +541,12 @@ test.skipIf(!url)("无组织账号、成员和组织管理员直调扩展时按�
   }
   try {
     for (const requires of [["model.use"], ["workspace.open"], ["unknown.read"]]) {
-      expect((await upload(pack({ ...manifest, pages: [{ ...manifest.pages[1], requires }] }, server, web))).status).toBe(422);
+      expect((await upload(pack({ ...manifest, contributes: { ...manifest.contributes, pages: [{ ...manifest.contributes.pages[1], requires }] } }, server, web))).status).toBe(422);
     }
     expect((await upload(pack(manifest, server, web))).status).toBe(200);
-    expect((await upload(pack({ format: 1, key: "team-only", version: "1.0.0", sdk: "^1", pages: [
+    expect((await upload(pack({ name: "团队", key: "team-only", version: "1.0.0", host: "^2", contributes: { pages: [
       { key: "team", title: "团队", access: "organization" },
-    ] }, undefined, web))).status).toBe(200);
+    ] } }, undefined, web))).status).toBe(200);
   } finally { await installer.close(); }
   const host = createConsoleExtensions(deps);
   await using dispose = { [Symbol.asyncDispose]: host.close };
@@ -538,13 +699,14 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   }
   const taskModelId = crypto.randomUUID();
   const streamModelId = crypto.randomUUID();
-  const bytes = pack({ format: 1, key: "chat-test", version: "1.0.0", sdk: "^1.1.0", requires: ["models", "storage", "schedules"],
-    schedules: [{ key: "daily", title: "每日摘要", cron: "0 2 * * *" }, { key: "first", title: "只读首段", cron: "0 3 * * *" }],
+  const bytes = pack({ name: "对话", key: "chat-test", version: "1.0.0", host: "^2",
+    capabilities: { models: { chat: { name: "对话", purpose: "回答问题", type: "chat", stream: true } }, storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } }, scheduler: { purpose: "摘要" } }, contributes: {
+    schedules: [{ key: "daily", storage: "default", title: "每日摘要", cron: "0 2 * * *" }, { key: "first", title: "只读首段", cron: "0 3 * * *" }],
     pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }], operations: [
-      { key: "ask", method: "POST", access: "authenticated", input: { id: "string", extra: "boolean" }, output: { content: "string" } },
-      { key: "live", method: "POST", stream: true, access: "authenticated", input: { id: "string" }, output: { content: "string" } },
-      { key: "info", method: "GET", access: "authenticated", output: { exposed: "boolean" } },
-    ] }, `export function activate() { return {handlers:{
+      { key: "ask", method: "POST", access: "authenticated", input: z.strictObject({ id: z.string(), extra: z.boolean() }), output: z.strictObject({ content: z.string() }) },
+      { key: "live", method: "POST", stream: true, access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) },
+      { key: "info", method: "GET", access: "authenticated", output: z.strictObject({ exposed: z.boolean() }) },
+    ] } }, `export function activate() { return {handlers:{
       ask: ({models,input}) => models.chat({modelId:input.id,messages:[{role:"user",content:"你好"}],...(input.extra ? {user:"fake"} : {})}),
       async *live({models,input}) {
         yield {content:"开始"};
@@ -822,14 +984,14 @@ test.skipIf(!url)("扩展不再声明 models 后历史授权可保留或撤销�
     app = createApp(host.plugin, models.plugin);
   }
   const digest = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-  const v1 = pack({ format: 1, key: "history-test", version: "1.0.0", sdk: "^1.1.0", requires: ["models"],
+  const v1 = pack({ name: "历史", key: "history-test", version: "1.0.0", host: "^2", capabilities: { models: { chat: { name: "对话", purpose: "回答问题", type: "chat", stream: true } } }, contributes: {
     pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }],
-    operations: [{ key: "ask", method: "POST", access: "authenticated", input: { id: "string" }, output: { content: "string" } }] },
+    operations: [{ key: "ask", method: "POST", access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) }] } },
     "export function activate(){return {handlers:{ask:()=>({content:'ok'})}}}",
     "export function register(){return {pages:{home:()=>null}}}");
-  const v2 = pack({ format: 1, key: "history-test", version: "2.0.0", sdk: "^1.1.0",
+  const v2 = pack({ name: "历史", key: "history-test", version: "2.0.0", host: "^2", contributes: {
     pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }],
-    operations: [{ key: "ask", method: "POST", access: "authenticated", input: { id: "string" }, output: { content: "string" } }] },
+    operations: [{ key: "ask", method: "POST", access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) }] } },
     "export function activate(){return {handlers:{ask:()=>({content:'plain'})}}}",
     "export function register(){return {pages:{home:()=>null}}}");
   async function upload(bytes: Uint8Array, revision: number) {

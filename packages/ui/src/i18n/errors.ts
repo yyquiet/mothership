@@ -30,6 +30,10 @@ export function errorMessage(error: Error | undefined | null) {
   const key = `errors.${error.code}`;
   if (!/^[A-Z][A-Z0-9_]*$/.test(error.code) || !translations.exists(key)) return message;
   const summary = translations.t(key);
+  if (error.code === "EXTENSION_CONTRACT_INVALID" || error.code === "EXTENSION_CONFIG_INVALID") {
+    const location = (error.details as { location?: unknown } | undefined)?.location;
+    return typeof location === "string" ? translate("errors.detail", { summary, detail: location }) : summary;
+  }
   // These codes currently cover multiple actionable causes. Keep the safe detail until #50 splits them.
   if (["NO_ELIGIBLE_NODE", "OPERATION_UNKNOWN", "OPERATION_IDENTITY_CHANGED", "MAINTENANCE", "UPSTREAM_MISSING", "INVALID_CUSTOM_TAG"].includes(error.code)
     && error.message && error.message !== error.code && error.message !== summary) {

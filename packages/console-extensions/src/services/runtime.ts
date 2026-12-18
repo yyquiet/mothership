@@ -8,8 +8,10 @@ import type { CatalogItem } from "../../contracts";
 import { installations, type Row } from "../repositories/installations";
 import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
 import { readArchive } from "./archive";
-import { extensionStorage } from "./storage";
-import { configuration, permitted, invoke, organizationEntry, modelAccess } from "./operations";
+import { storageFor } from "./storage";
+import { configuration } from "../configuration";
+import { canConfigure, settings, permitted, invoke, organizationEntry, modelAccess } from "./operations";
+import type { ConfigScope } from "@mothership/console-sdk";
 import { management } from "./management";
 
 type Archive = Awaited<ReturnType<typeof readArchive>>;
@@ -125,7 +127,8 @@ export function createRuntime(deps: Dependencies) {
         configuration(deps.secret, row, archive.manifest);
         live.set(row.id, await activateLive(context, row, archive, crypto.randomUUID()));
         const { pages, slots, operations } = archive.manifest;
-        hasOrganizationEntries ||= pages.some(organizationEntry) || slots.some(organizationEntry) || operations.some(organizationEntry);
+        hasOrganizationEntries ||= pages.some(organizationEntry) || slots.some(organizationEntry) || operations.some(organizationEntry) ||
+          Object.values(archive.manifest.config).some(field => field.scope === "organization");
       } catch (error) {
         failures.set(row.id, error instanceof ExtensionError ? error.message : "归档读取或配置解密失败");
       }
@@ -162,7 +165,14 @@ export function createRuntime(deps: Dependencies) {
         .filter((r) => !actor || !r.pageKey || item.manifest.pages.some((p) => p.key === r.pageKey && permitted(actor, p)))
         .map((r) => ({
           ...r,
-          groups: item.manifest.groups?.filter((group) => group.key === r.group),
+          groups: item.manifest.groups?.filter(group => group.key === r.group).map(group => {
+            // 纯资源包不进入页面目录，只投影当前分组对应的词条。
+            const key = "groups." + group.key;
+            const translations = Object.entries(item.manifest.locales ?? {}).filter(([, dict]) => dict[key]);
+            return translations.length ? { ...group, locales: Object.fromEntries(
+              translations.map(([language, dict]) => [language, { [key]: dict[key] }]),
+            ) } : group;
+          }),
           installationId: item.id,
           generation: item.generation,
           packageKey: item.manifest.key,
@@ -179,12 +189,16 @@ export function createRuntime(deps: Dependencies) {
     });
     const slots = manifest.slots.filter(allow);
     const operations = manifest.operations.filter(allow);
-    const scoped = pages.some(organizationEntry) || slots.some(organizationEntry) || operations.some(organizationEntry);
+    const configScopes = [...new Set(Object.values(manifest.config).map(field => field.scope))]
+      .filter(scope => canConfigure(actor, scope));
+    const scoped = pages.some(organizationEntry) || slots.some(organizationEntry) || operations.some(organizationEntry) || configScopes.includes("organization");
     return {
       id,
       digest,
       generation,
       key: manifest.key,
+      locales: manifest.locales,
+      configScopes,
       organizationId: scoped ? actor.member?.organizationId : undefined,
       directory: manifest.directory && can(actor, "extension.manage"),
       groups: manifest.groups?.filter((group) => pages.some((page) => page.group === group.key)),
@@ -218,8 +232,8 @@ export function createRuntime(deps: Dependencies) {
             scheduleKey: task.key,
             config: { read() { signal.throwIfAborted(); return config.read(); } },
             secrets: { get(name) { signal.throwIfAborted(); return config.get(name); } },
-            ...(manifest.requires.includes("storage") && { storage: extensionStorage(deps.objectStore, id, signal, true) }),
-            ...(manifest.requires.includes("models") && { models: modelAccess(deps.models, currentRow, signal, manage.retain) }),
+            storage: storageFor(deps.objectStore, id, signal, true, manifest, task.storage),
+            ...(manifest.capabilities?.models && { models: modelAccess(deps.models, currentRow, signal, manage.retain) }),
           });
         },
       })),
@@ -255,6 +269,14 @@ export function createRuntime(deps: Dependencies) {
     async catalog(actor: ExtensionActor) {
       return (await current()).map(({ item }) => project(actor, item)).filter((c) => c.pages.length || c.slots.length);
     },
+    async configurationFor(actor: ExtensionActor, request: Request, id: string, scope: ConfigScope) {
+      const { row, item } = await find(id);
+      if (!row.desired || request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面");
+      const view = project(actor, item);
+      if (!view.configScopes?.includes(scope) || !(view.pages.length || view.slots.length || (scope === "platform" && can(actor, "extension.manage"))))
+        throw new ExtensionError(403, "没有配置权限");
+      return settings(repo, deps.secret, row, item.manifest, actor, scope);
+    },
     async asset(actor: ExtensionActor, id: string, digest: string) {
       const { item } = await find(id);
       const view = project(actor, item);
@@ -272,7 +294,7 @@ export function createRuntime(deps: Dependencies) {
       stream?: { principal(): Promise<ExtensionActor>; track(signal: AbortSignal): void }) {
       const { row, item } = await find(id);
       if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面");
-      return invoke(repo, deps, row, item.manifest, item.contribution, actor, request, operation, input, manage.retain, stream, item.abort.signal);
+      return invoke(repo, deps, row, item.manifest, item.contracts, item.contribution, actor, request, operation, input, manage.retain, stream, item.abort.signal);
     },
   };
 }

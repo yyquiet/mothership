@@ -56,6 +56,8 @@ export class ExtensionError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly location?: string,
+    readonly code?: typeof import("../contracts").extensionErrorCodes[number],
   ) {
     super(message);
   }
