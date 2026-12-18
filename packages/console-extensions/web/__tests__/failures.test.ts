@@ -66,3 +66,22 @@ test("开流前保留接口错误和请求编号，开流后隐藏异常数据�
     expect(requests).toBe(4);
   } finally { selectLanguage(previous); }
 });
+
+test("extension failure locations follow the current language and accept safe legacy locations", () => {
+  const previous = currentLanguage();
+  try {
+    const code = "EXTENSION_CONTRACT_INVALID";
+    for (const locale of ["zh-CN", "en-US"]) {
+      selectLanguage(locale);
+      const summary = failureMessage({ code });
+      expect(summary).toContain(locale === "zh-CN" ? "扩展契约" : "extension contract");
+      const location = "output.answer";
+      const current = failureMessage({ code, details: { params: { location } } });
+      expect(current).toContain(location);
+      expect(current).toContain(summary);
+      expect(failureMessage({ code, details: { location } })).toBe(current);
+      expect(failureMessage({ code, details: { location: "private/raw" } })).toBe(summary);
+      expect(failureMessage({ code: "EXTENSION_CONFIG_INVALID", details: { params: { location: "config.size" } } })).toContain("config.size");
+    }
+  } finally { selectLanguage(previous); }
+});

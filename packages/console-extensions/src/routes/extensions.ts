@@ -9,6 +9,8 @@ import { ExtensionError, type Dependencies, type ExtensionActor } from "../types
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
 const revisionSchema = z.int().nonnegative();
 const organization = z.uuid();
+const configScope = z.enum(["platform", "organization", "user"]);
+const patch = z.strictObject({ revision: revisionSchema, values: z.record(z.string(), z.unknown()) });
 const selection = z.strictObject({ digest: sha.nullable(), revision: revisionSchema, configRevision: revisionSchema.optional() });
 /** Control plane management and versioned plugin calls use the same identity boundary. */
 export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof createRuntime>) {
@@ -30,6 +32,16 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
   }
   const { manage } = runtime;
   const path = "/api/v1/extensions/:id/operations/:operation";
+  const configPath = "/api/v1/extensions/:id/configurations/:scope";
+  async function configuration(request: Request, id: string, scope: string) {
+    const user = await principal(request);
+    const params = new URL(request.url).searchParams;
+    if ([...params.keys()].some(key => key !== "organizationId" || scope !== "organization"))
+      throw new ExtensionError(422, "配置目标无效", "EXTENSION_CONFIG_INVALID", { location: "scope" });
+    const target = configScope.safeParse(scope);
+    if (!target.success) throw new ExtensionError(422, "配置范围无效", "EXTENSION_CONFIG_INVALID", { location: "scope" });
+    return runtime.configurationFor(user, request, id, target.data);
+  }
   return new Elysia({ name: "console-extensions" })
     .onBeforeHandle(({ set }) => {
       set.headers["Cache-Control"] = "no-store";
@@ -72,7 +84,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
         const bytes = new Uint8Array(await file.arrayBuffer());
         const archive = inspect(bytes);
         const candidate = { manifest: archive.manifest, digest: archive.digest };
-        if (digest === undefined) return { ...candidate, ...(await runtime.repo.preview(candidate)) };
+        if (digest === undefined) return { ...candidate, contracts: archive.contracts, ...(await runtime.repo.preview(candidate)) };
         if (configRevision !== undefined && !/^\d+$/.test(configRevision)) throw new ExtensionError(422, "无效的配置修订", "EXTENSION_CONFIG_REVISION_INVALID");
         if (!sha.safeParse(digest).success || !revision || !/^\d+$/.test(revision))
           throw new ExtensionError(422, "需要确认摘要和安装修订", "EXTENSION_CONFIRMATION_REQUIRED");
@@ -108,6 +120,13 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
         );
       });
     })
+    .get(configPath, async ({ request, params }) => (await configuration(request, params.id, params.scope)).form())
+    .put(configPath, async ({ request, params, body }) => manage.write(async () => {
+      const fields = await configuration(request, params.id, params.scope);
+      const data = patch.safeParse(body);
+      if (!data.success) throw new ExtensionError(422, "配置格式无效", "EXTENSION_CONFIG_INVALID", { location: "config" });
+      return { revision: await fields.update(data.data.revision, data.data.values) };
+    }))
     .get("/api/v1/extensions/:id/assets/:digest", async ({ request, params }) =>
       runtime.asset(await principal(request), params.id, params.digest),
     )

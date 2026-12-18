@@ -1,5 +1,5 @@
-import { translate } from "@mothership/ui/i18n";
-import type { CatalogItem } from "@mothership/console-extensions/contracts";
+import { currentLanguage, translate } from "@mothership/ui/i18n";
+import { extensionText, type CatalogItem } from "@mothership/console-extensions/contracts";
 import type { ResourceType } from "@mothership/extension-resources/contracts";
 import type { Permissions } from "@mothership/ui";
 import { entries } from "./business-navigation";
@@ -53,8 +53,9 @@ export function contributions(permissions: Permissions, items: CatalogItem[], ty
   const replacements = new Set(types.filter(type => type.pageKey).map(type => `/extensions/${type.installationId}/${type.pageKey}`));
   for (const item of items) {
     for (const group of item.groups ?? []) {
-      custom.set(`custom:${group.key}`, group);
-      custom.set(`work:${group.key}`, group);
+      const localized = { ...group, title: extensionText(item.locales, currentLanguage(), "groups." + group.key, group.title) };
+      custom.set(`custom:${group.key}`, localized);
+      custom.set(`work:${group.key}`, localized);
     }
     for (const page of item.pages) {
       const view = `/extensions/${item.id}/${page.key}` as const;
@@ -63,7 +64,7 @@ export function contributions(permissions: Permissions, items: CatalogItem[], ty
       if (access === "platform" && !permissions["extension.read"]) continue;
       const area = page.area ?? "manage";
       const group = page.group === undefined && area === "manage" ? "extensions" : page.group ?? null;
-      dynamic.set(view, { view, key: item.key + "." + page.key, label: page.title, icon: page.icon ?? "ApiOutlined",
+      dynamic.set(view, { view, key: item.key + "." + page.key, label: extensionText(item.locales, currentLanguage(), "pages." + page.key, page.title), icon: page.icon ?? "ApiOutlined",
         area, group: groupKey(group, area), order: page.order,
         scope: access === "authenticated" ? "personal" : access === "platform" ? "platform" : "organization" });
     }
@@ -80,7 +81,12 @@ export function contributions(permissions: Permissions, items: CatalogItem[], ty
       view = `/extensions/${resource.installationId}/${bound.key}`;
       aliases.set(view, path);
     }
-    for (const group of resource.groups ?? []) custom.set(`custom:${group.key}`, group);
+    for (const group of resource.groups ?? []) {
+      const key = `custom:${group.key}` as const;
+      if (!custom.has(key)) custom.set(key, { ...group,
+        title: extensionText(item?.locales ?? group.locales, currentLanguage(), "groups." + group.key, group.title),
+      });
+    }
     dynamic.set(path, { view, resource, key: resource.type, label: resource.title, icon: resource.icon ?? "ReadOutlined",
       area: "manage", scope: "platform", group: groupKey(resource.group === undefined ? "resources" : resource.group), order: resource.order });
   }

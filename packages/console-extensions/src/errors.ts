@@ -1,9 +1,11 @@
+import { extensionErrorCodes } from "../contracts";
 import type { CommonErrorCode } from "@mothership/api/contracts";
-import { SdkError } from "@mothership/console-sdk";
+import { ContractError, SdkError } from "@mothership/console-sdk";
 import { ZodError } from "zod";
 
 // Only these host diagnostics can be stored with an activation. No exception objects or configuration values.
 const loadMessages = {
+  EXTENSION_CONTRACT_INVALID: "Invalid extension contract.",
   EXTENSION_SAFE_MODE: "安全模式，已跳过外部代码",
   EXTENSION_ARCHIVE_MISSING: "扩展归档不存在，请重新上传已确认的扩展包",
   EXTENSION_ARCHIVE_READ_FAILED: "归档读取失败",
@@ -20,7 +22,7 @@ const loadMessages = {
   EXTENSION_SDK_GROUP_SCOPE: "工作区不能使用管理区分组。",
   EXTENSION_SDK_PAGE_BINDING: "请检查资源页面声明和重复绑定。",
   EXTENSION_SDK_PAGE_SCOPE: "资源页面必须使用管理区平台权限。",
-  EXTENSION_SDK_VERSION_INCOMPATIBLE: "清单声明的 SDK 版本不兼容。",
+  EXTENSION_SDK_VERSION_INCOMPATIBLE: "声明的宿主契约版本不兼容。",
   EXTENSION_SDK_POINT_MISSING: "缺少所需的扩展点。",
   EXTENSION_SDK_SCHEDULE_REQUIRED: "请同时提供 schedules 能力和任务声明。",
   EXTENSION_SDK_MODELS_REQUIRED: "models 需要 POST 操作或定时任务。",
@@ -41,18 +43,19 @@ const loadMessages = {
   EXTENSION_PERMISSION_INVALID: "只允许当前范围内已登记且不依赖资源归属或授权的动作",
   EXTENSION_STORAGE_UNCONFIGURED: "未配置对象存储",
   EXTENSION_ARCHIVE_DIGEST_MISMATCH: "归档摘要不符",
-  EXTENSION_CONFIG_TYPE_CHANGED: "配置字段类型变化，请改用新字段",
+  EXTENSION_CONFIG_TYPE_CHANGED: "Retained configuration does not match the field declaration.",
 } as const;
 type LoadCode = keyof typeof loadMessages;
 
 export const consoleExtensionErrorCodes = [
-  ...Object.keys(loadMessages) as LoadCode[],
+  ...Object.keys(loadMessages).filter(code => code !== "EXTENSION_CONTRACT_INVALID") as LoadCode[],
+  ...extensionErrorCodes,
   "EXTENSION_INACTIVE",
   "EXTENSION_DISABLED",
   "EXTENSION_ENTRY_NOT_FOUND",
   "EXTENSION_GENERATION_CHANGED",
   "EXTENSION_RETAINED_CONFIG_INCOMPATIBLE",
-  "EXTENSION_CONFIG_INVALID",
+  "EXTENSION_FILE_ACCESS_DENIED",
   "EXTENSION_CONFIG_ACCESS_DENIED",
   "EXTENSION_MODEL_INPUT_INVALID",
   "EXTENSION_MODEL_FAILED",
@@ -102,7 +105,7 @@ export const consoleExtensionErrorCodes = [
 type Code = typeof consoleExtensionErrorCodes[number] | CommonErrorCode;
 
 export class ExtensionError extends Error {
-  constructor(readonly status: number, message: string, readonly code: Code, readonly params?: { maxBytes: number }) {
+  constructor(readonly status: number, message: string, readonly code: Code, readonly params?: { maxBytes: number } | { location: string }) {
     super(message);
     // A handler can catch and rethrow an error from a host capability. Its public fields must stay host-owned.
     if (params) Object.freeze(params);
@@ -117,6 +120,8 @@ export function loadError(status: number, code: LoadCode) {
 
 /** Keep only SDK reasons explicitly registered by the host. Never forward a manifest value as the reason. */
 export function packageError(error: unknown) {
+  if (error instanceof ContractError && error.code === "SDK_MANIFEST_INVALID")
+    return new ExtensionError(422, loadMessages.EXTENSION_CONTRACT_INVALID, "EXTENSION_CONTRACT_INVALID", { location: error.location });
   if (error instanceof SdkError) {
     const code = `EXTENSION_${error.code}` as const;
     if (Object.hasOwn(loadMessages, code)) {
@@ -156,7 +161,7 @@ export function safePackageMessage(message: string, code = "EXTENSION_PACKAGE_IN
   return Object.hasOwn(sdkDescriptions, code) && sdkDescriptions[code as keyof typeof sdkDescriptions].test(message);
 }
 
-const legacyMessages = new Set<string>([...Object.values(loadMessages), "归档读取或配置解密失败"]);
+const legacyMessages = new Set<string>([...Object.values(loadMessages), "配置字段类型变化，请改用新字段", "清单声明的 SDK 版本不兼容。", "归档读取或配置解密失败"]);
 export function publicLoadFailure(failure: string | null, code: string | null) {
   if (!failure) return { failure: null, failureCode: null };
   const group = /^导航分组冲突 [a-z][a-z0-9-]{0,63}，请调整扩展版本$/u.test(failure);

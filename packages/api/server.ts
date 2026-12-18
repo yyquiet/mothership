@@ -13,6 +13,11 @@ function failure(status: number, value: unknown): ApiFailure["error"] {
   const details = Object.fromEntries(["binding", "location", "diagnostic"].filter(key => Object.hasOwn(body, key)).map(key => [key, body[key]]));
   const params = projectErrorParams(code, body.params);
   if (params) details.params = params;
+  // Independently upgraded v2 clients also read details.location. Mirror only the validated value.
+  if (code === "EXTENSION_CONFIG_INVALID" || code === "EXTENSION_CONTRACT_INVALID") {
+    delete details.location;
+    if (params?.location) details.location = params.location;
+  }
   return Object.keys(details).length ? { code, message, details } : { code, message };
 }
 

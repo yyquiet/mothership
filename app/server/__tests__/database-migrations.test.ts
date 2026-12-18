@@ -83,12 +83,12 @@ test.skipIf(!url)("fresh installs omit the retired organization publication tabl
   }
 });
 
-test.skipIf(!url)("0008 preserves legacy descriptions, supports dual writes and allows old clients to write again", async () => {
+test.skipIf(!url)("0009 preserves legacy descriptions, supports dual writes and allows old clients to write again", async () => {
   const admin = openDatabase(url!);
   const previous = await mkdtemp(join(tmpdir(), "mothership-before-error-codes-"));
   try {
     const journal = await Bun.file(join(migrationsFolder, "meta/_journal.json")).json();
-    journal.entries = journal.entries.filter((entry: { idx: number }) => entry.idx < 8);
+    journal.entries = journal.entries.filter((entry: { idx: number }) => entry.idx < 9);
     await mkdir(join(previous, "meta"));
     await writeFile(join(previous, "meta/_journal.json"), JSON.stringify(journal));
     for (const { tag } of journal.entries) await copyFile(join(migrationsFolder, tag + ".sql"), join(previous, tag + ".sql"));
@@ -108,6 +108,36 @@ test.skipIf(!url)("0008 preserves legacy descriptions, supports dual writes and 
     expect(await snapshot()).toMatchObject({ failure_code: "EXTENSION_ARCHIVE_READ_FAILED", reason_code: "SCHEDULER_FAILED" });
     await db.execute(sql`insert into console_extension (key, failure) values ('old-client', '归档读取失败')`);
     expect((await db.execute(sql`select failure_code from console_extension where key = 'old-client'`))[0].failure_code).toBeNull();
+  } finally {
+    await admin.client.end();
+    await rm(previous, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(!url)("pre-merge error-code databases keep their diagnostics and gain scoped configuration on upgrade", async () => {
+  const admin = openDatabase(url!);
+  const previous = await mkdtemp(join(tmpdir(), "mothership-legacy-error-codes-"));
+  try {
+    const journal = await Bun.file(join(migrationsFolder, "meta/_journal.json")).json();
+    journal.entries = journal.entries.filter((entry: { idx: number }) => entry.idx < 8);
+    await mkdir(join(previous, "meta"));
+    for (const { tag } of journal.entries) await copyFile(join(migrationsFolder, tag + ".sql"), join(previous, tag + ".sql"));
+    journal.entries.push({ idx: 8, version: "7", when: 1797530866529, tag: "0008_business_error_codes", breakpoints: true });
+    await writeFile(join(previous, "meta/_journal.json"), JSON.stringify(journal));
+    await writeFile(join(previous, "0008_business_error_codes.sql"),
+      'ALTER TABLE "console_extension" ADD COLUMN "failure_code" text;--> statement-breakpoint\n' +
+      'ALTER TABLE "scheduler_run" ADD COLUMN "reason_code" text;');
+    await using database = await temporaryDatabase(url!, admin.client, previous);
+    const { db } = database;
+    await db.execute(sql`insert into console_extension (key, failure_code) values ('old', 'EXTENSION_SAFE_MODE')`);
+    await migrate(db, { migrationsFolder });
+    await db.execute(sql`insert into console_extension_config (installation_id, scope, owner_id, revision, sealed)
+      select id, 'user', 'owner', 1, 'fixture' from console_extension where key = 'old'`);
+    await migrate(db, { migrationsFolder });
+    expect([...(await db.execute(sql`select e.failure_code, c.sealed from console_extension e
+      join console_extension_config c on e.id = c.installation_id`))]).toEqual([{ failure_code: "EXTENSION_SAFE_MODE", sealed: "fixture" }]);
+    expect((await db.execute(sql`select count(*)::int as count from pg_constraint
+      where conrelid = 'console_extension_config'::regclass and contype in ('p','u','f')`))[0]?.count).toBe(3);
   } finally {
     await admin.client.end();
     await rm(previous, { recursive: true, force: true });

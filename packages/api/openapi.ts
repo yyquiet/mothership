@@ -1,3 +1,4 @@
+import { extensionLocationLimit } from "./error-params";
 import { httpErrors, wireCodePattern } from "./contracts";
 import { classify, isCreation, isDocumentWrite } from "./routes";
 
@@ -11,6 +12,7 @@ const error = { type: "object", required: ["error", "requestId"], properties: {
           ...Object.fromEntries(["limit", "maxBytes", "maxFiles", "timeoutSeconds", "count"]
             .map(name => [name, { type: "integer", minimum: name === "count" ? 0 : 1, maximum: Number.MAX_SAFE_INTEGER }])),
           upstreamStatus: { type: "integer", minimum: 400, maximum: 599 },
+          location: { type: "string", maxLength: extensionLocationLimit },
           reason: { type: "string", pattern: wireCodePattern.source },
         },
       } },

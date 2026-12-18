@@ -8,7 +8,7 @@
 
 首次部署和后续升级时，Compose 的 `migrate` 服务会先运行 `bun run db:migrate`，应用 [app/drizzle/](../../app/drizzle/) 中尚未执行的迁移，再运行 `bun run admin:bootstrap`。两步成功后，控制层才会启动。
 
-**错误详情升级（0008_business_error_codes）** 按[迁移文件](../../app/drizzle/0008_business_error_codes.sql)给 `console_extension` 和 `scheduler_run` 分别增加可空的 `failure_code`、`reason_code`。先备份、停止旧进程，再迁移并启动新版。保留原文本，无需回填。旧记录可能显示原语言。回退应用时保留这两列即可，其他跨版本迁移仍遵守对应的回退要求。恢复后核对扩展代次、加载诊断和调度终态，不为补充文案重跑任务。
+**错误详情升级（0009_business_error_codes）** 按[迁移文件](../../app/drizzle/0009_business_error_codes.sql)给 `console_extension` 和 `scheduler_run` 分别增加可空的 `failure_code`、`reason_code`。先备份、停止旧进程，再迁移并启动新版。主线先应用 `0008_extension_scoped_config`。若已应用合并前的 `0008_business_error_codes`，新版按迁移时间和摘要识别该历史，补建缺失的扩展配置表，保留已有错误码和迁移记录。保留原文本，无需回填。旧记录可能显示原语言。回退应用时保留这两列即可，其他跨版本迁移仍遵守对应的回退要求。恢复后核对扩展代次、加载诊断和调度终态，不为补充文案重跑任务。
 
 启动、迁移和管理员初始化失败时，优先记录命令退出码、公开诊断码和失败阶段。启动和运维命令在标准错误输出固定的英文诊断，例如 `[CONFIG_S3_BUCKET_INVALID]` 表示存储桶名称无效。自动化按退出状态和方括号内的码判断，语言环境不影响结果。控制台排障时提供失败项的请求编号，避免复制密钥、Cookie 或原始响应。[本地启动器](../../packages/local-workbench-launcher/README.md)独立发布和验证。
 

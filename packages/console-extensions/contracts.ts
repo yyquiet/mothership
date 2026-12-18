@@ -1,4 +1,14 @@
-import type { Manifest } from "@mothership/console-sdk";
+import type { ConfigScope, Contracts, Manifest } from "@mothership/console-sdk";
+
+export const extensionErrorCodes = ["EXTENSION_CONTRACT_INVALID", "EXTENSION_CONFIG_INVALID"] as const;
+/** 按当前安装版本解析，不向全局翻译表注册扩展词条。 */
+export function extensionText(locales: Manifest["locales"], language: string, key: string, fallback: string) {
+  const lookup = (lang: string) => {
+    const dict = locales?.[lang];
+    return dict && Object.hasOwn(dict, key) ? dict[key] : undefined;
+  };
+  return lookup(language) || lookup("zh-CN") || fallback;
+}
 
 /** 宿主规定的最低平台权限。清单的 access 和 requires 只能在此基础上收窄受众。 */
 export const slotDefinitions: Record<Manifest["slots"][number]["at"], { title: string; permissions: readonly string[] }> = {
@@ -10,6 +20,8 @@ export const slotDefinitions: Record<Manifest["slots"][number]["at"], { title: s
 /** Account-filtered navigation and operations. Bound pages use only the resource URL. */
 export type CatalogItem = Pick<Manifest, "slots" | "operations" | "key" | "groups" | "directory"> & {
   pages: (Manifest["pages"][number] & { resourceType?: string })[];
+  locales?: Manifest["locales"];
+  configScopes?: ConfigScope[];
   /** 仅存在已授权组织贡献时返回，加载模块和调用组织操作都要重新校验。 */
   organizationId?: string;
   id: string;
@@ -17,7 +29,7 @@ export type CatalogItem = Pick<Manifest, "slots" | "operations" | "key" | "group
   digest: string;
 };
 /** Artifact metadata without configuration values. */
-export type Candidate = { manifest: Manifest; digest: string };
+export type Candidate = { manifest: Manifest; digest: string; contracts?: Contracts };
 /** Null counts indicate unavailable or restricted data, never zero impact. */
 export type ExtensionImpact = {
   resources: number | null;
@@ -35,6 +47,8 @@ export type Installation = {
   configRevision: number;
   desired: string | null;
   running: string | null;
+  generation?: string | null;
+  canConfigure?: boolean;
   uninstalled: boolean;
   cleanupPending: boolean;
   failure: string | null;
@@ -50,7 +64,7 @@ export type Summary = {
   items: Installation[];
   storage: boolean;
   safe: boolean;
-  sdkVersion: string;
+  contractVersion: string;
   builtins: Builtin[];
   hasDirectory: boolean;
   restart: { mode: "automatic" | "manual" | "denied"; bootId: string; snapshot: string; pending: boolean };

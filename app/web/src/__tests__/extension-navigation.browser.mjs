@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { resolve } from "node:path";
+import { unpack } from "@mothership/console-sdk";
+import { buildExtension } from "@mothership/console-sdk/build";
 import { success, failure } from "./api-fixture.ts";
 
 const run = promisify(execFile);
@@ -26,18 +28,20 @@ async function clickAction(title) {
 }
 const actor = { userId: crypto.randomUUID(), email: "admin@sample.test", name: "测试账号", platformRoles: [],
   permissions: { "extension.read": "all", "extension.manage": "all", "extensionResource.read": "all" } };
-const navigation = await Bun.file("examples/console-extensions/navigation/manifest.json").json();
+const example = async key => unpack(await buildExtension("examples/console-extensions/" + key)).manifest;
+const navigation = await example("navigation");
 const shortcuts = { ...navigation, id: "tools", generation: "two", digest: "tools", operations: [],
   pages: navigation.pages.filter(page => page.access === "authenticated") };
 const library = { id: "library", name: "测试知识库", upstreamStatus: "ready", enabled: true,
   organizationIds: [], userIds: [], versions: [], source: null };
-const langfuse = { ...await Bun.file("examples/console-extensions/langfuse/manifest.json").json(),
+const langfuse = { ...await example("langfuse"),
   id: "langfuse", generation: "one", digest: "legacy" };
 // 故意与旧包同键，验证跨包排序、同名页面隔离和挂载上下文。
 const inspector = { id: "inspector", key: "inspector", generation: "one", digest: "new", operations: [],
   pages: [{ key: "observability", title: "独立页面" }],
   slots: [{ at: "knowledge.detail.tabs", key: "observability", title: "诊断", icon: "ReadOutlined", order: 0 }] };
-const item = { id: "install", generation: "one", key: "acme", digest: "sha", slots: [], operations: [{ key: "progress", method: "POST", stream: true }],
+const item = { id: "install", generation: "one", key: "acme", digest: "sha", slots: [], configScopes: ["platform"],
+  operations: [{ key: "progress", method: "POST", stream: true }, { key: "status", method: "GET" }, { key: "reset", method: "PUT" }],
   groups: [{ key: "observability", title: "可观测性", order: 300, icon: "LineChartOutlined" }],
   pages: [{ key: "settings", title: "日志查询", group: "observability" },
     { key: "audit", title: "审计日志", group: null }, { key: "custom", title: "替换页", resourceType: "acme.report" }] };
@@ -46,6 +50,8 @@ const report = { key: "report", title: "报表模板", installationId: item.id, 
 const draft = { ...report, key: "draft", type: "acme.draft", title: "工作模板", pageKey: undefined };
 let catalog = [item], types = [report, draft], fail = false, catalogDelay = 0;
 const requests = [];
+const saves = [];
+const note = "a".repeat(8180);
 let restarts = 0, unavailableUntil = 0, interruptedReads = 0;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
@@ -77,7 +83,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     return success({});
   }
   if (path === "/api/console-extensions") return success({
-    items: [], builtins: [], storage: true, safe: false, sdkVersion: "1.1.0",
+    items: [], builtins: [], storage: true, safe: false, contractVersion: "2.0.0",
     restart: { pending: false, mode: "automatic", bootId: String(restarts), snapshot: "test" },
   });
   if (path === "/api/console-extensions/appearance") return success(null);
@@ -94,6 +100,19 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     { headers: { "Content-Type": "text/javascript" } });
   if (path === "/api/v1/extensions/install/assets/next") return new Response('export function register() { return { pages: { custom: () => "升级后的报表" } } }',
     { headers: { "Content-Type": "text/javascript" } });
+  if (path === "/api/v1/extensions/install/configurations/platform") {
+    if (request.method === "PUT") {
+      saves.push(await request.json());
+      if (saves.length === 1)
+        return failure(422, "EXTENSION_CONFIG_INVALID", "Invalid settings", { params: { location: "config.data" } });
+      return success({ revision: 8 });
+    }
+    return success({ fields: { data: { type: "json", title: "参数", apply: "immediate", scope: "platform" } },
+      values: { data: { note } }, revision: 7, configured: ["data"], pending: [] });
+  }
+  if (path === "/api/v1/extensions/install/operations/status" && request.method === "GET" && !request.body) return success({ ready: true });
+  if (path === "/api/v1/extensions/install/operations/reset" && request.method === "PUT" && (await request.text()) === "{}")
+    return success({ reset: true });
   if (path === "/api/v1/extensions/install/operations/progress/stream") {
     if (request.method !== "POST" || request.headers.get("X-Mothership-Generation") !== "one" || (await request.json()).query !== "日志")
       return failure(409, "CONFLICT", "流式操作上下文不匹配");
@@ -104,6 +123,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     function Settings() {
       const [result, set] = React.useState("日志内容");
       return React.createElement("button", { onClick: async () => {
+        if (!(await api.call("status", {})).ready || !(await api.call("reset")).reset) return;
         for await (const part of api.stream("progress", {query:"日志"})) set(old => old + part.text);
         set(old => old + "，已完成");
       } }, result);
@@ -124,6 +144,41 @@ try {
   await waitText("日志内容");
   await browser("find", "text", "日志内容", "click", "--exact");
   await waitText("日志内容查询成功，已完成");
+  const openSettings = async () => {
+    await browser("find", "text", "平台设置", "click", "--exact");
+    await browser("wait", ".ant-drawer textarea");
+    await wait(`document.querySelector('.ant-drawer .ant-btn-primary')?.getBoundingClientRect().right <= innerWidth &&
+      !document.querySelector('.ant-drawer-content-wrapper[class*=motion]')`);
+  };
+  const saveSettings = () => browser("click", ".ant-drawer .ant-btn-primary");
+  await openSettings();
+  await saveSettings();
+  await wait("!document.querySelector('.ant-drawer-mask')");
+  assert.equal(saves.length, 0, "未修改的表单不能推进修订");
+  await openSettings();
+  await browser("fill", ".ant-drawer textarea", JSON.stringify({ note: note + "xx" }, null, 2));
+  await saveSettings();
+  await waitText("去除格式化空白后的 JSON 不能超过 8192 个字符。");
+  assert.equal(saves.length, 0);
+  await browser("fill", ".ant-drawer textarea", JSON.stringify({ note: note + "x" }, null, 2));
+  await saveSettings();
+  await waitText("配置字段无效");
+  await waitText("config.data");
+  await viewport(375);
+  for (const [language, text] of [["en-US", "Invalid configuration field"], ["zh-CN", "配置字段无效"]]) {
+    await browser("eval", `localStorage.setItem("mothership:language", "${language}");
+      window.dispatchEvent(new StorageEvent("storage", { key: "mothership:language", newValue: "${language}" }))`);
+    await waitText(text);
+    await waitText("config.data");
+    await fits();
+    assert.equal(await evaluate("location.pathname"), "/extensions/install/settings");
+    assert.equal(await evaluate("JSON.parse(document.querySelector('.ant-drawer textarea').value).note"), note + "x");
+    assert.equal(saves.length, 1, "切换语言不应重复提交配置");
+  }
+  await viewport(1440);
+  await saveSettings();
+  await wait("!document.querySelector('.ant-drawer-mask')");
+  assert.deepEqual(saves, Array(2).fill({ revision: 7, values: { data: { note: note + "x" } } }));
   await selected("日志查询");
   assert(!(await evaluate("document.querySelector('.sidebar-navigation').innerText")).match(/扩展资源|替换页/));
   await fits();

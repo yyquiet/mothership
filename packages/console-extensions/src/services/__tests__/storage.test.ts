@@ -25,9 +25,23 @@ function storageFixture() {
       return { ...success, ContentLength: bytes.length, Body };
     },
   });
-  return { controller, storage: extensionStorage(store, crypto.randomUUID(), controller.signal, true) };
+  const id = crypto.randomUUID();
+  return { controller, store, id, storage: extensionStorage(store, id, controller.signal, true) };
 }
 
+test("同安装内文件空间独立，读写删除分别授权", async () => {
+  const { storage, store, controller, id } = storageFixture();
+  const files = extensionStorage(store, id, controller.signal, true, "docs", ["read", "write"]);
+  await storage.write("shared", "默认");
+  expect(await files.read("shared")).toBeNull();
+  await files.write("shared", "文档");
+  expect(await storage.read("shared")).toBe("默认");
+  await expect(files.delete("shared")).rejects.toMatchObject({ status: 403, code: "EXTENSION_FILE_ACCESS_DENIED" });
+  const writeOnly = extensionStorage(store, id, controller.signal, true, "docs", ["write"]);
+  await expect(writeOnly.read("shared")).rejects.toMatchObject({ status: 403, code: "EXTENSION_FILE_ACCESS_DENIED" });
+  await expect(writeOnly.list()).rejects.toMatchObject({ status: 403, code: "EXTENSION_FILE_ACCESS_DENIED" });
+  expect(await files.read("shared")).toBe("文档");
+});
 test("二进制、空文件与缺失文件有不同语义，越界写入不能覆盖原文", async () => {
   const { storage } = storageFixture();
   const path = "docs/页面.md";

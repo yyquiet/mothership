@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Contribution } from "@mothership/console-sdk/server";
 import { ObjectStoreError } from "@mothership/oss";
-import { maxBytes, pack } from "@mothership/console-sdk";
+import { maxBytes, pack, z } from "@mothership/console-sdk";
 import { checkErrorCodes } from "@mothership/api/contracts";
 import { wrapApiResponse } from "@mothership/api/server";
 import { createConsoleExtensions, consoleExtensionErrorCodes } from "../../index";
@@ -40,11 +40,10 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
     expect(JSON.stringify(invalid)).not.toContain("private");
     // SDK ZIPs store uncompressed entries. Exercise manifest checks before the canonical byte comparison.
     for (const [original, replacement, code] of [
-      ["^1", "^2", "EXTENSION_SDK_VERSION_INCOMPATIBLE"],
-      ["groups", "future", "EXTENSION_SDK_POINT_MISSING"],
-      ["groups", "models", "EXTENSION_SDK_MODELS_REQUIRED"],
+      ["^2", "^3", "EXTENSION_SDK_VERSION_INCOMPATIBLE"],
+      ["fixture", "INVALID", "EXTENSION_CONTRACT_INVALID"],
     ]) {
-      const bytes = Buffer.from(pack({ format: 1, key: "fixture", sdk: "^1", version: "1.0.0", directory: true, requires: ["groups"] }));
+      const bytes = Buffer.from(pack({ name: "Sample", key: "fixture", host: "^2", version: "1.0.0", contributes: { directory: true } }));
       const offset = bytes.indexOf(JSON.stringify(original));
       expect(offset).toBeGreaterThan(0);
       bytes.write(JSON.stringify(replacement), offset);
@@ -79,7 +78,7 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
   const objects = new Map<string, Uint8Array>();
   const rows: Row[] = [];
   function add(key: string, options: Record<string, unknown> = {}, server?: string) {
-    const bytes = pack({ key, format: 1, directory: true, sdk: "^1", version: "1.0.0", ...options }, server);
+    const bytes = pack({ key, name: key, host: "^2", version: "1.0.0", contributes: { directory: true, ...options } }, server);
     const { digest } = inspect(bytes);
     objects.set("console-extensions/" + digest + ".zip", bytes);
     const row: Row = { key, id: key, desired: digest, generation: null, running: null, failure: null, failureCode: null,
@@ -87,7 +86,7 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
     rows.push(row);
     return row;
   }
-  add("legacy", { sdk: "1.0.0" });
+  add("valid");
   add("bad-key").key = "different";
   add("unreadable").desired = "0".repeat(64);
   add("missing").desired = "1".repeat(64);
@@ -96,7 +95,7 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
   add("secret").sealed = "private-key";
   for (const title of ["first", "second"]) add(title, { groups: [{ key: "common", title }] });
   for (const name of ["brand", "other-brand"]) add(name, { appearance: { name } });
-  add("broken", { operations: [{ key: "read", method: "GET", output: {} }] },
+  add("broken", { operations: [{ key: "read", method: "GET", output: z.strictObject({}) }] },
     'export function activate(){throw Error("private-plugin")}');
   async function start(safe: boolean) {
     const runtime = createRuntime({ ...deps, safe, objectStore: {
@@ -128,7 +127,7 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
     }
   }
   expect(await start(true)).toEqual({ active: [], codes: Object.fromEntries(rows.map(row => [row.id, "EXTENSION_SAFE_MODE"])) });
-  expect(await start(false)).toEqual({ active: ["legacy", "brand"], codes: {
+  expect(await start(false)).toEqual({ active: ["valid", "brand"], codes: {
     "bad-key": "EXTENSION_KEY_MISMATCH", unreadable: "EXTENSION_ARCHIVE_READ_FAILED",
     missing: "EXTENSION_ARCHIVE_MISSING", corrupt: "EXTENSION_ARCHIVE_DIGEST_MISMATCH", secret: "EXTENSION_CONFIG_DECRYPT_FAILED",
     first: "EXTENSION_GROUP_CONFLICT", second: "EXTENSION_GROUP_CONFLICT", "other-brand": "EXTENSION_BRAND_ACTIVE",
@@ -137,20 +136,20 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
 });
 
 test("第三方异常不能伪造身份响应，配置能力的宿主错误仍返回原状态和原因", async () => {
-  const bytes = pack({ format: 1, key: "extension", sdk: "^1", version: "1.0.0",
-    operations: [{ key: "read", method: "GET", access: "authenticated", output: {} }],
-  }, "export function activate(){}");
-  const { manifest } = inspect(bytes);
+  const bytes = pack({ name: "Test", key: "extension", host: "^2", version: "1.0.0", contributes: {
+    operations: [{ key: "read", method: "GET", access: "authenticated", output: z.strictObject({}) }],
+  } }, "export function activate(){}");
+  const { manifest, contracts } = inspect(bytes);
   const host = createRuntime(deps);
   const request = new Request(origin);
   const row = { id: crypto.randomUUID(), configRevision: 0 } as Row;
   const call = (read: NonNullable<Contribution["handlers"]>[string]) =>
-    invoke(host.repo, deps, row, manifest, { handlers: { read } }, actor, request, "read", {}, () => {});
+    invoke(host.repo, deps, row, manifest, contracts, { handlers: { read } }, actor, request, "read", {}, () => {});
   try {
     await expect(call(() => { throw Object.assign(Error("private-provider"), { status: 401, code: "ACCOUNT_CHANGED" }); }))
       .rejects.toMatchObject({ status: 500, code: "INTERNAL_ERROR", message: "服务内部错误" });
     await expect(call(({ config }) => config.read())).rejects.toMatchObject({ status: 403, code: "EXTENSION_CONFIG_ACCESS_DENIED" });
-    await expect(call(() => ({ unexpected: "private-output" }))).rejects.toMatchObject({ status: 502, code: "EXTENSION_OUTPUT_INVALID" });
+    await expect(call(() => ({ unexpected: "private-output" }))).rejects.toMatchObject({ status: 502, code: "EXTENSION_CONTRACT_INVALID" });
   } finally {
     await host.close();
   }

@@ -2,14 +2,15 @@ import { isDeepStrictEqual } from "node:util";
 import { validateGroupSet, type Manifest } from "@mothership/console-sdk";
 import type { ResourceProtocol } from "@mothership/extension-resources";
 import type { Candidate } from "../../contracts";
-import type { Row } from "../repositories/installations";
 import { loadError, safePackageMessage } from "../errors";
 import { ExtensionError } from "../types";
-import { configuration } from "./operations";
 
 /** Validate the prospective set, replacing the previous selection of the same package. */
 export function validateSelection(candidate: Candidate, history: Candidate[], selected: Manifest[]) {
   const { manifest, digest } = candidate;
+  // 宿主尚无服务绑定。如果到启动时才失败，已确认的目标会替换可用版本。
+  if (Object.keys(manifest.services?.provides ?? {}).length || Object.keys(manifest.services?.consumes ?? {}).length)
+    throw new ExtensionError(422, "当前宿主尚不支持服务绑定", "EXTENSION_CONTRACT_INVALID", { location: "services" });
   if (history.some((entry) => entry.manifest.version === manifest.version && entry.digest !== digest))
     throw new ExtensionError(409, "同版本内容不同，请更新版本号", "EXTENSION_VERSION_CONFLICT");
   if (manifest.appearance && selected.some((m) => m.appearance))
@@ -26,13 +27,7 @@ export function validateSelection(candidate: Candidate, history: Candidate[], se
 }
 
 /** Match retained data without loading or executing either the old or the new package. */
-export function validateReinstall(secret: string, row: Row, manifest: Manifest, retained: readonly ResourceProtocol[]) {
-  try {
-    configuration(secret, row, manifest).validateRetained();
-  } catch (error) {
-    if (error instanceof ExtensionError) throw error;
-    throw new ExtensionError(409, "无法验证保留配置，请检查部署密钥", "EXTENSION_RETAINED_CONFIG_UNREADABLE");
-  }
+export function validateReinstall(manifest: Manifest, retained: readonly ResourceProtocol[]) {
   for (const prior of retained) {
     const next = manifest.resources.find((resource) => resource.key === prior.key);
     if (

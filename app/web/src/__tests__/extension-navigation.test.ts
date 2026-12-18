@@ -77,6 +77,17 @@ test("top-level entries and custom groups sort independently of installation ord
   expect(pages({ permissions: resources, ...contributions(resources, [], [{ ...type, group: null }]) })).toEqual([report]);
 });
 
+test("资源与页面共享分组时保留译名，仅能访问资源时也使用所属安装的译文", () => {
+  const locales = { "zh-CN": { "groups.metrics": "监控指标" }, "en-US": { "groups.metrics": "监控指标" } };
+  const resource = { ...type, group: group.key, groups: [group] };
+  for (const groups of [[group], []]) {
+    const view = contributions({ ...read, ...resources }, [{ ...item, locales, groups }], [resource]);
+    expect(view.custom.get("custom:metrics")?.title).toBe("监控指标");
+  }
+  const only = contributions(resources, [], [{ ...resource, groups: [{ ...group, locales }] }]);
+  expect(only.custom.get("custom:metrics")?.title).toBe("监控指标");
+});
+
 test("custom group preferences and last page round trip only as allowed internal destinations", () => {
   const custom = { ...type, group: "metrics", groups: [group] };
   const access = { permissions: resources, ...contributions(resources, [], [custom]) };

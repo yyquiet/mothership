@@ -1,5 +1,5 @@
 {
-  "id": "c54217b9-0a7c-4704-94d9-73f7ebca8aa9",
+  "id": "f8477e9c-d0c7-4801-a492-0ba903cfbc68",
   "prevId": "22247ac0-92f9-4dcd-817f-d29131a2e19f",
   "version": "7",
   "dialect": "postgresql",
@@ -996,12 +996,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "failure_code": {
-          "name": "failure_code",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "config_revision": {
           "name": "config_revision",
           "type": "integer",
@@ -1025,6 +1019,80 @@
           "nullsNotDistinct": false,
           "columns": [
             "key"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.console_extension_config": {
+      "name": "console_extension_config",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "installation_id": {
+          "name": "installation_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sealed": {
+          "name": "sealed",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "extension_config_installation_fk": {
+          "name": "extension_config_installation_fk",
+          "tableFrom": "console_extension_config",
+          "tableTo": "console_extension",
+          "columnsFrom": [
+            "installation_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "console_extension_config_installation_id_scope_owner_id_unique": {
+          "name": "console_extension_config_installation_id_scope_owner_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "installation_id",
+            "scope",
+            "owner_id"
           ]
         }
       },
@@ -4293,12 +4361,6 @@
         },
         "reason": {
           "name": "reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "reason_code": {
-          "name": "reason_code",
           "type": "text",
           "primaryKey": false,
           "notNull": false

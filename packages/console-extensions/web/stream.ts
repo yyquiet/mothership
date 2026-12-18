@@ -27,7 +27,7 @@ export async function* streamOperation(api: BrowserApi, path: string, generation
       let chunk: unknown;
       try { chunk = JSON.parse(data); } catch { throw failed(); }
       if (!chunk || typeof chunk !== "object" || Array.isArray(chunk)) throw failed();
-      yield chunk as Record<string, string | number | boolean>;
+      yield chunk as Record<string, unknown>;
     }
     throw failed();
   } finally {

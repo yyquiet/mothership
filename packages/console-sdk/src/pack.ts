@@ -1,21 +1,38 @@
-#!/usr/bin/env bun
-import { ZodError } from "zod";
 import { packDiagnostic, SdkError } from "./errors";
-import { pack } from "./index";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { ContractError, pack, type Extension } from "./index";
 
-const read = async (name: string) => ((await Bun.file(name).exists()) ? Bun.file(name).text() : undefined);
-let stage: SdkError["code"] = "SDK_READ_FAILED";
-try {
-  const [manifest, server, web] = await Promise.all([Bun.file("manifest.json").text(), read("server.mjs"), read("web.mjs")]);
-  stage = "SDK_MANIFEST_INVALID";
-  const input = JSON.parse(manifest);
-  stage = "SDK_ENTRY_INVALID";
-  const bytes = pack(input, server, web);
-  stage = "SDK_WRITE_FAILED";
-  await Bun.write("extension.zip", bytes);
-  console.info("extension.zip", new Bun.CryptoHasher("sha256").update(bytes).digest("hex"));
-} catch (error) {
-  const code = error instanceof SdkError ? error.code : error instanceof ZodError ? "SDK_MANIFEST_INVALID" : stage;
-  console.error(packDiagnostic(code));
-  process.exitCode = 1;
+/** 只在开发机加载可信声明。独立打包各入口，不执行入口模块。 */
+export async function buildExtension(directory: string) {
+  const source: Extension = (await import(pathToFileURL(resolve(directory, "extension.ts")).href)).default;
+  async function bundle(file: string | undefined, target: "bun" | "browser") {
+    if (!file) return;
+    if (!await Bun.file(resolve(directory, file)).exists()) throw new ContractError(file, "缺少入口文件", "SDK_ENTRY_MISMATCH");
+    const result = await Bun.build({
+      throw: false,
+      entrypoints: [resolve(directory, file)], root: resolve(directory), format: "esm", target,
+      packages: "external", jsx: { runtime: "classic", factory: "React.createElement" },
+    });
+    if (!result.success || result.outputs.length !== 1) throw new SdkError("SDK_ENTRY_INVALID", "Expected a single ESM entry.");
+    return result.outputs[0]!.text();
+  }
+  const [server, web] = await Promise.all([bundle(source.entry?.server, "bun"), bundle(source.entry?.web, "browser")]);
+  return pack(source, server, web);
+}
+
+if (import.meta.main) {
+  const directory = process.argv[2];
+  let stage: SdkError["code"] = "SDK_READ_FAILED";
+  try {
+    if (!directory) throw new SdkError("SDK_USAGE", "Missing directory.");
+    const bytes = await buildExtension(directory);
+    const output = process.argv[3] ?? resolve(directory, "extension.zip");
+    stage = "SDK_WRITE_FAILED";
+    await Bun.write(output, bytes);
+    console.info(output, new Bun.CryptoHasher("sha256").update(bytes).digest("hex"));
+  } catch (error) {
+    console.error(packDiagnostic(error instanceof SdkError ? error.code : stage));
+    process.exitCode = 1;
+  }
 }

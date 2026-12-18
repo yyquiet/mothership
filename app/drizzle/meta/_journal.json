@@ -61,8 +61,15 @@
     {
       "idx": 8,
       "version": "7",
-      "when": 1797530866529,
-      "tag": "0008_business_error_codes",
+      "when": 1797521478697,
+      "tag": "0008_extension_scoped_config",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797577144813,
+      "tag": "0009_business_error_codes",
       "breakpoints": true
     }
   ]

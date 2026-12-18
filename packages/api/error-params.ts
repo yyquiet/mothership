@@ -1,13 +1,15 @@
 /** Only wire-level interpolation fields belong here. Domain packages own the
  * reason codes, decide when to emit them and supply the authoritative limits. */
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+// "output" followed by up to 16 nested SDK fields, each with a dot and up to 64 characters.
+export const extensionLocationLimit = 6 + 16 * 65;
 const fields = {
   limit: positive, maxFiles: positive, maxBytes: positive, timeoutSeconds: positive,
   count: (value: unknown) => value === 0 || positive(value),
   upstreamStatus: (value: unknown) => positive(value) && value >= 400 && value <= 599,
 };
 type Field = keyof typeof fields;
-export type FailureParams = Partial<Record<Field, number>> & { reason?: string };
+export type FailureParams = Partial<Record<Field, number>> & { reason?: string; location?: string };
 
 export const parameterFields: Readonly<Record<string, readonly Field[]>> = {
   KNOWLEDGE_SIZE_LIMIT: ["maxBytes"],
@@ -50,6 +52,17 @@ export const parameterReasons: Readonly<Record<string, readonly string[]>> = {
 export function projectErrorParams(code: string, input: unknown): FailureParams | undefined {
   if (!input || typeof input !== "object" || Array.isArray(input)) return;
   const source = input as Record<string, unknown>;
+  // Only declared field paths and known static contract sections may cross this boundary.
+  // An invalid manifest can contain arbitrary property names, so expose its section only.
+  if (code === "EXTENSION_CONFIG_INVALID" || code === "EXTENSION_CONTRACT_INVALID") {
+    const location = Object.hasOwn(source, "location") ? source.location : undefined;
+    if (typeof location !== "string" || location.length > extensionLocationLimit) return;
+    if (code === "EXTENSION_CONFIG_INVALID")
+      return /^(?:scope|config(?:\.[A-Za-z][A-Za-z0-9_]{0,63})?)$/.test(location) ? { location } : undefined;
+    if (/^(?:input|output)(?:\.(?:[A-Za-z][A-Za-z0-9_]{0,63}|[0-9]{1,10})){0,16}$/.test(location)) return { location };
+    const section = /^(manifest\.json|contracts\.json|extension\.zip|web\.mjs|server\.mjs|services|operations|features|capabilities|config|entry|resources|schedules|pages|slots|host)(?:\.|$)/.exec(location);
+    return section ? { location: section[1]! } : undefined;
+  }
   if (Object.hasOwn(parameterReasons, code)) {
     const reason = Object.hasOwn(source, "reason") ? source.reason : undefined;
     if (typeof reason === "string" && parameterReasons[code]!.includes(reason)) return { reason };

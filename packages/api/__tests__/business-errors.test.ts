@@ -58,3 +58,23 @@ test("non-paged receipts do not replace operation IDs or accept mismatched trace
   await expect(readApiReceipt(Response.json(result, { headers: { "X-Request-Id": "another" } }))).rejects.toBeInstanceOf(ApiProtocolError);
   await expect(readApiReceipt(Response.json({ ...result, pagination: {} }))).rejects.toBeInstanceOf(ApiProtocolError);
 });
+
+test("extension locations are scoped, bounded and mirrored only after validation", () => {
+  const code = "EXTENSION_CONTRACT_INVALID";
+  const project = (location: string) => apiResult("POST", "/api/console-extensions/packages", {
+    code, error: "Invalid contract", location: "private/raw", params: { location, secret: "private" },
+  }, 422).body;
+  const deepest = "output" + ("." + "a".repeat(64)).repeat(16);
+  expect(projectErrorParams(code, { location: "input" + ".x".repeat(17) })).toBeUndefined();
+  expect(projectErrorParams(code, { location: deepest + ".x" })).toBeUndefined();
+  for (const location of ["input.items.3.name", "output.answer", "contracts.json", deepest]) {
+    expect(project(location)).toMatchObject({ error: { details: { location, params: { location } } } });
+    expect(JSON.stringify(project(location))).not.toContain("private");
+  }
+  expect(projectErrorParams(code, { location: "manifest.json.config.private" })).toEqual({ location: "manifest.json" });
+  for (const path of ["input.a/private", "output." + "a".repeat(65), "input..private", "private", "config.user/private"])
+    expect(JSON.stringify(project(path))).not.toContain("private");
+  expect(projectErrorParams("EXTENSION_CONFIG_INVALID", { location: "output.name" })).toBeUndefined();
+  expect(projectErrorParams("EXTENSION_CONFIG_INVALID", { location: "config.region" })).toEqual({ location: "config.region" });
+  expect(projectErrorParams("EXTENSION_CONFIG_INVALID", Object.create({ location: "config.region" }))).toBeUndefined();
+});
