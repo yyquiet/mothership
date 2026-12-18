@@ -14,13 +14,10 @@ export function retrySelections(preview: SkillInspection, failed: ResultRow[]) {
   return ids;
 }
 
-/** Older servers label a failed root package by the archive path, even after a named import. */
-export function retryPreview(record: SkillInspection, names: string[] | undefined, paths: string[]): SkillInspection {
+export function retryPreview(record: SkillInspection, names: string[] | undefined): SkillInspection {
   if (!names) return record;
-  const archive = paths.length === 1 && /\.zip$/i.test(paths[0]) ? paths[0] : undefined;
   return { ...record,
     packages: record.packages.filter(item => names.includes(item.name)),
-    failures: record.failures.filter(item => names.includes(item.name) ||
-      (names.length === 1 && !record.packages.length && item.name === archive)),
+    failures: record.failures.filter(item => names.includes(item.name)),
   };
 }

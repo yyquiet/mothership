@@ -1120,7 +1120,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   expect(restarts).toBe(2);
 }, 25000);
 
-test.skipIf(!url)("存量空模型声明不能使用或新增模型授权，仍可识别历史授权", async () => {
+test.skipIf(!url)("空模型声明不被视为模型扩展，不能使用或新增模型授权", async () => {
   const { client } = openDatabase(url!);
   await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
   await using isolated = await temporaryDatabase(url!, client);
@@ -1129,9 +1129,9 @@ test.skipIf(!url)("存量空模型声明不能使用或新增模型授权，仍�
   const [row] = await db.insert(installation).values({ key, desired: digest, running: digest, generation: crypto.randomUUID() }).returning();
   const manifest = unpack(await example("langfuse")).manifest;
   await db.insert(artifact).values({ key, version: manifest.version, digest, manifest: { ...manifest, key, capabilities: { models: {} } } });
-  expect(await modelInstallations(db)).toMatchObject([{ id: row.id, active: false, installed: false }]);
+  expect(await modelInstallations(db)).toEqual([]);
   await db.update(installation).set({ desired: null, running: null, generation: null });
-  expect(await modelInstallations(db, [row.id])).toMatchObject([{ id: row.id, active: false, installed: false }]);
+  expect(await modelInstallations(db, [row.id])).toEqual([]);
 });
 
 test.skipIf(!url)("扩展不再声明 models 后历史授权可保留或撤销，但不能新增且回退后恢复可用", async () => {

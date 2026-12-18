@@ -159,9 +159,6 @@ test("流式操作和模型限 POST，文件授权校验到空间", () => {
   delete raw.capabilities.models.chat.stream;
   expect(() => unpack(zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 })))
     .toThrow("capabilities.models.chat.stream");
-  const legacy = { ...raw, server: undefined };
-  expect(() => unpack(zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(legacy)) }, { level: 0 })))
-    .toThrow(expect.objectContaining({ code: "SDK_WORKER_INCOMPATIBLE", location: "manifest.json.server" }));
   raw.capabilities.models = {};
   expect(() => unpack(zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 }))).toThrow("capabilities.models");
   expect(() => pack({ ...manifest, capabilities: { storage } })).toThrow("服务端操作");

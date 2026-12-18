@@ -33,8 +33,7 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     const option = options.get(row.id) ?? { id: row.id, key: row.key, installationRevision: row.installationRevision,
       installed: false, active: false, generation: row.generation, everModels: false };
     states.set(row.id, { desired: row.desired, running: row.running, uninstalled: row.uninstalled });
-    // 旧空声明可能已有授权，仍允许管理员查到并撤销，但不能新增或使用。
-    if (row.manifest?.capabilities?.models) option.everModels = true;
+    if (declaresModels(row.manifest)) option.everModels = true;
     if (!row.uninstalled && declaresModels(row.manifest) && row.digest && row.available) {
       if (row.desired !== null) {
         if (row.desired === row.digest || row.running === row.digest) option.installed = true;

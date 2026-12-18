@@ -136,20 +136,6 @@ test("storage restrictions do not block switching within a tab", async () => {
   }
 });
 
-test("shared business codes retain actionable details when the translation is broader", async () => {
-  const message = "原数据节点的存储预留不足或实例资源未知。";
-  const error = new ApiError(409, message, "NO_ELIGIBLE_NODE");
-  expect(errorMessage(error)).toBe(message);
-  const processing = new ApiError(409, "Native text is still processing", "MAINTENANCE");
-  expect(errorMessage(processing)).toContain("知识库正在维护");
-  expect(errorMessage(processing)).toContain(processing.message);
-  await translations.changeLanguage("en-US");
-  expect(errorMessage(error)).toContain("No eligible node");
-  expect(errorMessage(error)).toContain(message);
-  const detail = "Identify the actual created document";
-  expect(errorMessage(new ApiError(409, detail, "OPERATION_UNKNOWN"))).toContain(detail);
-});
-
 test("record and API errors interpolate only the registered fields at render time", async () => {
   const record = { code: "SKILL_PACKAGE_LIMIT", message: "safe", details: { params: {
     maxFiles: 1000, maxBytes: 50 * 1024 ** 2, lng: "zh-CN", defaultValue: "secret", interpolation: { prefix: "x" },

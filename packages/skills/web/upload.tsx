@@ -61,7 +61,7 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
       return api.receipt<SkillInspection>(path + "/inspect" + query, "POST", data);
     },
     onSuccess: ({ data: record }, { names, files }) => {
-      const next = retryPreview(record, names, files.map(file => file.path));
+      const next = retryPreview(record, names);
       const { packages } = next;
       if (names) setResults((previous) => previous.map((row) => {
         const item = packages.find(({ name }) => name === row.name);

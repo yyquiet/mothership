@@ -136,17 +136,12 @@ export function validateGroupSet(manifests: readonly Manifest[]) {
     }
   }
 }
-// 旧格式 2 还允许省略模型的 stream 开关。优先给出升级指引，避免被其他新增校验覆盖。
-const legacyServer = z.object({
-  format: z.literal(2), entry: z.object({ server: z.literal("server.mjs") }), server: z.undefined().optional(),
-});
-
 /** 打包与加载应用完全相同的声明、能力与入口约束。 */
 export function validateManifest(input: unknown, server?: string, web?: string): Manifest {
   const parsed = manifestSchema.safeParse(input);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
-    if (legacyServer.safeParse(input).success || parsed.error.issues.some(item => item.path[0] === "server"))
+    if (parsed.error.issues.some(item => item.path[0] === "server"))
       throw workerContractError();
     throw new ContractError("manifest.json." + (issue.path.join(".") || "root"), "声明无效");
   }

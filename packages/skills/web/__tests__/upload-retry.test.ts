@@ -21,13 +21,11 @@ test("partial import after reinspection retries the skipped failure against the 
   expect(retrySelections({ ...preview, packages: [{ ...preview.packages[0], unchanged: true }] }, [skipped])).toBeUndefined();
 });
 
-test("reinspection keeps the failed root ZIP and its full diagnostic on current and legacy servers", () => {
-  for (const name of ["a", "archive.zip"]) {
-    const failure = { name, error: "staging", code: "SKILL_STAGING_FAILED", details: { params: {} } };
-    const next = retryPreview({ ...preview, packages: [], failures: [failure] }, ["a"], ["archive.zip"]);
-    expect(next.failures[0]).toBe(failure);
-  }
-  const partial = retryPreview({ ...preview, failures: [{ name: "other", error: "outside" }] }, ["b"], ["archive.zip"]);
+test("reinspection keeps the failed root ZIP and its full diagnostic", () => {
+  const failure = { name: "a", error: "staging", code: "SKILL_STAGING_FAILED", details: { params: {} } };
+  const next = retryPreview({ ...preview, packages: [], failures: [failure] }, ["a"]);
+  expect(next.failures[0]).toBe(failure);
+  const partial = retryPreview({ ...preview, failures: [{ name: "other", error: "outside" }] }, ["b"]);
   expect(partial.packages.map(item => item.id)).toEqual(["new-b"]);
   expect(partial.failures).toEqual([]);
 });

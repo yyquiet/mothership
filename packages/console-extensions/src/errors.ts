@@ -165,7 +165,7 @@ export function safePackageMessage(message: string, code = "EXTENSION_PACKAGE_IN
   return Object.hasOwn(sdkDescriptions, code) && sdkDescriptions[code as keyof typeof sdkDescriptions].test(message);
 }
 
-const legacyMessages = new Set<string>([...Object.values(loadMessages), "配置字段类型变化，请改用新字段", "清单声明的 SDK 版本不兼容。", "归档读取或配置解密失败"]);
+const legacyMessages = new Set<string>([...Object.values(loadMessages), "配置字段类型变化，请改用新字段", "归档读取或配置解密失败"]);
 export function publicLoadFailure(failure: string | null, code: string | null) {
   if (!failure) return { failure: null, failureCode: null };
   const group = /^导航分组冲突 [a-z][a-z0-9-]{0,63}，请调整扩展版本$/u.test(failure);

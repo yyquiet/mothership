@@ -1,6 +1,6 @@
 import { ApiError, ApiProtocolError } from "@mothership/api/client";
 import { httpErrors, parameterFields, projectErrorParams, wireCodePattern } from "@mothership/api/contracts";
-import { defaultLanguage, translate, translations, type MessageKey } from "./registry";
+import { translate, translations, type MessageKey } from "./registry";
 
 /** Defer rendering client-side failures kept by React Query until the user sees them. */
 export class MessageError extends Error {
@@ -80,12 +80,6 @@ export function failureMessage(error: PublicFailure): string {
   const summary = translations.t(key, params ? interpolation(params) : {});
   if (error.code === "EXTENSION_CONTRACT_INVALID" || error.code === "EXTENSION_CONFIG_INVALID") {
     if (params?.location) return translate("errors.detail", { summary, detail: params.location });
-  }
-  // Older responses can carry actionable detail without a structured subtype.
-  if (["NO_ELIGIBLE_NODE", "OPERATION_UNKNOWN", "OPERATION_IDENTITY_CHANGED", "MAINTENANCE", "UPSTREAM_MISSING", "INVALID_CUSTOM_TAG"].includes(error.code)
-    && original && original !== error.code && original !== summary) {
-    if (translations.language === defaultLanguage && /\p{Script=Han}/u.test(original)) return original;
-    return translate("errors.detail", { summary, detail: original });
   }
   return summary;
 }

@@ -61,22 +61,6 @@ test("native sign-in prechecks project only a positive limit and translate witho
   }
 });
 
-test("legacy bare login conflicts retain the five-account recovery advice without echoing the response", async () => {
-  const body = { error: "private-marker" };
-  const error = await reject(409, body);
-  expect(error.code).toBe("ACCOUNT_SESSION_LIMIT");
-  selectLanguage("zh-CN");
-  expect(errorMessage(error)).toContain("最多保留 5 个账号");
-  selectLanguage("en-US");
-  expect(errorMessage(error)).toContain("5 accounts");
-  expect(errorMessage(error)).toContain("Sign out");
-  for (const other of [await reject(409, body, "change-password"), await reject(409, body, "oauth2/token"),
-    await reject(409, { ...body, code: "UNKNOWN" }), await reject(409, { ...body, message: "private-marker" }),
-    await reject(409, body, "sign-in/email", "text/plain"), await reject(500, body)]) {
-    expect(other.code).not.toBe("ACCOUNT_SESSION_LIMIT");
-  }
-});
-
 test("only the matching native endpoint, payload and status signal an account change", async () => {
   const changed = { code: "ACCOUNT_CHANGED", error: "private-marker" };
   const authentication = new QueryClient();
