@@ -96,7 +96,7 @@ export function projectErrorParams(code: string, input: unknown): FailureParams 
   if (code === "EXTENSION_SDK_VERSION_INCOMPATIBLE") {
     const declared = Object.hasOwn(source, "declared") ? source.declared : undefined;
     const current = Object.hasOwn(source, "current") ? source.current : undefined;
-    return typeof declared === "string" && extensionVersion.test(declared) &&
+    return typeof declared === "string" && declared.trim().length > 0 && extensionVersion.test(declared) &&
       typeof current === "string" && hostVersion.test(current) ? { declared, current } : undefined;
   }
   if (Object.hasOwn(parameterReasons, code)) {

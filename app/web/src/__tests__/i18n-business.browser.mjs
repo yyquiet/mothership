@@ -96,14 +96,14 @@ try {
   await ready();
   await browser("find", "role", "tab", "click", "--name", "Run history", "--exact");
   await see("This task is already running.");
-  await see("Timed out.");
+  await see("The run exceeded its time limit.");
   await ready();
   await browser("scrollintoview", ".ms-failure-details summary");
   await browser("click", ".ms-failure-details summary");
   await see("SCHEDULER_TASK_BUSY");
   await changeLanguage("zh-CN");
   await see("同一任务正在执行");
-  await see("Legacy scheduler note");
+  await see("超过执行时限");
   await see("run-current");
   assert.equal(await evaluate("document.querySelector('.ms-failure-details[open]')?.innerText.includes('SCHEDULER_TASK_BUSY')"), true);
   await changeLanguage("en-US");

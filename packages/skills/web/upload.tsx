@@ -60,7 +60,7 @@ export function SkillUploadDrawer({ api, path, target, onClose, onUseBatch, onIm
       const query = target ? "?" + new URLSearchParams({ target: target.id }) : "";
       return api.receipt<SkillInspection>(path + "/inspect" + query, "POST", data);
     },
-    onSuccess: ({ data: record }, { names, files }) => {
+    onSuccess: ({ data: record }, { names }) => {
       const next = retryPreview(record, names);
       const { packages } = next;
       if (names) setResults((previous) => previous.map((row) => {
