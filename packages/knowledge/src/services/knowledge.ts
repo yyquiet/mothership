@@ -151,6 +151,10 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       // A rejected retry cannot settle an earlier DELETE whose receipt was lost.
       if (!retry && rejectedWrite(error)) {
         if (operation.kind === "delete") await finish(operation, "rejected");
+        // A rejected first abandonment leaves both documents intact. Keep maintenance
+        // and require a new decision: "uploaded" would let reconciliation delete the original.
+        if (operation.kind === "replace" && status === "abandoning")
+          await repo.updateOperation(operation.id, { status: "unknown" });
         if (operation.kind === "replace" && status === "deleting") {
           await repo.updateOperation(operation.id, { status: "uploaded" });
           return false;
@@ -235,7 +239,7 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
     const state = await local(actor, id);
     const operation = await operationFor(id, operationId);
     const review = { operation: presentOperation(operation), revision: state.entry.revision };
-    if (operation.kind !== "replace" || !operation.targetId || !matchesMarker(operation, state.row)) return review;
+    if (!["replace", "delete"].includes(operation.kind) || !operation.targetId || !matchesMarker(operation, state.row)) return review;
     const original = await probeDocument(state.value.knowledgeBaseId, operation.targetId);
     return { ...review, original: original ? { title: original.view.title, updatedAt: original.view.updatedAt, stamp: hash(original.stamp) } : null };
   };
@@ -284,7 +288,8 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       if (!operation.marker?.beforeStamp || stamp === operation.marker.beforeStamp) throw new KnowledgeError(409, "Native source is unchanged; abandon the unexecuted operation instead", "knowledge_source_unchanged");
     }
     const verifiedReplacement = input.decision === "verified" && operation.kind === "replace" && created?.readable;
-    if (verifiedReplacement && original && input.originalStamp !== hash(original.stamp))
+    const verifiedDelete = input.decision === "verified" && operation.kind === "delete";
+    if ((verifiedReplacement || verifiedDelete) && original && input.originalStamp !== hash(original.stamp))
       throw new KnowledgeError(409, "Native source changed; compare the current fields before saving", "source_conflict");
     const reserved = await store.recordExternalChange(actor, id, input.revision);
     await repo.updateOperation(operation.id, { ...(nativeId && isCreate ? { upstreamId: nativeId } : {}),
@@ -298,7 +303,7 @@ export function createKnowledgeService(deps: KnowledgeDependencies, repo: Return
       await repo.maintenance(id, true);
       await repo.updateOperation(operation.id, { status: retryCleanup ? "deleting" : "uploaded" });
       await reconcileOperation(operation, true, retryCleanup);
-    } else if (input.decision === "verified" && operation.kind === "delete" && original) {
+    } else if (verifiedDelete && original) {
       await repo.maintenance(id, true); await dispatchDelete(operation, operation.targetId!, "deleting", true); await reconcileOperation(operation, true);
     } else await finish(operation, input.decision === "verified" ? "resolved" : "abandoned");
     return presentOperation((await repo.operation(operation.id))!);

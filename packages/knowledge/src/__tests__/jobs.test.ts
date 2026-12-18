@@ -252,3 +252,28 @@ test.skipIf(!db)("a definite native upload conflict preserves the original and c
   expect(await f.module.service.documentWrite(f.actor, f.entry.id, "replace", input)).toMatchObject({ id: "new", status: "processing" });
   expect(f.deletes()).toBe(0);
 });
+
+test.skipIf(!db)("manual DELETE requires the reviewed native version even when the platform revision is unchanged", async () => {
+  const f = await fixture(), requestId = crypto.randomUUID();
+  f.failNextDelete();
+  await expect(f.module.service.documentWrite(f.actor, f.entry.id, "delete", { requestId, documentId: "old" })).rejects.toThrow();
+  const path = `http://localhost/api/knowledge/${f.entry.id}/operations/${requestId}`;
+  const review = async () => (await f.module.plugin.handle(new Request(path))).json();
+  const resolve = (revision: number, originalStamp?: string) => f.module.plugin.handle(new Request(path + "/resolve", {
+    method: "POST", headers: { Origin: "http://localhost", "Content-Type": "application/json" },
+    body: JSON.stringify({ revision, decision: "verified", originalStamp }),
+  }));
+  const before = await review();
+  expect(before.original.title).toBe("old");
+  expect((await resolve(before.revision)).status).toBe(409);
+  f.documents.get("old")!.updated_at = "2026-12-01T00:00:00Z";
+  const stale = await resolve(before.revision, before.original.stamp);
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({ code: "source_conflict" });
+  expect(f.deletes()).toBe(1);
+  expect((await f.module.service.entry(f.actor, f.entry.id)).maintenance).toBe(true);
+  const after = await review();
+  expect(after.revision).toBe(before.revision);
+  expect((await resolve(after.revision, after.original.stamp)).status).toBe(200);
+  expect(f.deletes()).toBe(2);
+});

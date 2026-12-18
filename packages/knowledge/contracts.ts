@@ -70,7 +70,7 @@ export type KnowledgeOperation = {
   updatedAt: string;
 };
 
-/** The original document generation shown to an administrator before replacement cleanup. */
+/** The original document generation shown to an administrator before deletion or replacement cleanup. */
 export type KnowledgeOperationReview = {
   operation: KnowledgeOperation;
   revision: number;

@@ -1,5 +1,6 @@
+import { createParser } from "eventsource-parser";
 import { expect, test } from "bun:test";
-import { createLiteLlmClient, GatewayUpstreamError } from "../gateway";
+import { createLiteLlmClient, GatewayUpstreamError, safeCompletion } from "../gateway";
 
 const model = {
   id: "candidate-id", alias: "candidate-alias", apiKey: "provider-secret",
@@ -299,4 +300,46 @@ test("duplicate JSON keys cannot hide diagnostics in preserved completion bytes"
       expect(text).toContain(stream ? "stream failed" : "upstream_error");
     }
   }
+});
+
+test("SSE sanitizes upstream failures across CR, LF, CRLF and mixed line endings", async () => {
+  for (const [line, end] of [["\r", "\n\n"], ["\r", "\r\r"], ["\n", "\n\n"], ["\r\n", "\r\n\r\n"], ["\n", "\n\r\n"]] as const) {
+    const prefix = 'data: {"choices":' + line + 'data: []}' + end;
+    const failure = 'event: message' + line + 'data: {"error":' + line + 'data: {"message":"private-marker"}}' + end;
+    using server = withProxy(() => new Response(prefix + failure, { headers: { "Content-Type": "text/event-stream" } }));
+    const text = await (await server.client.complete({ stream: true }, "fixture", AbortSignal.timeout(5000))).text();
+    expect(text).not.toContain("private-marker");
+    expect(text.startsWith(prefix)).toBe(true);
+    const events: string[] = [];
+    createParser({ onEvent: event => events.push(event.data) }).feed(text);
+    expect(events.map(data => JSON.parse(data))).toMatchObject([{ choices: [] }, { error: { code: "upstream_error" } }]);
+  }
+});
+
+test("SSE keeps split CRLF intact and validates every event before forwarding", async () => {
+  const prefix = ': heartbeat\r\ndata: {"choices":[]}\r\n\r\n';
+  const failure = 'event: message\rdata: {"error":"private-marker"}\r\n\r\n';
+  const body = new ReadableStream<Uint8Array>({ start(controller) {
+    for (const byte of new TextEncoder().encode(prefix + failure)) controller.enqueue(Uint8Array.of(byte));
+    controller.close();
+  } });
+  const response = await safeCompletion(new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
+  const text = await response.text();
+  expect(text.startsWith(prefix)).toBe(true);
+  expect(text).toContain("upstream_error");
+  expect(text).not.toContain("private-marker");
+});
+
+test("SSE accepts padded terminators and Unicode separators in content but blocks data-less error events", async () => {
+  const content = "a\u2028event: error\u2029b";
+  const frame = "data: " + JSON.stringify({ choices: [{ delta: { content } }] }) + "\n\n";
+  const read = async (text: string) => (await safeCompletion(new Response(text, {
+    headers: { "Content-Type": "text/event-stream" },
+  }))).text();
+  const valid = frame + "data:  [DONE]\n\n";
+  expect(await read(valid)).toBe(valid);
+  const result = await read(frame + "event: error\rid: private-marker\r\r");
+  expect(result.startsWith(frame)).toBe(true);
+  expect(result).toContain("upstream_error");
+  expect(result).not.toContain("private-marker");
 });

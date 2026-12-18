@@ -1,3 +1,4 @@
+import { createParser } from "eventsource-parser";
 import { GatewayError } from "../gateway-types";
 import { modelMessages } from "../errors";
 import { rejectedProbe } from "../test-results";
@@ -57,7 +58,8 @@ const maxCompletionBytes = 32 * 1024 * 1024;
 const pageSize = 100;
 const maxUsagePages = 500;
 const llmRoutes = ["llm_api_routes"];
-const sseBreak = /\r?\n\r?\n/;
+// A CRLF is one line ending, even when a second ending is needed to finish a frame.
+const sseBreak = /(?:\r\n|\r(?!\n)|\n){2}/;
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -108,10 +110,6 @@ function modelPayload({ id, alias, apiKey, config }: ManagedModelInput) {
     },
     model_info: { id, max_input_tokens: config.contextWindow, supports_function_calling: config.supportsTools, supports_vision: config.supportsImages },
   };
-}
-
-function sseData(frame: string): string {
-  return frame.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
 }
 
 function completionFailure(status: number, quota = false) {
@@ -182,7 +180,7 @@ function completionEnvelope(value: unknown, streaming = false) {
 }
 
 /** Check the complete non-stream envelope before releasing any bytes. Keep valid model output byte-for-byte. */
-async function safeCompletion(response: Response): Promise<Response> {
+export async function safeCompletion(response: Response): Promise<Response> {
   const contentType = response.headers.get("content-type");
   const headers = contentType ? { "Content-Type": contentType } : undefined;
   if (!response.body) return completionFailure(502);
@@ -205,25 +203,39 @@ async function safeCompletion(response: Response): Promise<Response> {
   const encoder = new TextEncoder();
   const streamError = encoder.encode('data: {"error":{"code":"upstream_error","type":"upstream_error","message":"LiteLLM completion stream failed"}}\n\n');
   let buffer = "";
+  let trailingCR = false;
+  const parser = createParser({
+    onEvent({ data, event }) {
+      if (event === "error" || (data && data.trimStart() !== "[DONE]" && completionEnvelope(parseCompletion(data), true) !== "ok"))
+        throw invalidResponse();
+    },
+  });
   const stream = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream<string, Uint8Array>({
     transform(chunk, controller) {
+      // Preserve the second half of a split CRLF already counted as the final CR of a frame.
+      if (trailingCR && chunk.startsWith("\n")) {
+        controller.enqueue(encoder.encode("\n"));
+        chunk = chunk.slice(1);
+      }
+      trailingCR = false;
       buffer += chunk;
       let delimiter = sseBreak.exec(buffer);
       while (delimiter) {
         const boundary = delimiter.index + delimiter[0].length;
         const frame = buffer.slice(0, delimiter.index);
         try {
-          const data = sseData(frame);
-          if (/^event:\s*error\s*$/m.test(frame) || (data && data !== "[DONE]" && completionEnvelope(parseCompletion(data), true) !== "ok")) {
-            controller.enqueue(streamError);
-            controller.terminate();
-            return;
-          }
+          // The parser defers a trailing CR. Inspect a complete event with an unambiguous
+          // terminator, then release the original bytes including comments and separators.
+          // Error events without data are not dispatched. Match only physical SSE lines,
+          // since Unicode line separators can occur inside JSON string values.
+          if (/(?:^|[\r\n])event:[ \t]*error[ \t]*(?=[\r\n]|$)/.test(frame)) throw invalidResponse();
+          parser.feed(frame + "\n\n");
         } catch {
           controller.enqueue(streamError);
           controller.terminate();
           return;
         }
+        trailingCR = boundary === buffer.length && buffer.endsWith("\r");
         controller.enqueue(encoder.encode(buffer.slice(0, boundary)));
         buffer = buffer.slice(boundary);
         delimiter = sseBreak.exec(buffer);
