@@ -192,7 +192,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         db.select().from(artifact).orderBy(artifact.key, artifact.version, artifact.digest),
         directoryRepository(db).boundResources(),
       ]);
-      return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, desired, running, generation, failure, failureCode }) => ({
+      return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, desired, running, generation, failure }) => ({
         generation,
         id,
         key,
@@ -202,7 +202,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         cleanupPending: cleanupDigests.length > 0,
         desired,
         running,
-        ...publicLoadFailure(failure, failureCode),
+        failure: publicLoadFailure(failure),
         bindings: policies.filter((p) => p.policy?.sourceId === id).length,
         history: history.filter((a) => a.key === key).map(({ manifest, digest, available }) => ({ manifest, digest, available: available && manifest.format === 2 })),
       }));
@@ -261,7 +261,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           }
           await tx
             .update(installation)
-            .set({ revision: revision + 1, desired: digest, failure: null, failureCode: null, uninstalled: false })
+            .set({ revision: revision + 1, desired: digest, failure: null, uninstalled: false })
             .where(eq(installation.id, row.id));
           await audit(tx, row.id, row.uninstalled ? "reinstall" : digest ? "select" : "disable", digest, actorId);
           if (upload && candidate) await saveArchive(store, candidate.bytes, upload);
@@ -302,7 +302,6 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             uninstalled: true,
             cleanupDigests: digests,
             failure: null,
-            failureCode: null,
           })
           .where(eq(installation.id, id));
         await audit(tx, id, "uninstall", digest, actorId);
@@ -347,8 +346,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             .set({
               generation: item ? String(item.generation) : null,
               running: item?.digest ?? null,
-              failure: failure?.message ?? null,
-              failureCode: failure?.code ?? null,
+              failure: failure ?? null,
             })
             .where(eq(installation.id, row.id));
           if (row.desired || row.running)

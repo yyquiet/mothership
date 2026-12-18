@@ -25,7 +25,7 @@ function encode(m: Manifest, contracts: Contracts, server?: string, web?: string
   ] as const) {
     if (!code) continue;
     const result = new Bun.Transpiler({ loader: "js" }).scan(code);
-    if (result.imports.length || /\brequire\s*\(/.test(code)) throw new ContractError(name, "入口必须为独立模块", "SDK_ENTRY_IMPORT");
+    if (result.imports.length || /\brequire\s*\(/.test(code)) throw new ContractError(name, "入口必须为独立模块", "SDK_ENTRY_IMPORT", { entry: name });
     const entry = name === "server.mjs" ? "activate" : "register";
     if (!result.exports.includes(entry)) throw new ContractError(name, "缺少导出 " + entry, "SDK_ENTRY_EXPORT");
     files[name] = strToU8(code);

@@ -346,7 +346,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                           {i.desired !== i.running && t("extensions.target") + version(i, i.desired)}
                         </small>
                         <Contributions item={i} />
-                        {failed && <Typography.Text type="danger">{failureMessage({ code: i.failureCode, message: i.failure })}</Typography.Text>}
+                        {i.failure && <Typography.Text type="danger">{failureMessage({ code: i.failure.code, details: i.failure.params ? { params: i.failure.params } : undefined })}</Typography.Text>}
                       </div>
                       <div className="console-ext-ops">
                         <Badge

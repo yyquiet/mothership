@@ -9,7 +9,24 @@ const fields = {
   upstreamStatus: (value: unknown) => positive(value) && value >= 400 && value <= 599,
 };
 type Field = keyof typeof fields;
-export type FailureParams = Partial<Record<Field, number>> & { reason?: string; location?: string };
+export type FailureParams = Partial<Record<Field, number>> & {
+  reason?: string;
+  location?: string;
+  group?: string;
+  page?: string;
+  entry?: "server.mjs" | "web.mjs";
+  declared?: string;
+  current?: string;
+};
+const extensionSlug = /^[a-z][a-z0-9-]{0,63}$/;
+const extensionVersion = /^[\d.v~^<>=*| xX-]{1,128}$/;
+const hostVersion = /^\d+\.\d+\.\d+$/;
+const extensionGroupCodes = new Set([
+  "EXTENSION_GROUP_CONFLICT",
+  "EXTENSION_SDK_GROUP_DUPLICATE",
+  "EXTENSION_SDK_GROUP_MISSING",
+  "EXTENSION_SDK_GROUP_SCOPE",
+]);
 
 export const parameterFields: Readonly<Record<string, readonly Field[]>> = {
   KNOWLEDGE_SIZE_LIMIT: ["maxBytes"],
@@ -63,6 +80,24 @@ export function projectErrorParams(code: string, input: unknown): FailureParams 
     if (location === "capabilities.models") return { location };
     const section = /^(manifest\.json|contracts\.json|extension\.zip|web\.mjs|server\.mjs|services|operations|features|capabilities|config|entry|resources|schedules|pages|slots|host)(?:\.|$)/.exec(location);
     return section ? { location: section[1]! } : undefined;
+  }
+  if (extensionGroupCodes.has(code)) {
+    const group = Object.hasOwn(source, "group") ? source.group : undefined;
+    return typeof group === "string" && extensionSlug.test(group) ? { group } : undefined;
+  }
+  if (code === "EXTENSION_SDK_PAGE_BINDING") {
+    const page = Object.hasOwn(source, "page") ? source.page : undefined;
+    return typeof page === "string" && extensionSlug.test(page) ? { page } : undefined;
+  }
+  if (code === "EXTENSION_SDK_ENTRY_IMPORT") {
+    const entry = Object.hasOwn(source, "entry") ? source.entry : undefined;
+    return entry === "server.mjs" || entry === "web.mjs" ? { entry } : undefined;
+  }
+  if (code === "EXTENSION_SDK_VERSION_INCOMPATIBLE") {
+    const declared = Object.hasOwn(source, "declared") ? source.declared : undefined;
+    const current = Object.hasOwn(source, "current") ? source.current : undefined;
+    return typeof declared === "string" && extensionVersion.test(declared) &&
+      typeof current === "string" && hostVersion.test(current) ? { declared, current } : undefined;
   }
   if (Object.hasOwn(parameterReasons, code)) {
     const reason = Object.hasOwn(source, "reason") ? source.reason : undefined;

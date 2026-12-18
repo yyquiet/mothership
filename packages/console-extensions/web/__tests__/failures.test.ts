@@ -85,3 +85,18 @@ test("extension failure locations follow the current language via details.params
     }
   } finally { selectLanguage(previous); }
 });
+
+test("structured extension load failure params render in both languages and drop invalid values", () => {
+  const previous = currentLanguage();
+  try {
+    for (const locale of ["zh-CN", "en-US"]) {
+      selectLanguage(locale);
+      expect(failureMessage({ code: "EXTENSION_GROUP_CONFLICT", details: { params: { group: "common" } } })).toContain("common");
+      expect(failureMessage({ code: "EXTENSION_GROUP_CONFLICT", details: { params: { group: "/private" } } })).not.toContain("private");
+      expect(failureMessage({ code: "EXTENSION_SDK_PAGE_BINDING", details: { params: { page: "overview" } } })).toContain("overview");
+      expect(failureMessage({ code: "EXTENSION_SDK_ENTRY_IMPORT", details: { params: { entry: "server.mjs" } } })).toContain("server.mjs");
+      expect(failureMessage({ code: "EXTENSION_SDK_VERSION_INCOMPATIBLE", details: { params: { declared: "^3", current: "2.0.0" } } }))
+        .toContain("^3 / 2.0.0");
+    }
+  } finally { selectLanguage(previous); }
+});

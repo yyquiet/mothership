@@ -7,7 +7,7 @@ function run(): Run {
   const now = new Date().toISOString();
   return { id: crypto.randomUUID(), taskId: "reports", owner: "报表", ownerId: "reports", source: "builtin", key: "daily",
     title: "日报", version: "1", trigger: "scheduled", actorId: null, scheduledAt: now, startedAt: now,
-    finishedAt: null, status: "running", reason: null };
+    finishedAt: null, status: "running", reasonCode: null };
 }
 
 test("停止早于运行记录提交时，先撤销执行资格，再按顺序记录取消与最终状态", async () => {
@@ -55,11 +55,11 @@ test("终态写入失败时释放执行位置，分段重试原结果而不重�
     await Bun.sleep(0);
   }
   expect(timestamps).toHaveLength(4);
-  expect(history.get(next.id)).toMatchObject({ status: "success", reason: null, reasonCode: null });
+  expect(history.get(next.id)).toMatchObject({ status: "success", reasonCode: null });
   unavailable = false;
   worker.reconcile(start + 67_000);
   await Bun.sleep(0);
-  expect(history.get(original.id)).toMatchObject({ status: "failed", reason: "任务执行失败，请检查配置与授权",
+  expect(history.get(original.id)).toMatchObject({ status: "failed",
     reasonCode: "SCHEDULER_FAILED", finishedAt: timestamps[0] });
   expect(new Set(timestamps).size).toBe(1);
   expect(executed).toEqual([original.id, next.id]);
@@ -82,7 +82,7 @@ test("手动冲突不建记录，自动跳过区分同一任务与全局满载",
         .toMatchObject({ status: 409, code: reasonCode, message: reason });
       expect(inserted).toHaveLength(before);
       await worker.launch(task, 60, () => {});
-      expect(inserted.at(-1)).toMatchObject({ status: "skipped", reason, reasonCode, startedAt: null });
+      expect(inserted.at(-1)).toMatchObject({ status: "skipped", reasonCode, startedAt: null });
     }
   } finally {
     hold.resolve();
@@ -109,20 +109,16 @@ test("超时等待不释放槽，迟到的停止和处理器异常不能替换�
   hold.resolve();
   await worker.close();
   expect(results).toEqual([
-    { status: "cancelling", reason: "已超时，等待退出", reasonCode: "SCHEDULER_TIMEOUT_PENDING", finishedAt: null },
-    { status: "timeout", reason: "超过执行时限", reasonCode: "SCHEDULER_TIMEOUT", finishedAt: expect.any(String) },
+    { status: "cancelling", reasonCode: "SCHEDULER_TIMEOUT_PENDING", finishedAt: null },
+    { status: "timeout", reasonCode: "SCHEDULER_TIMEOUT", finishedAt: expect.any(String) },
   ]);
 });
 
-test("历史不从文案补码，错误码只按状态白名单校验且与文案解耦", () => {
-  const record: Run = { ...run(), status: "interrupted", reason: "服务中断，未自动重试" };
-  for (const reasonCode of [null, undefined, "SCHEDULER_CANCELLING", "UNKNOWN"]) {
-    expect(publicRun({ ...record, reasonCode })).toMatchObject({ reason: record.reason, reasonCode: null });
+test("历史只按状态与错误码白名单校验，与文案解耦", () => {
+  const record: Run = { ...run(), status: "interrupted", reasonCode: null };
+  for (const reasonCode of [null, "SCHEDULER_CANCELLING", "UNKNOWN"]) {
+    expect(publicRun({ ...record, reasonCode }).reasonCode).toBeNull();
   }
   expect(publicRun({ ...record, reasonCode: "SCHEDULER_INTERRUPTED" }).reasonCode).toBe("SCHEDULER_INTERRUPTED");
-  expect(publicRun({ ...record, reason: "文案已调整", reasonCode: "SCHEDULER_INTERRUPTED" }))
-    .toMatchObject({ reason: null, reasonCode: "SCHEDULER_INTERRUPTED" });
-  expect(publicRun({ ...record, reason: "private-handler" }).reason).toBeNull();
-  expect(publicRun({ ...record, status: "success", reasonCode: "SCHEDULER_TIMEOUT_PENDING" }))
-    .toMatchObject({ reason: null, reasonCode: null });
+  expect(publicRun({ ...record, status: "success", reasonCode: "SCHEDULER_TIMEOUT_PENDING" }).reasonCode).toBeNull();
 });

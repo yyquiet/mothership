@@ -79,7 +79,8 @@ export function ExtensionDetails({
             description={t("extensions.uploadATrustedPackageAndVerify")}
           />
         )}
-        {item.failure && <Alert type="error" showIcon title={t("extensions.loadDiagnostics")} description={<FailureText failure={{ code: item.failureCode, message: item.failure }} />} />}
+        {item.failure && <Alert type="error" showIcon title={t("extensions.loadDiagnostics")}
+          description={<FailureText failure={{ code: item.failure.code, details: item.failure.params ? { params: item.failure.params } : undefined }} />} />}
         <strong>{t("extensions.linkedResourcesAndImpact")}</strong>
         <Impact item={item} />
         {declaresModels(manifest) && models}

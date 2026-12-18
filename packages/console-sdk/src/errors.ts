@@ -32,7 +32,9 @@ const diagnostics = {
 } as const;
 
 export class SdkError extends Error {
-  constructor(readonly code: keyof typeof diagnostics, message: string) { super(message); }
+  constructor(readonly code: keyof typeof diagnostics, message: string, readonly params?: Readonly<Record<string, string>>) {
+    super(message);
+  }
 }
 
 export function packDiagnostic(code: SdkError["code"]) {

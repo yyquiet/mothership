@@ -75,7 +75,7 @@ export function createRuntime(deps: Dependencies) {
       const definition = entries[0]!.group;
       if (entries.some(({ group }) => !isDeepStrictEqual(group, definition))) {
         for (const { id } of entries)
-          failures.set(id, loadFailure("EXTENSION_GROUP_CONFLICT", "导航分组冲突 " + definition.key + "，请调整扩展版本"));
+          failures.set(id, loadFailure("EXTENSION_GROUP_CONFLICT", { group: definition.key }));
       }
     }
     // 并行握手，按安装顺序发布。品牌仍由首个成功激活的安装独占。

@@ -19,8 +19,7 @@ export interface Run {
   scheduledAt: string;
   startedAt: string | null;
   finishedAt: string | null;
-  reason: string | null;
-  reasonCode?: string | null;
+  reasonCode: string | null;
 }
 export interface Task extends Plan {
   id: string;

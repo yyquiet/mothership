@@ -1,5 +1,5 @@
-import { extensionErrorCodes } from "../contracts";
-import type { CommonErrorCode } from "@mothership/api/contracts";
+import { extensionErrorCodes, type LoadFailureRecord } from "../contracts";
+import { projectErrorParams, type CommonErrorCode, type FailureParams } from "@mothership/api/contracts";
 import { ContractError, SdkError } from "@mothership/console-sdk";
 import { ZodError } from "zod";
 
@@ -109,7 +109,7 @@ export const consoleExtensionErrorCodes = [
 type Code = typeof consoleExtensionErrorCodes[number] | CommonErrorCode;
 
 export class ExtensionError extends Error {
-  constructor(readonly status: number, message: string, readonly code: Code, readonly params?: { maxBytes: number } | { location: string }) {
+  constructor(readonly status: number, message: string, readonly code: Code, readonly params?: FailureParams) {
     super(message);
     // A handler can catch and rethrow an error from a host capability. Its public fields must stay host-owned.
     if (params) Object.freeze(params);
@@ -118,8 +118,8 @@ export class ExtensionError extends Error {
 }
 
 /** Use the same approved description when a load check also runs during upload. */
-export function loadError(status: number, code: LoadCode) {
-  return new ExtensionError(status, loadMessages[code], code);
+export function loadError(status: number, code: LoadCode, params?: FailureParams) {
+  return new ExtensionError(status, loadMessages[code], code, projectErrorParams(code, params));
 }
 
 /** Keep only SDK reasons explicitly registered by the host. Never forward a manifest value as the reason. */
@@ -129,51 +129,28 @@ export function packageError(error: unknown) {
   if (error instanceof SdkError) {
     const code = `EXTENSION_${error.code}` as const;
     if (Object.hasOwn(loadMessages, code)) {
-      const message = safePackageMessage(error.message, code) ? error.message : loadMessages[code as LoadCode];
-      return new ExtensionError(422, message, code as LoadCode);
+      return loadError(422, code as LoadCode, error.params);
     }
   }
   return loadError(422, error instanceof ZodError ? "EXTENSION_SDK_MANIFEST_INVALID" : "EXTENSION_PACKAGE_INVALID");
 }
 
-export type LoadFailure = { code: LoadCode; message: string };
-export function loadFailure(code: LoadCode, message: string = loadMessages[code]): LoadFailure {
-  return { code, message };
+export type LoadFailure = { code: LoadCode; params?: FailureParams };
+export function loadFailure(code: LoadCode, params?: FailureParams): LoadFailure {
+  const projected = projectErrorParams(code, params);
+  return projected ? { code, params: projected } : { code };
 }
 
 export function activationFailure(error: unknown, fallback: LoadCode): LoadFailure {
   if (error instanceof ExtensionError && Object.hasOwn(loadMessages, error.code))
-    return loadFailure(error.code as LoadCode, safePackageMessage(error.message, error.code)
-      ? error.message : undefined);
+    return loadFailure(error.code as LoadCode, error.params);
   return loadFailure(fallback);
 }
 
-// Allowlist SDK package descriptions that contain safe identifiers only. Never infer a missing code from text.
-const sdkDescriptions = {
-  EXTENSION_SDK_VERSION_INCOMPATIBLE: /^SDK [\d.v~^<>=*| xX-]{1,128} 与当前 \d+\.\d+\.\d+ 不兼容$/u,
-  EXTENSION_SDK_POINT_MISSING: /^缺少扩展点 [A-Za-z][A-Za-z0-9.-]{0,63}$/u,
-  EXTENSION_SDK_ENTRY_IMPORT: /^入口必须为独立模块 (?:server|web)\.mjs$/u,
-  EXTENSION_SDK_GROUP_DUPLICATE: /^导航分组重复或使用内置标识 [a-z][a-z0-9-]{0,63}$/u,
-  EXTENSION_SDK_GROUP_MISSING: /^导航分组未声明 [a-z][a-z0-9-]{0,63}$/u,
-  EXTENSION_SDK_GROUP_SCOPE: /^导航工作区不能使用管理区内置分组 [a-z][a-z0-9-]{0,63}$/u,
-  EXTENSION_SDK_PAGE_BINDING: /^导航资源页面未声明或被重复绑定 [a-z][a-z0-9-]{0,63}$/u,
-  EXTENSION_SDK_PAGE_SCOPE: /^导航资源页面必须使用管理区平台权限$/u,
-} satisfies Partial<Record<LoadCode, RegExp>>;
-
-export function safePackageMessage(message: string, code = "EXTENSION_PACKAGE_INVALID") {
-  if (code === "EXTENSION_PACKAGE_INVALID") return Object.values(sdkDescriptions).some(pattern => pattern.test(message));
-  return Object.hasOwn(sdkDescriptions, code) && sdkDescriptions[code as keyof typeof sdkDescriptions].test(message);
-}
-
-const legacyMessages = new Set<string>([...Object.values(loadMessages), "配置字段类型变化，请改用新字段", "归档读取或配置解密失败"]);
-export function publicLoadFailure(failure: string | null, code: string | null) {
-  if (!failure) return { failure: null, failureCode: null };
-  const group = /^导航分组冲突 [a-z][a-z0-9-]{0,63}，请调整扩展版本$/u.test(failure);
-  const sdk = safePackageMessage(failure);
-  // 错误码只按自身白名单校验，不与中文文案耦合；2b2da1d 无错误码的旧记录保留安全原文。
-  const known = !!code && Object.hasOwn(loadMessages, code);
-  return {
-    failure: legacyMessages.has(failure) || group || sdk ? failure : "扩展加载失败，请检查扩展包和配置",
-    failureCode: known ? code : null,
-  };
+export function publicLoadFailure(stored: LoadFailureRecord | null | undefined): LoadFailureRecord | null {
+  if (!stored) return null;
+  if (typeof stored !== "object" || typeof stored.code !== "string" || !Object.hasOwn(loadMessages, stored.code))
+    return { code: "EXTENSION_ACTIVATION_FAILED" };
+  const params = projectErrorParams(stored.code, stored.params);
+  return params ? { code: stored.code, params } : { code: stored.code };
 }

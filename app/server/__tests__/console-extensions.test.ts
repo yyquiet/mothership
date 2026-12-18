@@ -453,9 +453,9 @@ test.skipIf(!url)(
     fixture.host = other;
     expect((await catalog()).data).toEqual([]);
     const failed = (await fixture.host.call(base)).data.items.find((i: { id: string }) => i.id === item.id);
-    expect(failed.failure).toContain("激活失败");
+    expect(failed.failure).toEqual({ code: "EXTENSION_ACTIVATION_FAILED" });
     expect(failed.running).toBeNull();
-    expect(failed.failure).not.toContain("opaque");
+    expect(JSON.stringify(failed.failure)).not.toContain("opaque");
     const select = (revision: number, digest: string | null) =>
       fixture.host.call(base + "/acme-langfuse/selection", "PUT", { revision, digest });
     expect((await select(1, item.digest)).status).toBe(409);

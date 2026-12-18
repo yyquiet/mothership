@@ -43,8 +43,8 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
       const run = { ...task, taskId: task.id, trigger: "scheduled", actorId: null, scheduledAt: "2026-01-01T00:00:00Z",
         startedAt: null, finishedAt: null, status: "skipped" };
       return page([
-        { ...run, id: "run-current", reasonCode: "SCHEDULER_TASK_BUSY", reason: "Scheduler busy" },
-        { ...run, id: "run-legacy", reason: "Legacy scheduler note" },
+        { ...run, id: "run-current", reasonCode: "SCHEDULER_TASK_BUSY" },
+        { ...run, id: "run-timeout", status: "timeout", reasonCode: "SCHEDULER_TIMEOUT" },
       ], { page: 1, pageSize: 20, total: 2 });
     }
     case "/api/scheduler/status": return success({ enabled: true });
@@ -96,11 +96,11 @@ try {
   await ready();
   await browser("find", "role", "tab", "click", "--name", "Run history", "--exact");
   await see("This task is already running.");
-  await see("Legacy scheduler note");
+  await see("Timed out.");
   await ready();
   await browser("scrollintoview", ".ms-failure-details summary");
   await browser("click", ".ms-failure-details summary");
-  await see("Scheduler busy");
+  await see("SCHEDULER_TASK_BUSY");
   await changeLanguage("zh-CN");
   await see("同一任务正在执行");
   await see("Legacy scheduler note");

@@ -81,5 +81,10 @@ export function failureMessage(error: PublicFailure): string {
   if (error.code === "EXTENSION_CONTRACT_INVALID" || error.code === "EXTENSION_CONFIG_INVALID") {
     if (params?.location) return translate("errors.detail", { summary, detail: params.location });
   }
+  if (params) {
+    const detail = params.group ?? params.page ?? params.entry ??
+      (params.declared && params.current ? `${params.declared} / ${params.current}` : undefined);
+    if (detail) return translate("errors.detail", { summary, detail });
+  }
   return summary;
 }

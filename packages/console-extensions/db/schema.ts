@@ -1,5 +1,6 @@
 import { boolean, foreignKey, integer, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 import type { Manifest } from "@mothership/console-sdk";
+import type { LoadFailureRecord } from "../contracts";
 
 /** Installation identity survives package upgrades and deactivation. */
 export const installation = pgTable("console_extension", {
@@ -12,8 +13,7 @@ export const installation = pgTable("console_extension", {
   desired: text(),
   running: text(),
   generation: uuid(),
-  failure: text(),
-  failureCode: text("failure_code"),
+  failure: jsonb().$type<LoadFailureRecord>(),
   configRevision: integer("config_revision").default(0).notNull(),
   sealed: text(),
 });

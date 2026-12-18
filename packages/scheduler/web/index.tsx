@@ -154,8 +154,8 @@ export function SchedulerPage({ api, initialOwner }: { api: BrowserApi; initialO
         { title: t("scheduler.scheduled"), render: (_, row) => <TableDateTime value={row.scheduledAt}/>, width: 130 },
         { title: t("scheduler.startTime"), render: (_, row) => <TableDateTime value={row.startedAt}/>, width: 130 },
         { title: t("scheduler.endTime"), render: (_, row) => <TableDateTime value={row.finishedAt}/>, width: 130 },
-        { title: t("common.notes"), render: (_, row) => row.reasonCode || row.reason
-          ? <><FailureText failure={{ code: row.reasonCode, message: row.reason }}/>
+        { title: t("common.notes"), render: (_, row) => row.reasonCode
+          ? <><FailureText failure={{ code: row.reasonCode }}/>
             <div><Typography.Text type="secondary" copyable={{ text: row.id }}>{t("scheduler.runId")} <bdi>{row.id}</bdi></Typography.Text></div></>
           : "—" },
       ]}/> : <Table<Task> rowKey="id" loading={overview.isPending} dataSource={visible} scroll={{ x: 1030 }}

@@ -110,27 +110,28 @@ export function validateGroupSet(manifests: readonly Manifest[]) {
   for (const m of manifests) {
     const local = new Set(builtins);
     for (const group of m.groups ?? []) {
-      if (local.has(group.key)) throw new SdkError("SDK_GROUP_DUPLICATE", "导航分组重复或使用内置标识 " + group.key);
+      if (local.has(group.key)) throw new SdkError("SDK_GROUP_DUPLICATE", "导航分组重复或使用内置标识 " + group.key, { group: group.key });
       local.add(group.key);
       const other = shared.get(group.key);
       for (const field of ["title", "order", "icon"] as const) {
         if (other && other.group[field] !== group[field])
           throw new SdkError("SDK_GROUP_CONFLICT",
             `导航分组 ${group.key} 的 ${field} 冲突（${other.owner} = ${other.group[field] ?? "未指定"}，${m.key} = ${group[field] ?? "未指定"}）`,
+            { group: group.key },
           );
       }
       shared.set(group.key, { owner: m.key, group });
     }
     const bound = new Set<string>();
     for (const entry of [...m.pages, ...m.resources]) {
-      if (entry.group != null && !local.has(entry.group)) throw new SdkError("SDK_GROUP_MISSING", "导航分组未声明 " + entry.group);
+      if (entry.group != null && !local.has(entry.group)) throw new SdkError("SDK_GROUP_MISSING", "导航分组未声明 " + entry.group, { group: entry.group });
       if ("area" in entry && entry.area === "work" && entry.group && builtins.includes(entry.group))
-        throw new SdkError("SDK_GROUP_SCOPE", "导航工作区不能使用管理区内置分组 " + entry.group);
+        throw new SdkError("SDK_GROUP_SCOPE", "导航工作区不能使用管理区内置分组 " + entry.group, { group: entry.group });
     }
     for (const { pageKey } of m.resources) {
       if (!pageKey) continue;
       const page = m.pages.find((p) => p.key === pageKey);
-      if (bound.has(pageKey) || !page) throw new SdkError("SDK_PAGE_BINDING", "导航资源页面未声明或被重复绑定 " + pageKey);
+      if (bound.has(pageKey) || !page) throw new SdkError("SDK_PAGE_BINDING", "导航资源页面未声明或被重复绑定 " + pageKey, { page: pageKey });
       if (page.area === "work" || (page.access ?? "platform") !== "platform") throw new SdkError("SDK_PAGE_SCOPE", "导航资源页面必须使用管理区平台权限");
       bound.add(pageKey);
     }
@@ -146,13 +147,14 @@ export function validateManifest(input: unknown, server?: string, web?: string):
     throw new ContractError("manifest.json." + (issue.path.join(".") || "root"), "声明无效");
   }
   const m = parsed.data;
-  if (!satisfies(contractVersion, m.host)) throw new ContractError("host", "宿主契约版本不兼容", "SDK_VERSION_INCOMPATIBLE");
+  if (!satisfies(contractVersion, m.host))
+    throw new ContractError("host", "宿主契约版本不兼容", "SDK_VERSION_INCOMPATIBLE", { declared: m.host, current: contractVersion });
   if (!!m.entry.server !== !!m.server) throw workerContractError();
   checkDefinitions(m);
   try { validateGroupSet([m]); }
   catch (error) {
     if (!(error instanceof SdkError)) throw error;
-    throw new ContractError("manifest.json.groups", error.message, error.code);
+    throw new ContractError("manifest.json.groups", error.message, error.code, error.params);
   }
   for (const kind of ["pages", "slots", "operations", "resources", "schedules"] as const) {
     const keys = new Set<string>();

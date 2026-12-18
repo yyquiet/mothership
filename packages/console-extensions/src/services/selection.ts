@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { validateGroupSet, workerContract, type Manifest } from "@mothership/console-sdk";
+import { SdkError, validateGroupSet, workerContract, type Manifest } from "@mothership/console-sdk";
 import type { ResourceProtocol } from "@mothership/extension-resources";
 import { declaresModels, type Candidate } from "../../contracts";
-import { loadError, safePackageMessage } from "../errors";
+import { loadError } from "../errors";
 import { ExtensionError } from "../types";
 
 /** Validate the prospective set, replacing the previous selection of the same package. */
@@ -23,10 +23,7 @@ export function validateSelection(candidate: Candidate, history: Candidate[], se
   try {
     validateGroupSet([...selected, manifest]);
   } catch (error) {
-    // Both manifests are visible to the reviewer. Preserve SDK diagnostics with safe identifiers only.
-    if (error instanceof Error && (safePackageMessage(error.message) ||
-      /^导航分组 [a-z][a-z0-9-]{0,63} 的 (?:title|order|icon) 冲突（[a-z][a-z0-9-]{0,63} = [\p{L}\d _-]{1,120}，[a-z][a-z0-9-]{0,63} = [\p{L}\d _-]{1,120}）$/u.test(error.message)))
-      throw new ExtensionError(409, error.message, "EXTENSION_GROUP_CONFLICT");
+    if (error instanceof SdkError) throw loadError(409, "EXTENSION_GROUP_CONFLICT", error.params);
     throw loadError(409, "EXTENSION_GROUP_CONFLICT");
   }
 }

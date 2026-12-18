@@ -92,7 +92,7 @@ test.skipIf(!url)("fresh installs omit the retired organization publication tabl
   }
 });
 
-test.skipIf(!url)("upgrading from 0007_scheduler through 0008 and 0009 creates scoped config and preserves legacy descriptions", async () => {
+test.skipIf(!url)("upgrading from 0007_scheduler through 0008 and 0009 creates scoped config and replaces legacy text columns", async () => {
   const admin = openDatabase(url!);
   const previous = await mkdtemp(join(tmpdir(), "mothership-from-0007-"));
   try {
@@ -103,24 +103,23 @@ test.skipIf(!url)("upgrading from 0007_scheduler through 0008 and 0009 creates s
     for (const { tag } of journal.entries) await copyFile(join(migrationsFolder, tag + ".sql"), join(previous, tag + ".sql"));
     await using database = await temporaryDatabase(url!, admin.client, previous);
     const { db } = database;
-    await db.execute(sql`insert into console_extension (key, failure) values ('old', '归档读取失败')`);
-    await db.execute(sql`with task as (insert into scheduler_task (source, owner_id, key) values ('builtin','test','daily') returning id)
-      insert into scheduler_run (id, task_id, owner, title, version, trigger, status, reason, scheduled_at)
-      select gen_random_uuid(), id, 'test', 'Daily', '1', 'manual', 'failed', '任务执行失败，请检查配置与授权', now() from task`);
     await migrate(db, { migrationsFolder });
-    const snapshot = async () => (await db.execute(sql`select failure, failure_code, reason, reason_code
-      from console_extension cross join scheduler_run where console_extension.key = 'old'`))[0];
-    expect(await snapshot()).toEqual({ failure: "归档读取失败", failure_code: null, reason: "任务执行失败，请检查配置与授权", reason_code: null });
     expect((await db.execute(sql`select count(*)::int as count from pg_constraint
       where conrelid = 'console_extension_config'::regclass and contype in ('p','u','f')`))[0]?.count).toBe(3);
+    await db.execute(sql`insert into console_extension (key, failure)
+      values ('demo', '{"code":"EXTENSION_GROUP_CONFLICT","params":{"group":"common"}}'::jsonb)`);
     await db.execute(sql`insert into console_extension_config (installation_id, scope, owner_id, revision, sealed)
-      select id, 'user', 'owner', 1, 'fixture' from console_extension where key = 'old'`);
-    await db.execute(sql`update console_extension set failure_code = 'EXTENSION_ARCHIVE_READ_FAILED'`);
-    await db.execute(sql`update scheduler_run set reason_code = 'SCHEDULER_FAILED'`);
+      select id, 'user', 'owner', 1, 'fixture' from console_extension where key = 'demo'`);
+    await db.execute(sql`with task as (insert into scheduler_task (source, owner_id, key) values ('builtin','test','daily') returning id)
+      insert into scheduler_run (id, task_id, owner, title, version, trigger, status, reason_code, scheduled_at)
+      select gen_random_uuid(), id, 'test', 'Daily', '1', 'manual', 'failed', 'SCHEDULER_FAILED', now() from task`);
     await migrate(db, { migrationsFolder });
-    expect(await snapshot()).toMatchObject({ failure_code: "EXTENSION_ARCHIVE_READ_FAILED", reason_code: "SCHEDULER_FAILED" });
-    await db.execute(sql`insert into console_extension (key, failure) values ('old-client', '归档读取失败')`);
-    expect((await db.execute(sql`select failure_code from console_extension where key = 'old-client'`))[0].failure_code).toBeNull();
+    const snapshot = (await db.execute(sql`select failure, reason_code
+      from console_extension cross join scheduler_run where console_extension.key = 'demo'`))[0];
+    expect(snapshot).toEqual({
+      failure: { code: "EXTENSION_GROUP_CONFLICT", params: { group: "common" } },
+      reason_code: "SCHEDULER_FAILED",
+    });
   } finally {
     await admin.client.end();
     await rm(previous, { recursive: true, force: true });

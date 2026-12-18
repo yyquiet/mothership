@@ -57,7 +57,7 @@ export function registry(repo: Repository) {
     const run: Run = {
       id: crypto.randomUUID(), taskId: settings.id, source: provider.source, ownerId: provider.ownerId, owner: provider.owner,
       version: provider.version, key: task.key, title: task.title, trigger: actorId ? "manual" : "scheduled", actorId,
-      scheduledAt: scheduledAt.toISOString(), startedAt: new Date().toISOString(), finishedAt: null, status: "running", reason: null, reasonCode: null,
+      scheduledAt: scheduledAt.toISOString(), startedAt: new Date().toISOString(), finishedAt: null, status: "running", reasonCode: null,
     };
     return workers.launch(run, entry.timeoutSeconds, task.execute);
   }

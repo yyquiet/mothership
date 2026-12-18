@@ -47,14 +47,12 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
     const rejected = await upload(origin, new File([old], "fixture.zip"));
     expect(rejected).toMatchObject({ status: 422, code: "EXTENSION_SDK_WORKER_INCOMPATIBLE" });
     const stored = activationFailure(inspectError(old), "EXTENSION_ARCHIVE_READ_FAILED");
-    expect(publicLoadFailure(stored.message, stored.code)).toEqual({
-      failure: rejected.message, failureCode: "EXTENSION_SDK_WORKER_INCOMPATIBLE",
-    });
+    expect(publicLoadFailure(stored)).toEqual({ code: "EXTENSION_SDK_WORKER_INCOMPATIBLE" });
     // SDK ZIPs store uncompressed entries. Exercise manifest checks before the canonical byte comparison.
-    for (const [original, replacement, code] of [
-      ["^2", "^3", "EXTENSION_SDK_VERSION_INCOMPATIBLE"],
-      ["fixture", "INVALID", "EXTENSION_CONTRACT_INVALID"],
-    ]) {
+    for (const [original, replacement, code, expectedParams] of [
+      ["^2", "^3", "EXTENSION_SDK_VERSION_INCOMPATIBLE", { declared: "^3", current: "2.0.0" }],
+      ["fixture", "INVALID", "EXTENSION_CONTRACT_INVALID", { location: "manifest.json" }],
+    ] as const) {
       const bytes = Buffer.from(pack({ name: "Sample", key: "fixture", host: "^2", version: "1.0.0", contributes: { directory: true } }));
       const offset = bytes.indexOf(JSON.stringify(original));
       expect(offset).toBeGreaterThan(0);
@@ -62,7 +60,7 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
       const result = await upload(origin, new File([bytes], "fixture.zip"));
       expect(result).toMatchObject({ status: 422, code });
       const failure = activationFailure(inspectError(bytes), "EXTENSION_ARCHIVE_READ_FAILED");
-      expect(publicLoadFailure(failure.message, failure.code)).toEqual({ failure: result.message, failureCode: code });
+      expect(publicLoadFailure(failure)).toEqual({ code, params: expectedParams });
     }
   } finally {
     await host.close();
@@ -74,16 +72,15 @@ function inspectError(bytes: Uint8Array) {
   throw Error("Expected invalid manifest");
 }
 
-test("旧文本保留安全原文，错误码按自身白名单校验且与中文文案解耦", () => {
-  for (const code of [null, "UNKNOWN"]) {
-    expect(publicLoadFailure("归档读取失败", code)).toEqual({ failure: "归档读取失败", failureCode: null });
-  }
-  expect(publicLoadFailure("已调整后的展示文案", "EXTENSION_ARCHIVE_READ_FAILED"))
-    .toEqual({ failure: "扩展加载失败，请检查扩展包和配置", failureCode: "EXTENSION_ARCHIVE_READ_FAILED" });
-  expect(publicLoadFailure(null, "EXTENSION_SAFE_MODE")).toEqual({ failure: null, failureCode: null });
-  for (const text of ["private-key", "SDK /private-key", "导航分组冲突 /private-key，请调整扩展版本"]) {
-    expect(publicLoadFailure(text, null).failure).not.toContain("private");
-  }
+test("未知码降级为通用激活失败，非法参数与敏感字段不会进入列表", () => {
+  expect(publicLoadFailure(null)).toBeNull();
+  expect(publicLoadFailure({ code: "UNKNOWN" })).toEqual({ code: "EXTENSION_ACTIVATION_FAILED" });
+  expect(publicLoadFailure({ code: "EXTENSION_GROUP_CONFLICT", params: { group: "common" } }))
+    .toEqual({ code: "EXTENSION_GROUP_CONFLICT", params: { group: "common" } });
+  expect(publicLoadFailure({ code: "EXTENSION_GROUP_CONFLICT", params: { group: "/private-key" } }))
+    .toEqual({ code: "EXTENSION_GROUP_CONFLICT" });
+  expect(publicLoadFailure({ code: "EXTENSION_SAFE_MODE", params: { group: "private" } }))
+    .toEqual({ code: "EXTENSION_SAFE_MODE" });
 });
 
 test("启动按宿主阶段归类，加载失败不会发布代次，正常包仍可激活", async () => {
@@ -93,7 +90,7 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
     const bytes = pack({ key, name: key, host: "^2", version: "1.0.0", contributes: { directory: true, ...options } }, server);
     const { digest } = inspect(bytes);
     objects.set("console-extensions/" + digest + ".zip", bytes);
-    const row: Row = { key, id: key, desired: digest, generation: null, running: null, failure: null, failureCode: null,
+    const row: Row = { key, id: key, desired: digest, generation: null, running: null, failure: null,
       revision: 1, configRevision: 0, sealed: null, uninstalled: false, cleanupDigests: [] };
     rows.push(row);
     return row;
@@ -129,10 +126,11 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
     };
     try {
       await runtime.start();
-      for (const { code, message } of failures.values()) {
-        expect(message).not.toContain("private");
-        expect(publicLoadFailure(message, code)).toEqual({ failure: message, failureCode: code });
+      for (const failure of failures.values()) {
+        expect(JSON.stringify(failure)).not.toContain("private");
+        expect(publicLoadFailure(failure)).toEqual(failure);
       }
+      expect(failures.get("first")).toEqual(safe ? { code: "EXTENSION_SAFE_MODE" } : { code: "EXTENSION_GROUP_CONFLICT", params: { group: "common" } });
       return { active, codes: Object.fromEntries([...failures].map(([id, failure]) => [id, failure.code])) };
     } finally {
       await runtime.close();

@@ -75,7 +75,7 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
     await slot.cancelling;
     const final: RunResult = slot.outcome === "timeout" ? outcome("SCHEDULER_TIMEOUT")
       : slot.outcome === "cancelled" ? outcome("SCHEDULER_CANCELLED")
-      : failed ? outcome("SCHEDULER_FAILED") : { status: "success", reason: null, reasonCode: null };
+      : failed ? outcome("SCHEDULER_FAILED") : { status: "success", reasonCode: null };
     const result: Pending["result"] = [run.id, final, finishedAt];
     try {
       await repo.finish(...result);
@@ -95,8 +95,10 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
     async launch(run: Run, seconds: number, handler: Provider["tasks"][number]["execute"]) {
       if (closed) throw new SchedulerError(409, "调度中心正在关闭", "SCHEDULER_CLOSING");
       if (slots.has(run.taskId) || slots.size >= 4) {
-        const conflict = outcome(slots.has(run.taskId) ? "SCHEDULER_TASK_BUSY" : "SCHEDULER_CONCURRENCY_LIMIT");
-        if (run.trigger === "manual") throw new SchedulerError(409, conflict.reason, conflict.reasonCode);
+        const busy = slots.has(run.taskId);
+        const conflict = outcome(busy ? "SCHEDULER_TASK_BUSY" : "SCHEDULER_CONCURRENCY_LIMIT");
+        if (run.trigger === "manual")
+          throw new SchedulerError(409, busy ? "同一任务正在执行" : "并发任务已达上限", conflict.reasonCode);
         await repo.insert({ ...run, startedAt: null, finishedAt: new Date().toISOString(), ...conflict });
         return;
       }
