@@ -85,6 +85,13 @@
       "when": 1797656528207,
       "tag": "0011_extension_file_index",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797664642758,
+      "tag": "0012_extension_service_bindings",
+      "breakpoints": true
     }
   ]
 }

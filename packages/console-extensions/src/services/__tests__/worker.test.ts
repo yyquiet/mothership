@@ -124,8 +124,10 @@ const access = (): Access => ({
 
 test("心跳正常但忽略取消时回收进程，普通请求立即结束，任务等到退出才释放", async () => {
   const instance = new ExtensionWorker({ installationId: crypto.randomUUID(), handlers: ["run"], schedules: ["hang"], resources: [],
+    services: { jobs: ["wait"] },
     source: `export function activate() { return {
       handlers: { run: ({input}) => input.mode === 'hang' ? new Promise(()=>{}) : process.pid },
+      services: { jobs: { wait: () => new Promise(()=>{}) } },
       schedules: { hang: () => new Promise(()=>{}) }
     }; }` }, "hung@1", async () => true, policy);
   try {
@@ -146,6 +148,11 @@ test("心跳正常但忽略取消时回收进程，普通请求立即结束，�
     await expect(instance.channel.request(scheduled, AbortSignal.timeout(40))).rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" });
     await running(instance);
     expect(await pid()).not.toBe(second);
+    const channel = instance.channel;
+    await expect(channel.request({ kind: "service", actor: { kind: "service", installationId: crypto.randomUUID() },
+      requestId: crypto.randomUUID(), key: "jobs", method: "wait", input: {} }, AbortSignal.timeout(40)))
+      .rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" });
+    expect(channel.signal.aborted).toBe(true);
   } finally { await instance.close(); }
 });
 

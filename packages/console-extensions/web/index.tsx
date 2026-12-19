@@ -1,4 +1,4 @@
-import { MessageError, failureMessage, useT } from "@mothership/ui/i18n";
+import { MessageError, useT } from "@mothership/ui/i18n";
 import { useRef, useState } from "react";
 import { Alert, App, Badge, Button, Empty, Input, Modal, Select, Space, Spin, Switch, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -15,9 +15,10 @@ import {
 } from "@mothership/ui";
 import { type Candidate, type Installation, type Summary } from "../contracts";
 import { BuiltinRow, builtinName } from "./builtins";
-import { ExtensionDetails, Impact, Review, type Change } from "./details";
+import { ActivationDiagnostic, ExtensionDetails, Impact, Review, type Change } from "./details";
 import { intent, manifestOf, needsRestart, path, slotTitle, version } from "./management";
 import { useRestart } from "./restart";
+import { ServiceSettings } from "./service-settings";
 import "./style.css";
 export { ExtensionView, useCatalog, extensionPath, extensionSlots } from "./loader";
 
@@ -234,6 +235,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
         extra={
           <Space wrap>
             {restart.button}
+            <ServiceSettings api={api} disabled={disabled} refresh={() => void summary.refetch()} />
             <Button
               type={pending.length ? "default" : "primary"}
               icon={<PlusOutlined />}
@@ -285,6 +287,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
           }
         />
       )}
+      {data?.serviceChanges && <Alert type="warning" showIcon title={t("extensions.bindingsPending")} />}
       {pending.length > 0 && (
         <Alert
           type="warning"
@@ -356,7 +359,9 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                           {i.desired !== i.running && t("extensions.target") + version(i, i.desired)}
                         </small>
                         <Contributions item={i} />
-                        {i.failure && <Typography.Text type="danger">{failureMessage({ code: i.failure.code, details: i.failure.params ? { params: i.failure.params } : undefined })}</Typography.Text>}
+                        {i.failure && <div><Typography.Text type={i.pendingProvider ? "warning" : "danger"}>
+                          <ActivationDiagnostic item={i} />
+                        </Typography.Text></div>}
                       </div>
                       <div className="console-ext-ops">
                         <Badge

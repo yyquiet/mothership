@@ -1,6 +1,6 @@
 import { boolean, foreignKey, integer, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
-import type { Manifest } from "@mothership/console-sdk";
-import type { LoadFailureRecord, RuntimeCleanup } from "../contracts";
+import type { Contracts, Manifest } from "@mothership/console-sdk";
+import type { BindingPolicy, LoadFailureRecord, RuntimeCleanup } from "../contracts";
 
 /** Installation identity survives package upgrades and deactivation. */
 export const installation = pgTable("console_extension", {
@@ -52,9 +52,17 @@ export const artifact = pgTable(
     digest: text().notNull().unique(),
     available: boolean().default(true).notNull(),
     manifest: jsonb().$type<Manifest>().notNull(),
+    serviceSignatures: jsonb("service_signatures").$type<Contracts["services"]>().notNull().default({}),
   },
   (table) => [unique().on(table.key, table.version)],
 );
+
+/** 同一控制层只有一套服务路由，使用选择事务的同一把锁串行变更。 */
+export const servicePolicy = pgTable("console_extension_service_policy", {
+  id: uuid().defaultRandom().primaryKey(),
+  revision: integer().notNull(),
+  policy: jsonb().$type<BindingPolicy>().notNull(),
+});
 
 /** Audit intent and activation without capturing configuration values. */
 export const extensionEvent = pgTable("console_extension_event", {

@@ -42,7 +42,7 @@ export function intent(row: Installation) {
   if (row.running && row.generation === null) return translate(row.desired ? "extensions.pendingEnable" : "extensions.backendStopped");
   if (row.cleanupPending) return translate("extensions.cleanupIncomplete");
   if (row.uninstalled) return translate("extensions.uninstalled");
-  if (row.failure) return translate("extensions.inactive");
+  if (row.failure) return translate(row.running && row.generation ? "extensions.previousVersionActive" : "extensions.inactive");
   if (row.desired === row.running) return row.running ? translate("common.running") : translate("common.disabled");
   return !row.desired ? translate("extensions.pendingDisable") : row.running ? translate("extensions.pendingVersionChange") : translate("extensions.pendingEnable");
 }
@@ -90,6 +90,7 @@ export function navigationChanges(from?: Manifest, to?: Manifest) {
 export function restartTicket(data: Summary) {
   return {
     bootId: data.restart.bootId,
+    serviceRevision: data.serviceRevision,
     requestId: newRequestId(),
     at: Date.now(),
     targets: data.items.filter((i) => !i.uninstalled).map(({ key, desired }) => ({ key, desired })),
@@ -99,7 +100,8 @@ export function restartTicket(data: Summary) {
 /** An unchanged boot identifier is not proof of success, even if health checks pass. */
 export function compareRestart(ticket: ReturnType<typeof restartTicket>, data: Summary) {
   if (ticket.bootId === data.restart.bootId) return undefined;
-  const failures: string[] = [];
+  if (data.serviceChanges || ticket.serviceRevision !== data.serviceRevision) return "bindings" as const;
+  const failures = [...(data.serviceFailures ?? [])];
   for (const target of ticket.targets) {
     const item = data.items.find(row => row.key === target.key);
     if (!item || item.uninstalled || item.failure || item.worker === "tripped" || item.runtimeCleanup?.failure ||

@@ -179,6 +179,17 @@ test("structured subtypes preserve the primary code and avoid mixing old-languag
   expect(error.code).toBe("NO_ELIGIBLE_NODE");
 });
 
+test("切换语言时保留服务依赖链，不展示未经校验的服务诊断", async () => {
+  const services = "reports → notify → reports";
+  const detail = (value: string) => failureMessage({ code: "EXTENSION_SERVICE_CYCLE", details: { params: { services: value } } });
+  for (const [language, text] of [["zh-CN", "循环依赖"], ["en-US", "Circular service dependency"]] as const) {
+    await translations.changeLanguage(language);
+    expect(detail(services)).toContain(text);
+    expect(detail(services)).toContain(services);
+    expect(detail("private/key")).not.toContain("private");
+  }
+});
+
 test("Worker contract errors preserve rebuild instructions on upload, selection and startup", async () => {
   const api = new ApiError(422, "legacy", "EXTENSION_SDK_WORKER_INCOMPATIBLE", "trace");
   for (const [language, hint] of [["zh-CN", "重新构建"], ["en-US", "Rebuild"]] as const) {

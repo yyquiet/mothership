@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { ExtensionWorker } from "../worker/supervisor";
 import { ObjectStoreError } from "@mothership/oss";
 import { maxBytes, pack, z } from "@mothership/console-sdk";
@@ -9,8 +9,13 @@ import { activationFailure, publicLoadFailure, type LoadFailure } from "../../er
 import type { Row } from "../../repositories/installations";
 import type { Dependencies } from "../../types";
 import { createRuntime } from "../runtime";
+import { management } from "../management";
+import { emptyPolicy, type ServiceNode } from "../service-plan";
 import { inspect } from "../archive";
+import { configuration } from "../../configuration";
 import { invoke } from "../operations";
+
+const noServices = async () => ({ policy: emptyPolicy(), revision: 0, nodes: [] });
 
 const origin = "http://localhost";
 const actor = { userId: "admin", email: "test@example.test", platformAdmin: false, permissions: { "extension.manage": "all" } } as const;
@@ -121,6 +126,7 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
     const runtime = createRuntime({ ...deps, safe, objectStore: archives(objects) });
     // Stop at the publication boundary. No database or object storage writes.
     runtime.repo.all = (() => Promise.resolve(rows)) as unknown as typeof runtime.repo.all;
+    runtime.repo.bindings.snapshot = noServices;
     let failures: ReadonlyMap<string, LoadFailure> = new Map();
     let active: string[] = [];
     runtime.repo.publish = async (_, published, errors) => {
@@ -149,12 +155,99 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
   } });
 });
 
+test("管理摘要和重启确认使用待生效提供方所在的修订", async () => {
+  const host = createRuntime(deps);
+  host.repo.list = async () => [{ id: "client", key: "client", failure: { code: "EXTENSION_SERVICE_REQUIRED" }, history: [],
+    revision: 1, configRevision: 0, desired: "client", running: null, bindings: 0, cleanupPending: false, uninstalled: false }];
+  host.repo.bindings.state = async () => ({ id: "state", policy: emptyPolicy(), revision: 1 });
+  let revision = 2;
+  const manage = management(deps, host.repo, () => undefined, () => undefined, () => ({ revision: 0, failures: [],
+    pendingProviders: async () => ({ revision, providers: new Map([["client", revision === 2 ? "alpha" : "beta"]]) }),
+  }));
+  try {
+    const first = await manage.summary(actor);
+    expect(first.serviceRevision).toBe(2);
+    expect(first.items[0].pendingProvider).toBe("alpha");
+    revision++;
+    const second = await manage.summary(actor);
+    expect(second.serviceRevision).toBe(3);
+    expect(second.items[0].pendingProvider).toBe("beta");
+    expect(second.restart.snapshot).not.toBe(first.restart.snapshot);
+  } finally { await host.close(); }
+});
+
+test.serial("必选提供方缺失归档时，暂存调用方的释放失败保留原句柄供重试", async () => {
+  const service = { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } };
+  const bytes = pack({ key: "reader", version: "1.0.0", host: "^2", name: "阅读", services: { consumes: { docs: service } },
+    contributes: { operations: [{ key: "read", method: "GET", ...service.methods.read }] },
+  }, `export function activate(){return {handlers:{read:()=>({})}}}`);
+  const client = inspect(bytes);
+  const docs = inspect(pack({ key: "docs", version: "1.0.0", host: "^2", name: "文档", services: { provides: { docs: service } },
+    contributes: {} }, `export function activate(){return {services:{docs:{read:()=>({})}}}}`));
+  const nodes = [client, docs].map(({ manifest, contracts }) => ({ id: crypto.randomUUID(), key: manifest.key,
+    services: manifest.services, signatures: contracts.services }));
+  const rows = nodes.map(({ id, key }, i): Row => ({ id, key, desired: i ? "1".repeat(64) : client.digest,
+    generation: null, running: null, failure: null, revision: 1, configRevision: 0, sealed: null, uninstalled: false,
+    cleanupDigests: [], runtimeCleanup: null }));
+  const host = createRuntime({ ...deps, objectStore: archives(new Map([[`console-extensions/${client.digest}.zip`, bytes]])) });
+  host.repo.all = (() => Promise.resolve(rows)) as unknown as typeof host.repo.all;
+  host.repo.bindings.snapshot = async () => ({ ...await noServices(), nodes });
+  const recorded = Promise.withResolvers<string | undefined>();
+  host.repo.recordCleanup = async (_id, _revision, state) => { recorded.resolve(state?.failure); };
+  host.repo.publish = async (_, active, failures, blocked) => {
+    expect(active).toEqual([]);
+    expect(failures.get(nodes[0].id)?.code).toBe("EXTENSION_SERVICE_REQUIRED");
+    expect(blocked.has(nodes[0].id)).toBe(true);
+  };
+  // 进程已经退出但写入收尾仍失败，仅依靠锁检查会误报清理完成。
+  const drain = spyOn(ExtensionWorker.prototype, "drainWrites").mockRejectedValueOnce(Error("pending")).mockRejectedValueOnce(Error("pending"));
+  try {
+    await host.start();
+    expect(await recorded.promise).toBe("storage");
+    // 回执写入尚未返回时，重试会复用本轮清理；等它结束后才重新释放失败的句柄。
+    expect(await host.retryCleanup(nodes[0].id, 1, actor.userId)).toMatchObject({ pending: true, code: "EXTENSION_CLEANUP_WRITE_PENDING" });
+    expect(await host.retryCleanup(nodes[0].id, 1, actor.userId)).toMatchObject({ pending: false });
+  } finally { drain.mockRestore(); await host.close(); }
+});
+
+test("服务升级启动超时或新配置不兼容时，只发布校验通过的旧版并保留失败原因", async () => {
+  const objects = new Map<string, Uint8Array>();
+  const rows: Row[] = [];
+  const nodes: ServiceNode[] = [];
+  for (const key of ["slow", "config"]) {
+    function archive(version: string, max: number, timeout = false) {
+      const bytes = pack({ key, version, name: key, host: "^2", contributes: {}, config: { limit: { type: "number", title: "限制", max } },
+        services: { provides: { docs: { contract: key + ".docs", version, methods: { get: { output: z.strictObject({}) } } } } } },
+        timeout ? "export async function activate(){await new Promise(()=>{})}" : "export function activate(){return {services:{docs:{get(){return {}}}}}}" );
+      const archive = inspect(bytes);
+      objects.set(`console-extensions/${archive.digest}.zip`, bytes);
+      return archive;
+    }
+    const previous = archive("1.0.0", 10);
+    const target = archive("1.1.0", key === "config" ? 1 : 10, key === "slow");
+    const row: Row = { key, id: crypto.randomUUID(), desired: target.digest, running: previous.digest, generation: crypto.randomUUID(),
+      failure: null, revision: 2, configRevision: 1, sealed: null, uninstalled: false, cleanupDigests: [], runtimeCleanup: null };
+    row.sealed = configuration(deps.secret, row, previous.manifest).seal({ limit: 5 });
+    rows.push(row);
+    nodes.push({ id: row.id, key, services: target.manifest.services, signatures: target.contracts.services });
+  }
+  const runtime = createRuntime({ ...deps, objectStore: archives(objects) });
+  runtime.repo.all = (() => Promise.resolve(rows)) as unknown as typeof runtime.repo.all;
+  runtime.repo.bindings.snapshot = async () => ({ ...await noServices(), nodes });
+  runtime.repo.publish = async (_, active, failures) => {
+    expect(active.map(a => a.digest)).toEqual(rows.map(row => row.running!));
+    expect(failures.get(rows[0].id)?.code).toBe("EXTENSION_ACTIVATION_TIMEOUT");
+    expect(failures.get(rows[1].id)?.code).toBe("EXTENSION_CONFIG_TYPE_CHANGED");
+  };
+  try { await runtime.start(); } finally { await runtime.close(); }
+}, 16000);
 test("停用回执和首次对账都断线时，恢复连接后只清理一次，不重放停用", async () => {
   const bytes = pack({ key: "offline", name: "离线", host: "^2", version: "1.0.0", contributes: { directory: true } });
   const row = { id: crypto.randomUUID(), key: "offline", desired: inspect(bytes).digest, revision: 1,
     configRevision: 0, sealed: null, runtimeCleanup: null } as Row;
   const host = createRuntime({ ...deps, objectStore: archives(new Map([[`console-extensions/${row.desired}.zip`, bytes]])) });
   host.repo.all = (() => Promise.resolve([row])) as unknown as typeof host.repo.all;
+  host.repo.bindings.snapshot = noServices;
   host.repo.publish = async (_, active) => { expect(active.map(item => item.id)).toEqual([row.id]); };
   let attempts = 0, reads = 0;
   const cleaned = Promise.withResolvers<void>();

@@ -21,9 +21,9 @@ export function inspect(bytes: Uint8Array) {
   if (m.directory && Object.keys(m.config).length) throw loadError(422, "EXTENSION_DIRECTORY_CONFIG_UNSUPPORTED");
   for (const { feature, ...declaration } of m.resources)
     if (!resourceDeclarationSchema.safeParse(declaration).success) throw loadError(422, "EXTENSION_TOOL_INVALID");
-  for (const item of [...m.pages, ...m.slots, ...m.operations]) {
-    if (item.requires.some((k) => !permissionCatalog.some((p) => p.key === k && !p.requiresGrant &&
-      (p.scopes.length === 1 || (organizationEntry(item) && p.scopes.includes("organization") && !p.scopes.includes("self"))))))
+  for (const item of [...m.pages, ...m.slots, ...m.operations, ...Object.values(m.services?.provides ?? {}), ...Object.values(m.services?.consumes ?? {})]) {
+    if (item.requires?.some((k) => !permissionCatalog.some((p) => p.key === k && !p.requiresGrant &&
+      (p.scopes.length === 1 || (organizationEntry({ access: item.access, requires: [] }) && p.scopes.includes("organization") && !p.scopes.includes("self"))))))
       throw loadError(422, "EXTENSION_PERMISSION_INVALID");
   }
   return { ...archive, digest: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") };
