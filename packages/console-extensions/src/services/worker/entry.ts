@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Activate, Contribution, Invocation } from "@mothership/console-sdk/server";
 import type { Boot, Command, Event } from "./protocol";
+import { lockWorker } from "./lock";
 
 // 本文件仅作 Bun 子进程入口；不导入宿主、数据库或部署配置。
 const send = (event: Event) => process.send!(event);
@@ -109,6 +110,7 @@ class Execution {
 async function boot(message: Boot) {
   try {
     installationId = message.installationId;
+    lockWorker(installationId);
     const mod: { activate: Activate } = await import("data:text/javascript;base64," + Buffer.from(message.source).toString("base64"));
     api = await mod.activate({ installationId });
     if (!api || typeof api !== "object") throw new Error();

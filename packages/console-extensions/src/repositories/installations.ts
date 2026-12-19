@@ -3,6 +3,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
 import { installation, artifact, extensionEvent, scopedConfig } from "../../db/schema";
 import { configuration, type Owner } from "../configuration";
+import { fileIndex } from "./files";
 import { declaresModels, type Candidate, type Installation, type RuntimeCleanup } from "../../contracts";
 import { loadError, publicLoadFailure, type LoadFailure } from "../errors";
 import { removeArchive, saveArchive, verifyOrRepairArchive } from "../services/archive";
@@ -163,6 +164,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
 
   return {
     all,
+    files: fileIndex(db),
     async latestReinstall(id: string) {
       // 重装和下一次升级可能在同一次重启前确认，不能用当前运行包推断重装时的任务范围。
       const [event] = await db.select({ id: extensionEvent.id, manifest: artifact.manifest }).from(extensionEvent)
@@ -174,6 +176,13 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
     async running(id: string, generation: string) {
       const [row] = await db.select().from(installation).where(and(eq(installation.id, id), eq(installation.generation, generation)));
       if (!row) throw changed();
+      return row;
+    },
+    async deactivation(id: string) {
+      // 等原事务释放行锁后再读；普通快照可能在 COMMIT 完成前读到旧代次。
+      const [row] = await db.select({ revision: installation.revision, desired: installation.desired,
+        generation: installation.generation, runtimeCleanup: installation.runtimeCleanup })
+        .from(installation).where(eq(installation.id, id)).for("update");
       return row;
     },
     // 安装修订单调递增。旧回执绝不能覆盖下一次停用，也不能复活已完成的清理。

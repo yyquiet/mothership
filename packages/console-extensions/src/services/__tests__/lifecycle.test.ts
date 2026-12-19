@@ -2,6 +2,28 @@ import { expect, test } from "bun:test";
 import type { RuntimeCleanup } from "../../../contracts";
 import { runtimeCleanup } from "../lifecycle/cleanup";
 import { GenerationScope } from "../lifecycle/scope";
+import { ExtensionWorker } from "../worker/supervisor";
+
+test("重启时旧进程仍持锁，拒绝同安装启动并保留待清理状态，退出后重试才解锁", async () => {
+  const id = crypto.randomUUID();
+  const boot = { installationId: id, source: "export function activate(){return {handlers:{}}}", handlers: [], resources: [], schedules: [] };
+  const previous = new ExtensionWorker(boot, "previous", async () => false);
+  const next = new ExtensionWorker(boot, "next", async () => false);
+  const recorded = Promise.withResolvers<void>();
+  const states: (RuntimeCleanup | null)[] = [];
+  const queue = runtimeCleanup({ async recordCleanup(_, _revision, state) { states.push(state); recorded.resolve(); } });
+  try {
+    await previous.start();
+    queue.start(id, 2, { retries: 0 });
+    await recorded.promise;
+    expect(states).toEqual([expect.objectContaining({ failure: "worker" })]);
+    await expect(next.start()).rejects.toMatchObject({ code: "EXTENSION_ACTIVATION_FAILED" });
+    expect((await queue.retry(id, 2, "admin")).code).toBe("EXTENSION_CLEANUP_PROCESS_PENDING");
+    await previous.close();
+    expect((await queue.retry(id, 2, "admin")).pending).toBe(false);
+    expect(states.at(-1)).toBeNull();
+  } finally { await Promise.all([previous.close(), next.close(), queue.close()]); }
+});
 
 test("超时只隔离本次安装，旧句柄收尾不误删同键新注册，成功释放不重放", async () => {
   const old = new GenerationScope(), next = new GenerationScope(), other = new GenerationScope();

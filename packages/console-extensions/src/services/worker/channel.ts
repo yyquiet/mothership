@@ -101,7 +101,7 @@ export class Channel {
         if (!capabilities) throw new ExtensionError(403, "无扩展能力权限", "PERMISSION_DENIED");
         if (this.callbacks.pending >= maxCallbacks) throw busy();
         this.callbacks.pending++;
-        // 旧进程发出的写入必须真正结束后才能交给下一实例。模型结算由宿主独立持有。
+        // 等待宿主写入流程结束；对象存储回执不明时由独立对象键隔离。模型结算由宿主独立持有。
         const work = capabilities.handle(method, args);
         const mutating = method === "write" || method === "delete" || method === "update";
         if (mutating) this.callbacks.writes.add(work);

@@ -51,6 +51,23 @@ export function createRuntime(deps: Dependencies) {
   const cleanup = runtimeCleanup(repo);
   const manage = management(deps, repo, id => live.get(id)?.worker?.health, cleanup.status);
   let hasOrganizationEntries = false;
+  const reconciling = new Map<string, ReturnType<typeof setTimeout>>();
+
+  // 只有确认停用已提交才撤销作用域。断线期间每个安装至多保留一个对账工作，不重放停用事务。
+  async function reconcile(item: Live) {
+    const { id, scope } = item;
+    const row = await repo.deactivation(id).catch(() => {
+      if (live.get(id) === item && !scope.signal.aborted && !reconciling.has(id)) {
+        reconciling.set(id, setTimeout(() => {
+          reconciling.delete(id);
+          void reconcile(item);
+        }, 1000));
+      }
+    });
+    if (!row || row.desired !== null || row.generation !== null || !row.runtimeCleanup || live.get(id) !== item) return;
+    if (!scope.signal.aborted) cleanup.start(id, row.revision, row.runtimeCleanup, scope);
+    return { id, revision: row.revision };
+  }
   async function start() {
     const rows = await repo.all();
     const failures = new Map<string, LoadFailure>();
@@ -144,6 +161,8 @@ export function createRuntime(deps: Dependencies) {
     // 已停用实例归清理队列所有，关机不能重放失败的释放或插件 dispose。
     const workers = Array.from(live.values(), item => item.scope.signal.aborted ? undefined : item.scope.retire());
     live.clear();
+    for (const timer of reconciling.values()) clearTimeout(timer);
+    reconciling.clear();
     await Promise.all([...workers, cleanup.close(), manage.drainModels()]);
   }
   async function current(db = deps.db) {
@@ -243,7 +262,7 @@ export function createRuntime(deps: Dependencies) {
                 },
                 config: { read: async () => config().read() },
                 secrets: { get: async name => config().get(name) },
-                storage: storageFor(deps.objectStore, id, signal, true, manifest, task.storage),
+                storage: storageFor(deps.objectStore, repo.files, currentRow, signal, true, manifest, task.storage),
                 models: modelAccess(deps.models, manifest, currentRow, signal, manage.retain),
               };
             });
@@ -270,9 +289,17 @@ export function createRuntime(deps: Dependencies) {
     disable(row: Row, revision: number, actorId: string, configRevision?: number) {
       const item = live.get(row.id);
       const commit = async () => {
-        const result = await repo.select(row.key, null, revision, actorId, undefined, configRevision);
-        if (item && !item.scope.signal.aborted) cleanup.start(row.id, result.revision, { retries: 0 }, item.scope);
-        return result;
+        try {
+          const result = await repo.select(row.key, null, revision, actorId, undefined, configRevision);
+          if (item && !item.scope.signal.aborted) cleanup.start(row.id, result.revision, { retries: 0 }, item.scope);
+          return result;
+        } catch (error) {
+          if (item && !item.scope.signal.aborted && !(error instanceof ExtensionError)) {
+            const result = await reconcile(item);
+            if (result?.revision === revision + 1) return result;
+          }
+          throw error;
+        }
       };
       return item?.worker ? item.worker.exclusive(commit) : commit();
     },

@@ -83,6 +83,17 @@ test("未知码降级为通用激活失败，非法参数与敏感字段不会�
     .toEqual({ code: "EXTENSION_SAFE_MODE" });
 });
 
+function archives(objects: Map<string, Uint8Array>) {
+  return {
+    async read(key: string) {
+      const bytes = objects.get(key);
+      if (key.includes("1".repeat(64))) throw new ObjectStoreError("missing", "private-storage");
+      if (!bytes) throw Error("private-storage");
+      return { body: new Response(Buffer.from(bytes)).body!, metadata: { size: bytes.length, contentType: "application/zip" } };
+    },
+  } as Dependencies["objectStore"];
+}
+
 test("启动按宿主阶段归类，加载失败不会发布代次，正常包仍可激活", async () => {
   const objects = new Map<string, Uint8Array>();
   const rows: Row[] = [];
@@ -107,14 +118,7 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
   add("broken", { operations: [{ key: "read", method: "GET", output: z.strictObject({}) }] },
     'export function activate(){throw Error("private-plugin")}');
   async function start(safe: boolean) {
-    const runtime = createRuntime({ ...deps, safe, objectStore: {
-      async read(key: string) {
-        const bytes = objects.get(key);
-        if (key.includes("1".repeat(64))) throw new ObjectStoreError("missing", "private-storage");
-        if (!bytes) throw Error("private-storage");
-        return { body: new Response(Buffer.from(bytes)).body!, metadata: { size: bytes.length, contentType: "application/zip" } };
-      },
-    } as Dependencies["objectStore"] });
+    const runtime = createRuntime({ ...deps, safe, objectStore: archives(objects) });
     // Stop at the publication boundary. No database or object storage writes.
     runtime.repo.all = (() => Promise.resolve(rows)) as unknown as typeof runtime.repo.all;
     let failures: ReadonlyMap<string, LoadFailure> = new Map();
@@ -143,6 +147,32 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
     first: "EXTENSION_GROUP_CONFLICT", second: "EXTENSION_GROUP_CONFLICT", "other-brand": "EXTENSION_BRAND_ACTIVE",
     broken: "EXTENSION_ACTIVATION_FAILED",
   } });
+});
+
+test("停用回执和首次对账都断线时，恢复连接后只清理一次，不重放停用", async () => {
+  const bytes = pack({ key: "offline", name: "离线", host: "^2", version: "1.0.0", contributes: { directory: true } });
+  const row = { id: crypto.randomUUID(), key: "offline", desired: inspect(bytes).digest, revision: 1,
+    configRevision: 0, sealed: null, runtimeCleanup: null } as Row;
+  const host = createRuntime({ ...deps, objectStore: archives(new Map([[`console-extensions/${row.desired}.zip`, bytes]])) });
+  host.repo.all = (() => Promise.resolve([row])) as unknown as typeof host.repo.all;
+  host.repo.publish = async (_, active) => { expect(active.map(item => item.id)).toEqual([row.id]); };
+  let attempts = 0, reads = 0;
+  const cleaned = Promise.withResolvers<void>();
+  host.repo.select = async () => { attempts++; throw Error("offline"); };
+  host.repo.deactivation = async () => {
+    if (++reads === 1) throw Error("offline");
+    return { revision: 2, desired: null, generation: null, runtimeCleanup: { retries: 0 } };
+  };
+  host.repo.recordCleanup = async (id, revision, state) => {
+    expect([id, revision, state]).toEqual([row.id, 2, null]);
+    cleaned.resolve();
+  };
+  try {
+    await host.start();
+    await expect(host.disable(row, 1, "admin")).rejects.toThrow("offline");
+    await cleaned.promise;
+    expect([attempts, reads]).toEqual([1, 2]);
+  } finally { await host.close(); }
 });
 
 test("第三方异常不能伪造身份响应，配置能力的宿主错误仍返回原状态和原因", async () => {

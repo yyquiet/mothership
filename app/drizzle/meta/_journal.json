@@ -78,6 +78,13 @@
       "when": 1797610142955,
       "tag": "0010_extension_runtime_cleanup",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797656528207,
+      "tag": "0011_extension_file_index",
+      "breakpoints": true
     }
   ]
 }

@@ -130,7 +130,9 @@ export function registry(repo: Repository) {
       const entry = find(id, revision);
       const updated = plan(entry.defaults, changes);
       const settings = await repo.update(id, revision, changes, actor);
-      if (!settings || entries.get(id) !== entry) throw stale();
+      if (!settings) throw stale();
+      // 提交后撤销注册不会撤回持久化计划。确认已保存，但不能把旧游标写回新注册。
+      if (entries.get(id) !== entry) return { revision: settings.revision };
       // 数据库写入期间 tick 可能已消费本分钟。只改超时时保留实时游标，换计划也不能倒退。
       const next = updated.enabled === entry.enabled && updated.cron === entry.cron ? entry.next :
         updated.enabled ? updated.clock.nextRun(new Date(Math.max(Date.now(), entry.consumed))) : null;

@@ -2,6 +2,7 @@ import { runtimeCleanupErrors, type RuntimeCleanup } from "../../../contracts";
 import type { installations } from "../../repositories/installations";
 import { ExtensionError } from "../../types";
 import type { GenerationScope } from "./scope";
+import { workerReleased } from "../worker/lock";
 
 type Job = {
   id: string;
@@ -32,7 +33,8 @@ export function runtimeCleanup(repo: Pick<ReturnType<typeof installations>, "rec
     try {
       // 先记账再重试，避免反复重启把三次额度重置。手动重试不补回已用额度。
       if (mode !== "initial") await repo.recordCleanup(id, revision, job.state, actorId);
-      failure = await job.scope?.retire();
+      if (job.scope) failure = await job.scope.retire();
+      else if (!workerReleased(id)) failure = "worker";
       if (!failure) {
         await repo.recordCleanup(id, revision, null);
         jobs.delete(id);

@@ -146,7 +146,7 @@ export async function invoke(
       if (!await allowed()) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
       if (!await repo.active(row.id, row.generation!)) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
     },
-    storage: storageFor(deps.objectStore, row.id, active, op.method !== "GET", manifest, op.storage),
+    storage: storageFor(deps.objectStore, repo.files, row, active, op.method !== "GET", manifest, op.storage),
     models: modelAccess(chat, manifest, row, active, retain),
     secrets: { get: async name => (await config()).get(name) },
     config: {
