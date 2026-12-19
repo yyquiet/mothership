@@ -38,7 +38,8 @@ export interface ServiceInvocation<T extends Extension = Extension> {
   services: BackgroundClients<T>;
 }
 // 仅允许用户发起的方法不会收到后台主体，保留其必选依赖的完整类型。
-type BackgroundMethods<P> = P extends { background: readonly (infer M)[] } ? M : never;
+// 可选字段也可能在运行时列出后台方法，只有确定不在名单中的方法才能假定存在用户。
+type BackgroundMethods<P> = P extends unknown ? Extract<P["background" & keyof P], readonly string[]>[number] : never;
 export type TypedServices<T extends Extension> = { [K in keyof Providers<T>]: {
   [M in keyof Providers<T>[K]["methods"]]: (request: {
     signal: AbortSignal;

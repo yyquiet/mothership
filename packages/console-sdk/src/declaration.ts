@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { workerContract, type Manifest, type manifestSchema } from "./manifest";
+import { checkServices, definitions } from "./definitions";
 import { ContractError, parseSchema, toWire, type WireSchema } from "./schema";
 
 type Source = z.input<typeof manifestSchema>;
@@ -31,8 +32,17 @@ function signature(method: Method, path: string): Signature {
   return { input: toWire(method.input ?? z.strictObject({}), path + ".input"), output: toWire(method.output, path + ".output") };
 }
 
-/** 内置模块与外置包共享签名提取，不让宿主执行扩展的校验函数。 */
+/** 内置模块不经过 ZIP 清单解析，登记时同样拒绝冲突的别名和不合法的后台授权。 */
 export function compileServices(services: Extension["services"]) {
+  const compiled = extractServices(services);
+  const parsed = definitions.services.safeParse(compiled.services);
+  if (!parsed.success) throw new ContractError("services", "Invalid service declaration");
+  checkServices(parsed.data);
+  return { signatures: compiled.signatures, services: parsed.data };
+}
+
+/** 构建包时完整清单会统一校验，不重复解析服务声明。 */
+function extractServices(services: Extension["services"]) {
   const signatures: Contracts["services"] = Object.create(null);
   function compile<T extends { methods: Record<string, Method> }>(entries: Record<string, T> = {}) {
     return Object.fromEntries(Object.entries(entries).map(([id, { methods, ...service }]) => {
@@ -50,7 +60,7 @@ export function compileDeclaration(source: Extension, server?: string, web?: str
   if (!contributes || typeof contributes !== "object") throw new ContractError("contributes", "缺少扩展声明");
   if ((entry?.server && !server) || (entry?.web && !web))
     throw new ContractError(entry.server && !server ? "entry.server" : "entry.web", "缺少入口内容", "SDK_ENTRY_MISMATCH");
-  const compiled = compileServices(services);
+  const compiled = extractServices(services);
   const contracts: Contracts = { operations: Object.create(null), services: compiled.signatures };
   const operations = contributes.operations?.map(({ input, output, ...op }) => {
     const contract = "operations." + op.key;

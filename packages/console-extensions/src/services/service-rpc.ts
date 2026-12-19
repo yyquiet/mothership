@@ -30,7 +30,7 @@ export type BuiltinServices<S extends Definition = Definition> = ServiceNode & {
 export function exposeServices<const S extends Definition>(key: string, declaration: S,
   handlers: TypedServices<Declared<S>>, authorize: BuiltinServices["authorize"], replaceable: readonly string[] = []): BuiltinServices<S> {
   const { signatures, services } = compileServices(declaration);
-  for (const [alias, offer] of Object.entries(services!.provides)) {
+  for (const [alias, offer] of Object.entries(services?.provides ?? {})) {
     const table = (handlers as BuiltinServices["handlers"])[alias];
     if (!table || offer.methods.some((method: string) => !Object.hasOwn(table, method) || typeof table[method] !== "function"))
       throw loadError(409, "EXTENSION_SERVICE_CONFLICT");
@@ -73,7 +73,8 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
       const signature = node.signatures[route.alias][method];
       const location = mismatch(signature.input, input, "input");
       if (location) throw new ExtensionError(422, "Invalid service input.", "EXTENSION_CONTRACT_INVALID", { location });
-      const data = input as Record<string, unknown>;
+      // Worker 入参已由 IPC 复制；内置调用方仍持有原对象，异步鉴权和派发必须使用同一份快照。
+      const data = (id.startsWith("builtin:") ? structuredClone(input) : input) as Record<string, unknown>;
       const builtin = builtins.find(b => b.id === node.id);
       const guard = route.guard && builtins.find(b => b.id === route.guard!.id);
       const target = live.get(node.id);
@@ -99,9 +100,10 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
       const invoke = async () => {
         await check();
         const nested = (child: AbortSignal) => bind(node.id, child, subject, [...chain, id], check);
+        if (signal.aborted) throw cancelled();
         const result = channel ? await channel.request({ kind: "service", key: route.alias, method, actor: subject.actor,
           input: data, requestId: subject.requestId }, signal, child => ({ rpc: nested(child), authorize: async () => { await check(); } }))
-          : await builtin!.handlers[route.alias][method]({ actor: subject.actor, signal, input: data, services: clients(nested(signal)) });
+          : await builtin!.handlers[route.alias][method]({ actor: Object.freeze(subject.actor), signal, input: data, services: clients(nested(signal)) });
         await check();
         const output = mismatch(signature.output, result, "output");
         if (output) throw new ExtensionError(502, "Invalid service output.", "EXTENSION_CONTRACT_INVALID", { location: output });

@@ -62,23 +62,32 @@ export function checkDefinitions(m: z.infer<z.ZodObject<typeof definitions>> & {
     if ((field.type === "number" && (field.min ?? -Infinity) > (field.max ?? Infinity)) ||
       ("default" in field && field.default !== undefined && !accepts(field, field.default))) throw new ContractError("config." + id, "配置范围或默认值无效");
   }
+  checkServices(m.services, m.key);
+  checkFeatures(m);
+}
+
+/** 内置服务由宿主登记命名空间，方法、主体和授权规则与上传包相同。 */
+export function checkServices(services: z.infer<typeof definitions.services>, owner?: string) {
   const provided = new Set<string>();
-  for (const [id, s] of Object.entries(m.services?.provides ?? {})) {
+  for (const [id, s] of Object.entries(services?.provides ?? {})) {
     const family = `${s.contract}@${s.version.split(".")[0]}`;
-    if ((!s.contract.startsWith(m.key + ".") && !s.implements) || provided.has(family) || Object.hasOwn(m.services?.consumes ?? {}, id))
+    if ((owner && !s.contract.startsWith(owner + ".") && !s.implements) || provided.has(family) || Object.hasOwn(services?.consumes ?? {}, id))
       throw new ContractError("services.provides." + id, "Invalid namespace, alias or duplicate service major version");
     if (s.background?.some(method => !s.methods.includes(method)) ||
       (s.background?.length && (s.requires?.length || s.access === "organization" || s.access === "organizationAdmin")))
       throw new ContractError("services.provides." + id, "Background calls cannot assume user or organization permissions");
     provided.add(family);
   }
-  for (const [id, s] of Object.entries(m.services?.consumes ?? {})) {
+  for (const [id, s] of Object.entries(services?.consumes ?? {})) {
     if (s.background?.some(method => !s.methods.includes(method)) ||
       (s.background?.length && (s.requires?.length || s.access === "organization" || s.access === "organizationAdmin")))
       throw new ContractError("services.consumes." + id, "Background calls cannot assume user or organization permissions");
-    if (!s.optional && Object.values(m.services?.provides ?? {}).some(p => p.contract === s.contract && satisfies(p.version, s.version)))
+    if (!s.optional && Object.values(services?.provides ?? {}).some(p => p.contract === s.contract && satisfies(p.version, s.version)))
       throw new ContractError("services.consumes." + id, "服务不能强依赖自身");
   }
+}
+
+function checkFeatures(m: z.infer<z.ZodObject<typeof definitions>>) {
   const deps = new Set<string>();
   for (const kind of ["models", "storage"] as const) for (const k of Object.keys(m.capabilities?.[kind] ?? {})) deps.add(kind + "." + k);
   if (m.capabilities?.scheduler) deps.add("scheduler");

@@ -359,6 +359,46 @@ test.skipIf(!url)("可选服务缺失时资源和关联页面一起隐藏，不�
   expect(item.pages.map(page => page.key)).toEqual(["home"]);
 });
 
+test.skipIf(!url)("首次升级引入缺失依赖时保留旧版，失败候选不固定，明确选择后恢复目标", async () => {
+  await using fixture = await packageHost();
+  const read = { output: z.strictObject({ value: z.string() }) };
+  const service = { contract: "docs.read", version: "1.0.0", methods: { read } };
+  const reader = (upgrade: boolean) => pack({ key: "reader", name: "阅读", version: upgrade ? "2.0.0" : "1.0.0", host: "^2",
+    contributes: { operations: [{ key: "read", method: "GET", ...read }] },
+    services: upgrade ? { consumes: { docs: service } } : undefined,
+  }, `export function activate(){return {handlers:{read:({services})=>${upgrade ? "services.docs.read({})" : "({value:'local'})"}}}}`);
+  const provider = (key: string, broken: boolean) => pack({ key, name: key, version: "1.0.0", host: "^2", contributes: {},
+    services: { provides: { docs: { ...service, implements: true } } },
+  }, broken ? "export function activate(){throw Error()}" : `export function activate(){return {services:{docs:{read:()=>({value:'remote'})}}}}`);
+  const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
+  const state = async () => (await fixture.host.call(base)).data.items.find((item: { key: string }) => item.key === "reader");
+  const value = async () => {
+    const item = await state();
+    const response = await fixture.host.call(`/api/v1/extensions/${item.id}/operations/read`, "GET", undefined,
+      { "X-Mothership-Generation": item.generation });
+    return response.data.value;
+  };
+  expect((await fixture.upload(reader(false))).status).toBe(200);
+  await restart();
+  const original = (await state()).running;
+  expect((await fixture.upload(reader(true), 1)).status).toBe(200);
+  await restart();
+  expect(await state()).toMatchObject({ running: original, failure: { code: "EXTENSION_SERVICE_REQUIRED", params: { reason: "MISSING" } } });
+  expect(await value()).toBe("local");
+  expect((await fixture.upload(provider("broken", true))).status).toBe(200);
+  await restart();
+  expect(await value()).toBe("local");
+  const ready = await fixture.upload(provider("ready", false));
+  expect(ready.status).toBe(200);
+  const endpoint = base + "/service-bindings";
+  const { revision, links: [link] } = (await fixture.host.call(endpoint)).data;
+  expect(link.issue).toBe("ambiguous");
+  expect((await fixture.host.call(endpoint, "PUT", { revision, kind: "override", id: link.id, provider: ready.data.id })).status).toBe(200);
+  await restart();
+  expect((await state()).failure).toBeNull();
+  expect(await value()).toBe("remote");
+}, 15000);
+
 test.skipIf(!url)("同批升级增删服务时，按旧版依赖恢复，先后两侧的调用方均能执行", async () => {
   await using fixture = await packageHost();
   const output = z.strictObject({ version: z.string() });

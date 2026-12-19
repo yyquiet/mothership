@@ -175,6 +175,7 @@
   "unknownVersion": "Unknown version",
   "cleanupIncomplete": "Cleanup incomplete",
   "inactive": "Inactive",
+  "previousVersionActive": "Rolled back to the previous version",
   "pendingDisable": "Pending disable",
   "pendingVersionChange": "Pending version change",
   "pendingEnable": "Pending enable",

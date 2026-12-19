@@ -39,6 +39,19 @@ test("版本范围只在同一提供方内择优，拒绝重号、保留命名�
     .toThrow("duplicate");
 });
 
+test("独立声明的嵌套对象和枚举顺序不影响兼容性，必填、枚举与数量约束仍需一致", () => {
+  const output = z.strictObject({ items: z.array(z.strictObject({ id: z.string(), state: z.enum(["ok", "new"]) }).nullable()).max(5) });
+  const reader = node("reader", { consumes: { docs: { ...consume, methods: { get: { output } } } } });
+  const resolve = (id: z.ZodType, state = z.enum(["new", "ok"] as string[]), limit = 5) => {
+    const output = z.strictObject({ items: z.array(z.strictObject({ state, id }).nullable()).max(limit) });
+    const store = node("store", { provides: { docs: { ...provide, methods: { get: { output } } } } });
+    return resolveServices([reader, store], emptyPolicy()).links[0];
+  };
+  expect(resolve(z.string()).provider).toBe("store");
+  for (const link of [resolve(z.string().optional()), resolve(z.string(), z.enum(["new", "bad"] as string[])), resolve(z.string(), undefined, 6)])
+    expect(link.diagnostic?.params?.reason).toBe("OUTPUT");
+});
+
 test("多主版本平时选最高版本，切换失败只恢复签名仍兼容的历史精确版本", () => {
   const client = node("report", { consumes: { lookup: { ...consume, version: "*" } } });
   const old = resolveServices([client, provider], emptyPolicy());
@@ -90,7 +103,7 @@ test("多层共享功能在一次投影只求值一次，下一次能感知服�
 
 test("共享声明和已生效权限不能放宽，回退不能改投第三方或带回已撤销的授权", () => {
   const strict = { ...provide, access: "organizationAdmin" as const, requires: ["organizationExtension.manage"] };
-  const consumer = node("report", { consumes: { lookup: { ...strict, version: "^1" } } });
+  const consumer = node("report", { consumes: { lookup: { ...consume, access: strict.access, requires: strict.requires } } });
   const original = node("a", { provides: { docs: strict } });
   const weak = node("b", { provides: { docs: { ...strict, requires: [] } } });
   const providers = [original, weak, provider];
@@ -170,6 +183,58 @@ test("内置服务按原始账号检查资源 ACL，执行中撤权、取消、�
   controller.abort();
   await expect(clients.docs.get({ id: "user" })).rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" });
   router.close();
+});
+
+test("仅发布成功的绑定才会固定；失败后新增第二个实现不能自动选中任意一家", () => {
+  const alternate = node("other", { provides: { search: provide } });
+  const nodes = [source, provider];
+  for (const id of [source.id, provider.id]) {
+    const policy = emptyPolicy();
+    const failed = recoverBindings(nodes, policy, resolveServices(nodes, policy), new Set([id]), new Map());
+    const after = publishedPolicy(policy, failed);
+    expect(resolveServices([...nodes, alternate], after).links[0].issue).toBe("ambiguous");
+    const success = publishedPolicy(after, resolveServices(nodes, after));
+    expect(resolveServices([...nodes, alternate], success).links[0].provider).toBe(provider.id);
+  }
+});
+
+test("内置服务注册不能混用后台和组织权限、重用别名或声明未提供的方法", () => {
+  const handlers = { docs: { get: () => ({ value: "x" }) } };
+  for (const invalid of [{ access: "organization" as const }, { requires: ["extension.manage"] }]) {
+    const docs = { ...provide, ...invalid, background: ["get"] };
+    expect(() => exposeServices("docs", { provides: { docs } }, handlers, () => true)).toThrow("Background calls");
+  }
+  expect(() => exposeServices("docs", { provides: { docs: { ...provide, background: ["delete"] } } }, handlers, () => true))
+    .toThrow("Background calls");
+  expect(() => exposeServices("docs", { provides: { docs: provide }, consumes: { docs: { ...consume, contract: "other.read" } } },
+    handlers, () => true)).toThrow("alias");
+});
+
+test("内置调用方复用参数对象时，异步 ACL 和处理器始终使用最初的资源 ID", async () => {
+  const caller = exposeServices("caller", { consumes: { docs: consume } }, {}, () => false);
+  const authorized = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  const target = exposeServices("docs", { provides: { docs: provide } }, { docs: { get: ({ input }) => {
+    seen.push(input.id);
+    return { value: input.id };
+  } } }, async (_, _alias, _method, input) => {
+    const allowed = input.id === "owned";
+    authorized.resolve();
+    await release.promise;
+    return allowed;
+  });
+  const modules = [caller, target];
+  const router = serviceRouter(resolveServices(modules, emptyPolicy()), new Map(), modules, async () => true, identity);
+  try {
+    const api = await router.clients(caller, new Request("http://localhost"));
+    const input = { id: "owned" };
+    const result = api.docs.get(input);
+    await Promise.race([authorized.promise, result.then(() => { throw Error("未执行授权"); })]);
+    input.id = "other";
+    release.resolve();
+    expect(await result).toEqual({ value: "owned" });
+    expect(seen).toEqual(["owned"]);
+  } finally { release.resolve(); router.close(); }
 });
 
 test("后台调用需要方法和绑定双重授权，切换服务版本后原授权失效", async () => {

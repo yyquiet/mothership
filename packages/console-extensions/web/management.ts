@@ -42,7 +42,7 @@ export function intent(row: Installation) {
   if (row.running && row.generation === null) return translate(row.desired ? "extensions.pendingEnable" : "extensions.backendStopped");
   if (row.cleanupPending) return translate("extensions.cleanupIncomplete");
   if (row.uninstalled) return translate("extensions.uninstalled");
-  if (row.failure) return translate("extensions.inactive");
+  if (row.failure) return translate(row.running && row.generation ? "extensions.previousVersionActive" : "extensions.inactive");
   if (row.desired === row.running) return row.running ? translate("common.running") : translate("common.disabled");
   return !row.desired ? translate("extensions.pendingDisable") : row.running ? translate("extensions.pendingVersionChange") : translate("extensions.pendingEnable");
 }

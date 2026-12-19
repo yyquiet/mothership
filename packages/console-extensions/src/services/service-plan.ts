@@ -1,4 +1,4 @@
-import type { Contracts, Manifest } from "@mothership/console-sdk";
+import type { Contracts, Manifest, WireSchema } from "@mothership/console-sdk";
 import { compareServiceVersions, satisfiesService } from "@mothership/console-sdk";
 import { isDeepStrictEqual } from "node:util";
 import type { BindingPolicy, ServiceLink } from "../../contracts";
@@ -29,6 +29,28 @@ function preserves(offer: Offer, floor: { access?: string; requires?: string[]; 
     !offer.background?.some(m => methods.includes(m) && floor.background && !floor.background.includes(m));
 }
 
+// JSON Schema 的必填字段和枚举值是集合。只在比较时忽略顺序，不改写已签名归档。
+function sameValues(a: string[], b: string[]) {
+  if (a.length !== b.length) return false;
+  if (a.every((value, i) => value === b[i])) return true;
+  return isDeepStrictEqual(new Set(a), new Set(b));
+}
+
+function sameSchema(a: WireSchema, b: WireSchema): boolean {
+  if (a === b) return true;
+  if ("anyOf" in a || "anyOf" in b) return "anyOf" in a && "anyOf" in b && sameSchema(a.anyOf[0], b.anyOf[0]);
+  if (a.type === "object" && b.type === "object") {
+    const keys = Object.keys(a.properties);
+    return keys.length === Object.keys(b.properties).length && sameValues(a.required, b.required) &&
+      keys.every(key => Object.hasOwn(b.properties, key) && sameSchema(a.properties[key]!, b.properties[key]!));
+  }
+  if (a.type === "array" && b.type === "array")
+    return a.minItems === b.minItems && a.maxItems === b.maxItems && sameSchema(a.items, b.items);
+  if (a.type === "string" && b.type === "string" && a.enum && b.enum)
+    return a.minLength === b.minLength && a.maxLength === b.maxLength && sameValues(a.enum, b.enum);
+  return isDeepStrictEqual(a, b);
+}
+
 /** 选择整批解析。只在同一个提供方内按版本排序，绝不按插件加载顺序消除歧义。 */
 export function resolveServices(nodes: ServiceNode[], policy: BindingPolicy, restore?: ReadonlySet<string>) {
   // 展示候选时每家只保留最高兼容版本，回退资格则在折叠版本前单独记录。
@@ -39,7 +61,6 @@ export function resolveServices(nodes: ServiceNode[], policy: BindingPolicy, res
   const owners = new Map<string, { node: ServiceNode; alias: string; offer: Offer }>();
   const replaceable = new Set(nodes.filter(n => n.id.startsWith("builtin:")).flatMap(n => n.replaceable ?? []));
   const blocked = new Set<string>();
-  const pins = { ...policy.pins };
   for (const node of nodes) {
     if (routes.has(node.id)) throw loadError(409, "EXTENSION_SERVICE_CONFLICT");
     routes.set(node.id, new Map());
@@ -95,8 +116,8 @@ export function resolveServices(nodes: ServiceNode[], policy: BindingPolicy, res
           const actual = target.node.signatures[target.alias]?.[method];
           const original = owner && owner !== target ? owner.node.signatures[owner.alias]?.[method] : expected;
           if (!target.offer.methods.includes(method) || !expected || !actual || !original) reject("METHOD", method);
-          else if (!isDeepStrictEqual(actual.input, expected.input) || (original !== expected && !isDeepStrictEqual(actual.input, original.input))) reject("INPUT", method);
-          else if (!isDeepStrictEqual(actual.output, expected.output) || (original !== expected && !isDeepStrictEqual(actual.output, original.output))) reject("OUTPUT", method);
+          else if (!sameSchema(actual.input, expected.input) || (original !== expected && !sameSchema(actual.input, original.input))) reject("INPUT", method);
+          else if (!sameSchema(actual.output, expected.output) || (original !== expected && !sameSchema(actual.output, original.output))) reject("OUTPUT", method);
           else return true;
           return false;
         })) continue;
@@ -111,10 +132,8 @@ export function resolveServices(nodes: ServiceNode[], policy: BindingPolicy, res
       }
       const selected = preferred ?? (choices.size === 1 ? choices.keys().next().value : undefined);
       const route = selected ? choices.get(selected) : undefined;
-      if (route) {
-        routes.get(node.id)!.set(alias, route);
-        pins[id] = route.node.id;
-      } else if (!optional) blocked.add(node.id);
+      if (route) routes.get(node.id)!.set(alias, route);
+      else if (!optional) blocked.add(node.id);
       const grant = policy.grants[id];
       const allowed = route && grant?.provider === route.node.id && grant.version === route.offer.version
         ? route.background.filter(m => grant.methods.includes(m)) : [];
@@ -148,7 +167,7 @@ export function resolveServices(nodes: ServiceNode[], policy: BindingPolicy, res
   for (const id of routes.keys()) visit(id);
   propagate(links, blocked);
   const names = new Map(nodes.map(node => [node.id, node.key]));
-  return { routes, links, blocked, cycles, pins, names, recoverable };
+  return { routes, links, blocked, cycles, names, recoverable };
 }
 
 /** 启动失败记录指向具体必选边，而不是把调用方自己写成缺失的服务。 */
@@ -187,14 +206,17 @@ export function recoverBindings(nodes: ServiceNode[], policy: BindingPolicy, sta
 /** 只有两端都已发布才更新成功快照。后台授权始终从当前策略重新计算。 */
 export function publishedPolicy(policy: BindingPolicy, plan: Plan): BindingPolicy {
   const applied = { ...policy.applied };
+  const pins = { ...policy.pins };
   for (const link of plan.links) {
     const route = plan.routes.get(link.consumer)?.get(link.alias);
     if (!route || plan.blocked.has(link.consumer) || plan.blocked.has(route.node.id)) continue;
+    // 候选唯一不等于已生效。首次启动失败后新增第二家时，仍应要求管理员明确选择。
+    pins[link.id] = route.node.id;
     const { offer } = route;
     applied[link.id] = { provider: route.node.id, version: offer.version, access: offer.access ?? "platform",
       requires: offer.requires ?? [], background: offer.background ?? [] };
   }
-  return { ...policy, pins: plan.pins, applied };
+  return { ...policy, pins, applied };
 }
 
 /** 按传递依赖阻止激活，已有独立服务和可选依赖不随之失效。 */

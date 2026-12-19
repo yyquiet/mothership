@@ -241,7 +241,8 @@ export function createRuntime(deps: Dependencies) {
       }
     }
     // 安全模式、停用、锁竞争和归档完整性错误不能触发自身回退。
-    const recoverable = new Set(["EXTENSION_ACTIVATION_FAILED", "EXTENSION_ACTIVATION_TIMEOUT",
+    // 首次引入必选服务的升级可能在握手前就被阻止。此时没有暂存实例，但仍可验证并恢复旧版。
+    const recoverable = new Set(["EXTENSION_ACTIVATION_FAILED", "EXTENSION_ACTIVATION_TIMEOUT", "EXTENSION_SERVICE_REQUIRED",
       "EXTENSION_CONFIG_DECRYPT_FAILED", "EXTENSION_CONFIG_TYPE_CHANGED"]);
     let previousGraph = declared;
     for (const [index, row] of rows.entries()) {

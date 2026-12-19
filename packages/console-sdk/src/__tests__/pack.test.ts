@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { defineExtension, maxBytes, mismatch, pack, unpack, z } from "../index";
-import type { Activate, BackgroundClients, Clients, Handlers, ScheduleInvocation } from "../server";
+import type { Activate, BackgroundClients, Clients, Handlers, ScheduleInvocation, TypedServices } from "../server";
 import type { Register, WebHost } from "../web";
 
 const base = { name: "品牌", key: "brand", version: "1.0.0", host: "^2" };
@@ -37,6 +37,11 @@ test("共享权限写入消费契约，后台按别名和方法分别检查授�
   // @ts-expect-error 显式 false 保持必选，不能误将所有代理都放宽为可缺失。
   const invalid: Mixed["always"] = missing;
   expect(unpack(pack(mixed, server)).manifest.services?.consumes?.maybe.optional).toBe(true);
+  const flags: { background?: string[] } = { background: ["find"] };
+  const provider = defineExtension({ ...ask, services: { provides: { search: { ...lookup, version: "1.0.0", ...flags } } } });
+  type Handler = TypedServices<typeof provider>["search"]["find"];
+  const subject: Parameters<Handler>[0]["actor"] = { kind: "service", installationId: "jobs" };
+  expect(unpack(pack(provider, server)).manifest.services?.provides?.search.background).toEqual(["find"]);
 });
 const typedExtension = defineExtension({ ...base, contributes: { operations: [
   ask.contributes.operations[0],
