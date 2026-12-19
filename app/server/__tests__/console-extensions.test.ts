@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
-import { createConsoleExtensions, modelInstallations, restoreExtensionFiles } from "@mothership/console-extensions";
+import { createConsoleExtensions, modelInstallations } from "@mothership/console-extensions";
 import { createModelsModule } from "@mothership/models";
 import { gatewayModel } from "../../../packages/models/db/schema";
 import { artifact, extensionFile, installation } from "../../../packages/console-extensions/db/schema";
@@ -321,49 +321,6 @@ test.skipIf(!url)("停用回滚保留流与进程，提交后丢失回执仍关�
   expect((await status()).generation).not.toBe(initial.generation);
 });
 
-test.skipIf(!url)("控制层离线降级保留新增、覆盖和删除，失败保留索引且可重试，不触碰存量文件", async () => {
-  await using f = await packageHost();
-  await f.host.close();
-  const { db, objects, objectStore } = f;
-  const [owner] = await db.insert(installation).values({ key: "recover" }).returning();
-  const installationId = owner.id;
-  const root = `console-extension-data/${installationId}/`;
-  const named = `console-extension-spaces/${installationId}/docs/new`;
-  const create = crypto.randomUUID(), replace = crypto.randomUUID();
-  const blob = (id: string) => `console-extension-blobs/${installationId}/${id}`;
-  objects.set(root + "original", Buffer.from("untouched"));
-  objects.set(root + "changed", Buffer.from("old"));
-  objects.set(root + "deleted", Buffer.from("removed"));
-  objects.set(blob(create), Buffer.from([0, 255]));
-  objects.set(blob(replace), Buffer.from("new"));
-  await db.insert(extensionFile).values([
-    { installationId, path: named, objectId: create },
-    { installationId, path: root + "changed", objectId: replace },
-    { installationId, path: root + "deleted", objectId: null },
-  ]);
-  const restore = () => restoreExtensionFiles(db, objectStore);
-  const put = objectStore.put;
-  objectStore.put = (key, bytes, options) => put(key, key === named ? Buffer.from([0, 1]) : bytes, options);
-  await expect(restore()).rejects.toThrow("Legacy copy mismatch");
-  expect(await db.select().from(extensionFile)).toHaveLength(3);
-  objectStore.put = put;
-  expect(await restore()).toBe(3);
-  expect(objects.get(named)).toEqual(Buffer.from([0, 255]));
-  expect(objects.get(root + "original")).toEqual(Buffer.from("untouched"));
-  expect(objects.get(root + "changed")).toEqual(Buffer.from("new"));
-  expect(objects.has(root + "deleted")).toBe(false);
-  expect(objects.get(blob(replace))).toEqual(Buffer.from("new"));
-  objects.set(root + "changed", Buffer.from("after rollback"));
-  expect(await restore()).toBe(0);
-  expect(await db.select().from(extensionFile)).toEqual([]);
-  expect(objects.get(root + "changed")).toEqual(Buffer.from("after rollback"));
-  const foreign = `console-extension-data/${crypto.randomUUID()}/protected`;
-  objects.set(foreign, Buffer.from("unrelated"));
-  await db.insert(extensionFile).values({ installationId, path: foreign, objectId: null });
-  await expect(restore()).rejects.toMatchObject({ code: "EXTENSION_FILE_PATH_INVALID" });
-  expect(objects.get(foreign)).toEqual(Buffer.from("unrelated"));
-});
-
 async function fileOperations(f: Awaited<ReturnType<typeof packageHost>>) {
   const bytes = pack({ key: "late", name: "文件", version: "1.0.0", host: "^2",
     capabilities: { storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } } },
@@ -499,21 +456,20 @@ test.skipIf(!url)("停用与清理分开提交，重启保留失败并阻止重�
   expect((await status()).generation).not.toBe(original.generation);
 });
 
-test.skipIf(!url)("历史格式 2 不能选用同步服务端包，也不视为有效模型扩展", async () => {
+test.skipIf(!url)("稳定版格式 1 的历史包不能重选或新增模型授权", async () => {
   await using fixture = await packageHost();
   const key = "legacy-server", digest = "a".repeat(64);
   const [row] = await fixture.db.insert(installation).values({ key, revision: 1 }).returning();
-  const manifest = unpack(pack({ key, host: "^2", name: "历史", version: "1.0.0",
-    capabilities: { models: { chat: { name: "普通", purpose: "摘要", type: "chat", stream: false } } },
-    contributes: { operations: [{ key: "ask", method: "POST", output: z.strictObject({}) }] },
-  }, "export function activate(){return {handlers:{ask(){return {}}}}}")).manifest;
-  delete manifest.server;
-  await fixture.db.insert(artifact).values({ key, version: manifest.version, digest, manifest });
+  const manifest = { format: 1, key, version: "1.0.0", sdk: "^1", requires: ["models"], config: {},
+    operations: [{ key: "ask", method: "POST", requires: [], input: {}, output: {} }], pages: [], slots: [], resources: [] };
+  await fixture.db.execute(sql`insert into console_extension_artifact (key, version, digest, manifest)
+    values (${key}, ${manifest.version}, ${digest}, ${JSON.stringify(manifest)}::jsonb)`);
   const result = await fixture.host.call(`${base}/${key}/selection`, "PUT", { revision: 1, digest });
-  expect(result.status).toBe(422);
-  expect(result.error).toMatchObject({ code: "EXTENSION_SDK_WORKER_INCOMPATIBLE" });
-  expect(await modelInstallations(fixture.db, [row.id])).toEqual([]);
-  expect((await fixture.host.call(base)).data.items[0].desired).toBeNull();
+  expect(result).toMatchObject({ status: 422, error: { code: "EXTENSION_CONTRACT_INVALID" } });
+  expect(await modelInstallations(fixture.db, [row.id])).toMatchObject([
+    { id: row.id, key, installationRevision: 1, installed: false, active: false },
+  ]);
+  expect((await fixture.host.call(base)).data.items[0]).toMatchObject({ desired: null, history: [{ available: false }] });
 });
 
 test.skipIf(!url)("组织和个人配置在预检、确认和等待切版时均须兼容目标版本", async () => {

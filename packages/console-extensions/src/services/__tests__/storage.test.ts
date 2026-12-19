@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createS3ObjectStore } from "@mothership/oss";
-import { extensionStorage } from "../storage";
+import { storageFor } from "../storage";
 
 // 通过真实 S3 适配器的传输边界验证大小、取消和错误分类，不写入运行环境。
 function storageFixture() {
@@ -26,21 +26,46 @@ function storageFixture() {
     },
   });
   const id = crypto.randomUUID();
-  return { controller, store, id, storage: extensionStorage(store, id, controller.signal, true) };
+  const index = new Map<string, string | null>();
+  const files: Parameters<typeof storageFor>[1] = {
+    async lookup(_, path) { return index.get(path); },
+    async replace(_, path, objectId) {
+      const previous = index.get(path);
+      index.set(path, objectId);
+      return previous;
+    },
+    async list(_, prefix) {
+      return [...index].filter(([path]) => path.startsWith(prefix)).map(([path, objectId]) => ({ path, objectId }));
+    },
+  };
+  const row = { id, generation: crypto.randomUUID() };
+  const open = (space: string, permissions: ("read" | "write" | "delete")[]) =>
+    storageFor(store, files, row, controller.signal, true, {
+      capabilities: { storage: { [space]: { permissions, purpose: "文件" } } },
+    }, space)!;
+  return { controller, open, id, storage: open("default", ["read", "write", "delete"]) };
 }
 
 test("同安装内文件空间独立，读写删除分别授权", async () => {
-  const { storage, store, controller, id } = storageFixture();
-  const files = extensionStorage(store, id, controller.signal, true, "docs", ["read", "write"]);
+  const { storage, open, id } = storageFixture();
+  const files = open("docs", ["read", "write"]);
   await storage.write("shared", "默认");
   expect(await files.read("shared")).toBeNull();
+  const named = open("console-extension-data", ["read", "write"]);
+  expect(await named.read(id + "/shared")).toBeNull();
+  await named.write(id + "/shared", "命名空间");
+  expect(await named.list()).toEqual([id + "/shared"]);
   await files.write("shared", "文档");
   expect(await storage.read("shared")).toBe("默认");
   await expect(files.delete("shared")).rejects.toMatchObject({ status: 403, code: "EXTENSION_FILE_ACCESS_DENIED" });
-  const writeOnly = extensionStorage(store, id, controller.signal, true, "docs", ["write"]);
+  const writeOnly = open("docs", ["write"]);
   await expect(writeOnly.read("shared")).rejects.toMatchObject({ status: 403, code: "EXTENSION_FILE_ACCESS_DENIED" });
   await expect(writeOnly.list()).rejects.toMatchObject({ status: 403, code: "EXTENSION_FILE_ACCESS_DENIED" });
   expect(await files.read("shared")).toBe("文档");
+  expect(await files.list()).toEqual(["shared"]);
+  await open("docs", ["delete"]).delete("shared");
+  expect(await files.list()).toEqual([]);
+  expect(await storage.read("shared")).toBe("默认");
 });
 test("二进制、空文件与缺失文件有不同语义，越界写入不能覆盖原文", async () => {
   const { storage } = storageFixture();

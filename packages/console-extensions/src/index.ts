@@ -3,7 +3,6 @@ import { createRuntime } from "./services/runtime";
 import type { Dependencies } from "./types";
 export { consoleExtensionErrorCodes } from "./errors";
 export { modelInstallations } from "./repositories/installations";
-export { restoreExtensionFiles } from "./services/storage";
 
 /** Load only at startup. The management routes remain available in safe mode. */
 export function createConsoleExtensions(deps: Dependencies) {

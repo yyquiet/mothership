@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { workerContract, type Manifest, type manifestSchema } from "./manifest";
+import type { Manifest, manifestSchema } from "./manifest";
 import { ContractError, parseSchema, toWire, type WireSchema } from "./schema";
 
 type Source = z.input<typeof manifestSchema>;
@@ -8,7 +8,7 @@ type Method = { input?: z.ZodObject; output: z.ZodObject };
 type Operation = Omit<NonNullable<Source["operations"]>[number], "contract"> & Method;
 type Services = NonNullable<Source["services"]>;
 type Provider = Omit<NonNullable<Services["provides"]>[string], "methods"> & { methods: Record<string, Method> };
-export type Extension = Omit<Source, ContributionKeys | "format" | "entry" | "server" | "operations" | "services"> & {
+export type Extension = Omit<Source, ContributionKeys | "format" | "entry" | "operations" | "services"> & {
   entry?: { web?: string; server?: string };
   contributes: Pick<Source, ContributionKeys> & { operations?: Operation[] };
   services?: { provides?: Record<string, Provider>; consumes?: Services["consumes"] };
@@ -49,7 +49,6 @@ export function compileDeclaration(source: Extension, server?: string, web?: str
   });
   const manifest = {
     ...metadata, ...contributes, operations, format: 2,
-    server: server ? workerContract : undefined,
     services: services && { ...services, provides: Object.fromEntries(provides) },
     entry: { ...(server && { server: "server.mjs" }), ...(web && { web: "web.mjs" }) },
   };

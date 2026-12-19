@@ -7,9 +7,6 @@ import { ContractError, safeField as field } from "./schema";
 
 /** 宿主支持的静态协议版本，不依赖构建工具的发布版本。 */
 export const contractVersion = "2.0.0";
-// 格式 2 的早期服务端包使用同步配置接口；仅凭 host 范围无法识别该差异。
-export const workerContract = { runtime: "worker", contract: 1 } as const;
-const workerContractError = () => new ContractError("manifest.json.server", "服务端契约不兼容，请按 Worker 契约重新构建", "SDK_WORKER_INCOMPATIBLE");
 const slotPoints = ["knowledge.detail.tabs", "header.actions", "account.menu"] as const;
 const feature = key.optional();
 const permissions = z
@@ -41,7 +38,6 @@ const navigation = { ...ordering, group: key.nullable().optional() };
 export const manifestSchema = z.strictObject({
   ...definitions,
   format: z.literal(2),
-  server: z.strictObject({ runtime: z.literal(workerContract.runtime), contract: z.literal(workerContract.contract) }).optional(),
   key,
   version,
   host: z.string().trim().min(1).max(128),
@@ -142,14 +138,11 @@ export function validateManifest(input: unknown, server?: string, web?: string):
   const parsed = manifestSchema.safeParse(input);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
-    if (parsed.error.issues.some(item => item.path[0] === "server"))
-      throw workerContractError();
     throw new ContractError("manifest.json." + (issue.path.join(".") || "root"), "声明无效");
   }
   const m = parsed.data;
   if (!satisfies(contractVersion, m.host))
     throw new ContractError("host", "宿主契约版本不兼容", "SDK_VERSION_INCOMPATIBLE", { declared: m.host, current: contractVersion });
-  if (!!m.entry.server !== !!m.server) throw workerContractError();
   checkDefinitions(m);
   try { validateGroupSet([m]); }
   catch (error) {
