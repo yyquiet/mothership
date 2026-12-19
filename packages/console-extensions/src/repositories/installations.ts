@@ -259,7 +259,8 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             .for("update", candidate ? { skipLocked: true } : {});
           if (!row) throw candidate ? changed() : new ExtensionError(404, "未安装此扩展", "EXTENSION_NOT_INSTALLED");
           if (row.cleanupDigests.length) throw pending();
-          if (row.runtimeCleanup && digest) throw cleaning();
+          // 已停用时仍接受重复停用。残留进程的清理按原修订重试，不能用停用递增修订来绕过它。
+          if (row.runtimeCleanup && (digest || row.desired)) throw cleaning();
           if (row.uninstalled && !candidate) throw new ExtensionError(409, "此扩展已卸载，请重新上传并确认信任", "EXTENSION_UNINSTALLED");
           if (configRevision !== undefined && row.configRevision !== configRevision) throw changed();
           if (row.desired === digest) {
@@ -360,7 +361,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         .returning({ id: extensionEvent.id });
       if (!event) throw new ExtensionError(409, "该重启请求已受理，请重新检查状态", "EXTENSION_RESTART_ACCEPTED");
     },
-    async publish(rows: Row[], active: DirectoryActivation[], failures: ReadonlyMap<string, LoadFailure>) {
+    async publish(rows: Row[], active: DirectoryActivation[], failures: ReadonlyMap<string, LoadFailure>, blocked: ReadonlySet<string>) {
       await db.transaction(async (tx) => {
         await tx.execute(selectionLock);
         for (const row of rows) {
@@ -374,6 +375,8 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
               generation: item ? String(item.generation) : null,
               running: item?.digest ?? null,
               failure: failure ?? null,
+              // 撤销旧代次时同步留下待清理标记；后续重启不覆盖已有失败和重试进度。
+              ...(blocked.has(row.id) && { runtimeCleanup: { retries: 0 } }),
             })
             .where(eq(installation.id, row.id));
           if (row.desired || row.running)

@@ -88,6 +88,14 @@ for (const LANG of ["zh_CN.UTF-8", "en-US"]) {
       expect(result.err).toContain(field);
       expect(result.err).toContain("Set ");
     }
+    const restore = [...bun, "app/server/db/restore-extension-files.ts"];
+    const live = await run(restore, { ...fixture, LANG });
+    expect(live.code).toBe(1);
+    expect(live.err).toStartWith("[CONFIG_EXTENSION_RESTORE_OFFLINE_REQUIRED]");
+    const missing = await run([...restore, "--offline"], { ...fixture, LANG });
+    expect(missing.code).toBe(1);
+    expect(missing.err).toStartWith("[CONFIG_S3_INCOMPLETE]");
+    expect(operatorMessage("EXTENSION_FILE_RESTORE_FAILED", Error(secret))).not.toContain(secret);
     const config = await run([...bun, "app/server/main.ts"], { ...fixture, LANG, MOTHERSHIP_URL: "https://user:" + secret + "@example.invalid" });
     expect(config.err).toContain("MOTHERSHIP_URL");
     expect(config.err).toStartWith("[CONFIG_ORIGIN_INVALID]");
@@ -256,7 +264,7 @@ test("node guards reject symlinks and a failed Docker probe cleans only its own 
 test("operator entry points never select diagnostics from the process locale", async () => {
   const entries = [
     "app/server/operator-errors.ts", "app/server/config.ts", "app/server/internal-http.ts",
-    "app/server/main.ts", "app/server/db/migrate.ts", "app/server/db/bootstrap-admin.ts",
+    "app/server/main.ts", "app/server/db/migrate.ts", "app/server/db/bootstrap-admin.ts", "app/server/db/restore-extension-files.ts",
     "deploy/configure.ts", "deploy/cluster-init.ts", "deploy/rustfs-init.ts", "deploy/image-archive-id.mjs",
     "deploy/sandbox-node.sh", "deploy/verify-persistence.sh", "scripts/dev", "scripts/stack",
     "packages/console-sdk/src/pack.ts", "packages/console-sdk/src/errors.ts",

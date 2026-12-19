@@ -4,6 +4,8 @@
 
 部署企业包前阅读[控制台扩展的安装与恢复](console-extensions.md)。升级须同时核对 SDK、权限展开、归档和配置密钥，保留可恢复的成套备份。控制台按钮触发的重启默认关闭。确认单实例能由外部监督进程自动拉起后，再按[重启说明](console-extensions.md#restart)启用。
 
+**扩展文件索引升级（0011_extension_file_index）**：首次索引写入或删除后禁止仅回退控制层镜像。开放写入前先在副本演练恢复；需要降级时，按[文件索引升级与控制层降级](console-extensions.md#文件索引升级与控制层降级)在同一恢复点的离线副本上转换并验证文件。
+
 ## 权限配置与初始化
 
 首次部署和后续升级时，Compose 的 `migrate` 服务会先运行 `bun run db:migrate`，应用 [app/drizzle/](../../app/drizzle/) 中尚未执行的迁移，再运行 `bun run admin:bootstrap`。两步成功后，控制层才会启动。

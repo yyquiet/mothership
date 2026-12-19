@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
-import { createConsoleExtensions, modelInstallations } from "@mothership/console-extensions";
+import { createConsoleExtensions, modelInstallations, restoreExtensionFiles } from "@mothership/console-extensions";
 import { createModelsModule } from "@mothership/models";
 import { gatewayModel } from "../../../packages/models/db/schema";
 import { artifact, extensionFile, installation } from "../../../packages/console-extensions/db/schema";
@@ -196,6 +196,75 @@ test.skipIf(!url)("Worker 只接受宿主身份，不接收环境密钥或未声
   expect((await identity()).status).toBe(409);
 }, 15000);
 
+for (const browserOnly of [false, true]) {
+  test.skipIf(!url)(`旧 Worker 持锁重启时先隔离安装，不能停用后卸载或切换${browserOnly ? "纯页面" : "服务端"}版本`, async () => {
+    await using f = await packageHost();
+    const original = await example("langfuse");
+    const { id } = (await f.upload(original)).data;
+    await f.host.close();
+    f.host = await f.boot();
+    const previous = f.host;
+    const status = async () => (await f.host.call(base)).data.items[0];
+    const active = await status();
+    expect(active.worker).toBe("running");
+    if (browserOnly) {
+      const replacement = pack({ key: active.key, name: "页面", version: "2.0.0", host: "^2",
+        contributes: { pages: [{ key: "home", title: "页面", access: "authenticated" }] } }, undefined, "export function register(){}");
+      expect((await f.upload(replacement, 1)).status).toBe(200);
+    }
+    const revision = browserOnly ? 2 : 1;
+    const desired = (await status()).desired;
+    const select = (digest: string | null) => f.host.call(`${base}/${active.key}/selection`, "PUT", { revision, digest });
+    const retry = () => f.host.call(`${base}/${id}/cleanup-retries`, "POST", { revision });
+    f.permissions["extension.restart"] = f.permissions["extension.uninstall"] = "all";
+    try {
+      // 保留真实的旧进程，模拟新宿主无法取得其内存句柄的场景。
+      f.host = await f.boot();
+      expect((await f.catalog()).data).toEqual([]);
+      expect(await status()).toMatchObject({ generation: null, running: null, desired, runtimeCleanup: { failure: "worker" } });
+      const blocked = { status: 409, error: { code: "EXTENSION_RUNTIME_CLEANUP_PENDING" } };
+      expect(await select(null)).toMatchObject(blocked);
+      expect(await select(active.running)).toMatchObject(blocked);
+      expect(await f.host.call(`${base}/${id}/uninstall`, "POST", { revision })).toMatchObject(blocked);
+      expect(f.objects.has(`console-extensions/${active.running}.zip`)).toBe(true);
+      await f.host.close();
+      f.host = await f.boot();
+      expect((await retry()).data).toMatchObject({ pending: true, code: "EXTENSION_CLEANUP_PROCESS_PENDING" });
+    } finally { await previous.close(); }
+    expect((await retry()).data.pending).toBe(false);
+    await f.host.close();
+    f.host = await f.boot();
+    expect((await status()).running).toBe(desired);
+    expect((await status()).generation).not.toBe(active.generation);
+    expect((await f.catalog()).data[0].id).toBe(id);
+  });
+}
+
+test.skipIf(!url)("停用已落库但宿主尚未对账时，保留页面、品牌和静态入口，拒绝服务端调用和资源", async () => {
+  await using f = await packageHost();
+  await f.upload(await example("langfuse"));
+  await f.upload(await example("enterprise"));
+  await f.host.close();
+  f.host = await f.boot();
+  const [item] = (await f.catalog()).data as CatalogItem[];
+  const prefix = `/api/v1/extensions/${item.id}`;
+  const headers = { "X-Mothership-Generation": item.generation };
+  const read = () => f.host.call(prefix + "/operations/status", "GET", undefined, headers);
+  const asset = () => f.host.call(prefix + "/assets/" + item.digest);
+  expect((await read()).status).toBe(200);
+  expect(await f.host.registry()).not.toHaveLength(0);
+  // 直接写入停用事务的持久化结果，保留内存里的旧作用域，稳定复现对账断线窗口。
+  await f.db.update(installation).set({ desired: null, generation: null, revision: 2, runtimeCleanup: { retries: 0 } });
+  expect((await f.catalog()).data[0].id).toBe(item.id);
+  expect((await f.host.call(base + "/appearance")).data.name).toBe("青屿协作");
+  expect((await asset()).status).toBe(200);
+  expect(await read()).toMatchObject({ status: 403, error: { code: "EXTENSION_DISABLED" } });
+  expect(await f.host.registry()).toEqual([]);
+  delete f.permissions["extension.read"];
+  expect((await asset()).status).toBe(403);
+  expect((await f.catalog()).data).toEqual([]);
+});
+
 test.skipIf(!url)("停用回滚保留流与进程，提交后丢失回执仍关闭流、释放进程并允许重启", async () => {
   await using f = await packageHost();
   const bytes = pack({ key: "watch", name: "观察", version: "1.0.0", host: "^2", contributes: { operations: [
@@ -252,8 +321,50 @@ test.skipIf(!url)("停用回滚保留流与进程，提交后丢失回执仍关�
   expect((await status()).generation).not.toBe(initial.generation);
 });
 
-test.skipIf(!url)("旧代次 PUT 取消后才落盘、DELETE 延迟到新代次完成，均不能改写已发布文件", async () => {
+test.skipIf(!url)("控制层离线降级保留新增、覆盖和删除，失败保留索引且可重试，不触碰存量文件", async () => {
   await using f = await packageHost();
+  await f.host.close();
+  const { db, objects, objectStore } = f;
+  const [owner] = await db.insert(installation).values({ key: "recover" }).returning();
+  const installationId = owner.id;
+  const root = `console-extension-data/${installationId}/`;
+  const named = `console-extension-spaces/${installationId}/docs/new`;
+  const create = crypto.randomUUID(), replace = crypto.randomUUID();
+  const blob = (id: string) => `console-extension-blobs/${installationId}/${id}`;
+  objects.set(root + "original", Buffer.from("untouched"));
+  objects.set(root + "changed", Buffer.from("old"));
+  objects.set(root + "deleted", Buffer.from("removed"));
+  objects.set(blob(create), Buffer.from([0, 255]));
+  objects.set(blob(replace), Buffer.from("new"));
+  await db.insert(extensionFile).values([
+    { installationId, path: named, objectId: create },
+    { installationId, path: root + "changed", objectId: replace },
+    { installationId, path: root + "deleted", objectId: null },
+  ]);
+  const restore = () => restoreExtensionFiles(db, objectStore);
+  const put = objectStore.put;
+  objectStore.put = (key, bytes, options) => put(key, key === named ? Buffer.from([0, 1]) : bytes, options);
+  await expect(restore()).rejects.toThrow("Legacy copy mismatch");
+  expect(await db.select().from(extensionFile)).toHaveLength(3);
+  objectStore.put = put;
+  expect(await restore()).toBe(3);
+  expect(objects.get(named)).toEqual(Buffer.from([0, 255]));
+  expect(objects.get(root + "original")).toEqual(Buffer.from("untouched"));
+  expect(objects.get(root + "changed")).toEqual(Buffer.from("new"));
+  expect(objects.has(root + "deleted")).toBe(false);
+  expect(objects.get(blob(replace))).toEqual(Buffer.from("new"));
+  objects.set(root + "changed", Buffer.from("after rollback"));
+  expect(await restore()).toBe(0);
+  expect(await db.select().from(extensionFile)).toEqual([]);
+  expect(objects.get(root + "changed")).toEqual(Buffer.from("after rollback"));
+  const foreign = `console-extension-data/${crypto.randomUUID()}/protected`;
+  objects.set(foreign, Buffer.from("unrelated"));
+  await db.insert(extensionFile).values({ installationId, path: foreign, objectId: null });
+  await expect(restore()).rejects.toMatchObject({ code: "EXTENSION_FILE_PATH_INVALID" });
+  expect(objects.get(foreign)).toEqual(Buffer.from("unrelated"));
+});
+
+async function fileOperations(f: Awaited<ReturnType<typeof packageHost>>) {
   const bytes = pack({ key: "late", name: "文件", version: "1.0.0", host: "^2",
     capabilities: { storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } } },
     contributes: { operations: [{ key: "file", method: "POST", storage: "default", input: z.strictObject({ action: z.string() }),
@@ -272,6 +383,44 @@ test.skipIf(!url)("旧代次 PUT 取消后才落盘、DELETE 延迟到新代次�
   await f.host.close();
   f.host = await f.boot();
   expect((await file("read")).data).toEqual({ value: "legacy", exists: true, paths: "x" });
+  return { file, status };
+}
+
+test.skipIf(!url)("并发覆盖旧路径与索引对象时 GET、HEAD 跟随新指针，真实删除仍返回缺失", async () => {
+  await using f = await packageHost();
+  const { file } = await fileOperations(f);
+  const store = f.objectStore;
+  const { read, head } = store;
+  // 两个读请求分别停在 GET 和 HEAD，等另一请求发布并删除旧对象后再继续。
+  for (const action of ["first", "second", "delete"]) {
+    const getSent = Promise.withResolvers<void>(), headSent = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    store.read = async name => {
+      store.read = read;
+      getSent.resolve();
+      await release.promise;
+      return read(name);
+    };
+    const reading = file("read");
+    await getSent.promise;
+    store.head = async name => {
+      store.head = head;
+      headSent.resolve();
+      await release.promise;
+      return head(name);
+    };
+    const checking = file("read");
+    await headSent.promise;
+    try { expect((await file(action)).status).toBe(200); }
+    finally { release.resolve(); }
+    expect((await reading).data.value).toBe(action === "delete" ? "missing" : action);
+    expect((await checking).data.exists).toBe(action !== "delete");
+  }
+});
+
+test.skipIf(!url)("旧代次 PUT 取消后才落盘、DELETE 延迟到新代次完成，均不能改写已发布文件", async () => {
+  await using f = await packageHost();
+  const { file, status } = await fileOperations(f);
   const store = f.objectStore, put = store.put, remove = store.delete;
   let delayedDelete!: () => Promise<void>, delayedPut!: () => Promise<void>;
   store.delete = async key => {
@@ -604,10 +753,9 @@ test.skipIf(!url)(
     const broken = 'export function activate() { throw Error("opaque") }';
     expect((await upload(await example("langfuse", "1.0.0", broken), 1)).status).toBe(409);
     expect((await upload(await example("langfuse", "1.1.0", broken), 1)).status).toBe(200);
-    const other = await boot();
-    expect((await read(item.generation)).status).toBe(404);
     await fixture.host.close();
-    fixture.host = other;
+    fixture.host = await boot();
+    expect((await read(item.generation)).status).toBe(404);
     expect((await catalog()).data).toEqual([]);
     const failed = (await fixture.host.call(base)).data.items.find((i: { id: string }) => i.id === item.id);
     expect(failed.failure).toEqual({ code: "EXTENSION_ACTIVATION_FAILED" });

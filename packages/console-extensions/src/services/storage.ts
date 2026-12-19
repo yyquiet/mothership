@@ -2,7 +2,8 @@ import type { ExtensionStorage } from "@mothership/console-sdk/server";
 import type { Manifest } from "@mothership/console-sdk";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import { loadError } from "../errors";
-import type { fileIndex } from "../repositories/files";
+import { restoreLegacyPaths, type fileIndex } from "../repositories/files";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { Row } from "../repositories/installations";
 import { ExtensionError } from "../types";
 
@@ -17,6 +18,36 @@ function relativePath(path: string) {
   return path;
 }
 
+const blobKey = (id: string, objectId: string) => `console-extension-blobs/${id}/${objectId}`;
+const storageRoot = (id: string, space: string) => space === "default" ? `console-extension-data/${id}/` : `console-extension-spaces/${id}/${space}/`;
+
+/** 离线回退到只认识旧对象键的控制层。只操作当前安装的文件前缀，不触碰制品或源对象。 */
+export function restoreExtensionFiles(db: PostgresJsDatabase, store: ObjectStore) {
+  async function read(key: string) {
+    const { body, metadata } = await store.read(key);
+    if (metadata.size > maxFileBytes) {
+      await body.cancel();
+      throw tooLarge();
+    }
+    return { bytes: await new Response(body).bytes(), metadata };
+  }
+  return restoreLegacyPaths(db, async ({ installationId, path, objectId }) => {
+    const space = path.startsWith("console-extension-spaces/") ? path.split("/", 3)[2] : "default";
+    if (!space || !/^[a-z][a-z0-9-]{0,63}$/.test(space)) throw invalid();
+    const prefix = storageRoot(installationId, space);
+    if (!path.startsWith(prefix) || Buffer.byteLength(path) > 1024) throw invalid();
+    relativePath(path.slice(prefix.length));
+    if (objectId === null) {
+      await store.delete(path);
+      if (await store.head(path)) throw Error("Legacy deletion not confirmed");
+      return;
+    }
+    const { bytes, metadata } = await read(blobKey(installationId, objectId));
+    await store.put(path, bytes, { size: bytes.length, contentType: metadata.contentType });
+    if (Buffer.compare(bytes, (await read(path)).bytes) !== 0) throw Error("Legacy copy mismatch");
+  });
+}
+
 /** 扩展无法指定桶、安装 ID 或版本。所有操作共用本次调用的取消信号。 */
 export function storageFor(store: ObjectStore | null, files: ReturnType<typeof fileIndex>, row: Row,
   signal: AbortSignal, writable: boolean, manifest: Manifest, space?: string) {
@@ -25,11 +56,29 @@ export function storageFor(store: ObjectStore | null, files: ReturnType<typeof f
   if (!declaration) throw new ExtensionError(403, "未声明文件空间", "EXTENSION_FILE_ACCESS_DENIED");
   if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
   const { id } = row;
-  const blob = (objectId: string) => `console-extension-blobs/${id}/${objectId}`;
+  const blob = (objectId: string) => blobKey(id, objectId);
   // 未收录的路径仍从原位置读取。此后只写一次性对象键，即使 S3 在请求报错后才落盘也不可见。
   async function resolve(path: string) {
     const ref = await files.lookup(id, path);
     return ref === undefined ? path : ref === null ? null : blob(ref);
+  }
+  // GET/HEAD 与发布不共用事务。只有旧对象已回收且指针确实前移时才重读，不重试真实缺失或传输错误。
+  async function readCurrent<T>(path: string, fetch: (name: string) => Promise<T | null>): Promise<T | null> {
+    let name = await resolve(path);
+    while (name !== null) {
+      signal.throwIfAborted();
+      try {
+        const result = await fetch(name);
+        if (result !== null) return result;
+      } catch (error) {
+        if (!(error instanceof ObjectStoreError && error.code === "missing")) throw error;
+      }
+      signal.throwIfAborted();
+      const next = await resolve(path);
+      if (next === name) return null;
+      name = next;
+    }
+    return null;
   }
   const publish = async (path: string, objectId: string | null) => {
     const previous = await files.replace(row, path, objectId, signal);
@@ -45,14 +94,11 @@ export function storageFor(store: ObjectStore | null, files: ReturnType<typeof f
       return result;
     },
     async read(path) {
-      const name = await resolve(path);
-      if (!name) throw new ObjectStoreError("missing", "文件不存在");
-      return store.read(name, signal);
+      const result = await readCurrent(path, name => store.read(name, signal));
+      if (!result) throw new ObjectStoreError("missing", "文件不存在");
+      return result;
     },
-    async head(path) {
-      const name = await resolve(path);
-      return name ? store.head(name, signal) : null;
-    },
+    head: path => readCurrent(path, name => store.head(name, signal)),
     async *list(prefix) {
       const paths = new Set<string>();
       for await (const path of store.list(prefix, signal)) paths.add(path);
@@ -71,7 +117,7 @@ export function storageFor(store: ObjectStore | null, files: ReturnType<typeof f
 export function extensionStorage(store: Omit<ObjectStore, "close">, id: string, signal: AbortSignal, writable: boolean,
   space = "default", permissions: ("read" | "write" | "delete")[] = ["read", "write", "delete"]): ExtensionStorage {
   // 默认空间保留存量路径；命名空间单独分区，默认空间的遍历不能读到它们。
-  const root = space === "default" ? `console-extension-data/${id}/` : `console-extension-spaces/${id}/${space}/`;
+  const root = storageRoot(id, space);
   function check(action: "read" | "write" | "delete") {
     signal.throwIfAborted();
     if (action !== "read" && !writable) throw new ExtensionError(403, "GET 操作不能修改扩展文件", "EXTENSION_FILE_READ_ONLY");
