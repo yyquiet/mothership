@@ -28,6 +28,8 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     .where(ids ? inArray(installation.id, ids) : undefined)
     .orderBy(installation.id);
   const rows = await (ids ? query.for("share", { of: installation }) : query);
+  const canGrant = ({ available, manifest }: typeof rows[number]) =>
+    available && !!manifest && declaresModels(manifest) && isSupportedManifest(manifest);
   type Option = { id: string; key: string; installationRevision: number; installed: boolean; active: boolean;
     generation: string | null; everModels: boolean };
   const options = new Map<string, Option>();
@@ -36,14 +38,11 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     const option = options.get(row.id) ?? { id: row.id, key: row.key, installationRevision: row.installationRevision,
       installed: false, active: false, generation: row.generation, everModels: false };
     states.set(row.id, { desired: row.desired, running: row.running, uninstalled: row.uninstalled });
-    const models = declaresModels(row.manifest);
-    // 格式 1 的授权仍需显示名称和修订以便撤销，旧声明不能用于新增授权或调用。
+    // 不兼容的历史包仍需显示名称和修订，以便保留或撤销已有授权。
     const history: { format: number; requires?: string[] } | null = row.manifest;
-    if (models || (history?.format === 1 && history.requires?.includes("models"))) option.everModels = true;
-    if (!row.uninstalled && models && row.digest && row.available) {
-      if (row.desired !== null) {
-        if (row.desired === row.digest || row.running === row.digest) option.installed = true;
-      } else if (row.running !== null && row.running === row.digest) option.installed = true;
+    if (declaresModels(row.manifest) || (history?.format === 1 && history.requires?.includes("models"))) option.everModels = true;
+    if (!row.uninstalled && row.digest && (row.desired === row.digest || row.running === row.digest) && canGrant(row)) {
+      option.installed = true;
       if (row.desired && row.running === row.digest && row.generation) option.active = true;
     }
     options.set(row.id, option);
@@ -69,8 +68,7 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     }
     for (const option of disabled) {
       const digest = latest.get(option.id);
-      option.installed = rows.some(row => row.id === option.id && (digest === undefined || row.digest === digest) &&
-        row.available && declaresModels(row.manifest));
+      option.installed = rows.some(row => row.id === option.id && (digest === undefined || row.digest === digest) && canGrant(row));
     }
   }
   return [...options.values()].filter((option) => option.everModels).map(({ everModels: _, ...option }) => option);

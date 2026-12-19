@@ -5,7 +5,7 @@ export type LoadFailureRecord = { code: string; params?: FailureParams };
 
 export const extensionErrorCodes = ["EXTENSION_CONTRACT_INVALID", "EXTENSION_CONFIG_INVALID",
   "EXTENSION_WORKER_UNAVAILABLE", "EXTENSION_CALL_CANCELLED", "EXTENSION_CALL_FAILED"] as const;
-/** 只有通过格式 2 校验的服务端模型用途才能用于新增授权。 */
+/** 仅识别模型用途声明。新增授权还需由服务端校验当前宿主契约。 */
 export function declaresModels(manifest: Manifest | null | undefined) {
   return manifest?.format === 2 && !!manifest.entry.server && Object.keys(manifest.capabilities?.models ?? {}).length > 0;
 }

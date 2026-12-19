@@ -3,10 +3,11 @@ import { sql } from "drizzle-orm";
 import { createConsoleExtensions, modelInstallations } from "@mothership/console-extensions";
 import { createModelsModule } from "@mothership/models";
 import { gatewayModel } from "../../../packages/models/db/schema";
-import { artifact, extensionFile, installation } from "../../../packages/console-extensions/db/schema";
+import { artifact, extensionEvent, extensionFile, installation } from "../../../packages/console-extensions/db/schema";
 import { pack, unpack, z, defineExtension } from "@mothership/console-sdk";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import type { Permissions } from "@mothership/authorization";
+import { replaceGrants } from "@mothership/authorization/acl";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { temporaryDatabase } from "./temporary-database";
@@ -1416,6 +1417,48 @@ test.skipIf(!url)("空模型声明不被视为模型扩展，不能使用或新�
   expect(await modelInstallations(db)).toEqual([]);
   await db.update(installation).set({ desired: null, running: null, generation: null });
   expect(await modelInstallations(db, [row.id])).toEqual([]);
+});
+
+test.skipIf(!url)("清单不兼容的模型扩展在加载失败及停用后均不能新增授权，历史授权可撤销", async () => {
+  await using f = await packageHost();
+  const { db } = f;
+  const { identity, cookie, request } = await enterpriseFixture(db);
+  const models = createModelsModule({ db, identity, access: async () => null, gateway: null,
+    management: { secret: crypto.randomUUID(), directory: identity.directory, extensions: (tx, ids) => modelInstallations(tx ?? db, ids),
+      runtimeReference: () => null, runtimeScope: async () => null } });
+  const app = createApp(models.plugin);
+  const key = "incompatible-models", digest = "c".repeat(64);
+  const { manifest } = unpack(pack({ key, version: "1.0.0", name: "历史", host: "^2",
+    capabilities: { models: { chat: { name: "对话", purpose: "摘要", type: "chat", stream: false } } },
+    contributes: { operations: [{ key: "ask", method: "POST", output: z.strictObject({}) }] },
+  }, "export function activate(){return {handlers:{ask(){return {}}}}}"));
+  const historical = { ...manifest, server: { runtime: "worker", contract: 1 } };
+  const [{ id }] = await db.insert(installation).values({ key, desired: digest, revision: 1,
+    failure: { code: "EXTENSION_CONTRACT_INVALID" } }).returning();
+  await db.insert(artifact).values({ key, digest, version: manifest.version, manifest: historical });
+  await db.insert(extensionEvent).values({ installationId: id, action: "select", digest });
+  const [model] = await db.insert(gatewayModel).values({ name: "测试", alias: "test-grants", apiKey: "sealed",
+    config: { protocol: "openai", baseURL: "https://fixture.invalid", model: "chat", contextWindow: 4096,
+      inputCostPerMillion: 1, outputCostPerMillion: 2, supportsTools: false, supportsImages: false } }).returning();
+  await replaceGrants(db, "model", model.id, { organizationIds: [], userIds: [], extensionIds: [id] });
+  const path = "/api/model-gateway/models";
+  const change = (grantRevision: number, revision: number, grant: boolean) =>
+    request(app, `${path}/${model.id}/organizations`, { cookie, method: "PATCH", body: { organizationIds: [], grantRevision,
+      extensionIds: grant ? [id] : [], extensionRevisions: grant ? { [id]: revision } : {} } });
+  const listing = async () => (await (await request(app, path, { cookie })).json()).data;
+  expect((await listing()).extensions).toEqual([{ id, key, installed: false, active: false, installationRevision: 1 }]);
+  const revoked = await change(model.grantRevision, 1, false);
+  expect(revoked.status).toBe(200);
+  const { grantRevision } = (await revoked.json()).data;
+  async function expectDenied(revision: number) {
+    const denied = await change(grantRevision, revision, true);
+    expect(denied.status).toBe(422);
+    expect((await denied.json()).error.code).toBe("MODEL_EXTENSION_REQUIRED");
+    expect(await listing()).toMatchObject({ extensions: [], models: [{ grantRevision, extensionIds: [] }] });
+  }
+  await expectDenied(1);
+  expect((await f.host.call(`${base}/${key}/selection`, "PUT", { revision: 1, digest: null })).status).toBe(200);
+  await expectDenied(2);
 });
 
 test.skipIf(!url)("扩展不再声明 models 后历史授权可保留或撤销，但不能新增且回退后恢复可用", async () => {
