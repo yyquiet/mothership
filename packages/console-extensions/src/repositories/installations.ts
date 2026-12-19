@@ -1,6 +1,7 @@
 import { and, desc, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
+import { isSupportedManifest } from "@mothership/console-sdk";
 import { installation, artifact, extensionEvent, scopedConfig } from "../../db/schema";
 import { configuration, type Owner } from "../configuration";
 import { fileIndex } from "./files";
@@ -27,6 +28,8 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     .where(ids ? inArray(installation.id, ids) : undefined)
     .orderBy(installation.id);
   const rows = await (ids ? query.for("share", { of: installation }) : query);
+  const canGrant = ({ available, manifest }: typeof rows[number]) =>
+    available && !!manifest && declaresModels(manifest) && isSupportedManifest(manifest);
   type Option = { id: string; key: string; installationRevision: number; installed: boolean; active: boolean;
     generation: string | null; everModels: boolean };
   const options = new Map<string, Option>();
@@ -35,11 +38,11 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     const option = options.get(row.id) ?? { id: row.id, key: row.key, installationRevision: row.installationRevision,
       installed: false, active: false, generation: row.generation, everModels: false };
     states.set(row.id, { desired: row.desired, running: row.running, uninstalled: row.uninstalled });
-    if (declaresModels(row.manifest)) option.everModels = true;
-    if (!row.uninstalled && declaresModels(row.manifest) && row.digest && row.available) {
-      if (row.desired !== null) {
-        if (row.desired === row.digest || row.running === row.digest) option.installed = true;
-      } else if (row.running !== null && row.running === row.digest) option.installed = true;
+    // 不兼容的历史包仍需显示名称和修订，以便保留或撤销已有授权。
+    const history: { format: number; requires?: string[] } | null = row.manifest;
+    if (declaresModels(row.manifest) || (history?.format === 1 && history.requires?.includes("models"))) option.everModels = true;
+    if (!row.uninstalled && row.digest && (row.desired === row.digest || row.running === row.digest) && canGrant(row)) {
+      option.installed = true;
       if (row.desired && row.running === row.digest && row.generation) option.active = true;
     }
     options.set(row.id, option);
@@ -65,8 +68,7 @@ export async function modelInstallations(db: DB, ids?: string[]) {
     }
     for (const option of disabled) {
       const digest = latest.get(option.id);
-      option.installed = rows.some(row => row.id === option.id && (digest === undefined || row.digest === digest) &&
-        row.available && declaresModels(row.manifest));
+      option.installed = rows.some(row => row.id === option.id && (digest === undefined || row.digest === digest) && canGrant(row));
     }
   }
   return [...options.values()].filter((option) => option.everModels).map(({ everModels: _, ...option }) => option);
@@ -110,7 +112,6 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
   async function check(tx: DB, row: Row | undefined, candidate: Candidate, history: Candidate[]) {
     if (row?.cleanupDigests.length) throw pending();
     if (row?.runtimeCleanup) throw cleaning();
-    if (candidate.manifest.format !== 2) throw new ExtensionError(422, "请按当前契约重新构建扩展", "EXTENSION_CONTRACT_INVALID");
     if (deps && row) {
       // 历史字段不能通过换作用域变成其他账号或组织的公开配置。
       for (const entry of history) {
@@ -226,7 +227,9 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         running,
         failure: publicLoadFailure(failure),
         bindings: policies.filter((p) => p.policy?.sourceId === id).length,
-        history: history.filter((a) => a.key === key).map(({ manifest, digest, available }) => ({ manifest, digest, available: available && manifest.format === 2 })),
+        history: history.filter((a) => a.key === key).map(({ manifest, digest, available }) => ({
+          manifest, digest, available: available && isSupportedManifest(manifest),
+        })),
       }));
     },
     async preview(candidate: Candidate) {
@@ -273,6 +276,9 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             const existing = history.find((item) => item.digest === digest);
             const target = candidate ?? (existing?.available ? existing : undefined);
             if (!target) throw changed();
+            // 历史选择直接使用数据库清单，不经过上传时的 ZIP 预检。
+            if (!candidate && !isSupportedManifest(target.manifest))
+              throw new ExtensionError(422, "请按当前契约重新构建扩展", "EXTENSION_CONTRACT_INVALID");
             await check(tx, row, target, history);
             if (candidate && existing?.available) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
             else if (candidate) {

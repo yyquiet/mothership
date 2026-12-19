@@ -70,15 +70,13 @@ test("纯声明包确定性、版本限制、旧包拒绝与归档完整性", ()
   expect(() => unpack(bytes)).toThrow();
 });
 
-test("格式 2 的服务端包必须匹配异步 Worker 契约，纯页面不携带服务端标识", () => {
+test("格式 2 仅用 entry 声明入口，拒绝额外的顶层运行时字段", () => {
   const files = unzipSync(pack(ask, server));
   const raw = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
-  expect(raw.server).toEqual({ runtime: "worker", contract: 1 });
-  for (const marker of [undefined, { runtime: "worker", contract: 2 }, { runtime: "host", contract: 1 }]) {
-    const body = strToU8(JSON.stringify({ ...raw, server: marker }));
-    expect(() => unpack(zipSync({ ...files, "manifest.json": body }, { level: 0 }))).toThrow("manifest.json.server");
-  }
-  expect(unpack(pack(page, undefined, web)).manifest.server).toBeUndefined();
+  expect(raw.entry).toEqual({ server: "server.mjs" });
+  expect(raw).not.toHaveProperty("server");
+  const body = strToU8(JSON.stringify({ ...raw, server: { runtime: "worker", contract: 1 } }));
+  expect(() => unpack(zipSync({ ...files, "manifest.json": body }, { level: 0 }))).toThrow("manifest.json");
 });
 
 test("完整 ZIP 上限 64 MiB，保留大于 4 MiB 的页面", () => {

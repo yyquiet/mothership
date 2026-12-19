@@ -63,7 +63,6 @@ const configurationDiagnostics = {
   CONFIG_ALREADY_EXISTS: "Deployment is already configured. Edit the deployment env file and run scripts/stack configure.",
   CONFIG_ENV_LINE_INVALID: (field: string) => `Use KEY='value' lines in the deployment env file. Check ${field}.`,
   CONFIG_DATABASE_URL_REQUIRED: "Set DATABASE_URL before running migrations.",
-  CONFIG_EXTENSION_RESTORE_OFFLINE_REQUIRED: "Stop all writers and use --offline only on a verified recovery copy of PostgreSQL and object storage.",
   CONFIG_API_PORT_INVALID: "Set PORT to an integer between 1 and 65535.",
   CONFIG_SERVER_INCOMPLETE: "Set DATABASE_URL, BETTER_AUTH_SECRET and MOTHERSHIP_URL.",
   CONFIG_ADMIN_INCOMPLETE: "Set DATABASE_URL, BETTER_AUTH_SECRET, MOTHERSHIP_URL, ADMIN_EMAIL and ADMIN_PASSWORD.",
@@ -91,7 +90,6 @@ const failures = {
   DATABASE_CLOSE: "Cannot close the database connection. Check the operation result before retrying.",
   MIGRATION_BLOCKED: "Migration 0003_workspace_preferences stopped because existing resource preferences cannot be assigned to individual workspaces. Data was preserved. See docs/operations/deployment.md.",
   MIGRATION: "Migration failed. Check migration files, database version and privileges. Verify migration history before retrying.",
-  EXTENSION_FILE_RESTORE_FAILED: "Extension file conversion failed. Keep both versions stopped. Check pending cleanup, migration 0011, database locks and object storage, then retry on the recovery copy.",
   AUTHORIZATION_SYNC: "Authorization sync failed. Check role configuration and migration status.",
   ACCOUNT_BOOTSTRAP_CONFLICT: "ADMIN_EMAIL already belongs to a non-administrator account. Check the existing account or use a different email.",
   ADMIN_BOOTSTRAP: "Admin setup failed. Check ADMIN_EMAIL, password requirements and whether an existing account is an administrator.",
@@ -116,7 +114,7 @@ const diagnostics = { ...failures, ...authorizationFailures };
 
 // Drizzle wraps PostgreSQL errors. Read only known signals, never SQL, paths, server detail or stack.
 function classify(stage: Stage, error: unknown): keyof typeof diagnostics {
-  if (!["DATABASE_OPEN", "MIGRATION", "EXTENSION_FILE_RESTORE_FAILED", "AUTHORIZATION_SYNC", "ADMIN_BOOTSTRAP", "SERVER_START"].includes(stage)) return stage;
+  if (!["DATABASE_OPEN", "MIGRATION", "AUTHORIZATION_SYNC", "ADMIN_BOOTSTRAP", "SERVER_START"].includes(stage)) return stage;
   for (let depth = 0; depth < 4 && error instanceof Error; depth++, error = error.cause) {
     const code = "code" in error ? error.code : undefined;
     if ((stage === "AUTHORIZATION_SYNC" || stage === "SERVER_START" || stage === "ADMIN_BOOTSTRAP") &&

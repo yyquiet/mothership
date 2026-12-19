@@ -21,7 +21,7 @@ export function organizationEntry(item: Entry) {
   return item.access === "organization" || item.access === "organizationAdmin";
 }
 
-/** 入口与操作分别判定；未声明范围的旧包继续使用平台权限。 */
+/** 入口与操作分别判定；未声明范围时默认使用平台权限。 */
 export function permitted(actor: ExtensionActor, item: Entry) {
   if (item.method === "PUT" && !can(actor, "extension.configure")) return false;
   if (item.at && !slotDefinitions[item.at].permissions.every(action => can(actor, action))) return false;
