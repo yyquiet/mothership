@@ -30,7 +30,9 @@ function preserves(offer: Offer, floor: { access?: string; requires?: string[]; 
 }
 
 /** 选择整批解析。只在同一个提供方内按版本排序，绝不按插件加载顺序消除歧义。 */
-export function resolveServices(nodes: ServiceNode[], policy: BindingPolicy) {
+export function resolveServices(nodes: ServiceNode[], policy: BindingPolicy, restore?: ReadonlySet<string>) {
+  // 展示候选时每家只保留最高兼容版本，回退资格则在折叠版本前单独记录。
+  const recoverable = new Set<string>();
   const routes = new Map<string, Map<string, Route>>();
   const links: ServiceLink[] = [];
   const offers = new Map<string, { node: ServiceNode; alias: string; offer: Offer }[]>();
@@ -98,6 +100,10 @@ export function resolveServices(nodes: ServiceNode[], policy: BindingPolicy) {
           else return true;
           return false;
         })) continue;
+        if (applied?.provider === provider) {
+          if (applied.version === target.offer.version) recoverable.add(id);
+          else if (restore?.has(id)) continue;
+        }
         const previous = choices.get(provider);
         if (previous && compareServiceVersions(previous.offer.version, target.offer.version) <= 0) continue;
         const guard = official && owner && owner !== target ? { id: owner.node.id, alias: owner.alias } : undefined;
@@ -142,7 +148,7 @@ export function resolveServices(nodes: ServiceNode[], policy: BindingPolicy) {
   for (const id of routes.keys()) visit(id);
   propagate(links, blocked);
   const names = new Map(nodes.map(node => [node.id, node.key]));
-  return { routes, links, blocked, cycles, pins, names };
+  return { routes, links, blocked, cycles, pins, names, recoverable };
 }
 
 /** 启动失败记录指向具体必选边，而不是把调用方自己写成缺失的服务。 */
@@ -159,17 +165,17 @@ export function recoverBindings(nodes: ServiceNode[], policy: BindingPolicy, sta
   const blocked = new Set([...staged.blocked, ...unavailable]);
   propagate(staged.links, blocked);
   const overrides = { ...policy.overrides };
-  let changed = false;
+  const restore = new Set<string>();
   for (const link of staged.links) {
     const previous = policy.applied[link.id];
     if (!previous || !link.provider || link.provider === previous.provider || unavailable.has(link.consumer) ||
       (!blocked.has(link.provider) && !failed.has(link.provider)) || unavailable.has(previous.provider)) continue;
-    if (!link.choices.some(c => c.id === previous.provider && c.version === previous.version)) continue;
+    if (!staged.recoverable.has(link.id)) continue;
     overrides[link.id] = previous.provider;
-    changed = true;
+    restore.add(link.id);
   }
-  if (changed) {
-    const recovered = resolveServices(nodes, { ...policy, overrides });
+  if (restore.size) {
+    const recovered = resolveServices(nodes, { ...policy, overrides }, restore);
     for (const id of unavailable) recovered.blocked.add(id);
     propagate(recovered.links, recovered.blocked);
     if (!recovered.cycles.length && [...recovered.blocked].every(id => blocked.has(id))) return recovered;

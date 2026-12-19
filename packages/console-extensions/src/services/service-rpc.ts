@@ -11,7 +11,13 @@ import type { ExtensionWorker } from "./worker/supervisor";
 type Rpc = NonNullable<Access["rpc"]>;
 type Definition = NonNullable<Extension["services"]>;
 type Declared<S extends Definition> = Omit<Extension, "services"> & { services: S };
-type Subject = { actor: ServiceActor; requestId: string; refresh(): Promise<ExtensionActor | null> };
+type Subject = {
+  actor: ServiceActor;
+  requestId: string;
+  refresh(): Promise<ExtensionActor | null>;
+  /** 同一任务的每一跳共享；超时只终止结果交付，不代表处理器已经退出。 */
+  descendants?: Set<Promise<unknown>>;
+};
 export type ServiceScope = (signal: AbortSignal, subject: Subject) => Rpc | undefined;
 type Provider = { generation: string; worker?: ExtensionWorker; scope: { signal: AbortSignal } };
 export type BuiltinServices<S extends Definition = Definition> = ServiceNode & {
@@ -109,7 +115,12 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
       const stop = () => abort.reject(cancelled());
       signal.addEventListener("abort", stop, { once: true });
       try {
-        return await Promise.race([invoke().finally(() => busy.set(node.id, busy.get(node.id)! - 1)), abort.promise]);
+        const work = invoke().finally(() => {
+          busy.set(node.id, busy.get(node.id)! - 1);
+          subject.descendants?.delete(work);
+        });
+        subject.descendants?.add(work);
+        return await Promise.race([work, abort.promise]);
       } catch (error) {
         if (channel?.signal.aborted || target?.scope.signal.aborted) throw unavailable();
         if (error instanceof ExtensionError) throw error;

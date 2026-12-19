@@ -87,14 +87,14 @@ export function createRuntime(deps: Dependencies) {
     revision: activeRevision,
     failures: Array.from(requested.values()).filter(link => bindingStatus(link, false).status === "failed").map(link => `${link.key}/${link.alias}`),
     async pendingProviders() {
-      const { links } = await serviceBindings();
+      const { revision, links } = await serviceBindings();
       const providers = new Map<string, string>();
       for (const link of links) {
         if (failedRequirements.get(link.consumer) !== link.id || !link.previousFailure) continue;
         const choice = link.choices.find(c => c.id === link.provider);
         if (choice) providers.set(link.consumer, choice.key);
       }
-      return providers;
+      return { revision, providers };
     },
   }));
   let hasOrganizationEntries = false;
@@ -190,30 +190,43 @@ export function createRuntime(deps: Dependencies) {
       }
     }));
     const unavailable = new Set<string>();
+    const retiring = new Map<string, GenerationScope>();
+    async function retireStaged(item: Live) {
+      if (!await item.scope.retire()) return true;
+      // 未发布的进程也可能超时。保留原释放句柄，清理队列不能只凭安装锁判断任务已收尾。
+      retiring.set(item.id, item.scope);
+      blocked.add(item.id);
+      unavailable.add(item.id);
+      return false;
+    }
+    const deferred = new Map<number, Archive>();
     // 直接失败时尚未传播依赖。间接失败时必须在实际可用的服务图上验证旧版，且不能损坏其他调用方。
     async function rollback(index: number, dependencyFailure?: LoadFailure) {
       const row = rows[index]!;
-      if (!row.generation || !row.running || row.running === row.desired || !archives.get(row.id)?.manifest.services || blocked.has(row.id)) return;
+      if (!row.generation || !row.running || row.running === row.desired || blocked.has(row.id)) return;
       try {
-        const previous = await readArchive(deps.objectStore, row.running);
-        if (previous.manifest.key !== row.key || !previous.manifest.services) return;
+        const previous = deferred.get(index) ?? await readArchive(deps.objectStore, row.running);
+        deferred.delete(index);
+        if (previous.manifest.key !== row.key) return;
+        const services = previous.manifest.services;
+        if (!services && !archives.get(row.id)?.manifest.services) return;
         validateSelection(previous, [], [...archives].filter(([id]) => id !== row.id).map(([, a]) => a.manifest));
         configuration(deps.secret, row, previous.manifest);
-        const candidate = declared.map(n => n.id === row.id ? { ...n, services: previous.manifest.services,
-          signatures: previous.contracts.services } : n);
+        // 声明可以在升级时新增或移除，旧包的贡献必须完整替代目标，而不是只更新已有节点。
+        const candidate = declared.filter(n => n.id !== row.id);
+        if (services) candidate.push({ id: row.id, key: row.key, digest: previous.digest, services, signatures: previous.contracts.services });
         let fallback = resolveServices(candidate, policy);
         if (dependencyFailure) fallback = recoverBindings(candidate, policy, fallback, unavailable, failures);
-        if (fallback.blocked.has(row.id) || fallback.cycles.length || [...fallback.blocked].some(id => !plan.blocked.has(id))) return;
+        if (fallback.blocked.has(row.id) || fallback.cycles.length || [...fallback.blocked].some(id => !plan.blocked.has(id))) {
+          if (!dependencyFailure) deferred.set(index, previous);
+          return;
+        }
         if (dependencyFailure) {
           // 两个版本共用安装锁。只有候选图可用才释放尚未发布的新进程，释放失败禁止双开。
           failures.set(row.id, dependencyFailure);
           const current = staged[index]!;
           staged[index] = undefined;
-          if (await current.scope.retire()) {
-            blocked.add(row.id);
-            unavailable.add(row.id);
-            return;
-          }
+          if (!await retireStaged(current)) return;
         }
         staged[index] = await activateLive(row, previous, async generation =>
           await published.promise && live.get(row.id)?.generation === generation && await repo.active(row.id, generation));
@@ -230,9 +243,16 @@ export function createRuntime(deps: Dependencies) {
     // 安全模式、停用、锁竞争和归档完整性错误不能触发自身回退。
     const recoverable = new Set(["EXTENSION_ACTIVATION_FAILED", "EXTENSION_ACTIVATION_TIMEOUT",
       "EXTENSION_CONFIG_DECRYPT_FAILED", "EXTENSION_CONFIG_TYPE_CHANGED"]);
+    let previousGraph = declared;
     for (const [index, row] of rows.entries()) {
       if (!staged[index] && recoverable.has(failures.get(row.id)?.code ?? "")) await rollback(index);
     }
+    // 仅重试被图校验阻止的旧包。每轮必须有成功回退，且同一安装最多启动一次旧版。
+    while (deferred.size && declared !== previousGraph) {
+      previousGraph = declared;
+      for (const index of [...deferred.keys()]) await rollback(index);
+    }
+    deferred.clear();
     let branded = false;
     for (const [index, row] of rows.entries()) {
       const item = staged[index];
@@ -265,7 +285,7 @@ export function createRuntime(deps: Dependencies) {
       const { pages, slots, operations, config } = item.manifest;
       if (plan.blocked.has(item.id)) {
         if (!failures.has(item.id)) failures.set(item.id, dependencyFailure(item.id));
-        await item.scope.retire();
+        await retireStaged(item);
         continue;
       }
       live.set(item.id, item);
@@ -298,7 +318,7 @@ export function createRuntime(deps: Dependencies) {
     published.resolve(true);
     for (const row of rows) {
       if (row.runtimeCleanup) cleanup.start(row.id, row.revision, row.runtimeCleanup);
-      else if (blocked.has(row.id)) cleanup.start(row.id, row.revision, { retries: 0 });
+      else if (blocked.has(row.id)) cleanup.start(row.id, row.revision, { retries: 0 }, retiring.get(row.id));
     }
   }
   async function close() {
@@ -380,7 +400,8 @@ export function createRuntime(deps: Dependencies) {
       return { status: "degraded" };
     const mismatch = target ? active?.id !== target.id || active.version !== target.version || !isDeepStrictEqual(active.background, link.background)
       : !!active || !link.optional || !!link.provider;
-    const failed = target && (failedTargets.has(target.id) || failedTargets.has(link.consumer));
+    // 调用方回退后，仍在正常工作的其他别名不属于这次依赖失败。
+    const failed = target && (failedTargets.has(target.id) || failedRequirements.get(link.consumer) === link.id);
     return { active, status: mismatch || failed ? pending ? "pending" : "failed" : undefined };
   }
   async function serviceBindings() {
@@ -409,7 +430,7 @@ export function createRuntime(deps: Dependencies) {
     const pages = manifest.pages.filter(allow).flatMap((page) => {
       const type = manifest.resources.find((r) => r.pageKey === page.key);
       if (!type) return [page];
-      return can(actor, "extensionResource.read") ? [{ ...page, resourceType: manifest.key + "." + type.key }] : [];
+      return enabled(type.feature) && can(actor, "extensionResource.read") ? [{ ...page, resourceType: manifest.key + "." + type.key }] : [];
     });
     const slots = manifest.slots.filter(allow);
     const operations = manifest.operations.filter(allow);
@@ -449,6 +470,7 @@ export function createRuntime(deps: Dependencies) {
           if (!currentRow.desired || live.get(id) !== item) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
           const { runId, scheduledAt, trigger } = context;
           if (!featuresFor(item)(task.feature)) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
+          const descendants = new Set<Promise<unknown>>();
           await item.worker!.channel.request({ kind: "schedule", key: task.key, task: { runId, scheduledAt, trigger } },
             AbortSignal.any([context.signal, item.scope.signal]), signal => {
               // 仅首次访问时解密任务分派时的配置，避免并发轮换造成地址和密钥跨版本混用。
@@ -460,7 +482,7 @@ export function createRuntime(deps: Dependencies) {
                 },
                 config: { read: async () => config().read() },
                 secrets: { get: async name => config().get(name) },
-                rpc: router?.scope(id)(signal, { actor: { kind: "service", installationId: id }, requestId: runId,
+                rpc: router?.scope(id)(signal, { actor: { kind: "service", installationId: id }, requestId: runId, descendants,
                   async refresh() {
                     if (!await repo.active(id, item.generation)) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
                     return null;
@@ -468,6 +490,9 @@ export function createRuntime(deps: Dependencies) {
                 storage: storageFor(deps.objectStore, repo.files, currentRow, signal, true, manifest, task.storage),
                 models: modelAccess(deps.models, manifest, currentRow, signal, manage.retain),
               };
+            }).finally(async () => {
+              // 根调用终态已撤销代理，不再接收新请求。等下游实际退出后才归还调度槽。
+              if (descendants.size) await Promise.allSettled(descendants);
             });
         },
       })),
@@ -561,10 +586,9 @@ export function createRuntime(deps: Dependencies) {
       const { row, item } = await find(id);
       if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面", "EXTENSION_GENERATION_CHANGED");
       if (!executable(row, item)) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
-      if (!featuresFor(item)(item.manifest.operations.find(op => op.key === operation)?.feature))
-        throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
       return invoke(repo, deps, row, item.manifest, item.contracts, item.worker, actor, request, operation, input,
-        manage.retain, principal, streaming ? manage.trackStream : undefined, item.scope.signal, router?.scope(id));
+        manage.retain, principal, streaming ? manage.trackStream : undefined, item.scope.signal, router?.scope(id),
+        feature => featuresFor(item)(feature));
     },
   };
 }

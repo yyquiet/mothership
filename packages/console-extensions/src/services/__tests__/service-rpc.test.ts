@@ -39,6 +39,26 @@ test("版本范围只在同一提供方内择优，拒绝重号、保留命名�
     .toThrow("duplicate");
 });
 
+test("多主版本平时选最高版本，切换失败只恢复签名仍兼容的历史精确版本", () => {
+  const client = node("report", { consumes: { lookup: { ...consume, version: "*" } } });
+  const old = resolveServices([client, provider], emptyPolicy());
+  const policy = publishedPolicy(emptyPolicy(), old);
+  const alternate = node("alternate", { provides: { lookup: provide } });
+  policy.overrides[old.links[0].id] = alternate.id;
+  const newer = { ...provide, version: "2.0.0" };
+  for (const original of [provide, { ...provide, methods: { get: { ...method, output: z.strictObject({ value: z.number() }) } } }]) {
+    const multi = node(provider.id, { provides: { latest: newer, original } });
+    const nodes = [client, multi, alternate];
+    const staged = resolveServices(nodes, policy);
+    expect(staged.links[0].choices.find(c => c.id === provider.id)?.version).toBe("2.0.0");
+    const recovered = recoverBindings(nodes, policy, staged, new Set([alternate.id]), new Map());
+    if (original === provide) {
+      expect(recovered.routes.get(client.id)?.get("lookup")).toMatchObject({ alias: "original", offer: { version: "1.0.0" } });
+      expect(recovered.blocked.has(client.id)).toBe(false);
+    } else expect(recovered.blocked.has(client.id)).toBe(true);
+  }
+});
+
 test("可选缺失不阻止启动；实际绑定后的环展示完整链，传递阻止必选消费者", () => {
   const a = node("a", { provides: { a: provide }, consumes: { other: { ...consume, contract: "other.search", optional: true } } });
   const b = node("b", { provides: { b: { ...provide, contract: "other.search" } }, consumes: { docs: consume } });

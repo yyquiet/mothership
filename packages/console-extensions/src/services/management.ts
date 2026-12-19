@@ -13,7 +13,7 @@ const unknownImpact = { resources: null, versions: null, references: null, grant
 /** One gate per host. Other deployment topologies never receive a process-exit callback. */
 export function management(deps: Dependencies, repo: ReturnType<typeof installations>,
   health: (id: string) => Summary["items"][number]["worker"], cleanup: (id: string) => RuntimeCleanup | undefined,
-  activeBindings: () => { revision: number; failures: string[]; pendingProviders(): Promise<Map<string, string>> }) {
+  activeBindings: () => { revision: number; failures: string[]; pendingProviders(): Promise<{ revision: number; providers: Map<string, string> }> }) {
   const bootId = crypto.randomUUID();
   let pending = false,
     writers = 0;
@@ -55,12 +55,12 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
         impact?.references,
       ],
     );
-    const { revision } = await repo.bindings.state();
     const active = activeBindings();
-    // 启动诊断属于上一次选择。修正绑定后同时返回已保存的目标，避免继续要求管理员重复选择。
-    if (revision !== active.revision && items.some(i => i.failure?.code === "EXTENSION_SERVICE_REQUIRED")) {
-      const providers = await active.pendingProviders();
-      for (const item of items) if (item.failure?.code === "EXTENSION_SERVICE_REQUIRED") item.pendingProvider = providers.get(item.id);
+    // 诊断目标和重启快照共用一次读取，不能将并发保存后的提供方配上旧修订。
+    const pendingBindings = items.some(i => i.failure?.code === "EXTENSION_SERVICE_REQUIRED") ? await active.pendingProviders() : undefined;
+    const revision = pendingBindings?.revision ?? (await repo.bindings.state()).revision;
+    if (pendingBindings && revision !== active.revision) {
+      for (const item of items) if (item.failure?.code === "EXTENSION_SERVICE_REQUIRED") item.pendingProvider = pendingBindings.providers.get(item.id);
     }
     const snapshot = new Bun.CryptoHasher("sha256").update(JSON.stringify([revision, state])).digest("hex");
     return {

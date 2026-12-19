@@ -24,8 +24,10 @@ type Consumers<T extends Extension> = NonNullable<NonNullable<T["services"]>["co
 type Providers<T extends Extension> = NonNullable<NonNullable<T["services"]>["provides"]>;
 type Methods = NonNullable<NonNullable<Extension["services"]>["provides"]>[string]["methods"];
 type Client<M extends Methods> = { [K in keyof M]: (input: InputOf<M[K]>, options?: { timeoutMs?: number }) => Promise<OutputOf<M[K]>> };
-export type Clients<T extends Extension> = { [K in keyof Consumers<T>]: Consumers<T>[K] extends { optional: true }
-  ? Client<Consumers<T>[K]["methods"]> | undefined : Client<Consumers<T>[K]["methods"]> };
+// 单独声明的对象可能将 true 拓宽为 boolean；只有省略标记或确定为 false 才保证有代理。
+type OptionalFlag<C> = C extends unknown ? C["optional" & keyof C] : never;
+export type Clients<T extends Extension> = { [K in keyof Consumers<T>]:
+  Client<Consumers<T>[K]["methods"]> | (true extends OptionalFlag<Consumers<T>[K]> ? undefined : never) };
 /** 后台逐方法授权；即便服务是必选依赖，也可能完全没有后台权限。 */
 export type BackgroundClients<T extends Extension> = { [K in keyof Consumers<T>]?: Partial<Client<Consumers<T>[K]["methods"]>> };
 export type ServiceActor = ({ kind: "user" } & Invocation["actor"]) | { kind: "service"; installationId: string };

@@ -279,7 +279,15 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
       { "X-Mothership-Generation": generation });
   };
   await restart();
-  expect((await call("remind")).error.code).toBe("EXTENSION_SERVICE_UNAVAILABLE");
+  const inactive = (await fixture.host.call(base)).data.items.find((item: { id: string }) => item.id === id);
+  const headers = { "X-Mothership-Generation": inactive.generation };
+  const path = `/api/v1/extensions/${id}/operations/remind`;
+  expect(await fixture.host.call(path, "GET", undefined, headers)).toMatchObject({ status: 404, error: { code: "EXTENSION_OPERATION_NOT_FOUND" } });
+  expect(await fixture.host.call(path + "/stream", "POST", {}, headers)).toMatchObject({ status: 404, error: { code: "EXTENSION_OPERATION_NOT_FOUND" } });
+  delete fixture.permissions["extension.read"];
+  expect(await call("remind")).toMatchObject({ status: 403, error: { code: "PERMISSION_DENIED" } });
+  fixture.permissions["extension.read"] = "all";
+  expect(await call("remind")).toMatchObject({ status: 503, error: { code: "EXTENSION_SERVICE_UNAVAILABLE" } });
   expect((await call()).status).toBe(200);
   expect((await fixture.upload(provider)).status).toBe(200);
   await restart();
@@ -291,6 +299,12 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
   const body = { kind: "background", revision, id: link.id, provider: link.provider };
   expect((await fixture.host.call(endpoint, "PUT", { ...body, methods: ["other"] })).status).toBe(409);
   expect((await fixture.host.call(endpoint, "PUT", { ...body, methods: ["send"] })).status).toBe(200);
+  // 自动选择、全局默认和单独覆盖都指向同一实现，不应取消已经授予的 send。
+  for (const kind of ["default", "override"]) {
+    const revision = (await fixture.host.call(endpoint)).data.revision;
+    expect((await fixture.host.call(endpoint, "PUT", { ...body, revision, kind })).status).toBe(200);
+    expect((await fixture.host.call(endpoint)).data.links[0].background).toEqual(["send"]);
+  }
   await restart();
   await run();
   expect((await call()).data.caller).toBe(id);
@@ -327,19 +341,117 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
   expect((await fixture.host.call(base)).data.serviceFailures).toEqual(["jobs/notice"]);
 }, 15000);
 
+test.skipIf(!url)("可选服务缺失时资源和关联页面一起隐藏，不影响普通页面", async () => {
+  await using fixture = await packageHost();
+  fixture.permissions["extensionResource.read"] = "all";
+  const manifest = (await import("../../../examples/console-extensions/enterprise/extension")).default;
+  const bytes = pack({ ...manifest,
+    services: { consumes: { search: { contract: "docs.read", optional: true, version: "^1", methods: { read: { output: z.strictObject({}) } } } } },
+    features: { reports: { name: "报表", requires: ["services.search"] } },
+    contributes: { pages: [{ key: "templates", title: "模板" }, { key: "home", title: "首页" }],
+      resources: [{ ...manifest.contributes.resources[0], pageKey: "templates", feature: "reports" }] },
+  }, await Bun.file(new URL("enterprise/server.mjs", examples)).text(), "export function register(){}");
+  expect((await fixture.upload(bytes)).status).toBe(200);
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  expect(await fixture.host.registry(undefined, (await fixture.identity.actor())!)).toEqual([]);
+  const [item] = (await fixture.catalog()).data as CatalogItem[];
+  expect(item.pages.map(page => page.key)).toEqual(["home"]);
+});
+
+test.skipIf(!url)("同批升级增删服务时，按旧版依赖恢复，先后两侧的调用方均能执行", async () => {
+  await using fixture = await packageHost();
+  const output = z.strictObject({ version: z.string() });
+  const methods = { read: { output } };
+  const provider = (version: string) => ({ contract: "middle.docs", version, methods });
+  const operation = { key: "read", method: "GET" as const, output };
+  const broken = `export function activate(){throw Error('failed')}`;
+  const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
+  const consumers = ["alpha", "zulu"];
+  const upload = async (key: string, upgrade: boolean) => {
+    const version = upgrade ? "2.0.0" : "1.0.0";
+    const metadata = { key, version, name: key, host: "^2", contributes: { operations: [operation] } };
+    const services = key === "middle" ? { provides: { docs: provider(version) } } : key === "plain"
+      ? upgrade ? { provides: { docs: { contract: "plain.docs", version, methods } } } : undefined
+      : upgrade ? undefined : { consumes: { docs: provider("^1") } };
+    const code = consumers.includes(key) ? `export function activate(){return {handlers:{read:({services})=>services.docs.read({})}}}`
+      : `export function activate(){const read=()=>({version:'1.0.0'});return {handlers:{read}${key === "middle" ? ",services:{docs:{read}}" : ""}}}`;
+    expect((await fixture.upload(pack({ ...metadata, services }, upgrade ? broken : code), Number(upgrade))).status).toBe(200);
+  };
+  for (const key of ["middle", "plain", ...consumers]) await upload(key, false);
+  await restart();
+  const original = (await fixture.host.call(base)).data.items;
+  for (const key of [...consumers, "plain", "middle"]) await upload(key, true);
+  await restart();
+  const current = (await fixture.host.call(base)).data.items;
+  for (const old of original) {
+    const item = current.find((i: { id: string }) => i.id === old.id);
+    expect(item).toMatchObject({ running: old.running, failure: { code: "EXTENSION_ACTIVATION_FAILED" } });
+    expect(item.desired).not.toBe(old.running);
+    const result = await fixture.host.call(`/api/v1/extensions/${item.id}/operations/read`, "GET", undefined,
+      { "X-Mothership-Generation": item.generation });
+    expect(result.data).toEqual({ version: "1.0.0" });
+  }
+}, 15000);
+
+test.skipIf(!url)("计划取消后，跨 Worker 调用的内置服务尚未结束时不释放任务槽", async () => {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const output = z.strictObject({});
+  const wait = { contract: "mothership.barrier", version: "1.0.0", background: ["wait"], methods: { wait: { output } } };
+  const relay = { ...wait, contract: "relay.wait" };
+  const gate = exposeServices("barrier", { provides: { gate: wait } }, {
+    gate: { async wait() { entered.resolve(); await release.promise; return {}; } },
+  }, actor => actor === null);
+  await using fixture = await packageHost([gate]);
+  expect((await fixture.upload(pack({ key: "relay", host: "^2", version: "1.0.0", name: "转发", contributes: {},
+    services: { provides: { relay }, consumes: { gate: wait } } },
+  `export function activate(){return {services:{relay:{wait:({services})=>services.gate.wait({})}}}}`))).status).toBe(200);
+  const job = pack({ key: "jobs", name: "任务", host: "^2", version: "1.0.0", services: { consumes: { relay } },
+    capabilities: { scheduler: { purpose: "执行任务" } }, contributes: {
+      schedules: [{ key: "daily", cron: "0 8 * * *", title: "每日" }],
+      operations: [{ key: "status", method: "GET", output: z.strictObject({ stopped: z.boolean() }) }],
+    } }, `export function activate(){const stopped=Promise.withResolvers();return {handlers:{status:()=>stopped.promise},schedules:{
+      async daily({services}){try{await services.relay.wait({})}finally{stopped.resolve({stopped:true})}}
+    }}}`);
+  const { id } = (await fixture.upload(job)).data;
+  const endpoint = base + "/service-bindings";
+  for (const key of ["jobs", "relay"]) {
+    const { links, revision } = (await fixture.host.call(endpoint)).data;
+    const link = links.find((l: { key: string }) => l.key === key);
+    expect((await fixture.host.call(endpoint, "PUT", { id: link.id, kind: "background", provider: link.provider, revision, methods: ["wait"] })).status).toBe(200);
+  }
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  const { generation } = (await fixture.host.call(base)).data.items.find((item: { id: string }) => item.id === id);
+  const controller = new AbortController();
+  let settled = false;
+  const result = Promise.resolve((await fixture.host.schedules())[0].tasks[0].execute({ signal: controller.signal,
+    trigger: "scheduled", scheduledAt: new Date().toISOString(), runId: crypto.randomUUID() })).finally(() => { settled = true; });
+  try {
+    await Promise.race([entered.promise, result.then(() => { throw Error("任务未进入下游服务"); })]);
+    controller.abort();
+    const status = await fixture.host.call(`/api/v1/extensions/${id}/operations/status`, "GET", undefined, { "X-Mothership-Generation": generation });
+    expect(status.data).toEqual({ stopped: true });
+    expect(settled).toBe(false);
+  } finally { release.resolve(); }
+  await expect(result).rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" });
+});
+
 test.skipIf(!url)("下游握手失败只回退必要的升级；无关绑定不改变失败诊断，修复后恢复目标", async () => {
   const methods = { get: { output: z.strictObject({ result: z.string() }) } };
   const index = { contract: "index.read", version: "1.0.0", methods };
   const search = { contract: "search.read", version: "1.0.0", methods };
   const client = exposeServices("reports", { consumes: { search } }, {}, () => false);
-  await using fixture = await packageHost([client]);
+  const stable = { contract: "mothership.stable", version: "1.0.0", methods };
+  const healthy = exposeServices("stable", { provides: { stable } }, { stable: { get: () => ({ result: "ok" }) } }, () => true);
+  await using fixture = await packageHost([client, healthy]);
   const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
   const invoke = async () => (await fixture.host.clients(client, new Request(origin))).search.get({});
   const endpoint = base + "/service-bindings";
   const overview = async () => (await fixture.host.call(endpoint)).data;
   const state = async () => (await fixture.host.call(base)).data.items.find((item: { key: string }) => item.key === "search");
   const searchPackage = (upgrade: boolean) => pack({ key: "search", version: upgrade ? "2.0.0" : "1.0.0", name: "检索", host: "^2",
-    contributes: {}, services: { provides: { search }, consumes: upgrade ? { index } : {} },
+    contributes: {}, services: { provides: { search }, consumes: upgrade ? { index, stable } : { stable } },
   }, `export function activate(){return {services:{search:{get:({services})=>${upgrade ? "services.index.get({})" : "({result:'old'})"}}}}}`);
   const indexPackage = (broken: boolean) => pack({ key: "index", version: broken ? "1.0.0" : "1.0.1", name: "索引", host: "^2",
     contributes: {}, services: { provides: { index } },
@@ -358,9 +470,11 @@ test.skipIf(!url)("下游握手失败只回退必要的升级；无关绑定不�
     expect(await invoke()).toEqual({ result: "old" });
   }
   const { revision, links } = await overview();
+  expect(links.find((l: { alias: string }) => l.alias === "stable").status).toBeUndefined();
+  expect((await fixture.host.call(base)).data.serviceFailures).not.toContain("search/stable");
   const other = links.find((link: { key: string }) => link.key === "reports");
   expect((await fixture.host.call(endpoint, "PUT", { revision, id: other.id, kind: "override", provider: other.provider })).status).toBe(200);
-  const dependency = async () => (await overview()).links.find((link: { key: string }) => link.key === "search");
+  const dependency = async () => (await overview()).links.find((link: { alias: string }) => link.alias === "index");
   expect((await state()).pendingProvider).toBeUndefined();
   expect(await dependency()).toMatchObject({ status: "failed", diagnostic: { code: "EXTENSION_ACTIVATION_FAILED" } });
   expect((await fixture.upload(indexPackage(false), 1)).status).toBe(200);
@@ -423,8 +537,10 @@ test.skipIf(!url)("组织 RPC 不能指定其他组织、绕过方法权限或�
   await expect(api.lookup.read({ organizationId: fixture.team })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
   fixture.session.teamAdmin = true;
   const result = api.lookup.read({ organizationId: fixture.team });
-  await entered.promise;
-  try { await fixture.db.update(installation).set({ generation: crypto.randomUUID() }); } finally { release.resolve(); }
+  try {
+    await Promise.race([entered.promise, result.then(() => { throw Error("RPC 未进入授权检查即返回"); })]);
+    await fixture.db.update(installation).set({ generation: crypto.randomUUID() });
+  } finally { release.resolve(); }
   await expect(result).rejects.toMatchObject({ code: "EXTENSION_SERVICE_UNAVAILABLE" });
 });
 

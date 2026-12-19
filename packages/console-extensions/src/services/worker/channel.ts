@@ -83,8 +83,8 @@ export class Channel {
       if (!sent) return finish(reason);
       terminal = reason;
       release();
-      // HTTP 立即结束，但保留调用槽直到收到处理器终态。任务还需占住调度槽，避免重入。
-      if (call.kind !== "schedule") {
+      // HTTP 立即结束；任务及其下游服务需要等处理器终态或进程退出，避免调度重入。
+      if (call.kind !== "schedule" && !(call.kind === "service" && call.actor.kind === "service")) {
         waiting?.reject(reason);
         waiting = undefined;
       }

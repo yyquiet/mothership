@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { ExtensionWorker } from "../worker/supervisor";
 import { ObjectStoreError } from "@mothership/oss";
 import { maxBytes, pack, z } from "@mothership/console-sdk";
@@ -9,6 +9,7 @@ import { activationFailure, publicLoadFailure, type LoadFailure } from "../../er
 import type { Row } from "../../repositories/installations";
 import type { Dependencies } from "../../types";
 import { createRuntime } from "../runtime";
+import { management } from "../management";
 import { emptyPolicy, type ServiceNode } from "../service-plan";
 import { inspect } from "../archive";
 import { configuration } from "../../configuration";
@@ -152,6 +153,61 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
     first: "EXTENSION_GROUP_CONFLICT", second: "EXTENSION_GROUP_CONFLICT", "other-brand": "EXTENSION_BRAND_ACTIVE",
     broken: "EXTENSION_ACTIVATION_FAILED",
   } });
+});
+
+test("管理摘要和重启确认使用待生效提供方所在的修订", async () => {
+  const host = createRuntime(deps);
+  host.repo.list = async () => [{ id: "client", key: "client", failure: { code: "EXTENSION_SERVICE_REQUIRED" }, history: [],
+    revision: 1, configRevision: 0, desired: "client", running: null, bindings: 0, cleanupPending: false, uninstalled: false }];
+  host.repo.bindings.state = async () => ({ id: "state", policy: emptyPolicy(), revision: 1 });
+  let revision = 2;
+  const manage = management(deps, host.repo, () => undefined, () => undefined, () => ({ revision: 0, failures: [],
+    pendingProviders: async () => ({ revision, providers: new Map([["client", revision === 2 ? "alpha" : "beta"]]) }),
+  }));
+  try {
+    const first = await manage.summary(actor);
+    expect(first.serviceRevision).toBe(2);
+    expect(first.items[0].pendingProvider).toBe("alpha");
+    revision++;
+    const second = await manage.summary(actor);
+    expect(second.serviceRevision).toBe(3);
+    expect(second.items[0].pendingProvider).toBe("beta");
+    expect(second.restart.snapshot).not.toBe(first.restart.snapshot);
+  } finally { await host.close(); }
+});
+
+test.serial("必选提供方缺失归档时，暂存调用方的释放失败保留原句柄供重试", async () => {
+  const service = { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } };
+  const bytes = pack({ key: "reader", version: "1.0.0", host: "^2", name: "阅读", services: { consumes: { docs: service } },
+    contributes: { operations: [{ key: "read", method: "GET", ...service.methods.read }] },
+  }, `export function activate(){return {handlers:{read:()=>({})}}}`);
+  const client = inspect(bytes);
+  const docs = inspect(pack({ key: "docs", version: "1.0.0", host: "^2", name: "文档", services: { provides: { docs: service } },
+    contributes: {} }, `export function activate(){return {services:{docs:{read:()=>({})}}}}`));
+  const nodes = [client, docs].map(({ manifest, contracts }) => ({ id: crypto.randomUUID(), key: manifest.key,
+    services: manifest.services, signatures: contracts.services }));
+  const rows = nodes.map(({ id, key }, i): Row => ({ id, key, desired: i ? "1".repeat(64) : client.digest,
+    generation: null, running: null, failure: null, revision: 1, configRevision: 0, sealed: null, uninstalled: false,
+    cleanupDigests: [], runtimeCleanup: null }));
+  const host = createRuntime({ ...deps, objectStore: archives(new Map([[`console-extensions/${client.digest}.zip`, bytes]])) });
+  host.repo.all = (() => Promise.resolve(rows)) as unknown as typeof host.repo.all;
+  host.repo.bindings.snapshot = async () => ({ ...await noServices(), nodes });
+  const recorded = Promise.withResolvers<string | undefined>();
+  host.repo.recordCleanup = async (_id, _revision, state) => { recorded.resolve(state?.failure); };
+  host.repo.publish = async (_, active, failures, blocked) => {
+    expect(active).toEqual([]);
+    expect(failures.get(nodes[0].id)?.code).toBe("EXTENSION_SERVICE_REQUIRED");
+    expect(blocked.has(nodes[0].id)).toBe(true);
+  };
+  // 进程已经退出但写入收尾仍失败，仅依靠锁检查会误报清理完成。
+  const drain = spyOn(ExtensionWorker.prototype, "drainWrites").mockRejectedValueOnce(Error("pending")).mockRejectedValueOnce(Error("pending"));
+  try {
+    await host.start();
+    expect(await recorded.promise).toBe("storage");
+    // 回执写入尚未返回时，重试会复用本轮清理；等它结束后才重新释放失败的句柄。
+    expect(await host.retryCleanup(nodes[0].id, 1, actor.userId)).toMatchObject({ pending: true, code: "EXTENSION_CLEANUP_WRITE_PENDING" });
+    expect(await host.retryCleanup(nodes[0].id, 1, actor.userId)).toMatchObject({ pending: false });
+  } finally { drain.mockRestore(); await host.close(); }
 });
 
 test("服务升级启动超时或新配置不兼容时，只发布校验通过的旧版并保留失败原因", async () => {

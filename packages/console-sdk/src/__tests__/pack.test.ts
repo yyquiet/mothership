@@ -30,6 +30,13 @@ test("共享权限写入消费契约，后台按别名和方法分别检查授�
   const required: Clients<typeof extension> = partial;
   expect(required.search.list).toBeUndefined();
   expect(absent.search).toBeUndefined();
+  const widened = { ...lookup, optional: true };
+  const mixed = defineExtension({ ...ask, services: { consumes: { maybe: widened, always: { ...lookup, optional: false } } } });
+  type Mixed = Clients<typeof mixed>;
+  const missing: Mixed["maybe"] = undefined;
+  // @ts-expect-error 显式 false 保持必选，不能误将所有代理都放宽为可缺失。
+  const invalid: Mixed["always"] = missing;
+  expect(unpack(pack(mixed, server)).manifest.services?.consumes?.maybe.optional).toBe(true);
 });
 const typedExtension = defineExtension({ ...base, contributes: { operations: [
   ask.contributes.operations[0],

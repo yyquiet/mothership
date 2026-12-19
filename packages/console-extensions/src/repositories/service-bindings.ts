@@ -138,11 +138,22 @@ export function serviceBindings(db: DB, builtins: ServiceNode[]) {
           for (const consumer of before.links) {
             if (global ? consumer.contract !== key || policy.overrides[consumer.id] : consumer.id !== id) continue;
             delete policy.pins[consumer.id];
-            delete policy.grants[consumer.id];
           }
         }
         const next = resolveServices(nodes, policy);
         validateChange(before, next);
+        if (kind !== "background") {
+          // 默认值和单独指定可以指向同一实现。只保留前后两条实际路由都允许的方法。
+          for (const consumer of next.links) {
+            if (kind === "default" ? consumer.contract !== link.contract || policy.overrides[consumer.id] : consumer.id !== id) continue;
+            const grant = policy.grants[consumer.id];
+            if (!grant) continue;
+            const previous = before.routes.get(consumer.consumer)?.get(consumer.alias);
+            const methods = consumer.background.filter(method => previous?.background.includes(method));
+            if (methods.length) grant.methods = methods;
+            else delete policy.grants[consumer.id];
+          }
+        }
         const result = await save(tx, current, policy);
         await tx.insert(extensionEvent).values({ actorId, action: `service-${kind}:${id}:${provider ?? "-"}:${methods?.join(",") ?? ""}` });
         return { revision: result };

@@ -89,8 +89,11 @@ export function projectErrorParams(code: string, input: unknown): FailureParams 
     const { reason, contract, declared, services, current, method } = source;
     if (typeof reason !== "string" || !parameterReasons[code]!.includes(reason) ||
       !Object.hasOwn(source, "contract") || typeof contract !== "string" || contract.length > 128 || !/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/.test(contract) ||
-      !Object.hasOwn(source, "declared") || typeof declared !== "string" || !/^[a-zA-Z0-9.~^<>=*| +\-]{1,128}$/.test(declared)) return;
-    const params = { reason, contract, declared };
+      !Object.hasOwn(source, "declared") || typeof declared !== "string" || declared.length > 128) return;
+    // 只规范公开诊断，不改动已签名的清单和实际参与版本匹配的范围。
+    const range = declared.trim().replace(/\s+/g, " ");
+    if (!/^[a-zA-Z0-9.~^<>=*| +\-]+$/.test(range)) return;
+    const params = { reason, contract, declared: range };
     if (reason === "MISSING" || reason === "REMOVED") return params;
     if (!Object.hasOwn(source, "services") || typeof services !== "string" || services.length > 4096 ||
       !services.split(", ").every(key => extensionSlug.test(key))) return;
