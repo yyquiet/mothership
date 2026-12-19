@@ -1,6 +1,7 @@
 import { and, desc, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
+import { isSupportedManifest } from "@mothership/console-sdk";
 import { installation, artifact, extensionEvent, scopedConfig } from "../../db/schema";
 import { configuration, type Owner } from "../configuration";
 import { fileIndex } from "./files";
@@ -113,7 +114,6 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
   async function check(tx: DB, row: Row | undefined, candidate: Candidate, history: Candidate[]) {
     if (row?.cleanupDigests.length) throw pending();
     if (row?.runtimeCleanup) throw cleaning();
-    if (candidate.manifest.format !== 2) throw new ExtensionError(422, "请按当前契约重新构建扩展", "EXTENSION_CONTRACT_INVALID");
     if (deps && row) {
       // 历史字段不能通过换作用域变成其他账号或组织的公开配置。
       for (const entry of history) {
@@ -229,7 +229,9 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         running,
         failure: publicLoadFailure(failure),
         bindings: policies.filter((p) => p.policy?.sourceId === id).length,
-        history: history.filter((a) => a.key === key).map(({ manifest, digest, available }) => ({ manifest, digest, available: available && manifest.format === 2 })),
+        history: history.filter((a) => a.key === key).map(({ manifest, digest, available }) => ({
+          manifest, digest, available: available && isSupportedManifest(manifest),
+        })),
       }));
     },
     async preview(candidate: Candidate) {
@@ -276,6 +278,9 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             const existing = history.find((item) => item.digest === digest);
             const target = candidate ?? (existing?.available ? existing : undefined);
             if (!target) throw changed();
+            // 历史选择直接使用数据库清单，不经过上传时的 ZIP 预检。
+            if (!candidate && !isSupportedManifest(target.manifest))
+              throw new ExtensionError(422, "请按当前契约重新构建扩展", "EXTENSION_CONTRACT_INVALID");
             await check(tx, row, target, history);
             if (candidate && existing?.available) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
             else if (candidate) {

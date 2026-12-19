@@ -133,6 +133,17 @@ export function validateGroupSet(manifests: readonly Manifest[]) {
     }
   }
 }
+/** 历史清单按声明的入口检查当前契约，实际入口文件仍由解包时核对。 */
+export function isSupportedManifest(manifest: Manifest): boolean {
+  try {
+    validateManifest(manifest, manifest.entry?.server, manifest.entry?.web);
+    return true;
+  } catch (error) {
+    if (error instanceof SdkError) return false;
+    throw error;
+  }
+}
+
 /** 打包与加载应用完全相同的声明、能力与入口约束。 */
 export function validateManifest(input: unknown, server?: string, web?: string): Manifest {
   const parsed = manifestSchema.safeParse(input);

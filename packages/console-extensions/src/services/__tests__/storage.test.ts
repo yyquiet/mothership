@@ -43,8 +43,29 @@ function storageFixture() {
     storageFor(store, files, row, controller.signal, true, {
       capabilities: { storage: { [space]: { permissions, purpose: "文件" } } },
     }, space)!;
-  return { controller, open, id, storage: open("default", ["read", "write", "delete"]) };
+  return { controller, open, id, index, objects, storage: open("default", ["read", "write", "delete"]) };
 }
+
+test("命名空间沿用已有索引读写，不直接读取同路径对象", async () => {
+  const { open, id, index, objects } = storageFixture();
+  const files = open("docs", ["read", "write", "delete"]);
+  const path = "目录/资料.txt";
+  const key = `console-extension-spaces/${id}/docs/${path}`;
+  const objectId = crypto.randomUUID();
+  objects.set(key, Buffer.from("未收录"));
+  expect(await files.read(path)).toBeNull();
+  index.set(key, objectId);
+  objects.set(`console-extension-blobs/${id}/${objectId}`, Buffer.from("原文"));
+  expect(await files.read(path)).toBe("原文");
+  expect(await files.exists(path)).toBe(true);
+  expect(await files.list("目录")).toEqual([path]);
+  await files.write(path, "更新");
+  expect(index.get(key)).not.toBe(objectId);
+  expect(await files.read(path)).toBe("更新");
+  await files.delete(path);
+  expect(index.get(key)).toBeNull();
+  expect(await files.list()).toEqual([]);
+});
 
 test("同安装内文件空间独立，读写删除分别授权", async () => {
   const { storage, open, id } = storageFixture();

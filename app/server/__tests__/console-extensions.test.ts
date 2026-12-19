@@ -456,6 +456,25 @@ test.skipIf(!url)("停用与清理分开提交，重启保留失败并阻止重�
   expect((await status()).generation).not.toBe(original.generation);
 });
 
+test.skipIf(!url)("不符合当前契约的格式 2 历史包不可选，直接回退不改变运行版本和修订", async () => {
+  await using fixture = await packageHost();
+  const { manifest } = unpack(await example("langfuse", "2.0.0"));
+  const { key, version } = manifest;
+  const digest = "b".repeat(64);
+  const historical = { ...manifest, server: { runtime: "worker", contract: 1 } };
+  await fixture.upload(await example("langfuse", "2.1.0"));
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  await fixture.db.insert(artifact).values({ key, version, digest, manifest: historical });
+  const status = async () => (await fixture.host.call(base)).data.items[0];
+  const { revision, desired, running, generation } = await status();
+  expect(running).toBeTruthy();
+  const result = await fixture.host.call(`${base}/${key}/selection`, "PUT", { revision, digest });
+  expect(result).toMatchObject({ status: 422, error: { code: "EXTENSION_CONTRACT_INVALID" } });
+  expect(await status()).toMatchObject({ revision, desired, running, generation,
+    history: [{ digest, available: false }, { digest: running, available: true }] });
+});
+
 test.skipIf(!url)("稳定版格式 1 的历史包不能重选或新增模型授权", async () => {
   await using fixture = await packageHost();
   const key = "legacy-server", digest = "a".repeat(64);

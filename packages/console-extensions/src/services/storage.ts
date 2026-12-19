@@ -28,7 +28,7 @@ export function storageFor(store: ObjectStore | null, files: ReturnType<typeof f
   const blob = (objectId: string) => `console-extension-blobs/${id}/${objectId}`;
   // 稳定版只有默认空间使用原路径。命名空间只读已提交的文件索引。
   const useLegacyPaths = space === "default";
-  const root = useLegacyPaths ? `console-extension-data/${id}/` : `spaces/${space}/`;
+  const root = useLegacyPaths ? `console-extension-data/${id}/` : `console-extension-spaces/${id}/${space}/`;
   const { permissions } = declaration;
   function objectKey(path: string, ref: string | null | undefined) {
     if (ref === undefined && useLegacyPaths) return path;
