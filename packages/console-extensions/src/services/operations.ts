@@ -4,6 +4,7 @@ import type { Manifest } from "@mothership/console-sdk";
 import type { Invocation } from "@mothership/console-sdk/server";
 import type { ExtensionWorker } from "./worker/supervisor";
 import type { Bind } from "./worker/capabilities";
+import type { ServiceDelivery, ServiceScope } from "./service-rpc";
 import { unavailable } from "./worker/channel";
 import { can } from "@mothership/authorization";
 import { requestIdFor } from "@mothership/api/server";
@@ -109,7 +110,7 @@ export async function invoke(
   principal: () => Promise<ExtensionActor>,
   trackStream: ((signal: AbortSignal) => void) | undefined,
   installationSignal: AbortSignal,
-  services?: import("./service-rpc").ServiceScope,
+  services?: ServiceScope,
   enabled?: (feature: string) => boolean,
 ) {
   const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
@@ -146,12 +147,16 @@ export async function invoke(
     if (!configurable) denyConfiguration();
     return snapshot ??= settings(repo, deps.secret, row, manifest, actor, scope);
   };
+  const delivery: ServiceDelivery | undefined = !trackStream && manifest.services?.consumes ? { checks: [], calls: 0, bytes: 0 } : undefined;
+  async function verifyOperation() {
+    const current = await principal();
+    if (!await allowed(current)) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
+    if (!await repo.active(row.id, row.generation!)) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
+    return current;
+  }
   const bind: Bind = active => ({
-    async authorize() {
-      if (!await allowed()) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
-      if (!await repo.active(row.id, row.generation!)) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
-    },
-    rpc: services?.(active, { requestId: call.requestId, actor: { kind: "user", ...call.actor }, async refresh() {
+    async authorize() { await verifyOperation(); },
+    rpc: services?.(active, { requestId: call.requestId, actor: { kind: "user", ...call.actor }, delivery, async refresh() {
       const current = await principal();
       if (!await allowed(current) || !await repo.active(row.id, row.generation!))
         throw new ExtensionError(403, "Service access revoked.", "PERMISSION_DENIED");
@@ -185,5 +190,29 @@ export async function invoke(
   const result = await channel.request(call, signal, bind);
   const invalid = mismatch(contract.output, result, "output");
   if (invalid) throw new ExtensionError(502, "扩展返回格式无效", "EXTENSION_CONTRACT_INVALID", { location: invalid });
-  return result;
+  // RPC 已交付给 Worker 不代表仍可交付给浏览器。处理器可能在最后一次回调后继续等待。
+  async function verifyDelivery() {
+    const current = await verifyOperation();
+    if (!delivery?.checks.length) return;
+    // 不重放服务方法。非组织操作不能借请求中的组织参数获得额外身份。
+    const subject = member ? current : { ...current, member: undefined };
+    for (const check of delivery.checks) {
+      if (signal.aborted) return;
+      await check(subject);
+    }
+    // 资源授权也可能等待数据库；这段时间发生的登出、成员或代次变更同样要拒绝。
+    if (!signal.aborted) await verifyOperation();
+  }
+  const cancelled = () => new ExtensionError(503, "Operation cancelled.", "EXTENSION_CALL_CANCELLED");
+  if (signal.aborted) throw cancelled();
+  const abort = Promise.withResolvers<never>();
+  const stop = () => abort.reject(cancelled());
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    await Promise.race([verifyDelivery(), abort.promise]);
+    if (signal.aborted) throw cancelled();
+    return result;
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
 }

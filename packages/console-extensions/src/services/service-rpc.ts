@@ -3,7 +3,7 @@ import type { Clients, ServiceActor, ServiceInvocation, TypedServices } from "@m
 import { requestIdFor } from "@mothership/api/server";
 import type { Dependencies, ExtensionActor } from "../types";
 import { ExtensionError, loadError } from "../errors";
-import type { Plan, ServiceNode } from "./service-plan";
+import type { Plan, Route, ServiceNode } from "./service-plan";
 import { permitted } from "./operations";
 import type { Access } from "./worker/capabilities";
 import type { ExtensionWorker } from "./worker/supervisor";
@@ -11,10 +11,13 @@ import type { ExtensionWorker } from "./worker/supervisor";
 type Rpc = NonNullable<Access["rpc"]>;
 type Definition = NonNullable<Extension["services"]>;
 type Declared<S extends Definition> = Omit<Extension, "services"> & { services: S };
+/** 只由普通 HTTP 操作持有。所有子调用共用预算，回调不能捕获已结束的 RPC 信号或结果。 */
+export type ServiceDelivery = { checks: ((actor: ExtensionActor) => Promise<void>)[]; calls: number; bytes: number };
 type Subject = {
   actor: ServiceActor;
   requestId: string;
   refresh(): Promise<ExtensionActor | null>;
+  delivery?: ServiceDelivery;
   /** 同一任务的每一跳共享；超时只终止结果交付，不代表处理器已经退出。 */
   descendants?: Set<Promise<unknown>>;
 };
@@ -47,6 +50,41 @@ function clients(rpc?: Rpc): Clients<Extension> {
       rpc!.call(key, method, input, options?.timeoutMs)]))]));
 }
 
+// 仅保留宿主核验资源所需的原始输入。纯 Worker 服务没有宿主资源 ACL，不保留其业务参数。
+function serviceAuthorization(route: Route, method: string, builtin: BuiltinServices | undefined, guard: BuiltinServices | undefined,
+  input: Record<string, unknown> | undefined, generation: string | undefined, active: (id: string, generation: string) => Promise<boolean>) {
+  const { offer } = route;
+  return async (actor: ExtensionActor | null) => {
+    if (actor && !permitted(actor, { access: offer.access, requires: offer.requires ?? [] })) throw denied();
+    if (builtin && !await builtin.authorize(actor, route.alias, method, input!)) throw denied();
+    if (route.guard && (!guard || !await guard.authorize(actor, route.guard.alias, method, input!))) throw denied();
+    if (generation && !await active(route.node.id, generation)) throw unavailable();
+  };
+}
+
+/** 只在一次同步投影内共享结果。启动时已阻塞环路；可选边不传播故障，恢复无需重建路由。 */
+export function serviceAvailability(plan: Plan, live: ReadonlyMap<string, Provider>) {
+  let cache: Map<string, boolean> | undefined;
+  function available(id: string): boolean {
+    if (plan.blocked.has(id)) return false;
+    if (!id.startsWith("builtin:")) {
+      const item = live.get(id);
+      if (!item || item.scope.signal.aborted || item.worker?.health !== "running") return false;
+    }
+    const routes = plan.routes.get(id);
+    if (!routes?.size) return true;
+    const known = cache?.get(id);
+    if (known !== undefined) return known;
+    let healthy = true;
+    for (const route of routes.values()) {
+      if (!route.optional && !available(route.node.id)) { healthy = false; break; }
+    }
+    (cache ??= new Map()).set(id, healthy);
+    return healthy;
+  }
+  return available;
+}
+
 /** 只使用启动事务发布的路由。调用树继承原始主体、请求编号和上游整个生命周期，不能由 IPC 指定目标。 */
 export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins: BuiltinServices[],
   active: (id: string, generation: string) => Promise<boolean>, identity: Dependencies["identity"]) {
@@ -57,11 +95,11 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
     const routes = plan.routes.get(id);
     if (!routes?.size) return;
     const methods: Record<string, string[]> = Object.create(null);
+    const available = serviceAvailability(plan, live);
     for (const [alias, route] of routes) {
-      const target = live.get(route.node.id);
-      if (plan.blocked.has(route.node.id) || (!route.node.id.startsWith("builtin:") && (!target || target.scope.signal.aborted))) continue;
+      // 必选代理保留类型约定，调用时返回服务不可用；可选代理直接省略。
       const allowed = subject.actor.kind === "service" ? route.background : route.methods;
-      if (allowed.length && (!route.optional || !target || target.worker?.health === "running")) methods[alias] = allowed;
+      if (allowed.length && (!route.optional || available(route.node.id))) methods[alias] = allowed;
     }
     return { methods, async call(alias, method, input, timeout) {
       const route = routes.get(alias);
@@ -69,7 +107,7 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
       if (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600000))
         throw new ExtensionError(422, "Invalid service deadline.", "EXTENSION_CONTRACT_INVALID");
       if (chain.length >= 8 || chain.includes(route.node.id) || id === route.node.id) throw loadError(409, "EXTENSION_SERVICE_CYCLE");
-      const { node, offer } = route;
+      const { node } = route;
       const signature = node.signatures[route.alias][method];
       const location = mismatch(signature.input, input, "input");
       if (location) throw new ExtensionError(422, "Invalid service input.", "EXTENSION_CONTRACT_INVALID", { location });
@@ -78,9 +116,11 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
       const builtin = builtins.find(b => b.id === node.id);
       const guard = route.guard && builtins.find(b => b.id === route.guard!.id);
       const target = live.get(node.id);
-      if (target && target.worker?.health !== "running") throw unavailable();
+      if (!serviceAvailability(plan, live)(node.id)) throw unavailable();
       const channel = target?.worker?.channel;
       if (!builtin && !channel) throw unavailable();
+      const resource = builtin || guard ? data : undefined;
+      const authorize = serviceAuthorization(route, method, builtin, guard, resource, target?.generation, active);
       const local = new AbortController();
       const signal = AbortSignal.any([parent, local.signal, lifetime.signal, ...(channel ? [channel.signal, target!.scope.signal] : []),
         ...(timeout ? [AbortSignal.timeout(timeout)] : [])]);
@@ -88,25 +128,37 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
         if (signal.aborted) throw cancelled();
         const actor = await verify();
         if (subject.actor.kind === "user") {
-          if (!actor || actor.userId !== subject.actor.userId || !permitted(actor, { access: offer.access, requires: offer.requires ?? [] })) throw denied();
+          if (!actor || actor.userId !== subject.actor.userId) throw denied();
         } else if (!route.background.includes(method)) throw denied();
         if (Object.hasOwn(data, "organizationId") && (!actor?.member || data.organizationId !== actor.member.organizationId)) throw denied();
-        if (builtin && !await builtin.authorize(actor, route.alias, method, data)) throw denied();
-        if (route.guard && (!guard || !await guard.authorize(actor, route.guard.alias, method, data))) throw denied();
-        if (target && (live.get(node.id) !== target || !await active(node.id, target.generation))) throw unavailable();
+        await authorize(actor);
+        if (target && live.get(node.id) !== target) throw unavailable();
         if (signal.aborted) throw cancelled();
+        // 已发出的代理也要复核。等待鉴权或下游结果期间，任意必选节点都可能失联。
+        if (!serviceAvailability(plan, live)(node.id)) throw unavailable();
         return actor;
       };
       const invoke = async () => {
         await check();
         const nested = (child: AbortSignal) => bind(node.id, child, subject, [...chain, id], check);
         if (signal.aborted) throw cancelled();
+        // 在派发前同步占用本次操作预算，含并发与嵌套调用。不能在有副作用的方法执行后才报超限。
+        const delivery = subject.delivery;
+        if (delivery) {
+          const bytes = resource ? Buffer.byteLength(JSON.stringify(resource)) : 0;
+          if (delivery.calls >= 256 || delivery.bytes + bytes > 4 * 1024 * 1024)
+            throw new ExtensionError(422, "Service recheck budget exceeded.", "EXTENSION_SERVICE_RECHECK_LIMIT");
+          delivery.calls++;
+          delivery.bytes += bytes;
+        }
         const result = channel ? await channel.request({ kind: "service", key: route.alias, method, actor: subject.actor,
           input: data, requestId: subject.requestId }, signal, child => ({ rpc: nested(child), authorize: async () => { await check(); } }))
-          : await builtin!.handlers[route.alias][method]({ actor: Object.freeze(subject.actor), signal, input: data, services: clients(nested(signal)) });
+          : await builtin!.handlers[route.alias][method]({ actor: Object.freeze(subject.actor), signal, input: structuredClone(data), services: clients(nested(signal)) });
         await check();
         const output = mismatch(signature.output, result, "output");
         if (output) throw new ExtensionError(502, "Invalid service output.", "EXTENSION_CONTRACT_INVALID", { location: output });
+        // 只有已通过契约、将交给调用方的结果才需要复核。不能截断授权记录后继续交付数据。
+        delivery?.checks.push(authorize);
         // SDK 的服务输出根节点只允许严格对象；上面的校验已拒绝其他类型。
         return result as Record<string, unknown>;
       };

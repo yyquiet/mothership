@@ -614,6 +614,7 @@
   "EXTENSION_WORKER_RETRY_INVALID": "无效的扩展进程重试请求，请刷新后重试。",
   "EXTENSION_MODEL_STREAM_LIMIT": "并行模型流过多，请稍后重试。",
   "EXTENSION_CALL_LIMIT": "扩展并发调用过多，请稍后重试。",
+  "EXTENSION_SERVICE_RECHECK_LIMIT": "本次操作的服务调用次数或授权参数总量超限，请拆分操作或减少参数。",
   "EXTENSION_INACTIVE": "扩展未生效",
   "EXTENSION_DISABLED": "扩展已停用",
   "EXTENSION_ENTRY_NOT_FOUND": "入口不存在",

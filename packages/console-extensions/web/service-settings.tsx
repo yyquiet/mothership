@@ -48,13 +48,15 @@ export function ServiceSettings({ api, disabled, refresh }: { api: BrowserApi; d
         {query.isLoading && <Spin />}
         {failure && <Alert type="error" showIcon title={<FailureText failure={failure} />} />}
         {data && !groups.size && <Empty description={t("extensions.noServiceRequests")} />}
-        {data && !!groups.size && !data.links.some(link => link.previousFailure && link.status === "pending") && <Alert type={data.pending ? "warning" : "info"} showIcon
+        {data && !!groups.size && (data.pending || data.links.some(link => !link.runtimeOnly)) &&
+          !data.links.some(link => link.previousFailure && link.status === "pending") && <Alert type={data.pending ? "warning" : "info"} showIcon
           title={t(data.pending ? "extensions.bindingsPending" : "extensions.bindingHelp")} />}
         {Array.from(groups, ([contract, links]) => {
-          const choices = [...new Map(links.flatMap(l => l.choices).map(c => [c.id, c])).values()];
+          const editable = links.filter(link => !link.runtimeOnly);
+          const choices = [...new Map(editable.flatMap(l => l.choices).map(c => [c.id, c])).values()];
           return <section key={contract}>
             <Typography.Title level={5}>{contract}</Typography.Title>
-            {select(links[0]!, "default", choices)}
+            {editable.length > 0 && select(editable[0]!, "default", choices)}
             {links.map(link => {
               const target = link.choices.find(c => c.id === link.provider);
               return <div className="console-ext-service" key={link.id}>
@@ -62,14 +64,18 @@ export function ServiceSettings({ api, disabled, refresh }: { api: BrowserApi; d
                   <strong>{link.key} / {link.alias}</strong><code>{link.version}</code>
                   <Tag>{t(link.optional ? "extensions.optionalService" : "extensions.requiredService")}</Tag>
                 </Space>
+                {link.runtimeOnly && <Typography.Text type="secondary">
+                  {t(link.runtimeOnly.reason === "rollback" ? "extensions.rollbackBinding" : "extensions.runningOnlyBinding",
+                    { version: link.runtimeOnly.version })}
+                </Typography.Text>}
                 <div className="console-ext-route">
                   <span>{t("extensions.activeBinding")}</span>
-                  <Typography.Text type={link.active ? "success" : "secondary"}>
+                  <Typography.Text type={link.active && link.status !== "degraded" ? "success" : "secondary"}>
                     {link.active ? `${link.active.key} · ${link.active.version}` : t("extensions.noActiveBinding")}
                     {!!link.active?.background.length && ` · ${t("extensions.backgroundMethods")}: ${link.active.background.join(", ")}`}
                   </Typography.Text>
                 </div>
-                {link.status === "degraded" ? <Typography.Text type="warning">{t("extensions.bindingDegraded")}</Typography.Text>
+                {link.status === "degraded" ? <Typography.Text type="warning">{t(link.runtimeOnly ? "extensions.runtimeBindingUnavailable" : "extensions.bindingDegraded")}</Typography.Text>
                   : link.status && (target || link.active) && <div className="console-ext-route">
                   <Typography.Text type={link.status === "failed" ? "danger" : "warning"}>
                     {t(link.status === "failed" ? "extensions.bindingFailed" : "extensions.pendingBinding")}
@@ -84,8 +90,8 @@ export function ServiceSettings({ api, disabled, refresh }: { api: BrowserApi; d
                   title={t("extensions.applyProvider", { provider: target.key })}
                   description={t("extensions.lastBindingAttempt") + failureMessage({ code: link.previousFailure.code,
                     details: { params: link.previousFailure.params } })} />}
-                {select(link, "override", link.choices)}
-                {!!target?.background.length && <div className="console-ext-route">
+                {!link.runtimeOnly && select(link, "override", link.choices)}
+                {!link.runtimeOnly && !!target?.background.length && <div className="console-ext-route">
                   <span>{t("extensions.backgroundMethods")}</span>
                   <Checkbox.Group disabled={busy} options={target.background} value={link.background}
                     onChange={methods => save.mutate({ id: link.id, kind: "background", provider: target.id, methods })} />

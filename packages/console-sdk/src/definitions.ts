@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { satisfies, valid, validRange } from "semver";
+import { Range, satisfies, SemVer, valid, validRange } from "semver";
 import { ContractError, safeField } from "./schema";
 
 export const key = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).refine(k => !Object.hasOwn(Object.prototype, k));
@@ -43,6 +43,35 @@ const securedService = service.extend({
 });
 const consumer = securedService.extend({ version: z.string().trim().min(1).max(128).refine(v => !!validRange(v)), optional: z.boolean().optional() });
 const provider = securedService.extend({ implements: z.literal(true).optional() });
+
+/** 比较两个已通过清单校验的消费范围。按实际匹配集合判断，不依赖当前安装了哪些版本。 */
+export function sameServiceRange(left: string, right: string): boolean {
+  if (left === right) return true;
+  const a = new Range(left), b = new Range(right);
+  if (a.range === b.range) return true;
+  const agrees = (v: SemVer) => a.test(v) === b.test(v);
+  // 正式版从 0.0.0 开始，匹配结果只可能在比较点及其紧邻后继改变。检查双方的所有分支，
+  // 让拆成多个 || 的连续区间也能和单个区间比较，不能只逐分支判断包含关系。
+  if (!agrees(new SemVer("0.0.0"))) return false;
+  for (const range of [a, b]) for (const branch of range.set) for (const bound of branch) {
+    if (!bound.value) continue; // * 没有版本端点。
+    const v = bound.semver;
+    const { major, minor, patch } = v;
+    if (!agrees(v)) return false;
+    if (v.prerelease.length) {
+      // SemVer 只放行分支中显式提到的预发布三元组。-0 是起点，追加 .0 是紧邻后继。
+      const core = `${major}.${minor}.${patch}`;
+      if (!agrees(new SemVer(core + "-0")) || !agrees(new SemVer(v.version + ".0")) || !agrees(new SemVer(core))) return false;
+    } else {
+      const max = Number.MAX_SAFE_INTEGER;
+      const next = patch < max ? `${major}.${minor}.${patch + 1}` : minor < max ? `${major}.${minor + 1}.0`
+        : major < max ? `${major + 1}.0.0` : undefined;
+      if (next && !agrees(new SemVer(next))) return false;
+    }
+  }
+  return true;
+}
+
 export const definitions = {
   name: label,
   description: purpose.optional(),

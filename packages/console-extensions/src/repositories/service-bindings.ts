@@ -14,11 +14,27 @@ const change = z.strictObject({ revision: z.int().nonnegative(), id: z.string().
 const conflict = () => loadError(409, "EXTENSION_SERVICE_CONFLICT");
 const stale = () => new ExtensionError(409, "Service selection changed.", "EXTENSION_STATE_CHANGED");
 
+// 旧 JSON 在首次写入时拆分。回退快照未保存正式来源，不能猜成临时提供方，否则停用会误删下限。
+function readPolicy(stored?: BindingPolicy): BindingPolicy {
+  if (!stored) return emptyPolicy();
+  if (Object.hasOwn(stored, "floors")) return stored;
+  type Floor = NonNullable<BindingPolicy["applied"][string]["temporary"]>;
+  type Previous = Floor & { provider: string; version: string; fallback?: { floor?: Floor } };
+  const policy = { ...emptyPolicy(), ...stored, applied: {} as BindingPolicy["applied"] };
+  for (const [id, entry] of Object.entries(stored.applied as Record<string, Previous>)) {
+    const { provider, version, fallback, ...floor } = entry;
+    if (!fallback) policy.floors[id] = { provider, ...floor };
+    else if (fallback.floor) policy.floors[id] = { provider: null, ...fallback.floor };
+    policy.applied[id] = { provider, version, ...(fallback && { temporary: floor }) };
+  }
+  return policy;
+}
+
 /** 服务声明与制品一同保存。管理与启动共用选择锁，RPC 只读取本次启动发布的不可变计划。 */
 export function serviceBindings(db: DB, builtins: ServiceNode[]) {
   async function state(tx: DB = db) {
     const [row] = await tx.select().from(servicePolicy);
-    return { id: row?.id, revision: row?.revision ?? 0, policy: { ...emptyPolicy(), ...row?.policy } };
+    return { id: row?.id, revision: row?.revision ?? 0, policy: readPolicy(row?.policy) };
   }
   async function save(tx: DB, previous: Awaited<ReturnType<typeof state>>, policy: BindingPolicy) {
     const values = { revision: previous.revision + 1, policy };
@@ -49,11 +65,11 @@ export function serviceBindings(db: DB, builtins: ServiceNode[]) {
       const participates = !!target?.services || nodes.some(n => n.id === id);
       if (target && !participates) return;
       const current = await state(tx);
-      const { applied, grants } = current.policy;
+      const { applied, floors, grants } = current.policy;
       let revoked = false;
       if (!target) {
         // 保留提供方选择，避免静默改投其他实现；授权和成功快照不能随重装恢复。
-        for (const entries of [applied, grants]) {
+        for (const entries of [applied, floors, grants]) {
           for (const [key, entry] of Object.entries(entries)) {
             if (!key.startsWith(id + "/") && entry.provider !== id) continue;
             delete entries[key];

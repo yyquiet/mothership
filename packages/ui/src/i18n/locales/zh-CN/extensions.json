@@ -1,6 +1,9 @@
 {
   "serviceBindings": "服务绑定",
   "activeBinding": "当前生效",
+  "rollbackBinding": "回退版本 v{{version}} 使用中。目标版本未声明此依赖，仅供查看。",
+  "runningOnlyBinding": "当前版本 v{{version}} 使用中。目标版本未声明此依赖，仅供查看。",
+  "runtimeBindingUnavailable": "调用链暂不可用，绑定仍保留。",
   "noActiveBinding": "未绑定",
   "pendingBinding": "待重启生效",
   "bindingFailed": "绑定未生效",

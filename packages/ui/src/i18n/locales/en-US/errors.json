@@ -621,6 +621,7 @@
   "EXTENSION_WORKER_RETRY_INVALID": "Invalid extension process retry request. Refresh and try again.",
   "EXTENSION_MODEL_STREAM_LIMIT": "Too many concurrent model streams. Try again later.",
   "EXTENSION_CALL_LIMIT": "Too many concurrent extension calls. Try again later.",
+  "EXTENSION_SERVICE_RECHECK_LIMIT": "This operation exceeded the limit for service calls or authorization inputs. Split the operation or reduce the input size.",
   "EXTENSION_INACTIVE": "This extension is not active.",
   "EXTENSION_DISABLED": "This extension is disabled.",
   "EXTENSION_ENTRY_NOT_FOUND": "The extension entry point was not found.",

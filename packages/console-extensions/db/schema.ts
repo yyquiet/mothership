@@ -13,6 +13,8 @@ export const installation = pgTable("console_extension", {
   // 与停用意图一起提交，清理回执只对同一安装修订有效。
   runtimeCleanup: jsonb("runtime_cleanup").$type<RuntimeCleanup>(),
   desired: text(),
+  // 仅记录成功发布的摘要；清理期间无运行代次，不能用它授予执行权。
+  lastGood: text("last_good"),
   running: text(),
   generation: uuid(),
   failure: jsonb().$type<LoadFailureRecord>(),

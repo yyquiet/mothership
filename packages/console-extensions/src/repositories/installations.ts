@@ -168,6 +168,10 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
     all,
     files: fileIndex(db),
     bindings,
+    async checkRollback(row: Row, candidate: Candidate) {
+      if (!deps) throw changed();
+      await checkConfigurations(db, deps.secret, row, candidate);
+    },
     async latestReinstall(id: string) {
       // 重装和下一次升级可能在同一次重启前确认，不能用当前运行包推断重装时的任务范围。
       const [event] = await db.select({ id: extensionEvent.id, manifest: artifact.manifest }).from(extensionEvent)
@@ -293,6 +297,8 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           await tx
             .update(installation)
             .set({ revision: revision + 1, desired: digest, failure: null, uninstalled: false,
+              // 停用是显式撤销。重新启用和卸载重装都不能自动启动撤销前的旧版本。
+              ...(!digest && { lastGood: null }),
               // 保留运行包摘要供重启前的静态页面和卸载检查，不能靠重选同摘要恢复旧代次。
               ...(!digest && row.generation && { generation: null, runtimeCleanup: { retries: 0 } }),
             })
@@ -370,7 +376,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       if (!event) throw new ExtensionError(409, "该重启请求已受理，请重新检查状态", "EXTENSION_RESTART_ACCEPTED");
     },
     async publish(rows: Row[], active: DirectoryActivation[], failures: ReadonlyMap<string, LoadFailure>, blocked: ReadonlySet<string>,
-      plan?: { revision: number; policy: BindingPolicy }) {
+      plan?: { revision: number; policy: BindingPolicy; assertReady(): void }) {
       await db.transaction(async (tx) => {
         await tx.execute(selectionLock);
         if (plan) await bindings.publish(tx, plan.revision, plan.policy);
@@ -384,6 +390,8 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             .set({
               generation: item ? String(item.generation) : null,
               running: item?.digest ?? null,
+              // 发布失败或等待清理时仅撤销运行权，保留下一次启动可重新验证的候选。
+              lastGood: row.desired ? item?.digest ?? current.lastGood : null,
               failure: failure ?? null,
               // 撤销旧代次时同步留下待清理标记；后续重启不覆盖已有失败和重试进度。
               ...(blocked.has(row.id) && { runtimeCleanup: { retries: 0 } }),
@@ -394,6 +402,8 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           else if (!failure && (row.desired || row.running)) await audit(tx, row.id, "disabled", row.desired);
         }
         await syncDirectorySources(tx, active);
+        // 等待数据库锁和同步目录期间，已握手的进程可能退出。提交前最后一次同步检查，失败连同审计和成功摘要一起回滚。
+        plan?.assertReady();
       });
     },
     async scoped(row: Row, owner: Owner) {

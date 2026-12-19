@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { strToU8, unzipSync, zipSync } from "fflate";
-import { defineExtension, maxBytes, mismatch, pack, unpack, z } from "../index";
+import { defineExtension, maxBytes, mismatch, pack, sameServiceRange, unpack, z } from "../index";
 import type { Activate, BackgroundClients, Clients, Handlers, ScheduleInvocation, TypedServices } from "../server";
 import type { Register, WebHost } from "../web";
 
@@ -16,6 +16,27 @@ const ask = defineExtension({ ...base, contributes: { operations: [
     output: z.strictObject({ hits: z.array(z.strictObject({ label: z.enum(["a", "b"]).nullable() })).max(2) }) },
   { key: "progress", method: "POST", stream: true, output: z.strictObject({ step: z.number() }) },
 ] } });
+
+test("版本范围比较覆盖分段并集、开闭端点和单独获准的预发布版本", () => {
+  const max = Number.MAX_SAFE_INTEGER;
+  for (const [left, right, equivalent] of [
+    ["^1", ">=1.0.0 <2.0.0", true],
+    ["1 || 2", ">=1 <3", true],
+    ["*", "<=1.0.0 || >=1.0.2", false],
+    ["*", "<=1.0.0 || >=1.0.1", true],
+    ["*", ">0.0.0", false],
+    ["<=1.0.0", "<1.0.0", false],
+    [`>1.0.${max}`, ">=1.1.0", true],
+    [`>1.${max}.${max}`, ">=2.0.0", true],
+    [">1.0.0-beta", ">=1.0.0-beta.0", true],
+    [">1.0.0-beta", ">=1.0.0", false],
+    ["<1.0.0-beta", "<1.0.0", false],
+    ["<1.0.0-0", "<1.0.0", true],
+  ] as const) {
+    expect(sameServiceRange(left, right)).toBe(equivalent);
+    expect(sameServiceRange(right, left)).toBe(equivalent);
+  }
+});
 
 test("共享权限写入消费契约，后台按别名和方法分别检查授权", () => {
   const lookup = { contract: "brand.search", version: "^1", access: "authenticated" as const,

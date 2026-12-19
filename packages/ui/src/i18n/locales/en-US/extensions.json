@@ -1,6 +1,9 @@
 {
   "serviceBindings": "Service bindings",
   "activeBinding": "Active provider",
+  "rollbackBinding": "In use after rollback to v{{version}}. Read-only because the target version does not declare this dependency.",
+  "runningOnlyBinding": "In use by the running version (v{{version}}). Read-only because the target version does not declare this dependency.",
+  "runtimeBindingUnavailable": "The service chain is temporarily unavailable. The binding is still in place.",
   "noActiveBinding": "Not bound",
   "pendingBinding": "Pending restart",
   "bindingFailed": "Binding not applied",
