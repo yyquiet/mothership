@@ -53,7 +53,7 @@ export class Channel {
     let sent = false, lastSeq = 0, logs = 0;
     let terminal: ExtensionError | undefined;
     const log = (level: "info" | "warn" | "error", event: string) => {
-      const trace = call.kind === "operation" ? call.requestId : call.kind === "schedule" ? call.task.runId : id;
+      const trace = "requestId" in call ? call.requestId : call.kind === "schedule" ? call.task.runId : id;
       console[level](JSON.stringify({ extension: this.label, kind: call.kind, key: call.key, requestId: trace,
         durationMs: Math.round(performance.now() - started), event }));
     };
@@ -154,7 +154,7 @@ export class Channel {
       else {
         sent = true;
         const models = capabilities?.access.models;
-        this.send({ type: "run", id, call, storage: !!capabilities?.access.storage,
+        this.send({ type: "run", id, call, services: capabilities?.access.rpc?.methods, storage: !!capabilities?.access.storage,
           models: !models ? false : models.stream ? "stream" : "chat" });
       }
       return step.promise;

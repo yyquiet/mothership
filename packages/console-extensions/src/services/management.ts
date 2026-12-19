@@ -12,7 +12,8 @@ const unknownImpact = { resources: null, versions: null, references: null, grant
 
 /** One gate per host. Other deployment topologies never receive a process-exit callback. */
 export function management(deps: Dependencies, repo: ReturnType<typeof installations>,
-  health: (id: string) => Summary["items"][number]["worker"], cleanup: (id: string) => RuntimeCleanup | undefined) {
+  health: (id: string) => Summary["items"][number]["worker"], cleanup: (id: string) => RuntimeCleanup | undefined,
+  activeBindings: () => { revision: number; failures: string[]; pendingProviders(): Promise<Map<string, string>> }) {
   const bootId = crypto.randomUUID();
   let pending = false,
     writers = 0;
@@ -54,10 +55,20 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
         impact?.references,
       ],
     );
-    const snapshot = new Bun.CryptoHasher("sha256").update(JSON.stringify(state)).digest("hex");
+    const { revision } = await repo.bindings.state();
+    const active = activeBindings();
+    // 启动诊断属于上一次选择。修正绑定后同时返回已保存的目标，避免继续要求管理员重复选择。
+    if (revision !== active.revision && items.some(i => i.failure?.code === "EXTENSION_SERVICE_REQUIRED")) {
+      const providers = await active.pendingProviders();
+      for (const item of items) if (item.failure?.code === "EXTENSION_SERVICE_REQUIRED") item.pendingProvider = providers.get(item.id);
+    }
+    const snapshot = new Bun.CryptoHasher("sha256").update(JSON.stringify([revision, state])).digest("hex");
     return {
       items,
       contractVersion,
+      serviceChanges: revision !== active.revision,
+      serviceRevision: revision,
+      serviceFailures: active.failures,
       storage: !!deps.objectStore,
       safe: !!deps.safe,
       builtins: deps.builtins?.() ?? [],

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { defineExtension, maxBytes, mismatch, pack, unpack, z } from "../index";
-import type { Activate, Handlers } from "../server";
+import type { Activate, BackgroundClients, Clients, Handlers, ScheduleInvocation } from "../server";
 import type { Register, WebHost } from "../web";
 
 const base = { name: "品牌", key: "brand", version: "1.0.0", host: "^2" };
@@ -17,6 +17,20 @@ const ask = defineExtension({ ...base, contributes: { operations: [
   { key: "progress", method: "POST", stream: true, output: z.strictObject({ step: z.number() }) },
 ] } });
 
+test("共享权限写入消费契约，后台按别名和方法分别检查授权", () => {
+  const lookup = { contract: "brand.search", version: "^1", access: "authenticated" as const,
+    methods: { find: ask.contributes.operations[0], list: ask.contributes.operations[0] } };
+  const extension = defineExtension({ ...ask, services: { consumes: { search: lookup } } });
+  const { manifest } = unpack(pack(extension, server));
+  expect(manifest.services?.consumes?.search.access).toBe("authenticated");
+  type Job = ScheduleInvocation<typeof extension>;
+  const partial: Job["services"] = { search: { find: async () => ({ hits: [] }) } };
+  const absent: BackgroundClients<typeof extension> = {};
+  // @ts-expect-error 后台只获部分授权，不能按用户调用的完整必选代理使用。
+  const required: Clients<typeof extension> = partial;
+  expect(required.search.list).toBeUndefined();
+  expect(absent.search).toBeUndefined();
+});
 const typedExtension = defineExtension({ ...base, contributes: { operations: [
   ask.contributes.operations[0],
   { key: "status", method: "GET", input: z.strictObject({}), output: z.strictObject({ ready: z.boolean() }) },

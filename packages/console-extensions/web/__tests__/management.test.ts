@@ -54,6 +54,16 @@ test("check startup identity and actual activation, including failed loads, roll
   expect(intent({ ...row, runtimeCleanup: { retries: 0 } })).toBe("正在清理运行资源");
   expect(intent({ ...row, uninstalled: true })).toBe("已卸载");
 });
+test("仅服务绑定变化也要核对重启修订、实际路由和失败项", () => {
+  const requested = { ...data, items: [], serviceChanges: true, serviceRevision: 4 };
+  const ticket = restartTicket(requested);
+  const next = { ...requested, restart: { ...data.restart, bootId: "new" }, serviceChanges: false };
+  expect(compareRestart(ticket, requested)).toBeUndefined();
+  expect(compareRestart(ticket, next)).toEqual([]);
+  expect(compareRestart(ticket, { ...next, serviceRevision: 5 })).toBe("bindings");
+  expect(compareRestart(ticket, { ...next, serviceChanges: true })).toBe("bindings");
+  expect(compareRestart(ticket, { ...next, serviceFailures: ["reports/search"] })).toEqual(["reports/search"]);
+});
 test("show explicit group moves, removed entries, fallback and top-level placement", () => {
   const manifest = (group?: string | null) =>
     unpack(

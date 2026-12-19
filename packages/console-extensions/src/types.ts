@@ -15,6 +15,7 @@ interface ExtensionMember {
 }
 /** Infrastructure retained by the application until all fibers have drained. */
 export interface Dependencies {
+  services?: import("./services/service-rpc").BuiltinServices[];
   db: PostgresJsDatabase;
   identity: {
     actor(headers: Headers): Promise<Actor | null>;

@@ -13,6 +13,9 @@ export type FailureParams = Partial<Record<Field, number>> & {
   reason?: string;
   location?: string;
   group?: string;
+  services?: string;
+  contract?: string;
+  method?: string;
   page?: string;
   entry?: "server.mjs" | "web.mjs";
   declared?: string;
@@ -55,6 +58,7 @@ export const parameterFields: Readonly<Record<string, readonly Field[]>> = {
 
 /** A subtype refines a published reason without changing recovery decisions. */
 export const parameterReasons: Readonly<Record<string, readonly string[]>> = {
+  EXTENSION_SERVICE_REQUIRED: ["AMBIGUOUS", "MISSING", "REMOVED", "VERSION", "METHOD", "INPUT", "OUTPUT", "PERMISSION", "PROVIDER"],
   DSH_STATE: ["LAUNCHER_OUTDATED"],
   NO_ELIGIBLE_NODE: ["POOL", "NODE", "NODE_COMPUTE", "NODE_STORAGE", "NODE_SLOTS", "NODE_RESOURCES"],
   INVALID_CUSTOM_TAG: ["COUNT", "LENGTH", "EMPTY", "RESERVED", "CONTROL"],
@@ -80,6 +84,27 @@ export function projectErrorParams(code: string, input: unknown): FailureParams 
     if (location === "capabilities.models") return { location };
     const section = /^(manifest\.json|contracts\.json|extension\.zip|web\.mjs|server\.mjs|services|operations|features|capabilities|config|entry|resources|schedules|pages|slots|host)(?:\.|$)/.exec(location);
     return section ? { location: section[1]! } : undefined;
+  }
+  if (code === "EXTENSION_SERVICE_REQUIRED" && Object.hasOwn(source, "reason")) {
+    const { reason, contract, declared, services, current, method } = source;
+    if (typeof reason !== "string" || !parameterReasons[code]!.includes(reason) ||
+      !Object.hasOwn(source, "contract") || typeof contract !== "string" || contract.length > 128 || !/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/.test(contract) ||
+      !Object.hasOwn(source, "declared") || typeof declared !== "string" || !/^[a-zA-Z0-9.~^<>=*| +\-]{1,128}$/.test(declared)) return;
+    const params = { reason, contract, declared };
+    if (reason === "MISSING" || reason === "REMOVED") return params;
+    if (!Object.hasOwn(source, "services") || typeof services !== "string" || services.length > 4096 ||
+      !services.split(", ").every(key => extensionSlug.test(key))) return;
+    if (reason === "AMBIGUOUS" || reason === "PROVIDER") return { ...params, services };
+    if (!Object.hasOwn(source, "current") || typeof current !== "string" || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(current) || current.length > 64) return;
+    if (reason === "VERSION" || reason === "PERMISSION") return { ...params, services, current };
+    if (!Object.hasOwn(source, "method") || typeof method !== "string" || !/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(method)) return;
+    return { ...params, services, current, method };
+  }
+  if (code === "EXTENSION_SERVICE_CYCLE" || code === "EXTENSION_SERVICE_REQUIRED") {
+    const services = Object.hasOwn(source, "services") ? source.services : undefined;
+    if (typeof services !== "string" || services.length > 4096) return;
+    const keys = services.split(code === "EXTENSION_SERVICE_CYCLE" ? " → " : ", ");
+    return keys.every(key => extensionSlug.test(key)) ? { services } : undefined;
   }
   if (extensionGroupCodes.has(code)) {
     const group = Object.hasOwn(source, "group") ? source.group : undefined;

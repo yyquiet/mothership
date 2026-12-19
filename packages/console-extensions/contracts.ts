@@ -3,6 +3,28 @@ import type { ConfigScope, Contracts, Manifest } from "@mothership/console-sdk";
 
 export type LoadFailureRecord = { code: string; params?: FailureParams };
 
+/** 自动绑定也记住安装 ID；提供方消失后不得把同一业务请求送给另一家。 */
+export type BindingPolicy = {
+  defaults: Record<string, string>;
+  overrides: Record<string, string>;
+  pins: Record<string, string>;
+  /** 上次成功发布的路由。修改期望选择时不能抹掉回退依据，也不能从这里恢复授权。 */
+  applied: Record<string, { provider: string; version: string; access: string; requires: string[]; background: string[] }>;
+  grants: Record<string, { provider: string; version: string; methods: string[] }>;
+};
+export type ServiceLink = {
+  id: string; consumer: string; key: string; alias: string; contract: string; version: string; methods: string[];
+  optional: boolean; provider?: string; background: string[]; issue?: "ambiguous" | "missing" | "incompatible";
+  active?: { id: string; key: string; version: string; background: string[] };
+  status?: "pending" | "failed" | "degraded";
+  diagnostic?: LoadFailureRecord;
+  previousFailure?: LoadFailureRecord;
+  choices: { id: string; key: string; version: string; background: string[] }[];
+};
+export type ServiceBindings = Pick<BindingPolicy, "defaults" | "overrides"> & {
+  revision: number; links: ServiceLink[]; pending: boolean;
+};
+
 export const extensionErrorCodes = ["EXTENSION_CONTRACT_INVALID", "EXTENSION_CONFIG_INVALID",
   "EXTENSION_WORKER_UNAVAILABLE", "EXTENSION_CALL_CANCELLED", "EXTENSION_CALL_FAILED"] as const;
 /** 旧归档可能带有空对象，不能据此展示或授予模型能力。 */
@@ -78,6 +100,7 @@ export type Installation = {
   cleanupPending: boolean;
   runtimeCleanup?: RuntimeCleanup;
   failure: LoadFailureRecord | null;
+  pendingProvider?: string;
   /** 仅包含生效版本的进程状态，纯前端或未激活的安装不返回。 */
   worker?: "running" | "recovering" | "tripped";
   history: (Candidate & { available: boolean })[];
@@ -88,6 +111,9 @@ export type Installation = {
 export type Builtin = { key: string; configured: boolean; conditional: boolean };
 /** Management-only inventory. The snapshot identifies the exact intent being confirmed. */
 export type Summary = {
+  serviceChanges?: boolean;
+  serviceRevision?: number;
+  serviceFailures?: string[];
   items: Installation[];
   storage: boolean;
   safe: boolean;

@@ -5,6 +5,11 @@ import { ZodError } from "zod";
 
 // Only these host diagnostics can be stored with an activation. No exception objects or configuration values.
 const loadMessages = {
+  EXTENSION_SERVICE_REQUIRED: "Required service unavailable. Check versions, signatures and provider bindings.",
+  EXTENSION_SERVICE_CONFLICT: "Invalid or conflicting service binding.",
+  EXTENSION_SERVICE_RESERVED: "The platform has not opened this contract for replacement.",
+  EXTENSION_SERVICE_CYCLE: "Service dependency cycle detected.",
+  EXTENSION_SERVICE_UNAVAILABLE: "Service provider unavailable.",
   EXTENSION_CONTRACT_INVALID: "Invalid extension contract.",
   EXTENSION_SAFE_MODE: "安全模式，已跳过外部代码",
   EXTENSION_ARCHIVE_MISSING: "扩展归档不存在，请重新上传已确认的扩展包",

@@ -108,6 +108,7 @@ export async function invoke(
   principal: () => Promise<ExtensionActor>,
   trackStream: ((signal: AbortSignal) => void) | undefined,
   installationSignal: AbortSignal,
+  services?: import("./service-rpc").ServiceScope,
 ) {
   const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
   if (!op || !!op.stream !== !!trackStream) throw new ExtensionError(404, "操作不存在", "EXTENSION_OPERATION_NOT_FOUND");
@@ -129,8 +130,8 @@ export async function invoke(
     actor: { userId: actor.userId, ...(member && { organizationId: member.organizationId, memberId: member.id, generation: member.generation }) },
     input: data as Record<string, unknown>,
   };
-  const allowed = async () => {
-    const current = await principal();
+  const allowed = async (verified?: ExtensionActor) => {
+    const current = verified ?? await principal();
     return current.userId === actor.userId && permitted(current, op) && (!member ||
       (current.member?.id === member.id && current.member.organizationId === member.organizationId && current.member.generation === member.generation));
   };
@@ -146,6 +147,12 @@ export async function invoke(
       if (!await allowed()) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
       if (!await repo.active(row.id, row.generation!)) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
     },
+    rpc: services?.(active, { requestId: call.requestId, actor: { kind: "user", ...call.actor }, async refresh() {
+      const current = await principal();
+      if (!await allowed(current) || !await repo.active(row.id, row.generation!))
+        throw new ExtensionError(403, "Service access revoked.", "PERMISSION_DENIED");
+      return member ? current : { ...current, member: undefined };
+    } }),
     storage: storageFor(deps.objectStore, repo.files, row, active, op.method !== "GET", manifest, op.storage),
     models: modelAccess(chat, manifest, row, active, retain),
     secrets: { get: async name => (await config()).get(name) },

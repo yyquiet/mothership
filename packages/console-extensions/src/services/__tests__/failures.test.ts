@@ -9,8 +9,12 @@ import { activationFailure, publicLoadFailure, type LoadFailure } from "../../er
 import type { Row } from "../../repositories/installations";
 import type { Dependencies } from "../../types";
 import { createRuntime } from "../runtime";
+import { emptyPolicy, type ServiceNode } from "../service-plan";
 import { inspect } from "../archive";
+import { configuration } from "../../configuration";
 import { invoke } from "../operations";
+
+const noServices = async () => ({ policy: emptyPolicy(), revision: 0, nodes: [] });
 
 const origin = "http://localhost";
 const actor = { userId: "admin", email: "test@example.test", platformAdmin: false, permissions: { "extension.manage": "all" } } as const;
@@ -121,6 +125,7 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
     const runtime = createRuntime({ ...deps, safe, objectStore: archives(objects) });
     // Stop at the publication boundary. No database or object storage writes.
     runtime.repo.all = (() => Promise.resolve(rows)) as unknown as typeof runtime.repo.all;
+    runtime.repo.bindings.snapshot = noServices;
     let failures: ReadonlyMap<string, LoadFailure> = new Map();
     let active: string[] = [];
     runtime.repo.publish = async (_, published, errors) => {
@@ -149,12 +154,44 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
   } });
 });
 
+test("服务升级启动超时或新配置不兼容时，只发布校验通过的旧版并保留失败原因", async () => {
+  const objects = new Map<string, Uint8Array>();
+  const rows: Row[] = [];
+  const nodes: ServiceNode[] = [];
+  for (const key of ["slow", "config"]) {
+    function archive(version: string, max: number, timeout = false) {
+      const bytes = pack({ key, version, name: key, host: "^2", contributes: {}, config: { limit: { type: "number", title: "限制", max } },
+        services: { provides: { docs: { contract: key + ".docs", version, methods: { get: { output: z.strictObject({}) } } } } } },
+        timeout ? "export async function activate(){await new Promise(()=>{})}" : "export function activate(){return {services:{docs:{get(){return {}}}}}}" );
+      const archive = inspect(bytes);
+      objects.set(`console-extensions/${archive.digest}.zip`, bytes);
+      return archive;
+    }
+    const previous = archive("1.0.0", 10);
+    const target = archive("1.1.0", key === "config" ? 1 : 10, key === "slow");
+    const row: Row = { key, id: crypto.randomUUID(), desired: target.digest, running: previous.digest, generation: crypto.randomUUID(),
+      failure: null, revision: 2, configRevision: 1, sealed: null, uninstalled: false, cleanupDigests: [], runtimeCleanup: null };
+    row.sealed = configuration(deps.secret, row, previous.manifest).seal({ limit: 5 });
+    rows.push(row);
+    nodes.push({ id: row.id, key, services: target.manifest.services, signatures: target.contracts.services });
+  }
+  const runtime = createRuntime({ ...deps, objectStore: archives(objects) });
+  runtime.repo.all = (() => Promise.resolve(rows)) as unknown as typeof runtime.repo.all;
+  runtime.repo.bindings.snapshot = async () => ({ ...await noServices(), nodes });
+  runtime.repo.publish = async (_, active, failures) => {
+    expect(active.map(a => a.digest)).toEqual(rows.map(row => row.running!));
+    expect(failures.get(rows[0].id)?.code).toBe("EXTENSION_ACTIVATION_TIMEOUT");
+    expect(failures.get(rows[1].id)?.code).toBe("EXTENSION_CONFIG_TYPE_CHANGED");
+  };
+  try { await runtime.start(); } finally { await runtime.close(); }
+}, 16000);
 test("停用回执和首次对账都断线时，恢复连接后只清理一次，不重放停用", async () => {
   const bytes = pack({ key: "offline", name: "离线", host: "^2", version: "1.0.0", contributes: { directory: true } });
   const row = { id: crypto.randomUUID(), key: "offline", desired: inspect(bytes).digest, revision: 1,
     configRevision: 0, sealed: null, runtimeCleanup: null } as Row;
   const host = createRuntime({ ...deps, objectStore: archives(new Map([[`console-extensions/${row.desired}.zip`, bytes]])) });
   host.repo.all = (() => Promise.resolve([row])) as unknown as typeof host.repo.all;
+  host.repo.bindings.snapshot = noServices;
   host.repo.publish = async (_, active) => { expect(active.map(item => item.id)).toEqual([row.id]); };
   let attempts = 0, reads = 0;
   const cleaned = Promise.withResolvers<void>();
