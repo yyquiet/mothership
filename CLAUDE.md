@@ -2,6 +2,16 @@
 
 Mothership 是基于原生 DeepSeek Harness 的企业 Agent 控制层。改动前先读 [目录架构](docs/arch/architecture.md)，找到该能力归属的包。
 
+## 版本管理与兼容性
+
+- `stable` 为稳定发布分支，`main` 为开发集成分支。设计、开发和代码审查均以最新 `origin/stable` 为向后兼容基准。
+- 优先采用简单、直接的实现。兼容设计应有明确依据，如已发布版本、实际外部依赖或用户需求，避免预防性兼容和过度设计。
+- 尚未进入 `stable` 的功能默认无需向后兼容，优先直接重构，同步更新调用方、测试和文档，及时清理失效实现，避免不必要的兼容层和过渡逻辑。
+- 已进入 `stable` 的数据库迁移禁止改写，未发布的迁移允许修改、合并和重新生成，保证全新安装及从 `stable` 正常升级。
+- 所有破坏性变更均须在 Commit 和 PR 标题中使用 `!` 标记，并说明影响范围及升级方式，无论是否已进入 `stable`。
+
+## 开发与协作规范
+
 - `app/` 负责启动、基础设施、公共布局和显式装配。内置业务在 [business-plugins.ts](app/server/business-plugins.ts) 用 Cordis 登记依赖、Elysia 路由、任务与清理。功能包自组装，跨包走参数和公开入口。页面及权限元数据分别登记到 [business-pages.tsx](app/web/src/business-pages.tsx) 和 [business-navigation.ts](app/web/src/business-navigation.ts)。
 - 企业定制先查[控制台扩展](docs/arch/console-extensions.md)，优先使用 [SDK 与开发指南](docs/developer/console-plugin-development.md) 和 [控制台开发 Skill](skills/mothership-console-plugin-development/SKILL.md)。原生 DSH 应用继续走工作台插件投稿。新增扩展点须验证权限拒绝、停用、代次切换和兼容性，能力状态只在专题维护。
 - 扩展管理在「控制台扩展」下。由 SDK 清单声明分组，按账号可见贡献生成导航。新资源按类型提供独立页面，保存即生效的业务可用普通页面连接自有服务。手动重启是默认路径。卸载须先停用并重启，保留数据和授权。改动相关行为时验证旧包、直达链接、清理失败重试及重装。
