@@ -50,6 +50,15 @@ export function registry(repo: Repository) {
         consumed: 0, lastGranted: 0 };
     });
     // 所有计划可用后才发布，后面的任务失败不能留下已可执行的前半组。
+    provider.onRegistered?.(async () => {
+      // 先同步摘掉整组入口，再等已占用的槽结束；迟到的释放不能取消新注册的任务。
+      await Promise.all(candidates.map(entry => {
+        const id = entry.settings.id;
+        if (entries.get(id) !== entry) return;
+        entries.delete(id);
+        return workers.retire(id);
+      }));
+    });
     for (const entry of candidates) entries.set(entry.settings.id, entry);
   }
   function launch(entry: Entry, scheduledAt: Date, actorId: string | null) {
@@ -122,6 +131,8 @@ export function registry(repo: Repository) {
       const updated = plan(entry.defaults, changes);
       const settings = await repo.update(id, revision, changes, actor);
       if (!settings) throw stale();
+      // 提交后撤销注册不会撤回持久化计划。确认已保存，但不能把旧游标写回新注册。
+      if (entries.get(id) !== entry) return { revision: settings.revision };
       // 数据库写入期间 tick 可能已消费本分钟。只改超时时保留实时游标，换计划也不能倒退。
       const next = updated.enabled === entry.enabled && updated.cron === entry.cron ? entry.next :
         updated.enabled ? updated.clock.nextRun(new Date(Math.max(Date.now(), entry.consumed))) : null;

@@ -51,7 +51,20 @@ export type ExtensionImpact = {
   referenceLabels?: string[];
   failure?: { code: string; message: string };
 };
-/** Persisted intent is separate from the code activated by the last startup. */
+/** 持久化的资源类型仅用于清理进度；对外诊断使用固定错误码。 */
+export const runtimeCleanupErrors = {
+  schedule: "EXTENSION_CLEANUP_TASK_PENDING",
+  worker: "EXTENSION_CLEANUP_PROCESS_PENDING",
+  storage: "EXTENSION_CLEANUP_WRITE_PENDING",
+  database: "EXTENSION_CLEANUP_RECORD_FAILED",
+} as const;
+/** 仅记录未收尾的运行资源；卸载时的 ZIP 清理使用独立状态。时间为 Unix 毫秒。 */
+export type RuntimeCleanup = {
+  retries: number;
+  failure?: keyof typeof runtimeCleanupErrors;
+  failedAt?: number;
+  nextRetryAt?: number;
+};
 export type Installation = {
   id: string;
   key: string;
@@ -63,6 +76,7 @@ export type Installation = {
   canConfigure?: boolean;
   uninstalled: boolean;
   cleanupPending: boolean;
+  runtimeCleanup?: RuntimeCleanup;
   failure: LoadFailureRecord | null;
   /** 仅包含生效版本的进程状态，纯前端或未激活的安装不返回。 */
   worker?: "running" | "recovering" | "tripped";

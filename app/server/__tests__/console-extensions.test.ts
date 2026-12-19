@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { createConsoleExtensions, modelInstallations } from "@mothership/console-extensions";
+import { sql } from "drizzle-orm";
+import { createConsoleExtensions, modelInstallations, restoreExtensionFiles } from "@mothership/console-extensions";
 import { createModelsModule } from "@mothership/models";
 import { gatewayModel } from "../../../packages/models/db/schema";
-import { artifact, installation } from "../../../packages/console-extensions/db/schema";
+import { artifact, extensionFile, installation } from "../../../packages/console-extensions/db/schema";
 import { pack, unpack, z, defineExtension } from "@mothership/console-sdk";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import type { Permissions } from "@mothership/authorization";
@@ -94,9 +95,10 @@ async function packageHost() {
       );
       const text = await response.text();
       const json = response.headers.get("content-type")?.includes("json") ? JSON.parse(text) : {};
+      if (json.error) expect(json.requestId).toBe(response.headers.get("X-Request-Id"));
       return { text, status: response.status, data: json.data, error: json.error };
     };
-    return { ...ext, call };
+    return { ...ext, call, handle: app.handle };
   }
   // 初始化未成功时，调用方还没有拿到可释放的夹具。
   let host = await boot().catch(async error => {
@@ -114,7 +116,7 @@ async function packageHost() {
     return host.call(base + "/packages", "POST", form);
   }
   const catalog = () => host.call(base + "/catalog");
-  return { db: isolated.db, objects, permissions, session, team, identity, boot, upload, catalog,
+  return { db: isolated.db, objects, objectStore, permissions, session, team, identity, boot, upload, catalog,
     get host() { return host; }, set host(next) { host = next; },
     async [Symbol.asyncDispose]() {
       try { await host.close(); } finally { await disposeDatabase(); }
@@ -176,12 +178,13 @@ test.skipIf(!url)("Worker 只接受宿主身份，不接收环境密钥或未声
   const select = (revision: number, digest: string | null) => fixture.host.call(`${base}/worker-test/selection`, "PUT", { revision, digest });
   expect((await select(active.revision, null)).status).toBe(200);
   const until = performance.now() + 3000;
-  while ((await status())[1].worker === "recovering" && performance.now() < until) await Bun.sleep(50);
-  expect((await status())[1].worker).toBe("tripped");
+  while ((await status())[1].runtimeCleanup && performance.now() < until) await Bun.sleep(10);
+  expect((await status())[1].worker).toBeUndefined();
   expect(await retry()).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
   expect((await select(active.revision + 1, active.running)).status).toBe(200);
-  expect((await retry()).status).toBe(200);
-  expect((await identity()).data.pid).not.toBe(result.data.pid);
+  expect((await status())[1].generation).toBeNull();
+  expect(await retry()).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
+  expect(await identity()).toMatchObject({ status: 403, error: { code: "EXTENSION_DISABLED" } });
   expect((await fixture.catalog()).data.some((v: CatalogItem) => v.id === webOnly.id)).toBe(true);
   await fixture.host.close();
   fixture.host = await fixture.boot(true);
@@ -192,6 +195,309 @@ test.skipIf(!url)("Worker 只接受宿主身份，不接收环境密钥或未声
   expect(await retry()).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
   expect((await identity()).status).toBe(409);
 }, 15000);
+
+for (const browserOnly of [false, true]) {
+  test.skipIf(!url)(`旧 Worker 持锁重启时先隔离安装，不能停用后卸载或切换${browserOnly ? "纯页面" : "服务端"}版本`, async () => {
+    await using f = await packageHost();
+    const original = await example("langfuse");
+    const { id } = (await f.upload(original)).data;
+    await f.host.close();
+    f.host = await f.boot();
+    const previous = f.host;
+    const status = async () => (await f.host.call(base)).data.items[0];
+    const active = await status();
+    expect(active.worker).toBe("running");
+    if (browserOnly) {
+      const replacement = pack({ key: active.key, name: "页面", version: "2.0.0", host: "^2",
+        contributes: { pages: [{ key: "home", title: "页面", access: "authenticated" }] } }, undefined, "export function register(){}");
+      expect((await f.upload(replacement, 1)).status).toBe(200);
+    }
+    const revision = browserOnly ? 2 : 1;
+    const desired = (await status()).desired;
+    const select = (digest: string | null) => f.host.call(`${base}/${active.key}/selection`, "PUT", { revision, digest });
+    const retry = () => f.host.call(`${base}/${id}/cleanup-retries`, "POST", { revision });
+    f.permissions["extension.restart"] = f.permissions["extension.uninstall"] = "all";
+    try {
+      // 保留真实的旧进程，模拟新宿主无法取得其内存句柄的场景。
+      f.host = await f.boot();
+      expect((await f.catalog()).data).toEqual([]);
+      expect(await status()).toMatchObject({ generation: null, running: null, desired, runtimeCleanup: { failure: "worker" } });
+      const blocked = { status: 409, error: { code: "EXTENSION_RUNTIME_CLEANUP_PENDING" } };
+      expect(await select(null)).toMatchObject(blocked);
+      expect(await select(active.running)).toMatchObject(blocked);
+      expect(await f.host.call(`${base}/${id}/uninstall`, "POST", { revision })).toMatchObject(blocked);
+      expect(f.objects.has(`console-extensions/${active.running}.zip`)).toBe(true);
+      await f.host.close();
+      f.host = await f.boot();
+      expect((await retry()).data).toMatchObject({ pending: true, code: "EXTENSION_CLEANUP_PROCESS_PENDING" });
+    } finally { await previous.close(); }
+    expect((await retry()).data.pending).toBe(false);
+    await f.host.close();
+    f.host = await f.boot();
+    expect((await status()).running).toBe(desired);
+    expect((await status()).generation).not.toBe(active.generation);
+    expect((await f.catalog()).data[0].id).toBe(id);
+  });
+}
+
+test.skipIf(!url)("停用已落库但宿主尚未对账时，保留页面、品牌和静态入口，拒绝服务端调用和资源", async () => {
+  await using f = await packageHost();
+  await f.upload(await example("langfuse"));
+  await f.upload(await example("enterprise"));
+  await f.host.close();
+  f.host = await f.boot();
+  const [item] = (await f.catalog()).data as CatalogItem[];
+  const prefix = `/api/v1/extensions/${item.id}`;
+  const headers = { "X-Mothership-Generation": item.generation };
+  const read = () => f.host.call(prefix + "/operations/status", "GET", undefined, headers);
+  const asset = () => f.host.call(prefix + "/assets/" + item.digest);
+  expect((await read()).status).toBe(200);
+  expect(await f.host.registry()).not.toHaveLength(0);
+  // 直接写入停用事务的持久化结果，保留内存里的旧作用域，稳定复现对账断线窗口。
+  await f.db.update(installation).set({ desired: null, generation: null, revision: 2, runtimeCleanup: { retries: 0 } });
+  expect((await f.catalog()).data[0].id).toBe(item.id);
+  expect((await f.host.call(base + "/appearance")).data.name).toBe("青屿协作");
+  expect((await asset()).status).toBe(200);
+  expect(await read()).toMatchObject({ status: 403, error: { code: "EXTENSION_DISABLED" } });
+  expect(await f.host.registry()).toEqual([]);
+  delete f.permissions["extension.read"];
+  expect((await asset()).status).toBe(403);
+  expect((await f.catalog()).data).toEqual([]);
+});
+
+test.skipIf(!url)("停用回滚保留流与进程，提交后丢失回执仍关闭流、释放进程并允许重启", async () => {
+  await using f = await packageHost();
+  const bytes = pack({ key: "watch", name: "观察", version: "1.0.0", host: "^2", contributes: { operations: [
+    { key: "watch", method: "POST", stream: true, access: "authenticated", output: z.strictObject({ pid: z.number() }) },
+  ] } }, `export function activate(){return {handlers:{async *watch({signal}){
+    yield {pid:process.pid};
+    if (!signal.aborted) await new Promise(resolve=>signal.addEventListener('abort',resolve));
+  }}}}`);
+  const { id } = (await f.upload(bytes)).data;
+  await f.host.close();
+  // 进程握手成功后，发布事务失败也必须释放锁，否则下一次启动不能加载该安装。
+  await f.db.execute(sql`alter table console_extension add constraint hold_publish check (generation is null)`);
+  await expect(f.boot()).rejects.toThrow();
+  await f.db.execute(sql`alter table console_extension drop constraint hold_publish`);
+  f.host = await f.boot();
+  const status = async () => (await f.host.call(base)).data.items[0];
+  const initial = await status();
+  expect(initial.worker).toBe("running");
+  const stream = async () => {
+    const response = await f.host.handle(new Request(`${origin}/api/v1/extensions/${id}/operations/watch/stream`, {
+      method: "POST", headers: { origin, "Content-Type": "application/json", "X-Mothership-Generation": initial.generation }, body: "{}",
+    }));
+    const reader = response.body!.getReader();
+    const first = new TextDecoder().decode((await reader.read()).value);
+    expect(first).toContain("event: chunk");
+    return { reader, first };
+  };
+  const disable = () => f.host.call(`${base}/watch/selection`, "PUT", { revision: 1, digest: null });
+  const a = await stream();
+  await f.db.execute(sql`alter table console_extension add constraint hold_disable check (desired is not null)`);
+  expect((await disable()).status).toBeGreaterThanOrEqual(500);
+  expect(await status()).toMatchObject({ generation: initial.generation, worker: "running" });
+  const b = await stream();
+  expect(b.first).toBe(a.first);
+  await b.reader.cancel();
+  await f.db.execute(sql`alter table console_extension drop constraint hold_disable`);
+  const transaction = f.db.transaction.bind(f.db);
+  // 只丢掉一次 COMMIT 的响应，不拦截后续对账与清理。
+  f.db.transaction = async (...args) => {
+    f.db.transaction = transaction;
+    await transaction(...args);
+    throw Error("lost acknowledgement");
+  };
+  expect(await disable()).toMatchObject({ status: 200, data: { revision: 2 } });
+  expect(new TextDecoder().decode((await a.reader.read()).value)).toContain("event: error");
+  expect((await a.reader.read()).done).toBe(true);
+  const deadline = performance.now() + 2000;
+  while ((await status()).runtimeCleanup && performance.now() < deadline) await Bun.sleep(10);
+  expect((await status()).runtimeCleanup).toBeUndefined();
+  expect((await f.host.call(`${base}/watch/selection`, "PUT", { revision: 2, digest: initial.running })).status).toBe(200);
+  await f.host.close();
+  f.host = await f.boot();
+  expect((await status()).worker).toBe("running");
+  expect((await status()).generation).not.toBe(initial.generation);
+});
+
+test.skipIf(!url)("控制层离线降级保留新增、覆盖和删除，失败保留索引且可重试，不触碰存量文件", async () => {
+  await using f = await packageHost();
+  await f.host.close();
+  const { db, objects, objectStore } = f;
+  const [owner] = await db.insert(installation).values({ key: "recover" }).returning();
+  const installationId = owner.id;
+  const root = `console-extension-data/${installationId}/`;
+  const named = `console-extension-spaces/${installationId}/docs/new`;
+  const create = crypto.randomUUID(), replace = crypto.randomUUID();
+  const blob = (id: string) => `console-extension-blobs/${installationId}/${id}`;
+  objects.set(root + "original", Buffer.from("untouched"));
+  objects.set(root + "changed", Buffer.from("old"));
+  objects.set(root + "deleted", Buffer.from("removed"));
+  objects.set(blob(create), Buffer.from([0, 255]));
+  objects.set(blob(replace), Buffer.from("new"));
+  await db.insert(extensionFile).values([
+    { installationId, path: named, objectId: create },
+    { installationId, path: root + "changed", objectId: replace },
+    { installationId, path: root + "deleted", objectId: null },
+  ]);
+  const restore = () => restoreExtensionFiles(db, objectStore);
+  const put = objectStore.put;
+  objectStore.put = (key, bytes, options) => put(key, key === named ? Buffer.from([0, 1]) : bytes, options);
+  await expect(restore()).rejects.toThrow("Legacy copy mismatch");
+  expect(await db.select().from(extensionFile)).toHaveLength(3);
+  objectStore.put = put;
+  expect(await restore()).toBe(3);
+  expect(objects.get(named)).toEqual(Buffer.from([0, 255]));
+  expect(objects.get(root + "original")).toEqual(Buffer.from("untouched"));
+  expect(objects.get(root + "changed")).toEqual(Buffer.from("new"));
+  expect(objects.has(root + "deleted")).toBe(false);
+  expect(objects.get(blob(replace))).toEqual(Buffer.from("new"));
+  objects.set(root + "changed", Buffer.from("after rollback"));
+  expect(await restore()).toBe(0);
+  expect(await db.select().from(extensionFile)).toEqual([]);
+  expect(objects.get(root + "changed")).toEqual(Buffer.from("after rollback"));
+  const foreign = `console-extension-data/${crypto.randomUUID()}/protected`;
+  objects.set(foreign, Buffer.from("unrelated"));
+  await db.insert(extensionFile).values({ installationId, path: foreign, objectId: null });
+  await expect(restore()).rejects.toMatchObject({ code: "EXTENSION_FILE_PATH_INVALID" });
+  expect(objects.get(foreign)).toEqual(Buffer.from("unrelated"));
+});
+
+async function fileOperations(f: Awaited<ReturnType<typeof packageHost>>) {
+  const bytes = pack({ key: "late", name: "文件", version: "1.0.0", host: "^2",
+    capabilities: { storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } } },
+    contributes: { operations: [{ key: "file", method: "POST", storage: "default", input: z.strictObject({ action: z.string() }),
+      output: z.strictObject({ value: z.string(), exists: z.boolean(), paths: z.string() }) }] } },
+    `export function activate(){return {handlers:{async file({storage,input:{action}}){
+      if(action==='delete') await storage.delete('x');
+      else if(action!=='read') await storage.write('x',action);
+      return {value:await storage.read('x')??'missing',exists:await storage.exists('x'),paths:(await storage.list()).join(',')};
+    }}}}`);
+  const { id } = (await f.upload(bytes)).data;
+  const legacy = `console-extension-data/${id}/x`;
+  f.objects.set(legacy, Buffer.from("legacy"));
+  const status = async () => (await f.host.call(base)).data.items[0];
+  const file = async (action: string) => f.host.call(`/api/v1/extensions/${id}/operations/file`, "POST", { action },
+    { "X-Mothership-Generation": (await status()).generation });
+  await f.host.close();
+  f.host = await f.boot();
+  expect((await file("read")).data).toEqual({ value: "legacy", exists: true, paths: "x" });
+  return { file, status };
+}
+
+test.skipIf(!url)("并发覆盖旧路径与索引对象时 GET、HEAD 跟随新指针，真实删除仍返回缺失", async () => {
+  await using f = await packageHost();
+  const { file } = await fileOperations(f);
+  const store = f.objectStore;
+  const { read, head } = store;
+  // 两个读请求分别停在 GET 和 HEAD，等另一请求发布并删除旧对象后再继续。
+  for (const action of ["first", "second", "delete"]) {
+    const getSent = Promise.withResolvers<void>(), headSent = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    store.read = async name => {
+      store.read = read;
+      getSent.resolve();
+      await release.promise;
+      return read(name);
+    };
+    const reading = file("read");
+    await getSent.promise;
+    store.head = async name => {
+      store.head = head;
+      headSent.resolve();
+      await release.promise;
+      return head(name);
+    };
+    const checking = file("read");
+    await headSent.promise;
+    try { expect((await file(action)).status).toBe(200); }
+    finally { release.resolve(); }
+    expect((await reading).data.value).toBe(action === "delete" ? "missing" : action);
+    expect((await checking).data.exists).toBe(action !== "delete");
+  }
+});
+
+test.skipIf(!url)("旧代次 PUT 取消后才落盘、DELETE 延迟到新代次完成，均不能改写已发布文件", async () => {
+  await using f = await packageHost();
+  const { file, status } = await fileOperations(f);
+  const store = f.objectStore, put = store.put, remove = store.delete;
+  let delayedDelete!: () => Promise<void>, delayedPut!: () => Promise<void>;
+  store.delete = async key => {
+    delayedDelete = () => remove(key);
+    throw Error("lost delete response");
+  };
+  expect((await file("delete")).data).toEqual({ value: "missing", exists: false, paths: "" });
+  store.delete = remove;
+  const sent = Promise.withResolvers<void>();
+  store.put = async (key, body, options) => {
+    delayedPut = async () => { await put(key, body, options); };
+    sent.resolve();
+    await new Promise(resolve => options.signal!.addEventListener("abort", resolve, { once: true }));
+    throw Error("lost put response");
+  };
+  const pending = file("old");
+  await sent.promise;
+  const initial = await status();
+  const select = (revision: number, digest: string | null) => f.host.call(`${base}/late/selection`, "PUT", { revision, digest });
+  expect((await select(1, null)).status).toBe(200);
+  expect((await pending).status).not.toBe(200);
+  store.put = put;
+  await f.host.close();
+  f.host = await f.boot();
+  expect((await select(2, initial.running)).status).toBe(200);
+  await f.host.close();
+  f.host = await f.boot();
+  expect((await file("new")).data.value).toBe("new");
+  await delayedDelete();
+  await delayedPut();
+  expect((await file("read")).data).toEqual({ value: "new", exists: true, paths: "x" });
+  expect((await file("delete")).data).toEqual({ value: "missing", exists: false, paths: "" });
+});
+
+test.skipIf(!url)("停用与清理分开提交，重启保留失败并阻止重选；只接受当前修订的授权重试", async () => {
+  await using fixture = await packageHost();
+  const bytes = await example("langfuse");
+  const { id } = (await fixture.upload(bytes)).data;
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  const status = async () => (await fixture.host.call(base)).data.items[0];
+  const original = await status();
+  const select = (revision: number, digest: string | null) => fixture.host.call(`${base}/${original.key}/selection`, "PUT", { revision, digest });
+  const retry = (revision: number) => fixture.host.call(`${base}/${id}/cleanup-retries`, "POST", { revision });
+  // 只阻止最后一笔清理回执，模拟停用成功但清理结果暂时无法落库。
+  await fixture.db.execute(sql`alter table console_extension add constraint hold_cleanup
+    check (desired is not null or runtime_cleanup is not null)`);
+  const disabled = await Promise.all([select(1, null), select(1, null)]);
+  expect(disabled.map(r => r.data.revision)).toEqual([2, 2]);
+  const deadline = performance.now() + 2000;
+  while (!(await status()).runtimeCleanup?.failure && performance.now() < deadline) await Bun.sleep(10);
+  expect(await status()).toMatchObject({ desired: null, generation: null, runtimeCleanup: { failure: "database", retries: 0 } });
+  const blocked = { status: 409, error: { code: "EXTENSION_RUNTIME_CLEANUP_PENDING" } };
+  expect(await select(2, original.running)).toMatchObject(blocked);
+  expect(await fixture.upload(bytes, 2, false)).toMatchObject(blocked);
+  expect(await retry(2)).toMatchObject({ status: 403, error: { code: "PERMISSION_DENIED" } });
+  fixture.permissions["extension.restart"] = "all";
+  expect(await retry(2)).toMatchObject({ status: 200, data: {
+    id, revision: 2, pending: true, code: "EXTENSION_CLEANUP_RECORD_FAILED",
+  } });
+  await fixture.host.close();
+  await fixture.db.execute(sql`alter table console_extension drop constraint hold_cleanup`);
+  fixture.host = await fixture.boot();
+  expect(await status()).toMatchObject({ running: null, runtimeCleanup: { failure: "database" } });
+  fixture.permissions["extension.uninstall"] = "all";
+  expect(await fixture.host.call(`${base}/${id}/uninstall`, "POST", { revision: 2 })).toMatchObject(blocked);
+  expect(await retry(-1)).toMatchObject({ status: 422, error: { code: "EXTENSION_CLEANUP_RETRY_INVALID" } });
+  expect(await retry(1)).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
+  expect((await retry(2)).data).toEqual({ id, revision: 2, pending: false });
+  expect((await status()).runtimeCleanup).toBeUndefined();
+  expect((await select(2, original.running)).status).toBe(200);
+  expect(await retry(2)).toMatchObject({ status: 409, error: { code: "EXTENSION_STATE_CHANGED" } });
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  expect((await status()).worker).toBe("running");
+  expect((await status()).generation).not.toBe(original.generation);
+});
 
 test.skipIf(!url)("历史格式 2 不能选用同步服务端包，也不视为有效模型扩展", async () => {
   await using fixture = await packageHost();
@@ -447,10 +753,9 @@ test.skipIf(!url)(
     const broken = 'export function activate() { throw Error("opaque") }';
     expect((await upload(await example("langfuse", "1.0.0", broken), 1)).status).toBe(409);
     expect((await upload(await example("langfuse", "1.1.0", broken), 1)).status).toBe(200);
-    const other = await boot();
-    expect((await read(item.generation)).status).toBe(404);
     await fixture.host.close();
-    fixture.host = other;
+    fixture.host = await boot();
+    expect((await read(item.generation)).status).toBe(404);
     expect((await catalog()).data).toEqual([]);
     const failed = (await fixture.host.call(base)).data.items.find((i: { id: string }) => i.id === item.id);
     expect(failed.failure).toEqual({ code: "EXTENSION_ACTIVATION_FAILED" });
@@ -1033,7 +1338,9 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const staleGrant = () => grant(other.grantRevision, [id], [], cookie, opened, other.id);
   await daily();
   expect(calls[4]).toMatchObject({ user, messages: [{ role: "user", content: "每日摘要" }] });
-  const summary = await deps.objectStore.read(`console-extension-data/${id}/summary`);
+  const [file] = await db.select().from(extensionFile).where(sql`${extensionFile.installationId} = ${id}`);
+  expect(file.path).toBe(`console-extension-data/${id}/summary`);
+  const summary = await deps.objectStore.read(`console-extension-blobs/${id}/${file.objectId}`);
   expect(await new Response(summary.body).text()).toBe("已回答");
   const disabled = await request(app, base + "/chat-test/selection", { cookie, method: "PUT", body: { digest: null, revision: 1 } });
   expect(disabled.status).toBe(200);

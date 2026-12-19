@@ -2,7 +2,7 @@ import { can } from "@mothership/authorization";
 import { contractVersion } from "@mothership/console-sdk";
 import type { Actor } from "@mothership/identity";
 import { z } from "zod";
-import type { Summary } from "../../contracts";
+import type { RuntimeCleanup, Summary } from "../../contracts";
 import type { installations } from "../repositories/installations";
 import { ExtensionError, type Dependencies } from "../types";
 
@@ -11,7 +11,8 @@ const conflict = () => new ExtensionError(409, "控制台或扩展状态已变�
 const unknownImpact = { resources: null, versions: null, references: null, grants: null };
 
 /** One gate per host. Other deployment topologies never receive a process-exit callback. */
-export function management(deps: Dependencies, repo: ReturnType<typeof installations>, health: (id: string) => Summary["items"][number]["worker"]) {
+export function management(deps: Dependencies, repo: ReturnType<typeof installations>,
+  health: (id: string) => Summary["items"][number]["worker"], cleanup: (id: string) => RuntimeCleanup | undefined) {
   const bootId = crypto.randomUUID();
   let pending = false,
     writers = 0;
@@ -29,6 +30,7 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
     // Keep the recovery UI available if a dependent module cannot supply impact information.
     for (const item of items) {
       if (item.running) item.worker = health(item.id);
+      if (item.runtimeCleanup) item.runtimeCleanup = cleanup(item.id) ?? item.runtimeCleanup;
       item.canConfigure = !!item.generation && !!item.desired && can(actor, "extension.read") && can(actor, "extension.configure");
       if (deps.impact && item.history.some((h) => h.manifest.resources.length)) {
         const impact = await deps.impact(actor, item.id).catch(() => unknownImpact);
@@ -38,7 +40,7 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
       }
     }
     const state = items.map(
-      ({ id, revision, configRevision, desired, running, uninstalled, cleanupPending, bindings, impact }) => [
+      ({ id, revision, configRevision, desired, running, uninstalled, cleanupPending, runtimeCleanup, bindings, impact }) => [
         id,
         revision,
         configRevision,
@@ -46,6 +48,7 @@ export function management(deps: Dependencies, repo: ReturnType<typeof installat
         running,
         uninstalled,
         cleanupPending,
+        runtimeCleanup,
         bindings,
         impact?.resources,
         impact?.references,

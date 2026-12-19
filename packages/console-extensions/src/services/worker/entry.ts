@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Activate, Contribution, Invocation } from "@mothership/console-sdk/server";
 import type { Boot, Command, Event } from "./protocol";
+import { lockWorker } from "./lock";
 
 // 本文件仅作 Bun 子进程入口；不导入宿主、数据库或部署配置。
 const send = (event: Event) => process.send!(event);
@@ -21,6 +22,7 @@ class RemoteError extends Error {
 /** 每次操作单独关联回调。消费者请求下一段之前，不继续拉取模型或执行生成器。 */
 class Execution {
   readonly controller = new AbortController();
+  readonly done = Promise.withResolvers<void>();
   private seq = 0;
   readonly pending = new Map<number, ReturnType<typeof Promise.withResolvers<unknown>>>();
   resume?: () => void;
@@ -100,6 +102,7 @@ class Execution {
     } finally {
       active.delete(id);
       this.stop();
+      this.done.resolve();
     }
   }
 }
@@ -107,6 +110,7 @@ class Execution {
 async function boot(message: Boot) {
   try {
     installationId = message.installationId;
+    lockWorker(installationId);
     const mod: { activate: Activate } = await import("data:text/javascript;base64," + Buffer.from(message.source).toString("base64"));
     api = await mod.activate({ installationId });
     if (!api || typeof api !== "object") throw new Error();
@@ -120,7 +124,12 @@ async function boot(message: Boot) {
 }
 
 async function shutdown() {
-  for (const execution of active.values()) execution.stop();
+  const pending = Array.from(active.values(), execution => {
+    execution.stop();
+    return execution.done.promise;
+  });
+  // 处理器的 finally 与 dispose 共用宿主给出的退出期限，不额外延长 5 秒。
+  await Promise.all(pending);
   try { await api?.dispose?.(); } catch { send({ type: "cleanupFailed" }); }
   process.exit(0);
 }

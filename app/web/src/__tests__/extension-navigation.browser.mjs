@@ -55,6 +55,7 @@ const note = "a".repeat(8180);
 let restarts = 0, unavailableUntil = 0, interruptedReads = 0;
 let restartMode = "automatic", recoveryReads = 0;
 let worker = "running";
+let runtimeCleanup, stopped = false, cleanupAttempts = 0;
 let retries = 0;
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
   const path = new URL(request.url).pathname;
@@ -93,11 +94,18 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
     worker = "running";
     return success({ id: item.id, generation });
   }
+  if (path === "/api/console-extensions/install/cleanup-retries" && request.method === "POST") {
+    assert.equal((await request.json()).revision, 1);
+    if (++cleanupAttempts === 1) return failure(409, "EXTENSION_STATE_CHANGED", "Cleanup state changed. Refresh and retry.");
+    runtimeCleanup = undefined;
+    return success({ id: item.id, revision: 1, pending: false });
+  }
   if (path === "/api/console-extensions") {
     const health = recoveryReads > 0 ? "recovering" : worker;
     if (recoveryReads > 0) recoveryReads--;
     return success({
-      items: [{ id: item.id, key: item.key, generation: item.generation, worker: health, desired: item.digest, running: item.digest,
+      items: [{ id: item.id, key: item.key, generation: stopped ? null : item.generation, runtimeCleanup,
+        worker: stopped ? undefined : health, desired: stopped ? null : item.digest, running: item.digest,
         revision: 1, configRevision: 0, failure: null, uninstalled: false, cleanupPending: false, bindings: 0,
         history: [{ manifest: navigation, digest: item.digest, available: true }] }],
       builtins: [], storage: true, safe: false, contractVersion: "2.0.0",
@@ -345,6 +353,35 @@ try {
   await browser("find", "text", "已操作，检查状态", "click", "--exact");
   await waitText("正在等待控制台恢复");
   await waitText("控制台已恢复，已核对全部扩展的运行状态。");
+  assert.equal(restarts, 2);
+  stopped = true;
+  runtimeCleanup = { retries: 3, failure: "schedule", failedAt: Date.now() };
+  delete actor.permissions["extension.restart"];
+  await browser("reload");
+  await waitText("运行资源清理失败");
+  assert(!await evaluate("document.body.innerText.includes('重试清理')"));
+  await browser("find", "text", "查看诊断", "click", "--exact");
+  await waitText("定时任务尚未确认退出");
+  for (const [language, text] of [["en-US", "Task termination is unconfirmed"], ["zh-CN", "定时任务尚未确认退出"]]) {
+    await browser("eval", `localStorage.setItem("mothership:language", "${language}");
+      window.dispatchEvent(new StorageEvent("storage", { key: "mothership:language", newValue: "${language}" }))`);
+    await waitText(text);
+    assert.equal(cleanupAttempts, 0);
+  }
+  await fits();
+  await browser("press", "Escape");
+  await wait("!document.querySelector('.ant-drawer-mask')");
+  actor.permissions["extension.restart"] = "all";
+  await viewport(390);
+  await browser("reload");
+  await waitText("重试清理");
+  await fits();
+  await browser("find", "text", "重试清理", "click", "--exact");
+  await waitText("扩展状态已变化，请刷新后重试");
+  await fits();
+  await browser("find", "text", "重试清理", "click", "--exact");
+  await waitText("后台已停用，入口待重启移除");
+  assert.equal(cleanupAttempts, 2);
   assert.equal(restarts, 2);
   actor.permissions = {};
   catalog = [shortcuts];

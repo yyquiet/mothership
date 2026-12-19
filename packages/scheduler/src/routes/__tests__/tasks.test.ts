@@ -6,6 +6,8 @@ test("调度路由区分鉴权、计划校验、旧修订、手动冲突和迟�
   const origin = "http://localhost";
   const id = crypto.randomUUID();
   const held = Promise.withResolvers<void>();
+  const updating = Promise.withResolvers<void>(), commit = Promise.withResolvers<void>();
+  let retire!: () => Promise<void>;
   const service = registry({
     async recover() {}, async clean() {}, async insert() {}, async finish() {},
     async register(_, ownerId) {
@@ -15,12 +17,17 @@ test("调度路由区分鉴权、计划校验、旧修订、手动冲突和迟�
     },
     async today() { return { success: 0, failed: 0 }; },
     async latest() { return []; },
-    async update() { throw Error("unexpected update"); },
+    async update(id, revision, changes, actor) {
+      updating.resolve();
+      await commit.promise;
+      return { id, source: "extension" as const, ownerId: "demo", key: "daily", revision: revision + 1,
+        ...changes, reinstall: null, updatedAt: new Date(), updatedBy: actor };
+    },
     async history() { throw Error("unexpected query"); },
   });
   const provider = { source: "extension" as const, ownerId: "demo", owner: "Demo", version: "1",
     tasks: [{ title: "Daily", key: "daily", cron: "0 2 * * *", execute: () => held.promise }] };
-  await service.start([provider, { ...provider, ownerId: "broken", owner: "Broken" }]);
+  await service.start([{ ...provider, onRegistered: release => { retire = release; } }, { ...provider, ownerId: "broken", owner: "Broken" }]);
   const permissions = { "scheduler.read": "all", "scheduler.manage": "all", "scheduler.run": "all" } as const;
   const identity = { actor: async () => ({ userId: "admin", permissions }) };
   const app = taskRoutes({ identity, origin, enabled: true }, service);
@@ -45,6 +52,17 @@ test("调度路由区分鉴权、计划校验、旧修订、手动冲突和迟�
     expect((await call("/run", { revision: 1 })).status).toBe(200);
     expect(await call("/run", { revision: 1 })).toMatchObject({ status: 409, code: "SCHEDULER_TASK_BUSY" });
     expect(await call("/stop", { runId: crypto.randomUUID() })).toMatchObject({ status: 409, code: "SCHEDULER_RUN_ENDED" });
+    // 撤销期间已进入数据库的保存应返回新修订，但该修订不能再用于操作被撤销的任务。
+    const plan = { revision: 1, cron: null, enabled: false, timeoutSeconds: 90 };
+    const saving = call("", plan);
+    await updating.promise;
+    held.resolve();
+    const retired = retire();
+    commit.resolve();
+    expect(await saving).toMatchObject({ status: 200, revision: 2 });
+    await retired;
+    expect((await service.overview()).tasks).toEqual([]);
+    expect(await call("", { ...plan, revision: 2 })).toMatchObject({ status: 409, code: "SCHEDULER_TASK_CHANGED" });
   } finally {
     held.resolve();
     await service.close();

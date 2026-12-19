@@ -45,6 +45,7 @@ test("两个安装拥有独立进程，死循环和退出不阻塞其他安装�
     await Promise.all([bad.start(), good.start()]);
     const read = () => good.channel.request(call("read"), signal());
     const a = await read() as { pid: number };
+    const old = bad.channel;
     const b = await bad.channel.request(call("read"), signal()) as { pid: number };
     expect(a.pid).not.toBe(process.pid);
     expect(b.pid).not.toBe(a.pid);
@@ -55,6 +56,9 @@ test("两个安装拥有独立进程，死循环和退出不阻塞其他安装�
     expect(await interrupted).toMatchObject({ code: "EXTENSION_WORKER_UNAVAILABLE" });
     for (let n = 0; n < 3; n++) {
       await running(bad);
+      expect(old.signal.aborted).toBe(true);
+      expect(bad.channel.workerId).not.toBe(old.workerId);
+      await expect(old.request(call("read"), signal())).rejects.toMatchObject({ status: 503 });
       expect(await bad.channel.request(call("read"), signal())).toMatchObject({ count: 1 });
       await expect(bad.channel.request(call("exit"), signal())).rejects.toMatchObject({ status: 503 });
     }

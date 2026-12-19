@@ -218,7 +218,9 @@ test.skipIf(!url)(
     expect(await run()).toBe("report");
     expect((await select(2, null)).status).toBe(200);
     await expect(run()).rejects.toThrow("扩展已停用");
-    expect((await plans())[0].id).toBe(job.id);
+    expect(await plans()).toEqual([]);
+    expect(await host.registry()).toEqual([]);
+    expect((await call(taskPath + "/run", "POST", { revision: upgraded.revision })).status).toBe(409);
     expect((await uninstall(3)).status).toBe(409);
     await restart(true);
     expect((await uninstall(3)).status).toBe(409);

@@ -4,7 +4,7 @@ import { Alert, Button, Modal, Space, Spin, Typography } from "antd";
 import { useQueryClient } from "@tanstack/react-query";
 import { FailureText, ReloadOutlined, type BrowserApi } from "@mothership/ui";
 import type { Summary } from "../contracts";
-import { compareRestart, path, restartTicket, version } from "./management";
+import { compareRestart, needsRestart, path, restartTicket, version } from "./management";
 
 type Ticket = ReturnType<typeof restartTicket>;
 function remember(storageKey: string, ticket?: Ticket) {
@@ -137,12 +137,12 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
     }
   }
   const manual = confirm?.restart.mode === "manual";
-  const changes = confirm?.items.filter((i) => i.running !== i.desired) ?? [];
+  const changes = confirm?.items.filter(needsRestart) ?? [];
   return {
     pending,
     button: mode && mode !== "denied" && (
       <Button
-        type={data?.items.some((i) => i.running !== i.desired) ? "primary" : "default"}
+        type={data?.items.some(needsRestart) ? "primary" : "default"}
         disabled={pending || checking}
         icon={<ReloadOutlined />}
         onClick={() => {
@@ -206,7 +206,7 @@ export function useRestart(api: BrowserApi, userId: string, data?: Summary) {
           <strong>{t("extensions.changeSummary", { count: changes.length })}</strong>
           {changes.map((i) => (
             <Typography.Paragraph key={i.id}>
-              {i.key}　{version(i, i.running)} → {version(i, i.desired)}
+              {i.key}　{version(i, i.generation === null && i.desired ? null : i.running)} → {version(i, i.desired)}
               <br />
               {t("extensions.linkedTo")} {i.bindings} {t("extensions.knowledgeBases")}
               {i.impact && t("extensions.resourcesReferences", { value: i.impact.resources ?? t("extensions.unknownNumber"), value2: i.impact.references ?? t("extensions.unknownNumber") })}

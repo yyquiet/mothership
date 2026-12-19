@@ -92,18 +92,22 @@ test.skipIf(!url)("fresh installs omit the retired organization publication tabl
   }
 });
 
-test.skipIf(!url)("upgrading from 0007_scheduler through 0008 and 0009 creates scoped config and replaces legacy text columns", async () => {
+test.skipIf(!url)("从 0007 逐步升级，新增运行清理状态时保留 0009 的结构化失败和调度原因", async () => {
   const admin = openDatabase(url!);
   const previous = await mkdtemp(join(tmpdir(), "mothership-from-0007-"));
   try {
     const journal = await Bun.file(join(migrationsFolder, "meta/_journal.json")).json();
-    journal.entries = journal.entries.filter((entry: { idx: number }) => entry.idx <= 7);
     await mkdir(join(previous, "meta"));
-    await writeFile(join(previous, "meta/_journal.json"), JSON.stringify(journal));
-    for (const { tag } of journal.entries) await copyFile(join(migrationsFolder, tag + ".sql"), join(previous, tag + ".sql"));
+    async function through(index: number) {
+      const entries = journal.entries.filter((entry: { idx: number }) => entry.idx <= index);
+      await writeFile(join(previous, "meta/_journal.json"), JSON.stringify({ ...journal, entries }));
+      for (const { tag } of entries) await copyFile(join(migrationsFolder, tag + ".sql"), join(previous, tag + ".sql"));
+    }
+    await through(7);
     await using database = await temporaryDatabase(url!, admin.client, previous);
     const { db } = database;
-    await migrate(db, { migrationsFolder });
+    await through(9);
+    await migrate(db, { migrationsFolder: previous });
     expect((await db.execute(sql`select count(*)::int as count from pg_constraint
       where conrelid = 'console_extension_config'::regclass and contype in ('p','u','f')`))[0]?.count).toBe(3);
     await db.execute(sql`insert into console_extension (key, failure)
@@ -114,11 +118,12 @@ test.skipIf(!url)("upgrading from 0007_scheduler through 0008 and 0009 creates s
       insert into scheduler_run (id, task_id, owner, title, version, trigger, status, reason_code, scheduled_at)
       select gen_random_uuid(), id, 'test', 'Daily', '1', 'manual', 'failed', 'SCHEDULER_FAILED', now() from task`);
     await migrate(db, { migrationsFolder });
-    const snapshot = (await db.execute(sql`select failure, reason_code
+    const snapshot = (await db.execute(sql`select failure, runtime_cleanup, reason_code
       from console_extension cross join scheduler_run where console_extension.key = 'demo'`))[0];
     expect(snapshot).toEqual({
       failure: { code: "EXTENSION_GROUP_CONFLICT", params: { group: "common" } },
       reason_code: "SCHEDULER_FAILED",
+      runtime_cleanup: null,
     });
   } finally {
     await admin.client.end();

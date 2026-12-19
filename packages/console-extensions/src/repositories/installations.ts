@@ -3,7 +3,8 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { directoryRepository, syncDirectorySources, type DirectoryActivation } from "@mothership/authorization";
 import { installation, artifact, extensionEvent, scopedConfig } from "../../db/schema";
 import { configuration, type Owner } from "../configuration";
-import { declaresModels, type Candidate, type Installation } from "../../contracts";
+import { fileIndex } from "./files";
+import { declaresModels, type Candidate, type Installation, type RuntimeCleanup } from "../../contracts";
 import { loadError, publicLoadFailure, type LoadFailure } from "../errors";
 import { removeArchive, saveArchive, verifyOrRepairArchive } from "../services/archive";
 import { validateReinstall, validateSelection } from "../services/selection";
@@ -14,6 +15,7 @@ export type Row = typeof installation.$inferSelect;
 type DB = PostgresJsDatabase;
 const changed = () => new ExtensionError(409, "扩展状态已变化，请刷新后重试", "EXTENSION_STATE_CHANGED");
 const pending = () => new ExtensionError(409, "扩展包清理未完成，请重试清理后再安装", "EXTENSION_CLEANUP_PENDING");
+const cleaning = () => new ExtensionError(409, "Runtime cleanup is incomplete. Retry after cleanup.", "EXTENSION_RUNTIME_CLEANUP_PENDING");
 const selectionLock = sql`select pg_advisory_xact_lock(78269134)`;
 
 /** 管理端保留停用与历史记录；事务调用只锁请求涉及的安装，按 ID 排序。 */
@@ -107,6 +109,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
   /** Previews and locked confirmations apply the same rules to the prospective selection. */
   async function check(tx: DB, row: Row | undefined, candidate: Candidate, history: Candidate[]) {
     if (row?.cleanupDigests.length) throw pending();
+    if (row?.runtimeCleanup) throw cleaning();
     if (candidate.manifest.format !== 2) throw new ExtensionError(422, "请按当前契约重新构建扩展", "EXTENSION_CONTRACT_INVALID");
     if (deps && row) {
       // 历史字段不能通过换作用域变成其他账号或组织的公开配置。
@@ -161,6 +164,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
 
   return {
     all,
+    files: fileIndex(db),
     async latestReinstall(id: string) {
       // 重装和下一次升级可能在同一次重启前确认，不能用当前运行包推断重装时的任务范围。
       const [event] = await db.select({ id: extensionEvent.id, manifest: artifact.manifest }).from(extensionEvent)
@@ -173,6 +177,23 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       const [row] = await db.select().from(installation).where(and(eq(installation.id, id), eq(installation.generation, generation)));
       if (!row) throw changed();
       return row;
+    },
+    async deactivation(id: string) {
+      // 等原事务释放行锁后再读；普通快照可能在 COMMIT 完成前读到旧代次。
+      const [row] = await db.select({ revision: installation.revision, desired: installation.desired,
+        generation: installation.generation, runtimeCleanup: installation.runtimeCleanup })
+        .from(installation).where(eq(installation.id, id)).for("update");
+      return row;
+    },
+    // 安装修订单调递增。旧回执绝不能覆盖下一次停用，也不能复活已完成的清理。
+    async recordCleanup(id: string, revision: number, state: RuntimeCleanup | null, actorId?: string) {
+      await db.transaction(async tx => {
+        const [row] = await tx.update(installation).set({ runtimeCleanup: state }).where(and(
+          eq(installation.id, id), eq(installation.revision, revision), isNotNull(installation.runtimeCleanup),
+        )).returning({ running: installation.running });
+        if (!row) throw changed();
+        await audit(tx, id, !state ? "runtime-cleaned" : state.failure ? "runtime-cleanup-failed" : "runtime-cleanup-retry", row.running, actorId);
+      });
     },
     async auditWorkerRetry(id: string, generation: string, actorId: string) {
       await db.transaction(async tx => {
@@ -192,7 +213,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         db.select().from(artifact).orderBy(artifact.key, artifact.version, artifact.digest),
         directoryRepository(db).boundResources(),
       ]);
-      return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, desired, running, generation, failure }) => ({
+      return rows.map(({ id, key, revision, configRevision, uninstalled, cleanupDigests, runtimeCleanup, desired, running, generation, failure }) => ({
         generation,
         id,
         key,
@@ -200,6 +221,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         configRevision,
         uninstalled,
         cleanupPending: cleanupDigests.length > 0,
+        runtimeCleanup: runtimeCleanup ?? undefined,
         desired,
         running,
         failure: publicLoadFailure(failure),
@@ -237,6 +259,8 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             .for("update", candidate ? { skipLocked: true } : {});
           if (!row) throw candidate ? changed() : new ExtensionError(404, "未安装此扩展", "EXTENSION_NOT_INSTALLED");
           if (row.cleanupDigests.length) throw pending();
+          // 已停用时仍接受重复停用。残留进程的清理按原修订重试，不能用停用递增修订来绕过它。
+          if (row.runtimeCleanup && (digest || row.desired)) throw cleaning();
           if (row.uninstalled && !candidate) throw new ExtensionError(409, "此扩展已卸载，请重新上传并确认信任", "EXTENSION_UNINSTALLED");
           if (configRevision !== undefined && row.configRevision !== configRevision) throw changed();
           if (row.desired === digest) {
@@ -261,7 +285,10 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           }
           await tx
             .update(installation)
-            .set({ revision: revision + 1, desired: digest, failure: null, uninstalled: false })
+            .set({ revision: revision + 1, desired: digest, failure: null, uninstalled: false,
+              // 保留运行包摘要供重启前的静态页面和卸载检查，不能靠重选同摘要恢复旧代次。
+              ...(!digest && row.generation && { generation: null, runtimeCleanup: { retries: 0 } }),
+            })
             .where(eq(installation.id, row.id));
           await audit(tx, row.id, row.uninstalled ? "reinstall" : digest ? "select" : "disable", digest, actorId);
           if (upload && candidate) await saveArchive(store, candidate.bytes, upload);
@@ -285,6 +312,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         const [row] = await tx.select().from(installation).where(eq(installation.id, id)).for("update");
         if (!row) throw new ExtensionError(404, "未安装此扩展", "EXTENSION_NOT_INSTALLED");
         if (row.revision !== revision) throw changed();
+        if (row.runtimeCleanup) throw cleaning();
         if (row.uninstalled) return row.revision;
         if (row.desired || row.running || row.generation) throw new ExtensionError(409, "请先停用扩展并重启，确认停用后再卸载", "EXTENSION_UNINSTALL_ACTIVE");
         await deps?.models?.uninstall(tx, id, actorId);
@@ -333,7 +361,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         .returning({ id: extensionEvent.id });
       if (!event) throw new ExtensionError(409, "该重启请求已受理，请重新检查状态", "EXTENSION_RESTART_ACCEPTED");
     },
-    async publish(rows: Row[], active: DirectoryActivation[], failures: ReadonlyMap<string, LoadFailure>) {
+    async publish(rows: Row[], active: DirectoryActivation[], failures: ReadonlyMap<string, LoadFailure>, blocked: ReadonlySet<string>) {
       await db.transaction(async (tx) => {
         await tx.execute(selectionLock);
         for (const row of rows) {
@@ -347,6 +375,8 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
               generation: item ? String(item.generation) : null,
               running: item?.digest ?? null,
               failure: failure ?? null,
+              // 撤销旧代次时同步留下待清理标记；后续重启不覆盖已有失败和重试进度。
+              ...(blocked.has(row.id) && { runtimeCleanup: { retries: 0 } }),
             })
             .where(eq(installation.id, row.id));
           if (row.desired || row.running)
@@ -358,7 +388,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
     async scoped(row: Row, owner: Owner) {
       return scoped(db, row.id, owner);
     },
-    async configure(row: Row, actorId: string, sealed: string, expectedRevision: number, owner?: Owner) {
+    async configure(row: Row, actorId: string, sealed: string, expectedRevision: number, owner?: Owner, signal?: AbortSignal) {
       return db.transaction(async (tx) => {
         const [current] = await tx.select().from(installation).where(eq(installation.id, row.id)).for("update");
         if (!row.generation || !current?.desired || current.generation !== row.generation) throw changed();
@@ -369,6 +399,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           if (owner) configuration(deps.secret, current, target.manifest, owner, { sealed, revision: expectedRevision + 1 });
           else configuration(deps.secret, { ...current, sealed }, target.manifest);
         }
+        signal?.throwIfAborted();
         if (owner) {
           const previous = await scoped(tx, row.id, owner);
           if ((previous?.revision ?? 0) !== expectedRevision) throw changed();
@@ -380,6 +411,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           await tx.update(installation).set({ sealed, configRevision: expectedRevision + 1 }).where(eq(installation.id, row.id));
         }
         await audit(tx, row.id, "configure", row.running, actorId);
+        signal?.throwIfAborted();
         return expectedRevision + 1;
       });
     },

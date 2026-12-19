@@ -52,10 +52,10 @@ export async function settings(repo: ReturnType<typeof installations>, secret: s
   const config = configuration(secret, row, manifest, owner, owner && await repo.scoped(row, owner));
   return {
     ...config,
-    async update(expected: number, patch: Record<string, unknown>) {
+    async update(expected: number, patch: Record<string, unknown>, signal?: AbortSignal) {
       if (!canConfigure(actor, scope)) denyConfiguration();
       if (expected !== config.read().revision) throw new ExtensionError(409, "配置已变更，请刷新", "EXTENSION_STATE_CHANGED");
-      return repo.configure(row, actor.userId, config.seal(patch), expected, owner);
+      return repo.configure(row, actor.userId, config.seal(patch), expected, owner, signal);
     },
   };
 }
@@ -122,7 +122,7 @@ export async function invoke(
   const channel = worker.channel;
   const chat = op.method === "POST" && manifest.capabilities?.models ? deps.models : undefined;
   const lifetime = new AbortController();
-  const signal = AbortSignal.any([request.signal, lifetime.signal, installationSignal,
+  const signal = AbortSignal.any([request.signal, lifetime.signal, installationSignal, channel.signal,
     AbortSignal.timeout(trackStream ? 300_000 : chat ? 60_000 : 10_000)]);
   const call = {
     kind: "operation" as const, key, requestId: requestIdFor(request), stream: !!trackStream,
@@ -146,7 +146,7 @@ export async function invoke(
       if (!await allowed()) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
       if (!await repo.active(row.id, row.generation!)) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
     },
-    storage: storageFor(deps.objectStore, row.id, active, op.method !== "GET", manifest, op.storage),
+    storage: storageFor(deps.objectStore, repo.files, row, active, op.method !== "GET", manifest, op.storage),
     models: modelAccess(chat, manifest, row, active, retain),
     secrets: { get: async name => (await config()).get(name) },
     config: {
@@ -155,7 +155,7 @@ export async function invoke(
         if (op.method !== "PUT") throw new ExtensionError(403, "只读操作", "EXTENSION_CONFIG_READ_ONLY");
         const target = await config();
         active.throwIfAborted();
-        return target.update(expected, patch);
+        return target.update(expected, patch, active);
       },
     },
   });

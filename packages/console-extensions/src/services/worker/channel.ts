@@ -14,12 +14,14 @@ type Step = IteratorResult<unknown>;
 
 /** 一个进程一张表。子进程不能凭另一个连接的调用 ID 借用身份，也不能指定宿主错误内容。 */
 export class Channel {
-  private closed = false;
+  readonly workerId = crypto.randomUUID();
+  private readonly lifetime = new AbortController();
+  readonly signal = this.lifetime.signal;
   private readonly calls = new Map<string, { receive(event: Reply): void; fail(): void }>();
   constructor(
     private readonly send: (message: Command) => void,
     private readonly label: string,
-    private readonly callbacks: { pending: number },
+    private readonly callbacks: { pending: number; writes: Set<Promise<unknown>> },
     private readonly graceMs: number,
     private readonly terminate: () => void,
   ) {}
@@ -29,12 +31,13 @@ export class Channel {
   }
 
   disconnect() {
-    this.closed = true;
     for (const call of this.calls.values()) call.fail();
+    // 即使浏览器背压使生成器暂停在 yield，也要立即撤销旧连接的流。
+    this.lifetime.abort();
   }
 
   private open(call: Call, signal: AbortSignal, bind?: Bind) {
-    if (this.closed) throw unavailable();
+    if (this.signal.aborted) throw unavailable();
     if (signal.aborted) throw cancelled();
     if (this.calls.size >= maxCalls) throw busy();
     const id = crypto.randomUUID();
@@ -98,10 +101,17 @@ export class Channel {
         if (!capabilities) throw new ExtensionError(403, "无扩展能力权限", "PERMISSION_DENIED");
         if (this.callbacks.pending >= maxCallbacks) throw busy();
         this.callbacks.pending++;
+        // 等待宿主写入流程结束；对象存储回执不明时由独立对象键隔离。模型结算由宿主独立持有。
+        const work = capabilities.handle(method, args);
+        const mutating = method === "write" || method === "delete" || method === "update";
+        if (mutating) this.callbacks.writes.add(work);
         try {
-          const value = await capabilities.handle(method, args);
+          const value = await work;
           if (!lifetime.signal.aborted) this.send({ type: "reply", id, seq, value });
-        } finally { this.callbacks.pending--; }
+        } finally {
+          if (mutating) this.callbacks.writes.delete(work);
+          this.callbacks.pending--;
+        }
       } catch (error) {
         if (lifetime.signal.aborted) return;
         // 只允许以本次调用的随机凭证回传宿主已经确认的安全错误。
