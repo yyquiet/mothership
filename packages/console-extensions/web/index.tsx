@@ -1,4 +1,4 @@
-import { MessageError, failureMessage, useT } from "@mothership/ui/i18n";
+import { MessageError, failureMessage, translatedText, useT } from "@mothership/ui/i18n";
 import { useRef, useState } from "react";
 import { Alert, App, Badge, Button, Empty, Input, Modal, Select, Space, Spin, Switch, Tabs, Tag, Typography } from "antd";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -85,7 +85,7 @@ function Uninstall({
   );
 }
 
-/** Keep the uninstalled filter in the page URL so refreshing after uninstall does not hide retained records. */
+/** Restore the selected installation status on refresh. */
 function initialArchived() {
   return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("status") === "removed";
 }
@@ -434,10 +434,11 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
           close={() => remove(undefined)}
           saved={(result, requestId) => {
             remove(undefined);
-            archive(true);
             void summary.refetch();
             setCleanup(result.cleanupPending ? { userId, result, requestId } : undefined);
-            if (!result.cleanupPending) void message.success(t("extensions.uninstalledFilesSettingsAndResourceData"));
+            if (!result.cleanupPending) {
+              void message.success(translatedText(uninstall.cleanupPending ? "extensions.packageCleanupComplete" : "extensions.uninstallComplete"));
+            }
           }}
         />
       )}

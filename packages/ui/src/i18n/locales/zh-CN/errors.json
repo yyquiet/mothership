@@ -650,7 +650,7 @@
   "EXTENSION_UNINSTALL_SAFE_MODE": "请退出安全模式并确认已停用后再卸载",
   "EXTENSION_UNINSTALL_ACTIVE": "请先停用扩展并重启，确认停用后再卸载",
   "EXTENSION_RESTART_ACCEPTED": "该重启请求已受理，请重新检查状态",
-  "EXTENSION_CLEANUP_FAILED": "已卸载，安装包清理未完成，请重试清理",
+  "EXTENSION_CLEANUP_FAILED": "扩展已卸载，但安装包清理未完成。请在「已卸载」中重试清理。",
   "SCHEDULER_TASK_BUSY": "同一任务正在执行",
   "SCHEDULER_CONCURRENCY_LIMIT": "并发任务已达上限",
   "SCHEDULER_CANCELLING": "等待退出",
