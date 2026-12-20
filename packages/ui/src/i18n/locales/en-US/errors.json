@@ -657,7 +657,7 @@
   "EXTENSION_UNINSTALL_SAFE_MODE": "Exit safe mode and confirm that the extension is disabled before uninstalling.",
   "EXTENSION_UNINSTALL_ACTIVE": "Disable the extension and restart the console. Confirm it is disabled before uninstalling.",
   "EXTENSION_RESTART_ACCEPTED": "This restart request was already accepted. Check the status again.",
-  "EXTENSION_CLEANUP_FAILED": "The extension was uninstalled, but package cleanup is incomplete. Retry cleanup.",
+  "EXTENSION_CLEANUP_FAILED": "The extension was uninstalled, but package cleanup is incomplete. Retry cleanup under “Uninstalled”.",
   "SCHEDULER_TASK_BUSY": "This task is already running.",
   "SCHEDULER_CONCURRENCY_LIMIT": "The maximum number of concurrent tasks has been reached.",
   "SCHEDULER_CANCELLING": "Cancellation requested. Waiting for the task to exit.",
