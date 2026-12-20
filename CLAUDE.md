@@ -4,8 +4,7 @@ Mothership 是基于原生 DeepSeek Harness 的企业 Agent 控制层。改动�
 
 ## 开发与协作规范
 
-- 默认保持向后兼容，未经开发者明确授权，不得引入破坏性变更。
-- 交付时主动说明为保持兼容所做的额外工作及原因。
+- 交付时主动说明本次涉及的兼容性处理的原因和成本，以及破坏性变更的原因和影响范围。
 - 所有破坏性变更均须在 Commit 和 PR 标题中使用 `!` 标记。
 
 - `app/` 负责启动、基础设施、公共布局和显式装配。内置业务在 [business-plugins.ts](app/server/business-plugins.ts) 用 Cordis 登记依赖、Elysia 路由、任务与清理。功能包自组装，跨包走参数和公开入口。页面及权限元数据分别登记到 [business-pages.tsx](app/web/src/business-pages.tsx) 和 [business-navigation.ts](app/web/src/business-navigation.ts)。
