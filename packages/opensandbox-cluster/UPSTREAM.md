@@ -8,9 +8,12 @@
 
 Cluster 是独立进程，使用自己的 Bun 锁文件和 SQLite。从此目录运行 `bun install --frozen-lockfile` 和 `bun run precheck`，需使用上游 `package.json` 要求的 Bun 版本（当前为 1.4.3 或更高）。本目录是 Cluster 镜像的构建上下文。Mothership 通过服务 API 与 Cluster 通信，根 workspace 不安装 Cluster 的依赖。
 
-升级时，以记录的基线比较上游改动，合入后保留 Mothership 补丁，并更新本文的基线和差异。不要把本地运行数据、凭据或依赖目录一并导入。
+本分支与上游独立维护，按各自协议分别开发和验证。不要把本地运行数据、凭据或依赖目录一并导入。
 
 ## 通用本地扩展
+
+- 已有 v2 受管绑定支持 `POST /api/v2/sandboxes/{sandboxId}/start` 和 `POST /api/v2/sandboxes/{sandboxId}/restart`，仅限服务调用。仅允许处于 `active` 或 `draining` 的节点操作已有实例，停用节点返回 503 `SERVER_DISCONNECTED`。两种分配模式均保留原容器、节点、配额和租期。启动已运行实例返回 `changed: false`，重启会中断进程。成功返回 `sandbox_id`、`provider_sandbox_id`、`state`、`changed`。操作结果未知时先检查状态，避免重复重启。
+- 节点侧运行时扩展由独立 Server 镜像 `ghcr.io/yyquiet/opensandbox-server:v0.3.1` 提供，包含 `GET /v1/sandboxes/{id}/runtime`、`POST /v1/sandboxes/{id}/start` 和 `POST /v1/sandboxes/{id}/restart`。查询通过已有受管代理，写操作校验创建尝试标识。此目录中的旧版节点构建文件不包含该扩展。
 
 - 独立运维页使用 `crypto.getRandomValues()` 生成新建沙盒的默认 UUID v4，兼容不提供 `crypto.randomUUID()` 的内网 HTTP 环境。
 - 资源池的通用 `tags` 字符串数组通过 v1 池 CRUD 保存；最多 32 项，每项不超过 64 字符，无控制字符，去重后保存。更新未提供 tags 时保持原值，显式空数组表示无标签。迁移前记录为 null，新创建的记录默认空数组；用途、保留前缀、分类迁移与内置身份由消费方解释和管理，Cluster 不提供应用专属规则。

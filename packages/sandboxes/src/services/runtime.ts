@@ -306,6 +306,9 @@ export function createRuntimeService(
     getPool,
     select,
     initialize,
+    /** Read the workspace topology without fetching capacity and native inventories. */
+    recoveryPools: pools,
+    verifyNode,
     async verifyLocation(w: Workspace) {
       if (!w.nodeId) fail("工作台缺少数据节点配置，请检查工作台资源。", "SANDBOX_NODE_MISSING");
       verifyNode(await getNode(w.nodeId!), w);

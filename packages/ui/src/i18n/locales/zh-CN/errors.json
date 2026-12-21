@@ -190,7 +190,7 @@
   "OPERATION_IDENTITY_CHANGED_CREATION_PROOF": "无法确认此文档由该操作创建，请核对文档。",
   "UPSTREAM_MISSING_RESOURCE": "上游资源不存在，请刷新并核对来源。",
   "UPSTREAM_MISSING_LIBRARY": "上游知识库不存在，请核对关联。",
-  "SANDBOX_CLUSTER_INCOMPATIBLE": "Cluster 资源池协议不兼容，请先升级 Cluster。",
+  "SANDBOX_CLUSTER_INCOMPATIBLE": "当前 Cluster 不支持此操作，请先升级 Cluster。",
   "SANDBOX_BUILTIN_POOL_MISMATCH": "内置资源池用途不匹配，请核实部署配置。",
   "SANDBOX_BUILTIN_NODE_ADDRESS_INVALID": "内置节点连接地址无效。",
   "SANDBOX_BUILTIN_NODE_DUPLICATE": "内置节点连接地址已登记，请核实节点标识和部署配置。",

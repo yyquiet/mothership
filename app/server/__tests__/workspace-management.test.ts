@@ -66,6 +66,9 @@ async function fixture(lifecycle = planMemberWorkspaces) {
     }[]
   >();
   const controls = {
+    onInspect: undefined as undefined | (() => Promise<void>),
+    healthChecks: [] as string[], healthFails: false, runtimeReads: 0,
+    runtimeState: "exited", starts: 0, ready: false, failStart: false,
     cleanupCalls: 0,
     inventoryAvailable: true,
     nativeInventoryReads: 0,
@@ -86,6 +89,30 @@ async function fixture(lifecycle = planMemberWorkspaces) {
     async fetch(req) {
       const u = new URL(req.url);
       const p = u.pathname;
+      if (p.startsWith("/api/v1/servers/") && p.endsWith("/health-check") && req.method === "POST") {
+        const node = nodes.find(n => n.id === p.split("/")[4])!;
+        controls.healthChecks.push(node.id);
+        if (controls.healthFails) return new Response(null, {status: 503});
+        node.healthStatus = "healthy";
+        return Response.json(node);
+      }
+      const binding = instances.get(p.split("/")[4]!);
+      if (binding && p.startsWith("/api/v1/sandboxes/")) {
+        const prefix = `/api/v1/sandboxes/${binding.sandbox_id}/proxy/v1/sandboxes/${binding.provider_sandbox_id}`;
+        if (p === prefix + "/runtime" && controls.runtimeState !== "legacy") {
+          controls.runtimeReads++;
+          await controls.onInspect?.();
+          return Response.json({ id: binding.provider_sandbox_id, state: controls.runtimeState, canStart: controls.runtimeState === "exited" });
+        }
+        if (p === prefix + "/proxy/3080/__mothership/ready" && req.headers.has("X-Mothership-Relay-Key"))
+          return new Response(null, { status: controls.ready ? 204 : 503 });
+      }
+      if (binding && p === "/api/v2/sandboxes/" + binding.sandbox_id + "/start" && req.method === "POST") {
+        controls.starts++;
+        if (controls.failStart) return new Response("private", {status: 502});
+        controls.runtimeState = "running";
+        return Response.json({ ...binding, state: "running", changed: true });
+      }
       const native = p.match(/^\/api\/v1\/servers\/([^/]+)\/proxy(\/v1\/sandboxes.*)$/);
       if (native) {
         const n = nodes.find(n => n.id === native[1]);
@@ -1501,3 +1528,98 @@ test.skipIf(!database)(
     }
   },
 );
+
+test.skipIf(!database).each(["default", "budget"])("recover %s in place, reject stale selections and wait for DSH", async poolId => {
+  const f = await fixture();
+  try {
+    const root = "/api/workspace-resources";
+    const list = root + "/recovery-candidates";
+    const workspace = await (await f.call(f.root + "/sandboxes", "POST", { memberId: f.scope.memberId, poolId, startNow: true })).json();
+    const [binding] = [...f.instances.values()];
+    const proof = { instanceId: binding!.sandbox_id };
+    const path = root + "/workspaces/" + workspace.id;
+    const start = path + "/start", ready = path + "/readiness?instanceId=" + proof.instanceId;
+    const cookie = await f.signInMember();
+    expect((await f.call(list, "GET", undefined, cookie)).status).toBe(403);
+    expect((await f.call(start, "POST", proof, cookie)).status).toBe(403);
+    expect((await f.call(ready, "GET", undefined, cookie)).status).toBe(403);
+    expect((await f.call(list.replace("workspace-", "sandbox-"))).status).toBe(404);
+    expect((await f.call(start, "POST", { instanceId: crypto.randomUUID() })).status).toBe(409);
+    expect((await f.call(start, "POST", { instanceId: "bad" })).status).toBe(400);
+    const candidate = await (await f.call(list)).json();
+    expect(candidate).toMatchObject({items:[{id:workspace.id, poolId, nodeId: poolId+"-node", ...proof}], incomplete:[]});
+    expect(f.controls.starts).toBe(0);
+    f.controls.runtimeState = "legacy";
+    expect((await (await f.call(list)).json()).incomplete).toHaveLength(1);
+    f.controls.runtimeState = "paused";
+    expect((await (await f.call(list)).json()).items).toEqual([]);
+    expect((await f.call(start,"POST",proof)).status).toBe(409);
+    f.controls.runtimeState = "exited";
+    f.controls.failStart = true;
+    const failure = await f.call(start,"POST",proof);
+    expect(failure.status).toBe(502);
+    expect(await failure.text()).not.toContain("private");
+    f.controls.failStart = false;
+    expect(await (await f.call(start,"POST",proof)).json()).toEqual({id:workspace.id, changed:true});
+    expect(await (await f.call(ready)).json()).toEqual({id:workspace.id, ready:false});
+    f.controls.ready = true;
+    expect(await (await f.call(start,"POST",proof)).json()).toEqual({id:workspace.id, changed:false});
+    expect(await (await f.call(ready)).json()).toEqual({id:workspace.id, ready:true});
+    expect(f.controls.starts).toBe(2);
+    expect((await (await f.call(list)).json()).items).toEqual([]);
+    expect([...f.instances.keys()]).toEqual([proof.instanceId]);
+    binding!.expires_at = Date.now()-1;
+    expect((await f.call(start,"POST",proof)).status).toBe(409);
+  } finally { await f.stop(); }
+});
+
+test.skipIf(!database)("recovery scan refreshes stale direct nodes, isolates failures and skips disabled nodes", async () => {
+  const f = await fixture();
+  try {
+    const workspace = await (await f.call(f.root + "/sandboxes", "POST", {
+      memberId: f.scope.memberId, poolId: "default", startNow: true,
+    })).json();
+    const node = f.nodes[0]!;
+    const scan = async () => (await f.call("/api/workspace-resources/recovery-candidates")).json();
+    node.healthStatus = "unhealthy";
+    f.controls.healthFails = true;
+    expect(await scan()).toMatchObject({ items: [], incomplete: ["default / default"] });
+    expect(f.controls.healthChecks).toEqual([node.id]);
+    expect(f.controls.runtimeReads).toBe(0);
+    f.controls.healthFails = false;
+    node.status = "draining";
+    f.nodes[1]!.healthStatus = "unknown";
+    f.nodes[1]!.status = "disabled";
+    expect(await scan()).toMatchObject({ items: [{ id: workspace.id }] });
+    expect(f.controls.healthChecks).toEqual([node.id, node.id]);
+    node.status = "disabled";
+    expect((await scan()).items).toEqual([]);
+    const instanceId = [...f.instances.keys()][0]!;
+    expect((await f.call("/api/workspace-resources/workspaces/" + workspace.id + "/start", "POST", { instanceId })).status).toBe(409);
+    expect(f.controls.runtimeReads).toBe(1);
+    expect(f.controls.starts).toBe(0);
+  } finally { await f.stop(); }
+});
+
+test.skipIf(!database).each(["organization", "member", "session"])("recovery rechecks %s after runtime inspection", async subject => {
+  const f = await fixture();
+  try {
+    const workspace = await (await f.call(f.root + "/sandboxes", "POST", {
+      memberId: f.scope.memberId, poolId: "default", startNow: true,
+    })).json();
+    const instanceId = [...f.instances.keys()][0]!;
+    let revoked = false;
+    f.controls.onInspect = async () => {
+      const path = subject === "organization" ? f.root : f.root + "/members/" + f.scope.memberId;
+      const response = subject === "session"
+        ? await f.request(f.identity.plugin, "/api/auth/sign-out", { cookie: f.cookie, body: {} })
+        : await f.request(f.identity.plugin, path, { method: "PATCH", cookie: f.cookie, body: { active: false } });
+      revoked = response.ok;
+    };
+    const response = await f.call("/api/workspace-resources/workspaces/" + workspace.id + "/start", "POST", { instanceId });
+    expect(revoked).toBe(true);
+    expect(response.status).toBe(subject === "session" ? 401 : 409);
+    expect(await response.json()).toMatchObject({ code: subject === "session" ? "SIGN_IN_REQUIRED" : "SANDBOX_STATE_CHANGED" });
+    expect(f.controls.starts).toBe(0);
+  } finally { await f.stop(); }
+});
