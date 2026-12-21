@@ -9,7 +9,7 @@ const require = createRequire(new URL("../../../app/package.json", import.meta.u
 const react = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
 const serverReact = { ...react, useSyncExternalStore: (subscribe, getSnapshot) => react.useSyncExternalStore(subscribe, getSnapshot, getSnapshot) };
-const source = fileURLToPath(new URL("../image/appearance/client.mjs", import.meta.url));
+const source = fileURLToPath(new URL("../image/workbench/client.mjs", import.meta.url));
 // Expose the private view only inside this test bundle, preserving the native Client's production exports.
 const bundle = buildSync({ stdin: { contents: readFileSync(source, "utf8") + "\nexport { RecoveryAction };", resolveDir: dirname(source) },
   bundle: true, platform: "node", format: "cjs", external: ["react"], write: false });

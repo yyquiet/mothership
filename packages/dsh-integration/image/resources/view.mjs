@@ -499,7 +499,7 @@ export function ResourcePanel({ viewer, navigation, leave }) {
     snapshot.preferenceError && h(Notice, { tone: "error" }, resourceFailure(snapshot.preferenceFailure, snapshot.preferenceError)),
     snapshot.preferenceNotice && h("p", { className: "msr-preference-notice", role: "status" }, msg(snapshot.preferenceNotice)),
     status === "denied" ? h(Placeholder, { title: msg("workspaceAccessExpired"), message: msg("reconnectToTheWorkspace"),
-      action: typeof window !== "undefined" && window.__MOTHERSHIP_APPEARANCE__?.consoleUrl ? msg("reconnect") : undefined,
+      action: typeof window !== "undefined" && window.__MOTHERSHIP_WORKBENCH__?.consoleUrl ? msg("reconnect") : undefined,
       onAction: () => window.dispatchEvent(new Event(dshWorkbenchReconnectEvent)) })
       : status === "unavailable" ? h(Placeholder, { title: msg("openTheWorkspaceFromMothership"), message: resourceFailure(snapshot.catalogFailure, "resourcesAndPersonalUsageAreAvailableThrough") })
         : h("div", null, h(ResourceTabs, { category: categoryId, id, catalog, select: selectCategory }),

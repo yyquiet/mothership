@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { installWorkbenchConnection } from "../image/appearance/connection.mjs";
+import { installWorkbenchConnection } from "../image/workbench/connection.mjs";
 import { installLocale } from "../image/locale.mjs";
 import zh from "../image/locales/zh.json" with { type: "json" };
 import en from "../image/locales/en.json" with { type: "json" };

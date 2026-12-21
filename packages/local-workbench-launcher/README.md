@@ -2,6 +2,8 @@
 
 此包独立发布，使用 [package-lock.json](package-lock.json) 和 [Node 发行清单](src/install/node-assets.mjs)。运行环境要求 Node ≥ 24.24.0，引导脚本按清单精确匹配 Node 版本。固定启动器与可更新的运行包分别维护。发行流程见[本地原生工作台接入](../../docs/operations/deployment.md#本地原生工作台接入)。
 
+本地运行包与云端共用 [DSH 构建入口](../dsh-integration/image/build/managed-directory.mjs)。外观和工作台管理拆分后，控制台地址只传给工作台管理插件。导出 Host 随运行包携带独立部署模板。启动时核对本代声明的 Host 和客户端，旧运行包仍由自身的启动代码装配。出现问题回退整个运行包，不单独替换外观或管理插件。
+
 ## 语言与诊断
 
 发布命令 `build-release.mjs` 失败时输出稳定错误码和安全英文诊断。面向用户的启动器终端按每次调用的 `LC_ALL`、`LC_MESSAGES`、`LANG` 顺序取首个非空值。缺省时 Windows 引导使用系统界面语言，macOS 引导读取系统区域设置，Linux 回退中文。英语及其地区变体使用英文，中文及其他语言使用简体中文。已运行的监督进程返回结构化状态，因此可以切换终端语言后重新查询，无需重新配对。

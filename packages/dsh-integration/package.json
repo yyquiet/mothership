@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./language-sync": "./language-sync.ts",
+    "./standalone": "./image/standalone.mjs",
     "./contracts": "./contracts.ts",
     "./cloud-release-build": "./image/build/cloud-release.mjs",
     "./runtime-update": "./runtime-update.mjs",
@@ -13,9 +14,8 @@
   },
   "devDependencies": {
     "@mothership/api": "workspace:*",
-    "@mothership/plugins": "workspace:*",
-    "@mothership/ui": "workspace:*",
-    "semver": "7.8.6"
+    "semver": "7.8.6",
+    "yaml": "2.9.1"
   },
   "dependencies": {
     "@mothership/agents": "workspace:*",
@@ -23,7 +23,9 @@
     "@mothership/models": "workspace:*",
     "@mothership/mcp": "workspace:*",
     "@mothership/skills": "workspace:*",
+    "@mothership/plugins": "workspace:*",
     "@mothership/publications": "workspace:*",
+    "@mothership/ui": "workspace:*",
     "drizzle-orm": "0.45.2",
     "elysia": "1.4.28",
     "tar-stream": "3.3.0"

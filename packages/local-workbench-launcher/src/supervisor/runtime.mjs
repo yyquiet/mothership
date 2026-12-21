@@ -17,9 +17,11 @@ async function managedPatch(path, identity, expected) {
   // Previous DSH has fully stopped under the instance lock before rebuilding its ephemeral Skill root.
   await rm(runtime, { recursive: true, force: true });
   for (const [id, relative, config] of [
-    ["mothership-appearance", "appearance/host.mjs", { consoleUrl: identity.platformOrigin }],
+    ["mothership-appearance", "appearance/host.mjs"],
+    ["mothership-workbench", "workbench/host.mjs", { consoleUrl: identity.platformOrigin }],
     ["mothership-managed-resources", "runtime-sync.mjs", { root: runtime }],
     ["mothership-resource-viewer", "resources/host.mjs"],
+    ["mothership-app-export", "app-export/host.mjs"],
     ["mothership-plugin-market", "plugins/host.mjs"],
   ]) {
     const name = join(managedRoot, relative);
@@ -53,6 +55,8 @@ async function verifyRuntime(path, expected) {
   const html = await response.text();
   if (!response.ok || !html.includes("@deepseek-ai/dsh-client-ui-directory-picker-browse") ||
       expected.has("mothership-appearance") && !html.includes("__MOTHERSHIP_APPEARANCE__") ||
+      expected.has("mothership-workbench") && !html.includes("__MOTHERSHIP_WORKBENCH__") ||
+      expected.has("mothership-app-export") && !html.includes("@mothership/dsh-app-export") ||
       expected.has("mothership-resource-viewer") && !html.includes("@mothership/dsh-resources") ||
       expected.has("mothership-plugin-market") && !html.includes("@mothership/dsh-plugins"))
     throw new Error("DSH web extensions did not activate.");

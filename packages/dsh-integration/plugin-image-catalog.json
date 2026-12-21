@@ -3652,7 +3652,8 @@
     "@deepseek-ai/dsh-message-quotes",
     "@deepseek-ai/dsh-session-log-export",
     "@deepseek-ai/dsh-typert-registry",
-    "@mothership/dsh-appearance"
+    "@mothership/dsh-appearance",
+    "@mothership/dsh-workbench"
   ],
   "clientSeeds": [
     "@deepseek-ai/cordis",

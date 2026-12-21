@@ -284,3 +284,50 @@ test.each([
     async () => ({ ...defaultArchiveLimits, [key]: value }),
   );
 });
+
+test("creator self-check and export inspect the submitted bytes without touching the project", () =>
+  fixture(async ({ pack, project, sent }) => {
+    const { checkProject } = await import("../image/plugin-check.mjs");
+    const projectId = "workspace/weekly";
+    const preview = await pack.preview(projectId);
+    expect(await checkProject(pack, { projectId })).toMatchObject({
+      status: "passed",
+      name: preview.packageName,
+      version: preview.packageVersion,
+      size: preview.size,
+      sha256: preview.sha256,
+    });
+    await rm(join(project, "host.mjs"));
+    const rejection = await pack.preview(projectId).catch((error) => error);
+    expect(rejection.code).toBe("missing-entry");
+    expect(await checkProject(pack, { projectId, target: "standalone" })).toMatchObject({
+      status: "blocked",
+      name: "weekly-probe",
+      version: "1.0.0",
+      size: expect.any(Number),
+      sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+      error: { code: rejection.code, suggestion: expect.any(String) },
+    });
+    await expect(pack.freeze(projectId)).rejects.toMatchObject({ code: rejection.code });
+    await writeFile(join(project, "host.mjs"), "export function apply() {}");
+    expect((await checkProject(pack, { projectId, target: "submission" })).status).toBe("passed");
+    await writeFile(join(project, ".env"), "SECRET=internal");
+    const blocked = await checkProject(pack, { projectId });
+    expect(blocked).toMatchObject({ status: "blocked", error: { code: "sensitive-file" } });
+    expect(JSON.stringify(blocked)).not.toMatch(/internal|\.env|weekly\//);
+    expect(sent).toHaveLength(0);
+  }));
+test("creator self-check rejects arbitrary paths and reports unavailable limits without raw errors", () =>
+  fixture(
+    async ({ pack, project }) => {
+      const { checkProject } = await import("../image/plugin-check.mjs");
+      for (const projectId of [project, "workspace/../weekly", "workspace/weekly", "installed/unknown"]) {
+        const result = await checkProject(pack, { projectId });
+        expect(result.status).toBe("unverified");
+        expect(JSON.stringify(result)).not.toContain("private");
+      }
+    },
+    async () => {
+      throw Error("private");
+    },
+  ));

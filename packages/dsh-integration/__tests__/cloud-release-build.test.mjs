@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { standaloneDescriptor } from "../image/standalone.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +10,44 @@ import zh from "../image/locales/zh.json" with { type: "json" };
 import en from "../image/locales/en.json" with { type: "json" };
 
 // Execute the actual ModuleLoader registration, not a text search in esbuild output.
+function checkAppearance(contents) {
+  const window = new EventTarget();
+  let client, dispose, active = 0;
+  const nodes = new Set();
+  const attributes = new Map();
+  const document = {
+    head: { append: node => nodes.add(node), querySelectorAll: () => [] },
+    title: "Session — DeepSeek Harness",
+    createElement: () => ({ dataset: {}, remove() { nodes.delete(this); } }),
+    documentElement: {
+      getAttribute: key => attributes.get(key) ?? null,
+      setAttribute: (key, value) => attributes.set(key, value),
+      removeAttribute: key => attributes.delete(key),
+    },
+  };
+  const globals = { document, window, MutationObserver: class { observe() {} disconnect() {} } };
+  window.__MOTHERSHIP_APPEARANCE__ = { brand: { name: "Local" } };
+  window.__ModuleLoader__ = { load(entry) { client = entry.factory(() => ({})); } };
+  new Function("window", "globalThis", "document", "MutationObserver", contents)(window, globals, document, globals.MutationObserver);
+  client.apply({
+    slots: { inject() {} },
+    theme: { overrideTokens() { active++; return () => { active--; }; } },
+    effect: start => { dispose = start(); },
+  });
+  expect(document.title).toBe("Session — Local");
+  window.dispatchEvent(new CustomEvent("mothership:presentation", { detail: {
+    brand: { name: "Online", title: "Dashboard" }, name: "Operator", device: "PC",
+  } }));
+  expect(document.title).toBe("Session — Dashboard(Operator@PC)");
+  window.dispatchEvent(new Event("mothership:presentation"));
+  expect(document.title).toBe("Session — Local");
+  expect(active).toBe(1);
+  dispose();
+  window.dispatchEvent(new Event("mothership:presentation"));
+  expect(document.title).toBe("Session — DeepSeek Harness");
+  expect([active, nodes.size, attributes.size]).toEqual([0, 0, 0]);
+}
+
 function checkClient(name, contents) {
   let entry, registered, dispose;
   const window = { __ModuleLoader__: { load(value) { entry = value; } } };
@@ -18,6 +57,13 @@ function checkClient(name, contents) {
     if (id !== "react") throw Error("Unexpected client dependency " + id);
     return {};
   });
+  if (name === "appearance") {
+    expect(contents).not.toContain("fetch(");
+    expect(contents).not.toContain("/api/");
+    expect(client.inject).toEqual(["slots", "theme"]);
+    checkAppearance(contents);
+    return;
+  }
   client.apply({
     locale: {
       register(namespace, packs) {
@@ -80,16 +126,24 @@ test("the cloud release carries complete modules and identical inputs give ident
     const build = Bun.spawnSync(["node", builder, local, join(scratch, "first/node_modules")], { stderr: "pipe" });
     expect(build.stderr.toString()).toBe("");
     expect(build.exitCode).toBe(0);
-    for (const name of ["appearance", "plugins", "resources"]) {
+    for (const name of ["appearance", "workbench", "app-export", "plugins", "resources"]) {
       checkClient(name, files.get(name + "/client.js"));
       checkClient(name, await readFile(join(local, name, "client.js"), "utf8"));
     }
     expect(archive.subarray(offset).equals(Buffer.alloc(1024))).toBe(true);
     expect([...files.keys()]).toEqual([...files.keys()].sort());
     expect(JSON.parse(files.get("managed.json")).entries.map(entry => entry.path)).toEqual([
-      "appearance/host.mjs", "runtime-sync.mjs", "resources/host.mjs", "plugins/host.mjs",
+      "appearance/host.mjs", "workbench/host.mjs", "runtime-sync.mjs", "resources/host.mjs", "plugins/host.mjs", "app-export/host.mjs",
     ]);
-    for (const path of ["appearance/host.mjs", "appearance/client.js", "resources/host.mjs",
+    const standalone = files.get("app-export/standalone.json");
+    expect(await readFile(join(local, "app-export/standalone.json"), "utf8")).toBe(standalone);
+    const trusted = await standaloneDescriptor({ name: "Fixture" });
+    const digest = data => createHash("sha256").update(data).digest("hex");
+    const { appearance, files: deployment } = JSON.parse(standalone);
+    expect(digest(Buffer.from(appearance, "base64"))).toBe(trusted.appearanceSha256);
+    expect(digest(JSON.stringify(deployment, null, 2) + "\n")).toBe(trusted.templateSha256);
+    for (const path of ["workbench/host.mjs", "app-export/host.mjs", "app-export/standalone.json", "plugin-check.mjs",
+      "skills/mothership-plugin-development/references/submission.md", "appearance/host.mjs", "appearance/client.js", "resources/host.mjs",
       "resources/client.js", "plugins/host.mjs", "plugins/client.js", "runtime-sync.mjs",
       "resource-runtime.mjs", "pi-ai-config.mjs", "managed.mjs", "api.mjs", "relay.mjs", "web-session.mjs", "plugin-query.mjs", "managed-overlay.mjs"]) {
       expect(files.get(path)?.length).toBeGreaterThan(0);

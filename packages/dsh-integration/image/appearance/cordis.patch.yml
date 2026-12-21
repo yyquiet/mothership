@@ -1,0 +1,3 @@
+- insert:
+    - id: mothership-appearance
+      name: "@mothership/dsh-appearance"

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { languageChannel } from "../language-sync.ts";
-import { syncWorkbenchLanguage } from "../image/appearance/language.mjs";
+import { syncWorkbenchLanguage } from "../image/workbench/language.mjs";
 import { installLocale, msg } from "../image/locale.mjs";
 import zh from "../image/locales/zh.json" with { type: "json" };
 import en from "../image/locales/en.json" with { type: "json" };

@@ -2,9 +2,10 @@ import { pluginReason } from "./plugins/failures.mjs";
 import { execFile } from "node:child_process";
 import { constants as F } from "node:fs";
 import { lstat, mkdir, open, opendir, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, join, relative, isAbsolute } from "node:path";
-import { randomUUID } from "node:crypto";
+import { tmpdir, homedir } from "node:os";
+import { basename, join, relative, isAbsolute, sep, dirname, resolve } from "node:path";
+import { parse as parseYaml } from "yaml";
+import { createHash, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { defaultArchiveLimits, inspectPluginArchive, validName, validVersion } from "@mothership/plugins/inspection";
 import { isSensitivePluginPath, publicPluginLocation } from "@mothership/plugins/sensitive-path";
@@ -48,15 +49,15 @@ async function atDirectory(path, fn, parentCheck = async () => {}) {
 }
 
 /** Opens a regular file without following links, bounds the read and rejects mutations during the snapshot. */
-async function fileSnapshot(path, max, check) {
+async function fileSnapshot(path, max, check, proveLink) {
   const before = await lstat(path);
-  if (!before.isFile() || before.nlink !== 1) fail("unsafe-file");
+  if (!before.isFile() || (before.nlink !== 1 && !proveLink)) fail("unsafe-file");
   if (before.size > max) fail("archive-limit");
   const handle = await open(path, F.O_RDONLY | F.O_NOFOLLOW | F.O_NONBLOCK);
   try {
     await check();
     const stat = await handle.stat();
-    if (!same(stat, before) || stat.size !== before.size || stat.nlink !== 1) fail("source-changed");
+    if (!same(stat, before) || stat.size !== before.size || stat.nlink !== before.nlink) fail("source-changed");
     const buffer = Buffer.alloc(stat.size + 1);
     let total = 0;
     while (total < buffer.length) {
@@ -67,18 +68,20 @@ async function fileSnapshot(path, max, check) {
     const after = await handle.stat();
     if (total !== stat.size || after.ctimeMs !== stat.ctimeMs) fail("source-changed");
     await check();
-    return { bytes: buffer.subarray(0, total), stat };
+    const bytes = buffer.subarray(0, total);
+    if (stat.nlink !== 1 && !(await proveLink(bytes, stat))) fail("unsafe-file");
+    return { bytes, stat };
   } finally {
     await handle.close();
   }
 }
 
 /** Read the manifest before enumerating the selected directory. These same bytes drive dependency selection and npm. */
-async function packageManifest(dir, check, root) {
+async function packageManifest(dir, check, root, proveLink) {
   const path = join(dir, "package.json");
   let file;
   try {
-    file = await fileSnapshot(path, 1024 * 1024, check);
+    file = await fileSnapshot(path, 1024 * 1024, check, proveLink);
   } catch (error) {
     if (error.code === "ENOENT") fail(root ? "unknown-project" : "open-dependency");
     throw error;
@@ -105,7 +108,7 @@ async function packageManifest(dir, check, root) {
 }
 
 /** Copies only ordinary bounded project files into an isolated npm working directory. Development dependencies stay outside. */
-async function snapshot(source, dest, check, signal, limits) {
+async function snapshot(source, dest, check, signal, limits, proveLink) {
   let entries = 0,
     size = 0;
   const copied = new Set();
@@ -122,19 +125,20 @@ async function snapshot(source, dest, check, signal, limits) {
       signal.throwIfAborted();
       if (++entries > limits.files * 3) fail("archive-limit");
       const name = entry.name;
-      if (!validPart(name) || isSensitivePluginPath(join(relative(dest, to), name))) fail("sensitive-file");
+      if (!validPart(name) || isSensitivePluginPath(join(relative(dest, to), name).split(sep).join("/"))) fail("sensitive-file");
       if ((manifest && name === "package.json") || name === ".git" || name === "node_modules") continue;
       const path = join(from, name),
         target = join(to, name);
       if ((await lstat(path)).isDirectory()) {
         await atDirectory(path, (dir, guard) => copyDir(dir, target, guard, depth + 1), verify);
       } else {
-        const file = await fileSnapshot(path, Math.min(limits.fileBytes, limits.unpackedBytes - size), verify);
+        const file = await fileSnapshot(path, Math.min(limits.fileBytes, limits.unpackedBytes - size), verify, proveLink);
         await stageFile(file, target);
       }
     }
   }
   // Resolve bundled dependencies from the requesting package through its in-project ancestors, including hoisted copies.
+  let identity;
   const queue = [{ parts: [], ancestors: [] }];
   for (let i = 0; i < queue.length; i++) {
     const { parts, ancestors } = queue[i],
@@ -143,7 +147,7 @@ async function snapshot(source, dest, check, signal, limits) {
     copied.add(key);
     if (copied.size > limits.files) fail("archive-limit");
     const manifest = await descend(source, check, parts, async (dir, guard) => {
-      const file = await packageManifest(dir, guard, parts.length === 0);
+      const file = await packageManifest(dir, guard, parts.length === 0, proveLink);
       await copyDir(dir, join(dest, ...parts), guard, parts.length, file);
       const current = await lstat(join(dir, "package.json")).catch((error) => {
         if (error.code === "ENOENT") fail("source-changed");
@@ -153,6 +157,7 @@ async function snapshot(source, dest, check, signal, limits) {
         fail("source-changed");
       return file.manifest;
     });
+    if (!parts.length) identity = { name: manifest.name, version: manifest.version };
     const dependencies = Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies });
     if (dependencies.length > limits.files || queue.length > limits.files * 3) fail("archive-limit");
     for (const name of dependencies) {
@@ -170,6 +175,7 @@ async function snapshot(source, dest, check, signal, limits) {
       }
     }
   }
+  return identity;
 }
 
 /** Reopens every component relative to the already verified directory. */
@@ -181,7 +187,7 @@ function descend(dir, check, parts, fn, i = 0) {
 
 function within(base, path) {
   const rel = relative(base, path);
-  return rel && !isAbsolute(rel) && rel !== ".." && !rel.startsWith("../");
+  return rel && !isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep);
 }
 
 /** Lists explicit workspace projects and native profile bundles, repacking and inspecting the exact bytes on confirmation. */
@@ -193,6 +199,7 @@ export function createPackager({
   profile,
   origin,
   fetcher = fetch,
+  authorizeRead,
   readLimits = async () => defaultArchiveLimits,
 }) {
   async function native() {
@@ -236,7 +243,7 @@ export function createPackager({
   async function projectReference(path) {
     for (const root of [home, workspace]) {
       const base = await realpath(root);
-      if (path === base || within(base, path)) return { root, parts: relative(base, path).split('/').filter(Boolean) };
+      if (path === base || within(base, path)) return { root, parts: relative(base, path).split(sep).filter(Boolean) };
     }
     fail('unknown-project');
   }
@@ -305,9 +312,9 @@ export function createPackager({
     if (!nativeOnly && projectRefs.has(id)) return openSelected(projectRefs.get(id), fn);
     if (id === "workspace") return atDirectory(workspace, fn);
     if (typeof id === "string" && id.startsWith("workspace/")) {
-      const name = id.slice(10);
-      if (!validPart(name) || name.startsWith(".") || name === "node_modules") fail("unknown-project");
-      return atDirectory(workspace, (dir, check) => atDirectory(join(dir, name), fn, check));
+      const parts = id.slice(10).split("/");
+      if (parts.length > 48 || parts.some(part => !allowedFolder(part) || part.startsWith("."))) fail("unknown-project");
+      return openSelected({ root: workspace, parts }, fn);
     }
     const name = typeof id === "string" && id.startsWith("installed/") && id.slice(10);
     if (!name || !validName(name) || !(await native()).some((row) => row.name === name)) fail("unknown-project");
@@ -315,19 +322,87 @@ export function createPackager({
     // Resolve the declaration once, then reopen its target under a pinned workbench root without following links.
     if (!within(home, profile)) fail("unknown-project");
     return atDirectory(home, (base, check) =>
-      descend(base, check, [...relative(home, profile).split("/"), "node_modules"], async (modules) => {
+      descend(base, check, [...relative(home, profile).split(sep), "node_modules"], async (modules) => {
         const target = await realpath(join(modules, name));
         const visit = (dir, verify, root) => {
           if (!within(root, target)) fail("unknown-project");
           const path = relative(root, target);
-          if (isSensitivePluginPath(path)) fail("sensitive-file");
-          return descend(dir, verify, path.split("/"), fn);
+          if (isSensitivePluginPath(path.split(sep).join("/"))) fail("sensitive-file");
+          return descend(dir, verify, path.split(sep), fn);
         };
         const root = await realpath(base);
         if (within(root, target)) return visit(base, check, root);
         return atDirectory(workspace, async (dir, verify) => visit(dir, verify, await realpath(dir)));
       }),
     );
+  }
+  async function profileFile(parts) {
+    if (!within(home, profile)) fail("unknown-project");
+    return atDirectory(home, (base, check) =>
+      descend(base, check, [...relative(home, profile).split(sep), ...parts.slice(0, -1)], (dir, guard) =>
+        fileSnapshot(join(dir, parts.at(-1)), 4 * 1024 ** 2, guard),
+      ),
+    );
+  }
+
+  // pnpm 11 hoists packages into the native profile and may hard-link its content-addressed files.
+  // Never apply this exception to a linked project, an unknown store, or a different inode.
+  async function storeProof(path, name) {
+    if (!profile || !name || path !== join(await realpath(profile), "node_modules", name)) return;
+    const metadata = await profileFile(["node_modules", ".modules.yaml"]).catch(() => null);
+    if (!metadata) return;
+    const { storeDir, packageManager, hoistedLocations } = JSON.parse(metadata.bytes);
+    const stores = [
+      join(dirname(home), ".pnpm-store", "v11"),
+      join(home, ".pnpm-store", "v11"),
+      join(homedir(), ".local/share/pnpm/store/v11"),
+      join(homedir(), "Library/pnpm/store/v11"),
+      join(homedir(), "AppData/Local/pnpm/store/v11"),
+    ];
+    if (
+      packageManager !== "pnpm@11.28.5" ||
+      !stores.includes(storeDir) ||
+      !Object.values(hoistedLocations ?? {}).some(
+        (paths) => Array.isArray(paths) && paths.includes("node_modules/" + name),
+      )
+    )
+      return;
+    return async (bytes, stat) => {
+      const hash = createHash("sha512").update(bytes).digest("hex");
+      const key = hash.slice(2) + (stat.mode & 0o111 ? "-exec" : "");
+      return atDirectory(storeDir, (root, check) =>
+        descend(root, check, ["files", hash.slice(0, 2)], async (dir, verify) => {
+          const source = await lstat(join(dir, key));
+          await verify();
+          return source.isFile() && same(source, stat);
+        }),
+      ).catch(() => false);
+    };
+  }
+
+  // The user may replace a local tarball after installation. Its path alone cannot identify a release.
+  async function lockedBytes(pkg, limits) {
+    if (!pkg?.source?.startsWith("file:") || !/\.(tgz|tar\.gz)$/i.test(pkg.source)) return;
+    const file = pkg.source.slice(5);
+    const root = [workspace, home].find((base) => within(base, file));
+    if (!root) return;
+    const parts = relative(root, file).split(sep);
+    if (!parts.every(allowedFolder) || isSensitivePluginPath(parts.join("/"))) return;
+    const lock = await profileFile(["pnpm-lock.yaml"]);
+    const data = parseYaml(lock.bytes.toString("utf8"), { schema: "failsafe", maxAliasCount: 0 });
+    const version = data?.importers?.["."]?.dependencies?.[pkg.name]?.version;
+    const entry = data?.packages?.[pkg.name + "@" + version];
+    if (
+      !version?.startsWith("file:") ||
+      resolve(profile, version.slice(5)) !== file ||
+      entry?.resolution?.tarball !== version ||
+      entry.version !== pkg.version
+    )
+      return;
+    const { bytes } = await openSelected({ root, parts: parts.slice(0, -1) }, (dir, check) =>
+      fileSnapshot(join(dir, parts.at(-1)), limits.compressedBytes, check),
+    );
+    if ("sha512-" + createHash("sha512").update(bytes).digest("base64") === entry.resolution.integrity) return bytes;
   }
   async function effectiveLimits(signal) {
     const limits = await readLimits(signal);
@@ -374,19 +449,26 @@ export function createPackager({
     }));
     return observed;
   }
-  async function build(id, signal = AbortSignal.timeout(120_000), sourceOnly = false) {
+  async function build(id, signal = AbortSignal.timeout(120_000), sourceOnly = false, applicationRows) {
     signal.throwIfAborted();
     const limits = await effectiveLimits(signal);
     const job = join(scratch, randomUUID()),
       stage = join(job, "package");
     await mkdir(job, { mode: 0o700 });
     try {
-      await withProject(id, (dir, check) => snapshot(dir, stage, check, signal, limits));
+      const identity = await withProject(id, async (dir, check) => {
+        const path = await realpath(dir);
+        if (authorizeRead) await authorizeRead(path, signal);
+        const name = id.startsWith("installed/") && id.slice(10);
+        const proveLink = await storeProof(path, name).catch(() => undefined);
+        return snapshot(dir, stage, check, signal, limits, proveLink);
+      });
       signal.throwIfAborted();
       // Fixed flags, private cache, no project/user npm config, scripts, registry access or inherited credentials.
       await run(
-        "npm",
+        process.platform === "win32" ? process.execPath : "npm",
         [
+          ...(process.platform === "win32" ? [join(dirname(process.execPath), "node_modules/npm/bin/npm-cli.js")] : []),
           "pack",
           "./package",
           "--ignore-scripts",
@@ -399,10 +481,10 @@ export function createPackager({
         {
           cwd: job,
           env: {
-            PATH: process.platform === "linux" ? "/usr/local/bin:/usr/bin:/bin" : process.env.PATH,
+            PATH: process.platform === "linux" ? [dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin"].join(":") : process.env.PATH,
             HOME: job,
             npm_config_cache: join(job, "cache"),
-            npm_config_userconfig: "/dev/null",
+            npm_config_userconfig: join(job, "user.npmrc"),
             npm_config_globalconfig: join(job, "global.npmrc"),
           },
           signal,
@@ -426,7 +508,10 @@ export function createPackager({
         if (id.startsWith("installed/") && !projectRefs.has(id) && preview.packageName !== id.slice(10)) fail("unknown-project");
         return { bytes, preview };
       }
-      const { name, definition } = await inspectPluginArchive(bytes, options);
+      const { name, definition } = await inspectPluginArchive(bytes, options, applicationRows).catch(error => {
+        // The model-facing check can still identify the rejected, already frozen distribution.
+        throw Object.assign(error, { distribution: { ...identity, size:bytes.length, sha256:createHash("sha256").update(bytes).digest("hex") } });
+      });
       if (id.startsWith("installed/") && !projectRefs.has(id) && definition.packageName !== id.slice(10)) fail("unknown-project");
       return { bytes, preview: { ...definition, name, projectId: id } };
     } finally {
@@ -505,6 +590,26 @@ export function createPackager({
       return send(auth, bytes, signal);
     },
     limits: effectiveLimits,
+    async freeze(id, signal = AbortSignal.timeout(120_000), applicationRows) {
+      if (id.startsWith("installed/")) {
+        const pkg = (await native()).find((row) => row.name === id.slice(10));
+        if (pkg?.source?.startsWith("file:")) {
+          const limits = await effectiveLimits(signal);
+          const bytes = await lockedBytes(pkg, limits).catch(() => undefined);
+          if (bytes) {
+            const { definition: preview } = await inspectPluginArchive(bytes, {
+              limits,
+              compatibility: pluginCompatibility,
+              dshVersion: pluginCompatibility.dshVersion,
+              signal,
+            }, applicationRows);
+            if (preview.packageName !== pkg.name || preview.packageVersion !== pkg.version) fail("source-changed");
+            return { bytes, preview };
+          }
+        }
+      }
+      return build(id, signal, false, applicationRows);
+    },
     preview: async (id, signal) => (await build(id, signal)).preview,
     async upload(id, expected, auth, signal) {
       const { bytes, preview } = await build(id, signal);

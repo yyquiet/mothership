@@ -103,7 +103,7 @@ function displayFields(files: ArchiveIndex, pkg: PackageInfo) {
 }
 
 /** Validates native bundle declarations and reachable built code against an exact off-line host target. */
-export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility }: InspectionOptions) {
+export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility }: InspectionOptions, applicationRows?: PatchRows) {
   if (!validVersion(dshVersion) || Object.values(compatibility.hostPeers).some((value) => !validVersion(value)))
     reject("dsh-version");
   const packages = indexPackages(files, compatibility);
@@ -132,6 +132,8 @@ export function inspectManifest(files: ArchiveIndex, { dshVersion, compatibility
   if (!patches.length) reject("manifest");
   for (const target of patches) {
     const path = localFile(files, "", target);
+    // Share ordered operations across Bundles. Duplicate inserts are invalid, guarded overrides remain valid.
+    if (applicationRows) inspectPatch(files, path, compatibility, applicationRows, () => {});
     inspectPatch(files, path, compatibility, rows, (name, diagnostic) => {
       let local;
       try { local = packages.patchEntry(name); }

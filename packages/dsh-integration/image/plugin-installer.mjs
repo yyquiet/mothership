@@ -53,7 +53,7 @@ function publicNativeResult(raw) {
   };
 }
 
-async function bytesOf(response, size) {
+export async function bytesOf(response, size) {
   if (!Number.isSafeInteger(size) || size <= 0 || size > archiveLimit || !response.ok || !response.body)
     fail("archive-integrity");
   const header = response.headers.get("content-length");

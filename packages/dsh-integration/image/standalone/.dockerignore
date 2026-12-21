@@ -1,0 +1,15 @@
+**
+!README.md
+!Dockerfile
+!.dockerignore
+!compose.yaml
+!install.sh
+!start.sh
+!.env.example
+!deploy.mjs
+!package.json
+!package-lock.json
+!manifest.json
+!config/brand.json
+!config/standalone.patch.yml
+!plugins/*.tgz

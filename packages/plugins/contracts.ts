@@ -169,6 +169,8 @@ export type PluginInstallation = {
   instanceId: string | null;
 };
 
+/** Browser confirmation and download requests stay on the authenticated gateway. */
+export const appExportBrowserPath = "/api/v1/workbench/app-exports";
 /** Reserved browser gateway namespace for the managed workspace plugin center. */
 export const pluginBrowserPath = "/api/v1/workbench/plugins";
 
@@ -251,3 +253,21 @@ export type PluginReceipt = Pick<
 export type PluginReceiptReply = PluginInstallation & { source: "workspace-report"; fresh: boolean };
 /** UTF-8 source is always carried as JSON. Binary or large content has metadata only. */
 export type PluginFilePreview = PluginFile & { text: string | null };
+
+/** 最近导出的公开投影，不含企业清单、工作台凭证和存储键。 */
+export type AppExportSummary = {
+  /** User-provided settings only. A retry must re-read and authorize each current Bundle. */
+  description: string;
+  pluginNames: string[];
+  id: string;
+  name: string;
+  version: string;
+  status: "building" | "uploading" | "verifying" | "ready" | "failed" | "cancelled" | "deleting";
+  createdAt: string;
+  expiresAt: string | null;
+  size: number | null;
+  sha256: string | null;
+  errorCode: string | null;
+  errorParams?: { maxBytes: number } | null;
+  requestId: string;
+};

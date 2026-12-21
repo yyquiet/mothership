@@ -49,6 +49,9 @@ export const parameterFields: Readonly<Record<string, readonly Field[]>> = {
   SKILL_PACKAGE_LIMIT: ["maxFiles", "maxBytes"],
   SKILL_BATCH_SIZE_LIMIT: ["maxBytes"],
   SKILL_ZIP_SIZE_LIMIT: ["maxBytes"],
+  APP_EXPORT_BUNDLE_LIMIT: ["limit"],
+  APP_EXPORT_SIZE_LIMIT: ["maxBytes"],
+  APP_EXPORT_QUOTA_EXCEEDED: ["maxBytes"],
   SKILL_BATCH_LIMIT: ["limit"],
   SKILL_FILE_SIZE_LIMIT: ["maxBytes"],
 };

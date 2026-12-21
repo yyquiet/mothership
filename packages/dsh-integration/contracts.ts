@@ -136,6 +136,9 @@ export function dshUsageFailures(usage: Pick<DshPersonalUsage, "quota" | "report
 /** Native unary Remote carrying author operations on the fixed managed DSH image. */
 export const dshPluginAuthorMethod = "mothershipPluginAuthor/invoke";
 
+/** 桌面与云端共用的受管导出 RPC，浏览器须绑定当前工作台实例。 */
+export const dshAppExportMethod = "mothershipAppExport/invoke";
+
 /** Native RPC that waits for the user to confirm or cancel the OS folder chooser. */
 export const dshDirectoryPickerPath = "/api/directoryPicker/pick";
 

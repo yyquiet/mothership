@@ -11,14 +11,14 @@ import { createIdentityModule } from "@mothership/identity";
 import { createKnowledgeModule, createKnowledgeNativeGateway } from "@mothership/knowledge";
 import { createMcpModule } from "@mothership/mcp";
 import { createModelsModule } from "@mothership/models";
-import { createPluginsModule } from "@mothership/plugins";
+import { createPluginsModule, exportRoutes, defaultArchiveLimits } from "@mothership/plugins";
 import { createCluster, createSandboxesModule } from "@mothership/sandboxes";
 import { createSkillsModule } from "@mothership/skills";
 import { createWorkbenchesModule } from "@mothership/workbenches";
 import { contractIssue, classify, nativeProtocol } from "@mothership/api/server";
 import { dshWorkbenchAppearancePath, dshResourceViewerPath, dshWorkbenchConnectionPath, dshWorkbenchRestartPath,
   dshWorkbenchUpdatePath, isWorkbenchApiPath } from "@mothership/dsh-integration/contracts";
-import { pluginBrowserPath } from "@mothership/plugins/contracts";
+import { pluginBrowserPath, appExportBrowserPath } from "@mothership/plugins/contracts";
 import { createApp } from "../app";
 import { createWorkbench } from "../workbench/gateway";
 import { openDatabase } from "../db/database";
@@ -38,6 +38,8 @@ function report(method: string, path: string) {
 test("independent gateway and device upgrades use component paths", () => {
   for (const [method, path] of [
     ["GET", dshWorkbenchAppearancePath], ["POST", dshResourceViewerPath + "/items/:id/run"],
+    ["GET", appExportBrowserPath], ["POST", appExportBrowserPath], ["GET", appExportBrowserPath + "/:id"],
+    ["POST", appExportBrowserPath + "/:id/cancel"],
     ["GET", dshWorkbenchConnectionPath], ["POST", dshWorkbenchRestartPath],
     ["GET", dshWorkbenchUpdatePath], ["POST", dshWorkbenchUpdatePath],
     ...["catalog", "usage", "account", "items/:id", "items/:id/file"].map(p => ["GET", dshResourceViewerPath + "/" + p] as const),
@@ -51,6 +53,10 @@ test("independent gateway and device upgrades use component paths", () => {
     expect(classify(path, method)).toBe("json");
     report(method, path);
   }
+  const download = appExportBrowserPath + "/:id/download";
+  expect(contractIssue("GET", download)).toBeUndefined();
+  expect(classify(download, "GET")).toBe("binary");
+  report("GET", download);
   for (const path of ["/downloads/cloud-dsh/v1/bundles/:sha256", "/downloads/local-workbench/releases/:releaseId/:file",
     ...["bootstrap.sh", "bootstrap.ps1", "release.json"].map(file => "/downloads/local-workbench/v1/" + file)]) {
     expect(nativeProtocol(path)).toBe("release artifacts and bootstrap scripts");
@@ -83,6 +89,9 @@ test("assembled feature routes have a documented transport and version", async (
   const manifest = createDshIntegration({ access, models, skills, mcp, knowledge, agents });
   const plugins = createPluginsModule({ db, identity, compatibility: pluginCompatibility, objectStore: null,
     verifyUploadProof: async () => false, resolveRuntime: access });
+  const exports = exportRoutes({ service: plugins.appExports, limits: defaultArchiveLimits,
+    resolveRuntime: access, consoleContext: async () => null, browserScope: async () => null,
+    brand: async () => ({ brand: {}, brandFallback: false }) });
   const local = createWorkbenchesModule({ db, identity, platformOrigin: baseURL });
   const cluster = { url: new URL(baseURL), key: secret };
   const sandboxes = createSandboxesModule({ db, identity, image: "test", persistent: false, cluster: createCluster({
@@ -93,7 +102,7 @@ test("assembled feature routes have a documented transport and version", async (
   try {
     const scheduler = createScheduler({ db, identity, origin: baseURL, enabled: true });
     const app = createApp(scheduler.plugin, extensions.plugin, types.plugin, identity.plugin, models.plugin, skills.plugin, mcp.plugin, agents.plugin,
-      knowledge.plugin, native, manifest, plugins.plugin, local.plugin, sandboxes.plugin, gateway.plugin);
+      knowledge.plugin, native, manifest, plugins.plugin, exports.plugin, local.plugin, sandboxes.plugin, gateway.plugin);
     const spec = await (await app.handle(new Request(baseURL + "/openapi/json"))).json();
     const seen = new Set<string>();
     for (const { method, path } of app.routes) {
@@ -119,6 +128,10 @@ test("assembled feature routes have a documented transport and version", async (
       "GET /api/organizations/:organizationId/models/catalog",
     ]);
     expect(seen).toContain("GET /api/v1/runtime/manifest");
+    expect(seen).toContain("GET /api/app-exports/:id/download");
+    expect(seen).toContain("POST /api/v1/runtime/app-exports/claims");
+    expect(seen).toContain("PUT /api/v1/runtime/app-exports/:id/uploads/:part");
+    expect(seen).toContain("POST /api/v1/runtime/app-exports/:id/complete");
     expect(seen).toContain("POST /api/v1/local-workbenches/challenges");
     expect(seen).toContain("GET /api/organizations/:organizationId/workbenches/:id/local-handoffs/:operationId");
     expect(seen).toContain("DELETE /api/organizations/:organizationId/workbenches/:id/local-handoffs/:operationId");

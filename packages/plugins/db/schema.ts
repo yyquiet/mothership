@@ -177,3 +177,75 @@ export const pluginOperation = pgTable("plugin_operations", {
   createdAt: created(),
   updatedAt: time("updated_at").notNull().defaultNow(),
 }, (t) => [unique().on(t.kind, t.artifactId)]);
+
+/** Expiring private application exports. No cascading references: cleanup must retain all object keys. */
+export const appExport = pgTable(
+  "app_exports",
+  {
+    id: id(),
+    organizationId: uuid("organization_id").notNull(),
+    userId: text("user_id").notNull(),
+    memberId: uuid("member_id").notNull(),
+    generation: uuid().notNull(),
+    workspaceKind: text("workspace_kind", { enum: ["cloud", "local"] }).notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    instanceId: uuid("instance_id").notNull(),
+    proofId: text("proof_id").notNull(),
+    operationIds: uuid("operation_ids").array().notNull(),
+    attempt: uuid().notNull(),
+    input: jsonb().$type<import("../src/services/export-input").ExportInput>().notNull(),
+    contentHash: text("content_hash").notNull(),
+    objectKey: text("object_key").notNull().unique(),
+    expectedSize: bytes("expected_size"),
+    expectedSha256: text("expected_sha256"),
+    size: bytes("size"),
+    sha256: text(),
+    parts: jsonb().$type<import("../src/services/export-transfer").ExportPart[]>().notNull().default([]),
+    status: text({
+      enum: ["building", "uploading", "verifying", "ready", "failed", "cancelled", "deleting"],
+    }).notNull(),
+    createdAt: created(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+    deadline: time("deadline").notNull(),
+    completedAt: time("completed_at"),
+    expiresAt: time("expires_at"),
+    requestId: text("request_id").notNull(),
+    errorCode: text("error_code"),
+    errorParams: jsonb("error_params").$type<{ maxBytes: number }>(),
+    leaseId: uuid("lease_id"),
+    leaseUntil: time("lease_until"),
+    readers: jsonb().$type<Record<string, number>>().notNull().default({}),
+    cleaned: boolean().notNull().default(false),
+  },
+  (t) => [
+    check(
+      "app_exports_status",
+      sql`${t.status} in ('building','uploading','verifying','ready','failed','cancelled','deleting')`,
+    ),
+    check("app_exports_scope", sql`${t.workspaceKind} in ('cloud','local') and cardinality(${t.operationIds}) > 0`),
+    check(
+      "app_exports_digest",
+      sql`${t.contentHash} ~ '^[a-f0-9]{64}$' and ${t.expectedSha256} ~ '^[a-f0-9]{64}$' and ${t.expectedSize} between 1 and 524288000`,
+    ),
+    check(
+      "app_exports_ready",
+      sql`${t.status} <> 'ready' or (${t.completedAt} is not null and ${t.expiresAt} is not null
+    and ${t.size} is not null and ${t.expectedSize} is not null and ${t.size} = ${t.expectedSize}
+    and ${t.sha256} is not null and ${t.expectedSha256} is not null and ${t.sha256} = ${t.expectedSha256})`,
+    ),
+    uniqueIndex("app_exports_active")
+      .on(t.workspaceKind, t.workspaceId, t.generation)
+      .where(sql`${t.status} in ('building','uploading','verifying')`),
+    index("app_exports_recent").on(
+      t.userId,
+      t.organizationId,
+      t.generation,
+      t.workspaceKind,
+      t.workspaceId,
+      t.createdAt,
+    ),
+    index("app_exports_reuse").on(t.userId, t.workspaceId, t.contentHash),
+    index("app_exports_deadline").on(t.status, t.deadline),
+    index("app_exports_expiration").on(t.status, t.expiresAt),
+  ],
+);

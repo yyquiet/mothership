@@ -4,14 +4,14 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { PluginWorkspaceIdentity } from "@mothership/plugins/contracts";
 import type { ServerWebSocket } from "bun";
 import { Elysia, t } from "elysia";
-import { dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceBindingHeader, dshResourceViewerPath, dshUsageRequestTimeoutMs, dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchRestartPath, isWorkbenchApiPath, workbenchReturnPath } from "@mothership/dsh-integration/contracts";
+import { dshAppExportMethod, dshPluginAuthorMethod, dshPluginInstallMethod, dshResourceBindingHeader, dshResourceViewerPath, dshUsageRequestTimeoutMs, dshWorkbenchConnectionPath, dshWorkbenchContextKey, dshWorkbenchRestartPath, isWorkbenchApiPath, workbenchReturnPath } from "@mothership/dsh-integration/contracts";
 import type { DshViewerContext } from "@mothership/dsh-integration";
 import { IdentityError, type Actor, type createIdentityModule, type WorkbenchLoginAnchor } from "@mothership/identity";
 import type { ResourceScope } from "@mothership/publications";
 import { relayKey, WorkspaceError, type createSandboxesModule } from "@mothership/sandboxes";
 import type { PluginBrowserHandler, PluginUploadProof } from "@mothership/plugins";
 import { pluginBinding, readPluginEnvelope } from "./plugin-author";
-import { pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
+import { appExportBrowserPath, pluginBrowserBindingHeader, pluginBrowserPath } from "@mothership/plugins/contracts";
 import { createDirectAccess } from "./direct";
 import { createWorkbenchSessions } from "./sessions";
 import { serveLocalRuntime } from "./local-update";
@@ -75,6 +75,8 @@ export function createWorkbench(options: {
   appearance?: () => Brand | null | Promise<Brand | null>;
   plugins?: {
     browser: PluginBrowserHandler;
+    exports?: PluginBrowserHandler;
+    canExport?(identity: PluginWorkspaceIdentity): Promise<boolean>;
     actorSession: ReturnType<typeof createIdentityModule>["actorSession"];
     lockMemberSession: ReturnType<typeof createIdentityModule>["lockWorkbenchMemberSession"];
     lockTarget: ReturnType<typeof createSandboxesModule>["service"]["lockWorkbenchTarget"];
@@ -386,7 +388,9 @@ export function createWorkbench(options: {
         if (transport?.matches(url.pathname)) return transport.upgrade(request, server);
         const browserApi = isWorkbenchApiPath(url.pathname);
         const started = performance.now();
-        const reply = (response: Response) => wrapApiResponse(request, response, "/api/v1/workbench/*", started);
+        const exportDownload = url.pathname.startsWith(appExportBrowserPath + "/") && url.pathname.endsWith("/download");
+        const reply = (response: Response) => wrapApiResponse(request, response,
+          exportDownload ? appExportBrowserPath + "/:id/download" : "/api/v1/workbench/*", started);
         const reject = (status: 401 | 403 | 404, message: string) => {
           if (browserApi) return reply(viewerError(status, message));
           if (url.pathname === "/_handoff") return handoffError(status, viewerCodes[status], message);
@@ -434,7 +438,8 @@ export function createWorkbench(options: {
         }
         if (url.pathname.startsWith("/__mothership/"))
           return new Response("Not found", { status: 404 });
-        const pluginRpc = url.pathname === "/api/" + dshPluginAuthorMethod || url.pathname === "/api/" + dshPluginInstallMethod;
+        const exportRpc = url.pathname === "/api/" + dshAppExportMethod;
+        const pluginRpc = exportRpc || url.pathname === "/api/" + dshPluginAuthorMethod || url.pathname === "/api/" + dshPluginInstallMethod;
         const authorization = request.headers.get("authorization") ?? "";
         const viaDirect = authorization.startsWith("Bearer direct.");
         const key = viaDirect ? direct?.consume(authorization.slice("Bearer direct.".length), hostLabel)
@@ -480,12 +485,14 @@ export function createWorkbench(options: {
               return viewerError(503, "连接检查暂时不可用。", "WORKBENCH_LOOKUP_FAILED");
             }
           }
-          const isPlugin = url.pathname.startsWith(pluginBrowserPath + "/") && !!options.plugins;
+          const isExport = url.pathname === appExportBrowserPath || url.pathname.startsWith(appExportBrowserPath + "/");
+          const pluginHandler = isExport ? options.plugins?.exports :
+            url.pathname.startsWith(pluginBrowserPath + "/") ? options.plugins?.browser : undefined;
           const isViewer = url.pathname.startsWith(dshResourceViewerPath + "/") && !!options.viewer;
           const isRestart = url.pathname === dshWorkbenchRestartPath;
           const isUpdate = url.pathname === dshWorkbenchUpdatePath;
           const isAppearance = url.pathname === dshWorkbenchAppearancePath;
-          if (!isPlugin && !isViewer && !isRestart && !isUpdate && !isAppearance) return viewerError(404, "找不到工作台接口。");
+          if (!pluginHandler && !isViewer && !isRestart && !isUpdate && !isAppearance) return viewerError(404, "找不到工作台接口。");
           if (isAppearance && request.method !== "GET") return viewerError(405, "外观请求方法无效。");
           if (isRestart && request.method !== "POST") return viewerError(405, "重启 DSH 需要 POST 请求。");
           if (isUpdate && request.method !== "GET" && request.method !== "POST")
@@ -505,9 +512,10 @@ export function createWorkbench(options: {
             const binding = { userId: context.actor.userId, workspaceId: context.workspaceId, ...context.scope, instanceId: context.target.instanceId };
             // A second handoff can replace the cookie under an already open tab. Reject its old view before dispatch.
             const scopeTag = pluginBinding(binding);
-            const bindingHeader = isPlugin ? pluginBrowserBindingHeader : dshResourceBindingHeader;
-            const expected = request.headers.get(bindingHeader);
-            if ((expected !== null || isRestart || isUpdate || isViewer && request.method !== "GET") && expected !== scopeTag)
+            const bindingHeader = pluginHandler ? pluginBrowserBindingHeader : dshResourceBindingHeader;
+            // Native browser downloads cannot attach a custom header. The digest only pins the session, it never grants access.
+            const expected = request.headers.get(bindingHeader) ?? (exportDownload ? url.searchParams.get("binding") : null);
+            if ((expected !== null || isExport && (exportDownload || request.method !== "GET") || isRestart || isUpdate || isViewer && request.method !== "GET") && expected !== scopeTag)
               return viewerError(401, "工作台身份已变化，请重新打开页面。");
             if (isUpdate || isRestart) {
               if (isRestart) server.timeout(request, 60);
@@ -529,8 +537,9 @@ export function createWorkbench(options: {
               return response;
             }
             const response = isAppearance ? Response.json(parseBrand(await options.appearance?.())) :
-              isPlugin ? await options.plugins!.browser(request, {
+              pluginHandler ? await pluginHandler(request, {
               identity: binding,
+              workspaceKind: "localBinding" in context.target ? "local" : "cloud",
               verify: connection => verifyBinding(binding, () => pool.read(key, hostLabel), connection),
               issueProof: uploadId => pool.issueProof(key, hostLabel, uploadId),
               releaseProof: proofId => pool.releaseProof(key, proofId),
@@ -565,11 +574,14 @@ export function createWorkbench(options: {
           if (request.method === "POST" && pluginRpc) {
             if (!options.plugins || origin !== external(hostLabel).origin)
               return viewerError(403, "无效的工作台来源。");
-            const envelope = await readPluginEnvelope(request);
+            const envelope = await readPluginEnvelope(request, exportRpc ? 64 * 1024 : undefined);
             if (envelope instanceof Response) return envelope;
             pluginRpcBinding = { userId: context.actor.userId, workspaceId: context.workspaceId, ...context.scope, instanceId: target.instanceId };
             if (envelope.binding !== pluginBinding(pluginRpcBinding))
               return viewerError(401, "工作台身份已变化，请重新打开插件页。");
+            if (exportRpc && !await options.plugins.canExport?.(pluginRpcBinding))
+              return new Response(null, { status: 403 });
+            if (exportRpc) server.timeout(request, 180);
             pluginRpcBody = envelope.body;
           }
           const upgrading = request.headers.get("upgrade")?.toLowerCase() === "websocket";

@@ -1,0 +1,13 @@
+services:
+  app:
+    build: .
+    init: true
+    ports:
+      - "127.0.0.1:${DSH_PORT:-3080}:3080"
+    environment:
+      DSH_PORT: "${DSH_PORT:-3080}"
+      DSH_PUBLIC_URL: "${DSH_PUBLIC_URL:-}"
+    volumes:
+      - data:/app/data
+volumes:
+  data:

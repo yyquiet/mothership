@@ -23,6 +23,7 @@ roles:
       - { key: extensionResource.use, scope: organization }
       - { key: plugin.use, scope: organization }
       - { key: plugin.submit, scope: organization }
+      - { key: plugin.export, scope: organization }
   - key: member
     name: 普通成员
     scope: organization
@@ -39,3 +40,4 @@ roles:
       - { key: extensionResource.use, scope: organization }
       - { key: plugin.use, scope: organization }
       - { key: plugin.submit, scope: organization }
+      - { key: plugin.export, scope: organization }

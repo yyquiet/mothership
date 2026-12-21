@@ -30,22 +30,24 @@ function json(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-async function verifiesNative(token, expectsAppearance, signal) {
+async function verifiesNative(token, markers, signal) {
   try {
     const cookie = await exchangeDshSession(upstream, token, signal);
     const page = await fetch(upstream, { headers: { Cookie: cookie }, redirect: "error", signal });
     const html = page.ok && page.headers.get("content-type")?.includes("text/html");
-    if (html && expectsAppearance && page.body) {
+    if (html && markers.length && page.body) {
       // Read a bounded portion of the index, including markers split across response chunks.
-      const marker = Buffer.from("__MOTHERSHIP_APPEARANCE__");
+      const remaining = new Set(markers);
+      const width = Math.max(...markers.map(item => item.length));
       let tail = Buffer.alloc(0);
       let bytes = 0;
       for await (const chunk of page.body) {
         bytes += chunk.byteLength;
         if (bytes > 8 * 1024 * 1024) return false;
         const data = Buffer.concat([tail, chunk]);
-        if (data.includes(marker)) return true;
-        tail = data.subarray(-(marker.length - 1));
+        for (const marker of remaining) if (data.includes(marker)) remaining.delete(marker);
+        if (!remaining.size) return true;
+        tail = data.subarray(-(width - 1));
       }
       return false;
     }
@@ -127,7 +129,7 @@ export async function prepareRelay({ relayKey, bundle, manifest, environment, sc
       }
       if (verify) {
         while (worker === current && !deadline.aborted && !terminating) {
-          if (await verifiesNative(launchToken, overlay.expectsAppearance,
+          if (await verifiesNative(launchToken, overlay.markers,
             AbortSignal.any([deadline, AbortSignal.timeout(4000)]))) break;
           await sleep(100);
         }
