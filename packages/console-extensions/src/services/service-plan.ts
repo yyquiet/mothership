@@ -187,9 +187,15 @@ export function publishedPolicy(policy: BindingPolicy, plan: Plan): BindingPolic
     const route = plan.routes.get(link.consumer)?.get(link.alias);
     if (!route || plan.blocked.has(link.consumer) || plan.blocked.has(route.node.id)) continue;
     const { offer, node } = route;
+    // 兼容性只检查当前申请的方法。重新发布时不能把尚未申请的新后台方法写入既有权限下限。
+    const previous = policy[link.id]?.permissionFloor;
+    const offered = offer.background ?? [];
     next[link.id] = {
       provider: node.id,
-      permissionFloor: { access: offer.access ?? "platform", requires: offer.requires ?? [], background: offer.background ?? [] },
+      permissionFloor: {
+        access: offer.access ?? "platform", requires: offer.requires ?? [],
+        background: previous ? previous.background.filter(method => offered.includes(method)) : offered,
+      },
       ...(route.background.length && { backgroundGrant: { version: offer.version, methods: route.background } }),
     };
   }

@@ -226,6 +226,32 @@ test("共享声明和已生效权限不能放宽；关闭后再选也不能绕�
   expect(disabled.routes.get("report")?.size).toBe(0);
 });
 
+test("提供方先增加后台方法、调用方再申请时，不能通过分步升级放宽权限下限", () => {
+  const methods = { get: method, remove: method };
+  const store = (background: string[]) => node("store", { provides: { docs: { ...provide, methods, background } } });
+  const expanded = node("report", { consumes: { lookup: { ...consume, methods } } });
+  const initial = resolveServices([source, store(["get"])], emptyPolicy());
+  const policy = publishedPolicy(emptyPolicy(), initial);
+  const id = initial.links[0].id;
+  policy[id].backgroundGrant = { version: provide.version, methods: ["get"] };
+
+  const upgraded = store(["get", "remove"]);
+  const unchanged = resolveServices([source, upgraded], policy);
+  expect(unchanged.links[0].background).toEqual(["get"]);
+  const published = publishedPolicy(policy, unchanged);
+  expect(resolveServices([source, upgraded], published).links[0].background).toEqual(["get"]);
+  const requested = resolveServices([expanded, upgraded], published);
+  expect(requested.blocked.has(source.id)).toBe(true);
+  expect(requested.links[0].diagnostic?.params?.reason).toBe("PERMISSION");
+
+  // 已删除的方法即使再次出现，也不能通过一次仅申请 get 的发布恢复。
+  const original = publishedPolicy(emptyPolicy(), resolveServices([source, upgraded], emptyPolicy()));
+  expect(resolveServices([expanded, upgraded], original).blocked.has(source.id)).toBe(false);
+  const reduced = publishedPolicy(original, resolveServices([source, store(["get"])], original));
+  const restored = publishedPolicy(reduced, resolveServices([source, upgraded], reduced));
+  expect(resolveServices([expanded, upgraded], restored).links[0].diagnostic?.params?.reason).toBe("PERMISSION");
+});
+
 test("替换平台契约仍在执行前后调用原模块 ACL，拒绝错误主版本与降权实现", async () => {
   const api = { ...provide, contract: "mothership.docs.lookup" };
   let permitted = false, calls = 0;
