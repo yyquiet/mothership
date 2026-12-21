@@ -24,7 +24,7 @@ export default defineExtension({
 ```
 
 - `key` 是安装标识对应的稳定包键，`version` 是包版本，`host` 是宿主契约 semver 范围。说明、作者和变更记录用 `description`、`author`、`changelog`。声明键用小写字母开头，允许小写字母、数字和短横线，最长 64 字符。换包键会产生不同安装 ID。
-- `entry.server`、`entry.web` 是相对源码路径。`contributes` 收纳页面、操作、任务、分组、挂载项、品牌、目录、策略和资源；不再重复列举扩展点。构建生成格式 2 的 `manifest.json` 和 `contracts.json`，按需加入独立 ESM `server.mjs`、`web.mjs`。含服务端入口的包由构建工具自动写入 `server: { runtime: "worker", contract: 1 }`，标识异步服务端契约；缺少或不匹配时拒绝加载，纯页面不带此标识。禁止外部导入、远程脚本和自带 React。确定性无压缩 ZIP 上限 64 MiB（含头），不要手工重压。宿主不执行入口即可复核声明、契约、导出、权限目录、资源和品牌。
+- `entry.server`、`entry.web` 是相对源码路径。`contributes` 收纳页面、操作、任务、分组、挂载项、品牌、目录、策略和资源；不再重复列举扩展点。构建生成格式 2 的 `manifest.json` 和 `contracts.json`，按需加入独立 ESM `server.mjs`、`web.mjs`。宿主通过 `entry.server` 识别服务端入口，统一在独立 Worker 中执行。禁止外部导入、远程脚本和自带 React。确定性无压缩 ZIP 上限 64 MiB（含头），不要手工重压。宿主不执行入口即可复核声明、契约、导出、权限目录、资源和品牌。
 - 用工作区导出的 `z` 写 `z.strictObject` 输入、输出。支持嵌套严格对象、数组、字符串、布尔、数字、整数、字符串枚举、可选字段、可空值、长度和包含端点的数值限制。禁止转换、非严格对象、自定义校验和异步校验。用 `Handlers<typeof extension>` 与 `WebHost<typeof extension>` 约束服务端处理器和前端调用；用 `import type` 引用声明。操作、流式数据块都按同一份接口检查。错误码 `EXTENSION_CONTRACT_INVALID` 或 `EXTENSION_CONFIG_INVALID` 的 `details.params.location` 只返回声明区段、文件或已声明的字段路径，不含输入值。
 - `features` 按键声明名称、`requires` 与 `optional`，引用如 `features.search`、`models.answer`、`storage.docs`、`scheduler`、`services.audit`，禁止重复、未知引用和环。入口用 `feature` 引用功能。将可选服务列为某功能的 `requires` 时，服务不可用只限制该功能。声明不是授权。
 - `locales` 以语言代码分组，使用 `name`、`description`、`pages.键`、`groups.键`、`slots.键`、`config.键` 等词条。页面组件内调用 `const text = useText()`，用 `text("help", "帮助")` 取得当前语言、zh-CN 或默认文案。不要单独保存语言或按语言重建组件。
@@ -42,7 +42,7 @@ export default defineExtension({
 
 每个安装最多同时执行 32 个服务端调用、16 个向宿主发起的能力请求。每次调用最多同时打开 4 个模型流。超限会拒绝新请求（普通 HTTP 操作返回 429），不排队。按需控制并发，退出流时归还迭代器。
 
-服务端 `config.read()` 和 `secrets.get(key)` 都是异步调用。早期 2.0 开发包如同步读取，需改为 `const { values } = await config.read()` 和 `const token = await secrets.get("token")`，再递增版本重新打包。每次读取都由宿主复核权限；一次操作或任务的配置和密钥取自同一作用域的同一修订。即使中途更新，当前调用仍读原快照，新调用才读取新修订。写入仍须通过数据库修订检查。返回结果前等待所有业务操作完成，不在处理器外保留代理。流按消费速度推进。不要依赖 `console` 文本传递业务数据：宿主仅记录日志级别、调用标识和耗时，不接收原始参数或异常栈。
+服务端 `config.read()` 和 `secrets.get(key)` 都是异步调用。使用 `const { values } = await config.read()` 和 `const token = await secrets.get("token")`。每次读取都由宿主复核权限；一次操作或任务的配置和密钥取自同一作用域的同一修订。即使中途更新，当前调用仍读原快照，新调用才读取新修订。写入仍须通过数据库修订检查。返回结果前等待所有业务操作完成，不在处理器外保留代理。流按消费速度推进。不要依赖 `console` 文本传递业务数据：宿主仅记录日志级别、调用标识和耗时，不接收原始参数或异常栈。
 
 ## 服务契约与调用
 

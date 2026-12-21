@@ -4,13 +4,13 @@
 
 部署企业包前阅读[控制台扩展的安装与恢复](console-extensions.md)。升级须同时核对 SDK、权限展开、归档和配置密钥，保留可恢复的成套备份。控制台按钮触发的重启默认关闭。确认单实例能由外部监督进程自动拉起后，再按[重启说明](console-extensions.md#restart)启用。
 
-**扩展文件索引升级（0011_extension_file_index）**：首次索引写入或删除后禁止仅回退控制层镜像。开放写入前先在副本演练恢复；需要降级时，按[文件索引升级与控制层降级](console-extensions.md#文件索引升级与控制层降级)在同一恢复点的离线副本上转换并验证文件。
-
 ## 权限配置与初始化
 
 首次部署和后续升级时，Compose 的 `migrate` 服务会先运行 `bun run db:migrate`，应用 [app/drizzle/](../../app/drizzle/) 中尚未执行的迁移，再运行 `bun run admin:bootstrap`。两步成功后，控制层才会启动。
 
-**错误详情升级（0009_business_error_codes）** 按[迁移文件](../../app/drizzle/0009_business_error_codes.sql)将 `console_extension.failure` 替换为可空的 `jsonb` 结构化错误记录（`{ code, params? }`），并将 `scheduler_run.reason` 替换为可空的 `reason_code`。先备份、停止旧进程，再迁移并启动新版。恢复后核对扩展代次、加载诊断和调度终态，不为补充文案重跑任务。
+**从稳定版 0007 升级**时，先停写并备份数据库、对象存储、部署密钥和旧镜像。按顺序执行 `0008` 至 `0011`，分别增加扩展分作用域配置、更新错误记录结构、增加运行清理状态和文件索引。扩展包须按[格式 1 迁移说明](console-extensions.md#从格式-1-迁移)重建。需要降级时[成套恢复升级前的备份](console-extensions.md#文件索引升级与控制层降级)。
+
+[0009 迁移](../../app/drizzle/0009_business_error_codes.sql)保留安装配置与调度运行状态，清除旧的 `console_extension.failure` 和 `scheduler_run.reason` 文本。新记录分别使用可空的 `failure` JSONB（`{ code, params? }`）和 `reason_code`。若需查阅旧诊断，请在升级前归档。恢复后核对扩展代次、加载诊断和调度终态，不为补充文案重跑任务。
 
 启动、迁移和管理员初始化失败时，优先记录命令退出码、公开诊断码和失败阶段。启动和运维命令在标准错误输出固定的英文诊断，例如 `[CONFIG_S3_BUCKET_INVALID]` 表示存储桶名称无效。自动化按退出状态和方括号内的码判断，语言环境不影响结果。控制台排障时提供失败项的请求编号，避免复制密钥、Cookie 或原始响应。[本地启动器](../../packages/local-workbench-launcher/README.md)独立发布和验证。
 

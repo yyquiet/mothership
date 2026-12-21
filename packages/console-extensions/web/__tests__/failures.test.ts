@@ -47,7 +47,7 @@ test("扩展上传和历史加载按 SDK 原因切换语言", () => {
   try {
     for (const [code, zh, en] of [
       ["EXTENSION_SDK_VERSION_INCOMPATIBLE", "版本不兼容", "incompatible"],
-      ["EXTENSION_SDK_POINT_MISSING", "扩展点", "extension point"],
+      ["EXTENSION_SDK_ENTRY_MISMATCH", "入口", "entry"],
       ["EXTENSION_SDK_MODELS_REQUIRED", "定时任务", "scheduled task"],
     ]) {
       const error = new ApiError(422, "legacy", code, "request");

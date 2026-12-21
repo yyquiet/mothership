@@ -190,12 +190,12 @@ test("切换语言时保留服务依赖链，不展示未经校验的服务诊�
   }
 });
 
-test("Worker contract errors preserve rebuild instructions on upload, selection and startup", async () => {
-  const api = new ApiError(422, "legacy", "EXTENSION_SDK_WORKER_INCOMPATIBLE", "trace");
-  for (const [language, hint] of [["zh-CN", "重新构建"], ["en-US", "Rebuild"]] as const) {
+test("Unsupported archive formats preserve rebuild instructions on upload and startup", async () => {
+  const api = new ApiError(422, "legacy", "EXTENSION_SDK_ARCHIVE_FORMAT", "trace");
+  for (const [language, hint] of [["zh-CN", "重新打包"], ["en-US", "Rebuild"]] as const) {
     await translations.changeLanguage(language);
     expect(errorMessage(api)).toContain(hint);
-    expect(errorMessage(api)).toContain("manifest.json.server");
-    expect(failureMessage({ code: "EXTENSION_SDK_WORKER_INCOMPATIBLE" })).toBe(errorMessage(api));
+    expect(errorMessage(api)).toContain("SDK");
+    expect(failureMessage({ code: "EXTENSION_SDK_ARCHIVE_FORMAT" })).toBe(errorMessage(api));
   }
 });

@@ -44,25 +44,16 @@ test("扩展包检查保留路由状态、大小参数和请求编号，先校�
     const invalid = await upload(origin, new File(["private-input"], "private-name.zip"));
     expect(invalid).toMatchObject({ status: 422, code: "EXTENSION_PACKAGE_INVALID" });
     expect(JSON.stringify(invalid)).not.toContain("private");
-    const old = Buffer.from(pack({ name: "Sample", key: "fixture", host: "^2", version: "1.0.0", contributes: {
-      operations: [{ key: "read", method: "GET", output: z.strictObject({}) }],
-    } }, "export function activate(){}"));
-    const marker = old.indexOf('"worker"');
-    expect(marker).toBeGreaterThan(0);
-    old.write('"legacy"', marker);
-    const rejected = await upload(origin, new File([old], "fixture.zip"));
-    expect(rejected).toMatchObject({ status: 422, code: "EXTENSION_SDK_WORKER_INCOMPATIBLE" });
-    const stored = activationFailure(inspectError(old), "EXTENSION_ARCHIVE_READ_FAILED");
-    expect(publicLoadFailure(stored)).toEqual({ code: "EXTENSION_SDK_WORKER_INCOMPATIBLE" });
     // SDK ZIPs store uncompressed entries. Exercise manifest checks before the canonical byte comparison.
     for (const [original, replacement, code, expectedParams] of [
-      ["^2", "^3", "EXTENSION_SDK_VERSION_INCOMPATIBLE", { declared: "^3", current: "2.0.0" }],
-      ["fixture", "INVALID", "EXTENSION_CONTRACT_INVALID", { location: "manifest.json" }],
+      ['"format":2', '"format":1', "EXTENSION_SDK_ARCHIVE_FORMAT", undefined],
+      ['"^2"', '"^3"', "EXTENSION_SDK_VERSION_INCOMPATIBLE", { declared: "^3", current: "2.0.0" }],
+      ['"fixture"', '"INVALID"', "EXTENSION_CONTRACT_INVALID", { location: "manifest.json" }],
     ] as const) {
       const bytes = Buffer.from(pack({ name: "Sample", key: "fixture", host: "^2", version: "1.0.0", contributes: { directory: true } }));
-      const offset = bytes.indexOf(JSON.stringify(original));
+      const offset = bytes.indexOf(original);
       expect(offset).toBeGreaterThan(0);
-      bytes.write(JSON.stringify(replacement), offset);
+      bytes.write(replacement, offset);
       const result = await upload(origin, new File([bytes], "fixture.zip"));
       expect(result).toMatchObject({ status: 422, code });
       const failure = activationFailure(inspectError(bytes), "EXTENSION_ARCHIVE_READ_FAILED");

@@ -1,18 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
-import { SdkError, validateGroupSet, workerContract, type Manifest } from "@mothership/console-sdk";
+import { SdkError, validateGroupSet, type Manifest } from "@mothership/console-sdk";
 import type { ResourceProtocol } from "@mothership/extension-resources";
-import { declaresModels, type Candidate } from "../../contracts";
+import type { Candidate } from "../../contracts";
 import { loadError } from "../errors";
 import { ExtensionError } from "../types";
 
 /** Validate the prospective set, replacing the previous selection of the same package. */
 export function validateSelection(candidate: Candidate, history: Candidate[], selected: Manifest[]) {
   const { manifest, digest } = candidate;
-  // 历史版本从数据库直接选择，不经过 ZIP 预检，不能放行同步接口的开发包。
-  if (manifest.entry?.server && !isDeepStrictEqual(manifest.server, workerContract))
-    throw loadError(422, "EXTENSION_SDK_WORKER_INCOMPATIBLE");
-  if (manifest.capabilities?.models && !declaresModels(manifest))
-    throw new ExtensionError(422, "请声明模型用途及其 stream 开关，或移除 models", "EXTENSION_CONTRACT_INVALID", { location: "capabilities.models" });
   if (history.some((entry) => entry.manifest.version === manifest.version && entry.digest !== digest))
     throw new ExtensionError(409, "同版本内容不同，请更新版本号", "EXTENSION_VERSION_CONFLICT");
   if (manifest.appearance && selected.some((m) => m.appearance))

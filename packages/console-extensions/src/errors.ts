@@ -1,7 +1,6 @@
 import { extensionErrorCodes, runtimeCleanupErrors, type LoadFailureRecord } from "../contracts";
 import { projectErrorParams, type CommonErrorCode, type FailureParams } from "@mothership/api/contracts";
 import { ContractError, SdkError } from "@mothership/console-sdk";
-import { ZodError } from "zod";
 
 // Only these host diagnostics can be stored with an activation. No exception objects or configuration values.
 const loadMessages = {
@@ -21,15 +20,12 @@ const loadMessages = {
   EXTENSION_ACTIVATION_FAILED: "激活失败，请检查服务端入口和处理器声明",
   EXTENSION_ACTIVATION_TIMEOUT: "激活超时，请检查服务端入口",
   EXTENSION_PACKAGE_INVALID: "无效扩展包，请用对应 SDK 打包",
-  EXTENSION_SDK_MANIFEST_INVALID: "请检查 manifest.json 的格式和必填字段。",
   EXTENSION_SDK_GROUP_DUPLICATE: "导航分组标识重复或已被保留。",
   EXTENSION_SDK_GROUP_MISSING: "请先声明使用的导航分组。",
   EXTENSION_SDK_GROUP_SCOPE: "工作区不能使用管理区分组。",
   EXTENSION_SDK_PAGE_BINDING: "请检查资源页面声明和重复绑定。",
   EXTENSION_SDK_PAGE_SCOPE: "资源页面必须使用管理区平台权限。",
-  EXTENSION_SDK_WORKER_INCOMPATIBLE: "Rebuild the extension with the current Worker contract (manifest.json.server).",
   EXTENSION_SDK_VERSION_INCOMPATIBLE: "声明的宿主契约版本不兼容。",
-  EXTENSION_SDK_POINT_MISSING: "缺少所需的扩展点。",
   EXTENSION_SDK_SCHEDULE_REQUIRED: "请同时提供 schedules 能力和任务声明。",
   EXTENSION_SDK_MODELS_REQUIRED: "models 需要 POST 操作或定时任务。",
   EXTENSION_SDK_STORAGE_REQUIRED: "storage 需要服务端操作或定时任务。",
@@ -70,9 +66,7 @@ export const consoleExtensionErrorCodes = [
   "EXTENSION_MODEL_INPUT_INVALID",
   "EXTENSION_MODEL_FAILED",
   "EXTENSION_OPERATION_NOT_FOUND",
-  "EXTENSION_OPERATION_INPUT_INVALID",
   "EXTENSION_CONFIG_READ_ONLY",
-  "EXTENSION_OPERATION_ABORTED",
   "EXTENSION_OUTPUT_INVALID",
   "EXTENSION_FILE_SIZE_LIMIT",
   "EXTENSION_FILE_PATH_INVALID",
@@ -141,7 +135,7 @@ export function packageError(error: unknown) {
       return loadError(422, code as LoadCode, error.params);
     }
   }
-  return loadError(422, error instanceof ZodError ? "EXTENSION_SDK_MANIFEST_INVALID" : "EXTENSION_PACKAGE_INVALID");
+  return loadError(422, "EXTENSION_PACKAGE_INVALID");
 }
 
 export type LoadFailure = { code: LoadCode; params?: FailureParams };

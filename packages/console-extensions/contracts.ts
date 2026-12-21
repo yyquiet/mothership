@@ -33,12 +33,9 @@ export type ServiceBindings = Pick<BindingPolicy, "defaults" | "overrides"> & {
 
 export const extensionErrorCodes = ["EXTENSION_CONTRACT_INVALID", "EXTENSION_CONFIG_INVALID",
   "EXTENSION_WORKER_UNAVAILABLE", "EXTENSION_CALL_CANCELLED", "EXTENSION_CALL_FAILED"] as const;
-/** 旧归档可能带有空对象，不能据此展示或授予模型能力。 */
+/** 仅识别模型用途声明。新增授权还需由服务端校验当前宿主契约。 */
 export function declaresModels(manifest: Manifest | null | undefined) {
-  const models = manifest?.capabilities?.models;
-  if (!models || !manifest?.server) return false;
-  const purposes = Object.values(models);
-  return purposes.length > 0 && purposes.every(model => typeof model.stream === "boolean");
+  return manifest?.format === 2 && !!manifest.entry.server && Object.keys(manifest.capabilities?.models ?? {}).length > 0;
 }
 
 /** 按当前安装版本解析，不向全局翻译表注册扩展词条。 */
