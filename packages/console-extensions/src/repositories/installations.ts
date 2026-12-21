@@ -5,7 +5,9 @@ import { isSupportedManifest } from "@mothership/console-sdk";
 import { installation, artifact, extensionEvent, scopedConfig } from "../../db/schema";
 import { configuration, type Owner } from "../configuration";
 import { fileIndex } from "./files";
-import { declaresModels, type Candidate, type Installation, type RuntimeCleanup } from "../../contracts";
+import { selectionLock, serviceBindings } from "./service-bindings";
+import type { ServiceNode } from "../services/service-plan";
+import { declaresModels, type BindingPolicy, type Candidate, type Installation, type RuntimeCleanup } from "../../contracts";
 import { loadError, publicLoadFailure, type LoadFailure } from "../errors";
 import { removeArchive, saveArchive, verifyOrRepairArchive } from "../services/archive";
 import { validateReinstall, validateSelection } from "../services/selection";
@@ -17,7 +19,6 @@ type DB = PostgresJsDatabase;
 const changed = () => new ExtensionError(409, "扩展状态已变化，请刷新后重试", "EXTENSION_STATE_CHANGED");
 const pending = () => new ExtensionError(409, "扩展包清理未完成，请重试清理后再安装", "EXTENSION_CLEANUP_PENDING");
 const cleaning = () => new ExtensionError(409, "Runtime cleanup is incomplete. Retry after cleanup.", "EXTENSION_RUNTIME_CLEANUP_PENDING");
-const selectionLock = sql`select pg_advisory_xact_lock(78269134)`;
 
 /** 管理端保留停用与历史记录；事务调用只锁请求涉及的安装，按 ID 排序。 */
 export async function modelInstallations(db: DB, ids?: string[]) {
@@ -75,7 +76,8 @@ export async function modelInstallations(db: DB, ids?: string[]) {
 }
 
 /** Serialize intent changes with activation without holding locks while importing code. */
-export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "objectStore" | "safe" | "protocols" | "models">) {
+export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "objectStore" | "safe" | "protocols" | "models">, builtins: ServiceNode[] = []) {
+  const bindings = serviceBindings(db, builtins);
   const all = () => db.select().from(installation).orderBy(installation.key);
   const store = deps?.objectStore ?? null;
   async function scoped(tx: DB, id: string, owner: Owner) {
@@ -166,6 +168,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
   return {
     all,
     files: fileIndex(db),
+    bindings,
     async latestReinstall(id: string) {
       // 重装和下一次升级可能在同一次重启前确认，不能用当前运行包推断重装时的任务范围。
       const [event] = await db.select({ id: extensionEvent.id, manifest: artifact.manifest }).from(extensionEvent)
@@ -237,6 +240,8 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
       const [row] = await db.select().from(installation).where(eq(installation.key, key));
       const history = await db.select().from(artifact).where(eq(artifact.key, key));
       await check(db, row, candidate, history);
+      await bindings.selection(db, { id: row?.id ?? crypto.randomUUID(), key,
+        services: candidate.manifest.services, signatures: candidate.contracts?.services ?? {} }, true);
       return { revision: row?.revision ?? 0, configRevision: row?.configRevision ?? 0 };
     },
     async select(
@@ -280,15 +285,17 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             if (!candidate && !isSupportedManifest(target.manifest))
               throw new ExtensionError(422, "请按当前契约重新构建扩展", "EXTENSION_CONTRACT_INVALID");
             await check(tx, row, target, history);
+            const serviceSignatures = candidate?.contracts?.services ?? existing?.serviceSignatures ?? {};
+            await bindings.selection(tx, { id: row.id, key, services: target.manifest.services, signatures: serviceSignatures });
             if (candidate && existing?.available) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
             else if (candidate) {
               if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
               const { manifest } = candidate;
               if (existing) await tx.update(artifact).set({ available: true }).where(eq(artifact.id, existing.id));
-              else await tx.insert(artifact).values({ key, version: manifest.version, digest, manifest });
+              else await tx.insert(artifact).values({ key, version: manifest.version, digest, manifest, serviceSignatures });
               upload = digest;
             }
-          }
+          } else await bindings.selection(tx, row.id);
           await tx
             .update(installation)
             .set({ revision: revision + 1, desired: digest, failure: null, uninstalled: false,
@@ -321,6 +328,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         if (row.runtimeCleanup) throw cleaning();
         if (row.uninstalled) return row.revision;
         if (row.desired || row.running || row.generation) throw new ExtensionError(409, "请先停用扩展并重启，确认停用后再卸载", "EXTENSION_UNINSTALL_ACTIVE");
+        await bindings.selection(tx, id);
         await deps?.models?.uninstall(tx, id, actorId);
         const removed = await tx
           .update(artifact)
@@ -367,12 +375,14 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
         .returning({ id: extensionEvent.id });
       if (!event) throw new ExtensionError(409, "该重启请求已受理，请重新检查状态", "EXTENSION_RESTART_ACCEPTED");
     },
-    async publish(rows: Row[], active: DirectoryActivation[], failures: ReadonlyMap<string, LoadFailure>, blocked: ReadonlySet<string>) {
+    async publish(rows: Row[], active: DirectoryActivation[], failures: ReadonlyMap<string, LoadFailure>, blocked: ReadonlySet<string>,
+      plan?: { revision: number; policy: BindingPolicy; assertReady(): void }) {
       await db.transaction(async (tx) => {
         await tx.execute(selectionLock);
+        if (plan) await bindings.publish(tx, plan.revision, plan.policy);
         for (const row of rows) {
           const item = active.find((a) => a.id === row.id);
-          const failure = item || !row.desired ? undefined : failures.get(row.id);
+          const failure = row.desired ? failures.get(row.id) : undefined;
           const [current] = await tx.select().from(installation).where(eq(installation.id, row.id)).for("update");
           if (current.revision !== row.revision || current.configRevision !== row.configRevision) throw changed();
           await tx
@@ -385,10 +395,13 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
               ...(blocked.has(row.id) && { runtimeCleanup: { retries: 0 } }),
             })
             .where(eq(installation.id, row.id));
-          if (row.desired || row.running)
-            await audit(tx, row.id, item ? "activate" : failure ? "failed" : "disabled", row.desired);
+          if (failure) await audit(tx, row.id, "failed", row.desired);
+          if (item) await audit(tx, row.id, "activate", item.digest);
+          else if (!failure && (row.desired || row.running)) await audit(tx, row.id, "disabled", row.desired);
         }
         await syncDirectorySources(tx, active);
+        // 等待数据库锁和同步目录期间，已握手的进程可能退出。提交前最后一次同步检查，失败连同审计和成功摘要一起回滚。
+        plan?.assertReady();
       });
     },
     async scoped(row: Row, owner: Owner) {

@@ -4,12 +4,14 @@ import type { Manifest } from "@mothership/console-sdk";
 import type { Invocation } from "@mothership/console-sdk/server";
 import type { ExtensionWorker } from "./worker/supervisor";
 import type { Bind } from "./worker/capabilities";
+import type { ServiceDelivery, ServiceScope } from "./service-rpc";
 import { unavailable } from "./worker/channel";
 import { can } from "@mothership/authorization";
 import { requestIdFor } from "@mothership/api/server";
 import { slotDefinitions } from "../../contracts";
 import type { Row, installations } from "../repositories/installations";
 import { ExtensionError, type ExtensionActor, type Dependencies } from "../types";
+import { loadError } from "../errors";
 import { streamOperation } from "./stream";
 import { storageFor } from "./storage";
 import { configuration, type Owner } from "../configuration";
@@ -108,11 +110,15 @@ export async function invoke(
   principal: () => Promise<ExtensionActor>,
   trackStream: ((signal: AbortSignal) => void) | undefined,
   installationSignal: AbortSignal,
+  services?: ServiceScope,
+  enabled?: (feature?: string) => boolean,
 ) {
   const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
   if (!op || !!op.stream !== !!trackStream) throw new ExtensionError(404, "操作不存在", "EXTENSION_OPERATION_NOT_FOUND");
   if (!permitted(actor, op)) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
   if (!row.desired) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
+  // 匹配方法、流式模式和权限之后才能向调用方披露功能状态。
+  if (enabled && !enabled(op.feature)) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
   const contract = contracts.operations[key]!;
   const failure = mismatch(contract.input, data, "input");
   if (failure) throw new ExtensionError(422, "操作参数无效", "EXTENSION_CONTRACT_INVALID", { location: failure });
@@ -129,8 +135,8 @@ export async function invoke(
     actor: { userId: actor.userId, ...(member && { organizationId: member.organizationId, memberId: member.id, generation: member.generation }) },
     input: data as Record<string, unknown>,
   };
-  const allowed = async () => {
-    const current = await principal();
+  const allowed = async (verified?: ExtensionActor) => {
+    const current = verified ?? await principal();
     return current.userId === actor.userId && permitted(current, op) && (!member ||
       (current.member?.id === member.id && current.member.organizationId === member.organizationId && current.member.generation === member.generation));
   };
@@ -141,11 +147,22 @@ export async function invoke(
     if (!configurable) denyConfiguration();
     return snapshot ??= settings(repo, deps.secret, row, manifest, actor, scope);
   };
+  const delivery: ServiceDelivery | undefined = !trackStream && manifest.services?.consumes ? { checks: [], calls: 0, bytes: 0 } : undefined;
+  async function verifyOperation() {
+    const current = await principal();
+    if (!await allowed(current)) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
+    if (!await repo.active(row.id, row.generation!)) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
+    return current;
+  }
+  async function serviceActor() {
+    const current = await verifyOperation();
+    return member ? current : { ...current, member: undefined };
+  }
   const bind: Bind = active => ({
-    async authorize() {
-      if (!await allowed()) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
-      if (!await repo.active(row.id, row.generation!)) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
-    },
+    async authorize() { await verifyOperation(); },
+    // SSE 不开放服务代理。不给 IPC 注册回调，即使伪造方法名也不能跨插件取数。
+    rpc: trackStream ? undefined : services?.(active, { requestId: call.requestId, actor: { kind: "user", ...call.actor }, delivery,
+      refresh: serviceActor }),
     storage: storageFor(deps.objectStore, repo.files, row, active, op.method !== "GET", manifest, op.storage),
     models: modelAccess(chat, manifest, row, active, retain),
     secrets: { get: async name => (await config()).get(name) },
@@ -174,5 +191,34 @@ export async function invoke(
   const result = await channel.request(call, signal, bind);
   const invalid = mismatch(contract.output, result, "output");
   if (invalid) throw new ExtensionError(502, "扩展返回格式无效", "EXTENSION_CONTRACT_INVALID", { location: invalid });
-  return result;
+  // RPC 已交付给 Worker 不代表仍可交付给浏览器。处理器可能在最后一次回调后继续等待。
+  async function verifyDelivery() {
+    if (!delivery?.checks.length) {
+      await verifyOperation();
+      return;
+    }
+    // ACL 可能异步读取数据库，不能让后续服务复用等待前的权限。
+    for (const check of delivery.checks) {
+      if (signal.aborted) return;
+      const current = await serviceActor();
+      if (signal.aborted) return;
+      await check.authorize(current);
+    }
+    if (signal.aborted) return;
+    return serviceActor();
+  }
+  const cancelled = () => new ExtensionError(503, "Operation cancelled.", "EXTENSION_CALL_CANCELLED");
+  if (signal.aborted) throw cancelled();
+  const abort = Promise.withResolvers<never>();
+  const stop = () => abort.reject(cancelled());
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    const latest = await Promise.race([verifyDelivery(), abort.promise]);
+    if (signal.aborted) throw cancelled();
+    // 后一跳复核时前一跳可能已停用。最后一次等待之后同步检查所有代次及权限，直接交付。
+    if (latest && delivery) for (const check of delivery.checks) check.permission(latest);
+    return result;
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
 }

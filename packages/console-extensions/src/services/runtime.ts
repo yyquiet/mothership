@@ -5,7 +5,7 @@ import { ExtensionWorker } from "./worker/supervisor";
 import { workerReleased } from "./worker/lock";
 import type { ResourceRegistry } from "@mothership/extension-resources";
 import type { Provider } from "@mothership/scheduler";
-import type { CatalogItem } from "../../contracts";
+import type { CatalogItem, ServiceLink } from "../../contracts";
 import { installations, type Row } from "../repositories/installations";
 import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
 import { loadError, activationFailure, loadFailure, type LoadFailure } from "../errors";
@@ -17,6 +17,8 @@ import type { ConfigScope } from "@mothership/console-sdk";
 import { management } from "./management";
 import { GenerationScope } from "./lifecycle/scope";
 import { runtimeCleanup } from "./lifecycle/cleanup";
+import { emptyPolicy, propagate, publishedPolicy, requiredFailure, resolveServices } from "./service-plan";
+import { serviceAvailability, serviceRouter } from "./service-rpc";
 
 type Archive = Awaited<ReturnType<typeof readArchive>>;
 type Live = Archive & {
@@ -34,6 +36,7 @@ async function activateLive(row: Row, archive: Archive, canRecover: (generation:
   const worker = server ? new ExtensionWorker({
     installationId: row.id, source: server,
     handlers: manifest.operations.map(op => op.key),
+    services: Object.fromEntries(Object.entries(manifest.services?.provides ?? {}).map(([alias, service]) => [alias, service.methods])),
     resources: manifest.resources.map(resource => resource.key),
     schedules: manifest.schedules?.map(task => task.key) ?? [],
   }, `${row.key}@${manifest.version}`, () => canRecover(generation)) : undefined;
@@ -45,12 +48,55 @@ async function activateLive(row: Row, archive: Archive, canRecover: (generation:
   return { ...archive, generation, id: row.id, worker, scope };
 }
 
+/** 缓存只属于一次投影；下一次请求要重新检查 Worker 健康状态。依赖无环由 SDK 保证。 */
+export function featureCheck(features: Archive["manifest"]["features"], available: (alias: string) => boolean) {
+  if (!features) return () => true;
+  const results = new Map<string, boolean>();
+  function enabled(feature?: string): boolean {
+    if (!feature) return true;
+    const known = results.get(feature);
+    if (known !== undefined) return known;
+    const ok = features?.[feature]?.requires?.every(dep => dep.startsWith("features.") ? enabled(dep.slice(9)) :
+      !dep.startsWith("services.") || available(dep.slice(9))) ?? true;
+    results.set(feature, ok);
+    return ok;
+  }
+  return enabled;
+}
+
 /** Stage on boot, atomically switch durable generations and policy sources, then publish. */
 export function createRuntime(deps: Dependencies) {
-  const repo = installations(deps.db, deps);
+  const builtins = deps.services ?? [];
+  const repo = installations(deps.db, deps, builtins);
   const live = new Map<string, Live>();
+  // 发布事务成功之前，暂存实例仍由宿主持有，不能假定数据库已有清理标记。
+  const retiring = new Map<string, GenerationScope>();
+  let activeRevision = 0;
+  let plan = resolveServices(builtins, emptyPolicy());
+  let router: ReturnType<typeof serviceRouter> | undefined;
   const cleanup = runtimeCleanup(repo);
-  const manage = management(deps, repo, id => live.get(id)?.worker?.health, cleanup.status);
+  const requestedDigests = new Map<string, string>();
+  const failedTargets = new Map<string, LoadFailure>();
+  const failedRequirements = new Map<string, string>();
+  function dependencyFailure(id: string) {
+    const { link, failure } = requiredFailure(plan, id);
+    if (link) failedRequirements.set(id, link.id);
+    return failure;
+  }
+  const manage = management(deps, repo, id => live.get(id)?.worker?.health, cleanup.status, () => ({
+    revision: activeRevision,
+    failures: failedBindings(),
+    async pendingProviders() {
+      const { revision, links } = await serviceBindings();
+      const providers = new Map<string, string>();
+      for (const link of links) {
+        if (failedRequirements.get(link.consumer) !== link.id || !link.previousFailure) continue;
+        const choice = link.choices.find(c => c.id === link.provider);
+        if (choice) providers.set(link.consumer, choice.key);
+      }
+      return { revision, providers };
+    },
+  }));
   let hasOrganizationEntries = false;
   const reconciling = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -70,6 +116,7 @@ export function createRuntime(deps: Dependencies) {
     return { id, revision: row.revision };
   }
   async function start() {
+    const state = await repo.bindings.snapshot();
     const rows = await repo.all();
     const failures = new Map<string, LoadFailure>();
     const blocked = new Set<string>();
@@ -111,71 +158,148 @@ export function createRuntime(deps: Dependencies) {
           failures.set(id, loadFailure("EXTENSION_GROUP_CONFLICT", { group: definition.key }));
       }
     }
-    // 并行握手，按安装顺序发布。品牌仍由首个成功激活的安装独占。
+    // 候选集取自已确认的制品。归档暂时不可读也不能把多实现误判成唯一实现。
+    const { nodes: declared, policy } = state;
+    plan = resolveServices(declared, policy);
+    for (const node of declared) if (node.digest) requestedDigests.set(node.id, node.digest);
     const published = Promise.withResolvers<boolean>();
-    const staged = await Promise.all(rows.map(async row => {
-      const archive = archives.get(row.id);
-      if (!archive || failures.has(row.id)) return;
+    const staged = new Map<string, Live>();
+    const selected = new Map(rows.map(row => [row.id, row]));
+    const disconnected = new Error("Staged extension disconnected");
+    const lost = (item: Live) => !!item.worker && item.worker.health !== "running";
+    function assertReady() {
+      for (const item of staged.values()) if (lost(item)) throw disconnected;
+    }
+    // 各安装只尝试一次目标包。预检失败的提供方仍占据原选择，不能因启动顺序临时改投。
+    async function stage(id: string, dependencies: Promise<void>[]) {
+      if (plan.blocked.has(id)) return;
+      if (dependencies.length) await Promise.all(dependencies);
+      for (const route of plan.routes.get(id)?.values() ?? []) {
+        if (route.optional) continue;
+        const provider = staged.get(route.node.id);
+        if (plan.blocked.has(route.node.id) || (provider && lost(provider))) {
+          plan.blocked.add(id);
+          return;
+        }
+      }
+      const row = selected.get(id);
+      if (!row) return; // 内置模块已由 Cordis 装配，但它的必选依赖仍须就绪。
+      const archive = archives.get(id)!;
       try {
         configuration(deps.secret, row, archive.manifest);
       } catch (error) {
-        failures.set(row.id, activationFailure(error, "EXTENSION_CONFIG_DECRYPT_FAILED"));
+        plan.blocked.add(id);
+        failures.set(id, activationFailure(error, "EXTENSION_CONFIG_DECRYPT_FAILED"));
         return;
       }
       try {
-        return await activateLive(row, archive, async generation =>
-          await published.promise && live.get(row.id)?.generation === generation && await repo.active(row.id, generation));
+        staged.set(id, await activateLive(row, archive, async generation =>
+          await published.promise && live.get(id)?.generation === generation && await repo.active(id, generation)));
       } catch (error) {
-        // 预检与 Worker 握手之间仍可能出现锁竞争。普通激活失败不应留下清理限制。
-        if (!workerReleased(row.id)) blocked.add(row.id);
-        else failures.set(row.id, activationFailure(error, "EXTENSION_ACTIVATION_FAILED"));
+        plan.blocked.add(id);
+        failures.set(id, activationFailure(error, "EXTENSION_ACTIVATION_FAILED"));
+        if (!workerReleased(id)) blocked.add(id);
       }
-    }));
-    let branded = false;
-    for (const item of staged) {
-      if (!item) continue;
-      const { appearance, pages, slots, operations, config } = item.manifest;
-      if (branded && appearance) {
-        failures.set(item.id, loadFailure("EXTENSION_BRAND_ACTIVE"));
-        await item.scope.retire();
-        continue;
-      }
-      branded ||= !!appearance;
-      live.set(item.id, item);
-      hasOrganizationEntries ||= pages.some(organizationEntry) || slots.some(organizationEntry) || operations.some(organizationEntry) ||
-        Object.values(config).some(field => field.scope === "organization");
     }
-    await repo.publish(
-      rows,
-      [...live.values()].map(({ id, digest, generation, manifest }) => ({
-        id,
-        digest,
-        generation,
-        directory: manifest.directory,
-        knowledgePolicy: manifest.knowledgePolicy,
-        name: manifest.key,
-        configRevision: rows.find((r) => r.id === id)!.configRevision,
-      })),
-      failures,
-      blocked,
-    ).catch(async error => {
+    async function prepare() {
+      for (const cycle of plan.cycles) {
+        const failure = loadFailure("EXTENSION_SERVICE_CYCLE", { services: cycle.map(id => plan.names.get(id)).join(" → ") });
+        for (const id of cycle) if (archives.has(id)) failures.set(id, failure);
+      }
+      let branded = false;
+      for (const { id } of rows) {
+        const archive = archives.get(id);
+        if (archive?.manifest.appearance && !failures.has(id) && !plan.blocked.has(id)) {
+          if (branded) failures.set(id, loadFailure("EXTENSION_BRAND_ACTIVE"));
+          branded = true;
+        }
+        if (!archive || failures.has(id)) plan.blocked.add(id);
+      }
+      // 后序遍历保证提供方的启动任务已登记。仅等待自己的必选边，不给独立插件设置全局屏障。
+      const launches = new Map<string, Promise<void>>();
+      for (const id of plan.order) {
+        if (plan.blocked.has(id)) continue;
+        const dependencies = [];
+        for (const route of plan.routes.get(id)!.values()) {
+          const launch = launches.get(route.node.id);
+          if (!route.optional && launch) dependencies.push(launch);
+        }
+        launches.set(id, stage(id, dependencies));
+      }
+      for (const id of archives.keys()) if (!plan.routes.has(id)) launches.set(id, stage(id, []));
+      await Promise.all(launches.values());
+
+      // 发布前失联只摘除故障节点及其必选上游，不重启任何代码。事务结果未知时不得重放。
+      for (;;) {
+        for (const [id, item] of staged) if (lost(item)) {
+          plan.blocked.add(id);
+          failures.set(id, loadFailure("EXTENSION_ACTIVATION_FAILED"));
+        }
+        propagate(plan.links, plan.blocked);
+        const active = [];
+        for (const { id, configRevision } of rows) {
+          const item = staged.get(id);
+          if (plan.blocked.has(id)) {
+            if (archives.has(id) && !failures.has(id)) failures.set(id, dependencyFailure(id));
+            if (!item) continue;
+            staged.delete(id);
+            if (await item.scope.retire()) {
+              retiring.set(id, item.scope);
+              blocked.add(id);
+            }
+          } else if (item) {
+            const { digest, generation, manifest } = item;
+            active.push({ id, digest, generation, configRevision, directory: manifest.directory,
+              knowledgePolicy: manifest.knowledgePolicy, name: manifest.key });
+          }
+        }
+        try {
+          assertReady();
+          await repo.publish(rows, active, failures, blocked, {
+            revision: state.revision, policy: publishedPolicy(policy, plan), assertReady,
+          });
+          break;
+        } catch (error) {
+          if (error !== disconnected) throw error;
+        }
+      }
+      for (const [id, failure] of failures) failedTargets.set(id, failure);
+      for (const [id, item] of staged) {
+        const { pages, slots, operations, config } = item.manifest;
+        live.set(id, item);
+        hasOrganizationEntries ||= pages.some(organizationEntry) || slots.some(organizationEntry) || operations.some(organizationEntry) ||
+          Object.values(config).some(field => field.scope === "organization");
+      }
+    }
+    async function abort(error: unknown): Promise<never> {
       published.resolve(false);
+      for (const [id, item] of staged) retiring.set(id, item.scope);
       await close();
       throw error;
-    });
+    }
+    await prepare().catch(abort);
+    staged.clear();
+    activeRevision = state.revision;
+    router = serviceRouter(plan, live, builtins, repo.active, deps.identity);
     published.resolve(true);
     for (const row of rows) {
       if (row.runtimeCleanup) cleanup.start(row.id, row.revision, row.runtimeCleanup);
-      else if (blocked.has(row.id)) cleanup.start(row.id, row.revision, { retries: 0 });
+      else if (blocked.has(row.id)) cleanup.start(row.id, row.revision, { retries: 0 }, retiring.get(row.id));
     }
+    retiring.clear();
   }
   async function close() {
     // 已停用实例归清理队列所有，关机不能重放失败的释放或插件 dispose。
-    const workers = Array.from(live.values(), item => item.scope.signal.aborted ? undefined : item.scope.retire());
+    for (const [id, item] of live) if (!item.scope.signal.aborted) retiring.set(id, item.scope);
+    router?.close();
     live.clear();
     for (const timer of reconciling.values()) clearTimeout(timer);
     reconciling.clear();
-    await Promise.all([...workers, cleanup.close(), manage.drainModels()]);
+    // 发布失败时没有可依赖的清理回执。只重试尚未释放的句柄，超时仍保留给下一次 close。
+    const pending = Array.from(retiring, async ([id, scope]) => {
+      if (!await scope.retire()) retiring.delete(id);
+    });
+    await Promise.all([...pending, cleanup.close(), manage.drainModels()]);
   }
   async function current(db = deps.db) {
     if (!live.size) return [];
@@ -195,9 +319,12 @@ export function createRuntime(deps: Dependencies) {
     return match;
   }
   const registry: ResourceRegistry = async (db, actor) =>
-    (await current(db)).flatMap(({ row, item }) =>
-      !executable(row, item) ? [] : item.manifest.resources
-        .filter((r) => !actor || !r.pageKey || item.manifest.pages.some((p) => p.key === r.pageKey && permitted(actor, p)))
+    (await current(db)).flatMap(({ row, item }) => {
+      if (!executable(row, item) || !item.manifest.resources.length) return [];
+      const enabled = featuresFor(item);
+      return item.manifest.resources
+        .filter(r => enabled(r.feature) && (!actor || !r.pageKey || item.manifest.pages.some(p =>
+          p.key === r.pageKey && enabled(p.feature) && permitted(actor, p))))
         .map((r) => ({
           ...r,
           groups: item.manifest.groups?.filter(group => group.key === r.group).map(group => {
@@ -214,20 +341,96 @@ export function createRuntime(deps: Dependencies) {
           async run({ definition, input, signal }) {
             // 发布服务可能已持有旧的资源描述；执行时再核对停用与运行代次。
             if (!await repo.active(item.id, item.generation)) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
+            if (!featuresFor(item)(r.feature)) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
             const result = await item.worker!.channel.request({ kind: "resource", key: r.key, definition, input },
               AbortSignal.any([signal, item.scope.signal]));
             if (typeof result !== "string") throw new ExtensionError(502, "资源返回格式无效", "EXTENSION_OUTPUT_INVALID");
             return result;
           },
-        })),
-    );
+        }));
+    });
+  function featuresFor(item: Live) {
+    const routes = plan.routes.get(item.id);
+    const available = serviceAvailability(plan, live);
+    // 只暂停新业务，保留调用方进程和任务注册。不能把纯页面包当成失联的 Worker。
+    for (const route of routes?.values() ?? []) {
+      if (!route.optional && !available(route.node.id)) return () => false;
+    }
+    return featureCheck(item.manifest.features, alias => {
+      const route = routes?.get(alias);
+      return !!route && available(route.node.id);
+    });
+  }
+  function failedBindings() {
+    const available = serviceAvailability(plan, live);
+    return plan.links.filter(link => bindingStatus(link, false, available).status === "failed")
+      .map(link => `${link.key}/${link.alias}`);
+  }
+  function bindingStatus(link: ServiceLink, pending: boolean, available: (id: string) => boolean): Pick<ServiceLink, "active" | "status"> {
+    const route = plan.routes.get(link.consumer)?.get(link.alias);
+    // 调用方其他别名的故障不应算在这条边上；提供方则必须具备整条必选链。
+    const item = live.get(link.consumer);
+    const running = link.consumer.startsWith("builtin:") || (item?.worker?.health === "running" && !item.scope.signal.aborted);
+    const active = route?.offer.contract === link.contract && running && !plan.blocked.has(link.consumer) && available(route.node.id)
+      ? { id: route.node.id, key: route.node.key, version: route.offer.version, background: route.background } : undefined;
+    const target = link.choices.find(c => c.id === link.provider);
+    if (link.optional && link.provider === null) return { active, status: active ? "pending" : undefined };
+    // 已停用的提供方仍保留选择，不能把记住的 ID 当成一次启动失败。已选实现实际启动失败则仍需报警。
+    if (link.optional && !target && !active && (!link.provider || link.issue === "missing"))
+      return { status: "degraded" };
+    const mismatch = target ? active?.id !== target.id || active.version !== target.version || !isDeepStrictEqual(active.background, link.background)
+      : !!active || !link.optional || !!link.provider;
+    // 同一调用方因其他必选边被阻塞，不将健康的提供方标为故障。
+    if (!pending && target && !running && available(target.id) && failedRequirements.has(link.consumer) &&
+      failedRequirements.get(link.consumer) !== link.id) return {};
+    return { active, status: pending ? "pending" : mismatch ? "failed" : undefined };
+  }
+  async function serviceBindings() {
+    const { bindings, nodes } = await repo.bindings.overview(activeRevision);
+    const requested = new Map(plan.links.map(link => [link.id, link]));
+    const changed = new Set(nodes.filter(n => n.digest !== requestedDigests.get(n.id)).map(n => n.id));
+    const available = serviceAvailability(plan, live);
+    const desired = new Set<string>();
+    for (const link of bindings.links) {
+      desired.add(link.id);
+      const prior = requested.get(link.id);
+      const targetChanged = !prior || prior.provider !== link.provider || prior.issue !== link.issue ||
+        changed.has(link.consumer) || (!!link.provider && changed.has(link.provider));
+      const pending = bindings.pending && (targetChanged || !isDeepStrictEqual(prior.background, link.background));
+      Object.assign(link, bindingStatus(link, pending, available));
+      if (link.status === "pending" && targetChanged && prior && !link.issue && !link.optional) link.previousFailure = prior.diagnostic ??
+        (prior.provider ? failedTargets.get(prior.provider) : undefined);
+      if (link.status === "failed" && !link.diagnostic) link.diagnostic =
+        (link.provider ? failedTargets.get(link.provider) : undefined) ?? failedTargets.get(link.consumer) ??
+        loadFailure("EXTENSION_SERVICE_UNAVAILABLE");
+    }
+    // 目标包可能已移除或改名某条依赖。只补充仍绑定的运行路由，不把历史候选混入可编辑的选择。
+    for (const link of plan.links) {
+      if (desired.has(link.id)) continue;
+      const item = live.get(link.consumer);
+      const route = plan.routes.get(link.consumer)?.get(link.alias);
+      if (!item || item.scope.signal.aborted || !route || plan.blocked.has(route.node.id)) continue;
+      const { node, offer, background } = route;
+      if (live.get(node.id)?.scope.signal.aborted) continue;
+      // 熔断期间绑定仍占用依赖关系，不能让管理员误以为可以停用提供方。
+      const healthy = item.worker?.health === "running" && available(node.id);
+      bindings.links.push({ ...link, choices: [],
+        runtimeOnly: { version: item.manifest.version },
+        active: { id: node.id, key: node.key, version: offer.version, background },
+        status: healthy ? undefined : "degraded",
+      });
+    }
+    return bindings;
+  }
   function project(actor: ExtensionActor, item: Live): CatalogItem {
+    const enabled = featuresFor(item);
     const { id, digest, generation, manifest } = item;
-    const allow = (entry: Parameters<typeof permitted>[1]) => permitted(actor, entry);
+    const allow = (entry: Parameters<typeof permitted>[1] & { feature?: string }) =>
+      permitted(actor, entry) && enabled(entry.feature);
     const pages = manifest.pages.filter(allow).flatMap((page) => {
       const type = manifest.resources.find((r) => r.pageKey === page.key);
       if (!type) return [page];
-      return can(actor, "extensionResource.read") ? [{ ...page, resourceType: manifest.key + "." + type.key }] : [];
+      return enabled(type.feature) && can(actor, "extensionResource.read") ? [{ ...page, resourceType: manifest.key + "." + type.key }] : [];
     });
     const slots = manifest.slots.filter(allow);
     const operations = manifest.operations.filter(allow);
@@ -266,6 +469,8 @@ export function createRuntime(deps: Dependencies) {
           const currentRow = await repo.running(id, item.generation);
           if (!currentRow.desired || live.get(id) !== item) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
           const { runId, scheduledAt, trigger } = context;
+          if (!featuresFor(item)(task.feature)) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
+          const descendants = new Set<Promise<unknown>>();
           await item.worker!.channel.request({ kind: "schedule", key: task.key, task: { runId, scheduledAt, trigger } },
             AbortSignal.any([context.signal, item.scope.signal]), signal => {
               // 仅首次访问时解密任务分派时的配置，避免并发轮换造成地址和密钥跨版本混用。
@@ -277,9 +482,17 @@ export function createRuntime(deps: Dependencies) {
                 },
                 config: { read: async () => config().read() },
                 secrets: { get: async name => config().get(name) },
+                rpc: router?.scope(id)(signal, { actor: { kind: "service", installationId: id }, requestId: runId, descendants,
+                  async refresh() {
+                    if (!await repo.active(id, item.generation)) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
+                    return null;
+                  } }),
                 storage: storageFor(deps.objectStore, repo.files, currentRow, signal, true, manifest, task.storage),
                 models: modelAccess(deps.models, manifest, currentRow, signal, manage.retain),
               };
+            }).finally(async () => {
+              // 根调用终态已撤销代理，不再接收新请求。等下游实际退出后才归还调度槽。
+              if (descendants.size) await Promise.allSettled(descendants);
             });
         },
       })),
@@ -290,6 +503,11 @@ export function createRuntime(deps: Dependencies) {
     start,
     manage,
     repo,
+    serviceBindings,
+    clients: ((...args: Parameters<ReturnType<typeof serviceRouter>["clients"]>) => {
+      if (!router) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
+      return router.clients(...args);
+    }) as ReturnType<typeof serviceRouter>["clients"],
     registry,
     async schedules(): Promise<Provider[]> {
       const providers: Provider[] = [];
@@ -304,6 +522,11 @@ export function createRuntime(deps: Dependencies) {
     disable(row: Row, revision: number, actorId: string, configRevision?: number) {
       const item = live.get(row.id);
       const commit = async () => {
+        // 重启前仍按已发布的图保护正在运行的消费者，不能先改期望绑定再绕过停用检查。
+        const consumers = plan.links.filter(link => link.provider === row.id && !link.optional &&
+          (link.consumer.startsWith("builtin:") || live.get(link.consumer)?.scope.signal.aborted === false));
+        if (item && !item.scope.signal.aborted && consumers.length)
+          throw loadError(409, "EXTENSION_SERVICE_REQUIRED", { services: consumers.map(link => link.key).join(", ") });
         try {
           const result = await repo.select(row.key, null, revision, actorId, undefined, configRevision);
           if (item && !item.scope.signal.aborted) cleanup.start(row.id, result.revision, { retries: 0 }, item.scope);
@@ -329,7 +552,7 @@ export function createRuntime(deps: Dependencies) {
       return { id, generation };
     },
     async hasDirectory() {
-      return (await current()).some(({ row, item }) => item.manifest.directory && executable(row, item));
+      return (await current()).some(({ row, item }) => item.manifest.directory && executable(row, item) && featuresFor(item)());
     },
     async appearance() {
       return (await current()).find((v) => v.item.manifest.appearance)?.item.manifest.appearance ?? null;
@@ -364,7 +587,8 @@ export function createRuntime(deps: Dependencies) {
       if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面", "EXTENSION_GENERATION_CHANGED");
       if (!executable(row, item)) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
       return invoke(repo, deps, row, item.manifest, item.contracts, item.worker, actor, request, operation, input,
-        manage.retain, principal, streaming ? manage.trackStream : undefined, item.scope.signal);
+        manage.retain, principal, streaming ? manage.trackStream : undefined, item.scope.signal, router?.scope(id),
+        feature => featuresFor(item)(feature));
     },
   };
 }

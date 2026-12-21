@@ -1,9 +1,11 @@
 import { Context } from "@deepseek-ai/cordis";
 import type { AnyElysia } from "elysia";
+import type { BuiltinServices } from "@mothership/console-extensions";
 
 type Stop = () => void | Promise<unknown>;
 /** Construction can register routes and cleanup, but timers wait until every required service exists. */
 interface Lifecycle {
+  expose(services: BuiltinServices): void;
   mount(...routes: AnyElysia[]): void;
   close(stop: Stop): void;
   every(ms: number, job: () => Promise<unknown>): void;
@@ -37,6 +39,10 @@ export function businessHost() {
         try {
           const value = create();
           await configure?.(value, {
+            expose(services) {
+              if (services.key !== name) throw Error("Service owner mismatch: " + name);
+              ctx.provide("mothership.rpc." + name, services);
+            },
             mount(...items) {
               pending.push(...items);
             },
@@ -101,6 +107,9 @@ export function businessHost() {
   return {
     routes,
     modules: () => new Map(loaded),
+    // 只取已装配模块主动发布的契约，不枚举或导出模块内部对象。
+    services: () => Array.from(fibers.keys(), name => root.get("mothership.rpc." + name) as BuiltinServices | undefined)
+      .filter((service): service is BuiltinServices => !!service),
     install,
     start() {
       if (started || stopped) throw Error("Host already started or closed");

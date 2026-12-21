@@ -37,7 +37,8 @@ import {
 import { createIdentityModule } from "@mothership/identity";
 
 import { createScheduler } from "@mothership/scheduler";
-import { createConsoleExtensions, modelInstallations } from "@mothership/console-extensions";
+import { createConsoleExtensions, exposeServices, modelInstallations } from "@mothership/console-extensions";
+import { sessionContract } from "@mothership/console-sdk";
 import { createExtensionResourcesModule } from "@mothership/extension-resources";
 import type { ObjectStore } from "@mothership/oss";
 import type { openDatabase } from "./db/database";
@@ -85,6 +86,12 @@ export async function assembleBusiness(
       }),
     (value, life) => {
       life.mount(value.core);
+      life.expose(exposeServices("identity", { provides: { session: { ...sessionContract, access: "authenticated" } } }, {
+        session: { current({ actor }) {
+          if (actor.kind !== "user") throw Error("User session required");
+          return { userId: actor.userId };
+        } },
+      }, actor => !!actor));
     },
   );
   await host.install(
@@ -337,6 +344,7 @@ export async function assembleBusiness(
     ["identity", "models"],
     () =>
       createConsoleExtensions({
+        services: host.services(),
         db,
         identity,
         models: models.extensions,

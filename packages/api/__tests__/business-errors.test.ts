@@ -3,6 +3,23 @@ import { ApiError, ApiProtocolError, readApiData, readApiReceipt } from "../clie
 import { checkErrorCodes, projectErrorParams } from "../contracts";
 import { apiResult, wrapApiResponse } from "../server";
 
+test("服务诊断只保留受影响的扩展键或完整依赖链", () => {
+  const services = "report → notify → report";
+  expect(projectErrorParams("EXTENSION_SERVICE_CYCLE", { services, token: "secret" })).toEqual({ services });
+  expect(projectErrorParams("EXTENSION_SERVICE_REQUIRED", { services: "notify, report" })).toEqual({ services: "notify, report" });
+  expect(projectErrorParams("EXTENSION_SERVICE_REQUIRED", { services: "notify → report" })).toBeUndefined();
+  expect(projectErrorParams("EXTENSION_SERVICE_CYCLE", { services: "report → https://private" })).toBeUndefined();
+  const project = (input: object) => projectErrorParams("EXTENSION_SERVICE_REQUIRED", input);
+  const diagnosis = { reason: "AMBIGUOUS", contract: "notifications.send", declared: "^1", services: "alpha, beta" };
+  expect(project({ ...diagnosis, token: "hidden", method: "unrelated", lng: "en" })).toEqual(diagnosis);
+  const version = { ...diagnosis, reason: "VERSION", current: "2.0.0", services: "alpha", declared: ">=1.0.0\t  <2.0.0" };
+  expect(project(version)).toEqual({ ...version, declared: ">=1.0.0 <2.0.0" });
+  expect(project({ ...version, declared: "\n\t" })).toBeUndefined();
+  for (const invalid of [{ services: "alpha, https://private" }, { contract: "token=secret" }, { reason: "UNKNOWN" },
+    { declared: "{{secret}}" }, { reason: "INPUT", current: "1.0.0", method: "secret/key" }, { reason: "OUTPUT" }])
+    expect(project({ ...diagnosis, ...invalid })).toBeUndefined();
+});
+
 test("a domain projection keeps only the declared tuple and the HTTP trace", async () => {
   const request = new Request("http://localhost/api/skills/inspect", { method: "POST" });
   const result = await wrapApiResponse(request, Response.json({

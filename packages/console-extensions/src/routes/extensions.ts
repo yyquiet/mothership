@@ -58,6 +58,14 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
     .get("/api/console-extensions", async ({ request }) => {
       return manage.summary(await actor(request, true));
     })
+    .get("/api/console-extensions/service-bindings", async ({ request }) => {
+      await actor(request, true);
+      return runtime.serviceBindings();
+    })
+    .put("/api/console-extensions/service-bindings", async ({ request, body }) => {
+      const user = await actor(request, true);
+      return manage.write(() => runtime.repo.bindings.configure(body, user.userId));
+    })
     .post("/api/console-extensions/restart", async ({ request, body }) => manage.restart(await actor(request, true), body))
     .post("/api/console-extensions/:id/worker-retries", async ({ request, params, body }) => {
       const user = await actor(request, true);
@@ -98,8 +106,8 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
           throw new ExtensionError(422, `需要 ${maxBytes / 1024 / 1024} MiB 以内的 SDK 扩展包`, "EXTENSION_PACKAGE_SIZE_LIMIT", { maxBytes });
         const bytes = new Uint8Array(await file.arrayBuffer());
         const archive = inspect(bytes);
-        const candidate = { manifest: archive.manifest, digest: archive.digest };
-        if (digest === undefined) return { ...candidate, contracts: archive.contracts, ...(await runtime.repo.preview(candidate)) };
+        const candidate = { manifest: archive.manifest, digest: archive.digest, contracts: archive.contracts };
+        if (digest === undefined) return { ...candidate, ...(await runtime.repo.preview(candidate)) };
         if (configRevision !== undefined && !/^\d+$/.test(configRevision)) throw new ExtensionError(422, "无效的配置修订", "EXTENSION_CONFIG_REVISION_INVALID");
         if (!sha.safeParse(digest).success || !revision || !/^\d+$/.test(revision))
           throw new ExtensionError(422, "需要确认摘要和安装修订", "EXTENSION_CONFIRMATION_REQUIRED");

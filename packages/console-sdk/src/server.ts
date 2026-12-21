@@ -19,8 +19,39 @@ export interface ExtensionStorage {
   delete(path: string): Promise<void>;
 }
 
+/** 只有当前调用持有代理；可选依赖没有可用实现时该属性不存在。 */
+type Consumers<T extends Extension> = NonNullable<NonNullable<T["services"]>["consumes"]>;
+type Providers<T extends Extension> = NonNullable<NonNullable<T["services"]>["provides"]>;
+type Methods = NonNullable<NonNullable<Extension["services"]>["provides"]>[string]["methods"];
+type Client<M extends Methods> = { [K in keyof M]: (input: InputOf<M[K]>, options?: { timeoutMs?: number }) => Promise<OutputOf<M[K]>> };
+// 单独声明的对象可能将 true 拓宽为 boolean；只有省略标记或确定为 false 才保证有代理。
+type OptionalFlag<C> = C extends unknown ? C["optional" & keyof C] : never;
+export type Clients<T extends Extension> = { [K in keyof Consumers<T>]:
+  Client<Consumers<T>[K]["methods"]> | (true extends OptionalFlag<Consumers<T>[K]> ? undefined : never) };
+/** 后台逐方法授权；即便服务是必选依赖，也可能完全没有后台权限。 */
+export type BackgroundClients<T extends Extension> = { [K in keyof Consumers<T>]?: Partial<Client<Consumers<T>[K]["methods"]>> };
+export type ServiceActor = ({ kind: "user" } & Invocation["actor"]) | { kind: "service"; installationId: string };
+export interface ServiceInvocation<T extends Extension = Extension> {
+  actor: ServiceActor;
+  signal: AbortSignal;
+  input: Record<string, unknown>;
+  services: BackgroundClients<T>;
+}
+// 仅允许用户发起的方法不会收到后台主体，保留其必选依赖的完整类型。
+// 可选字段也可能在运行时列出后台方法，只有确定不在名单中的方法才能假定存在用户。
+type BackgroundMethods<P> = P extends unknown ? Extract<P["background" & keyof P], readonly string[]>[number] : never;
+export type TypedServices<T extends Extension> = { [K in keyof Providers<T>]: {
+  [M in keyof Providers<T>[K]["methods"]]: (request: {
+    signal: AbortSignal;
+    actor: M extends BackgroundMethods<Providers<T>[K]> ? ServiceActor : Extract<ServiceActor, { kind: "user" }>;
+    services: M extends BackgroundMethods<Providers<T>[K]> ? BackgroundClients<T> : Clients<T>;
+    input: InputOf<Providers<T>[K]["methods"][M]>;
+  }) => OutputOf<Providers<T>[K]["methods"][M]> | Promise<OutputOf<Providers<T>[K]["methods"][M]>>;
+} };
+
 /** Per-call capabilities. Secrets never enter the public configuration projection. */
 export interface Invocation {
+  services: Clients<Extension>;
   /** 仅组织操作携带服务端核实的组织、成员及加入代次，不能从 input 推断身份。 */
   actor: { userId: string; organizationId?: string; memberId?: string; generation?: string };
   input: Record<string, unknown>;
@@ -42,7 +73,8 @@ export interface Invocation {
   secrets: { get(key: string): Promise<string | undefined> };
 }
 /** 后台任务没有用户身份，手动触发者只记入平台审计。返回前须等待全部业务操作，并响应取消。 */
-export interface ScheduleInvocation extends Pick<Invocation, "models" | "storage" | "secrets" | "signal"> {
+export interface ScheduleInvocation<T extends Extension = Extension> extends Pick<Invocation, "models" | "storage" | "secrets" | "signal"> {
+  services: BackgroundClients<T>;
   installationId: string;
   scheduleKey: string;
   runId: string;
@@ -52,6 +84,7 @@ export interface ScheduleInvocation extends Pick<Invocation, "models" | "storage
 }
 /** Only declared handlers and tools may be returned by activate. */
 export interface Contribution {
+  services?: Record<string, Record<string, (request: ServiceInvocation) => unknown>>;
   schedules?: Record<string, (request: ScheduleInvocation) => void | Promise<void>>;
   handlers?: Record<string, (request: Invocation) => unknown>;
   resources?: Record<
@@ -61,7 +94,9 @@ export interface Contribution {
   dispose?: () => void | Promise<void>;
 }
 type Activated<T extends Extension | undefined> = T extends Extension
-  ? Omit<Contribution, "handlers"> & ([OperationOf<T>] extends [never] ? { handlers?: never } : { handlers: Handlers<T> })
+  ? Omit<Contribution, "handlers" | "services" | "schedules"> & ([OperationOf<T>] extends [never] ? { handlers?: never } : { handlers: Handlers<T> })
+    & (T extends { services: { provides: object } } ? { services: TypedServices<T> } : { services?: never })
+    & { schedules?: Record<string, (request: ScheduleInvocation<T>) => void | Promise<void>> }
   : Contribution;
 
 /** 作者传入 typeof extension 校验处理器，宿主在校验输入后才使用通用分派签名。 */
@@ -70,6 +105,7 @@ export type Activate<T extends Extension | undefined = undefined> =
 
 /** 处理器按声明键穷举，普通返回值与流式数据块分别约束。 */
 export type Handlers<T extends Extension> = {
-  [O in OperationOf<T> as O["key"]]: (request: Omit<Invocation, "input"> & { input: InputOf<O> }) =>
+  [O in OperationOf<T> as O["key"]]: (request: Omit<Invocation, "input" | "services"> & { input: InputOf<O> } &
+    (O extends { stream: true } ? {} : { services: Clients<T> })) =>
     O extends { stream: true } ? AsyncIterable<OutputOf<O>> : OutputOf<O> | Promise<OutputOf<O>>;
 };

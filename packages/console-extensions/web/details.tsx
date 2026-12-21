@@ -1,4 +1,4 @@
-import { currentLanguage, translate, useT } from "@mothership/ui/i18n";
+import { currentLanguage, failureMessage, translate, useT } from "@mothership/ui/i18n";
 import { Alert, Button, Card, Space, Tag, Typography } from "antd";
 import { FailureText, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import { Settings } from "./settings";
@@ -7,6 +7,20 @@ import { destinations, manifestOf, navigationChanges, slotTitle } from "./manage
 
 /** A reviewed upload includes the same revisions that the server inspected. */
 export type Change = { current?: Installation; candidate?: Candidate; file?: File; undo?: boolean };
+
+/** 上一次启动的诊断不会因保存新选择消失；同时说明当前选择，避免重复操作。 */
+export function ActivationDiagnostic({ item, detailed = false }: { item: Installation; detailed?: boolean }) {
+  const t = useT();
+  if (!item.failure) return null;
+  const { code, params } = item.failure;
+  const failure = { code, details: { params } };
+  return <>
+    {item.pendingProvider && t("extensions.lastBindingAttempt")}
+    {detailed ? <FailureText failure={failure} /> : failureMessage(failure)}
+    {item.pendingProvider ? <><br />{t("extensions.applyProvider", { provider: item.pendingProvider })}</>
+      : params?.reason === "AMBIGUOUS" && <><br />{t("extensions.chooseProvider")}</>}
+  </>;
+}
 
 /** Counts never imply a zero impact when the caller cannot inspect dependencies. */
 export function Impact({ item }: { item: Installation }) {
@@ -81,7 +95,7 @@ export function ExtensionDetails({
           />
         )}
         {item.failure && <Alert type="error" showIcon title={t("extensions.loadDiagnostics")}
-          description={<FailureText failure={{ code: item.failure.code, details: item.failure.params ? { params: item.failure.params } : undefined }} />} />}
+          description={<ActivationDiagnostic item={item} detailed />} />}
         {cleanup && <Alert showIcon type={cleanup.failure ? "error" : "info"}
           title={cleanup.failure ? t("extensions.runtimeCleanupFailed") : t("extensions.runtimeCleaning")}
           description={cleanup.failure && <>
