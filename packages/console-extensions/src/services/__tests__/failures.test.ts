@@ -10,10 +10,8 @@ import type { Row } from "../../repositories/installations";
 import type { Dependencies } from "../../types";
 import { createRuntime } from "../runtime";
 import { management } from "../management";
-import { emptyPolicy, recoverBindings, resolveServices, type ServiceNode } from "../service-plan";
-import { planRecovery } from "../recovery";
+import { emptyPolicy } from "../service-plan";
 import { inspect } from "../archive";
-import { configuration } from "../../configuration";
 import { invoke } from "../operations";
 
 const noServices = async () => ({ policy: emptyPolicy(), revision: 0, nodes: [] });
@@ -98,7 +96,7 @@ test("启动按宿主阶段归类，加载失败不会发布代次，正常包�
     const bytes = pack({ key, name: key, host: "^2", version: "1.0.0", contributes: { directory: true, ...options } }, server);
     const { digest } = inspect(bytes);
     objects.set("console-extensions/" + digest + ".zip", bytes);
-    const row: Row = { key, id: key, desired: digest, generation: null, running: null, lastGood: null, failure: null,
+    const row: Row = { key, id: key, desired: digest, generation: null, running: null, failure: null,
       revision: 1, configRevision: 0, sealed: null, uninstalled: false, cleanupDigests: [], runtimeCleanup: null };
     rows.push(row);
     return row;
@@ -179,7 +177,7 @@ function missingProvider() {
   const nodes = [client, docs].map(({ manifest, contracts }) => ({ id: crypto.randomUUID(), key: manifest.key,
     services: manifest.services, signatures: contracts.services }));
   const rows = nodes.map(({ id, key }, i): Row => ({ id, key, desired: i ? "1".repeat(64) : client.digest,
-    generation: null, running: null, lastGood: null, failure: null, revision: 1, configRevision: 0, sealed: null, uninstalled: false,
+    generation: null, running: null, failure: null, revision: 1, configRevision: 0, sealed: null, uninstalled: false,
     cleanupDigests: [], runtimeCleanup: null }));
   const objects = new Map([[`console-extensions/${client.digest}.zip`, bytes]]);
   const host = createRuntime({ ...deps, objectStore: archives(objects) });
@@ -188,21 +186,20 @@ function missingProvider() {
   return { host, nodes, rows, objects };
 }
 
-test.serial("发布回滚时仍回收暂存实例，不向未提交的清理记录写回执", async () => {
-  const { host } = missingProvider();
-  const error = Error("publication aborted");
-  let recovered = false;
-  const drain = spyOn(ExtensionWorker.prototype, "drainWrites").mockRejectedValueOnce(Error("pending"))
-    .mockImplementationOnce(async () => { recovered = true; });
+test.serial("必选提供方缺失归档时不启动调用方，也不向未提交的清理记录写回执", async () => {
+  const { host, rows } = missingProvider();
+  const launch = spyOn(ExtensionWorker.prototype, "start");
   const record = spyOn(host.repo, "recordCleanup");
-  host.repo.publish = async () => { throw error; };
+  host.repo.publish = async (_, active, failures) => {
+    expect(active).toEqual([]);
+    expect(failures.get(rows[0].id)?.params?.reason).toBe("PROVIDER");
+    expect(failures.get(rows[1].id)?.code).toBe("EXTENSION_ARCHIVE_MISSING");
+  };
   try {
-    await expect(host.start()).rejects.toBe(error);
-    expect(recovered).toBe(true);
+    await host.start();
+    expect(launch).not.toHaveBeenCalled();
     expect(record).not.toHaveBeenCalled();
-    await host.close();
-    expect(drain).toHaveBeenCalledTimes(2);
-  } finally { record.mockRestore(); drain.mockRestore(); await host.close(); }
+  } finally { record.mockRestore(); launch.mockRestore(); await host.close(); }
 });
 
 test.serial("已握手且可发布的实例在发布失败时释放未完成，再次关闭只重试未完成的写入", async () => {
@@ -227,35 +224,7 @@ test.serial("已握手且可发布的实例在发布失败时释放未完成，�
   } finally { exit.mockRestore(); drain.mockRestore(); await host.close(); }
 });
 
-test.serial("必选提供方缺失归档时，回退须等暂存调用方释放，失败保留原句柄供重试", async () => {
-  const { host, rows, nodes, objects } = missingProvider();
-  const old = pack({ key: "reader", version: "0.9.0", host: "^2", name: "阅读",
-    contributes: { operations: [{ key: "read", method: "GET", output: z.strictObject({}) }] },
-  }, `export function activate(){return {handlers:{read:()=>({})}}}`);
-  const { digest } = inspect(old);
-  objects.set(`console-extensions/${digest}.zip`, old);
-  Object.assign(rows[0], { generation: crypto.randomUUID(), running: digest, lastGood: digest });
-  const checked = spyOn(host.repo, "checkRollback").mockResolvedValue(undefined);
-  const recorded = Promise.withResolvers<string | undefined>();
-  host.repo.recordCleanup = async (_id, _revision, state) => { recorded.resolve(state?.failure); };
-  host.repo.publish = async (_, active, failures, blocked) => {
-    expect(checked).toHaveBeenCalledTimes(1);
-    expect(active).toEqual([]);
-    expect(failures.get(nodes[0].id)?.code).toBe("EXTENSION_SERVICE_REQUIRED");
-    expect(blocked.has(nodes[0].id)).toBe(true);
-  };
-  // 进程已经退出但写入收尾仍失败，仅依靠锁检查会误报清理完成。
-  const drain = spyOn(ExtensionWorker.prototype, "drainWrites").mockRejectedValueOnce(Error("pending")).mockRejectedValueOnce(Error("pending"));
-  try {
-    await host.start();
-    expect(await recorded.promise).toBe("storage");
-    // 回执写入尚未返回时，重试会复用本轮清理；等它结束后才重新释放失败的句柄。
-    expect(await host.retryCleanup(nodes[0].id, 1, actor.userId)).toMatchObject({ pending: true, code: "EXTENSION_CLEANUP_WRITE_PENDING" });
-    expect(await host.retryCleanup(nodes[0].id, 1, actor.userId)).toMatchObject({ pending: false });
-  } finally { checked.mockRestore(); drain.mockRestore(); await host.close(); }
-});
-
-for (const phase of ["握手后", "发布事务中"]) test.serial(`${phase}进程退出时，不发布失联代次，同次启动回退到旧包`, async () => {
+for (const phase of ["握手后", "发布事务中"]) test.serial(`${phase}进程退出时，不发布失联代次或启动旧包`, async () => {
   const { host, rows, objects } = missingProvider();
   const row = rows[0];
   rows.pop();
@@ -271,8 +240,7 @@ for (const phase of ["握手后", "发布事务中"]) test.serial(`${phase}进�
     return digest;
   }
   row.desired = store("2.0.0", "process.exit(7)");
-  row.lastGood = store("1.0.0", "return {}");
-  host.repo.checkRollback = async (row, candidate) => { configuration(deps.secret, row, candidate.manifest); };
+  row.running = store("1.0.0", "return {}");
   let target: ExtensionWorker | undefined;
   const exit = async (worker: ExtensionWorker) => {
     await expect(worker.channel.request({ kind: "operation", key: "read", input: {}, actor: { userId: actor.userId },
@@ -296,13 +264,13 @@ for (const phase of ["握手后", "发布事务中"]) test.serial(`${phase}进�
   };
   try {
     await host.start();
-    expect(attempted).toEqual(phase === "握手后" ? [row.lastGood!] : [row.desired!, row.lastGood!]);
-    expect(committed).toEqual([row.lastGood!]);
-    expect(launch).toHaveBeenCalledTimes(2);
+    expect(attempted).toEqual(phase === "握手后" ? [] : [row.desired!]);
+    expect(committed).toEqual([]);
+    expect(launch).toHaveBeenCalledTimes(1);
   } finally { launch.mockRestore(); await host.close(); }
 });
 
-test.serial("旧实现也无法握手时，撤销依赖该实现的暂存调用方，不发布虚假绑定", async () => {
+test.serial("目标无法握手时不启动上游，不发布虚假绑定", async () => {
   const { host, rows, objects } = missingProvider();
   const [reader, store] = rows;
   const docs = { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } };
@@ -314,82 +282,21 @@ test.serial("旧实现也无法握手时，撤销依赖该实现的暂存调用�
     return digest;
   };
   store.desired = install("2.0.0");
-  store.lastGood = install("1.0.0");
-  host.repo.checkRollback = async (row, candidate) => { configuration(deps.secret, row, candidate.manifest); };
+  store.running = install("1.0.0");
   host.repo.publish = async (_, active, failures, blocked, binding) => {
     expect(active).toEqual([]);
     expect(failures.get(store.id)?.code).toBe("EXTENSION_ACTIVATION_FAILED");
     expect(failures.get(reader.id)?.code).toBe("EXTENSION_SERVICE_REQUIRED");
     expect(blocked.size).toBe(0);
-    expect(binding?.policy.applied).toEqual({});
+    expect(binding?.policy).toEqual({});
   };
   const start = spyOn(ExtensionWorker.prototype, "start");
   try {
     await host.start();
-    expect(start).toHaveBeenCalledTimes(3);
+    expect(start).toHaveBeenCalledTimes(1);
   } finally { start.mockRestore(); await host.close(); }
 });
 
-test("超过穷举上限的共享分组整批恢复，不牺牲其他组的健康目标", () => {
-  const nodes: ServiceNode[] = [];
-  const targets = new Map<string, ReturnType<typeof inspect>>();
-  const previous = new Map<string, ReturnType<typeof inspect>>();
-  const unavailable = new Set<string>();
-  const policy = emptyPolicy();
-  function add(key: string, group: string, failed: boolean) {
-    const build = (version: string) => inspect(pack({ key, version, name: key, host: "^2",
-      contributes: { groups: [{ key: group, title: version }] }, services: { provides: { docs: {
-        contract: key + ".docs", version, methods: { read: { output: z.strictObject({}) } },
-      } } } }, `export function activate(){return {services:{docs:{read:()=>({})}}}}`));
-    const current = build("2.0.0");
-    targets.set(key, current);
-    nodes.push({ id: key, key, services: current.manifest.services, signatures: current.contracts.services });
-    if (failed) {
-      unavailable.add(key);
-      previous.set(key, build("1.0.0"));
-    }
-  }
-  for (let i = 0; i < 24; i++) add("store" + i, "common", true);
-  add("healthy", "private", false);
-  add("conflict", "private", true);
-  const baseline = recoverBindings(nodes, policy, resolveServices(nodes, policy), unavailable, new Map());
-  const { plan, selected } = planRecovery(nodes, policy, targets, previous, unavailable, baseline, new Set());
-  expect(plan.blocked).toEqual(new Set(["conflict"]));
-  expect(selected).toEqual(new Set([...unavailable].filter(id => id !== "conflict")));
-});
-
-test("服务升级启动超时或新配置不兼容时，只发布校验通过的旧版并保留失败原因", async () => {
-  const objects = new Map<string, Uint8Array>();
-  const rows: Row[] = [];
-  const nodes: ServiceNode[] = [];
-  for (const key of ["slow", "config"]) {
-    function archive(version: string, max: number, timeout = false) {
-      const bytes = pack({ key, version, name: key, host: "^2", contributes: {}, config: { limit: { type: "number", title: "限制", max } },
-        services: { provides: { docs: { contract: key + ".docs", version, methods: { get: { output: z.strictObject({}) } } } } } },
-        timeout ? "export async function activate(){await new Promise(()=>{})}" : "export function activate(){return {services:{docs:{get(){return {}}}}}}" );
-      const archive = inspect(bytes);
-      objects.set(`console-extensions/${archive.digest}.zip`, bytes);
-      return archive;
-    }
-    const previous = archive("1.0.0", 10);
-    const target = archive("1.1.0", key === "config" ? 1 : 10, key === "slow");
-    const row: Row = { key, id: crypto.randomUUID(), desired: target.digest, running: previous.digest, lastGood: previous.digest, generation: crypto.randomUUID(),
-      failure: null, revision: 2, configRevision: 1, sealed: null, uninstalled: false, cleanupDigests: [], runtimeCleanup: null };
-    row.sealed = configuration(deps.secret, row, previous.manifest).seal({ limit: 5 });
-    rows.push(row);
-    nodes.push({ id: row.id, key, services: target.manifest.services, signatures: target.contracts.services });
-  }
-  const runtime = createRuntime({ ...deps, objectStore: archives(objects) });
-  runtime.repo.all = (() => Promise.resolve(rows)) as unknown as typeof runtime.repo.all;
-  runtime.repo.bindings.snapshot = async () => ({ ...await noServices(), nodes });
-  runtime.repo.checkRollback = async (row, candidate) => { configuration(deps.secret, row, candidate.manifest); };
-  runtime.repo.publish = async (_, active, failures) => {
-    expect(active.map(a => a.digest)).toEqual(rows.map(row => row.running!));
-    expect(failures.get(rows[0].id)?.code).toBe("EXTENSION_ACTIVATION_TIMEOUT");
-    expect(failures.get(rows[1].id)?.code).toBe("EXTENSION_CONFIG_TYPE_CHANGED");
-  };
-  try { await runtime.start(); } finally { await runtime.close(); }
-}, 16000);
 test("停用回执和首次对账都断线时，恢复连接后只清理一次，不重放停用", async () => {
   const bytes = pack({ key: "offline", name: "离线", host: "^2", version: "1.0.0", contributes: { directory: true } });
   const row = { id: crypto.randomUUID(), key: "offline", desired: inspect(bytes).digest, revision: 1,

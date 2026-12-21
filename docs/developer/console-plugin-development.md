@@ -49,11 +49,11 @@ export default defineExtension({
 参照 [提供方](../../examples/console-extensions/greeting/extension.ts) 和 [消费方](../../examples/console-extensions/greeting-client/extension.ts)，分别打包上传。示例不创建菜单：`preview` 操作调用 `services.greeting.render(input, { timeoutMs: 2000 })`，再由提供方通过 SDK 的 `sessionContract` 读取当前用户 ID。服务端入口使用 `Activate<typeof extension>`，在 `activate` 的返回对象中以 `services.别名.方法` 实现服务。不要在初始化时取代理或跨请求缓存它。
 
 - 共享源码定义 `contract` 和 `methods`，方法用严格对象声明 `input` 和 `output`。两端各自打包，宿主对比每个申请方法的签名，不加载第三方校验代码。提供方 `services.provides` 声明精确 SemVer；同一包可同时提供不同主版本，同一主版本只允许一次。实现其他命名空间要标记 `implements: true`。`mothership.*` 仅允许平台明确开放的替换。
-- `services.consumes` 声明版本范围及方法白名单，别名不能与本包提供的方法组同名。`optional: true` 时代理可能不存在。多实现由管理员选择；切换不改变消费方源码。方法只返回一次 JSON 对象，不能返回流。最多嵌套 8 层，子调用只能缩短剩余期限，取消向下传递，不自动重试。
+- `services.consumes` 声明版本范围及方法白名单，别名不能与本包提供的方法组同名。本安装提供的服务不参与自身依赖的候选选择；包内复用直接调用本地函数。`optional: true` 时代理可能不存在。多实现由管理员选择；切换不改变消费方源码。方法只返回一次 JSON 对象，不能返回流。最多嵌套 8 层，子调用只能缩短剩余期限，取消向下传递，不自动重试。
 - 服务组用 `access` 和 `requires` 约束用户权限，不同权限的方法拆组。后台方法另列入 `background`，不得要求组织身份或用户权限，且需管理员逐个授予。`actor.kind` 为 `user` 或 `service`，后者仅代表任务安装实例，不冒用手动触发者。只按宿主传入的身份选取数据；扩展自有数据的资源归属由实现验证。服务处理器不获得发起方的配置、文件、模型或密钥。
 - 将最低 `access`、`requires` 和允许后台调用的方法 `background` 写进双方共用的契约，禁止后台调用时写 `background: []`。替换实现不能放宽共享契约、契约所有者和已生效绑定的限制。平台与组织权限不能互换。替换平台服务时，宿主仍在调用和结果交付前执行原模块的资源授权。
-- 普通 HTTP 操作返回前，宿主用原始入参重新检查成功调用涉及的内置资源 ACL，包括嵌套调用和原模块授权。授权函数必须只读、可重复执行，不修改入参。每次操作合计最多派发 256 次服务调用，需保留的授权入参按 JSON 的 UTF-8 字节累计最多 4 MiB，含并发和嵌套调用。超限的调用在派发前被拒绝（`EXTENSION_SERVICE_RECHECK_LIMIT`，HTTP 422）。流式操作和定时任务不使用这份交付额度。
-- 用户操作的必选服务可以直接调用。定时任务和可能由任务触发的服务处理器要先判断 `services.notice?.send`，不能只检查 `services.notice`：管理员可能只授权了同组的其他方法。
+- 普通 HTTP 操作交付前重新检查成功调用涉及的权限和内置资源 ACL，包括嵌套调用和原模块授权。授权函数必须只读、可重复执行，不修改入参。每次操作最多派发 256 次服务调用，授权入参按 JSON 的 UTF-8 字节累计最多 4 MiB，含并发和嵌套调用。已派发后失败也计入额度，未取得调用槽不计入。超限在派发前拒绝（`EXTENSION_SERVICE_RECHECK_LIMIT`，HTTP 422）。
+- 普通操作可直接调用必选服务。流式操作没有跨插件 RPC 能力，仍可使用已声明且获授权的模型和文件能力。定时任务不使用 HTTP 交付额度。任务和可能由任务触发的服务处理器要判断 `services.notice?.send`，不能只检查 `services.notice`：管理员可能只授权同组的其他方法。
 - 内置模块在控制台扩展装配前用 `life.expose(exposeServices(模块键, 声明, 实现, 授权函数))` 登记，授权函数必须核实具体资源和 ACL。调用方也须登记消费声明，按请求使用 `await extensions.clients(该登记对象, request, organizationId)`。不要向扩展直接暴露内部服务对象。
 
 ## 定时任务

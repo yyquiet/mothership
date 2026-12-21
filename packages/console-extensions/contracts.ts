@@ -5,29 +5,24 @@ export type LoadFailureRecord = { code: string; params?: FailureParams };
 
 type ServiceFloor = { access: string; requires: string[]; background: string[] };
 
-/** 自动绑定也记住安装 ID；提供方消失后不得把同一业务请求送给另一家。 */
-export type BindingPolicy = {
-  defaults: Record<string, string>;
-  overrides: Record<string, string>;
-  pins: Record<string, string>;
-  /** 正式生效的权限下限独立于当前路由。旧记录没有来源时只允许随调用方撤销。 */
-  floors: Record<string, ServiceFloor & { provider: string | null }>;
-  /** 最近实际运行的精确实现。临时限制只随该路由生效，不用它恢复后台授权。 */
-  applied: Record<string, { provider: string; version: string; temporary?: ServiceFloor }>;
-  grants: Record<string, { provider: string; version: string; methods: string[] }>;
-};
+/** 键为调用方安装 ID / 别名 / 契约。无记录才允许首次自动选择；null 表示管理员关闭可选依赖。 */
+export type BindingPolicy = Record<string, {
+  provider: string | null;
+  permissionFloor?: ServiceFloor;
+  backgroundGrant?: { version: string; methods: string[] };
+}>;
 export type ServiceLink = {
   id: string; consumer: string; key: string; alias: string; contract: string; version: string; methods: string[];
-  optional: boolean; provider?: string; background: string[]; issue?: "ambiguous" | "missing" | "incompatible";
+  optional: boolean; provider?: string | null; background: string[]; issue?: "ambiguous" | "missing" | "incompatible";
   active?: { id: string; key: string; version: string; background: string[] };
   /** 仅运行中的调用方声明；version 是调用方包版本，不能据此修改目标版本的选择或授权。 */
-  runtimeOnly?: { reason: "rollback" | "pending"; version: string };
+  runtimeOnly?: { version: string };
   status?: "pending" | "failed" | "degraded";
   diagnostic?: LoadFailureRecord;
   previousFailure?: LoadFailureRecord;
   choices: { id: string; key: string; version: string; background: string[] }[];
 };
-export type ServiceBindings = Pick<BindingPolicy, "defaults" | "overrides"> & {
+export type ServiceBindings = {
   revision: number; links: ServiceLink[]; pending: boolean;
 };
 

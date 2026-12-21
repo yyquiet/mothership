@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { compileServices, pack, z, type Extension } from "@mothership/console-sdk";
-import { emptyPolicy, publishedPolicy, recoverBindings, resolveServices, validateChange, type ServiceNode } from "../service-plan";
+import { emptyPolicy, publishedPolicy, resolveServices, validateChange, type ServiceNode } from "../service-plan";
 import { featureCheck } from "../runtime";
 import { exposeServices, serviceAvailability, serviceRouter } from "../service-rpc";
 import { ExtensionWorker } from "../worker/supervisor";
@@ -14,6 +14,34 @@ function node(id: string, declaration: NonNullable<Extension["services"]>): Serv
 }
 const source = node("report", { consumes: { lookup: consume } });
 const provider = node("store", { provides: { search: provide } });
+
+/** 通过宿主的真实 Worker 健康检查，不把缺席的调用方当作在线。 */
+async function runningReport() {
+  const worker = new ExtensionWorker({ installationId: source.id, handlers: ["lookup"], services: {}, schedules: [], resources: [],
+    source: `export function activate(){return {handlers:{lookup:({services,input})=>services.lookup.get(input)}}}` },
+    "report@1", async () => true);
+  await worker.start();
+  return { live: new Map([[source.id, { generation: "report-v1", scope: new AbortController(), worker }]]),
+    [Symbol.asyncDispose]: () => worker.close() };
+}
+
+test("自身实现不参与候选、自动选择或冲突判断，旧的自身选择不会改投", () => {
+  const self = (optional: boolean) => node("report", { provides: { local: provide }, consumes: { lookup: { ...consume, optional } } });
+  expect(() => self(false)).toThrow("服务不能强依赖自身");
+  const report = self(true);
+  const alone = resolveServices([report], emptyPolicy());
+  const link = alone.links[0];
+  expect(link).toMatchObject({ issue: "missing", choices: [], diagnostic: { params: { reason: "MISSING" } } });
+  expect(alone.routes.get(report.id)?.has(link.alias)).toBe(false);
+  expect(alone.blocked.has(report.id)).toBe(false);
+  const nodes = [report, provider];
+  const selected = resolveServices(nodes, emptyPolicy());
+  expect(selected.links[0].choices.map(c => c.id)).toEqual([provider.id]);
+  expect(selected.routes.get(report.id)?.get(link.alias)?.node.id).toBe(provider.id);
+  const stale = resolveServices(nodes, { [link.id]: { provider: report.id } });
+  expect(stale.routes.get(report.id)?.has(link.alias)).toBe(false);
+  expect(stale.links[0].diagnostic?.params?.reason).toBe("REMOVED");
+});
 
 test("版本范围只在同一提供方内择优，拒绝重号、保留命名空间、签名漂移和静默改投", () => {
   const versions = node("versions", { provides: { first: provide, second: { ...provide, version: "2.1.0" } } });
@@ -32,7 +60,7 @@ test("版本范围只在同一提供方内择优，拒绝重号、保留命名�
   expect(mismatch(node("other", { provides: { docs: { ...provide, methods: { get: { ...method, input } } } } })))
     .toMatchObject({ reason: "INPUT", method: "get" });
   expect(resolveServices([source, provider, versions], emptyPolicy()).links[0].issue).toBe("ambiguous");
-  expect(resolveServices([source, provider], { ...emptyPolicy(), pins: { "report/lookup/docs.lookup": "versions" } }).blocked.has("report")).toBe(true);
+  expect(resolveServices([source, provider], { "report/lookup/docs.lookup": { provider: "versions" } }).blocked.has("report")).toBe(true);
   const official = node("other", { provides: { search: { ...provide, contract: "mothership.identity.session" } } });
   expect(() => resolveServices([official], emptyPolicy())).toThrow("replacement");
   expect(() => pack({ key: "docs", host: "^2", name: "文档", version: "1.0.0", contributes: {},
@@ -53,242 +81,30 @@ test("独立声明的嵌套对象和枚举顺序不影响兼容性，必填、�
     expect(link.diagnostic?.params?.reason).toBe("OUTPUT");
 });
 
-test("多主版本平时选最高版本，切换失败只恢复签名仍兼容的历史精确版本", () => {
-  const client = node("report", { consumes: { lookup: { ...consume, version: "*" } } });
-  const old = resolveServices([client, provider], emptyPolicy());
-  const policy = publishedPolicy(emptyPolicy(), old, new Set());
-  const alternate = node("alternate", { provides: { lookup: provide } });
-  policy.overrides[old.links[0].id] = alternate.id;
-  const newer = { ...provide, version: "2.0.0" };
-  for (const original of [provide, { ...provide, methods: { get: { ...method, output: z.strictObject({ value: z.number() }) } } }]) {
-    const multi = node(provider.id, { provides: { latest: newer, original } });
-    const nodes = [client, multi, alternate];
-    const staged = resolveServices(nodes, policy);
-    expect(staged.links[0].choices.find(c => c.id === provider.id)?.version).toBe("2.0.0");
-    const recovered = recoverBindings(nodes, policy, staged, new Set([alternate.id]), new Map());
-    if (original === provide) {
-      expect(recovered.routes.get(client.id)?.get("lookup")).toMatchObject({ alias: "original", offer: { version: "1.0.0" } });
-      expect(recovered.blocked.has(client.id)).toBe(false);
-    } else expect(recovered.blocked.has(client.id)).toBe(true);
-  }
+test("可选回边不参与启动排序，但运行时禁止跨服务递归", async () => {
+  const left = { ...contract, access: "authenticated" as const, contract: "left.read" };
+  const right = { ...left, contract: "right.read" };
+  const a = exposeServices("left", { provides: { read: left }, consumes: { other: right } },
+    { read: { get: ({ services, input }) => services.other.get(input) } }, () => true);
+  const b = exposeServices("right", { provides: { read: right }, consumes: { other: { ...left, optional: true } } },
+    { read: { get: ({ services, input }) => services.other!.get(input) } }, () => true);
+  const plan = resolveServices([a, b], emptyPolicy());
+  expect(plan.cycles).toEqual([]);
+  expect(plan.order).toEqual([b.id, a.id]);
+  const router = serviceRouter(plan, new Map(), [a, b], async () => true, identity);
+  try {
+    const api = await router.clients(a, new Request("http://localhost"));
+    await expect(api.other.get({ id: "doc" })).rejects.toMatchObject({ code: "EXTENSION_SERVICE_CYCLE" });
+  } finally { router.close(); }
 });
 
-test("恢复其中一条绑定会成环时，独立的必选绑定仍按上次成功版本恢复", () => {
-  const report = { ...provide, contract: "report.read" };
-  const reader = node("reader", { provides: { report }, consumes: { docs: consume } });
-  const other = node("other", { consumes: { docs: consume } });
-  const store = (id: string) => node(id, { provides: { docs: provide } });
-  const upgraded = node("first", { provides: { docs: provide }, consumes: { report: { ...consume, contract: report.contract, optional: true } } });
-  const policy = emptyPolicy();
-  const first = "reader/docs/docs.lookup", second = "other/docs/docs.lookup";
-  policy.overrides = { [first]: "first", [second]: "second" };
-  const previous = publishedPolicy(policy, resolveServices([reader, other, store("first"), store("second")], policy), new Set());
-  previous.overrides = { [first]: "broken", [second]: "unavailable" };
-  for (const consumers of [[reader, other], [other, reader]]) {
-    const nodes = [...consumers, upgraded, store("second"), store("broken"), store("unavailable")];
-    const plan = recoverBindings(nodes, previous, resolveServices(nodes, previous), new Set(["broken", "unavailable"]), new Map());
-    expect(plan.cycles).toEqual([]);
-    expect(plan.blocked.has(reader.id)).toBe(true);
-    expect(plan.blocked.has(other.id)).toBe(false);
-    expect(plan.routes.get(other.id)?.get("docs")?.node.id).toBe("second");
-    expect(previous.overrides[second]).toBe("unavailable");
-  }
-});
-
-test("另一组回退成环时，必须同时改向的两条绑定仍成组恢复，交换输入顺序不改变路由", () => {
-  const report = { ...provide, contract: "report.read" };
-  const x = node("x", { provides: { report }, consumes: { docs: consume } });
-  const y = node("y", { provides: { docs: provide }, consumes: { report: { ...consume, contract: report.contract } } });
-  const z = node("z", { provides: { report } });
-  const broken = node("broken", { provides: { docs: provide } });
-  const other = { ...provide, contract: "other.read" };
-  const reverse = { ...provide, contract: "reverse.read" };
-  const reader = node("reader", { provides: { reverse }, consumes: { other: { ...consume, contract: other.contract } } });
-  const old = node("old", { provides: { other } });
-  const upgraded = node("old", { provides: { other }, consumes: { reverse: { ...consume, contract: reverse.contract, optional: true } } });
-  const dead = node("dead", { provides: { other } });
-  const policy = emptyPolicy();
-  const first = "x/docs/docs.lookup", second = "y/report/report.read", third = "reader/other/other.read";
-  policy.overrides = { [first]: "y", [second]: "z", [third]: "old" };
-  const saved = publishedPolicy(policy, resolveServices([x, y, z, reader, old], policy), new Set());
-  saved.overrides = { [first]: "broken", [second]: "x", [third]: "dead" };
-  // 目标 Y → X → broken。单独恢复 X → Y 会成环，但整组 X → Y → Z 合法。
-  const nodes = [x, y, z, broken, reader, upgraded, dead];
-  for (const order of [nodes, [...nodes].reverse()]) {
-    const plan = recoverBindings(order, saved, resolveServices(order, saved), new Set(["broken", "dead"]), new Map());
-    expect(plan.cycles).toEqual([]);
-    expect(plan.blocked).toEqual(new Set(["reader", "dead", "broken"]));
-    expect(plan.routes.get("x")?.get("docs")?.node.id).toBe("y");
-    expect(plan.routes.get("y")?.get("report")?.node.id).toBe("z");
-  }
-});
-
-test("历史实现的必选下游失效时保留可用路由，另一条必选边同时恢复也不能误改投或恢复撤销的授权", () => {
-  const dependency = { ...provide, contract: "index.read" };
-  const extra = { ...provide, contract: "extra.read" };
-  const docs = { ...provide, background: ["get"] };
-  const original = node("original", { provides: { docs } });
-  const old = node("original", { provides: { docs }, consumes: { index: { ...consume, contract: dependency.contract } } });
-  const replacement = node("replacement", { provides: { docs } });
-  const index = node("index", { provides: { index: dependency } });
-  const backup = node("backup", { provides: { extra } });
-  const selected = node("selected", { provides: { extra } });
-  const main = "client/docs/docs.lookup", other = "client/extra/extra.read";
-  for (const optional of [false, true]) {
-    const client = node("client", { consumes: { docs: { ...consume, optional }, extra: { ...consume, contract: extra.contract } } });
-    const policy = emptyPolicy();
-    policy.overrides = { [main]: original.id, [other]: backup.id };
-    policy.grants[main] = { provider: original.id, version: docs.version, methods: ["get"] };
-    const saved = publishedPolicy(policy, resolveServices([client, original, backup], policy), new Set());
-    saved.overrides = { [main]: replacement.id, [other]: selected.id };
-    delete saved.grants[main];
-    for (const downstream of ["missing", "failed", "healthy"]) for (const otherFailed of [false, true]) {
-      const nodes = [client, old, replacement, backup, selected];
-      if (downstream !== "missing") nodes.push(index);
-      const absent = new Set<string>();
-      if (downstream === "failed") absent.add(index.id);
-      if (otherFailed) absent.add(selected.id);
-      // replacement 的目标升级失败，但同一安装的旧版能提供兼容实现。
-      for (const order of [nodes, [...nodes].reverse()]) {
-        const result = recoverBindings(order, saved, resolveServices(order, saved), absent, new Map([[replacement.id, true]]));
-        expect(result.blocked.has(client.id)).toBe(false);
-        expect(result.routes.get(client.id)?.get("docs")?.node.id).toBe(downstream === "healthy" ? original.id : replacement.id);
-        expect(result.routes.get(client.id)?.get("docs")?.background).toEqual([]);
-        expect(result.routes.get(client.id)?.get("extra")?.node.id).toBe(otherFailed ? backup.id : selected.id);
-        const published = publishedPolicy(saved, result, new Set([replacement.id]));
-        expect(published.grants).toEqual({});
-        // 原实现自身的唯一索引服务在健康时应正常固定，不能把回退保护扩大到整张图。
-        expect(published.pins).toEqual(downstream === "healthy" ? { "original/index/index.read": index.id } : {});
-        expect(published.overrides).toEqual({ [main]: replacement.id, [other]: selected.id });
-      }
-    }
-  }
-});
-
-test("回退导致候选消失时不替管理员消歧或改投，仅原来缺失的依赖允许补齐", () => {
-  const alternate = node("other", { provides: { docs: provide } });
-  const policy = emptyPolicy();
-  const ambiguous = resolveServices([source, provider, alternate], policy);
-  const unique = resolveServices([source, provider], policy);
-  const missing = resolveServices([source], policy);
-  for (const initial of [ambiguous, unique, missing]) {
-    const actual = resolveServices([source, alternate], policy, undefined, initial.requested);
-    const after = publishedPolicy(policy, actual, new Set([provider.id]));
-    expect(after.pins).toEqual({});
-    if (initial === missing) {
-      expect(actual.routes.get(source.id)?.get("lookup")?.node.id).toBe(alternate.id);
-      expect(after.applied[initial.links[0].id].provider).toBe(alternate.id);
-    } else {
-      expect(actual.blocked.has(source.id)).toBe(true);
-      expect(actual.links[0].issue).toBe(initial === ambiguous ? "ambiguous" : "missing");
-      expect(after.applied).toEqual({});
-    }
-  }
-});
-
-test("回退按版本集合保留歧义和唯一目标，范围真正改变才按旧声明重新选择", () => {
-  const client = (version: string) => node(source.id, { consumes: { lookup: { ...consume, version, optional: true } } });
-  const other = node("other", { provides: { docs: provide } });
-  const policy = emptyPolicy();
-  const ambiguous = resolveServices([client("^1"), provider, other], policy);
-  const unique = resolveServices([client("^1"), provider], policy);
-  for (const version of ["^1.0.0", "1.x", ">=1.0.0 <2.0.0", "1.0.x || >=1.1.0 <2"]) {
-    for (const initial of [ambiguous, unique]) {
-      const plan = resolveServices([client(version), other], policy, undefined, initial.requested);
-      expect(plan.links[0].issue).toBe(initial === ambiguous ? "ambiguous" : "missing");
-      expect(plan.routes.get(source.id)?.has("lookup")).toBe(false);
-      expect(plan.blocked.has(source.id)).toBe(false);
-      expect(publishedPolicy(policy, plan, new Set([source.id])).applied).toEqual({});
-    }
-  }
-  // 即使当前只装了 1.0.0，也不能把相交、单向包含或仅预发布资格不同的范围当成等价。
-  for (const version of [">=0.9.0 <1.1.0", "~1.0", "*", ">=1.0.0-beta <2"]) {
-    const plan = resolveServices([client(version), other], policy, undefined, ambiguous.requested);
-    expect(plan.routes.get(source.id)?.get("lookup")?.node.id).toBe(other.id);
-  }
-  const v2 = node("v2", { provides: { docs: { ...provide, version: "2.0.0" } } });
-  expect(resolveServices([client("^2"), v2], policy, undefined, unique.requested).links[0].provider).toBe(v2.id);
-});
-
-test("旧版临时权限不阻断另一主版本恢复，但正式生效过的限制不能靠回退清空", () => {
-  const current = node(source.id, { consumes: { lookup: { ...consume, version: "^2" } } });
-  const legacy = node("legacy", { provides: { docs: { ...provide, access: "platform", requires: ["extension.manage"] } } });
-  const modern = node("modern", { provides: { docs: { ...provide, version: "2.0.0" } } });
-  const first = node("first", { provides: { docs: { ...provide, access: "platform" } } });
-  for (const prior of [false, true]) {
-    let policy = emptyPolicy();
-    const id = "report/lookup/docs.lookup";
-    if (prior) {
-      policy = publishedPolicy(policy, resolveServices([source, first], policy), new Set());
-      delete policy.pins[id]; // 管理员清除自动选择，不等于撤销已生效的权限下限。
-    }
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const target = resolveServices([current, modern], policy);
-      const plan = resolveServices([source, legacy], policy, undefined, target.requested);
-      expect(plan.links[0].provider).toBe(legacy.id);
-      policy = publishedPolicy(policy, plan, new Set([source.id]));
-      expect(policy.pins).toEqual({});
-    }
-    const repaired = resolveServices([current, modern], policy);
-    if (prior) expect(repaired.links[0].diagnostic?.params?.reason).toBe("PERMISSION");
-    else {
-      expect(repaired.routes.get(source.id)?.get("lookup")?.node.id).toBe(modern.id);
-      const after = publishedPolicy(policy, repaired, new Set());
-      expect(after.pins[id]).toBe(modern.id);
-      expect(after.floors[id]).toMatchObject({ provider: modern.id, access: "authenticated" });
-      expect(after.applied[id].temporary).toBeUndefined();
-    }
-  }
-});
-
-test("枚举双调用方的无环切换：健康路由不丢失，历史改向必须可用，节点顺序不影响结果", () => {
-  const report = { ...provide, contract: "report.read" };
-  const sink = (id: string) => node(id, { provides: { docs: provide, report } });
-  const first = "a/docs/docs.lookup", second = "b/report/report.read";
-  const choices: Record<string, string>[] = [];
-  for (const a of ["b", "left", "right"]) for (const b of ["a", "left", "right"]) {
-    if (a !== "b" || b !== "a") choices.push({ [first]: a, [second]: b });
-  }
-  for (const optionalA of [false, true]) for (const optionalB of [false, true]) {
-    const a = node("a", { provides: { report }, consumes: { docs: { ...consume, optional: optionalA } } });
-    const b = node("b", { provides: { docs: provide }, consumes: { report: { ...consume, contract: report.contract, optional: optionalB } } });
-    const nodes = [a, b, sink("left"), sink("right")];
-    const orders = [nodes, [...nodes].reverse()];
-    for (const before of choices) {
-      const initial = { ...emptyPolicy(), overrides: before };
-      const previous = publishedPolicy(initial, resolveServices(nodes, initial), new Set());
-      for (const overrides of choices) for (const unavailable of [new Set(["left"]), new Set(["right"]), new Set(["left", "right"])]) {
-        const policy = { ...previous, overrides };
-        const outcomes = orders.map(order => {
-          const plan = recoverBindings(order, policy, resolveServices(order, policy), unavailable, new Map());
-          expect(plan.cycles).toEqual([]);
-          for (const link of plan.links) {
-            const id = link.provider!;
-            if (id !== overrides[link.id]) {
-              expect(id).toBe(before[link.id]);
-              expect(plan.blocked.has(id)).toBe(false);
-            }
-            if (!link.optional && !plan.blocked.has(link.consumer)) expect(plan.blocked.has(id)).toBe(false);
-          }
-          // 独立按两跳拓扑判断目标能否工作，不用恢复算法生成期望值。
-          const okA = optionalA || !unavailable.has(overrides[first]) && (overrides[first] !== "b" || optionalB || !unavailable.has(overrides[second]));
-          const okB = optionalB || !unavailable.has(overrides[second]) && (overrides[second] !== "a" || optionalA || !unavailable.has(overrides[first]));
-          if (okA) expect(plan.blocked.has("a")).toBe(false);
-          if (okB) expect(plan.blocked.has("b")).toBe(false);
-          return [plan.routes.get("a")?.get("docs")?.node.id, plan.routes.get("b")?.get("report")?.node.id, [...plan.blocked].sort()];
-        });
-        expect(outcomes[0]).toEqual(outcomes[1]);
-      }
-    }
-  }
-});
-
-test("可选缺失不阻止启动；实际绑定后的环展示完整链，传递阻止必选消费者", () => {
+test("可选缺失不阻止启动；必选环展示完整链，传递阻止必选消费者", () => {
   const a = node("a", { provides: { a: provide }, consumes: { other: { ...consume, contract: "other.search", optional: true } } });
   const b = node("b", { provides: { b: { ...provide, contract: "other.search" } }, consumes: { docs: consume } });
   const active = resolveServices([a, source], emptyPolicy());
   expect(active.blocked.size).toBe(0);
-  const cycle = resolveServices([a, b, source], emptyPolicy());
+  const required = node("a", { provides: { a: provide }, consumes: { other: { ...consume, contract: "other.search" } } });
+  const cycle = resolveServices([required, b, source], emptyPolicy());
   expect(cycle.blocked.has("report")).toBe(true);
   expect(() => validateChange(active, cycle)).toThrow(expect.objectContaining({ code: "EXTENSION_SERVICE_CYCLE", params: { services: "a → b → a" } }));
   expect(resolveServices([source], emptyPolicy()).links[0].issue).toBe("missing");
@@ -348,7 +164,48 @@ test("必选下游熔断时撤下上游可选代理并拒绝存量代理，重�
   } finally { required.close(); optional.close(); await worker.close(); }
 });
 
-test("共享声明和已生效权限不能放宽，回退不能改投第三方或带回已撤销的授权", () => {
+test("Worker 已持有的代理在另一必选依赖失联时停止派发，恢复后复用；可选依赖不阻断", async () => {
+  await using report = await runningReport();
+  const index = node("index", { provides: { search: { ...provide, contract: "index.read" } } });
+  const worker = new ExtensionWorker({ installationId: index.id, handlers: ["exit"], resources: [], schedules: [], services: { search: ["get"] },
+    source: `export function activate(){return {handlers:{exit(){process.exit(2)}},services:{search:{get:()=>({value:'index'})}}}}` },
+    "index@1", async () => true, { startup: 3000, heartbeat: 1000, shutdown: 500, window: 30000, delays: [] });
+  report.live.set(index.id, { generation: "index-v1", scope: new AbortController(), worker });
+  const seen: string[] = [];
+  const target = exposeServices("docs", { provides: { docs: provide } }, {
+    docs: { get: ({ input }) => { seen.push(input.id); return { value: input.id }; } },
+  }, async (_actor, _alias, _method, input) => {
+    // 鉴权开始时健康，在允许执行之前令另一个必选提供方熔断。
+    if (input.id === "during" && worker.health === "running") {
+      await expect(worker.channel.request({ kind: "operation", key: "exit", actor: { userId: actor.userId }, input: {},
+        stream: false, requestId: "crash" }, AbortSignal.timeout(3000))).rejects.toMatchObject({ code: "EXTENSION_WORKER_UNAVAILABLE" });
+    }
+    return true;
+  });
+  function create(optional: boolean) {
+    const caller = node(source.id, { consumes: { lookup: consume, index: { ...consume, contract: "index.read", optional } } });
+    const router = serviceRouter(resolveServices([caller, index, target], emptyPolicy()), report.live, [target], async () => true, identity);
+    const rpc = router.scope(caller.id)(AbortSignal.timeout(5000), {
+      actor: { kind: "user", userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor,
+    })!;
+    return { read: (id: string) => rpc.call("lookup", "get", { id }), close: router.close };
+  }
+  try {
+    await worker.start();
+    const required = create(false), optional = create(true);
+    try {
+      await expect(required.read("during")).rejects.toMatchObject({ code: "EXTENSION_SERVICE_UNAVAILABLE" });
+      expect(worker.health).toBe("tripped");
+      await expect(required.read("after")).rejects.toMatchObject({ code: "EXTENSION_SERVICE_UNAVAILABLE" });
+      expect(await optional.read("optional")).toEqual({ value: "optional" });
+      await worker.retry(async () => {});
+      expect(await required.read("recovered")).toEqual({ value: "recovered" });
+      expect(seen).toEqual(["optional", "recovered"]);
+    } finally { required.close(); optional.close(); }
+  } finally { await worker.close(); }
+});
+
+test("共享声明和已生效权限不能放宽；关闭后再选也不能绕过下限", () => {
   const strict = { ...provide, access: "organizationAdmin" as const, requires: ["organizationExtension.manage"] };
   const consumer = node("report", { consumes: { lookup: { ...consume, access: strict.access, requires: strict.requires } } });
   const original = node("a", { provides: { docs: strict } });
@@ -356,28 +213,17 @@ test("共享声明和已生效权限不能放宽，回退不能改投第三方�
   const providers = [original, weak, provider];
   expect(resolveServices([consumer, ...providers], emptyPolicy()).links[0].choices.map(c => c.id)).toEqual(["a"]);
   const first = resolveServices([source, original], emptyPolicy());
-  const policy = publishedPolicy(emptyPolicy(), first, new Set());
+  const policy = publishedPolicy(emptyPolicy(), first);
   const id = first.links[0].id;
-  policy.overrides[id] = "b";
+  policy[id].provider = "b";
   expect(resolveServices([source, ...providers], policy).blocked.has(source.id)).toBe(true);
   expect(resolveServices([source, ...providers], policy).links[0].diagnostic?.params).toMatchObject({ reason: "PERMISSION", services: "b" });
-  const replacement = node("b", { provides: { docs: strict } });
-  const nodes = [source, original, replacement, node("c", { provides: { docs: strict } })];
-  const recovered = recoverBindings(nodes, policy, resolveServices(nodes, policy), new Set(["b"]), new Map());
-  expect(recovered.links[0].provider).toBe("a");
-  expect(policy.overrides[id]).toBe("b");
-  const failed = recoverBindings(nodes, policy, resolveServices(nodes, policy), new Set(["a", "b"]), new Map());
-  expect(failed.blocked.has(source.id)).toBe(true);
-  const background = { ...provide, background: ["get"] };
-  const jobs = [source, node("a", { provides: { docs: background } }), node("b", { provides: { docs: background } })];
-  const originalPolicy = emptyPolicy();
-  originalPolicy.overrides[id] = "a";
-  originalPolicy.grants[id] = { provider: "a", version: provide.version, methods: ["get"] };
-  const updated = publishedPolicy(originalPolicy, resolveServices(jobs, originalPolicy), new Set());
-  updated.overrides[id] = "b";
-  delete updated.grants[id];
-  const restored = recoverBindings(jobs, updated, resolveServices(jobs, updated), new Set(["b"]), new Map());
-  expect(restored.links[0]).toMatchObject({ provider: "a", background: [] });
+  const optional = node("report", { consumes: { lookup: { ...consume, optional: true } } });
+  policy[id].provider = null;
+  const disabled = resolveServices([optional, original, weak], policy);
+  expect(disabled.links[0].provider).toBeNull();
+  expect(disabled.links[0].choices.map(c => c.id)).toEqual(["a"]);
+  expect(disabled.routes.get("report")?.size).toBe(0);
 });
 
 test("替换平台契约仍在执行前后调用原模块 ACL，拒绝错误主版本与降权实现", async () => {
@@ -392,7 +238,7 @@ test("替换平台契约仍在执行前后调用原模块 ACL，拒绝错误主�
   const client = exposeServices("client", { consumes: { docs: { ...consume, contract: api.contract, version: "*" } } }, {}, () => false);
   const foreign = node("foreign", { provides: { docs: { ...api, version: "2.0.0" } } });
   const modules = [owner, replacement, client];
-  const plan = resolveServices([...modules, foreign], { ...emptyPolicy(), defaults: { [api.contract]: replacement.id } });
+  const plan = resolveServices([...modules, foreign], { [`${client.id}/docs/${api.contract}`]: { provider: replacement.id } });
   expect(plan.links[0].choices.map(c => c.id)).toEqual([owner.id, replacement.id]);
   const router = serviceRouter(plan, new Map(), modules, async () => true, identity);
   const clients = await router.clients(client, new Request("http://localhost"));
@@ -437,10 +283,11 @@ test("仅发布成功的绑定才会固定；失败后新增第二个实现不�
   const nodes = [source, provider];
   for (const id of [source.id, provider.id]) {
     const policy = emptyPolicy();
-    const failed = recoverBindings(nodes, policy, resolveServices(nodes, policy), new Set([id]), new Map());
-    const after = publishedPolicy(policy, failed, new Set());
+    const failed = resolveServices(nodes, policy);
+    failed.blocked.add(id);
+    const after = publishedPolicy(policy, failed);
     expect(resolveServices([...nodes, alternate], after).links[0].issue).toBe("ambiguous");
-    const success = publishedPolicy(after, resolveServices(nodes, after), new Set());
+    const success = publishedPolicy(after, resolveServices(nodes, after));
     expect(resolveServices([...nodes, alternate], success).links[0].provider).toBe(provider.id);
   }
 });
@@ -484,12 +331,38 @@ test("内置调用方复用参数对象时，异步 ACL 和处理器始终使用
   } finally { release.resolve(); router.close(); }
 });
 
+test("通道拒绝不扣最后一次派发额度，已经派发的失败调用占用额度", async () => {
+  const worker = new ExtensionWorker({ installationId: provider.id, handlers: ["hold"], services: { search: ["get"] },
+    schedules: [], resources: [], source: `export function activate(){return {handlers:{async *hold(){}},
+      services:{search:{get:({input})=>input.id==='invalid'?{}:{value:input.id}}}}}` }, "store@1", async () => true);
+  await using report = await runningReport();
+  report.live.set(provider.id, { worker, generation: "current", scope: new AbortController() });
+  const router = serviceRouter(resolveServices([source, provider], emptyPolicy()), report.live, [], async () => true, identity);
+  const slots = new AbortController();
+  try {
+    await worker.start();
+    const rpc = router.scope(source.id)(AbortSignal.timeout(3000), {
+      actor: { kind: "user", userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor,
+      delivery: { calls: 255, bytes: 0, checks: [] },
+    })!;
+    // 尚未读取的 SSE 已占用槽；取消时无需等待进程调度。
+    for (let i = 0; i < 32; i++) worker.channel.stream({ kind: "operation", key: "hold", stream: true, input: {},
+      requestId: crypto.randomUUID(), actor: { userId: actor.userId } }, slots.signal, () => ({ authorize: async () => {} }));
+    const read = (id: string) => rpc.call("lookup", "get", { id });
+    await expect(read("retry")).rejects.toMatchObject({ code: "EXTENSION_CALL_LIMIT" });
+    slots.abort();
+    await expect(read("invalid")).rejects.toMatchObject({ code: "EXTENSION_CONTRACT_INVALID", status: 502 });
+    await expect(read("next")).rejects.toMatchObject({ code: "EXTENSION_SERVICE_RECHECK_LIMIT" });
+  } finally { slots.abort(); router.close(); await worker.close(); }
+});
+
 test("同一 HTTP 操作的并发调用共享复核额度，超限不执行处理器，新操作不受影响", async () => {
   let calls = 0;
   const target = exposeServices("docs", { provides: { docs: provide } }, {
     docs: { get: () => ({ value: String(++calls) }) },
   }, () => true);
-  const router = serviceRouter(resolveServices([source, target], emptyPolicy()), new Map(), [target], async () => true, identity);
+  await using report = await runningReport();
+  const router = serviceRouter(resolveServices([source, target], emptyPolicy()), report.live, [target], async () => true, identity);
   const operation = () => router.scope(source.id)(new AbortController().signal, {
     actor: { kind: "user", userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor,
     delivery: { calls: 0, bytes: 0, checks: [] },
@@ -513,10 +386,11 @@ test("后台调用需要方法和绑定双重授权，切换服务版本后原�
   const target = exposeServices("docs", { provides: { docs: { ...provide, background: ["get"] } } }, {
     docs: { get: ({ actor }) => ({ value: actor.kind === "service" ? actor.installationId : "wrong" }) },
   }, user => !user);
+  await using report = await runningReport();
   for (const version of [undefined, "1.1.0", "1.0.0"]) {
     const policy = emptyPolicy();
-    if (version) policy.grants["report/lookup/docs.lookup"] = { provider: target.id, version, methods: ["get"] };
-    const router = serviceRouter(resolveServices([source, target], policy), new Map(), [target], async () => true, identity);
+    if (version) policy["report/lookup/docs.lookup"] = { provider: target.id, backgroundGrant: { version, methods: ["get"] } };
+    const router = serviceRouter(resolveServices([source, target], policy), report.live, [target], async () => true, identity);
     const scope = router.scope(source.id)(new AbortController().signal, { actor: { kind: "service", installationId: source.id },
       requestId: "task", refresh: async () => null })!;
     const call = scope.call("lookup", "get", { id: "report" });

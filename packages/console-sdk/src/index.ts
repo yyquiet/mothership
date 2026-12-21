@@ -10,7 +10,7 @@ export { satisfies as satisfiesService, rcompare as compareServiceVersions } fro
 export { compileServices } from "./declaration";
 export { contractVersion, isSupportedManifest, validateGroupSet, type Manifest } from "./manifest";
 export { defineExtension, type Contracts, type Extension } from "./declaration";
-export { accepts, sameServiceRange, type ConfigField, type ConfigScope } from "./definitions";
+export { accepts, type ConfigField, type ConfigScope } from "./definitions";
 export { mismatch, ContractError, type WireSchema } from "./schema";
 export { maxBytes, pack, unpack } from "./archive";
 export { SdkError } from "./errors";

@@ -105,6 +105,7 @@ export type Activate<T extends Extension | undefined = undefined> =
 
 /** 处理器按声明键穷举，普通返回值与流式数据块分别约束。 */
 export type Handlers<T extends Extension> = {
-  [O in OperationOf<T> as O["key"]]: (request: Omit<Invocation, "input" | "services"> & { input: InputOf<O>; services: Clients<T> }) =>
+  [O in OperationOf<T> as O["key"]]: (request: Omit<Invocation, "input" | "services"> & { input: InputOf<O> } &
+    (O extends { stream: true } ? {} : { services: Clients<T> })) =>
     O extends { stream: true } ? AsyncIterable<OutputOf<O>> : OutputOf<O> | Promise<OutputOf<O>>;
 };

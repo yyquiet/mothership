@@ -117,14 +117,7 @@ test.skipIf(!url)("从 0007 逐步升级，新增运行清理状态时保留 000
     await db.execute(sql`with task as (insert into scheduler_task (source, owner_id, key) values ('builtin','test','daily') returning id)
       insert into scheduler_run (id, task_id, owner, title, version, trigger, status, reason_code, scheduled_at)
       select gen_random_uuid(), id, 'test', 'Daily', '1', 'manual', 'failed', 'SCHEDULER_FAILED', now() from task`);
-    await through(12);
-    await migrate(db, { migrationsFolder: previous });
-    await db.execute(sql`insert into console_extension (key, desired, running, generation) values
-      ('active', 'target', 'old', gen_random_uuid()), ('disabled', null, 'old', null), ('pending', 'target', 'old', null)`);
     await migrate(db, { migrationsFolder });
-    expect([...(await db.execute(sql`select key, last_good from console_extension where key <> 'demo' order by key`))]).toEqual([
-      { key: "active", last_good: "old" }, { key: "disabled", last_good: null }, { key: "pending", last_good: null },
-    ]);
     const snapshot = (await db.execute(sql`select failure, runtime_cleanup, reason_code
       from console_extension cross join scheduler_run where console_extension.key = 'demo'`))[0];
     expect(snapshot).toEqual({

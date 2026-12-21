@@ -1,5 +1,5 @@
 import type { Contracts, Manifest, WireSchema } from "@mothership/console-sdk";
-import { compareServiceVersions, sameServiceRange, satisfiesService } from "@mothership/console-sdk";
+import { compareServiceVersions, satisfiesService } from "@mothership/console-sdk";
 import { isDeepStrictEqual } from "node:util";
 import type { BindingPolicy, ServiceLink } from "../../contracts";
 import { loadError, loadFailure, type LoadFailure } from "../errors";
@@ -18,7 +18,7 @@ type Offer = NonNullable<NonNullable<Manifest["services"]>["provides"]>[string];
 export type Route = { node: ServiceNode; alias: string; offer: Offer; methods: string[]; background: string[]; optional: boolean;
   guard?: { id: string; alias: string } };
 export type Plan = ReturnType<typeof resolveServices>;
-export const emptyPolicy = (): BindingPolicy => ({ defaults: {}, overrides: {}, pins: {}, floors: {}, applied: {}, grants: {} });
+export const emptyPolicy = (): BindingPolicy => ({});
 
 // 平台权限与组织权限检查的主体不同，不能用排序把两者当成可互换的等级。
 function preserves(offer: Offer, floor: { access?: string; requires?: string[]; background?: string[] }, methods: string[]) {
@@ -52,10 +52,7 @@ function sameSchema(a: WireSchema, b: WireSchema): boolean {
 }
 
 /** 选择整批解析。只在同一个提供方内按版本排序，绝不按插件加载顺序消除歧义。 */
-export function resolveServices(nodes: ServiceNode[], policy: BindingPolicy, restore?: ReadonlySet<string>,
-  requested?: ReadonlyMap<string, ServiceLink>) {
-  // 展示候选时每家只保留最高兼容版本，回退资格则在折叠版本前单独记录。
-  const recoverable = new Set<string>();
+export function resolveServices(nodes: ServiceNode[], policy: BindingPolicy) {
   const routes = new Map<string, Map<string, Route>>();
   const links: ServiceLink[] = [];
   const offers = new Map<string, { node: ServiceNode; alias: string; offer: Offer }[]>();
@@ -89,25 +86,16 @@ export function resolveServices(nodes: ServiceNode[], policy: BindingPolicy, res
       const id = `${node.id}/${alias}/${contract}`;
       const choices = new Map<string, Route>();
       const all = offers.get(contract) ?? [];
-      const applied = policy.applied[id];
-      // 同一契约和版本范围内，试算回退不能靠删掉候选把多选变成单选，也不能把原来的唯一实现换成另一家。
-      // 原来没有匹配项时允许补齐；旧调用方声明了不同范围时按它自己的契约解析。
-      const original = requested?.get(id);
-      const configured = policy.overrides[id] ?? policy.defaults[contract] ?? policy.pins[id];
-      const intent = !configured && original && (original.provider || original.issue === "ambiguous") &&
-        sameServiceRange(original.version, version) ? original : undefined;
-      const preferred = configured ?? intent?.provider;
-      // 正式生效的下限跨版本保留。临时实现的额外限制只保护仍可使用它的调用方，
-      // 且只能否决路由，不能通过过滤其他实现替管理员做唯一选择。
-      const confirmed = policy.floors[id];
-      const temporary = applied?.temporary && satisfiesService(applied.version, version) ? applied.temporary : undefined;
-      let candidate: string | undefined;
-      let multiple = false;
+      const binding = policy[id];
+      const preferred = binding?.provider;
+      const confirmed = binding?.permissionFloor;
       let rejected: LoadFailure | undefined;
       const floor = { access: request.access ?? (request.requires?.length ? "platform" : undefined), requires: request.requires,
         background: request.background ?? (request.requires?.length || request.access?.startsWith("organization") ? [] : undefined) };
       for (const target of all) {
         const provider = target.node.id;
+        // 自调用会被 RPC 环路保护拒绝，不参与自动选择、管理员候选或不兼容诊断。
+        if (provider === node.id) continue;
         const major = target.offer.version.split(".")[0];
         const owner = owners.get(`${contract}@${major}`);
         const official = owner?.node.id.startsWith("builtin:");
@@ -134,41 +122,33 @@ export function resolveServices(nodes: ServiceNode[], policy: BindingPolicy, res
           else return true;
           return false;
         })) continue;
-        if (!preferred) {
-          candidate ??= provider;
-          if (candidate !== provider) multiple = true;
-        }
-        if (temporary && !preserves(target.offer, temporary, methods)) { reject("PERMISSION"); continue; }
-        if (applied?.provider === provider) {
-          if (applied.version === target.offer.version) recoverable.add(id);
-          else if (restore?.has(id)) continue;
-        }
         const previous = choices.get(provider);
         if (previous && compareServiceVersions(previous.offer.version, target.offer.version) <= 0) continue;
         const guard = official && owner && owner !== target ? { id: owner.node.id, alias: owner.alias } : undefined;
         choices.set(provider, { ...target, guard, methods, optional: !!optional, background: methods.filter(m => target.offer.background?.includes(m)) });
       }
-      // 全部被权限拒绝时要展示具体拒绝原因，不能提示管理员在空列表中选择。
-      const ambiguous = !preferred && (intent?.issue === "ambiguous" || (multiple && choices.size > 0));
-      const selected = preferred ?? (!ambiguous && choices.size === 1 ? candidate : undefined);
+      const ambiguous = !binding && choices.size > 1;
+      const selected = binding ? preferred : choices.size === 1 ? choices.keys().next().value : undefined;
       const route = selected ? choices.get(selected) : undefined;
+      const disabled = optional && selected === null;
       if (route) routes.get(node.id)!.set(alias, route);
       else if (!optional) blocked.add(node.id);
-      const grant = policy.grants[id];
-      const allowed = route && grant?.provider === route.node.id && grant.version === route.offer.version
+      const grant = binding?.backgroundGrant;
+      const allowed = route && grant?.version === route.offer.version
         ? route.background.filter(m => grant.methods.includes(m)) : [];
       links.push({ id, consumer: node.id, key: node.key, alias, contract, version, methods, optional: !!optional,
         provider: selected, background: allowed,
-        diagnostic: route ? undefined : ambiguous
-          ? (intent?.issue === "ambiguous" ? intent.diagnostic : undefined) ?? loadFailure("EXTENSION_SERVICE_REQUIRED", { reason: "AMBIGUOUS", contract, declared: version,
+        diagnostic: route || disabled ? undefined : ambiguous
+          ? loadFailure("EXTENSION_SERVICE_REQUIRED", { reason: "AMBIGUOUS", contract, declared: version,
             services: [...choices.values()].map(c => c.node.key).slice(0, 60).join(", ") })
           : rejected ?? loadFailure("EXTENSION_SERVICE_REQUIRED", { reason: preferred ? "REMOVED" : "MISSING", contract, declared: version }),
-        issue: route ? undefined : ambiguous ? "ambiguous" : rejected ? "incompatible" : "missing",
+        issue: route || disabled ? undefined : ambiguous ? "ambiguous" : rejected ? "incompatible" : "missing",
         choices: [...choices.values()].map(c => ({ id: c.node.id, key: c.node.key, version: c.offer.version, background: c.background })) });
       if (route) route.background = allowed;
     }
   }
-  // 可选边一旦绑定也可能形成递归；保留完整环供管理端定位，不向调用方暴露其他安装。
+  // 仅必选边参与启动顺序；可选回边由每次 RPC 的调用链检查拦截。
+  const order: string[] = [];
   const path: string[] = [], visited = new Set<string>(), cycles: string[][] = [];
   function visit(id: string) {
     const index = path.indexOf(id);
@@ -181,15 +161,14 @@ export function resolveServices(nodes: ServiceNode[], policy: BindingPolicy, res
     if (visited.has(id)) return;
     visited.add(id);
     path.push(id);
-    for (const edge of routes.get(id)!.values()) visit(edge.node.id);
+    for (const edge of routes.get(id)!.values()) if (!edge.optional) visit(edge.node.id);
     path.pop();
+    order.push(id);
   }
-  // 共享边的多个环受遍历起点影响。回退试算按安装 ID 遍历，局部和最终整图必须做出相同的取舍。
-  for (const id of restore ? [...routes.keys()].sort() : routes.keys()) visit(id);
+  for (const id of routes.keys()) visit(id);
   propagate(links, blocked);
   const names = new Map(nodes.map(node => [node.id, node.key]));
-  // 启动时只做一次索引。各组试算、最终路由、管理端诊断与发布都使用同一份目标，不能逐轮覆盖。
-  return { routes, links, blocked, cycles, names, recoverable, requested: requested ?? new Map(links.map(link => [link.id, link])) };
+  return { routes, links, blocked, cycles, names, order };
 }
 
 /** 启动失败记录指向具体必选边，而不是把调用方自己写成缺失的服务。 */
@@ -201,78 +180,20 @@ export function requiredFailure(plan: Plan, id: string) {
   return { link, failure: loadFailure("EXTENSION_SERVICE_REQUIRED", params) };
 }
 
-/** 只尝试上次生效的精确实现。重新走相同的签名、权限和环路检查，不改变管理员保存的目标。 */
-export function recoverBindings(nodes: ServiceNode[], policy: BindingPolicy, staged: Plan, unavailable: Set<string>, failed: ReadonlyMap<string, unknown>) {
-  const blocked = new Set([...staged.blocked, ...unavailable]);
-  propagate(staged.links, blocked);
-  staged.blocked = blocked;
-  const restore = new Set<string>();
-  for (const link of staged.links) {
-    const previous = policy.applied[link.id];
-    if (!previous || !link.provider || link.provider === previous.provider || unavailable.has(link.consumer) ||
-      (!blocked.has(link.provider) && !failed.has(link.provider)) || unavailable.has(previous.provider)) continue;
-    if (staged.recoverable.has(link.id)) restore.add(link.id);
-  }
-  // 按尚不可改变的必选边推导确定失效的节点。不能直接用初始 blocked：其中一些节点可以随下游一起恢复。
-  // 每剔除一个历史选择，原绑定就成为固定边，继续向上传播。可选调用和已经被另一条边阻塞的调用方也要检查。
-  while (restore.size) {
-    const fixed = staged.links.filter(link => !link.optional && !restore.has(link.id));
-    const unreachable = new Set(unavailable);
-    for (const link of fixed) if (link.issue) unreachable.add(link.consumer);
-    propagate(fixed, unreachable);
-    const count = restore.size;
-    for (const id of restore) if (unreachable.has(policy.applied[id]!.provider)) restore.delete(id);
-    if (restore.size !== count) continue;
-
-    const overrides = { ...policy.overrides };
-    for (const id of restore) overrides[id] = policy.applied[id]!.provider;
-    const next = resolveServices(nodes, { ...policy, overrides }, restore, staged.requested);
-    const rejected = new Set<string>();
-    for (const cycle of next.cycles) {
-      // 同一环可能有多条回退边；优先放弃可选项，再按绑定 ID 确定唯一选择。
-      let cut: ServiceLink | undefined;
-      for (const link of next.links) {
-        if (!restore.has(link.id)) continue;
-        const index = cycle.indexOf(link.consumer);
-        if (index < 0 || cycle[index + 1] !== link.provider) continue;
-        if (!cut || (link.optional !== cut.optional ? link.optional : link.id < cut.id)) cut = link;
-      }
-      if (cut) rejected.add(cut.id);
-    }
-    // 解环后再核验最终提供方。只解除失效的改向，不能因某一组触发环路而拆散其他同时恢复的链。
-    if (!rejected.size) {
-      for (const id of unavailable) next.blocked.add(id);
-      propagate(next.links, next.blocked);
-      for (const id of restore) if (next.blocked.has(policy.applied[id]!.provider)) rejected.add(id);
-      if (!rejected.size) return next;
-    }
-    for (const id of rejected) restore.delete(id);
-  }
-  return staged;
-}
-
-/** 只有两端都已发布才更新成功快照。后台授权始终从当前策略重新计算。 */
-export function publishedPolicy(policy: BindingPolicy, plan: Plan, rolledBack: ReadonlySet<string>): BindingPolicy {
-  const applied = { ...policy.applied };
-  const floors = { ...policy.floors };
-  const pins = { ...policy.pins };
+/** 仅两端成功发布才固定首次选择和权限下限。失败不更换目标，也不能恢复已撤销的授权。 */
+export function publishedPolicy(policy: BindingPolicy, plan: Plan): BindingPolicy {
+  const next = { ...policy };
   for (const link of plan.links) {
     const route = plan.routes.get(link.consumer)?.get(link.alias);
     if (!route || plan.blocked.has(link.consumer) || plan.blocked.has(route.node.id)) continue;
-    // 自动固定是目标选择，不是运行历史。回退实例、恢复的旧绑定和管理员显式指定均不能写成新的自动选择。
-    const target = plan.requested.get(link.id);
-    const confirmed = !rolledBack.has(link.consumer) && !rolledBack.has(route.node.id) && !target?.issue &&
-      target?.provider === route.node.id;
-    if (confirmed && !policy.overrides[link.id] && !policy.defaults[link.contract]) {
-      pins[link.id] = route.node.id;
-    }
-    // 实际生效的版本与权限下限仍须记录，供下次精确恢复并阻止降权替换。后台授权不从快照复制。
     const { offer, node } = route;
-    const floor = { access: offer.access ?? "platform", requires: offer.requires ?? [], background: offer.background ?? [] };
-    if (confirmed) floors[link.id] = { provider: node.id, ...floor };
-    applied[link.id] = { provider: node.id, version: offer.version, ...(!confirmed && { temporary: floor }) };
+    next[link.id] = {
+      provider: node.id,
+      permissionFloor: { access: offer.access ?? "platform", requires: offer.requires ?? [], background: offer.background ?? [] },
+      ...(route.background.length && { backgroundGrant: { version: offer.version, methods: route.background } }),
+    };
   }
-  return { ...policy, pins, floors, applied };
+  return next;
 }
 
 /** 按传递依赖阻止激活，已有独立服务和可选依赖不随之失效。 */

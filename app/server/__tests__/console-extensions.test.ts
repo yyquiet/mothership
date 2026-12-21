@@ -4,7 +4,7 @@ import { createConsoleExtensions, exposeServices, modelInstallations, type Built
 import { businessHost } from "../business-host";
 import { createModelsModule } from "@mothership/models";
 import { gatewayModel } from "../../../packages/models/db/schema";
-import { artifact, extensionEvent, extensionFile, installation, servicePolicy } from "../../../packages/console-extensions/db/schema";
+import { artifact, extensionEvent, extensionFile, installation } from "../../../packages/console-extensions/db/schema";
 import { pack, unpack, z, defineExtension } from "@mothership/console-sdk";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import type { Permissions } from "@mothership/authorization";
@@ -73,7 +73,7 @@ async function packageHost(services: BuiltinServices[] = []) {
   const team = crypto.randomUUID();
   const identity = {
     actor: async () =>
-      session.loggedIn ? { userId: session.account, name: "Admin", email: "user@example.test", platformAdmin: false, permissions } : null,
+      session.loggedIn ? { userId: session.account, name: "Admin", email: "user@example.test", platformAdmin: false, permissions: { ...permissions } } : null,
     membership: async (organizationId: string) => organizationId === team && session.account === "owner" ? {
       organizationId, id: "member", generation: "one", permissions: session.teamAdmin ? { "organizationExtension.manage": "organization" as const } : {} as Permissions,
     } : null,
@@ -126,7 +126,7 @@ async function packageHost(services: BuiltinServices[] = []) {
   };
 }
 
-test.skipIf(!url)("同一消费方跨进程切换服务，重启前不改变目标，升级失败保留已运行实现", async () => {
+test.skipIf(!url)("改选实现仅影响目标调用方，冷启动失败不切回原实现，修复后按选择重试", async () => {
   const contract = { contract: "sample.format", version: "1.0.0", methods: { format: {
     input: z.strictObject({ text: z.string() }), output: z.strictObject({ result: z.string() }),
   } } };
@@ -149,8 +149,13 @@ test.skipIf(!url)("同一消费方跨进程切换服务，重启前不改变目�
   }}}}}`);
   const client = pack({ key: "editor", name: "编辑器", version: "1.0.0", host: "^2",
     services: { consumes: { formatter: { ...contract, version: "^1" } } },
-    contributes: { operations: [{ key: "render", method: "POST", access: "authenticated", ...contract.methods.format }] },
-  }, `export function activate(){return {handlers:{render({input,services}){
+    contributes: { operations: [
+      { key: "render", method: "POST", access: "authenticated", ...contract.methods.format },
+      { key: "watch", method: "POST", stream: true, access: "authenticated", output: contract.methods.format.output },
+    ] },
+  }, `export function activate(){return {handlers:{async *watch({services}){
+    yield services?.formatter ? await services.formatter.format({text:'private'}) : {result:'isolated'};
+  },render({input,services}){
     return services.formatter.format(input.text==='forge'?{text:1}:input,input.text==='wait'?{timeoutMs:100}:undefined);
   }}}}`);
   const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
@@ -183,7 +188,9 @@ test.skipIf(!url)("同一消费方跨进程切换服务，重启前不改变目�
     const cause = { reason: "AMBIGUOUS", contract: "sample.format", declared: "^1", services: "first, second" };
     expect(link.diagnostic.params).toEqual(cause);
     expect((await status("editor")).failure.params).toEqual(cause);
-    const change = { id: link.id, revision, kind: "default", provider: first.data.id };
+    const change = { id: link.id, revision, kind: "provider", provider: first.data.id };
+    expect((await fixture.host.call(bindings, "PUT", { ...change, kind: "default" })).status).toBe(422);
+    expect((await fixture.host.call(bindings, "PUT", { ...change, provider: null })).status).toBe(409);
     delete fixture.permissions["extension.manage"];
     expect((await fixture.host.call(bindings, "PUT", change)).status).toBe(403);
     fixture.permissions["extension.manage"] = "all";
@@ -193,15 +200,25 @@ test.skipIf(!url)("同一消费方跨进程切换服务，重启前不改变目�
     expect((await info()).links.find((l: { id: string }) => l.id === link.id)).toMatchObject({
       previousFailure: { params: cause }, status: "pending", provider: first.data.id,
     });
+    const report = links.find((l: { key: string }) => l.key === "report");
+    expect((await info()).links.find((l: { key: string }) => l.key === "report").issue).toBe("ambiguous");
+    expect((await fixture.host.call(bindings, "PUT", { ...change, revision: (await info()).revision, id: report.id })).status).toBe(200);
     await restart();
     expect((await render("ok")).data).toEqual({ result: "first:owner:ok" });
+    const editor = await status("editor");
+    const watch = await fixture.host.call(`/api/v1/extensions/${editor.id}/operations/watch/stream`, "POST", {},
+      { "X-Mothership-Generation": editor.generation });
+    expect(watch.text).toContain("isolated");
+    expect(watch.text).not.toContain("private");
     expect((await render("forge")).status).toBe(422);
     const bad = await render("invalid");
     expect(bad.status).toBe(502);
     expect(bad.text).not.toContain("sensitive");
     expect((await render("wait")).error.code).toBe("EXTENSION_CALL_CANCELLED");
     expect((await fixture.upload(provider("first", "2.0.0", false, "2.0.0"), 1)).status).toBe(409);
-    expect((await fixture.host.call(bindings, "PUT", { ...change, revision: (await info()).revision, kind: "override", provider: second.data.id })).status).toBe(200);
+    expect((await render("still-live")).data.result).toBe("first:owner:still-live");
+    expect((await fixture.host.call(bindings, "PUT", { ...change, revision: (await info()).revision, provider: second.data.id })).status).toBe(200);
+    expect((await fixture.host.call(base + "/first/selection", "PUT", { digest: null, revision: 1 })).error.code).toBe("EXTENSION_SERVICE_REQUIRED");
     expect((await render("x")).data.result).toBe("first:owner:x");
     const editorLink = async () => (await info()).links.find((l: { id: string }) => l.id === link.id);
     expect(await editorLink()).toMatchObject({ status: "pending", provider: second.data.id, active: { id: first.data.id } });
@@ -210,19 +227,18 @@ test.skipIf(!url)("同一消费方跨进程切换服务，重启前不改变目�
     const secondPath = `console-extensions/${(await status("second")).desired}.zip`;
     const saved = fixture.objects.get(secondPath)!;
     fixture.objects.delete(secondPath);
-    // 连续重启不能把已失败的新目标误记为成功快照。
     for (let attempt = 0; attempt < 2; attempt++) {
       await restart();
-      expect((await render("x")).data.result).toBe("first:owner:x");
-      expect(await editorLink()).toMatchObject({ status: "failed", provider: second.data.id, active: { id: first.data.id } });
+      expect(await status("editor")).toMatchObject({ running: null, generation: null, failure: { code: "EXTENSION_SERVICE_REQUIRED" } });
+      expect(await editorLink()).toMatchObject({ status: "failed", provider: second.data.id, diagnostic: { code: "EXTENSION_ARCHIVE_MISSING" } });
+      expect((await editorLink()).active).toBeUndefined();
       expect((await fixture.host.call(base)).data.serviceFailures).toContain("editor/formatter");
-      expect((await editorLink()).diagnostic.code).toBe("EXTENSION_ARCHIVE_MISSING");
-      expect((await fixture.host.call(base + "/first/selection", "PUT", { digest: null, revision: 1 })).error.code).toBe("EXTENSION_SERVICE_REQUIRED");
+      expect(await (await fixture.host.clients(caller, new Request(origin))).formatter!.format({ text: "ok" })).toEqual({ result: "first:owner:ok" });
     }
     fixture.objects.set(secondPath, saved);
     await restart();
     expect((await status("second")).failure.code).toBe("EXTENSION_ACTIVATION_FAILED");
-    expect((await render("x")).data.result).toBe("first:owner:x");
+    expect((await status("editor")).generation).toBeNull();
     expect((await fixture.host.call(base)).data.serviceRevision).toBe(confirmed.serviceRevision);
     expect((await fixture.upload(provider("second", "1.0.1"), 1)).status).toBe(200);
     const repaired = await info();
@@ -234,15 +250,15 @@ test.skipIf(!url)("同一消费方跨进程切换服务，重启前不改变目�
     expect((await fixture.upload(provider("second", "1.1.0", true, "1.1.0"), 2)).status).toBe(200);
     await restart();
     const active = await status("second");
-    expect(active.running).not.toBe(active.desired);
+    expect(active.running).toBeNull();
     expect(active.failure.code).toBe("EXTENSION_ACTIVATION_FAILED");
-    expect(await editorLink()).toMatchObject({ status: "failed", active: { id: second.data.id, version: "1.0.0" } });
+    expect((await editorLink()).active).toBeUndefined();
     const events = await fixture.db.select({ action: extensionEvent.action, digest: extensionEvent.digest }).from(extensionEvent)
       .where(sql`${extensionEvent.installationId} = ${second.data.id}`);
     expect(events).toContainEqual({ action: "failed", digest: active.desired });
-    expect(events).toContainEqual({ action: "rollback", digest: active.running });
+    expect(events.some(event => event.action === "rollback")).toBe(false);
     expect(events).not.toContainEqual({ action: "activate", digest: active.desired });
-    expect((await render("x")).data.result).toBe("second:owner:x");
+    expect((await status("editor")).running).toBeNull();
     const original = (await status("first")).running;
     expect((await fixture.host.call(base + "/first/selection", "PUT", { digest: null, revision: 1 })).status).toBe(200);
     expect((await fixture.host.clients(caller, new Request(origin))).formatter).toBeUndefined();
@@ -300,20 +316,60 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
   const body = { kind: "background", revision, id: link.id, provider: link.provider };
   expect((await fixture.host.call(endpoint, "PUT", { ...body, methods: ["other"] })).status).toBe(409);
   expect((await fixture.host.call(endpoint, "PUT", { ...body, methods: ["send"] })).status).toBe(200);
-  // 自动选择、全局默认和单独覆盖都指向同一实现，不应取消已经授予的 send。
-  for (const kind of ["default", "override"]) {
-    const revision = (await fixture.host.call(endpoint)).data.revision;
-    expect((await fixture.host.call(endpoint, "PUT", { ...body, revision, kind })).status).toBe(200);
-    expect((await fixture.host.call(endpoint)).data.links[0].background).toEqual(["send"]);
-  }
   await restart();
   await run();
   expect((await call()).data.caller).toBe(id);
+  const choose = async (provider: string | null) => fixture.host.call(endpoint, "PUT", { ...body, kind: "provider", provider,
+    revision: (await fixture.host.call(endpoint)).data.revision });
+  // 备用实现先失联再恢复。即使同名方法也不能继承原实现的授权，改回去也不能复活授权。
+  const alternate = await fixture.upload(pack({ key: "alternate", version: "1.0.0", name: "备用提醒", host: "^2", contributes: {},
+    services: { provides: { notice: { ...contract, implements: true, background: ["send", "remove"] } } },
+  }, `export function activate(){return {services:{notice:{send:()=>({caller:'alternate'}),remove:()=>({caller:'removed'})}}}}`));
+  expect(alternate.status).toBe(200);
+  const target = (await fixture.host.call(base)).data.items.find((item: { id: string }) => item.id === alternate.data.id);
+  const alternatePath = `console-extensions/${target.desired}.zip`;
+  const bytes = fixture.objects.get(alternatePath)!;
+  expect((await choose(alternate.data.id)).status).toBe(200);
+  fixture.objects.delete(alternatePath);
+  await restart();
+  expect((await call("remind")).status).toBe(503);
+  fixture.objects.set(alternatePath, bytes);
+  await restart();
+  expect((await call("remind")).data.caller).toBe("alternate");
+  await run();
+  expect((await call()).data.caller).toBe("none");
+  expect((await choose(link.provider)).status).toBe(200);
+  await restart();
+  await run();
+  expect((await call()).data.caller).toBe("none");
+  expect((await fixture.host.call(base + "/alternate/selection", "PUT", { digest: null, revision: 1 })).status).toBe(200);
+  expect((await fixture.host.call(endpoint, "PUT", { ...body, revision: (await fixture.host.call(endpoint)).data.revision,
+    methods: ["send"] })).status).toBe(200);
+  expect((await choose(null)).status).toBe(200);
+  expect((await call("remind")).status).toBe(200);
+  for (let i = 0; i < 2; i++) {
+    await restart();
+    expect((await fixture.host.call(endpoint)).data.links[0]).toMatchObject({ provider: null, background: [] });
+    expect((await call("remind")).status).toBe(503);
+    await run();
+    expect((await call()).data.caller).toBe("none");
+  }
+  expect((await choose(link.provider)).status).toBe(200);
+  await restart();
+  expect((await call("remind")).status).toBe(200);
+  await run();
+  expect((await call()).data.caller).toBe("none");
+  expect((await fixture.host.call(endpoint, "PUT", { ...body, revision: (await fixture.host.call(endpoint)).data.revision,
+    methods: ["send"] })).status).toBe(200);
   // 同一个安装先升级到不再消费服务的版本，停用、卸载再重装原包，旧任务不能取回授权。
   fixture.permissions["extension.uninstall"] = "all";
   const plain = pack({ key: "jobs", version: "2.0.0", host: "^2", name: "任务", contributes: { directory: true } });
   expect((await fixture.upload(plain, 1)).status).toBe(200);
+  const pending = (await fixture.host.call(endpoint)).data;
+  expect(pending.links[0]).toMatchObject({ runtimeOnly: { version: "1.0.0" }, active: { key: "notice" } });
+  expect((await choose(null)).status).toBe(409);
   await restart();
+  expect((await fixture.host.call(endpoint)).data.links).toEqual([]);
   expect((await fixture.host.call(base + "/jobs/selection", "PUT", { digest: null, revision: 2 })).status).toBe(200);
   await restart();
   expect((await fixture.host.call(`${base}/${id}/uninstall`, "POST", { revision: 3 })).status).toBe(200);
@@ -336,7 +392,7 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
   }, `export function activate(){throw Error("broken")}`));
   expect(bad.status).toBe(200);
   const current = (await fixture.host.call(endpoint)).data;
-  expect((await fixture.host.call(endpoint, "PUT", { kind: "override", revision: current.revision, id: link.id, provider: bad.data.id })).status).toBe(200);
+  expect((await fixture.host.call(endpoint, "PUT", { kind: "provider", revision: current.revision, id: link.id, provider: bad.data.id })).status).toBe(200);
   await restart();
   expect((await fixture.host.call(endpoint)).data.links[0].status).toBe("failed");
   expect((await fixture.host.call(base)).data.serviceFailures).toEqual(["jobs/notice"]);
@@ -360,464 +416,55 @@ test.skipIf(!url)("可选服务缺失时资源和关联页面一起隐藏，不�
   expect(item.pages.map(page => page.key)).toEqual(["home"]);
 });
 
-test.skipIf(!url)("首次升级引入缺失依赖时保留旧版，失败候选不固定，明确选择后恢复目标", async () => {
-  await using fixture = await packageHost();
-  const read = { output: z.strictObject({ value: z.string() }) };
-  const service = { contract: "docs.read", version: "1.0.0", methods: { read } };
-  const reader = (upgrade: boolean) => pack({ key: "reader", name: "阅读", version: upgrade ? "2.0.0" : "1.0.0", host: "^2",
-    contributes: { operations: [{ key: "read", method: "GET", ...read }] },
-    services: upgrade ? { consumes: { docs: service } } : undefined,
-  }, `export function activate(){return {handlers:{read:({services})=>${upgrade ? "services.docs.read({})" : "({value:'local'})"}}}}`);
-  const provider = (key: string, broken: boolean) => pack({ key, name: key, version: "1.0.0", host: "^2", contributes: {},
-    services: { provides: { docs: { ...service, implements: true } } },
-  }, broken ? "export function activate(){throw Error()}" : `export function activate(){return {services:{docs:{read:()=>({value:'remote'})}}}}`);
-  const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
-  const state = async () => (await fixture.host.call(base)).data.items.find((item: { key: string }) => item.key === "reader");
-  const value = async () => {
-    const item = await state();
-    const response = await fixture.host.call(`/api/v1/extensions/${item.id}/operations/read`, "GET", undefined,
-      { "X-Mothership-Generation": item.generation });
-    return response.data.value;
-  };
-  expect((await fixture.upload(reader(false))).status).toBe(200);
-  await restart();
-  const original = (await state()).running;
-  expect((await fixture.upload(reader(true), 1)).status).toBe(200);
-  await restart();
-  expect(await state()).toMatchObject({ running: original, failure: { code: "EXTENSION_SERVICE_REQUIRED", params: { reason: "MISSING" } } });
-  expect(await value()).toBe("local");
-  expect((await fixture.upload(provider("broken", true))).status).toBe(200);
-  await restart();
-  expect(await value()).toBe("local");
-  const ready = await fixture.upload(provider("ready", false));
-  expect(ready.status).toBe(200);
-  const endpoint = base + "/service-bindings";
-  const { revision, links: [link] } = (await fixture.host.call(endpoint)).data;
-  expect(link.issue).toBe("ambiguous");
-  expect((await fixture.host.call(endpoint, "PUT", { revision, kind: "override", id: link.id, provider: ready.data.id })).status).toBe(200);
-  await restart();
-  expect((await state()).failure).toBeNull();
-  expect(await value()).toBe("remote");
-}, 15000);
-
-test.skipIf(!url)("临时回退不能固定旧服务：连续重启保持目标，修复后自动生效并固定真正成功的实现", async () => {
-  await using fixture = await packageHost();
-  const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
-  const read = { output: z.strictObject({ value: z.string() }) };
-  const docs = (version: string) => ({ contract: "docs.read", version, methods: { read } });
-  const client = (major: number) => pack({ key: "reader", name: "阅读", host: "^2", version: `${major}.0.0`,
-    contributes: { operations: [{ key: "read", method: "GET", ...read }] },
-    services: { consumes: { docs: { ...docs(`^${major}`), optional: major === 1 } } } },
-    `export function activate(){return {handlers:{read:({services})=>services.docs?.read({})??{value:'local'}}}}`);
-  const provider = (key: string, major: number, version: string, broken = false) => pack({ key, name: key, host: "^2", version,
-    contributes: {}, services: { provides: { docs: { ...docs(`${major}.0.0`), implements: true } } } }, broken ?
-    `export function activate(){throw Error('broken')}` : `export function activate(){return {services:{docs:{read:()=>({value:'${key}'})}}}}`);
-  const { id } = (await fixture.upload(client(1))).data;
-  const readValue = async () => {
-    const item = (await fixture.host.call(base)).data.items.find((row: { id: string }) => row.id === id);
-    return (await fixture.host.call(`/api/v1/extensions/${id}/operations/read`, "GET", undefined,
-      { "X-Mothership-Generation": item.generation })).data.value;
-  };
-  const binding = async () => (await fixture.host.call(base + "/service-bindings")).data.links[0];
-  await restart();
-  expect(await readValue()).toBe("local");
-  // 两个实现和目标版在同一批次加入。旧版之前没有成功绑定，不能让临时调用成为管理意图。
-  expect((await fixture.upload(provider("legacy", 1, "1.0.0"))).status).toBe(200);
-  const modern = await fixture.upload(provider("modern", 2, "1.0.0", true));
-  expect(modern.status).toBe(200);
-  expect((await fixture.upload(client(2), 1)).status).toBe(200);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await restart();
-    expect(await readValue()).toBe("legacy");
-    expect(await binding()).toMatchObject({ provider: modern.data.id, status: "failed", active: { key: "legacy" } });
-  }
-  expect((await fixture.upload(provider("modern", 2, "1.0.1"), 1)).status).toBe(200);
-  await restart();
-  expect(await readValue()).toBe("modern");
-  expect((await binding()).status).toBeUndefined();
-  expect((await fixture.upload(provider("another", 2, "1.0.0"))).status).toBe(200);
-  await restart();
-  expect(await readValue()).toBe("modern");
-  expect(await binding()).toMatchObject({ provider: modern.data.id, active: { key: "modern" } });
-}, 15000);
-
-test.skipIf(!url)("临时实现的权限下限不能替目标消歧；明确选择生效后停用新目标也不能改投旧实现", async () => {
-  await using fixture = await packageHost();
-  const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
-  const endpoint = base + "/service-bindings";
-  const read = { output: z.strictObject({ value: z.string() }) };
-  const docs = (version: string) => ({ contract: "docs.read", version, methods: { read } });
-  const reader = (version: string, range: string, broken = false) => pack({ key: "reader", name: "阅读", host: "^2", version,
-    contributes: { operations: [{ key: "read", method: "GET", ...read }] },
-    services: { consumes: { docs: { ...docs(range), optional: true } } } }, broken ? `export function activate(){throw Error('broken')}` :
-    `export function activate(){return {handlers:{read:({services})=>services.docs?.read({})??{value:'local'}}}}`);
-  const provider = (key: string, version: string, access: "platform" | "authenticated") => pack({ key, name: key, host: "^2", version,
-    contributes: {}, services: { provides: { docs: { ...docs(version), access, implements: true } } } },
-    `export function activate(){return {services:{docs:{read:()=>({value:'${key}'})}}}}`);
-  const { id } = (await fixture.upload(reader("1.0.0", "^1"))).data;
-  const linkId = `${id}/docs/docs.read`;
-  const state = async () => (await fixture.db.select().from(servicePolicy))[0].policy;
-  const select = async (target: string) => {
-    const { revision } = (await fixture.host.call(endpoint)).data;
-    return fixture.host.call(endpoint, "PUT", { kind: "override", id: linkId, revision, provider: target });
-  };
-  const value = async () => {
-    const { generation } = (await fixture.host.call(base)).data.items.find((item: { id: string }) => item.id === id);
-    return (await fixture.host.call(`/api/v1/extensions/${id}/operations/read`, "GET", undefined,
-      { "X-Mothership-Generation": generation })).data.value;
-  };
-  await restart();
-  const first = (await fixture.upload(provider("first", "1.0.0", "platform"))).data.id;
-  const second = (await fixture.upload(provider("second", "2.0.0", "authenticated"))).data.id;
-  expect((await fixture.upload(reader("2.0.0", "*", true), 1)).status).toBe(200);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await restart();
-    expect(await value()).toBe("first");
-    expect((await state()).applied[linkId]).toMatchObject({ provider: first, temporary: { access: "platform" } });
-    expect((await state()).floors[linkId]).toBeUndefined();
-    expect((await state()).pins).toEqual({});
-    expect((await fixture.host.call(endpoint)).data.links[0].issue).toBe("ambiguous");
-  }
-  expect((await fixture.upload(reader("2.0.1", "*"), 2)).status).toBe(200);
-  await restart();
-  expect(await value()).toBe("local");
-  expect((await state()).pins).toEqual({});
-  expect((await select(second)).status).toBe(409);
-  expect((await select(first)).status).toBe(200);
-  await restart();
-  expect(await value()).toBe("first");
-  // 另一家补齐权限后可以指定，但管理员在重启前又停用了它。
-  expect((await fixture.upload(provider("second", "2.0.1", "platform"), 1)).status).toBe(200);
-  expect((await select(second)).status).toBe(200);
-  expect((await fixture.host.call(base + "/second/selection", "PUT", { digest: null, revision: 2 })).status).toBe(200);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await restart();
-    expect(await value()).toBe("local");
-    const [link] = (await fixture.host.call(endpoint)).data.links;
-    expect(link).toMatchObject({ provider: second, status: "degraded" });
-    expect(link.active).toBeUndefined();
-    expect((await fixture.host.call(base)).data.serviceFailures).toEqual([]);
-    expect((await state()).overrides[linkId]).toBe(second);
-  }
-}, 20000);
-
-for (const disabled of ["temporary", "official", "legacy"] as const) {
-  test.skipIf(!url)(`回退后分别清理路由和权限来源：${disabled}，连续重启验证实际 RPC 权限`, async () => {
+for (const fault of ["missing", "activation"] as const) {
+  test.skipIf(!url)(`冷启动 ${fault} 连续失败不混用历史包，显式回退重新校验权限`, async () => {
     await using fixture = await packageHost();
     const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
-    const endpoint = base + "/service-bindings";
     const read = { output: z.strictObject({ value: z.string() }) };
-    const docs = (version: string) => ({ contract: "docs.read", version, methods: { read } });
-    const strict = { access: "platform" as const, requires: ["extension.manage"] };
-    const provider = (key: string, version: string) => pack({ key, name: key, host: "^2", version, contributes: {},
-      services: { provides: { docs: { ...docs(version), implements: true, ...(key === "weak" ? { access: "authenticated" as const } : strict) } } } },
-      `export function activate(){return {services:{docs:{read:()=>({value:'${key}'})}}}}`);
-    const reader = (version: string, range: string, broken = false) => pack({ key: "reader", name: "阅读", host: "^2", version,
-      contributes: { operations: [{ key: "read", method: "GET", access: "authenticated", ...read }] },
-      services: { consumes: { docs: { ...docs(range), optional: true } } } }, broken ? `export function activate(){throw Error('broken')}` :
-      `export function activate(){return {handlers:{read:({services})=>services.docs?.read({})??{value:'local'}}}}`);
-    const official = (await fixture.upload(provider("official", "1.0.0"))).data.id;
-    const { id } = (await fixture.upload(reader("1.0.0", "^1"))).data;
-    const link = `${id}/docs/docs.read`;
-    const state = async () => (await fixture.db.select().from(servicePolicy))[0].policy;
-    const call = async (privileged = true) => {
-      const { generation } = (await fixture.host.call(base)).data.items.find((item: { id: string }) => item.id === id);
-      if (!privileged) delete fixture.permissions["extension.manage"];
-      try {
-        return await fixture.host.call(`/api/v1/extensions/${id}/operations/read`, "GET", undefined, { "X-Mothership-Generation": generation });
-      } finally { fixture.permissions["extension.manage"] = "all"; }
+    const docs = { contract: "docs.read", version: "1.0.0", methods: { read } };
+    const reader = (key: string, upgrade = false) => pack({ key, name: key, version: upgrade ? "2.0.0" : "1.0.0", host: "^2",
+      contributes: { operations: [{ key: "read", method: "GET", requires: ["knowledge.read"], ...read }] },
+      services: upgrade ? { consumes: { docs } } : undefined,
+    }, upgrade && fault === "activation" ? "export function activate(){throw Error('failed')}" :
+      `export function activate(){return {handlers:{read:()=>({value:'${upgrade ? "new" : "original"}'})}}}`);
+    const provider = (upgrade: boolean) => pack({ key: "docs", name: "文档", host: "^2", version: upgrade ? "2.0.0" : "1.0.0",
+      contributes: {}, services: { provides: { docs } } }, upgrade ? "export function activate(){throw Error('failed')}" :
+        "export function activate(){return {services:{docs:{read:()=>({value:'ok'})}}}}");
+    const status = async (key: string) => (await fixture.host.call(base)).data.items.find((item: { key: string }) => item.key === key);
+    const call = async (key: string) => {
+      const { id, generation } = await status(key);
+      return fixture.host.call(`/api/v1/extensions/${id}/operations/read`, "GET", undefined, { "X-Mothership-Generation": generation });
     };
+    for (const key of ["reader", "independent"]) expect((await fixture.upload(reader(key))).status).toBe(200);
+    if (fault === "activation") expect((await fixture.upload(provider(false))).status).toBe(200);
     await restart();
-    expect((await call()).data.value).toBe("official");
-    const { revision } = (await fixture.host.call(endpoint)).data;
-    expect((await fixture.host.call(endpoint, "PUT", { kind: "override", id: link, provider: null, revision })).status).toBe(200);
-    expect((await fixture.upload(provider("official", "2.0.0"), 1)).status).toBe(200);
-    const temporary = (await fixture.upload(provider("temporary", "1.0.0"))).data.id;
-    const weak = (await fixture.upload(provider("weak", "3.0.0"))).data.id;
-    expect((await fixture.upload(reader("2.0.0", "^3", true), 1)).status).toBe(200);
-    await restart();
-    expect((await call()).data.value).toBe("temporary");
-    expect(await call(false)).toMatchObject({ status: 403, error: { code: "PERMISSION_DENIED" } });
-    const before = await state();
-    expect(before.applied[link].provider).toBe(temporary);
-    expect(before.floors[link]).toMatchObject({ provider: official, ...strict });
-    if (disabled === "legacy") {
-      // 旧版嵌套记录没有正式来源。拆分时不能把它挂在临时提供方上。
-      const floor = { ...strict, background: [] };
-      const old = { ...before, floors: undefined, applied: { [link]: { provider: temporary, version: "1.0.0", ...floor, fallback: { floor } } } };
-      await fixture.db.execute(sql`update console_extension_service_policy set policy = ${JSON.stringify(old)}::jsonb`);
-    }
-    const removeOfficial = disabled === "official";
-    const key = removeOfficial ? "official" : "temporary";
-    expect((await fixture.host.call(`${base}/${key}/selection`, "PUT", { digest: null, revision: removeOfficial ? 2 : 1 })).status).toBe(200);
-    const after = await state();
-    if (removeOfficial) {
-      expect(after.floors[link]).toBeUndefined();
-      expect(after.applied[link]).toEqual(before.applied[link]);
-    } else {
-      expect(after.applied[link]).toBeUndefined();
-      expect(after.floors[link]).toMatchObject({ provider: disabled === "legacy" ? null : official, ...strict });
-    }
-    expect((await fixture.upload(reader("2.0.1", "^3"), 2)).status).toBe(200);
-    for (let attempt = 0; attempt < 2; attempt++) {
+    const v1 = await status("reader");
+    expect((await fixture.upload(reader("reader", true), 1)).status).toBe(200);
+    expect((await call("reader")).data.value).toBe("original");
+    for (let i = 0; i < 2; i++) {
       await restart();
-      expect((await call(false)).data.value).toBe(removeOfficial ? "weak" : "local");
-      expect((await state()).pins[link]).toBe(removeOfficial ? weak : undefined);
-      if (!removeOfficial) expect((await fixture.host.call(endpoint)).data.links[0].diagnostic.params.reason).toBe("PERMISSION");
+      expect(await status("reader")).toMatchObject({ running: null, generation: null, failure: fault === "missing"
+        ? { code: "EXTENSION_SERVICE_REQUIRED", params: { reason: "MISSING", contract: docs.contract } }
+        : { code: "EXTENSION_ACTIVATION_FAILED" } });
+      expect((await call("independent")).data.value).toBe("original");
     }
-  }, 20000);
+    if (fault === "activation") {
+      expect((await fixture.upload(provider(true), 1)).status).toBe(200);
+      await restart();
+      expect(await status("docs")).toMatchObject({ running: null, failure: { code: "EXTENSION_ACTIVATION_FAILED" } });
+      expect(await status("reader")).toMatchObject({ running: null, failure: { params: { reason: "PROVIDER", services: "docs" } } });
+      expect((await call("independent")).data.value).toBe("original");
+    }
+    delete fixture.permissions["knowledge.read"];
+    expect((await fixture.host.call(base + "/reader/selection", "PUT", { digest: v1.running, revision: 2 })).status).toBe(200);
+    await restart();
+    expect((await status("reader")).running).toBe(v1.running);
+    expect((await status("reader")).generation).not.toBe(v1.generation);
+    expect((await call("reader")).status).toBe(403);
+    fixture.permissions["knowledge.read"] = "all";
+    expect((await call("reader")).data.value).toBe("original");
+  }, 15000);
 }
-
-test.skipIf(!url)("调用方和提供方同时回退时，等价范围不能把待选择的服务自动接到剩余实现", async () => {
-  await using fixture = await packageHost();
-  const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
-  const read = { output: z.strictObject({ value: z.string() }) };
-  const docs = (version: string) => ({ contract: "docs.read", version, methods: { read } });
-  const broken = `export function activate(){throw Error('broken')}`;
-  const reader = (upgrade: boolean) => pack({ key: "reader", name: "阅读", host: "^2", version: upgrade ? "2.0.0" : "1.0.0",
-    contributes: { operations: [{ key: "read", method: "GET", ...read }] },
-    services: { consumes: { docs: { ...docs(upgrade ? "^1" : ">=1.0.0 <2.0.0"), optional: true } } } }, upgrade ? broken :
-    `export function activate(){return {handlers:{read:({services})=>services.docs?.read({})??{value:'local'}}}}`);
-  const provider = (key: string, service: string, upgrade = false) => pack({ key, name: key, host: "^2",
-    version: upgrade ? "2.0.0" : "1.0.0", contributes: {}, services: { provides: { docs: { ...docs(service), implements: true } } } },
-    upgrade ? broken : `export function activate(){return {services:{docs:{read:()=>({value:'${key}'})}}}}`);
-  const { id } = (await fixture.upload(reader(false))).data;
-  expect((await fixture.upload(provider("changing", "2.0.0"))).status).toBe(200);
-  await restart();
-  // 首次启动没有兼容实现，第二次启动同时出现两家，回退后只有 stable 仍兼容。
-  expect((await fixture.upload(provider("stable", "1.0.0"))).status).toBe(200);
-  expect((await fixture.upload(provider("changing", "1.0.0", true), 1)).status).toBe(200);
-  expect((await fixture.upload(reader(true), 1)).status).toBe(200);
-  await restart();
-  const { items } = (await fixture.host.call(base)).data;
-  for (const key of ["reader", "changing"]) {
-    const item = items.find((row: { key: string }) => row.key === key);
-    expect(item.running).toBeTruthy();
-    expect(item.running).not.toBe(item.desired);
-  }
-  const [link] = (await fixture.host.call(base + "/service-bindings")).data.links;
-  expect(link).toMatchObject({ issue: "ambiguous", status: "degraded" });
-  expect(link.active).toBeUndefined();
-  const { generation } = items.find((row: { id: string }) => row.id === id);
-  const reply = await fixture.host.call(`/api/v1/extensions/${id}/operations/read`, "GET", undefined,
-    { "X-Mothership-Generation": generation });
-  expect(reply.data.value).toBe("local");
-}, 15000);
-
-test.skipIf(!url)("同批升级增删服务时，按旧版依赖恢复，先后两侧的调用方均能执行", async () => {
-  await using fixture = await packageHost();
-  const output = z.strictObject({ version: z.string() });
-  const methods = { read: { output } };
-  const provider = (version: string) => ({ contract: "middle.docs", version, methods });
-  const operation = { key: "read", method: "GET" as const, output };
-  const broken = `export function activate(){throw Error('failed')}`;
-  const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
-  const consumers = ["alpha", "zulu"];
-  const upload = async (key: string, upgrade: boolean) => {
-    const version = upgrade ? "2.0.0" : "1.0.0";
-    const metadata = { key, version, name: key, host: "^2", contributes: { operations: [operation] } };
-    const services = key === "middle" ? { provides: { docs: provider(version) } } : key === "plain"
-      ? upgrade ? { provides: { docs: { contract: "plain.docs", version, methods } } } : undefined
-      : upgrade ? undefined : { consumes: { docs: provider("^1") } };
-    const code = consumers.includes(key) ? `export function activate(){return {handlers:{read:({services})=>services.docs.read({})}}}`
-      : `export function activate(){const read=()=>({version:'1.0.0'});return {handlers:{read}${key === "middle" ? ",services:{docs:{read}}" : ""}}}`;
-    expect((await fixture.upload(pack({ ...metadata, services }, upgrade ? broken : code), Number(upgrade))).status).toBe(200);
-  };
-  for (const key of ["middle", "plain", ...consumers]) await upload(key, false);
-  await restart();
-  const original = (await fixture.host.call(base)).data.items;
-  const endpoint = base + "/service-bindings";
-  const bindings = async () => (await fixture.host.call(endpoint)).data;
-  // 同一契约下，只有移除依赖的调用方变成只读，另一条目标绑定仍可编辑。
-  await upload("alpha", true);
-  const mixed = await bindings();
-  expect(mixed.links).toHaveLength(2);
-  expect(mixed.links).toContainEqual(expect.objectContaining({ key: "alpha", runtimeOnly: { reason: "pending", version: "1.0.0" } }));
-  const editable = mixed.links.find((link: { key: string }) => link.key === "zulu");
-  expect(editable.runtimeOnly).toBeUndefined();
-  expect(editable.choices[0].key).toBe("middle");
-  for (const key of ["zulu", "plain", "middle"]) await upload(key, true);
-  await restart();
-  const current = (await fixture.host.call(base)).data.items;
-  for (const old of original) {
-    const item = current.find((i: { id: string }) => i.id === old.id);
-    expect(item).toMatchObject({ running: old.running, failure: { code: "EXTENSION_ACTIVATION_FAILED" } });
-    expect(item.desired).not.toBe(old.running);
-    const result = await fixture.host.call(`/api/v1/extensions/${item.id}/operations/read`, "GET", undefined,
-      { "X-Mothership-Generation": item.generation });
-    expect(result.data).toEqual({ version: "1.0.0" });
-  }
-  const { revision, links } = await bindings();
-  expect(links).toHaveLength(2);
-  for (const key of consumers) {
-    const link = links.find((entry: { key: string }) => entry.key === key);
-    expect(link).toMatchObject({ contract: "middle.docs", alias: "docs", version: "^1", optional: false,
-      methods: ["read"], choices: [], runtimeOnly: { reason: "rollback", version: "1.0.0" },
-      active: { key: "middle", version: "1.0.0", background: [] } });
-    expect(link.status).toBeUndefined();
-  }
-  // 不仅隐藏控件：旧绑定 ID 不能用来改默认、改选或授权，也不能绕过运行期的必选依赖保护。
-  for (const kind of ["default", "override", "background"]) {
-    expect(await fixture.host.call(endpoint, "PUT", { kind, revision, id: links[0].id, provider: links[0].active.id,
-      ...(kind === "background" && { methods: [] }) })).toMatchObject({ status: 409, error: { code: "EXTENSION_SERVICE_CONFLICT" } });
-  }
-  expect((await bindings()).revision).toBe(revision);
-  const disable = (key: string) => fixture.host.call(`${base}/${key}/selection`, "PUT", { digest: null, revision: 2 });
-  expect(await disable("middle")).toMatchObject({ status: 409, error: { code: "EXTENSION_SERVICE_REQUIRED" } });
-  expect((await disable("alpha")).status).toBe(200);
-  expect((await bindings()).links).toMatchObject([{ key: "zulu" }]);
-  const repaired = pack({ key: "zulu", version: "2.0.1", name: "zulu", host: "^2", contributes: { operations: [operation] } },
-    `export function activate(){return {handlers:{read:()=>({version:'2.0.1'})}}}`);
-  expect((await fixture.upload(repaired, 2)).status).toBe(200);
-  await restart();
-  expect((await bindings()).links).toEqual([]);
-  expect((await disable("middle")).status).toBe(200);
-}, 15000);
-
-test.skipIf(!url)("两端目标同时失败时恢复原组合，补启新增调用方，但不发布依赖失败版本的实例", async () => {
-  await using fixture = await packageHost();
-  const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
-  const read = { output: z.strictObject({ value: z.string() }) };
-  const docs = (version: string) => ({ contract: "library.docs", version, methods: { read } });
-  const broken = `export function activate(){throw Error("broken")}`;
-  const library = (version: string) => pack({ key: "library", version, name: "文档", host: "^2", contributes: {},
-    services: { provides: { docs: docs(version) } } }, version === "2.0.0" ? broken :
-    `export function activate(){return {services:{docs:{read:()=>({value:'${version}'})}}}}`);
-  const client = (key: string, version: string, range?: string, fail = false) => pack({ key, version, name: key, host: "^2",
-    contributes: { operations: [{ key: "read", method: "GET", ...read }] },
-    services: range ? { consumes: { docs: docs(range) } } : undefined }, fail ? broken :
-    `export function activate(){return {handlers:{read:({services})=>services.docs.read({})}}}`);
-  expect((await fixture.upload(library("1.0.0"))).status).toBe(200);
-  expect((await fixture.upload(client("editor", "1.0.0", "^1"))).status).toBe(200);
-  await restart();
-  const states = async () => Object.fromEntries((await fixture.host.call(base)).data.items.map((item: { key: string }) => [item.key, item]));
-  const original = await states();
-  // 无依赖的过渡版只选中不启动，因此不能取代已生效的 editor 1.0.0。
-  expect((await fixture.upload(client("editor", "1.1.0"), 1)).status).toBe(200);
-  expect((await fixture.upload(library("2.0.0"), 1)).status).toBe(200);
-  expect((await fixture.upload(client("editor", "2.0.0", "^2", true), 2)).status).toBe(200);
-  for (const [key, range] of [["alpha", "^1"], ["zulu", "^1"], ["newer", "^2"]])
-    expect((await fixture.upload(client(key, "1.0.0", range))).status).toBe(200);
-  expect((await fixture.upload(client("invalid", "1.0.0", "^1", true))).status).toBe(200);
-  await restart();
-  const current = await states();
-  for (const key of ["library", "editor"]) {
-    expect(current[key]).toMatchObject({ running: original[key].running, failure: { code: "EXTENSION_ACTIVATION_FAILED" } });
-    expect(current[key].generation).not.toBe(original[key].generation);
-  }
-  for (const key of ["alpha", "editor", "zulu"]) {
-    const { id, generation, failure } = current[key];
-    if (key !== "editor") expect(failure).toBeNull();
-    expect((await fixture.host.call(`/api/v1/extensions/${id}/operations/read`, "GET", undefined,
-      { "X-Mothership-Generation": generation })).data).toEqual({ value: "1.0.0" });
-  }
-  expect(current.newer).toMatchObject({ generation: null, failure: { code: "EXTENSION_SERVICE_REQUIRED" } });
-  expect(current.invalid).toMatchObject({ generation: null, failure: { code: "EXTENSION_ACTIVATION_FAILED" } });
-}, 15000);
-
-test.skipIf(!url)("服务版本不匹配时，提供方回退后两侧的调用方都应运行新版", async () => {
-  await using fixture = await packageHost();
-  const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
-  const read = { output: z.strictObject({ value: z.string() }) };
-  const docs = (version: string) => ({ contract: "middle.docs", version, methods: { read } });
-  const index = { ...docs("1.0.0"), contract: "index.docs" };
-  const middle = (upgrade: boolean) => pack({ key: "middle", name: "文档", host: "^2", version: upgrade ? "2.0.0" : "1.0.0",
-    contributes: {}, services: { provides: { docs: docs(upgrade ? "2.0.0" : "1.0.0") }, consumes: upgrade ? { index } : undefined } },
-    `export function activate(){return {services:{docs:{read:()=>({value:'${upgrade ? "new" : "old"}'})}}}}`);
-  const clients = ["alpha", "zulu"];
-  const client = (key: string, upgrade: boolean) => pack({ key, name: key, host: "^2", version: upgrade ? "2.0.0" : "1.0.0",
-    contributes: { operations: [{ key: "read", method: "GET", ...read }] }, services: upgrade ? { consumes: { docs: docs("^1") } } : undefined },
-    `export function activate(){return {handlers:{read:({services})=>${upgrade ? "services.docs.read({})" : "({value:'local'})"}}}}`);
-  expect((await fixture.upload(middle(false))).status).toBe(200);
-  for (const key of clients) expect((await fixture.upload(client(key, false))).status).toBe(200);
-  await restart();
-  expect((await fixture.upload(pack({ key: "index", name: "索引", host: "^2", version: "1.0.0", contributes: {},
-    services: { provides: { index } } }, `export function activate(){throw Error('failed')}`))).status).toBe(200);
-  expect((await fixture.upload(middle(true), 1)).status).toBe(200);
-  for (const key of clients) expect((await fixture.upload(client(key, true), 1)).status).toBe(200);
-  await restart();
-  const { items } = (await fixture.host.call(base)).data;
-  for (const key of clients) {
-    const item = items.find((i: { key: string }) => i.key === key);
-    expect(item).toMatchObject({ running: item.desired, failure: null });
-    expect((await fixture.host.call(`/api/v1/extensions/${item.id}/operations/read`, "GET", undefined,
-      { "X-Mothership-Generation": item.generation })).data).toEqual({ value: "old" });
-  }
-}, 15000);
-
-test.skipIf(!url)("两端同时失败时不让混搭版本的可选环路或共享分组冲突阻止旧组合恢复", async () => {
-  await using fixture = await packageHost();
-  const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
-  const methods = { read: { output: z.strictObject({ value: z.string() }) } };
-  const docs = { contract: "store.docs", version: "1.0.0", methods };
-  const reverse = { contract: "reader.info", version: "2.0.0", methods };
-  const broken = `export function activate(){throw Error('broken')}`;
-  const serve = `export function activate(){return {services:{docs:{read:()=>({value:'old'})}}}}`;
-  const store = (upgrade: boolean) => pack({ key: "store", name: "存储", host: "^2", version: upgrade ? "2.0.0" : "1.0.0",
-    contributes: {}, services: { provides: { docs }, consumes: upgrade ? undefined : { info: { ...reverse, optional: true } } } }, upgrade ? broken : serve);
-  const reader = (upgrade: boolean) => pack({ key: "reader", name: "阅读", host: "^2", version: upgrade ? "2.0.0" : "1.0.0",
-    contributes: { operations: [{ key: "read", method: "GET", ...methods.read }] },
-    services: { consumes: { docs }, provides: upgrade ? { info: reverse } : undefined } }, upgrade ? broken :
-    `export function activate(){return {handlers:{read:({services})=>services.docs.read({})}}}`);
-  const grouped = (key: string, version: string, title?: string) => pack({ key, name: key, host: "^2", version,
-    contributes: { groups: title ? [{ key: "shared", title }] : [] },
-    services: { provides: { docs: { ...docs, contract: `${key}.docs` } } } }, version === "2.0.0" ? broken : serve);
-  expect((await fixture.upload(store(false))).status).toBe(200);
-  expect((await fixture.upload(reader(false))).status).toBe(200);
-  for (const key of ["chart", "report"]) expect((await fixture.upload(grouped(key, "1.0.0", "数据分析"))).status).toBe(200);
-  await restart();
-  const original = (await fixture.host.call(base)).data.items;
-  // 先移除反向可选边；过渡分组只选中不启动，两个已发布版本始终彼此兼容。
-  expect((await fixture.upload(store(true), 1)).status).toBe(200);
-  expect((await fixture.upload(reader(true), 1)).status).toBe(200);
-  expect((await fixture.upload(grouped("chart", "1.1.0"), 1)).status).toBe(200);
-  expect((await fixture.upload(grouped("report", "2.0.0", "数据中心"), 1)).status).toBe(200);
-  expect((await fixture.upload(grouped("chart", "2.0.0", "数据中心"), 2)).status).toBe(200);
-  await restart();
-  const current = (await fixture.host.call(base)).data.items;
-  for (const old of original) {
-    const item = current.find((i: { id: string }) => i.id === old.id);
-    expect(item).toMatchObject({ running: old.running, failure: { code: "EXTENSION_ACTIVATION_FAILED" } });
-    expect(item.desired).not.toBe(old.running);
-    if (old.key === "reader") expect((await fixture.host.call(`/api/v1/extensions/${item.id}/operations/read`, "GET", undefined,
-      { "X-Mothership-Generation": item.generation })).data).toEqual({ value: "old" });
-  }
-}, 15000);
-
-test.skipIf(!url)("补启的调用方失败后重算，不释放已经握手且可用的旧版去试尚未启动的目标", async () => {
-  await using fixture = await packageHost();
-  const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
-  const methods = { read: { output: z.strictObject({ value: z.string() }) } };
-  const service = (key: string, version: string) => ({ contract: key + ".docs", version, methods });
-  const serve = `export function activate(){const read=()=>({value:'old'});return {services:{docs:{read}},handlers:{read}}}`;
-  const broken = `export function activate(){throw Error('broken')}`;
-  const provider = (key: string, version: string) => pack({ key, name: key, version, host: "^2",
-    contributes: { operations: [{ key: "read", method: "GET", ...methods.read }] },
-    services: { provides: { docs: service(key, version) },
-      consumes: key === "reader" && version === "2.0.0" ? { index: service("index", "^1") } : undefined } },
-    version === "1.0.0" ? serve : broken);
-  for (const key of ["reader", "index"]) expect((await fixture.upload(provider(key, "1.0.0"))).status).toBe(200);
-  await restart();
-  const original = (await fixture.host.call(base)).data.items;
-  // 中间版只选中不启动；目标 reader 需要旧 index，新增 client 又需要旧 reader。
-  expect((await fixture.upload(pack({ key: "reader", name: "阅读", host: "^2", version: "1.1.0",
-    contributes: { directory: true } }), 1)).status).toBe(200);
-  expect((await fixture.upload(provider("index", "2.0.0"), 1)).status).toBe(200);
-  expect((await fixture.upload(provider("reader", "2.0.0"), 2)).status).toBe(200);
-  expect((await fixture.upload(pack({ key: "client", name: "客户端", host: "^2", version: "1.0.0",
-    contributes: { operations: [{ key: "read", method: "GET", ...methods.read }] },
-    services: { consumes: { reader: service("reader", "^1") } } }, broken))).status).toBe(200);
-  await restart();
-  const current = (await fixture.host.call(base)).data.items;
-  expect(current.find((item: { key: string }) => item.key === "client"))
-    .toMatchObject({ running: null, failure: { code: "EXTENSION_ACTIVATION_FAILED" } });
-  for (const old of original) {
-    const item = current.find((candidate: { id: string }) => candidate.id === old.id);
-    expect(item).toMatchObject({ running: old.running, failure: { code: old.key === "reader" ? "EXTENSION_SERVICE_REQUIRED" : "EXTENSION_ACTIVATION_FAILED" } });
-    expect((await fixture.host.call(`/api/v1/extensions/${item.id}/operations/read`, "GET", undefined,
-      { "X-Mothership-Generation": item.generation })).data).toEqual({ value: "old" });
-  }
-}, 15000);
 
 test.skipIf(!url)("组织或个人配置损坏时拒绝回退，修复后可重试，显式停用后不再恢复", async () => {
   await using fixture = await packageHost();
@@ -843,14 +490,16 @@ test.skipIf(!url)("组织或个人配置损坏时拒绝回退，修复后可重�
     await fixture.db.execute(sql`update console_extension_config set sealed='damaged' where installation_id=${id} and scope=${scope}`);
     await restart();
     expect(await state()).toMatchObject({ desired, running: null, generation: null, failure: { code: "EXTENSION_ACTIVATION_FAILED" } });
+    expect((await fixture.host.call(`${base}/reader/selection`, "PUT", { revision: 2, digest: running })).status).toBe(409);
     await fixture.db.execute(sql`update console_extension_config set sealed=${saved!.sealed} where installation_id=${id} and scope=${scope}`);
-    await restart();
-    expect(await state()).toMatchObject({ desired, running, failure: { code: "EXTENSION_ACTIVATION_FAILED" } });
   }
   const select = (revision: number, digest: string | null) => fixture.host.call(`${base}/reader/selection`, "PUT", { revision, digest });
-  expect((await select(2, null)).status).toBe(200);
+  expect((await select(2, running)).status).toBe(200);
   await restart();
-  expect((await select(3, desired)).status).toBe(200);
+  expect(await state()).toMatchObject({ running, failure: null });
+  expect((await select(3, null)).status).toBe(200);
+  await restart();
+  expect((await select(4, desired)).status).toBe(200);
   await restart();
   expect(await state()).toMatchObject({ generation: null, running: null, failure: { code: "EXTENSION_ACTIVATION_FAILED" } });
 }, 15000);
@@ -898,7 +547,7 @@ test.skipIf(!url)("计划取消后，跨 Worker 调用的内置服务尚未结�
   await expect(result).rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" });
 });
 
-test.skipIf(!url)("下游握手失败只回退必要的升级；无关绑定不改变失败诊断，修复后恢复目标", async () => {
+test.skipIf(!url)("下游握手失败阻止上游启动；无关绑定不改变失败诊断，修复后恢复目标", async () => {
   const methods = { get: { output: z.strictObject({ result: z.string() }) } };
   const index = { contract: "index.read", version: "1.0.0", methods };
   const search = { contract: "search.read", version: "1.0.0", methods };
@@ -919,18 +568,17 @@ test.skipIf(!url)("下游握手失败只回退必要的升级；无关绑定不�
   }, `export function activate(){return {services:{index:{${broken ? "wrong" : "get"}:()=>({result:'new'})}}}}`);
   expect((await fixture.upload(searchPackage(false))).status).toBe(200);
   await restart();
-  const original = (await state()).running;
   expect(await invoke()).toEqual({ result: "old" });
   expect((await fixture.upload(indexPackage(true))).status).toBe(200);
   expect((await fixture.upload(searchPackage(true), 1)).status).toBe(200);
   const desired = (await state()).desired;
   for (let i = 0; i < 2; i++) {
     await restart();
-    expect(await state()).toMatchObject({ running: original, desired,
+    expect(await state()).toMatchObject({ running: null, desired,
       failure: { code: "EXTENSION_SERVICE_REQUIRED", params: { reason: "PROVIDER", contract: "index.read", services: "index" } } });
-    expect(await invoke()).toEqual({ result: "old" });
+    await expect(invoke()).rejects.toMatchObject({ code: "EXTENSION_SERVICE_UNAVAILABLE" });
   }
-  // 模拟上次暂存进程遗留未完成的清理。此轮只能撤销代次，不能丢掉下轮的回退依据。
+  // 未完成清理继续阻止启动；清理重试不启动任何版本。
   const { id } = await state();
   await fixture.db.execute(sql`update console_extension set runtime_cleanup='{"retries":3,"failure":"storage"}'::jsonb where id=${id}`);
   await restart();
@@ -939,13 +587,13 @@ test.skipIf(!url)("下游握手失败只回退必要的升级；无关绑定不�
   expect((await fixture.host.call(`${base}/${id}/cleanup-retries`, "POST", { revision: 2 })).data.pending).toBe(false);
   expect((await state()).generation).toBeNull();
   await restart();
-  expect(await state()).toMatchObject({ running: original, desired, failure: { code: "EXTENSION_SERVICE_REQUIRED" } });
-  expect(await invoke()).toEqual({ result: "old" });
+  expect(await state()).toMatchObject({ running: null, desired, failure: { code: "EXTENSION_SERVICE_REQUIRED" } });
+  await expect(invoke()).rejects.toMatchObject({ code: "EXTENSION_SERVICE_UNAVAILABLE" });
   const { revision, links } = await overview();
   expect(links.find((l: { alias: string }) => l.alias === "stable").status).toBeUndefined();
   expect((await fixture.host.call(base)).data.serviceFailures).not.toContain("search/stable");
   const other = links.find((link: { key: string }) => link.key === "reports");
-  expect((await fixture.host.call(endpoint, "PUT", { revision, id: other.id, kind: "override", provider: other.provider })).status).toBe(200);
+  expect((await fixture.host.call(endpoint, "PUT", { revision, id: other.id, kind: "provider", provider: other.provider })).status).toBe(200);
   const dependency = async () => (await overview()).links.find((link: { alias: string }) => link.alias === "index");
   expect((await state()).pendingProvider).toBeUndefined();
   expect(await dependency()).toMatchObject({ status: "failed", diagnostic: { code: "EXTENSION_ACTIVATION_FAILED" } });
@@ -977,10 +625,10 @@ test.skipIf(!url)("同一契约有两条必选绑定，修改另一条不能把�
   const { revision, links: [first, second] } = (await fixture.host.call(endpoint)).data;
   const reader = async () => (await fixture.host.call(base)).data.items.find((i: { key: string }) => i.key === "reader");
   expect((await reader()).failure.params.reason).toBe("AMBIGUOUS");
-  const saved = await fixture.host.call(endpoint, "PUT", { revision, kind: "override", id: second.id, provider: second.choices[0].id });
+  const saved = await fixture.host.call(endpoint, "PUT", { revision, kind: "provider", id: second.id, provider: second.choices[0].id });
   expect(saved.status).toBe(200);
   expect((await reader()).pendingProvider).toBeUndefined();
-  expect((await fixture.host.call(endpoint, "PUT", { revision: saved.data.revision, kind: "override", id: first.id, provider: first.choices[1].id })).status).toBe(200);
+  expect((await fixture.host.call(endpoint, "PUT", { revision: saved.data.revision, kind: "provider", id: first.id, provider: first.choices[1].id })).status).toBe(200);
   expect((await reader()).pendingProvider).toBe(first.choices[1].key);
 });
 
@@ -1065,10 +713,14 @@ test.skipIf(!url)("最后一次 RPC 返回后撤销会话、操作权限、成�
 test.skipIf(!url)("普通 HTTP 交付前复核嵌套 RPC 的每份资源与原模块 ACL，不重放处理器", async () => {
   const output = z.strictObject({ value: z.string() });
   const docs = { contract: "mothership.docs.read", version: "1.0.0", methods: { read: { input: z.strictObject({ id: z.string() }), output } } };
-  const summary = { contract: "middle.summary", version: "1.0.0", methods: { get: { output } } };
+  const summary = { contract: "middle.summary", version: "1.0.0", requires: ["knowledge.read"], methods: { get: { output } } };
   let revoked = "", calls = 0;
   const owner = exposeServices("owner", { provides: { docs } }, { docs: { read: () => ({ value: "original" }) } },
-    (_, _alias, _method, input) => revoked !== "owner" || input.id !== "first", [docs.contract]);
+    (_, _alias, _method, input) => {
+      // 交付复核已读取一次身份后，原模块 ACL 在最后一条记录上触发撤权。
+      if (revoked === "duringDelivery" && input.id === "second") delete fixture.permissions["knowledge.read"];
+      return revoked !== "owner" || input.id !== "first";
+    }, [docs.contract]);
   const alternate = exposeServices("alternate", { provides: { docs } }, { docs: { read({ input }) {
     calls++;
     const value = input.id;
@@ -1089,15 +741,16 @@ test.skipIf(!url)("普通 HTTP 交付前复核嵌套 RPC 的每份资源与原�
   expect((await fixture.upload(middle)).status).toBe(200);
   const endpoint = base + "/service-bindings";
   const { revision, links: [link] } = (await fixture.host.call(endpoint)).data;
-  expect((await fixture.host.call(endpoint, "PUT", { kind: "override", revision, id: link.id, provider: alternate.id })).status).toBe(200);
+  expect((await fixture.host.call(endpoint, "PUT", { kind: "provider", revision, id: link.id, provider: alternate.id })).status).toBe(200);
   const { id } = (await fixture.upload(reader)).data;
   await fixture.host.close();
   fixture.host = await fixture.boot();
   const { generation } = (await fixture.host.call(base)).data.items.find((item: { id: string }) => item.id === id);
-  for (const change of ["", "owner", "alternate", ""]) {
+  for (const change of ["", "owner", "alternate", "duringDelivery", ""]) {
     revoked = "";
     calls = 0;
     fixture.objectStore.head = async () => { revoked = change; return null; };
+    fixture.permissions["knowledge.read"] = "all";
     const result = await fixture.host.call(`/api/v1/extensions/${id}/operations/read`, "GET", undefined, { "X-Mothership-Generation": generation });
     expect(calls).toBe(2);
     if (change) {
@@ -1106,6 +759,46 @@ test.skipIf(!url)("普通 HTTP 交付前复核嵌套 RPC 的每份资源与原�
     } else expect(result.data.value).toBe("first:second");
   }
 }, 15000);
+
+test.skipIf(!url)("HTTP 最后一跳 ACL 复核期间停用已复核的可选提供方，不交付旧结果", async () => {
+  const output = z.strictObject({ value: z.string() });
+  const docs = { contract: "docs.read", version: "1.0.0", methods: { read: { output } } };
+  const audit = { ...docs, contract: "audit.read" };
+  let disable = false, stopped = false, calls = 0;
+  const auditor = exposeServices("audit", { provides: { audit } }, {
+    audit: { read() { calls++; return { value: "ok" }; } },
+  }, async () => {
+    if (disable) {
+      const response = await fixture.host.call(base + "/docs/selection", "PUT", { digest: null, revision: 1 });
+      stopped = response.status === 200;
+    }
+    return true;
+  });
+  await using fixture = await packageHost([auditor]);
+  const provider = pack({ key: "docs", name: "文档", host: "^2", version: "1.0.0", contributes: {},
+    services: { provides: { docs } } }, `export function activate(){return {services:{docs:{read:()=>({value:'private-result'})}}}}`);
+  const reader = pack({ key: "reader", name: "阅读", host: "^2", version: "1.0.0",
+    services: { consumes: { docs: { ...docs, optional: true }, audit } },
+    capabilities: { storage: { default: { purpose: "读取标记", permissions: ["read"] } } },
+    contributes: { operations: [{ key: "read", method: "GET", storage: "default", output }] } },
+    `export function activate(){return {handlers:{async read({services,storage}){
+      const result=await services.docs.read({});await services.audit.read({});await storage.exists('marker');return result;
+    }}}}`);
+  expect((await fixture.upload(provider)).status).toBe(200);
+  const { id } = (await fixture.upload(reader)).data;
+  await fixture.host.close();
+  fixture.host = await fixture.boot();
+  const { generation } = (await fixture.host.call(base)).data.items.find((item: { id: string }) => item.id === id);
+  const read = () => fixture.host.call(`/api/v1/extensions/${id}/operations/read`, "GET", undefined, { "X-Mothership-Generation": generation });
+  expect((await read()).data.value).toBe("private-result");
+  // 两次 RPC 都返回后才允许停用，确保触发点在 HTTP 交付复核而非派发阶段。
+  fixture.objectStore.head = async () => { disable = true; return null; };
+  const result = await read();
+  expect(stopped).toBe(true);
+  expect(calls).toBe(2);
+  expect(result).toMatchObject({ status: 503, error: { code: "EXTENSION_SERVICE_UNAVAILABLE" } });
+  expect(result.text).not.toContain("private-result");
+});
 
 test.skipIf(!url)("Worker 只接受宿主身份，不接收环境密钥或未声明能力，重试绑定权限和代次", async () => {
   await using fixture = await packageHost();
@@ -1769,7 +1462,7 @@ test.skipIf(!url)(
     expect(registered?.groups).toEqual([{ ...groups[0], locales: { "en-US": { "groups.analytics": "Analytics" } } }]);
     expect(registered?.pageKey).toBe("templates");
     delete permissions["extension.configure"];
-    expect(await fixture.host.registry(undefined, actor)).toEqual([]);
+    expect(await fixture.host.registry(undefined, (await fixture.identity.actor())!)).toEqual([]);
     expect((await catalog()).data).toEqual([]);
     expect((await fixture.host.call("/api/v1/extensions/" + bound.id + "/assets/" + bound.digest)).status).toBe(403);
 

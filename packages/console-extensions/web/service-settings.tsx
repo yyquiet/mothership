@@ -7,9 +7,10 @@ import type { ServiceBindings, ServiceLink } from "../contracts";
 import { path } from "./management";
 
 const endpoint = path + "/service-bindings";
-type Update = { kind: "default" | "override" | "background"; id: string; provider: string | null; methods?: string[] };
+type Update = { kind: "provider"; id: string; provider: string | null }
+  | { kind: "background"; id: string; provider: string; methods: string[] };
 
-/** 默认实现按契约分组；每一行独立显示请求版本、实际匹配结果和后台授权。 */
+/** 分组只用于展示，每次操作只修改当前调用方的一个别名。 */
 export function ServiceSettings({ api, disabled, refresh }: { api: BrowserApi; disabled: boolean; refresh(): void }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -26,17 +27,17 @@ export function ServiceSettings({ api, disabled, refresh }: { api: BrowserApi; d
     if (group) group.push(link);
     else groups.set(link.contract, [link]);
   }
-  function select(link: ServiceLink, kind: "default" | "override", choices: ServiceLink["choices"]) {
-    const global = kind === "default";
-    const value = global ? data!.defaults[link.contract] : data!.overrides[link.id];
-    const label = t(global ? "extensions.defaultProvider" : "extensions.consumerProvider");
-    const options = choices.map(c => ({ value: c.id, label: global ? c.key : `${c.key} · ${c.version}` }));
-    if (value && !choices.some(c => c.id === value)) options.push({ value, label: t("extensions.providerGone") });
+  function select(link: ServiceLink) {
+    const label = t("extensions.consumerProvider");
+    const options = link.choices.map(c => ({ value: c.id, label: `${c.key} · ${c.version}` }));
+    if (link.optional) options.push({ value: "", label: t("extensions.disableBinding") });
+    const missing = link.provider && !link.choices.some(c => c.id === link.provider);
     return <div className="console-ext-route">
       <span>{label}</span>
-      <Select aria-label={`${global ? link.contract : link.key + "." + link.alias} ${label}`} disabled={busy}
-        value={value ?? ""} options={[{ value: "", label: t(global ? "extensions.uniqueProvider" : "extensions.followDefault") }, ...options]}
-        onChange={provider => save.mutate({ kind, id: link.id, provider: provider || null })} />
+      <Select aria-label={link.key + "." + link.alias + " " + label} disabled={busy || !options.length}
+        value={missing ? undefined : link.provider === null ? "" : link.provider} options={options}
+        placeholder={t(missing ? "extensions.providerGone" : "extensions.selectProvider")}
+        onChange={provider => save.mutate({ kind: "provider", id: link.id, provider: provider || null })} />
     </div>;
   }
   const busy = disabled || query.isLoading || !!query.error || save.isPending;
@@ -48,15 +49,11 @@ export function ServiceSettings({ api, disabled, refresh }: { api: BrowserApi; d
         {query.isLoading && <Spin />}
         {failure && <Alert type="error" showIcon title={<FailureText failure={failure} />} />}
         {data && !groups.size && <Empty description={t("extensions.noServiceRequests")} />}
-        {data && !!groups.size && (data.pending || data.links.some(link => !link.runtimeOnly)) &&
-          !data.links.some(link => link.previousFailure && link.status === "pending") && <Alert type={data.pending ? "warning" : "info"} showIcon
+        {data && (data.pending || data.links.some(link => !link.runtimeOnly)) && <Alert type={data.pending ? "warning" : "info"} showIcon
           title={t(data.pending ? "extensions.bindingsPending" : "extensions.bindingHelp")} />}
         {Array.from(groups, ([contract, links]) => {
-          const editable = links.filter(link => !link.runtimeOnly);
-          const choices = [...new Map(editable.flatMap(l => l.choices).map(c => [c.id, c])).values()];
           return <section key={contract}>
             <Typography.Title level={5}>{contract}</Typography.Title>
-            {editable.length > 0 && select(editable[0]!, "default", choices)}
             {links.map(link => {
               const target = link.choices.find(c => c.id === link.provider);
               return <div className="console-ext-service" key={link.id}>
@@ -65,8 +62,7 @@ export function ServiceSettings({ api, disabled, refresh }: { api: BrowserApi; d
                   <Tag>{t(link.optional ? "extensions.optionalService" : "extensions.requiredService")}</Tag>
                 </Space>
                 {link.runtimeOnly && <Typography.Text type="secondary">
-                  {t(link.runtimeOnly.reason === "rollback" ? "extensions.rollbackBinding" : "extensions.runningOnlyBinding",
-                    { version: link.runtimeOnly.version })}
+                  {t("extensions.runningOnlyBinding", { version: link.runtimeOnly.version })}
                 </Typography.Text>}
                 <div className="console-ext-route">
                   <span>{t("extensions.activeBinding")}</span>
@@ -90,7 +86,7 @@ export function ServiceSettings({ api, disabled, refresh }: { api: BrowserApi; d
                   title={t("extensions.applyProvider", { provider: target.key })}
                   description={t("extensions.lastBindingAttempt") + failureMessage({ code: link.previousFailure.code,
                     details: { params: link.previousFailure.params } })} />}
-                {!link.runtimeOnly && select(link, "override", link.choices)}
+                {!link.runtimeOnly && select(link)}
                 {!link.runtimeOnly && !!target?.background.length && <div className="console-ext-route">
                   <span>{t("extensions.backgroundMethods")}</span>
                   <Checkbox.Group disabled={busy} options={target.background} value={link.background}
