@@ -73,7 +73,9 @@ export class SandboxLifecycleService {
   }
   /** Reserve once; unknown POST results never cause an automatic second POST. */
   create(poolId: string, input: ManagedCreate) {
-    const operation = this.createOnce(poolId, input);
+    return this.track(this.createOnce(poolId, input));
+  }
+  private track<T>(operation: Promise<T>) {
     this.operations.add(operation);
     void operation.then(
       () => this.operations.delete(operation),
@@ -81,7 +83,7 @@ export class SandboxLifecycleService {
     );
     return operation;
   }
-  /** Drain accepted creates before closing the durable store. */
+  /** Drain accepted lifecycle operations before closing the durable store. */
   async drain(): Promise<void> {
     await Promise.allSettled([...this.operations]);
   }
@@ -182,6 +184,73 @@ export class SandboxLifecycleService {
     const result = this.find(row.sandboxId);
     if (!result) throw new LifecycleError("ALLOCATION_RELEASED", 410, "allocation deleted");
     return result;
+  }
+  /** Power actions never reserve, recreate or extend an allocation. */
+  power(id: string, action: "start" | "restart") {
+    return this.track(this.changePower(id, action));
+  }
+  private poweredTarget(id: string) {
+    const row = this.row(id);
+    if (!row) throw new LifecycleError("NOT_FOUND", 404, "allocation not found", { reason: "ALLOCATION_MISSING" });
+    this.assertLive(row);
+    if (
+      !isManaged(row) ||
+      !row.attemptId ||
+      !row.providerSandboxId ||
+      row.state !== "active" ||
+      row.releaseReason ||
+      !row.expiresAt
+    )
+      throw new LifecycleError("ALLOCATION_INACTIVE", 409, "active managed allocation required");
+    if (row.expiresAt <= Date.now()) throw new LifecycleError("LEASE_EXPIRED", 410, "lease expired");
+    return { row, provider: row.providerSandboxId, attempt: row.attemptId };
+  }
+  private async changePower(id: string, action: "start" | "restart") {
+    const { row, provider, attempt } = this.poweredTarget(id);
+    // Draining only stops new allocations. Disabled nodes must never receive a power command.
+    const status = this.servers.findById(row.serverId)?.status;
+    if (status !== "active" && status !== "draining")
+      throw new LifecycleError("SERVER_DISCONNECTED", 503, "node unavailable");
+    if (this.inFlight.has(id)) throw new LifecycleError("ALLOCATION_CHANGED", 409, "operation in progress");
+    this.inFlight.add(id);
+    try {
+      const result = await this.remote(
+        row,
+        "POST",
+        `/v1/sandboxes/${encodeURIComponent(provider)}/${action}`,
+        undefined,
+        attempt,
+      ).catch(() => {
+        throw new LifecycleError("NODE_REQUEST_FAILED", 502, "node operation not confirmed");
+      });
+      if (!result.ok) {
+        await result.body?.cancel();
+        if (result.status === 409) throw new LifecycleError("ALLOCATION_CHANGED", 409, "sandbox state conflict");
+        if (result.status === 410) throw new LifecycleError("LEASE_EXPIRED", 410, "lease expired");
+        throw new LifecycleError("NODE_REQUEST_FAILED", 502, "node rejected operation", {
+          upstreamStatus: result.status,
+        });
+      }
+      const data = (await result.json().catch(() => null)) as Record<string, unknown> | null;
+      if (data?.id !== provider || data.state !== "running" || typeof data.changed !== "boolean")
+        throw new LifecycleError("INVALID_NODE_RESPONSE", 502, "invalid power response");
+      const current = this.poweredTarget(id);
+      if (
+        current.attempt !== attempt ||
+        current.provider !== provider ||
+        current.row.serverId !== row.serverId ||
+        current.row.poolId !== row.poolId
+      )
+        throw new LifecycleError("ALLOCATION_CHANGED", 409, "binding changed");
+      return {
+        sandbox_id: id,
+        provider_sandbox_id: provider,
+        state: "running" as const,
+        changed: data.changed,
+      };
+    } finally {
+      this.inFlight.delete(id);
+    }
   }
   /** Persist release intent before contacting the node. */
   async release(id: string, reason = "manual") {
@@ -357,7 +426,7 @@ export class SandboxLifecycleService {
         .run();
     });
   }
-  private async remote(row: SandboxBinding, method: string, path: string, body?: unknown) {
+  private async remote(row: SandboxBinding, method: string, path: string, body?: unknown, attempt?: string) {
     const server = this.servers.getCredentials(row.serverId)!;
     const target = this.resolver.resolve(row.serverId);
     return this.client.request(
@@ -366,7 +435,7 @@ export class SandboxLifecycleService {
       new Request("http://cluster" + path, {
         method,
         redirect: "error",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...(attempt ? { "X-Cluster-Attempt": attempt } : {}) },
         body: body === undefined ? undefined : JSON.stringify(body),
       }),
       path,

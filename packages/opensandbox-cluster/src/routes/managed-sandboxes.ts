@@ -18,6 +18,19 @@ export function createManagedRoutes(
   allocations: AllocationService,
   lifecycle: SandboxLifecycleService,
 ) {
+  const powerSchema = {
+    params: t.Object({ sandboxId: t.String({ minLength: 1 }) }),
+    headers: managedHeaders,
+    response: {
+      200: t.Object({
+        sandbox_id: t.String(),
+        provider_sandbox_id: t.String(),
+        state: t.Literal("running"),
+        changed: t.Boolean(),
+      }),
+      ...managedErrorResponses,
+    },
+  };
   return new Elysia({ name: "managed-sandboxes" })
     .onBeforeHandle(({ request, set }) => {
       if (!isValidClusterApiKey(request, config)) {
@@ -114,6 +127,22 @@ export function createManagedRoutes(
           description: "返回 Cluster 生命周期与预留资源。原生运行状态通过 proxy_url 查询。",
         },
       },
+    )
+    .post(
+      "/api/v2/sandboxes/:sandboxId/start",
+      ({ request, params }) => {
+        requireServiceRequest(request);
+        return lifecycle.power(params.sandboxId, "start");
+      },
+      { ...powerSchema, detail: { tags: ["沙盒"], summary: "启动已退出的原容器，运行中则跳过" } },
+    )
+    .post(
+      "/api/v2/sandboxes/:sandboxId/restart",
+      ({ request, params }) => {
+        requireServiceRequest(request);
+        return lifecycle.power(params.sandboxId, "restart");
+      },
+      { ...powerSchema, detail: { tags: ["沙盒"], summary: "重启原容器，会中断运行中的进程" } },
     )
     .delete(
       "/api/v2/sandboxes/:sandboxId/released-history",
