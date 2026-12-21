@@ -44,7 +44,7 @@ register("organization", "create update");
 register("member", "read update remove assign", organization);
 register("invitation", "read create revoke", organization);
 register("pool", "read manage");
-register("node", "read manage");
+register("node", "read manage recover");
 register("budget", "read update reset rotate");
 register("usage", "read");
 register("workspace", "assign update options stop restart retry delete", organization);
