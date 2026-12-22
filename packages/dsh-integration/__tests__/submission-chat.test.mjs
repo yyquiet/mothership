@@ -48,6 +48,7 @@ function setup({ storage = new Map(), binding = tag, entries = [], denied = fals
           : undefined,
     },
   };
+  const opened = [];
   const chat = module.exports.registerSubmissionChat(ctx, {
     currentBinding: () => {
       if (fresh) throw { status: 401 };
@@ -60,15 +61,15 @@ function setup({ storage = new Map(), binding = tag, entries = [], denied = fals
       reads.push(key);
       if (denied) throw { status: 403 };
       if (temporary) throw { status: 503 };
-      return { id: key, status: "published", name: "name-secret", packageVersion: "1.2.3" };
+      return { id: key, status: "published", name: "name-secret", packageVersion: "1.2.3", submittedAt: "2026-12-22T12:14:08Z", notes: "private" };
     },
-  });
+  }, (sessionId, receipt) => opened.push([sessionId, receipt]));
   const load = (sessionId, turn) =>
     slots
       .get(turn == null ? dock : tail)
       .inject(sessionId)
       .loadReceipts(turn);
-  return { chat, prompts, storage, load, reads };
+  return { chat, prompts, storage, load, reads, slots, opened };
 }
 
 test("records one receipt on the original turn, restoring details only for the same binding and session", async () => {
@@ -132,4 +133,17 @@ test("two already-open tabs preserve each other's receipt references", async () 
   second.chat.record("a", otherId);
   const reopened = setup({ storage: first.storage });
   expect((await reopened.load("a")).map((row) => row.id)).toEqual([id, otherId]);
+});
+
+test("receipt clicks use the originating session without sending a prompt or persisting private details", async () => {
+  const { chat, storage, slots, opened, prompts } = setup();
+  chat.record("a", id);
+  const { loadReceipts, open } = slots.get(dock).inject("a");
+  const [row] = await loadReceipts();
+  expect(row.submittedAt).toBe("2026-12-22T12:14:08Z");
+  expect(row.notes).toBeUndefined();
+  open(row.id);
+  expect(opened).toEqual([["a", id]]);
+  expect(prompts).toHaveLength(0);
+  expect(JSON.stringify([...storage])).not.toContain(row.submittedAt);
 });

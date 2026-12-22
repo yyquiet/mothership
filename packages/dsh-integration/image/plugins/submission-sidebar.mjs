@@ -3,45 +3,13 @@ import { newRequestId } from "@mothership/api/client";
 import { msg, subscribeLocale, displayLocale } from "../locale.mjs";
 import { submissionController } from "./submission-controller.mjs";
 import { registerSubmissionChat } from "./submission-chat.mjs";
-import { Button, Notice, pluginDate } from "./view.mjs";
+import { Receipt } from "./views/submission-receipt.mjs";
+import { Button } from "./view.mjs";
 import { pluginFeedback } from "./feedback.mjs";
 import { AuthorForm } from "./views/author.mjs";
 
 const id = "@mothership/dsh-plugins/submission",
   kind = "mothership-submission";
-const statusKeys = { pending: "pendingReview", published: "published", rejected: "rejected", withdrawn: "withdrawn" };
-
-function Receipt({ api, receipt, close }) {
-  const [row, setRow] = useState(),
-    [error, fail] = useState(),
-    [revision, retry] = useState(0);
-  useLayoutEffect(() => {
-    const abort = new AbortController();
-    fail(null);
-    api.submission(receipt, abort.signal).then(
-      (value) => {
-        if (!abort.signal.aborted) setRow(value);
-      },
-      (e) => {
-        if (!abort.signal.aborted) fail(e);
-      },
-    );
-    return () => abort.abort();
-  }, [api, receipt, revision]);
-  return h(
-    "div",
-    { className: "ms-plugin-market mp-receipt" },
-    h("h2", null, row?.name ?? msg("mySubmissions")),
-    h("p", { className: "mp-mono" }, receipt),
-    row &&
-      h("p", null, "v" + row.packageVersion + " · " + msg(statusKeys[row.status]) + " · " + pluginDate(row.submittedAt, true)),
-    row?.notes && h("p", null, row.notes),
-    error
-      ? h(Notice, { title: msg("couldNotLoadTryAgainLater") }, h(Button, { onClick: () => retry((r) => r + 1) }, msg("retry")))
-      : !row && h("p", null, msg("loading")),
-    h(Button, { onClick: close }, msg("close")),
-  );
-}
 
 /** Keep the standard drawer and this non-modal seat on exactly the same author workflow. */
 export function SubmissionPane({ client, api, remote, locale, onSubmitted, onAbandoned }) {
@@ -56,7 +24,7 @@ export function SubmissionPane({ client, api, remote, locale, onSubmitted, onAba
       pluginFeedback(client.error, "submissionDraftExpired"),
       h(Button, { onClick: onAbandoned }, msg("close")),
     );
-  if (client.receipt) return h(Receipt, { api, receipt: client.receipt, close: onAbandoned });
+  if (client.receipt) return h(Receipt, { key: client.receipt, api, receipt: client.receipt, close: onAbandoned });
   if (!client.memory.open) return h("p", { role: "status" }, msg("submissionBusy"));
   return h(AuthorForm, {
     key: client.generation,
@@ -78,7 +46,7 @@ export function SubmissionPane({ client, api, remote, locale, onSubmitted, onAba
 export function registerSubmissionSidebar(ctx, api, invoke) {
   const closing = new Map(),
     clients = new Map(),
-    chat = registerSubmissionChat(ctx, api);
+    chat = registerSubmissionChat(ctx, api, openReceipt);
   const listeners = new Set();
   const currentId = () => ctx.uiSession.adapter.current.getSnapshot().key;
   let sequence = 0;
@@ -105,6 +73,18 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
       if (closing.get(sid) === done) closing.delete(sid);
     });
   }
+  function openReceipt(sid, receipt) {
+    if (!active(sid)) return;
+    const client = get(sid);
+    if (client.memory.open || client.loading) {
+      // A historical receipt must not close the draft or interrupt a pending upload.
+      if (!client.busy && !client.memory.attempt) client.previewReceipt = receipt;
+      notify();
+    } else {
+      client.showReceipt(receipt);
+    }
+    ctx.sidebarRight.openTabIn(sid, kind);
+  }
   function get(sid) {
     if (!clients.has(sid)) {
       const client = submissionController({
@@ -119,6 +99,7 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
         },
       });
       client.showReceipt = (receipt) => {
+        client.previewReceipt = undefined;
         client.receipt = receipt;
         void client.close();
         notify();
@@ -177,7 +158,7 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
       if (client) client.reopening = false;
     }, [client]);
     if (!client) return h("p", null, msg("submissionDraftExpired"));
-    return h(SubmissionPane, {
+    const content = h(SubmissionPane, {
       client,
       api,
       remote,
@@ -191,6 +172,12 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
         tab.actions.close();
       },
     });
+    return h("div", { className: "mp-submission-seat" },
+      h("div", { hidden: !!client.previewReceipt, className: "mp-submission-content" }, content),
+      client.previewReceipt && h(Receipt, {
+        key: client.previewReceipt, api, receipt: client.previewReceipt, back: true,
+        close: () => { client.previewReceipt = undefined; notify(); },
+      }));
   }
   ctx.effect(() =>
     ctx.sidebarRightTabs.register({
@@ -222,6 +209,7 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
         remove(sid);
         return;
       }
+      client.previewReceipt = undefined;
       client.reopening = true;
       client.requestClose = !client.memory.attempt;
       queueMicrotask(() => {

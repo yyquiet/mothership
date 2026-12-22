@@ -1,9 +1,9 @@
 import { createElement as h, useEffect, useState, useSyncExternalStore } from "react";
 import { displayLocale, msg, subscribeLocale } from "../locale.mjs";
+import { CompactReceipt } from "./views/submission-receipt.mjs";
 
 const tail = "conversation.chat.turnTail";
 const dock = "conversation.input.dock";
-const statusKeys = { pending: "pendingReview", published: "published", rejected: "rejected", withdrawn: "withdrawn" };
 const validId = (id) => typeof id === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
 
 function readIndex(key) {
@@ -17,7 +17,7 @@ function readIndex(key) {
   }
 }
 
-function Receipts({ turn, sessionId, loadReceipts, revision, generation }) {
+function Receipts({ turn, sessionId, loadReceipts, open, revision, generation }) {
   const number = turn?.turn;
   const current = useSyncExternalStore(generation.subscribe, generation.getSnapshot)?.id;
   const change = useSyncExternalStore(revision.subscribe, revision.getSnapshot);
@@ -36,23 +36,18 @@ function Receipts({ turn, sessionId, loadReceipts, revision, generation }) {
   if (current == null || result?.current !== current || result.number !== number || result.sessionId !== sessionId) return null;
   return h(
     "div",
-    { role: "status", style: { overflowWrap: "anywhere" } },
+    { role: "status", className: "ms-plugin-market mp-slip-list" },
     result.rows.map((row) =>
-      h(
-        "p",
-        { key: row.id },
-        msg("submissionChatReceipt", { id: row.id }),
-        " · ",
-        row.status
-          ? [row.name, row.packageVersion, msg(statusKeys[row.status])].join(" · ")
-          : h("button", { type: "button", onClick: () => retry((n) => n + 1) }, msg("retry")),
-      ),
+      row.status
+        ? h(CompactReceipt, { key: row.id, row, open })
+        : h("button", { key: row.id, type: "button", onClick: () => retry((n) => n + 1) },
+            msg("submissionChatReceipt"), " · ", msg("retry")),
     ),
   );
 }
 
 /** Client-only receipt references. DSH's durable message events also enter the model context. */
-export function registerSubmissionChat(ctx, api) {
+export function registerSubmissionChat(ctx, api, openReceipt) {
   const sessions = new Map();
   const generation = {
     subscribe: (listener) => ctx.connection.generation.subscribe(listener),
@@ -90,7 +85,7 @@ export function registerSubmissionChat(ctx, api) {
         [...ids].map(async (id) => {
           try {
             const row = await api.submission(id, signal);
-            return { id, name: row.name, packageVersion: row.packageVersion, status: row.status };
+            return { id, name: row.name, packageVersion: row.packageVersion, submittedAt: row.submittedAt, status: row.status };
           } catch (error) {
             if (signal?.aborted || [401, 403, 404, 410].includes(error?.status)) return null;
             return { id };
@@ -100,7 +95,7 @@ export function registerSubmissionChat(ctx, api) {
       return rows.filter(Boolean);
     }
     const state = {
-      inject: { loadReceipts, revision, generation },
+      inject: { loadReceipts, revision, generation, open: (id) => openReceipt(sessionId, id) },
       add(binding, id, turn) {
         if (entries.some((item) => item.binding === binding && item.id === id)) return;
         // Another tab may have recorded a receipt since this Session was mounted.

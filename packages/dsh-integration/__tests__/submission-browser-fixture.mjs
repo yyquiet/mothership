@@ -26,6 +26,8 @@ export function submissionBrowserFixture() {
     const path = new URL(req.url, "http://fixture").pathname;
     let data = [];
     if (path.endsWith("/submission-target")) data = { resourceId: null, highest: null };
+    if (path.endsWith("/author-targets") && receipt)
+      data = [{ name: receipt.name, packageName: receipt.packageName, recordId: id, pendingId: id, highest: null, resourceId: null }];
     if (path.endsWith("/submissions/" + id)) data = receipt;
     if (path.endsWith("/submissions") && receipt) data = [receipt];
     if (path.includes("/upload-intents")) {

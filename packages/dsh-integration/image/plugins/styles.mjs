@@ -1,3 +1,5 @@
+import { submissionStyles } from "./submission-styles.mjs";
+
 const compactAuthor = `
  .ms-plugin-market .mp-history-grid{grid-template-columns:1fr}.ms-plugin-market .mp-history-card{gap:10px;padding:18px}.ms-plugin-market .mp-history-icon{display:none}
  .ms-plugin-market .mp-author-steps{padding:0 16px 16px}.ms-plugin-market .mp-author-step{font-size:12px;gap:5px}.ms-plugin-market .mp-author-step:after{margin:0 7px}.ms-plugin-market .mp-step-number{width:23px;height:23px}
@@ -303,10 +305,7 @@ html:has(.ms-plugin-market.mp-dialog[open]){overflow:hidden}
 @media(max-width:1100px){.ms-plugin-market .mp-history-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .ms-plugin-market.mp-guide>button{width:100%;justify-content:flex-start;text-align:start;padding:14px 20px;border-radius:16px}
 .ms-plugin-market.mp-guide small{display:block;color:var(--ms-muted)}
-.ms-plugin-market.mp-receipt{padding:24px;max-height:100%;overflow:auto}
-.mp-author:has(>.mp-inline){height:100%;min-height:0;container-type:inline-size}
-.ms-plugin-market.mp-dialog.mp-inline{position:relative;display:block;height:100%;width:100%;max-height:none;max-width:none;margin:0;border:0}
-.ms-plugin-market.mp-inline .mp-body{min-height:0}
+${submissionStyles}
 @container (max-width:700px){${compactAuthor}}
 @media(max-width:700px){${compactAuthor}
 }
