@@ -580,6 +580,12 @@ export function createWorkspaceService(
     async stop(actor: Actor, org: string, id: string) {
       return (await perform(actor, org, id, "stop"))!;
     },
+    /** 仅核验逻辑工作台归属，停机和正常重启不改变归属。调用方已锁定成员。 */
+    lockWorkspaceOwner(tx: import("drizzle-orm/postgres-js").PostgresJsDatabase, scope: {
+      workspaceId: string; organizationId: string; memberId: string;
+    }) {
+      return createWorkspaceRepository(tx).lockOwner(scope.workspaceId, scope.organizationId, scope.memberId);
+    },
     /** The caller holds an active membership lock and supplies the same transaction connection. */
     async lockWorkbenchTarget(
       connection: import("drizzle-orm/postgres-js").PostgresJsDatabase,

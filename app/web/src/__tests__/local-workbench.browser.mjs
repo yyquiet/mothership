@@ -140,7 +140,7 @@ try {
   const pairedCards = await browser("eval", `(() => {
     const cloud = document.querySelector('.workbench-card[aria-label="云端工作台"]');
     const local = document.querySelector('.workbench-card[aria-label="办公室 Mac"]');
-    if (!cloud || !local) return false;
+    if (!cloud || !local || document.querySelector(".workbench-grid").innerText.includes("最近导出")) return false;
     const first = cloud.querySelector('.workbench-card-actions button');
     const second = local.querySelector('.workbench-card-actions button');
     return cloud.querySelector('h2').textContent === '云端工作台' && local.querySelector('h2').textContent === '办公室 Mac' &&

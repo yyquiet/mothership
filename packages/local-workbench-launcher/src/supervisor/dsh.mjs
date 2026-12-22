@@ -95,7 +95,9 @@ export function runDsh({ path, projectDirectory, entry, overlay, environment, no
         "--no-open", "--host", "127.0.0.1", "--port", String(port)], {
         env: { ...process.env, ...environment, DSH_HOME: home, DSH_AGENTS_HOME: agents,
           PATH: [dirname(process.execPath), join(dirname(entry), "..", "..", "..", ".bin"), process.env.PATH ?? ""].join(delimiter) },
-        cwd: projectDirectory, windowsHide: true, stdio: ["ignore", "pipe", "ignore", "ipc"], execArgv: [],
+        cwd: projectDirectory, windowsHide: true, stdio: ["ignore", "pipe", "ignore", "ipc"],
+        // The first Linux session lock reads glibc from a Node report. Avoid blocking DSH on reverse DNS.
+        execArgv: process.platform === "linux" ? ["--report-exclude-network"] : [],
       });
       child = processHandle;
       exited = new Promise((resolve) => {

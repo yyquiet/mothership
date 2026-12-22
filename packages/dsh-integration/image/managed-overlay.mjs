@@ -4,10 +4,12 @@ import { join } from "node:path";
 
 const bundledManifest = {
   entries: [
-    { id: "mothership-appearance", path: "appearance/host.mjs", when: "appearance", config: "consoleOrigin" },
+    { id: "mothership-appearance", path: "appearance/host.mjs", when: "appearance", config: "none" },
+    { id: "mothership-workbench", path: "workbench/host.mjs", when: "appearance", config: "consoleOrigin" },
     { id: "mothership-managed-resources", path: "runtime-sync.mjs", when: "resources", config: "runtimeRoot" },
     { id: "mothership-resource-viewer", path: "resources/host.mjs", when: "resources", config: "none" },
     { id: "mothership-plugin-market", path: "plugins/host.mjs", when: "resources", config: "none" },
+    { id: "mothership-app-export", path: "app-export/host.mjs", when: "resources", config: "none" },
   ],
   disabledNativeIds: ["ui-settings-account", "ui-account-notifications"],
 };
@@ -41,7 +43,11 @@ export async function prepareManagedOverlay({ origin, credential, consoleUrl, ap
     return {
       root, overlay,
       status: resources ? join(root, "status.json") : undefined,
-      expectsAppearance: appearance && entries.some(entry => entry.id === "mothership-appearance"),
+      markers: entries.filter(entry => enabled[entry.when]).map(entry => ({
+        "mothership-appearance": "__MOTHERSHIP_APPEARANCE__",
+        "mothership-workbench": "__MOTHERSHIP_WORKBENCH__",
+        "mothership-app-export": "@mothership/dsh-app-export",
+      })[entry.id]).filter(Boolean),
     };
   } catch (error) {
     await discardManagedOverlay(root);

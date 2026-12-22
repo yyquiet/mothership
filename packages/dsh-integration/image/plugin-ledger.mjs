@@ -102,6 +102,11 @@ export function createLedger(home = process.env.DSH_HOME || "/data/home") {
       return row;
     });
   }
+  async function readArchive(bundle) {
+    const bytes = await access((dir) => regular(join(dir, checkedId(bundle.archiveId) + ".tgz"), archiveLimit));
+    if (bytes.length !== bundle.size || sha(bytes) !== bundle.sha256) throw Object.assign(Error("archive-integrity"), { code: "archive-integrity" });
+    return bytes;
+  }
   return {
     home,
     get,
@@ -135,9 +140,9 @@ export function createLedger(home = process.env.DSH_HOME || "/data/home") {
       await access((dir, h) => atomic(dir, h, id + ".tgz", bytes));
       return id;
     },
+    readArchive,
     async verify(bundle) {
-      const bytes = await access((dir) => regular(join(dir, checkedId(bundle.archiveId) + ".tgz"), archiveLimit));
-      if (bytes.length !== bundle.size || sha(bytes) !== bundle.sha256) throw Object.assign(Error("archive-integrity"), { code: "archive-integrity" });
+      await readArchive(bundle);
       return source(bundle.archiveId);
     },
     retire: (id) => access((dir, h) => atomic(dir, h, checkedId(id) + ".retired", "")),

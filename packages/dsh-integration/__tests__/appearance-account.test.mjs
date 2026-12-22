@@ -1,6 +1,7 @@
 import { workbenchReply } from "./workbench-reply.mjs";
 import { expect, test } from "bun:test";
-import { createWorkbenchAccount, decorateDocumentTitle } from "../image/appearance/account.mjs";
+import { decorateDocumentTitle } from "../image/appearance/title.mjs";
+import { createWorkbenchAccount } from "../image/workbench/account.mjs";
 
 const identity = { name: "成员", email: "member@example.test", organizationName: "研究组" };
 

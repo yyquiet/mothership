@@ -6,7 +6,7 @@ const { MOTHERSHIP_RELAY_KEY: relayKey, ...environment } = process.env;
 const address = Object.values(networkInterfaces()).flat().find(entry => entry?.family === "IPv4" && !entry.internal)?.address;
 let runtime;
 async function launch() {
-  runtime = await prepareRelay({ relayKey, environment, verify: false, restartProbe: async () => {
+  runtime = await prepareRelay({ relayKey, environment, dsh: environment.MOTHERSHIP_RELAY_FIXTURE_SCRIPT, verify: false, restartProbe: async () => {
     await runtime.close();
     await launch();
   } });

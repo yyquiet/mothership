@@ -85,6 +85,9 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
           : null,
       lockMemberSession: async () => null,
       lockTarget: async () => null,
+      canExport: async () => true,
+      exports: async (request) => new URL(request.url).pathname.endsWith("/download")
+        ? new Response("archive", { headers: { "Content-Type": "application/gzip" } }) : Response.json({ items: [] }),
       browser: async (_request, ctx) => {
         const uploadId = crypto.randomUUID();
         const proofId = ctx.issueProof(uploadId)!;
@@ -135,6 +138,18 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
       body: " ".repeat(16 * 1024 + 1),
     });
     expect(oversized.status).toBe(413);
+    const exports = base + "/api/v1/workbench/app-exports";
+    const download = exports + "/" + crypto.randomUUID() + "/download";
+    const get = (url: string) => fetch(url, { headers: { ...headers, cookie } });
+    expect((await get(exports)).headers.get("x-mothership-plugin-binding")).toBe(binding);
+    expect((await fetch(exports, { method: "POST", headers: { ...headers, cookie } })).status).toBe(401);
+    expect((await get(download)).status).toBe(401);
+    expect((await get(download + "?binding=wrong")).status).toBe(401);
+    const bytes = await get(download + "?binding=" + binding);
+    expect(bytes.headers.get("x-request-id")).toBeTruthy();
+    expect(await bytes.text()).toBe("archive");
+    expect((await remote(null, "mothershipAppExport/invoke")).status).toBe(401);
+    expect((await remote(binding, "mothershipAppExport/invoke")).status).toBe(200);
     expect((await remote(null)).status).toBe(401);
     expect((await remote(null, "mothershipPluginInstall/invoke")).status).toBe(401);
     expect((await remote(binding, "mothershipPluginInstall/invoke")).status).toBe(200);

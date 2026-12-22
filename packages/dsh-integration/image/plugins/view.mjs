@@ -70,7 +70,7 @@ export function Feedback({ result, denied, retry }) {
     "div",
     { className: "mp-feedback", role: "status" },
     message,
-    denied && typeof window !== "undefined" && window.__MOTHERSHIP_APPEARANCE__?.consoleUrl && h(Button, {
+    denied && typeof window !== "undefined" && window.__MOTHERSHIP_WORKBENCH__?.consoleUrl && h(Button, {
       onClick: () => window.dispatchEvent(new Event(dshWorkbenchReconnectEvent)),
     }, msg("reconnect")),
     !denied && ["error", "unavailable"].includes(result?.status) && h(Button, { onClick: retry }, msg("retry")),

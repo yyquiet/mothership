@@ -281,6 +281,7 @@ if (process.versions.bun) {
     const headers = { cookie, origin, "x-mothership-resource-binding": "bound", "x-mothership-plugin-binding": "plugin",
       "x-mothership-extension-resources": "1", authorization: "Bearer foreign", "x-mothership-relay-key": "bad" };
     for (const path of ["/api/v1/workbench/not-here", "/api/v1/%77orkbench/connection", "/api/v1/workbench%2Fappearance",
+      "/api/%6dothershipAppExport/invoke", "/api/mothershipAppExport/invoke", "/api/v1/workbench/app-exports/invalid/download",
       "/api/%6dothershipPluginAuthor/invoke", "/api/mothershipPluginAuthor/invoke", "/api/mothershipPluginInstall/invoke/",
       "/%255fmothership/session", "/__mothership/status", "//evil.test", "/a/../b", "/?token=never", "/?%74oken=never",
       "/%61pi/v1/workbench/connection", "/%61pi/mothershipPluginAuthor/invoke", "/%5Fhandoff", "/_mothership/viewer",
@@ -292,10 +293,16 @@ if (process.versions.bun) {
     assert.equal(account.headers["x-mothership-resource-binding"], "bound");
     assert.equal(account.headers["x-request-id"], "trace");
     assert.equal(account.headers["set-cookie"], undefined);
-    for (const path of ["/api/mothershipPluginAuthor/invoke", "/api/mothershipPluginInstall/invoke", "/api/v1/workbench/restart"]) {
+    for (const path of ["/api/mothershipPluginAuthor/invoke", "/api/mothershipPluginInstall/invoke", "/api/mothershipAppExport/invoke",
+      "/api/v1/workbench/app-exports", "/api/v1/workbench/app-exports/" + randomUUID() + "/cancel", "/api/v1/workbench/restart"]) {
       assert.equal((await body(await send(path, headers, "POST", "{}"))).toString(), "{}");
       assert.equal(enterpriseCalls.at(-1).path, path);
     }
+    const selection = " ".repeat(64 * 1024 - 2) + "{}";
+    const exportRpc = "/api/mothershipAppExport/invoke";
+    assert.equal((await send(exportRpc, headers, "POST", selection)).statusCode, 200);
+    assert.equal((await send(exportRpc, headers, "POST", selection + " ")).statusCode, 413);
+    assert.equal((await send("/api/mothershipPluginAuthor/invoke", headers, "POST", selection)).statusCode, 413);
     for (const call of enterpriseCalls) {
       assert.equal(call.headers.origin, state.proxyOrigin);
       assert.equal(call.headers.authorization, "Bearer direct." + state.permit);
@@ -306,6 +313,7 @@ if (process.versions.bun) {
     }
     const id = randomUUID();
     for (const route of ["resources/items/" + id + "/file?versionId=" + randomUUID() + "&path=guide%2Fone.md",
+      "app-exports", "app-exports/" + id, "app-exports/" + id + "/download?binding=tag",
       "plugins/catalog", "plugins/catalog/" + id + "/versions/" + randomUUID(), "plugins/submission-target?packageName=%40a%2Fb"]) {
       const path = "/api/v1/workbench/" + route;
       assert.equal((await send(path, headers)).statusCode, 200);

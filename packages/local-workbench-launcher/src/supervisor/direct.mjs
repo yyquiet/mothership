@@ -9,7 +9,7 @@ import { directSessions } from "./direct-sessions.mjs";
 
 const loopback = "127.0.0.1";
 const apiPrefix = "/api/v1/workbench/";
-const rpc = /^\/api\/mothershipPlugin(?:Author|Install)\/invoke$/;
+const rpc = /^\/api\/mothership(?:Plugin(?:Author|Install)|AppExport)\/invoke$/;
 const bindings = ["x-mothership-resource-binding", "x-mothership-plugin-binding"];
 const responseHeaders = ["content-type", "content-length", "content-range", "content-disposition",
   "content-encoding", "content-language", "accept-ranges", "last-modified", "etag", "expires", "vary", "pragma",
@@ -25,11 +25,11 @@ function enterprise(method, path) {
   const route = path.slice(apiPrefix.length).split("/").map(part => uuid(part) ? ":id" : part).join("/");
   if (path.includes(":")) return false;
   switch (method) {
-    case "GET": return ["appearance", "connection", "dsh-update", "resources/account", "resources/catalog",
+    case "GET": return ["app-exports", "app-exports/:id", "app-exports/:id/download", "appearance", "connection", "dsh-update", "resources/account", "resources/catalog",
       "resources/usage", "resources/items/:id", "resources/items/:id/file", "plugins/catalog", "plugins/installed",
       "plugins/catalog/:id/versions", "plugins/catalog/:id/versions/:id", "plugins/author-targets", "plugins/submission-target",
       "plugins/upload-intents/:id", "plugins/submissions", "plugins/submissions/:id"].includes(route);
-    case "POST": return ["restart", "dsh-update", "resources/items/:id/run", "plugins/upload-intents",
+    case "POST": return ["app-exports", "app-exports/:id/cancel", "restart", "dsh-update", "resources/items/:id/run", "plugins/upload-intents",
       "plugins/upload-intents/:id/abandon", "plugins/submissions/:id/withdraw"].includes(route);
     case "PATCH": return route === "resources/items/:id/preference";
     default: return false;
@@ -42,7 +42,7 @@ function route(path, origin, method) {
   if (url.origin !== origin || url.pathname !== path.split("?", 1)[0] || url.searchParams.has("token")) return;
   if (enterprise(method, url.pathname)) return { url, proxy: true };
   const decoded = decodeURIComponent(url.pathname);
-  if (/%[\da-f]{2}|\/\//i.test(decoded) || /^\/api\/mothershipPlugin(?:Author|Install)/i.test(decoded)) return;
+  if (/%[\da-f]{2}|\/\//i.test(decoded) || /^\/api\/mothership(?:Plugin(?:Author|Install)|AppExport)/i.test(decoded)) return;
   return { url: localTarget(origin, path), proxy: false };
 }
 
@@ -207,7 +207,9 @@ export async function startDirect({ identity, request, target }) {
     const selected = route(req.url, origin, req.method);
     if (!selected || selected.url.pathname === "/api/remote.mux") return end(404);
     const { proxy, url } = selected;
-    if (proxy && (chunked || length > (rpc.test(url.pathname) ? 16 : 128) * 1024)) return end(413);
+    // Export selections carry up to 50 plugin identifiers and the application description.
+    const limitKiB = url.pathname === "/api/mothershipAppExport/invoke" ? 64 : rpc.test(url.pathname) ? 16 : 128;
+    if (proxy && (chunked || length > limitKiB * 1024)) return end(413);
     const grant = await sessions.authorize(loginRef, key, proxy);
     if (res.destroyed) return;
     if (grant.status !== 200) return end(grant.status);

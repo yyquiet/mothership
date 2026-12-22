@@ -11,6 +11,7 @@
     "./composition": "./composition.ts",
     "./db": "./db/schema.ts",
     "./testing": "./src/__tests__/testing.ts",
+    "./export-name": "./src/services/export-name.ts",
     "./version": "./src/services/version.ts",
     "./sensitive-path": "./src/services/sensitive-path.ts",
     "./inspection": "./src/services/archive.ts",

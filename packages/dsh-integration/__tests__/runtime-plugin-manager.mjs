@@ -204,7 +204,7 @@ try {
     const actual = await imageCatalog(home, await bootGraph(), await rpc("pluginInventory/list"));
     if (baseCatalog) {
       const expected = JSON.parse(await readFile("/catalog.json", "utf8"));
-      expected.clientGraph = expected.clientGraph.filter(id => id !== "@mothership/dsh-appearance");
+      expected.clientGraph = expected.clientGraph.filter(id => !["@mothership/dsh-appearance", "@mothership/dsh-workbench"].includes(id));
       const mismatches = Object.keys(expected).filter(key => !isDeepStrictEqual(actual[key], expected[key]));
       assert.equal(mismatches.length, 0, "Native cloud base differs from the reviewed catalog: " + mismatches.join(", "));
     }

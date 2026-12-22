@@ -5,8 +5,10 @@ import { createGunzip } from "node:zlib";
 import { extract } from "tar-stream";
 import type { PluginArchiveInspection } from "../../contracts";
 import { inspectManifest } from "./manifest";
+import { PatchRows } from "./patch";
 import { PluginInspectionError, reject, type ArchiveIndex, type InspectionOptions } from "./inspection-types";
 
+export { PatchRows };
 export { validName, validVersion } from "./package-index";
 
 export const defaultArchiveLimits = Object.freeze({
@@ -164,14 +166,15 @@ export async function readPluginArchive(
   return { files, sha256: hash.digest("hex"), compressed, unpackedBytes };
 }
 
-/** Inspects immutable file contents without executing the candidate. */
+/** Inspect without execution. Pass one fresh PatchRows per ordered application preview and discard it on failure. */
 export async function inspectPluginArchive(
   input: Uint8Array | ReadableStream<Uint8Array>,
   options: InspectionOptions,
+  applicationRows?: PatchRows,
 ): Promise<PluginArchiveInspection> {
   if (!options?.compatibility || options.compatibility.dshVersion !== options.dshVersion) reject("dsh-version");
   const { files, sha256, compressed, unpackedBytes } = await readPluginArchive(input, options);
-  const { name, ...manifest } = inspectManifest(files, options);
+  const { name, ...manifest } = inspectManifest(files, options, applicationRows);
   return {
     name,
     unpackedBytes,

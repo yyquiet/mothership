@@ -15,7 +15,7 @@ const local = { id: "local", source: "local", name: "Mac", targetOS: "macos", bi
   connectionState: "online", dshState: "ready", allowedActions: ["open"] };
 const starting = Promise.withResolvers(), connecting = Promise.withResolvers();
 let waiting;
-const sync = await Bun.build({ entrypoints: ["packages/dsh-integration/image/appearance/language.mjs"], target: "browser" });
+const sync = await Bun.build({ entrypoints: ["packages/dsh-integration/image/workbench/language.mjs"], target: "browser" });
 assert(sync.success, sync.logs.join("\n"));
 const workspace = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
   if (new URL(request.url).pathname === "/sync.js") return new Response(sync.outputs[0]);

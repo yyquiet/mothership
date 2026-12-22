@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createExportProbe } from "./runtime-export-probe.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -47,12 +48,14 @@ const invocations = [];
 const completions = new Map();
 const scenarios = new Map();
 const resourceUri = (key) => "resource://" + key + "/info";
+const exportProbe = createExportProbe();
 const upstream = createServer(async (req, res) => {
   const url = new URL(req.url, "http://fixture");
   const json = (value) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
   const identifier = url.pathname.split("/")[5];
   const personal = url.pathname === "/personal";
   if (!personal && req.headers.authorization !== "Bearer " + token) return res.writeHead(401).end();
+  if (url.pathname.startsWith("/api/v1/runtime/app-exports/")) return exportProbe.request(req,res);
   if (url.pathname === "/api/v1/runtime/manifest") return json({ data: manifest, requestId: crypto.randomUUID() });
   if (url.pathname.startsWith("/api/v1/runtime/skills/")) {
     if (!artifacts.has(identifier) || url.searchParams.get("path") !== "SKILL.md") return res.writeHead(404).end();
@@ -105,7 +108,7 @@ const upstream = createServer(async (req, res) => {
     : json({ jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "Method not found" } });
 });
 
-const address = Object.values(networkInterfaces()).flat().find((item) => item.family === "IPv4" && !item.internal).address;
+const address = Object.values(networkInterfaces()).flat().find((item) => item.family === "IPv4" && !item.internal)?.address ?? "127.0.0.1";
 await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
 const origin = "http://127.0.0.1:" + upstream.address().port;
 const personalSkill = "/data/workspace/.dsh/skills/personal-probe";
@@ -184,10 +187,33 @@ try {
   const creatorSkills = await view(creator);
   assert(creatorSkills.some(({ name }) => name === "mothership-plugin-development"), "creator lacks plugin development guidance");
   assert(creatorSkills.some(({ name }) => name === "dsh-doc"), "native dsh-doc must remain available");
-  const creatorTurns = await run(creator, "creator", [{ name: "skill", args: { name: "mothership-plugin-development" } }]);
+  const project = "/data/workspace/check-probe";
+  await mkdir(project, { recursive: true });
+  await writeFile(
+    join(project, "package.json"),
+    JSON.stringify({
+      name: "check-probe",
+      version: "1.0.0",
+      type: "module",
+      main: "index.js",
+      engines: { dsh: "0.2.2-rc.5" },
+      dsh: { bundle: { patch: "./patch.json" } },
+    }),
+  );
+  await writeFile(
+    join(project, "patch.json"),
+    JSON.stringify([{ insert: [{ id: "check-probe", name: "check-probe" }] }]),
+  );
+  await writeFile(join(project, "index.js"), "export function apply() {}");
+  const creatorTurns = await run(creator, "creator", [
+    { name: "skill", args: { name: "mothership-plugin-development" } },
+    { name: "mothership_plugin_check", args: { projectId: "workspace/check-probe" } },
+  ]);
+  assert.match(contents(creatorTurns.at(-1)), /passed/);
   assert.match(system(creatorTurns[0]), /mothership-plugin-development/);
-  assert.match(contents(creatorTurns.at(-1)), /仓库根目录/);
-  assert.match(contents(creatorTurns.at(-1)), /按需安装/);
+  assertMenu(creatorTurns[0], ["mothership_plugin_check"], []);
+  assert.match(contents(creatorTurns.at(-1)), /references\/submission.md/);
+  await exportProbe.run({ rpc, project, until });
   for (const kind of ["standard", "personal-probe", enterprise(agentV1), enterprise(agentV2)]) {
     const sessionId = await session(kind);
     const revision = kind === enterprise(agentV1) ? 1 : 2;
@@ -204,6 +230,7 @@ try {
     assert.match(system(turns[0]), /MCP_INSTRUCTIONS_alpha/);
     assert.match(system(turns[0]), /MCP_INSTRUCTIONS_beta/);
     assert.doesNotMatch(system(turns[0]), /mothership-plugin-development/);
+    assertMenu(turns[0], [], ["mothership_plugin_check"]);
     assert.match(contents(turns.at(-1)), /GUIDE_BODY_2/);
     assert.match(contents(turns.at(-1)), /MCP_TOOL_RESULT_alpha/);
     assert.match(contents(turns.at(-1)), /MCP_RESOURCE_RESULT_beta/);
@@ -222,7 +249,7 @@ try {
   assertMenu(ordinaryOff[0], [personalTool], [mcpTool("alpha", mcpA), mcpTool("beta", mcpB), mcpTool("library_beta", knowledgeB)]);
   const agentWithOrdinaryOff = await session(enterprise(agentV2));
   const fixed = await run(agentWithOrdinaryOff, "fixed_while_off", [nativeSkill, call("beta", mcpB), call("library_beta", knowledgeB)]);
-  assertMenu(fixed[0], [mcpTool("beta", mcpB), mcpTool("library_beta", knowledgeB), personalTool], [mcpTool("alpha", mcpA)]);
+  assertMenu(fixed[0], [mcpTool("beta", mcpB), mcpTool("library_beta", knowledgeB), personalTool], ["mothership_plugin_check", mcpTool("alpha", mcpA)]);
   assert.match(contents(fixed.at(-1)), /GUIDE_BODY_2/);
   assert.match(contents(fixed.at(-1)), /MCP_TOOL_RESULT_library_beta/);
   manifest = grantedManifest;
@@ -274,7 +301,7 @@ try {
   assert(!(await view(legacy)).some(({ name }) => name === "scoped-guide"), "revoked Agent lost its scoped provider");
   const revoked = await run(legacy, "revoked", []);
   assertMenu(revoked[0], [personalTool], [mcpTool("alpha", mcpA), mcpTool("beta", mcpB)]);
-  console.log("PASS: native presets, same-name Skill versions, MCP and knowledge tool scope, model inheritance, restart and entitlement withdrawal");
+  console.log("PASS: creator self-check, native export, native presets, same-name Skill versions, MCP and knowledge tool scope, model inheritance, restart and entitlement withdrawal");
 } finally {
   child.kill("SIGTERM");
   await Promise.race([once(child, "exit"), sleep(2000)]);

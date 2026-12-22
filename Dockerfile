@@ -39,7 +39,7 @@ RUN adapter=@deepseek-ai/dsh-llm-pi-ai \
  && tar -xzf "$archive" -C "/native/$adapter" --strip-components=1 \
  && rm "$archive"
 COPY --from=dependencies /app /app
-RUN node packages/dsh-integration/image/build/cloud-release.mjs /release /native
+RUN node packages/dsh-integration/image/build/cloud-release.mjs /release /native /standalone.json
 
 FROM scratch AS cloud-release
 COPY --from=cloud-release-build /release/ /
@@ -49,6 +49,7 @@ ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 MOTHERSHIP_SKILL_ARTIFACT_DIR=/da
 COPY app/server ./app/server
 COPY app/drizzle ./app/drizzle
 COPY --from=cloud-release / /app/releases/cloud-dsh/current/
+COPY --from=cloud-release-build /standalone.json /app/packages/dsh-integration/image/standalone.json
 RUN mkdir -p /data/skills && chown bun:bun /data/skills
 ARG MOTHERSHIP_VERSION
 ARG MOTHERSHIP_GIT_REVISION

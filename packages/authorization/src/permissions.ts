@@ -58,7 +58,7 @@ for (const module of ["skill", "agent", "mcp", "knowledge", "plugin", "extension
 register("mcp", "test");
 register("knowledge", "native");
 register("plugin", "review upload");
-register("plugin", "submit", organization);
+register("plugin", "submit export", organization);
 for (const module of ["model", "skill", "agent", "mcp", "knowledge", "plugin", "extensionResource"]) {
   register(module, "use", organization, true);
 }

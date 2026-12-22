@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { build } from "esbuild";
 import { workbenchReply } from "./workbench-reply.mjs";
+import { styles } from "../image/workbench/styles.mjs";
 import { nativeAppearance } from "../image/appearance/palette.mjs";
 
 const run = promisify(execFile);
@@ -32,7 +33,7 @@ const entry = await build({
     } }, "mothership.appearance");
     window.chooseLanguage = next => { language = next; for (const listener of listeners) listener(); };
     import { createRoot } from "react-dom/client";
-    import { AccountMenu } from "../packages/dsh-integration/image/appearance/account-menu.mjs";
+    import { AccountMenu } from "../packages/dsh-integration/image/workbench/account-menu.mjs";
     const store = value => ({ getSnapshot: () => value, getFailure: () => undefined, subscribe: () => () => {} });
     const account = store({ name: "测试成员", organizationName: "测试组织", binding: "${binding}", workbench: { source: location.hash === "#local" ? "local" : "cloud" } });
     const connection = store("connected");
@@ -103,7 +104,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
       { status: 503, headers: { ...headers, "X-Request-Id": trace } });
     return workbenchReply(null, { headers });
   }
-  if (pathname === "/") return new Response(`<meta charset="utf-8"><title>原生工作台测试</title><style>${nativeAppearance({}).css}
+  if (pathname === "/") return new Response(`<meta charset="utf-8"><title>原生工作台测试</title><style>${nativeAppearance({}).css}${styles}
     .ms-dsh-footer { width: 240px; background: var(--ms-forest); position: fixed; bottom: 0; }
     </style><div class="ms-dsh-footer"></div><script src="/menu.js"></script>`, {
     headers: { "Content-Type": "text/html; charset=utf-8" },

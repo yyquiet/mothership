@@ -196,4 +196,24 @@ MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP=1 MOTHERSHIP_TEST_PLUGIN_RESTORE=1 \
   bun test app/server/__tests__/plugin-lifecycle.test.ts
 ```
 
+应用导出另有一组跨包验证。沿用上述专用测试数据库及 Docker 环境，以下命令验证工作台与成员隔离、HTTP 契约、并发复用、真实 RustFS、工作台关机后的重复下载和撤销。独立部署与模拟模型探针见 [DSH 集成测试](../../packages/dsh-integration/README.md#从工作台导出应用)。
+
+```sh
+MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP=1 bun test app/server/__tests__/app-export-http.test.ts app/server/__tests__/app-export-jobs.test.ts app/server/__tests__/app-export-delivery.test.ts app/server/workbench/__tests__/export-access.test.ts
+```
+
+工作台在确认前调用 Host 的 `prepare`，然后向 `POST /api/v1/workbench/app-exports` 提交 `previewId`、`input`、`confirmedEnterprise`。重复提交同一预览复用原操作。浏览器只获得任务信息。Host 以实例凭证向 `POST /api/v1/runtime/app-exports/claims` 提交 `previewId`。未确认时返回 `waiting`，已领取且开始上传、已取消或命中缓存时返回 `closed`，可领取时返回 `claimed`、任务 `id` 和仅供当前实例上传的 `handoff`。重试仅依据历史记录中的 `description`、`pluginNames` 等恢复表单，必须重新预览和鉴权。
+
+导出错误由控制台和工作台分别按当前语言渲染。下表列出新增业务码及允许公开的参数。历史失败保留原始追踪编号，禁止在失败详情中附带工作台路径、任务凭证或对象地址。
+
+| 错误码 | 公开参数 | 恢复方式 |
+| --- | --- | --- |
+| `APP_EXPORT_SOURCE_CHANGED` | 无 | 重新预览和确认 |
+| `APP_EXPORT_BUNDLE_LIMIT` | `limit` | 减少插件数量 |
+| `APP_EXPORT_SIZE_LIMIT` | `maxBytes` | 缩减交付内容 |
+| `APP_EXPORT_QUOTA_EXCEEDED` | `maxBytes` | 复用已有包或等待过期 |
+| `APP_EXPORT_INTEGRITY_FAILED` | 无 | 核对插件与模板后重新生成 |
+| `APP_EXPORT_EXPIRED` | 无 | 重新导出 |
+| `APP_EXPORT_INTERRUPTED` | 无 | 恢复工作台后重新导出 |
+
 在 Docker Desktop 开发机可运行 `bun app/server/workbench/__tests__/plugin-center.preview.ts`。预览使用同一测试数据库环境变量，创建新库、私有对象存储、独立的原生 DSH 容器和生产工作台网关。测试用 Cluster 转发器将 HTTP/WebSocket 发往对应容器。启动后从终端给出的地址登录控制台，从仅当前用户可读的临时文件取得测试账号。成员从「我的工作台」进入 DSH，管理员在「插件中心」处理投稿。Ctrl+C 结束并清理本次资源。

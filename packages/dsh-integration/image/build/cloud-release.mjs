@@ -4,33 +4,10 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { buildManagedDirectory } from "./managed-directory.mjs";
+import { header } from "../ustar.mjs";
 
 const limits = { compressedBytes: 64 * 1024 * 1024, unpackedBytes: 256 * 1024 * 1024, files: 4096 };
 const block = 512;
-
-/** Emits a fixed POSIX ustar header for one regular file. Staged output paths are controlled by the build. */
-function header(path, size) {
-  const bytes = Buffer.alloc(block);
-  let name = path;
-  if (path.length > 100) {
-    const split = path.lastIndexOf("/", 155);
-    if (split < 1 || path.length - split - 1 > 100) throw new Error("Cloud release path too long: " + path);
-    bytes.write(path.slice(0, split), 345, 155, "ascii");
-    name = path.slice(split + 1);
-  }
-  const octal = (value, offset, width) => bytes.write(value.toString(8).padStart(width - 1, "0"), offset, width - 1, "ascii");
-  bytes.write(name, 0, 100, "ascii");
-  octal(0o444, 100, 8);
-  octal(0, 108, 8);
-  octal(0, 116, 8);
-  octal(size, 124, 12);
-  octal(0, 136, 12);
-  bytes.fill(0x20, 148, 156);
-  bytes.write("0", 156, "ascii");
-  bytes.write("ustar\0" + "00", 257, "ascii");
-  octal(bytes.reduce((sum, byte) => sum + byte, 0), 148, 7);
-  return bytes;
-}
 
 async function paths(root, directory = "") {
   const entries = [];
@@ -66,9 +43,9 @@ export async function archiveManagedDirectory(root) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [destination, installedModules] = process.argv.slice(2);
+  const [destination, installedModules, trustedAssets] = process.argv.slice(2);
   if (!destination || !installedModules)
-    throw new Error("Usage: node packages/dsh-integration/image/build/cloud-release.mjs OUTPUT_DIRECTORY NATIVE_NODE_MODULES");
+    throw new Error("Usage: node packages/dsh-integration/image/build/cloud-release.mjs OUTPUT_DIRECTORY NATIVE_NODE_MODULES [TRUSTED_STANDALONE_JSON]");
 
   const output = resolve(destination);
   const catalog = JSON.parse(await readFile(new URL("../../plugin-image-catalog.json", import.meta.url), "utf8"));
@@ -81,7 +58,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const staged = join(scratch, "managed");
     const release = join(scratch, "release");
     await mkdir(staged);
-    await buildManagedDirectory(staged, installedModules, { cloud: true });
+    await buildManagedDirectory(staged, installedModules);
+    if (trustedAssets) await copyFile(join(staged, "app-export/standalone.json"), trustedAssets);
     // Keep the launcher and local HTTP dependencies in the same immutable release as its plugins.
     for (const name of ["relay.mjs", "managed-overlay.mjs", "plugin-query.mjs", "web-session.mjs"]) {
       await copyFile(new URL("../" + name, import.meta.url), join(staged, name));

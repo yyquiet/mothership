@@ -12,6 +12,8 @@ export function runCli() {
     auth = "dsh-auth-fixture=" + randomUUID();
     response.writeHead(303, { "Set-Cookie": ttl ? auth + "; Max-Age=" + ttl : auth, Location: "/" }).end();
   }
+  else if (request.headers.cookie === auth && url.pathname === "/node-report")
+    response.end(JSON.stringify({ execArgv: process.execArgv, excludeNetwork: process.report.excludeNetwork }));
   else if (request.headers.cookie === auth && url.pathname === "/")
     response.end("@deepseek-ai/dsh-client-ui-directory-picker-browse");
   else if (request.headers.cookie === auth) response.end(JSON.stringify({

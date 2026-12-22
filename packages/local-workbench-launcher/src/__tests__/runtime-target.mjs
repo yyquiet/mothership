@@ -18,12 +18,20 @@ const events = [];
 const runtime = await createSupervisorRuntime({ path, identity, entry, credentialFile, signal: new AbortController().signal,
   changed() { events.push({ state: runtime.state(), target: runtime.target() }); },
 });
+async function checkNativeReport() {
+  const { origin, cookie } = runtime.target();
+  const report = await fetch(origin + "/node-report", { headers: { cookie } }).then(response => response.json());
+  const linux = process.platform === "linux";
+  assert.deepEqual(report.execArgv, linux ? ["--report-exclude-network"] : []);
+  if (linux) assert.equal(report.excludeNetwork, true);
+}
 try {
   assert.equal(Boolean(runtime.signed), Boolean(update));
   const start = runtime.start();
   assert.equal(runtime.target(), undefined);
   await start;
   assert.equal(runtime.state(), "ready");
+  await checkNativeReport();
   const initial = runtime.target();
   assert.match(initial.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   const deadline = Date.now() + 3000;
@@ -38,6 +46,7 @@ try {
   await restart;
   assert.equal(runtime.state(), "ready");
   assert.notEqual(runtime.target().cookie, cookie);
+  await checkNativeReport();
   if (update) {
     const release = JSON.parse(update);
     const current = (await runtime.command("diagnostic")).body.runtimeUpdate.runningSha256;

@@ -24,6 +24,10 @@ import { reconciliationRepository } from "./repositories/reconciliation";
 import { artifactService } from "./services/artifacts";
 import type { PluginDependencies } from "./services/dependencies";
 
+import { appExportService } from "./services/app-exports";
+import type { AppExportDependencies } from "./services/export-input";
+export type { AppExportService, AppExportJob } from "./services/app-exports";
+export type { AppExportContext, AppExportDependencies, AppExportRuntime, AppExportScope, ExportInput, ExportRequest, StandaloneDescriptor } from "./services/export-input";
 import { defaultArchiveLimits } from "./services/archive";
 export { defaultArchiveLimits, inspectPluginArchive, readDeploymentLimits } from "./services/archive";
 export { PluginInspectionError } from "./services/inspection-types";
@@ -42,6 +46,7 @@ export function createPluginsModule(options: {
   lockReceiptWorkspace?: import("./routes/runtime-catalog").LockReceiptWorkspace;
   currentReportInstance?: (instanceId: string, workspaceId: string) => Promise<boolean>;
   sources?: PluginDependencies;
+  appExports?: AppExportDependencies;
 }) {
   const limits = options.limits ?? defaultArchiveLimits;
   const repo = submissionRepository(options.db);
@@ -61,6 +66,9 @@ export function createPluginsModule(options: {
     receipts = receiptRepository(options.db);
   const artifacts = artifactService(repo, options.objectStore);
   return {
+    appExports: options.appExports ? appExportService({
+      ...options, ...options.appExports, limits, catalog,
+    }) : null,
     reconcile: artifactReconciliation(
       reconciliationRepository(options.db, store.storedDefinitions),
       options.objectStore,
@@ -103,3 +111,4 @@ export function createPluginsModule(options: {
 }
 
 export { pluginErrorCodes } from "./services/submission-types";
+export { exportRoutes } from "./routes/app-exports";

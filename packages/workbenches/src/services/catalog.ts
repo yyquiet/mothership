@@ -73,6 +73,11 @@ export function createCatalog(deps: WorkbenchesDependencies, binding: ReturnType
       return binding.activeBinding(row);
     },
     bindingCurrent: binding.bindingCurrent,
+    /** 仅要求登记仍归当前成员所有，设备离线不改变归属。 */
+    async lockWorkspaceOwner(tx: PostgresJsDatabase, scope: Owner & { workspaceId: string }) {
+      const row = await repository(tx).find(scope.workspaceId, scope, true);
+      return !!row && !row.revokedAt && row.bindingGeneration > 0;
+    },
     lockLocalTarget: binding.lockLocalTarget,
     authorizeRuntime: binding.authorizeRuntime,
     async localHandoff(session: MemberSession, id: string, operationId: string, cancel: boolean) {

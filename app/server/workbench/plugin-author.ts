@@ -7,7 +7,7 @@ export function pluginBinding(identity: PluginWorkspaceIdentity) {
 }
 
 /** Reads only the dedicated managed plugin small unary RPC envelope. Its private transfer token stays in transit. */
-export async function readPluginEnvelope(request: Request) {
+export async function readPluginEnvelope(request: Request, maxBytes = 16 * 1024) {
   if (
     request.method !== "POST" ||
     !request.body ||
@@ -22,7 +22,7 @@ export async function readPluginEnvelope(request: Request) {
       const { done, value } = await reader.read();
       if (done) break;
       length += value.length;
-      if (length > 16 * 1024) {
+      if (length > maxBytes) {
         await reader.cancel();
         return new Response(null, { status: 413 });
       }

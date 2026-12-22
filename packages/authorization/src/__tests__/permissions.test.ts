@@ -89,3 +89,14 @@ test("denials use the shared code and malformed role configuration carries a spe
   expect(() => requirePermission({ permissions: { "member.read": "organization" }, organizationId: "a" },
     "member.read", { organizationId: "b" })).toThrow(expect.objectContaining({ code: "PERMISSION_DENIED" }));
 });
+
+test("standalone export is independent from submission and limited to the configured organization", async () => {
+  const member = { organizationId: "a", permissions: { "plugin.export": "organization" as const } };
+  expect(can(member, "plugin.export", { organizationId: "a" })).toBe(true);
+  expect(can(member, "plugin.export", { organizationId: "b" })).toBe(false);
+  expect(can(member, "plugin.submit")).toBe(false);
+  expect(can({ ...member, permissions: { "plugin.submit": "organization" } }, "plugin.export")).toBe(false);
+  const roles = parseRoles(Bun.YAML.parse(await Bun.file(new URL("../../config/roles.yaml", import.meta.url)).text()));
+  for (const role of roles.filter(r => r.permissions["plugin.submit"]))
+    expect(role.permissions["plugin.export"]).toBe(role.permissions["plugin.submit"]);
+});
