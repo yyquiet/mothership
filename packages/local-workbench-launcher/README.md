@@ -2,6 +2,8 @@
 
 此包独立发布，使用 [package-lock.json](package-lock.json) 和 [Node 发行清单](src/install/node-assets.mjs)。运行环境要求 Node ≥ 24.24.0，引导脚本按清单精确匹配 Node 版本。固定启动器与可更新的运行包分别维护。发行流程见[本地原生工作台接入](../../docs/operations/deployment.md#本地原生工作台接入)。
 
+Linux 本地工作台只在启动 DSH Web 子进程时传入 `--report-exclude-network`，避免首次写入会话时生成 Node.js 诊断报告的反向 DNS 查询阻塞请求。报告仍提供 glibc 版本。启动器不改写 `NODE_OPTIONS`，macOS 和 Windows 的启动参数保持不变。
+
 本地运行包与云端共用 [DSH 构建入口](../dsh-integration/image/build/managed-directory.mjs)。外观和工作台管理拆分后，控制台地址只传给工作台管理插件。导出 Host 随运行包携带独立部署模板。启动时核对本代声明的 Host 和客户端，旧运行包仍由自身的启动代码装配。出现问题回退整个运行包，不单独替换外观或管理插件。
 
 ## 语言与诊断
