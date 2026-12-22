@@ -269,6 +269,72 @@ test("an unanswered preparation expires independently and can be tried again", a
   );
 });
 
+test("a separate local installation supersedes a stale same-name enterprise receipt", () =>
+  fixture(async ({ sources, rows, pack, ledger, profile, workspace }) => {
+    const { bytes, preview } = await pack.freeze("installed/z");
+    const archiveId = await ledger.archive(bytes, preview.sha256);
+    const active = { ...preview, versionId: randomUUID(), archiveId, identity: "old-installation" };
+    const row = {
+      id: randomUUID(),
+      workspaceId: randomUUID(),
+      resourceId: randomUUID(),
+      generation: 1,
+      policy: "allowed",
+      active,
+    };
+    await ledger.save(row);
+    const dir = join(workspace, "z");
+    const manifest = JSON.parse(await readFile(join(dir, "package.json"), "utf8"));
+    manifest.version = rows[0].version = "1.0.1";
+    await writeFile(join(dir, "package.json"), JSON.stringify(manifest));
+    expect((await sources.projects(signal))[0]).toMatchObject({ name: "z", source: "local", unavailable: false });
+    await sources.freeze(["z"], signal, async ({ plugin }) => {
+      expect(plugin).toMatchObject({ name: "z", source: "local", version: "1.0.1" });
+      expect(plugin.resourceId).toBeUndefined();
+    });
+    const alias = join(workspace, "alias.tgz");
+    await symlink(ledger.source(archiveId), alias);
+    rows[0].source = "file:" + alias;
+    expect((await sources.projects(signal))[0]).toMatchObject({ unavailable: true, reason: "managedMismatch" });
+    const local = join(workspace, "z.tgz");
+    await writeFile(local, (await pack.freeze("installed/z")).bytes);
+    rows[0].source = "file:" + local;
+    expect((await sources.projects(signal))[0]).toMatchObject({ name: "z", source: "local", unavailable: false });
+    const stat = await lstat(join(profile, "node_modules", "z"), { bigint: true });
+    active.identity = [stat.dev, stat.ino, stat.birthtimeNs].join("/");
+    await ledger.save(row);
+    expect((await sources.projects(signal))[0]).toMatchObject({
+      name: "z",
+      unavailable: true,
+      reason: "managedMismatch",
+    });
+    await expect(sources.freeze(["z"], signal, async () => {})).rejects.toMatchObject({
+      code: "APP_EXPORT_SOURCE_CHANGED",
+    });
+    rows[0].source = "file:" + ledger.source(archiveId);
+    expect((await sources.projects(signal))[0]).toMatchObject({ name: "z", unavailable: true, source: "enterprise" });
+  }));
+
+test("an unavailable business bundle remains visible without publishing native diagnostics", () =>
+  fixture(async ({ rows, sources, ledger }) => {
+    rows[0].error = "secret-path";
+    rows[1].version = "broken";
+    const projects = await sources.projects(signal);
+    expect(projects).toMatchObject([
+      { name: "z", unavailable: true, reason: "loadFailed" },
+      { name: "a", unavailable: true, reason: "invalidVersion" },
+    ]);
+    expect(JSON.stringify(projects)).not.toContain("secret-path");
+    rows[0].error = undefined;
+    rows[0].source = "file:" + ledger.source(randomUUID());
+    rows[1].source = undefined;
+    expect(await sources.projects(signal)).toMatchObject([
+      { name: "z", unavailable: true, reason: "managedMismatch" },
+      { name: "a", unavailable: true, reason: "missingSource" },
+    ]);
+    await expect(sources.freeze(["z"], signal, async () => {})).rejects.toThrow();
+  }));
+
 test("a broken managed cache recovers only the authorized exact archive and never falls back to personal", () =>
   fixture(async ({ sources, rows, pack, ledger, runtime, profile }) => {
     const { bytes, preview } = await pack.freeze("installed/z");
@@ -305,9 +371,14 @@ test("a broken managed cache recovers only the authorized exact archive and neve
     ).toBeUndefined();
     expect(downloads).toBe(1);
     runtime.exact = async () => {
-      throw Error("denied");
+      throw Object.assign(Error("denied"), { status: 403 });
     };
-    expect((await sources.projects(signal)).map((r) => r.name)).toEqual(["a"]);
+    expect((await sources.projects(signal))[0]).toMatchObject({
+      name: "z",
+      source: "enterprise",
+      unavailable: true,
+      reason: "denied",
+    });
     await expect(sources.freeze(["z"], signal, async () => {})).rejects.toThrow();
     expect(downloads).toBe(1);
   }));

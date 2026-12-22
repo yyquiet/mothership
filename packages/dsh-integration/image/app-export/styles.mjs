@@ -7,6 +7,7 @@ export const exportStyles = `
 .ms-export .me-item { padding-block:12px; border-bottom:1px solid var(--ms-divider,var(--dsw-alias-border-l1)); }
 .ms-export .me-info { min-width:0; flex:1 1 180px; }
 .ms-export .mp-check-row { display:flex; align-items:flex-start; gap:10px; cursor:pointer; }
+.ms-export .me-reason { display:block; margin-top:4px; line-height:1.5; }
 .ms-export .mp-check-row:has(input:disabled) { cursor:default; }
 .ms-export .me-item:last-child { border-bottom:none; }
 .ms-export .me-fields .mp-field,.ms-export .mp-hash { overflow-wrap:anywhere; min-width:0; }

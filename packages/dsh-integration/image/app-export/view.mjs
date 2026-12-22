@@ -15,6 +15,18 @@ const statuses = {
   cancelled: "exportCancelled",
   deleting: "exportExpired",
 };
+const unavailableReasons = {
+  outsideProfile: "exportBlockOutsideProfile",
+  readOnly: "exportBlockReadOnly",
+  invalidName: "exportBlockInvalidName",
+  invalidVersion: "exportBlockInvalidVersion",
+  missingSource: "exportBlockMissingSource",
+  loadFailed: "exportBlockLoadFailed",
+  managedMismatch: "exportBlockManagedMismatch",
+  transition: "exportBlockTransition",
+  denied: "exportBlockDenied",
+  verificationFailed: "exportBlockVerificationFailed",
+};
 const running = (job) => ["building", "uploading", "verifying"].includes(job.status);
 const sourceLabel = (source) =>
   source === "local"
@@ -62,7 +74,7 @@ function Configure({ form, setForm, projects, selected, setSelected, limit, busy
       h("strong", null, msg("exportBundles")),
       h(Button, { link: true, disabled: busy, onClick: refresh }, msg("refresh")),
     ),
-    projects?.some((p) => !p.unavailable)
+    projects?.length
       ? h(
           "div",
           null,
@@ -78,16 +90,25 @@ function Configure({ form, setForm, projects, selected, setSelected, limit, busy
                   "span",
                   null,
                   h("strong", null, row.name),
-                  " · ",
-                  row.version,
+                  row.version && " · " + row.version,
                   h(
                     "span",
                     { className: "mp-meta" },
                     sourceLabel(row.source),
                     " · ",
                     msg(row.enabled ? "enabled" : "disabled"),
-                    row.unavailable && " · " + msg("exportUnavailable"),
+                    row.unavailable && " · " + msg("exportBlocked"),
                   ),
+                  row.unavailable &&
+                    h(
+                      "small",
+                      { className: "me-reason" },
+                      msg(
+                        Object.hasOwn(unavailableReasons, row.reason)
+                          ? unavailableReasons[row.reason]
+                          : "exportUnavailable",
+                      ),
+                    ),
                 ),
               ),
             ),

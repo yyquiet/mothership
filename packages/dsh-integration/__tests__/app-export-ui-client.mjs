@@ -23,6 +23,10 @@ const projects = [
   { name: "@app/contract-assistant", version: "1.0.0", source: "local", enabled: true },
   { name: "@org/" + "workbench-".repeat(12) + "plugin", version: "1.1.0", source: "enterprise", enabled: false },
 ];
+if (query.has("blocked")) {
+  Object.assign(projects[0], { unavailable: true, reason: "loadFailed" });
+  Object.assign(projects[1], { unavailable: true, reason: "denied" });
+}
 const data = { enabled: !query.has("disabled"), limits: { maxBundles: 50, maxBytes: 524288000 }, items: [] };
 const id = crypto.randomUUID();
 if (query.has("quota"))

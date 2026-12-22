@@ -1,5 +1,5 @@
-import { lstat } from "node:fs/promises";
-import { join, normalize, sep } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
 import { inspectPluginArchive, PatchRows, validName, validVersion } from "@mothership/plugins/inspection";
 import { pluginCompatibility } from "../../plugin-compatibility.ts";
 import { bytesOf } from "../plugin-installer.mjs";
@@ -11,78 +11,98 @@ const changed = () => {
 const reserved = new Set(pluginCompatibility.reservedPackages);
 
 export function createSources({ pack, installed, profile, ledger, runtime }) {
-  // Treat even a detached or unconfirmed managed source as managed. Never repack it as a personal plugin.
+  const managedRoot = join(ledger.home, "mothership", "plugins") + sep;
+  async function identity(name) {
+    const stat = await lstat(join(profile, "node_modules", name), { bigint: true });
+    return [stat.dev, stat.ino, stat.birthtimeNs].join("/");
+  }
+
   async function inventory(signal) {
     const [bundles, rows] = await Promise.all([installed(), ledger.list()]);
-    const result = [];
-    let context;
+    // The workspace itself may be reached via an alias (such as /var on macOS).
+    const canonicalRoot = (await realpath(managedRoot)) + sep;
     const client = runtime(signal);
+    let context;
+
+    async function inspect(pkg) {
+      const { name, version, enabled } = pkg;
+      const path = /^(?:file|link):/.test(pkg.source) && resolve(profile, pkg.source.slice(5));
+      const original = path && (await realpath(path).catch(() => null));
+      const managed = path && (path.startsWith(managedRoot) || original?.startsWith(canonicalRoot));
+      const source = managed
+        ? "enterprise"
+        : path
+          ? "local"
+          : !pkg.source
+            ? "unknown"
+            : pkg.update === "git" || /^(?:git|github:|gitlab:|bitbucket:)/.test(pkg.source)
+              ? "git"
+              : "npm";
+      const info = { name, version, enabled, source };
+      const block = (reason) => ({ pkg: { ...info, unavailable: true, reason } });
+      if (pkg.availability !== "profile") return block("outsideProfile");
+      if (pkg.readOnlyReason) return block("readOnly");
+      if (!pkg.source) return block("missingSource");
+      if (!validName(name)) return block("invalidName");
+      if (!validVersion(version)) return block("invalidVersion");
+      if (pkg.error) return block("loadFailed");
+
+      const row = rows.find((r) => [r.active, r.previous, r.target].some((item) => item?.packageName === name));
+      if (row?.target) return block("transition");
+      if (!managed) {
+        // A separate native installation can leave a same-name enterprise receipt behind.
+        // A relabelled managed installation, including an alias of its archive, stays blocked.
+        if (row) {
+          const items = [row.active, row.previous].filter((item) => item?.packageName === name);
+          const current = await identity(name).catch(() => null);
+          if (!current || (path && !original) || items.some((item) => !item.identity || item.identity === current))
+            return block("managedMismatch");
+        }
+        return { pkg: { ...info, unavailable: false } };
+      }
+
+      const item = row?.active;
+      if (
+        !item ||
+        !validId(item.archiveId) ||
+        !validId(item.versionId) ||
+        !validDigest(item.sha256) ||
+        item.packageName !== name ||
+        item.packageVersion !== version ||
+        pkg.source !== "file:" + ledger.source(item.archiveId)
+      )
+        return block("managedMismatch");
+      if (row.policy !== "allowed") return block("denied");
+      try {
+        context ??= await client.context();
+        if (
+          context.workspaceId !== row.workspaceId ||
+          (client.instanceId && client.instanceId !== context.instanceId) ||
+          (await ledger.retired(item.archiveId)) ||
+          (await identity(name)) !== item.identity
+        )
+          return block("managedMismatch");
+        const exact = await client.exact(row.resourceId, item.versionId);
+        if (
+          exact.resourceId !== row.resourceId ||
+          exact.versionId !== item.versionId ||
+          exact.definition?.sha256 !== item.sha256 ||
+          exact.definition.size !== item.size ||
+          (await ledger.get(row.resourceId))?.generation !== row.generation
+        )
+          return block("managedMismatch");
+        return { pkg: { ...info, resourceId: row.resourceId, versionId: item.versionId }, item };
+      } catch (error) {
+        signal.throwIfAborted();
+        return block(error?.status === 403 || error?.code === "version-unavailable" ? "denied" : "verificationFailed");
+      }
+    }
+
+    const result = [];
     for (const pkg of bundles) {
       signal.throwIfAborted();
-      if (
-        !pkg.installed ||
-        pkg.official ||
-        pkg.readOnlyReason ||
-        pkg.availability !== "profile" ||
-        !pkg.source ||
-        !validName(pkg.name) ||
-        reserved.has(pkg.name)
-      )
-        continue;
-      const { name, version, enabled } = pkg;
-      const row = rows.find((r) => [r.active, r.previous, r.target].some((item) => item?.packageName === name));
-      const localPath = pkg.source.startsWith("file:") && normalize(pkg.source.slice(5));
-      const managed = localPath && localPath.startsWith(join(ledger.home, "mothership", "plugins") + sep);
-      if (managed || row) {
-        const item = row?.active;
-        if (
-          !item ||
-          row.target ||
-          row.policy !== "allowed" ||
-          !validId(item.archiveId) ||
-          !validId(item.versionId) ||
-          !validDigest(item.sha256) ||
-          item.packageName !== name ||
-          item.packageVersion !== version ||
-          pkg.source !== "file:" + ledger.source(item.archiveId) ||
-          pkg.error
-        )
-          continue;
-        try {
-          context ??= await client.context();
-          if (
-            context.workspaceId !== row.workspaceId ||
-            (client.instanceId && client.instanceId !== context.instanceId) ||
-            (await ledger.retired(item.archiveId))
-          )
-            continue;
-          const link = await lstat(join(profile, "node_modules", name), { bigint: true });
-          if ([link.dev, link.ino, link.birthtimeNs].join("/") !== item.identity) continue;
-          const exact = await client.exact(row.resourceId, item.versionId);
-          if (
-            exact.resourceId !== row.resourceId ||
-            exact.versionId !== item.versionId ||
-            exact.definition?.sha256 !== item.sha256 ||
-            exact.definition.size !== item.size ||
-            (await ledger.get(row.resourceId))?.generation !== row.generation
-          )
-            continue;
-        } catch {
-          signal.throwIfAborted();
-          continue;
-        }
-        result.push({
-          pkg: { name, version, enabled, source: "enterprise", resourceId: row.resourceId, versionId: item.versionId },
-          item,
-        });
-      } else {
-        const source = /^(?:file|link):/.test(pkg.source)
-          ? "local"
-          : pkg.update === "git" || /^(?:git|github:|gitlab:|bitbucket:)/.test(pkg.source)
-            ? "git"
-            : "npm";
-        result.push({ pkg: { name, version, enabled, source, unavailable: !!pkg.error || !validVersion(version) } });
-      }
+      if (!pkg.installed || pkg.official || reserved.has(pkg.name)) continue;
+      result.push(await inspect(pkg));
     }
     return result;
   }

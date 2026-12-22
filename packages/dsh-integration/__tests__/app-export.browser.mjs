@@ -49,6 +49,20 @@ try {
       "POST",
     ]);
     await checkSize();
+    await browser("open", url + "&blocked");
+    await browser("wait", ".me-reason");
+    assert.deepEqual(await checked(), [false, false]);
+    assert.equal(await evaluate("document.querySelectorAll('input[type=checkbox]:disabled').length"), 2);
+    assert.match(await evaluate("document.body.innerText"), /插件加载失败/);
+    assert.match(await evaluate("document.body.innerText"), /企业版本不可用或未获授权/);
+    await browser("fill", "input[maxlength='120']", "Example");
+    assert.equal(await evaluate("document.querySelector('.mp-primary').disabled"), true);
+    await checkSize();
+    await evaluate("switchLocale()");
+    await browser("wait", "--fn", "document.body.innerText.includes('The plugin failed to load')");
+    assert.match(await evaluate("document.body.innerText"), /access was denied/);
+    assert.equal(await evaluate("calls.filter(c => c === 'projects').length"), 1);
+    await checkSize();
     await browser("open", url + "&retry=failed");
     await browser("wait", "input[type=checkbox]");
     await browser("find", "role", "button", "click", "--name", "重试");
