@@ -1912,6 +1912,48 @@ test.skipIf(!url)("无组织账号、成员和组织管理员直调扩展时按�
   expect((await request(runtime, operations + "search", { headers: { ...headers, Origin: "https://other.test" }, cookie: member, body })).status).toBe(403);
 }, 15000);
 
+test.skipIf(!url)("预算读取失败只影响关联功能的预览，实际执行不放行，拒绝审计故障不改拒绝结果", async () => {
+  await using f = await packageHost();
+  const { db } = f;
+  const { identity, cookie, request } = await enterpriseFixture(db);
+  const page = { key: "home", title: "首页" };
+  expect((await f.upload(pack({ key: "plain", name: "浏览", host: "^2", version: "1.0.0", contributes: { pages: [page] } },
+    undefined, "export function register(){}"))).status).toBe(200);
+  const reader = await f.upload(pack({ key: "reader", name: "阅读", host: "^2", version: "1.0.0",
+    features: { ask: { name: "问答", requires: ["models.chat"] } },
+    capabilities: { models: { chat: { name: "模型", purpose: "问答", type: "chat", stream: false } } },
+    contributes: { pages: [{ ...page, feature: "ask" }], operations: [{ key: "ask", method: "POST", feature: "ask", output: z.strictObject({}) }] },
+  }, "export function activate(){return {handlers:{ask:()=>({})}}}", "export function register(){}"));
+  expect(reader.status).toBe(200);
+  await f.host.close();
+  const secret = crypto.randomUUID();
+  const models = createModelsModule({ db, identity, access: async () => null, gateway: null,
+    management: { secret, directory: identity.directory, extensions: (tx, ids) => modelInstallations(tx ?? db, ids),
+      runtimeReference: () => null, runtimeScope: async () => null } });
+  const host = createConsoleExtensions({ db, identity, secret, origin, objectStore: f.objectStore, models: models.extensions });
+  await using close = { [Symbol.asyncDispose]: () => host.close() };
+  await host.start();
+  const app = createApp(host.plugin);
+  const catalog = async (): Promise<CatalogItem[]> => (await (await request(app, base + "/catalog", { cookie })).json()).data;
+  // 在隔离库中只让本地模型状态读取失败，安装、身份、权限及目录查询仍使用真实数据。
+  await db.execute(sql`alter table ${extensionBudget} rename to unavailable_budgets`);
+  const entries = await catalog();
+  expect(entries.map(item => item.key)).toEqual(["plain", "reader"]);
+  const item = entries[1];
+  expect(item.features?.ask).toEqual({ status: "unconfirmed" });
+  const summary = (await (await request(app, base, { cookie })).json()).data;
+  expect(summary.items.find((row: { id: string }) => row.id === item.id).features.ask.dependencies[0].issues).toEqual(["modelStateUnconfirmed"]);
+  const ask = () => request(app, `/api/v1/extensions/${item.id}/operations/ask`, { cookie, body: {},
+    headers: { "X-Mothership-Generation": item.generation } });
+  expect((await ask()).ok).toBe(false);
+  await db.execute(sql`alter table unavailable_budgets rename to gateway_extension_budgets`);
+  expect((await catalog())[1].features?.ask.status).toBe("blocked");
+  await db.execute(sql`alter table ${extensionEvent} add constraint reject_denial check (action <> 'denied')`);
+  const refused = await ask();
+  expect(refused.status).toBe(503);
+  expect((await refused.json()).error.code).toBe("EXTENSION_FEATURE_BLOCKED");
+});
+
 test.skipIf(!url)("前四个安装预览超时不影响后四个；资源拒绝按执行主体和请求编号记录", async () => {
   await using f = await packageHost();
   const { db } = f;

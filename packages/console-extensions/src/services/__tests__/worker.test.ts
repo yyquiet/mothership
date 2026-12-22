@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { ExtensionWorker } from "../worker/supervisor";
 import { Capabilities, type Access } from "../worker/capabilities";
 import { loadError } from "../../errors";
@@ -214,6 +214,20 @@ test("Worker 捕获可选服务停用错误后正常返回，仍记录宿主拒�
     expect(result).toBe("degraded");
     expect(recorded).toEqual(["EXTENSION_SERVICE_UNAVAILABLE"]);
   } finally { await instance.close(); }
+});
+
+test.serial("嵌套服务拒绝后审计回调异常，仍交付原始宿主错误，日志不带异常正文", async () => {
+  const unavailable = loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
+  const caps = new Capabilities({ ...access(),
+    async denied() { throw Error("private-database-error"); },
+    rpc: { methods: { docs: ["read"] }, async call() { throw unavailable; } },
+  }, signal());
+  const log = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await expect(caps.handle("service", ["docs", "read", {}, undefined])).rejects.toBe(unavailable);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private-database-error");
+  } finally { log.mockRestore(); caps.close(); }
 });
 
 test("注册流后至首次拉取前撤权，不发起上游计费请求", async () => {

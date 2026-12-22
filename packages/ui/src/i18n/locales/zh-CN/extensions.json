@@ -5,6 +5,7 @@
   "featureUnconfirmed": "{{count}} 个功能待确认",
   "unconfirmed": "待确认",
   "spendUnconfirmed": "未能及时查到当月消费额，请稍后刷新状态。",
+  "modelStateUnconfirmed": "暂时无法确认模型授权或预算状态，请稍后刷新。",
   "featureTab": "功能与依赖",
   "basicTab": "基本信息",
   "configTab": "扩展配置",

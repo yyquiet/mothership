@@ -97,7 +97,7 @@ export function Features({ api, item, repair, refresh, disabled, scheduling }: {
   function action(issue: FeatureIssue) {
     if (issue.startsWith("service") || issue === "backgroundDenied") return permissions["extension.manage"] &&
       <ServiceSettings api={api} disabled={disabled} refresh={refresh}/>;
-    if (!repair || issue === "spendUnconfirmed") return;
+    if (!repair || issue === "spendUnconfirmed" || issue === "modelStateUnconfirmed") return;
     const kind = issue === "schedulerOff" ? scheduling && permissions["scheduler.read"] && permissions["scheduler.manage"] && "scheduler" :
       issue.startsWith("budget") ? permissions["budget.read"] &&
         (permissions["budget.update"] || (issue === "budgetEmpty" && permissions["budget.reset"])) && "budget" :

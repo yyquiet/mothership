@@ -179,6 +179,35 @@ test.skipIf(!url)("计划依赖受限、手动预检后撤权均记录为跳过�
   });
 });
 
+test.skipIf(!url)("手动预检期间修改超时，旧确认返回冲突且不派发，重新确认后可执行", async () => {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<boolean>();
+  let executions = 0;
+  await withTasks([{ key: "report", title: "报表", cron: "0 8 * * *", timeoutSeconds: 10,
+    async admit() { entered.resolve(); return release.promise; }, execute() { executions++; },
+  }], async ({ app, overview }) => {
+    const [task] = (await overview()).tasks;
+    const path = `${origin}/api/scheduler/tasks/${task.id}`;
+    const headers = { origin, "content-type": "application/json" };
+    const run = (revision: number) => app.handle(new Request(path + "/run", { method: "POST", headers, body: JSON.stringify({ revision }) }));
+    const pending = run(task.revision);
+    try {
+      await entered.promise;
+      const save = await app.handle(new Request(path, { method: "PUT", headers,
+        body: JSON.stringify({ ...task.overrides, revision: task.revision, timeoutSeconds: 90 }) }));
+      expect(save.status).toBe(200);
+    } finally { release.resolve(true); }
+    const stale = await pending;
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).error.code).toBe("SCHEDULER_TASK_CHANGED");
+    const [updated] = (await overview()).tasks;
+    expect(updated).toMatchObject({ timeoutSeconds: 90, last: null, active: null });
+    expect(executions).toBe(0);
+    expect((await run(updated.revision)).status).toBe(200);
+    await waitForIdle(overview);
+    expect(executions).toBe(1);
+  });
+});
+
 test.skipIf(!url)("慢检查不会让出已分配的位置，下一轮优先派发上轮满载跳过的任务，取消后不进处理器", async () => {
   const pending = Promise.withResolvers<boolean>();
   const started = Promise.withResolvers<AbortSignal>();

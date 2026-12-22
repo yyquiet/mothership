@@ -1,7 +1,7 @@
 import type { FailureParams } from "@mothership/api/contracts";
 import type { ConfigScope, Contracts, FeatureDependency, FeatureState, FeatureStatus, Manifest } from "@mothership/console-sdk";
 
-export type ModelIssue = "modelMissing" | "modelDisabled" | "budgetPaused" | "budgetEmpty" | "gatewayUnavailable" | "spendUnconfirmed";
+export type ModelIssue = "modelMissing" | "modelDisabled" | "budgetPaused" | "budgetEmpty" | "gatewayUnavailable" | "spendUnconfirmed" | "modelStateUnconfirmed";
 export type FeatureIssue = ModelIssue | "serviceMissing" | "serviceDown" | "backgroundDenied" | "schedulerOff" | "storageDown";
 export type FeatureReport = {
   status: FeatureStatus;

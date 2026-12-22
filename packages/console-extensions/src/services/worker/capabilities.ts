@@ -63,8 +63,10 @@ export class Capabilities {
     catch (error) {
       // Worker 可以捕获宿主拒绝后正常返回；审计不能依赖顶层调用的结果。
       if (error instanceof ExtensionError && (error.status === 401 || error.status === 403 ||
-        error.code === "EXTENSION_MODEL_FAILED" || error.code === "EXTENSION_SERVICE_UNAVAILABLE"))
-        await this.access.denied?.(error.code);
+        error.code === "EXTENSION_MODEL_FAILED" || error.code === "EXTENSION_SERVICE_UNAVAILABLE")) {
+        try { await this.access.denied?.(error.code); }
+        catch { console.warn("[extension] Denial callback failed", error.code); }
+      }
       throw error;
     }
   }

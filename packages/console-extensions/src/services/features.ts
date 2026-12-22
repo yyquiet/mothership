@@ -44,6 +44,19 @@ export async function blockingIssues(deps: Dependencies, plan: Plan, available: 
 export function featureProjection(deps: Dependencies, plan: Plan, live: Parameters<typeof serviceAvailability>[1], preview: AbortSignal) {
   const models = new Map<string, Promise<ModelIssue[]>>();
   const available = serviceAvailability(plan, live);
+  // 本地授权读取也可能失败或阻塞。仅展示路径允许降级，执行准入仍须拿到真实结果。
+  async function modelIssues(id: string): Promise<ModelIssue[]> {
+    if (!deps.models) return ["gatewayUnavailable"];
+    if (preview.aborted) return ["modelStateUnconfirmed"];
+    const expired = Promise.withResolvers<ModelIssue[]>();
+    const stop = () => expired.resolve(["modelStateUnconfirmed"]);
+    preview.addEventListener("abort", stop, { once: true });
+    try {
+      return await Promise.race([deps.models.issues(id, preview), expired.promise]);
+    } catch {
+      return ["modelStateUnconfirmed"];
+    } finally { preview.removeEventListener("abort", stop); }
+  }
   return async (item: Instance, key: string, management = false): Promise<FeatureReport> => {
     const { id, manifest } = item;
     const tasks = manifest.schedules?.filter(task => task.feature === key) ?? [];
@@ -59,8 +72,7 @@ export function featureProjection(deps: Dependencies, plan: Plan, live: Paramete
       if (dep.key.startsWith("models.")) {
         let query = models.get(id);
         if (!query) {
-          // 每个安装首次查询时才开始计时。总期限耗尽后仍读本地授权，不能推断网关故障。
-          query = deps.models ? deps.models.issues(id, AbortSignal.any([preview, AbortSignal.timeout(1200)])) : Promise.resolve(["gatewayUnavailable"]);
+          query = modelIssues(id);
           models.set(id, query);
         }
         row.issues = await query;
@@ -78,7 +90,7 @@ export function featureProjection(deps: Dependencies, plan: Plan, live: Paramete
       } else if (dep.key.startsWith("storage.") && !deps.objectStore) row.issues.push("storageDown");
       report.dependencies.push(row);
       if (!row.issues.length || report.status === "blocked") continue;
-      if (row.issues.every(issue => issue === "spendUnconfirmed")) {
+      if (row.issues.every(issue => issue === "spendUnconfirmed" || issue === "modelStateUnconfirmed")) {
         if (report.status === "available") report.status = "unconfirmed";
       } else report.status = dep.optional || partial ? "degraded" : "blocked";
     }

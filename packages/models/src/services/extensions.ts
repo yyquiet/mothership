@@ -18,16 +18,29 @@ type Chat = { modelId: string; messages: { role: string; content: string }[] };
 /** 调用前和交付前均按安装代次、当前生效模型与扩展专属授权判定。 */
 type Issue = "modelMissing" | "modelDisabled" | "budgetPaused" | "budgetEmpty" | "gatewayUnavailable" | "spendUnconfirmed";
 export function createExtensionModels(repository: Repository, client: LiteLlmClient, directory: GatewayManagement["extensions"], configured = true) {
-  // 只有目录和管理页传入预览期限。缓存消费额而非授权结论，失败不缓存，改预算后旧修订立即失效。
-  const previews = new Map<string, { revision: number; spend: number }>();
-  async function previewSpend(id: string, revision: number, signal: AbortSignal) {
+  // 同一个网关的目录和管理页共享在途查询。仅缓存消费额，不共享授权判断或实际扣费请求。
+  const previews = new Map<string, { revision: number; period: string; spend: Promise<number | undefined> }>();
+  let activePreviews = 0;
+  function previewSpend(id: string, revision: number, period: string) {
     const cached = previews.get(id);
-    if (cached?.revision === revision) return cached.spend;
-    signal.throwIfAborted();
-    const spend = await client.userSpend(extensionPrefix + id, signal);
-    const entry = { revision, spend };
+    if (cached?.revision === revision && cached.period === period) return cached.spend;
+    // 旧快照不能挤掉新修订；满载时不排队，已在途的相同查询仍可加入。
+    if (activePreviews >= 4 || (cached && (cached.revision > revision || cached.period > period))) return;
+    activePreviews++;
+    const deadline = AbortSignal.timeout(1200);
+    const forget = () => { if (previews.get(id) === entry) previews.delete(id); };
+    // 共享查询独立计时，某个页面的剩余等待时间不能截断其他页面的查询。
+    const spend = Promise.resolve().then(() => client.userSpend(extensionPrefix + id, deadline)).then(value => {
+      if (deadline.aborted) { forget(); return undefined; }
+      setTimeout(forget, 5000).unref();
+      return value;
+    }, error => {
+      forget();
+      if (!deadline.aborted) throw error;
+      return undefined;
+    }).finally(() => { activePreviews--; });
+    const entry = { revision, period, spend };
     previews.set(id, entry);
-    setTimeout(() => { if (previews.get(id) === entry) previews.delete(id); }, 5000).unref();
     return spend;
   }
   async function issues(id: string, preview?: AbortSignal): Promise<Issue[]> {
@@ -41,8 +54,10 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
     else if (preview && !result.length && budget.periodStart.toISOString() === budgetPeriod().start) {
       // 跨月首调由 allowance 重置基线；这里只读取当月消费，不同步账户或申请 Key。
       try {
-        const spend = await previewSpend(id, budget.revision, preview);
-        if (spend + 1e-8 < Number(budget.spendBaseline)) result.push("gatewayUnavailable");
+        preview.throwIfAborted();
+        const spend = await previewSpend(id, budget.revision, budget.periodStart.toISOString());
+        if (spend === undefined || preview.aborted) result.push("spendUnconfirmed");
+        else if (spend + 1e-8 < Number(budget.spendBaseline)) result.push("gatewayUnavailable");
         else if (spend - Number(budget.spendBaseline) >= Number(budget.budget)) result.push("budgetEmpty");
       } catch { result.push(preview.aborted ? "spendUnconfirmed" : "gatewayUnavailable"); }
     }

@@ -4,13 +4,71 @@ import { GatewayUpstreamError } from "../../adapters/gateway";
 import { createGatewayRoutes } from "../../routes/gateway";
 import { publicTestResult, rejectedProbe } from "../../test-results";
 import { createGatewayCatalog, validateModelConfig } from "../catalog";
-import { reportWindow, modelSecrets } from "../gateway-utils";
+import { budgetPeriod, reportWindow, modelSecrets } from "../gateway-utils";
+import { createExtensionModels } from "../extensions";
 import { createGatewayQuotas } from "../quotas";
 import { createGatewayUsage } from "../usage";
 import type { ModelTestResult } from "../../../contracts";
 import { modelMessages } from "../../errors";
 
 const actor = { userId: "user", email: "test@example.test", platformAdmin: false, permissions: { "usage.read": "all" as const } };
+
+test("跨请求共享消费查询，满载不排队，取消一个页面不影响其他页面，失败后可重试", async () => {
+  const release = Promise.withResolvers<number>(), full = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  let enabled = true;
+  const repo = { async extensionState() {
+    return { models: [{ enabled, active: true }], budget: { periodStart: new Date(budgetPeriod().start), revision: 1, budget: "10", spendBaseline: "0" } };
+  } };
+  const client = { async userSpend(id: string, signal: AbortSignal) {
+    calls.push(id);
+    if (calls.length === 4) full.resolve();
+    if (calls.length > 4) return 11;
+    const value = await release.promise;
+    signal.throwIfAborted();
+    if (id.endsWith(":b")) throw Error("gateway failed");
+    return value;
+  } };
+  const models = createExtensionModels(repo as never, client as never, undefined);
+  const controller = new AbortController();
+  const preview = (id: string, signal = AbortSignal.timeout(3000)) => models.issues(id, signal);
+  const first = preview("a", controller.signal);
+  const others = [preview("a"), preview("b"), preview("c"), preview("d")];
+  await full.promise;
+  try {
+    controller.abort();
+    expect(await preview("e")).toEqual(["spendUnconfirmed"]);
+    enabled = false;
+    expect(await preview("a")).toEqual(["modelDisabled"]);
+    expect(await models.issues("a")).toEqual(["modelDisabled"]);
+    enabled = true;
+  } finally { release.resolve(0); }
+  expect(await first).toEqual(["spendUnconfirmed"]);
+  expect(await Promise.all(others)).toEqual([[], ["gatewayUnavailable"], [], []]);
+  expect(calls).toHaveLength(4);
+  expect(await preview("a")).toEqual([]);
+  expect(await preview("b")).toEqual(["budgetEmpty"]);
+  expect(await preview("e")).toEqual(["budgetEmpty"]);
+  expect(calls).toHaveLength(6);
+});
+
+test("预算修订切换不复用在途消费，旧查询晚返回不能覆盖新修订", async () => {
+  let revision = 1, calls = 0;
+  const started = Promise.withResolvers<void>(), previous = Promise.withResolvers<number>();
+  const repo = { async extensionState() {
+    return { models: [{ enabled: true, active: true }], budget: { periodStart: new Date(budgetPeriod().start), revision, budget: "10", spendBaseline: "0" } };
+  } };
+  const client = { async userSpend() { started.resolve(); return ++calls === 1 ? previous.promise : 1; } };
+  const models = createExtensionModels(repo as never, client as never, undefined);
+  const preview = () => models.issues("a", AbortSignal.timeout(3000));
+  const old = preview();
+  await started.promise;
+  revision++;
+  try { expect(await preview()).toEqual([]); } finally { previous.resolve(12); }
+  expect(await old).toEqual(["budgetEmpty"]);
+  expect(await preview()).toEqual([]);
+  expect(calls).toBe(2);
+});
 
 test("management authentication, platform permissions and LiteLLM authentication have distinct HTTP outcomes", async () => {
   let calls = 0;

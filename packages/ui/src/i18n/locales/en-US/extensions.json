@@ -5,6 +5,7 @@
   "featureUnconfirmed": "Unconfirmed: {{count}}",
   "unconfirmed": "Unconfirmed",
   "spendUnconfirmed": "Monthly spending could not be checked in time. Refresh the status shortly.",
+  "modelStateUnconfirmed": "Model access or budget status could not be confirmed. Refresh the status shortly.",
   "featureTab": "Features & dependencies",
   "basicTab": "Overview",
   "configTab": "Configuration",
