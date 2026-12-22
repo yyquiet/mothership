@@ -177,7 +177,11 @@ export function submissionRepository(db: PostgresJsDatabase) {
     async freeze(
       row: Artifact,
       inspected: PluginArchiveInspection,
-      authorize: (owner: Awaited<ReturnType<typeof maintainer>>, tx: PostgresJsDatabase) => Promise<void>,
+      validate: (
+        owner: Awaited<ReturnType<typeof maintainer>>,
+        definition: PluginSubmission["definition"],
+        tx: PostgresJsDatabase,
+      ) => Promise<void>,
       verify: VerifyCommit,
     ) {
       return db.transaction(async (tx) => {
@@ -210,7 +214,7 @@ export function submissionRepository(db: PostgresJsDatabase) {
           .returning();
         if (!created) return;
         // The pending-name index serializes this insert with an earlier review of the same package.
-        await authorize(await maintainer(row.targetResourceId, row.expectedPackageName, tx), tx);
+        await validate(await maintainer(row.targetResourceId, row.expectedPackageName, tx), definition, tx);
         const [ready] = await tx
           .update(pluginArtifact)
           .set({

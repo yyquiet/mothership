@@ -12,6 +12,7 @@ import type {
 import type { Artifact, SubmissionRepository } from "../repositories/submissions";
 import { defaultArchiveLimits, inspectPluginArchive } from "./archive";
 import { PluginInspectionError, type PluginCompatibility } from "./inspection-types";
+import { checkNewVersion, type publicationStore } from "./publication-store";
 import { observeStream } from "./upload-stream";
 import { validName, validVersion } from "./package-index";
 import {
@@ -82,7 +83,7 @@ export function uploadService(
   compatibility: PluginCompatibility,
   verifyUploadProof: VerifyUploadProof,
   activeAdmin: ActivePluginAdmin,
-  currentVersion: (resourceId: string) => Promise<string | null>,
+  publicationSnapshot: ReturnType<typeof publicationStore>["publicationSnapshot"],
   limits: import("./inspection-types").ArchiveLimits = defaultArchiveLimits,
 ) {
   const requireStore = () => {
@@ -198,10 +199,17 @@ export function uploadService(
       const submission = await repo.freeze(
         row,
         inspection,
-        (owner, tx) =>
-          checkMaintainer(owner, row.targetResourceId, row.expectedPackageName, row.uploaderId, () =>
+        async (owner, definition, tx) => {
+          await checkMaintainer(owner, row.targetResourceId, row.expectedPackageName, row.uploaderId, () =>
             activeAdmin(tx, row.uploaderId),
-          ),
+          );
+          if (!row.targetResourceId) return;
+          // The package lock and pending-name insert may both have waited for a newer release.
+          const current = await publicationSnapshot(row.targetResourceId, tx);
+          if (!current || current.definition.packageName !== definition.packageName)
+            throw new SubmissionError(409, "resource-unavailable");
+          checkNewVersion(definition, [current]);
+        },
         (connection) => verify(row, connection),
       );
       if (!submission) throw new SubmissionError(409, "submission-conflict");
@@ -226,7 +234,7 @@ export function uploadService(
       );
       await authorize();
       // All releases advance SemVer and withdrawal never rewinds the current version.
-      const highest = owner ? await currentVersion(owner.resourceId) : null;
+      const highest = owner ? (await publicationSnapshot(owner.resourceId))?.definition.packageVersion ?? null : null;
       await requireBrowser(ctx);
       await authorize();
       return { resourceId: owner?.resourceId ?? null, highest };

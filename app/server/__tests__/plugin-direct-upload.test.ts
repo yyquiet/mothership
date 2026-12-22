@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
 import { pluginCompatibility } from "@mothership/dsh-integration/plugin-compatibility";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import { createPluginsModule, defaultArchiveLimits } from "@mothership/plugins";
@@ -231,6 +232,99 @@ dbTest("a pending workbench submission blocks a direct release even when submitt
   expect(await reply(await update.send())).toMatchObject({ resourceId: first.resourceId, number: 2 });
   expect(await state.ownersByName(packageName)).toMatchObject([{ resourceId: first.resourceId, userId: member.userId }]);
 });
+
+async function prepareMemberUpload(
+  db: Parameters<typeof fixture>[0],
+  { accounts, member }: Awaited<ReturnType<typeof fixture>>,
+  candidate: Awaited<ReturnType<typeof fixtureBundle>>,
+  resourceId: string,
+) {
+  const proof = crypto.randomUUID();
+  const options = {
+    identity: accounts.identity, compatibility: pluginCompatibility, objectStore: memoryStore(),
+    verifyUploadProof: async (binding: { proofId: string }) => binding.proofId === proof,
+    resolveRuntime: async () => null,
+  };
+  const mod = createPluginsModule({ ...options, db });
+  const app = createApp(mod.plugin);
+  const context = { identity: member, verify: async () => true, issueProof: () => proof };
+  const intent = await mod.browser(new Request("http://localhost/api/v1/workbench/plugins/upload-intents", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...candidate.input, resourceId }),
+  }), context);
+  expect(intent.status).toBe(201);
+  const { id, token } = await intent.json();
+  const send = () => app.handle(new Request("http://localhost/api/v1/runtime/plugins/uploads/" + id, {
+    method: "PUT", headers: { authorization: "PluginUpload " + token }, body: Buffer.from(candidate.bytes),
+  }));
+  return { id, send, options };
+}
+
+dbTest("workbench freeze rejects updates without a publication snapshot", async () => {
+  await using isolated = await temporaryDatabase(url!, admin!);
+  const { db } = isolated;
+  const f = await fixture(db);
+  const candidate = await fixtureBundle();
+  const resourceId = crypto.randomUUID();
+  await pluginTestState(db).claimName(resourceId, candidate.input.packageName, f.member.userId);
+  const { id, send } = await prepareMemberUpload(db, f, candidate, resourceId);
+  expect((await reply(await send(), 409)).code).toBe("RESOURCE_UNAVAILABLE");
+  expect(await pluginTestState(db).forArtifact(id)).toHaveLength(0);
+});
+
+dbTest("workbench freeze keeps a withdrawn release as the minimum version to exceed", async () => {
+  await using isolated = await temporaryDatabase(url!, admin!);
+  const { db } = isolated;
+  const f = await fixture(db);
+  const candidate = await fixtureBundle();
+  const first = await seedReviewCandidate(db, f.member, { packageName: candidate.input.packageName });
+  const { id, resourceId } = await reply(await f.consoleRequest("/submissions/" + first.id + "/approve", first.input, "POST"));
+  const { revision } = await reply(await f.consoleRequest("/" + resourceId));
+  await reply(await f.consoleRequest("/" + resourceId + "/versions/" + id, { revision }, "DELETE"));
+  const attempt = await prepareMemberUpload(db, f, candidate, resourceId);
+  expect((await reply(await attempt.send(), 409)).code).toBe("VERSION_NOT_NEW");
+  expect(await pluginTestState(db).forArtifact(attempt.id)).toHaveLength(0);
+});
+
+for (const release of ["direct publication", "approval"]) {
+  dbTest(`workbench freeze rechecks the version after a concurrent ${release} commits`, async () => {
+    await using isolated = await temporaryDatabase(url!, admin!);
+    const { db } = isolated;
+    const f = await fixture(db);
+    const { accounts, member, consoleRequest, preview } = f;
+    const candidate = await fixtureBundle("Member update", release === "approval" ? "1.9.0" : "2.0.0+other");
+    const { packageName } = candidate.input;
+    const first = await seedReviewCandidate(db, member, { packageName });
+    const { resourceId } = await reply(await consoleRequest("/submissions/" + first.id + "/approve", first.input, "POST"));
+    const { id, send, options } = await prepareMemberUpload(db, f, candidate, resourceId);
+    const { upload } = await db.transaction(async tx => {
+      // Hold the real release open until the freeze waits on its name lock or pending submission.
+      const publisher = createApp(createPluginsModule({ ...options, db: tx }).plugin);
+      const publish = (path: string, body: unknown) =>
+        accounts.request(publisher, "/api/plugins/" + path, { cookie: accounts.cookie, body });
+      let published: Response;
+      if (release === "approval") {
+        const pending = await seedReviewCandidate(db, member, { packageName, resourceId, version: "2.0.0" });
+        const { revision } = await reply(await consoleRequest("/" + resourceId));
+        published = await publish("submissions/" + pending.id + "/approve", { ...pending.input, resourceRevision: revision });
+      } else {
+        const next = await preview("2.0.0");
+        published = await publish("uploads/" + next.data.id + "/publish", next.body);
+      }
+      expect(await reply(published)).toMatchObject({ resourceId, number: 2 });
+      const upload = send();
+      const until = Date.now() + 3000;
+      while (Date.now() < until) {
+        const [lock] = await tx.execute(sql`select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`);
+        if (lock) return { upload };
+        await Bun.sleep(10);
+      }
+      throw Error("Freeze did not wait for the concurrent release");
+    });
+    expect((await reply(await upload, 409)).code).toBe("VERSION_NOT_NEW");
+    expect(await pluginTestState(db).forArtifact(id)).toHaveLength(0);
+    expect(await pluginTestState(db).artifacts(id)).toMatchObject([{ status: "invalid" }]);
+  }, 10_000);
+}
 
 dbTest("expired console previews close immediately and cleanup retains published bytes", async () => {
   await using isolated = await temporaryDatabase(url!, admin!);

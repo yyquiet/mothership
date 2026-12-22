@@ -59,7 +59,7 @@ export function createPluginsModule(options: {
     options.compatibility,
     async (proof, tx) => await options.verifyUploadProof(proof, tx) && await maySubmit(proof, tx),
     (tx, userId) => options.identity.activePlatformPermission(tx, userId, "plugin.write"),
-    async id => (await store.publicationSnapshot(id))?.definition.packageVersion ?? null,
+    store.publicationSnapshot,
     limits,
   );
   const catalog = catalogService(store, repo, options.sources),

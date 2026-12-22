@@ -326,7 +326,8 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           const metadata = await (await intent(malformed.input)).json();
           expect((await send(metadata.id, metadata.token, malformed.bytes)).status).toBe(422);
           // Drive the B2/B3 handoff through both HTTP endpoints with the bytes inspected in RustFS.
-          const fresh = await (await intent({ idempotencyKey: uuid() })).json();
+          const freshKey = uuid();
+          const fresh = await (await intent({ idempotencyKey: freshKey })).json();
           const submitted = (await (await send(fresh.id, fresh.token)).json()).data;
           const decision = await accounts.request(mod.plugin, "/api/plugins/submissions/" + submitted.id + "/approve", {
             cookie: accounts.cookie, body: { submissionId: submitted.id, submissionRevision: submitted.revision,
@@ -336,24 +337,31 @@ test.skipIf(!url || process.env.MOTHERSHIP_TEST_RUSTFS_BOOTSTRAP !== "1")(
           const version = await decision.json();
           expect(version.definition).toEqual(submitted.definition);
           const resourceId = version.resourceId;
+          expect(await (await intent({ idempotencyKey: freshKey })).json()).toMatchObject({
+            id: fresh.id, status: "ready", submissionId: submitted.id, token: null,
+          });
+          expect((await (await send(fresh.id, fresh.token)).json()).data).toMatchObject({
+            id: submitted.id, status: "published",
+          });
           expect((await browser("upload-intents", "POST", { ...input, idempotencyKey: uuid(), resourceId }, other)).status).toBe(403);
           expect((await intent({ idempotencyKey: uuid() })).status).toBe(409);
-          const next = await (await intent({ idempotencyKey: uuid(), resourceId })).json();
+          const update = await fixtureBundle("New candidate", "1.1.0");
+          const next = await (await intent({ ...update.input, resourceId })).json();
           // Simulate a statement failure between insertion of the pending version and marking the bytes ready.
           const restoreWrite = await pluginTestState(db).failArtifactReady();
-          expect((await send(next.id, next.token)).status).toBe(503);
+          expect((await send(next.id, next.token, update.bytes)).status).toBe(503);
           expect(await pluginTestState(db).forArtifact(next.id)).toHaveLength(0);
           const count = puts;
           await restoreWrite();
-          const recovered = (await (await send(next.id, next.token)).json()).data;
+          const recovered = (await (await send(next.id, next.token, update.bytes)).json()).data;
           expect(recovered).toMatchObject({ resourceId, status: "pending" });
           expect(puts).toBe(count);
           const rejection = await accounts.request(mod.plugin, "/api/plugins/submissions/" + recovered.id + "/reject", {
             cookie: accounts.cookie, body: { submissionRevision: recovered.revision, operationId: uuid(), reason: "revise notes" },
           });
           expect(rejection.status).toBe(200);
-          const revision = await (await intent({ idempotencyKey: uuid(), resourceId, notes: "Revised notes" })).json();
-          expect((await (await send(revision.id, revision.token)).json()).data).toMatchObject({
+          const revision = await (await intent({ ...update.input, idempotencyKey: uuid(), resourceId, notes: "Revised notes" })).json();
+          expect((await (await send(revision.id, revision.token, update.bytes)).json()).data).toMatchObject({
             status: "pending",
             notes: "Revised notes",
           });
