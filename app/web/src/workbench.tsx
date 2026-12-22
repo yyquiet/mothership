@@ -9,7 +9,6 @@ import { expired, workspaceFailure, workspaceStatus, type Workspace } from "@mot
 import { ApiError, request as defaultRequest, type RequestApi } from "./api";
 import type { WorkbenchReconnect } from "@mothership/dsh-integration/contracts";
 import { useWorkbenchCatalog } from "./local-workbench-api";
-import { RecentExports } from "./recent-exports";
 import { LocalWorkbenchList } from "./local-workbenches";
 import { localizedHandoff, openWorkbenchTab, WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
 import type { SetupIntent } from "./local-workbench-setup";
@@ -227,8 +226,6 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     ? { tone: "error", label: t("common.startupFailed"), detail: "" }
     : update.starting || update.restarting ? { tone: "info", label: update.restarting ? t("common.restarting") : t("console.preparing"), detail: "" }
       : cloudCardStatus(item, workspace.isPending, !assignmentAbsent && !!(denied || workspace.error));
-  const recent = item && canOpen && item.operation !== "delete" &&
-    <RecentExports key={item.id} api={api} organizationId={organizationId} workspaceId={item.id} source="cloud"/>;
   return <div className="workbench-stack">
     {localEnabled && <PageHeader title={t("console.myWorkspace")} extra={<Button type="primary"
       onClick={() => setSetup({ kind: "create" })}>{t("console.connectLocalDsh")}</Button>}/>}
@@ -236,9 +233,9 @@ export function Workbench({ organizationId, enterAfterStart = false, api = defau
     <div className="workbench-grid">
       {canRead && (localEnabled ? <WorkbenchCard source="cloud" name={t("common.cloudWorkspace")}
         status={cloudStatus}
-        actions={<>{content()}{recent}</>}>{feedback}</WorkbenchCard>
-        : <Card title={t("console.myWorkspace")} className="workbench"><Space orientation="vertical">{feedback}{content()}{recent}</Space></Card>)}
-      {canManageLocal && !membershipRequired && (localEnabled || catalog.error || localReconnect) && <LocalWorkbenchList organizationId={organizationId} base={localBase} api={api} catalog={catalog}
+        actions={content()}>{feedback}</WorkbenchCard>
+        : <Card title={t("console.myWorkspace")} className="workbench"><Space orientation="vertical">{feedback}{content()}</Space></Card>)}
+      {canManageLocal && !membershipRequired && (localEnabled || catalog.error || localReconnect) && <LocalWorkbenchList base={localBase} api={api} catalog={catalog}
         intent={setup} setIntent={setSetup} reconnect={localReconnect}/>}
     </div>
     <WorkbenchModelQuota api={api} extra={<Link to="/model-usage">{t("console.viewMyUsage")}</Link>}/>

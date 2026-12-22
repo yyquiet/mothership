@@ -1,5 +1,4 @@
 import { currentLanguage, translate, useIssue, useT } from "@mothership/ui/i18n";
-import { RecentExports } from "./recent-exports";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Collapse, Descriptions, Modal, Space, Tooltip, Typography } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -92,8 +91,8 @@ function LocalWorkbenchRunGuide({ item }: { item: LocalWorkbench }) {
 }
 
 /** Device actions and their in-flight requests are owned by the selected local row. */
-function LocalCard({ item, organizationId, base, api, onSetup, reconnect, refresh }: {
-  item: LocalWorkbench; organizationId: string; base: string; api: RequestApi; onSetup: (intent: SetupIntent) => void;
+function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
+  item: LocalWorkbench; base: string; api: RequestApi; onSetup: (intent: SetupIntent) => void;
   reconnect?: WorkbenchReconnect; refresh: () => Promise<unknown>;
 }) {
   const t = useT();
@@ -269,7 +268,6 @@ function LocalCard({ item, organizationId, base, api, onSetup, reconnect, refres
         {item.pairing?.status === "expired" ? t("console.refreshCommand") : t("console.viewConnectionCommand")}</Button>}
       {allowed.has("resume") && <Button disabled={pending} onClick={() => onSetup({ kind: "resume", item })}>{t("console.restoreOnOriginalDevice")}</Button>}
       {canRestart && <Button disabled={pending || busy} onClick={() => setConfirm("restart")}>{t("console.restartDsh")}</Button>}
-      {item.bindingGeneration > 0 && <RecentExports api={api} organizationId={organizationId} workspaceId={item.id} source="local"/>}
       <Button type="link" disabled={pending} aria-label={t("console.manage", { name: item.name })} onClick={() => {
         setIssue(undefined);
         setCancelled(false);
@@ -324,8 +322,8 @@ function LocalCard({ item, organizationId, base, api, onSetup, reconnect, refres
 }
 
 /** Keeps setup secrets in the mounted drawer and displays independent status for each local device. */
-export function LocalWorkbenchList({ api, organizationId, base, catalog, intent, setIntent, reconnect }: {
-  api: RequestApi; organizationId: string; base: string; catalog: ReturnType<typeof useWorkbenchCatalog>;
+export function LocalWorkbenchList({ api, base, catalog, intent, setIntent, reconnect }: {
+  api: RequestApi; base: string; catalog: ReturnType<typeof useWorkbenchCatalog>;
   intent: SetupIntent | undefined; setIntent: (intent: SetupIntent | undefined) => void;
   reconnect?: WorkbenchReconnect;
 }) {
@@ -349,7 +347,7 @@ export function LocalWorkbenchList({ api, organizationId, base, catalog, intent,
       <Button size="small" aria-label={t("console.reloadLocalWorkspaces")} onClick={() => void refresh()}>{t("common.retry")}</Button> : undefined}/>}
     {reconnect && !unauthorized && !catalog.isPending && !items.some(item => item.id === reconnect.workspaceId) &&
       <Alert type="error" title={t("console.workspaceNoLongerAccessibleReturnTo")}/>}
-    {items.map(item => <LocalCard organizationId={organizationId} key={item.id + ":" + item.bindingGeneration} item={item} api={api} base={base} onSetup={setIntent}
+    {items.map(item => <LocalCard key={item.id + ":" + item.bindingGeneration} item={item} api={api} base={base} onSetup={setIntent}
       reconnect={item.id === reconnect?.workspaceId ? reconnect : undefined} refresh={refresh}/>)}
     {intent && !unauthorized && <LocalWorkbenchSetup key={intent.kind + (intent.kind === "create" ? "" : intent.item.id)}
       intent={intent} items={items} api={api} base={base} onSave={saveItem} onClose={() => setIntent(undefined)}/>}

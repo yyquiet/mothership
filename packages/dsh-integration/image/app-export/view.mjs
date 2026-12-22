@@ -1,7 +1,7 @@
 import { createElement as h, useState, useEffect, useRef, useSyncExternalStore } from "react";
-import valid from "semver/functions/valid";
+import { Configure, Review, digest, icon } from "./contents.mjs";
 import { msg, displayLocale, subscribeLocale } from "../locale.mjs";
-import { Button, Empty, Notice, pluginDate } from "../plugins/view.mjs";
+import { Button, Dialog, Empty, Notice, pluginDate } from "../plugins/view.mjs";
 import { formatPluginSize } from "../plugins/format.mjs";
 import { ExportFailure } from "./feedback.mjs";
 import { exportStyles } from "./styles.mjs";
@@ -15,220 +15,34 @@ const statuses = {
   cancelled: "exportCancelled",
   deleting: "exportExpired",
 };
-const unavailableReasons = {
-  outsideProfile: "exportBlockOutsideProfile",
-  readOnly: "exportBlockReadOnly",
-  invalidName: "exportBlockInvalidName",
-  invalidVersion: "exportBlockInvalidVersion",
-  missingSource: "exportBlockMissingSource",
-  loadFailed: "exportBlockLoadFailed",
-  managedMismatch: "exportBlockManagedMismatch",
-  transition: "exportBlockTransition",
-  denied: "exportBlockDenied",
-  verificationFailed: "exportBlockVerificationFailed",
-};
 const running = (job) => ["building", "uploading", "verifying"].includes(job.status);
-const sourceLabel = (source) =>
-  source === "local"
-    ? msg("exportLocal")
-    : source === "enterprise"
-      ? msg("exportEnterprise")
-      : source === "npm"
-        ? "npm"
-        : source === "git"
-          ? "Git"
-          : msg("statusUnknown");
-const checkbox = (checked, onChange, disabled, children) =>
-  h(
-    "label",
-    { className: "mp-check-row" },
-    h("input", { type: "checkbox", checked, onChange: (event) => onChange(event.target.checked), disabled }),
-    children,
-  );
-
-function Configure({ form, setForm, projects, selected, setSelected, limit, busy, checking, preview, refresh }) {
-  const field = (key, label, maxLength) =>
-    h(
-      "label",
-      { className: "mp-field" },
-      msg(label),
-      h(key === "description" ? "textarea" : "input", {
-        value: form[key],
-        disabled: busy,
-        maxLength,
-        required: key !== "description",
-        onChange: (event) => setForm({ ...form, [key]: event.target.value }),
-      }),
-    );
-  const invalid = !/^\d/.test(form.version) || !valid(form.version) || form.version !== form.version.trim();
-  return h(
-    "div",
-    { className: "me-panel" },
-    h("h3", null, msg("exportConfigure")),
-    h("div", { className: "me-fields" }, field("name", "exportName", 120), field("version", "exportVersion", 256)),
-    h("small", null, msg(invalid ? "exportValidation" : "exportNameHint")),
-    field("description", "exportDescription", 2000),
-    h(
-      "div",
-      { className: "me-line" },
-      h("strong", null, msg("exportBundles")),
-      h(Button, { link: true, disabled: busy, onClick: refresh }, msg("refresh")),
-    ),
-    projects?.length
-      ? h(
-          "div",
-          null,
-          projects.map((row) =>
-            h(
-              "div",
-              { key: row.name, className: "me-item" },
-              checkbox(
-                selected.includes(row.name),
-                (checked) => setSelected(checked ? [...selected, row.name] : selected.filter((n) => n !== row.name)),
-                busy || row.unavailable,
-                h(
-                  "span",
-                  null,
-                  h("strong", null, row.name),
-                  row.version && " · " + row.version,
-                  h(
-                    "span",
-                    { className: "mp-meta" },
-                    sourceLabel(row.source),
-                    " · ",
-                    msg(row.enabled ? "enabled" : "disabled"),
-                    row.unavailable && " · " + msg("exportBlocked"),
-                  ),
-                  row.unavailable &&
-                    h(
-                      "small",
-                      { className: "me-reason" },
-                      msg(
-                        Object.hasOwn(unavailableReasons, row.reason)
-                          ? unavailableReasons[row.reason]
-                          : "exportUnavailable",
-                      ),
-                    ),
-                ),
-              ),
-            ),
-          ),
-        )
-      : h(Empty, { title: msg(projects ? "exportNoBundles" : "loading") }),
-    h(
-      "div",
-      { className: "me-line" },
-      h("span", null, msg("exportCount", { count: selected.length, limit })),
-      h(
-        Button,
-        {
-          primary: true,
-          onClick: preview,
-          disabled: busy || invalid || !form.name.trim() || !selected.length || selected.length > limit,
-        },
-        msg(checking ? "checking" : "exportPreview"),
-      ),
-    ),
-  );
-}
-
-function Review({ snapshot, busy, back, generate }) {
-  const { input, notes, brand, fallback, estimatedSize } = snapshot;
-  const [confirmed, setConfirmed] = useState(false);
-  const enterprise = input.plugins.some((p) => p.source === "enterprise");
-  return h(
-    "div",
-    { className: "me-panel" },
-    h("h3", null, msg("exportReview")),
-    h(
-      "div",
-      null,
-      h("strong", null, input.name),
-      " · ",
-      input.version,
-      input.description && h("p", null, input.description),
-    ),
-    h(
-      "div",
-      null,
-      msg("exportRuntime"),
-      " · DSH ",
-      input.dshVersion,
-      " · Node.js ",
-      input.nodeVersion,
-      " · pnpm ",
-      input.pnpmVersion,
-    ),
-    h(
-      "div",
-      null,
-      msg("exportAppearance", { brand: brand.name }),
-      fallback && h("p", { role: "alert" }, msg("exportFallback")),
-    ),
-    h(
-      "ol",
-      null,
-      input.plugins.map((p, i) =>
-        h(
-          "li",
-          { key: p.name },
-          h("strong", null, p.name),
-          " · ",
-          p.version,
-          " · ",
-          sourceLabel(p.source),
-          " · ",
-          formatPluginSize(p.size),
-          !notes[i].enabled && h("span", { className: "mp-tag" }, msg("disabled")),
-          h("small", { className: "mp-hash" }, "SHA-256 · ", p.sha256),
-          !!notes[i].dependencies?.length &&
-            h(
-              "p",
-              null,
-              msg("exportDependencies"),
-              " ",
-              notes[i].dependencies.map((d) => d.kind + "@" + d.versionId).join(", "),
-            ),
-        ),
-      ),
-    ),
-    h("small", null, msg("exportEstimate", { size: formatPluginSize(estimatedSize) })),
-    h(Notice, { title: msg("exportDefaults") }, h("p", null, msg("exportBoundary"))),
-    enterprise && checkbox(confirmed, setConfirmed, busy, msg("exportRights")),
-    snapshot.uncertain && h("p", { role: "status" }, msg("exportUncertain")),
-    h(
-      "div",
-      { className: "me-footer" },
-      h(Button, { disabled: busy, onClick: back }, msg("back")),
-      h(
-        Button,
-        {
-          disabled: busy || (enterprise && !confirmed),
-          primary: true,
-          onClick: () => generate(enterprise && confirmed),
-        },
-        msg(busy ? "exportBuilding" : snapshot.retry ? "retry" : "exportGenerate"),
-      ),
-    ),
-  );
-}
-
-function Recent({ data, progress, refresh, more, retry, cancel, busy, api }) {
+function Recent({ data, progress, refresh, more, retry, cancel, busy, api, close, error }) {
   const [now, setTime] = useState(Date.now);
   useEffect(() => {
     const id = setInterval(() => setTime(Date.now()), 15000);
     return () => clearInterval(id);
   }, []);
   return h(
-    "div",
-    { className: "me-panel" },
-    h(
-      "div",
-      { className: "me-line" },
-      h("h3", null, msg("exportRecent")),
-      h(Button, { link: true, onClick: refresh, disabled: busy }, msg("refresh")),
-    ),
-    !data.items.length && h("small", null, msg("exportEmpty")),
+    Dialog,
+    {
+      title: msg("exportRecent"),
+      className: "me-recent",
+      confirm: true,
+      busy,
+      close,
+      footer: h(
+        "div",
+        { className: "me-line" },
+        h(
+          "small",
+          { className: "me-info" },
+          data.items.some((job) => job.status === "ready") ? msg("exportVerify") : msg("exportRetention"),
+        ),
+        h(Button, { link: true, onClick: refresh, disabled: busy }, icon("refresh"), msg("refresh")),
+      ),
+    },
+    error && h(ExportFailure, { error, limits: data.limits }),
+    !data.items.length && h(Empty, { title: msg("exportEmpty") }),
     data.items.map((job) => {
       const minutes = Math.ceil((Date.parse(job.expiresAt) - Math.max(now, Date.now())) / 60000);
       const ready = job.status === "ready" && minutes > 0;
@@ -250,8 +64,12 @@ function Recent({ data, progress, refresh, more, retry, cancel, busy, api }) {
           h(
             "div",
             { className: "mp-meta", role: "status" },
-            msg(status),
-            " · ",
+            h(
+              "span",
+              { className: "mp-tag" + (ready ? " me-ready" : job.status === "failed" ? " me-failed" : "") },
+              msg(status),
+            ),
+            " ",
             pluginDate(job.createdAt, true),
             job.size > 0 && " · " + formatPluginSize(job.size),
             ready && " · " + msg("exportExpiry", { minutes }),
@@ -260,7 +78,7 @@ function Recent({ data, progress, refresh, more, retry, cancel, busy, api }) {
               progress.size > 0 &&
               h("progress", { value: progress.uploaded, max: progress.size, "aria-label": msg("exportUploading") }),
           ),
-          ready && h("small", { className: "mp-hash" }, "SHA-256 · ", job.sha256),
+          ready && digest(job.sha256),
           job.status === "failed" &&
             h(ExportFailure, {
               error: { code: job.errorCode, requestId: job.requestId, params: job.errorParams },
@@ -271,6 +89,7 @@ function Recent({ data, progress, refresh, more, retry, cancel, busy, api }) {
           h(
             "a",
             { className: "me-download", download: true, href: api.download(job.id), referrerPolicy: "no-referrer" },
+            icon("download"),
             msg("exportDownload"),
           ),
         running(job) && h(Button, { disabled: busy, onClick: () => cancel(job.id) }, msg("cancel")),
@@ -280,7 +99,6 @@ function Recent({ data, progress, refresh, more, retry, cancel, busy, api }) {
       );
     }),
     data.items.length < data.total && h(Button, { onClick: more, disabled: busy }, msg("exportLoadMore")),
-    data.items.some((job) => job.status === "ready") && h("small", null, msg("exportVerify")),
   );
 }
 
@@ -290,6 +108,8 @@ export function ExportPage({ api }) {
   const [data, setData] = useState(),
     [projects, setProjects] = useState(),
     [selected, setSelected] = useState([]);
+  const [recent, setRecent] = useState(false),
+    [query, setQuery] = useState("");
   const [form, setForm] = useState({ name: "", version: "1.0.0", description: "" });
   const [snapshot, setSnapshot] = useState(),
     [progress, setProgress] = useState(),
@@ -343,7 +163,8 @@ export function ExportPage({ api }) {
       if (pending.current) void release(pending.current.previewId);
     };
   }, [api]);
-  const active = data?.items.find(running)?.id;
+  const activeJob = data?.items.find(running);
+  const active = activeJob?.id;
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -372,6 +193,9 @@ export function ExportPage({ api }) {
       clearTimeout(timer);
     };
   }, [api, active]);
+  useEffect(() => {
+    if (!recent && (snapshot || error || retryJob)) page.current?.scrollIntoView({ block: "start" });
+  }, [snapshot, error, retryJob, recent]);
   const preview = () =>
     run(async () => {
       const result = await api.host("preview", { ...form, selected });
@@ -398,7 +222,10 @@ export function ExportPage({ api }) {
           if (snapshot.uncertain && mounted.current)
             await api
               .list(AbortSignal.timeout(5000))
-              .then(setData)
+              .then((next) => {
+                setData(next);
+                setRecent(true);
+              })
               .catch(() => {});
         } else {
           if (!snapshot.uncertain) pending.current = snapshot;
@@ -411,6 +238,7 @@ export function ExportPage({ api }) {
         if (["ready", "failed", "cancelled", "deleting"].includes(job.status)) await release(previewId);
         setSnapshot(undefined);
         setRetryJob(undefined);
+        setRecent(true);
         setData((current) => ({ ...current, items: [job, ...current.items.filter((row) => row.id !== job.id)] }));
       } catch (failure) {
         // A lost response may already have committed. Even a later denial cannot disprove that first write.
@@ -449,14 +277,33 @@ export function ExportPage({ api }) {
       await projectsFor(undefined, job.pluginNames ?? []);
       setForm({ name: job.name, version: job.version, description: job.description ?? "" });
       setRetryJob(job);
-      page.current?.scrollIntoView({ block: "start" });
+      setQuery("");
+      setRecent(false);
     });
   const missing = retryJob?.pluginNames?.filter((name) => !projects.some((p) => p.name === name && !p.unavailable));
   return h(
     "section",
     { className: "ms-plugin-market ms-export", ref: page },
     h("style", null, exportStyles),
-    h("h2", null, msg("exportApplication")),
+    h(
+      "div",
+      { className: "me-heading" },
+      h(
+        "div",
+        null,
+        h("h2", null, msg(snapshot ? "exportReview" : "exportApplication")),
+        h("p", null, msg(snapshot ? "exportReviewHint" : "exportIntro")),
+      ),
+      data &&
+        h(
+          Button,
+          { className: "me-history", disabled: busy, "aria-haspopup": "dialog", onClick: () => setRecent(true) },
+          icon("history", 17),
+          msg("exportRecent"),
+          active && h("span", { className: "me-active" }, msg(statuses[activeJob.status])),
+        ),
+    ),
+    !recent && error && h(ExportFailure, { error, limits: data?.limits }),
     retryJob &&
       !snapshot &&
       h("small", { role: "status" }, msg(retryJob.pluginNames?.length ? "exportRetryHint" : "exportLegacySelection")),
@@ -470,6 +317,8 @@ export function ExportPage({ api }) {
         : snapshot
           ? h(Review, { snapshot, back: () => run(back), busy, generate })
           : h(Configure, {
+              query,
+              setQuery,
               form,
               setForm,
               projects,
@@ -481,10 +330,13 @@ export function ExportPage({ api }) {
               preview,
               refresh: () => run(() => projectsFor(undefined, projects ? selected : undefined)),
             })),
-    error && h(ExportFailure, { error, limits: data?.limits }),
+
     error && (!data || !projects) && h(Button, { onClick: () => run(load), disabled: busy }, msg("retry")),
-    data &&
+    recent &&
+      data &&
       h(Recent, {
+        error,
+        close: () => setRecent(false),
         data,
         progress,
         refresh: () => run(async () => setData(await api.list())),
