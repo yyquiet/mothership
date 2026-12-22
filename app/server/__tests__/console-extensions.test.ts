@@ -370,7 +370,8 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
   const body = { kind: "background", revision, id: link.id, provider: link.provider };
   expect((await fixture.host.call(endpoint, "PUT", { ...body, methods: ["other"] })).status).toBe(409);
   expect((await fixture.host.call(endpoint, "PUT", { ...body, methods: ["send"] })).status).toBe(200);
-  await restart();
+  expect((await fixture.host.call(endpoint, "PUT", { ...body, methods: [] })).status).toBe(409);
+  expect((await fixture.host.call(endpoint)).data).toMatchObject({ pending: false, links: [{ active: { background: ["send"] } }] });
   expect((await fixture.host.call(base)).data.items.find((item: { id: string }) => item.id === id).features.daily.status).toBe("available");
   await run();
   expect((await call()).data.caller).toBe(id);
@@ -385,10 +386,16 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
   const alternatePath = `console-extensions/${target.desired}.zip`;
   const bytes = fixture.objects.get(alternatePath)!;
   expect((await choose(alternate.data.id)).status).toBe(200);
-  // 切换提供方不在线改路由，但清除的后台授权不能沿用到重启。
+  // 目标提供方的授权不能流入旧路由，即便两端声明完全相同。
+  const grantAlternate = async (methods: string[]) => fixture.host.call(endpoint, "PUT", { ...body,
+    revision: (await fixture.host.call(endpoint)).data.revision, provider: alternate.data.id, methods });
+  expect((await grantAlternate(["send"])).status).toBe(200);
+  expect((await fixture.host.call(endpoint)).data).toMatchObject({ pending: true,
+    links: [{ background: ["send"], status: "pending", active: { id: link.provider, background: [] } }] });
   await run();
   expect((await call()).data.caller).toBe("none");
   expect((await call("remind")).data.caller).toBe("user");
+  expect((await grantAlternate([])).status).toBe(200);
   fixture.objects.delete(alternatePath);
   await restart();
   expect((await call("remind")).status).toBe(503);
@@ -404,7 +411,13 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
   expect((await fixture.host.call(base + "/alternate/selection", "PUT", { digest: null, revision: 1 })).status).toBe(200);
   expect((await fixture.host.call(endpoint, "PUT", { ...body, revision: (await fixture.host.call(endpoint)).data.revision,
     methods: ["send"] })).status).toBe(200);
+  // 无关提供方待停用不阻塞当前绑定的授权，也不能被这次授权清掉待重启提示。
+  await run();
+  expect((await call()).data.caller).toBe(id);
+  expect((await fixture.host.call(base)).data.serviceChanges).toBe(true);
   expect((await choose(null)).status).toBe(200);
+  await run();
+  expect((await call()).data.caller).toBe("none");
   expect((await call("remind")).status).toBe(200);
   for (let i = 0; i < 2; i++) {
     await restart();
@@ -496,7 +509,6 @@ test.skipIf(!url)("后台撤权立即拦截已取得的代理，保留其他方�
     expect((await f.host.call(endpoint, "PUT", { kind: "background", revision, id: link.id, provider: link.provider, methods })).status).toBe(200);
   };
   const restart = async () => { await f.host.close(); f.host = await f.boot(); };
-  await save(["read", "send"]);
   await restart();
   const [jobs] = await f.host.schedules();
   const [daily, required] = jobs.tasks;
@@ -507,6 +519,9 @@ test.skipIf(!url)("后台撤权立即拦截已取得的代理，保留其他方�
     return (await f.host.call(`/api/v1/extensions/${id}/operations/status`, "GET", undefined,
       { "X-Mothership-Generation": (await status()).generation })).data.result;
   };
+  expect(await required.admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000))).toBe(false);
+  await save(["read", "send"]);
+  expect(await required.admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000))).toBe(true);
   expect(await run()).toBe("sent");
   const trace = crypto.randomUUID();
   const holding = run(trace);
@@ -521,8 +536,10 @@ test.skipIf(!url)("后台撤权立即拦截已取得的代理，保留其他方�
   expect([sent, reads]).toEqual([1, 3]);
   expect(await required.admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000))).toBe(true);
   await save(["send", "read"]);
-  expect(await info()).toMatchObject({ pending: true, links: [{ status: "pending", active: { background: ["read"] } }] });
-  expect(await run()).toBe("read");
+  expect(await info()).toMatchObject({ pending: false, links: [{ active: { background: ["send", "read"] } }] });
+  expect((await f.host.call(base)).data.serviceChanges).toBe(false);
+  expect(await run()).toBe("sent");
+  expect(sent).toBe(2);
   await save([]);
   expect((await info()).pending).toBe(false);
   expect(await run()).toBe("local");
@@ -565,8 +582,9 @@ test.skipIf(!url)("后台撤权立即拦截已取得的代理，保留其他方�
 test.skipIf(!url)("同一功能区分用户和后台授权，任务开关只影响关联功能，待发布的绑定审计关联新版", async () => {
   await using f = await packageHost();
   const api = { contract: "source.read", version: "1.0.0", background: ["read"], methods: { read: { output: z.strictObject({ ok: z.boolean() }) } } };
-  const provider = await f.upload(pack({ key: "source", name: "来源", host: "^2", version: "1.0.0", contributes: {},
-    services: { provides: { report: api } } }, `export function activate(){return {services:{report:{read:()=>({ok:true})}}}}`));
+  const source = (version: string) => pack({ key: "source", name: "来源", host: "^2", version, contributes: {},
+    services: { provides: { report: api } } }, `export function activate(){return {services:{report:{read:()=>({ok:true})}}}}`);
+  const provider = await f.upload(source("1.0.0"));
   const consumer = (key: string, version: string) => pack({ key: "reports", name: "报表", host: "^2", version,
     services: { consumes: { report: api } }, capabilities: { scheduler: { purpose: "报告" } },
     features: {
@@ -603,6 +621,20 @@ test.skipIf(!url)("同一功能区分用户和后台授权，任务开关只影�
   expect(audit).toMatchObject([{ digest: desired, details: { entry: "report" } }]);
   expect(audit[0].details.features.toSorted()).toEqual(["dashboard", "export"]);
   expect(await jobs.tasks[0].admit!(crypto.randomUUID(), "owner", AbortSignal.timeout(2000))).toBe(false);
+  expect((await f.host.call(endpoint)).data.links[0]).toMatchObject({ status: "pending", active: { background: [] } });
+  await f.host.close();
+  f.host = await f.boot();
+  const [updated] = await f.host.schedules();
+  const admit = () => updated.tasks[0].admit!(crypto.randomUUID(), "owner", AbortSignal.timeout(2000));
+  expect(await admit()).toBe(true);
+  // 提供方切包但服务版本不变：撤权仍立即生效，重授只给新包。
+  expect((await f.upload(source("2.0.0"), 1)).status).toBe(200);
+  for (const methods of [[], ["read"]]) {
+    const revision = (await f.host.call(endpoint)).data.revision;
+    expect((await f.host.call(endpoint, "PUT", { kind: "background", revision, id: link.id, provider: provider.data.id, methods })).status).toBe(200);
+    expect(await admit()).toBe(false);
+    expect((await f.host.call(endpoint)).data.links[0]).toMatchObject({ status: "pending", active: { background: [] } });
+  }
 });
 
 test.skipIf(!url)("可选服务缺失时资源和关联页面一起隐藏，不影响普通页面", async () => {

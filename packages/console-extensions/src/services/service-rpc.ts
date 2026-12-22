@@ -103,11 +103,24 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
     Promise<{ capabilities: ReadonlySet<string>; denied: (code: string) => Promise<void> }>) {
   const lifetime = new AbortController();
   const busy = new Map<string, number>();
+  // 只记录每个方法最后一次撤权的序号。恢复授权不能复活旧代理，也不能误伤同组未撤权的方法。
+  let grantEpoch = 0;
+  const revoked = new Map<Route, Map<string, number>>();
+  function setBackground(route: Route, methods: string[]) {
+    for (const method of route.background) {
+      if (methods.includes(method)) continue;
+      let history = revoked.get(route);
+      if (!history) revoked.set(route, history = new Map());
+      history.set(method, ++grantEpoch);
+    }
+    route.background = methods;
+  }
   function bind(id: string, parent: AbortSignal, subject: Subject, chain: string[] = [],
     verify: () => Promise<ExtensionActor | null> = subject.refresh, capabilities?: ReadonlySet<string>): Rpc | undefined {
     const routes = plan.routes.get(id);
     if (!routes?.size) return;
     const methods: Record<string, string[]> = Object.create(null);
+    const boundAt = grantEpoch;
     const available = serviceAvailability(plan, live);
     for (const [alias, route] of routes) {
       if (capabilities && !capabilities.has("services." + alias)) continue;
@@ -120,7 +133,7 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
       if (!route || !methods[alias]?.includes(method)) throw denied();
       // 代理只代表取得时的上限；旧代理和等待异步鉴权的请求都必须服从当前授权。
       const checkGrant = () => {
-        if (subject.actor.kind === "service" && !route.background.includes(method)) throw denied();
+        if (subject.actor.kind === "service" && (revoked.get(route)?.get(method) ?? 0) > boundAt) throw denied();
       };
       checkGrant();
       if (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600000))
@@ -227,6 +240,7 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
   }
   return {
     close: () => lifetime.abort(),
+    setBackground,
     scope: (id: string): ServiceScope => (signal, subject, allowed) => bind(id, signal, subject, [], subject.refresh, allowed),
     async clients<S extends Definition>(source: BuiltinServices<S>, request: Request, organizationId?: string) {
       if (!builtins.includes(source) || !serviceAvailability(plan, live)(source.id) || lifetime.signal.aborted) throw unavailable();

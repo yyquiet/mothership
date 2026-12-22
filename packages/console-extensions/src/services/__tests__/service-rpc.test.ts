@@ -436,12 +436,22 @@ test("后台调用需要方法和绑定双重授权，切换服务版本后原�
   for (const version of [undefined, "1.1.0", "1.0.0"]) {
     const policy = emptyPolicy();
     if (version) policy["report/lookup/docs.lookup"] = { provider: target.id, backgroundGrant: { version, methods: ["get"] } };
-    const router = serviceRouter(resolveServices([source, target], policy), report.live, [target], async () => true, identity);
-    const scope = router.scope(source.id)(new AbortController().signal, { actor: { kind: "service", installationId: source.id },
+    const plan = resolveServices([source, target], policy);
+    const router = serviceRouter(plan, report.live, [target], async () => true, identity);
+    const bind = () => router.scope(source.id)(new AbortController().signal, { actor: { kind: "service", installationId: source.id },
       requestId: "task", refresh: async () => null }, new Set(["services.lookup"]))!;
+    const scope = bind();
     const call = scope.call("lookup", "get", { id: "report" });
-    if (version === "1.0.0") await expect(call).resolves.toEqual({ value: "report" });
-    else await expect(call).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    if (version === "1.0.0") {
+      await expect(call).resolves.toEqual({ value: "report" });
+      const route = plan.routes.get(source.id)!.get("lookup")!;
+      router.setBackground(route, []);
+      const during = bind();
+      router.setBackground(route, ["get"]);
+      for (const stale of [scope, during])
+        await expect(stale.call("lookup", "get", { id: "report" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+      await expect(bind().call("lookup", "get", { id: "report" })).resolves.toEqual({ value: "report" });
+    } else await expect(call).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
     await expect(scope.call("lookup", "delete", {})).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
     router.close();
   }

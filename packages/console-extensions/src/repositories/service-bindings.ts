@@ -17,7 +17,7 @@ const change = z.discriminatedUnion("kind", [
 const conflict = () => loadError(409, "EXTENSION_SERVICE_CONFLICT");
 const stale = () => new ExtensionError(409, "Service selection changed.", "EXTENSION_STATE_CHANGED");
 
-/** 管理与启动共用选择锁。配置提交后由运行层收回权限，新增授权和路由仍在启动时发布。 */
+/** 管理与启动共用选择锁。运行层按保存时的两端制品和代次发布方法授权，不在线改路由。 */
 export function serviceBindings(db: DB, builtins: ServiceNode[]) {
   async function state(tx: DB = db) {
     const [row] = await tx.select().from(servicePolicy);
@@ -29,8 +29,9 @@ export function serviceBindings(db: DB, builtins: ServiceNode[]) {
     else await tx.insert(servicePolicy).values(values);
     return values.revision;
   }
-  async function selected(tx: DB, includeId?: string) {
-    const rows = await tx.select({ id: installation.id, key: installation.key, digest: artifact.digest, services: sql<ServiceNode["services"]>`${artifact.manifest}->'services'`,
+  async function selected(tx: DB, includeId?: string): Promise<(ServiceNode & { generation?: string | null })[]> {
+    const rows = await tx.select({ id: installation.id, key: installation.key, generation: installation.generation,
+      digest: artifact.digest, services: sql<ServiceNode["services"]>`${artifact.manifest}->'services'`,
       signatures: artifact.serviceSignatures }).from(installation).innerJoin(artifact, eq(artifact.digest, installation.desired))
       .where(or(sql`${artifact.manifest} ? 'services'`, includeId ? eq(installation.id, includeId) : undefined))
       .orderBy(installation.key);
@@ -85,7 +86,7 @@ export function serviceBindings(db: DB, builtins: ServiceNode[]) {
       if (current.id) await tx.update(servicePolicy).set({ policy }).where(eq(servicePolicy.id, current.id));
       else await tx.insert(servicePolicy).values({ policy, revision });
     },
-    async overview(activeRevision: number | undefined) {
+    async overview(activeRevision: number) {
       return db.transaction(async tx => {
         await tx.execute(selectionLock);
         const { revision, policy } = await state(tx);
@@ -127,7 +128,7 @@ export function serviceBindings(db: DB, builtins: ServiceNode[]) {
         if (link.consumer.startsWith("builtin:")) {
           await tx.insert(extensionEvent).values({ actorId, action: `service-${kind}:${id}:${provider ?? "-"}:${methods?.join(",") ?? ""}` });
         } else await recordChange(tx, link.consumer, actorId, kind, { entry: link.alias, provider, methods }, "services." + link.alias);
-        return { revision: result, kind, link: after.links.find(l => l.id === id)! };
+        return { revision: result, kind, link: after.links.find(l => l.id === id)!, nodes };
       });
     },
   };

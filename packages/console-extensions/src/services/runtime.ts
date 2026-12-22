@@ -65,10 +65,9 @@ export function createRuntime(deps: Dependencies) {
   const live = new Map<string, Live>();
   // 发布事务成功之前，暂存实例仍由宿主持有，不能假定数据库已有清理标记。
   const retiring = new Map<string, GenerationScope>();
-  // 连续的方法编辑不改变路由修订。只有仍有新增授权等待发布时，才额外提示重启。
+  // 仅连续的在线授权操作可推进生效修订，不能跳过其他绑定或制品的待重启变更。
   let routingRevision = 0;
-  const pendingGrants = new Set<string>();
-  const activeRevision = () => pendingGrants.size ? undefined : routingRevision;
+  let bindingWrite = Promise.resolve();
   let plan = resolveServices(builtins, emptyPolicy());
   let router: ReturnType<typeof serviceRouter> | undefined;
   const cleanup = runtimeCleanup(repo);
@@ -81,7 +80,7 @@ export function createRuntime(deps: Dependencies) {
     return failure;
   }
   const manage = management(deps, repo, id => live.get(id)?.worker?.health, cleanup.status, () => ({
-    revision: activeRevision(),
+    revision: routingRevision,
     failures: failedBindings(),
     async pendingProviders() {
       const { revision, links } = await serviceBindings();
@@ -277,7 +276,6 @@ export function createRuntime(deps: Dependencies) {
     await prepare().catch(abort);
     staged.clear();
     routingRevision = state.revision;
-    pendingGrants.clear();
     router = serviceRouter(plan, live, builtins, repo.active, deps.identity, async (id, alias, feature, subject, signal) => {
       const item = live.get(id);
       if (!item) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
@@ -400,24 +398,34 @@ export function createRuntime(deps: Dependencies) {
     return { active, status: pending ? "pending" : mismatch ? "failed" : undefined };
   }
   async function configureBinding(input: unknown, actorId: string) {
-    const { revision, kind, link } = await repo.bindings.configure(input, actorId);
-    // 事务和审计成功后、响应之前只做收缩。不能用目标授权替换运行授权，否则重新勾选会让旧代理复活。
-    const running = plan.links.find(l => l.id === link.id);
-    const route = running && plan.routes.get(running.consumer)?.get(running.alias);
-    if (route && running) {
-      const retained = route.node.id === link.provider ? route.background.filter(m => link.background.includes(m)) : [];
-      running.background = route.background = retained;
-      // 不能覆盖其他提供方或制品尚待重启的修订。撤回待生效的新授权也不应再提示重启。
-      if (kind === "background" && revision === routingRevision + 1) {
-        routingRevision = revision;
-        if (retained.length < link.background.length) pendingGrants.add(link.id);
-        else pendingGrants.delete(link.id);
+    // 数据库选择锁在提交时释放；把提交后的内存发布也串行化，防止较早的授权晚于撤权到达。
+    const previous = bindingWrite;
+    const done = Promise.withResolvers<void>();
+    bindingWrite = done.promise;
+    await previous;
+    try {
+      const { revision, kind, link, nodes } = await repo.bindings.configure(input, actorId);
+      const running = plan.links.find(l => l.id === link.id);
+      const route = running && plan.routes.get(running.consumer)?.get(running.alias);
+      if (!router || !running || !route) return { revision };
+      function currentInstance(id: string) {
+        if (id.startsWith("builtin:")) return true;
+        const item = live.get(id);
+        const target = nodes.find(n => n.id === id);
+        return item && !item.scope.signal.aborted && item.digest === target?.digest && item.generation === target.generation;
       }
-    }
-    return { revision };
+      // 同一安装可换包且服务版本不变。只有两端仍是保存时的实例，才可把新权限交给当前路由。
+      const sameProvider = route.node.id === link.provider;
+      const online = kind === "background" && sameProvider && currentInstance(link.consumer) && currentInstance(route.node.id);
+      const methods = online ? link.background : sameProvider ? route.background.filter(m => link.background.includes(m)) : [];
+      router.setBackground(route, methods);
+      running.background = methods;
+      if (online && revision === routingRevision + 1) routingRevision = revision;
+      return { revision };
+    } finally { done.resolve(); }
   }
   async function serviceBindings() {
-    const { bindings, nodes } = await repo.bindings.overview(activeRevision());
+    const { bindings, nodes } = await repo.bindings.overview(routingRevision);
     const requested = new Map(plan.links.map(link => [link.id, link]));
     const changed = new Set(nodes.filter(n => n.digest !== requestedDigests.get(n.id)).map(n => n.id));
     const available = serviceAvailability(plan, live);
