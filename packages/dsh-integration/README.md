@@ -168,6 +168,17 @@ Author Remote 提供 `projects/limits/preview/upload/reconcile`、`source/compos
 
 单个问题直接展示具体诊断卡片，包括规则、包内文件行列、原因和逐条修改建议，复制文本保留来源包名及查找项目的指令。patch 的相对文件入口仍不满足分发要求，整改说明指向原 patch 中的 `name` 字段，并引导使用 `package.json#exports` 的公开子路径。组合检查仅校验实际保留的组件，未选中的问题组件不阻断合法组件；错误位置始终使用原来源文件，不能让作者去修改生成的临时 patch。
 
+## 创造模式协作投稿
+
+在受管工作台的原生创造模式中，可说「帮我投稿这个插件」，或从右侧「开始 → 插件投稿」进入。页签复用「我的投稿」的选择插件、准备版本、检查并提交三步。选源明确时可自动准备到第三步。作者可返回修改，切换语言和收起侧栏保留输入。关闭有内容的草稿会询问是否放弃，刷新不恢复草稿。只有右侧确认对话框能启动本次投稿。原插件页入口继续独立使用。
+
+- 运行时清单仅在当前成员拥有 `plugin.submit` 时返回 `pluginSubmission: true`。旧清单缺省关闭协作工具，原自检保留。新增的 `mothership_submission_open`、`get`、`update`、`check`（后三者同前缀）仅装配到 `cordis` 作用域。只检查时使用自检和只读目标查询，不打开向导。
+- Host 每个活跃创造会话只保留一份内存草稿，校验页面、工作台绑定、草稿 ID 与修订。当前页只处理实时追加的工具调用。浏览器通过原生 Author RPC 的 `draft` 操作协作，读取当前发布目标及本人投稿后回传受限字段。页面不在线时工具会超时，不能绕过浏览器创建上传意图。收起侧栏不丢弃草稿，关闭会话或停止 Host 释放草稿，失联草稿在三分钟无续期后清理。
+- Agent 打包会按工具作用域复查来源读取权限。重检失败使旧检查失效。展示名沿用已发布的自定义名称，版本冲突时等待作者决定。同版本同摘要无需重投。点击「让 Agent 修复」只发送诊断和请求方案，作者同意后才按原生文件权限修改及复检。
+- 确认后沿用原单用途上传和回执核对。成功通知由原生会话插槽展示，不触发模型。当前浏览器只持久保存会话、轮次、工作台绑定摘要及投稿编号的关联，回看时重新核验详情。清除浏览器数据或更换设备仍可从「我的投稿」查看。
+
+在固定探针镜像内执行 `node /probe/runtime-scoped-resources.mjs --submission-browser`。出现 READY 后用 `node packages/dsh-integration/__tests__/open-plugin-market-browser.mjs <探针容器名>` 打开隔离浏览器。在 `/data/workspace` 选择创造模式，发送 `SCOPED_PROBE_draft`，核对第三步及确认框。测试服务只接受一次确认上传并校验真实归档的大小和摘要。核对两侧回执后关闭转发，在容器内创建 `/tmp/d1-probe-done` 继续权限撤销探针。
+
 ## 创造模式自检
 
 仅原生创造模式 `cordis` 注册 [开发 Skill](image/skills/mothership-plugin-development/SKILL.md) 和 `mothership_plugin_check`，保留原生 `dsh-doc`。预设替换时随原作用域一起释放。开发或修改 Bundle 后先完成用户授权的构建，再检查实际发布文件。普通安装、使用和阅读不会触发自检。准备投稿时另读[投稿说明](image/skills/mothership-plugin-development/references/submission.md)。

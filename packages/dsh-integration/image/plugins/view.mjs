@@ -95,10 +95,11 @@ export function Empty({ title, children, glyph = "◇" }) {
 }
 
 /** Accessible native modal with built-in focus restoration, focus trap and Escape handling. */
-export function Dialog({ title, subtitle, close, busy, confirm, children, footer, headerContent, className = "", restorePosition }) {
+export function Dialog({ inline, title, subtitle, close, busy, confirm, children, footer, headerContent, className = "", restorePosition }) {
   const ref = useRef(null);
   useLayoutEffect(() => {
     const node = ref.current;
+    if (inline) return;
     node.showModal();
     return () => node.close();
   }, []);
@@ -109,9 +110,9 @@ export function Dialog({ title, subtitle, close, busy, confirm, children, footer
     }
   }, [restorePosition]);
   return h(
-    "dialog",
+    inline ? "section" : "dialog",
     {
-      className: "ms-plugin-market mp-dialog " + (confirm ? "mp-confirm" : "mp-drawer") + " " + className,
+      className: "ms-plugin-market mp-dialog " + (inline ? "mp-drawer mp-inline" : confirm ? "mp-confirm" : "mp-drawer") + " " + className,
       ref,
       "aria-label": title,
       onCancel: (event) => {

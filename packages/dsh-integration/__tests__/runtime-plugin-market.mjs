@@ -2,8 +2,8 @@ import { nativeCompositionProbe } from "./native-composition-probe.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { createServer, request } from "node:http";
-import { connect } from "node:net";
+import { createServer } from "node:http";
+import { marketBrowserProxy } from "./market-browser-proxy.mjs";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { randomBytes, randomUUID } from "node:crypto";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -229,45 +229,14 @@ try {
     console.log("PASS native Typert terminal reply, original failure replay, two distinct download attempts.");
   }
   if (browser) {
-    proxy = createServer(async (req, res) => {
+    proxy = await marketBrowserProxy(cookie,async (req, res) => {
       if (authorProjects && req.url === "/__probe/composition-client" && req.method === "POST") {
         const chunks = []; for await (const chunk of req) chunks.push(chunk);
         compositionClientObserved = Buffer.concat(chunks).toString() === "composition-client-ready";
-        return res.writeHead(compositionClientObserved ? 204 : 422).end();
+        res.writeHead(compositionClientObserved ? 204 : 422).end(); return true;
       }
-      if (req.url.startsWith("/api/v1/workbench/plugins/")) return marketFixture(req, res);
-      const upstream = request(
-        { host: "127.0.0.1", port: 3081, path: req.url, method: req.method, headers: req.headers },
-        (reply) => {
-          res.writeHead(reply.statusCode, reply.headers);
-          reply.pipe(res);
-        },
-      );
-      req.on("aborted", () => upstream.destroy());
-      res.on("close", () => upstream.destroy());
-      upstream.on("error", () => res.destroy());
-      req.pipe(upstream);
+      if (req.url.startsWith("/api/v1/workbench/plugins/")) { marketFixture(req, res); return true; }
     });
-    proxy.on("upgrade", (req, socket, head) => {
-      const upstream = connect(3081, "127.0.0.1", () => {
-        upstream.write(
-          req.method +
-            " " +
-            req.url +
-            " HTTP/1.1\r\n" +
-            req.rawHeaders.reduce((s, v, i) => s + v + (i % 2 ? "\r\n" : ": "), "") +
-            "\r\n",
-        );
-        upstream.write(head);
-        socket.pipe(upstream).pipe(socket);
-      });
-      socket.on("error", () => upstream.destroy());
-      upstream.on("error", () => socket.destroy());
-      socket.on("close", () => upstream.destroy());
-    });
-    await new Promise((resolve) => proxy.listen(3091, "127.0.0.1", resolve));
-    await writeFile("/tmp/d1-probe-session", cookie, { mode: 0o600 });
-    console.log("READY browser proxy, native DSH and controlled member API.");
     if (fixtureBundle) {
       await until(
         () =>
