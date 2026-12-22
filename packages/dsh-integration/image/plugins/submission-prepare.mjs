@@ -53,7 +53,11 @@ export function preparedStatus(m) {
 /** Build a candidate in isolation. The caller compares the author revision again before installing it. */
 export async function prepareSubmission(previous, { action, args }, { api, remote, records, signal }) {
   const m = { open: true, step: 1, ...previous };
-  const result = (status = preparedStatus(m)) => ({ memory: m, status });
+  const result = (status = preparedStatus(m)) => {
+    // Match manual rechecks. The summary describes the reviewed bytes, while notes belong to the author.
+    if (previous.chosen && previous.chosen.sha256 !== m.chosen?.sha256) delete m.changes;
+    return { memory: m, status };
+  };
   if (action === "open" && previous.open && (previous.target || previous.existing || previous.manual?.length)) return result();
   delete m.failure;
   const protect = (key) => m.manual?.includes(key);

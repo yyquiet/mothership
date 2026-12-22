@@ -81,3 +81,15 @@ test("a changed manifest cannot reuse another package's name and notes on first 
   expect(result.memory.chosen).toBeNull();
   expect(result.memory.failure).toBe("package-target-mismatch");
 });
+
+test("agent rechecks keep the author's notes but only retain a summary for the same artifact", async () => {
+  const { memory } = await prepare({ args: { ...source, changes: "Summary of the original bundle" } });
+  const recheck = (remote) => prepare({ memory, action: "check", args: {}, remote });
+  expect((await recheck()).memory.changes).toBe(memory.changes);
+  const changed = await recheck(async () => ({ ...bundle, sha256: "b".repeat(64) }));
+  expect(changed.memory.notes).toBe(source.notes);
+  expect(changed.memory.changes).toBeUndefined();
+  const failed = await recheck(async () => { throw { code: "unknown-project" }; });
+  expect(failed.memory.changes).toBeUndefined();
+  expect(failed.memory.notes).toBe(source.notes);
+});
