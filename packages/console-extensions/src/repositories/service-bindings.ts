@@ -17,7 +17,7 @@ const change = z.discriminatedUnion("kind", [
 const conflict = () => loadError(409, "EXTENSION_SERVICE_CONFLICT");
 const stale = () => new ExtensionError(409, "Service selection changed.", "EXTENSION_STATE_CHANGED");
 
-/** 服务声明与制品一同保存。管理与启动共用选择锁，RPC 只读取本次启动发布的不可变计划。 */
+/** 管理与启动共用选择锁。配置提交后由运行层收回权限，新增授权和路由仍在启动时发布。 */
 export function serviceBindings(db: DB, builtins: ServiceNode[]) {
   async function state(tx: DB = db) {
     const [row] = await tx.select().from(servicePolicy);
@@ -85,7 +85,7 @@ export function serviceBindings(db: DB, builtins: ServiceNode[]) {
       if (current.id) await tx.update(servicePolicy).set({ policy }).where(eq(servicePolicy.id, current.id));
       else await tx.insert(servicePolicy).values({ policy, revision });
     },
-    async overview(activeRevision: number) {
+    async overview(activeRevision: number | undefined) {
       return db.transaction(async tx => {
         await tx.execute(selectionLock);
         const { revision, policy } = await state(tx);
@@ -120,13 +120,14 @@ export function serviceBindings(db: DB, builtins: ServiceNode[]) {
           if (provider === null ? !link.optional : !choice) throw conflict();
           if (previous?.provider !== provider) policy[id] = { provider, permissionFloor: previous?.permissionFloor };
         }
-        validateChange(before, resolveServices(nodes, policy));
+        const after = resolveServices(nodes, policy);
+        validateChange(before, after);
         const result = await save(tx, current, policy);
         const methods = parsed.data.kind === "background" ? parsed.data.methods : undefined;
         if (link.consumer.startsWith("builtin:")) {
           await tx.insert(extensionEvent).values({ actorId, action: `service-${kind}:${id}:${provider ?? "-"}:${methods?.join(",") ?? ""}` });
         } else await recordChange(tx, link.consumer, actorId, kind, { entry: link.alias, provider, methods }, "services." + link.alias);
-        return { revision: result };
+        return { revision: result, kind, link: after.links.find(l => l.id === id)! };
       });
     },
   };

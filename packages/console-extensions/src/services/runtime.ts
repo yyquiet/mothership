@@ -7,7 +7,7 @@ import type { ResourceRegistry } from "@mothership/extension-resources";
 import type { Provider } from "@mothership/scheduler";
 import { requestIdFor } from "@mothership/api/server";
 import { featureDependencies } from "@mothership/console-sdk";
-import { blockingIssues, featureProjection, grants, publicState } from "./features";
+import { blockingIssues, featureProjection, grants, publicState, type AdmissionContext } from "./features";
 import { recordDenial } from "../repositories/events";
 import type { CatalogItem, ServiceLink } from "../../contracts";
 import { installations, type Row } from "../repositories/installations";
@@ -65,7 +65,10 @@ export function createRuntime(deps: Dependencies) {
   const live = new Map<string, Live>();
   // 发布事务成功之前，暂存实例仍由宿主持有，不能假定数据库已有清理标记。
   const retiring = new Map<string, GenerationScope>();
-  let activeRevision = 0;
+  // 连续的方法编辑不改变路由修订。只有仍有新增授权等待发布时，才额外提示重启。
+  let routingRevision = 0;
+  const pendingGrants = new Set<string>();
+  const activeRevision = () => pendingGrants.size ? undefined : routingRevision;
   let plan = resolveServices(builtins, emptyPolicy());
   let router: ReturnType<typeof serviceRouter> | undefined;
   const cleanup = runtimeCleanup(repo);
@@ -78,7 +81,7 @@ export function createRuntime(deps: Dependencies) {
     return failure;
   }
   const manage = management(deps, repo, id => live.get(id)?.worker?.health, cleanup.status, () => ({
-    revision: activeRevision,
+    revision: activeRevision(),
     failures: failedBindings(),
     async pendingProviders() {
       const { revision, links } = await serviceBindings();
@@ -273,7 +276,8 @@ export function createRuntime(deps: Dependencies) {
     }
     await prepare().catch(abort);
     staged.clear();
-    activeRevision = state.revision;
+    routingRevision = state.revision;
+    pendingGrants.clear();
     router = serviceRouter(plan, live, builtins, repo.active, deps.identity, async (id, alias, feature, subject, signal) => {
       const item = live.get(id);
       if (!item) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
@@ -395,8 +399,25 @@ export function createRuntime(deps: Dependencies) {
       failedRequirements.get(link.consumer) !== link.id) return {};
     return { active, status: pending ? "pending" : mismatch ? "failed" : undefined };
   }
+  async function configureBinding(input: unknown, actorId: string) {
+    const { revision, kind, link } = await repo.bindings.configure(input, actorId);
+    // 事务和审计成功后、响应之前只做收缩。不能用目标授权替换运行授权，否则重新勾选会让旧代理复活。
+    const running = plan.links.find(l => l.id === link.id);
+    const route = running && plan.routes.get(running.consumer)?.get(running.alias);
+    if (route && running) {
+      const retained = route.node.id === link.provider ? route.background.filter(m => link.background.includes(m)) : [];
+      running.background = route.background = retained;
+      // 不能覆盖其他提供方或制品尚待重启的修订。撤回待生效的新授权也不应再提示重启。
+      if (kind === "background" && revision === routingRevision + 1) {
+        routingRevision = revision;
+        if (retained.length < link.background.length) pendingGrants.add(link.id);
+        else pendingGrants.delete(link.id);
+      }
+    }
+    return { revision };
+  }
   async function serviceBindings() {
-    const { bindings, nodes } = await repo.bindings.overview(activeRevision);
+    const { bindings, nodes } = await repo.bindings.overview(activeRevision());
     const requested = new Map(plan.links.map(link => [link.id, link]));
     const changed = new Set(nodes.filter(n => n.digest !== requestedDigests.get(n.id)).map(n => n.id));
     const available = serviceAvailability(plan, live);
@@ -450,7 +471,7 @@ export function createRuntime(deps: Dependencies) {
     };
   }
   async function admit(item: Live, feature: string | undefined, actorId: string | undefined, trace: string, entry: string,
-    context: { background: boolean; task?: string; manual?: boolean }, signal: AbortSignal) {
+    context: AdmissionContext, signal: AbortSignal) {
     signal.throwIfAborted();
     if (feature) {
       const reasons = await blockingIssues(deps, plan, serviceAvailability(plan, live), item, feature, context);
@@ -509,7 +530,7 @@ export function createRuntime(deps: Dependencies) {
           if (item.scope.signal.aborted || !await repo.active(id, item.generation)) return false;
           try {
             await admit(item, task.feature, actorId, runId, "schedules." + task.key,
-              { background: true, task: task.key, manual: actorId !== undefined }, AbortSignal.any([signal, item.scope.signal]));
+              { background: true, admittedTask: true }, AbortSignal.any([signal, item.scope.signal]));
             return true;
           } catch (error) {
             if (!(error instanceof ExtensionError)) throw error;
@@ -562,6 +583,7 @@ export function createRuntime(deps: Dependencies) {
     manage,
     repo,
     serviceBindings,
+    configureBinding,
     clients: ((...args: Parameters<ReturnType<typeof serviceRouter>["clients"]>) => {
       if (!router) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
       return router.clients(...args);

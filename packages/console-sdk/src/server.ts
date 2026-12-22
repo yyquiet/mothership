@@ -29,12 +29,18 @@ type OptionalFlag<C> = C extends unknown ? C["optional" & keyof C] : never;
 export type Clients<T extends Extension> = { [K in keyof Consumers<T>]:
   Client<Consumers<T>[K]["methods"]> | (true extends OptionalFlag<Consumers<T>[K]> ? undefined : never) };
 // 内置模块直接登记服务。外置入口仅保证当前功能必选的代理，可选或动态声明需先判空。
-type ServiceAlias<D> = D extends `services.${infer A}` ? A : never;
-type DirectServices<F, E> = E extends { feature: infer K extends keyof F }
-  ? F[K] extends { requires: readonly (infer D)[] } ? ServiceAlias<D> : never
-  : never;
+// 只有元组中确定存在的元素才算必选。普通数组可能为空，联合类型的元素也不能证明命中。
+type IncludesDependency<R, D> = R extends readonly [infer First, ...infer Rest]
+  ? [First] extends [D] ? true : IncludesDependency<Rest, D>
+  : false;
+type RequiresService<F, E, A> = E extends { feature: infer K extends keyof F }
+  ? F[K] extends { requires: infer R } ? IncludesDependency<R, `services.${A & string}`> : false
+  : false;
+type DirectServices<T extends Extension, F, E> = {
+  [A in keyof Consumers<T>]: string extends A ? never : [RequiresService<F, E, A>] extends [true] ? A : never
+}[keyof Consumers<T>];
 type EntryClients<T extends Extension, E> = T extends { features: infer F }
-  ? Partial<Clients<T>> & Pick<Clients<T>, DirectServices<F, E> & keyof Clients<T>>
+  ? Partial<Clients<T>> & Pick<Clients<T>, DirectServices<T, F, E>>
   : Clients<T>;
 /** 后台逐方法授权；即便服务是必选依赖，也可能完全没有后台权限。 */
 export type BackgroundClients<T extends Extension> = { [K in keyof Consumers<T>]?: Partial<Client<Consumers<T>[K]["methods"]>> };
@@ -51,8 +57,8 @@ type BackgroundMethods<P> = P extends unknown ? Extract<P["background" & keyof P
 export type TypedServices<T extends Extension> = { [K in keyof Providers<T>]: {
   [M in keyof Providers<T>[K]["methods"]]: (request: {
     signal: AbortSignal;
-    actor: M extends BackgroundMethods<Providers<T>[K]> ? ServiceActor : Extract<ServiceActor, { kind: "user" }>;
-    services: M extends BackgroundMethods<Providers<T>[K]> ? BackgroundClients<T> : EntryClients<T, Providers<T>[K]>;
+    actor: [M & BackgroundMethods<Providers<T>[K]>] extends [never] ? Extract<ServiceActor, { kind: "user" }> : ServiceActor;
+    services: [M & BackgroundMethods<Providers<T>[K]>] extends [never] ? EntryClients<T, Providers<T>[K]> : BackgroundClients<T>;
     input: InputOf<Providers<T>[K]["methods"][M]>;
   }) => OutputOf<Providers<T>[K]["methods"][M]> | Promise<OutputOf<Providers<T>[K]["methods"][M]>>;
 } };

@@ -385,6 +385,10 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
   const alternatePath = `console-extensions/${target.desired}.zip`;
   const bytes = fixture.objects.get(alternatePath)!;
   expect((await choose(alternate.data.id)).status).toBe(200);
+  // 切换提供方不在线改路由，但清除的后台授权不能沿用到重启。
+  await run();
+  expect((await call()).data.caller).toBe("none");
+  expect((await call("remind")).data.caller).toBe("user");
   fixture.objects.delete(alternatePath);
   await restart();
   expect((await call("remind")).status).toBe(503);
@@ -451,6 +455,111 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
   await restart();
   expect((await fixture.host.call(endpoint)).data.links[0].status).toBe("failed");
   expect((await fixture.host.call(base)).data.serviceFailures).toEqual(["jobs/notice"]);
+}, 15000);
+
+test.skipIf(!url)("后台撤权立即拦截已取得的代理，保留其他方法，重启和回选旧包不恢复授权", async () => {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const method = { output: z.strictObject({}) };
+  const notice = { contract: "mothership.notice", version: "1.0.0", methods: { send: method, read: method }, background: ["send", "read"] };
+  let sent = 0, reads = 0;
+  const service = exposeServices("notice", { provides: { notice } }, { notice: {
+    send() { sent++; return {}; },
+    async read() {
+      if (++reads === 2) { entered.resolve(); await release.promise; }
+      return {};
+    },
+  } }, actor => actor === null);
+  await using f = await packageHost([service]);
+  const job = (version: string) => pack({ key: "alerts", version, host: "^2", name: "通知",
+    services: { consumes: { notice: { ...notice, optional: true } } }, capabilities: { scheduler: { purpose: "发送通知" } },
+    features: { daily: { name: "日报", requires: ["scheduler"], optional: ["services.notice"] },
+      required: { name: "发送", requires: ["scheduler", "services.notice"] } },
+    contributes: { schedules: [{ key: "daily", title: "日报", feature: "daily", cron: "0 8 * * *" },
+      { key: "required", title: "发送", feature: "required", cron: "0 9 * * *" }],
+      operations: [{ key: "status", method: "GET", output: z.strictObject({ result: z.string() }) }] },
+  }, `export function activate(){let result='';return {handlers:{status:()=>({result})},schedules:{
+    async daily({services}) {
+      const send=services.notice?.send;
+      await services.notice?.read?.({});
+      if (!send) {result=services.notice?'read':'local';return}
+      try {await send({});result='sent'} catch {result='denied'}
+    },
+    async required({services}) {await services.notice.read({})}
+  }}}`);
+  const { id } = (await f.upload(job("1.0.0"))).data;
+  const endpoint = base + "/service-bindings";
+  const info = async () => (await f.host.call(endpoint)).data;
+  const status = async () => (await f.host.call(base)).data.items[0];
+  const initial = await status();
+  const save = async (methods: string[]) => {
+    const { revision, links: [link] } = await info();
+    expect((await f.host.call(endpoint, "PUT", { kind: "background", revision, id: link.id, provider: link.provider, methods })).status).toBe(200);
+  };
+  const restart = async () => { await f.host.close(); f.host = await f.boot(); };
+  await save(["read", "send"]);
+  await restart();
+  const [jobs] = await f.host.schedules();
+  const [daily, required] = jobs.tasks;
+  const run = async (runId = crypto.randomUUID()) => {
+    const signal = AbortSignal.timeout(3000);
+    expect(await daily.admit!(runId, undefined, signal)).toBe(true);
+    await daily.execute({ trigger: "scheduled", scheduledAt: new Date().toISOString(), runId, signal });
+    return (await f.host.call(`/api/v1/extensions/${id}/operations/status`, "GET", undefined,
+      { "X-Mothership-Generation": (await status()).generation })).data.result;
+  };
+  expect(await run()).toBe("sent");
+  const trace = crypto.randomUUID();
+  const holding = run(trace);
+  try {
+    await Promise.race([entered.promise, holding.then(() => { throw Error("任务未等待撤权"); })]);
+    await save(["read"]);
+    expect(await info()).toMatchObject({ pending: false, links: [{ active: { background: ["read"] } }] });
+    expect((await f.host.call(base)).data.serviceChanges).toBe(false);
+  } finally { release.resolve(); }
+  expect(await holding).toBe("denied");
+  expect(await run()).toBe("read");
+  expect([sent, reads]).toEqual([1, 3]);
+  expect(await required.admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000))).toBe(true);
+  await save(["send", "read"]);
+  expect(await info()).toMatchObject({ pending: true, links: [{ status: "pending", active: { background: ["read"] } }] });
+  expect(await run()).toBe("read");
+  await save([]);
+  expect((await info()).pending).toBe(false);
+  expect(await run()).toBe("local");
+  Object.assign(f.permissions, { "scheduler.read": "all", "scheduler.run": "all" });
+  const scheduler = createScheduler({ db: f.db, identity: f.identity, enabled: true, origin });
+  await using stop = { [Symbol.asyncDispose]: scheduler.close };
+  await scheduler.start([jobs]);
+  const app = createApp(scheduler.plugin);
+  const task = async () => {
+    const response = await app.handle(new Request(origin + "/api/scheduler/tasks"));
+    const overview: Overview = (await response.json()).data;
+    return overview.tasks.find(t => t.key === "required")!;
+  };
+  const scheduled = await task();
+  const manual = await app.handle(new Request(`${origin}/api/scheduler/tasks/${scheduled.id}/run`, { method: "POST",
+    headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ revision: scheduled.revision }) }));
+  expect(manual.status).toBe(409);
+  expect((await manual.json()).error.code).toBe("SCHEDULER_DEPENDENCY_BLOCKED");
+  await scheduler.tick(Date.parse(scheduled.next!));
+  let finished = await task();
+  while (finished.active) finished = await task();
+  expect(finished.last).toMatchObject({ status: "skipped", reasonCode: "SCHEDULER_DEPENDENCY_BLOCKED" });
+  const blocked = finished.last!.id;
+  const events = (await f.host.call(`${base}/${id}/events?action=denied`)).data.items;
+  expect(events).toContainEqual(expect.objectContaining({ details: expect.objectContaining({ trace, code: "PERMISSION_DENIED" }) }));
+  expect(events).toContainEqual(expect.objectContaining({ details: expect.objectContaining({ trace: blocked,
+    entry: "schedules.required", code: "EXTENSION_FEATURE_BLOCKED", reasons: ["backgroundDenied"] }) }));
+  expect(events).toContainEqual(expect.objectContaining({ actorId: f.session.account, details: expect.objectContaining({
+    entry: "schedules.required", reasons: ["backgroundDenied"] }) }));
+  expect((await f.upload(job("2.0.0"), initial.revision)).status).toBe(200);
+  await restart();
+  expect((await info()).links[0].active.background).toEqual([]);
+  expect((await f.host.call(base + "/alerts/selection", "PUT", { digest: initial.desired, revision: (await status()).revision })).status).toBe(200);
+  await restart();
+  expect((await status()).running).toBe(initial.desired);
+  const [restored] = await f.host.schedules();
+  expect(await restored.tasks[1].admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000))).toBe(false);
 }, 15000);
 
 test.skipIf(!url)("同一功能区分用户和后台授权，任务开关只影响关联功能，待发布的绑定审计关联新版", async () => {
@@ -2213,7 +2322,9 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
     gateway: { baseURL: new URL("/v1/", proxy.url), key: "sk-master-fixture" },
     management: { secret, directory: identity.directory, extensionAudit: recordModelChange, extensions: (tx, ids) => modelInstallations(tx ?? db, ids),
       runtimeReference: () => null, runtimeScope: async () => null } });
+  let dailyPaused = false;
   const deps = { db, identity, secret, origin, models: models.extensions, objectStore: archiveStore(new Map()),
+    scheduleEnabled: (_id: string, key: string) => key !== "daily" || !dailyPaused,
     restart: () => { restarts++; restarted.resolve(); } };
   let host = createConsoleExtensions(deps);
   await using finish = { [Symbol.asyncDispose]: () => host.close() };
@@ -2342,7 +2453,25 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   expect((await grant(4)).status).toBe(200);
   slowGateway = true;
   const beforeAdmission = spendReads;
-  expect(await provider.tasks[0].admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000))).toBe(true);
+  // 已受理后在异步模型检查期间暂停，只影响下一次自动派发。暂停不能掩盖撤权或显式停止。
+  const issues = deps.models.issues;
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  deps.models.issues = async (...args) => { entered.resolve(); await resume.promise; return issues(...args); };
+  try {
+    const admitted = provider.tasks[0].admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000));
+    await entered.promise;
+    dailyPaused = true;
+    resume.resolve();
+    expect(await admitted).toBe(true);
+    const stopped = new AbortController();
+    const cancelled = provider.tasks[0].admit!(crypto.randomUUID(), undefined, stopped.signal);
+    stopped.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+  } finally {
+    resume.resolve();
+    deps.models.issues = issues;
+    dailyPaused = false;
+  }
   expect(spendReads).toBe(beforeAdmission);
   const limited = await states();
   await Promise.race([disconnected.promise, Bun.sleep(1500).then(() => { throw Error("预览超时后网关请求未断开"); })]);

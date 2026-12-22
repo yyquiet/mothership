@@ -5,7 +5,7 @@ import type { Plan } from "./service-plan";
 import { serviceAvailability } from "./service-rpc";
 
 type Instance = { id: string; manifest: Manifest; graph: ReturnType<typeof featureDependencies> };
-type Context = { background: boolean; task?: string; manual?: boolean };
+export type AdmissionContext = { background: boolean; admittedTask?: boolean };
 type Availability = ReturnType<typeof serviceAvailability>;
 
 // 只看直接绑定是否可用。提供方内部的功能和权限由它自己的调用入口核验。
@@ -22,7 +22,7 @@ function disabled(deps: Dependencies, id: string, task: { key: string; enabled?:
 
 /** 执行只检查必选能力的本地状态。可选能力由处理器降级，实际模型、服务和文件调用仍独立鉴权。 */
 export async function blockingIssues(deps: Dependencies, plan: Plan, available: Availability, item: Instance,
-  key: string, context: Context): Promise<FeatureIssue[]> {
+  key: string, context: AdmissionContext): Promise<FeatureIssue[]> {
   const required = item.manifest.features![key].requires ?? [];
   const issues = new Set<FeatureIssue>();
   if (required.some(dep => dep.startsWith("models."))) {
@@ -34,8 +34,9 @@ export async function blockingIssues(deps: Dependencies, plan: Plan, available: 
       const issue = serviceIssue(plan, available, item.id, dep.slice(9), context.background);
       if (issue) issues.add(issue);
     } else if (dep.startsWith("storage.") && !deps.objectStore) issues.add("storageDown");
-    else if (dep === "scheduler" && !context.manual && !item.manifest.schedules?.some(task => task.feature === key &&
-      (!context.task || context.task === task.key) && !disabled(deps, item.id, task))) issues.add("schedulerOff");
+    // 调度器已按派发时的计划受理该任务，暂停只影响后续派发。其他入口仍看当前开关。
+    else if (dep === "scheduler" && !context.admittedTask && !item.manifest.schedules?.some(task =>
+      task.feature === key && !disabled(deps, item.id, task))) issues.add("schedulerOff");
   }
   return [...issues];
 }

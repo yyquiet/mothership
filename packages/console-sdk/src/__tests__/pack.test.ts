@@ -66,6 +66,35 @@ test("共享权限写入消费契约，后台按别名和方法分别检查授�
   const subject: Parameters<Handler>[0]["actor"] = { kind: "service", installationId: "jobs" };
   expect(unpack(pack(provider, server)).manifest.services?.provides?.search.background).toEqual(["find"]);
 });
+// 仅供 tsc 检查：动态声明仍可打包，但调用前必须按实际功能、身份和授权收窄类型。
+function checkDynamicServices(requires: Array<"services.search">, feature: "query" | "full",
+  methods: Record<string, typeof ask.contributes.operations[0]>) {
+  const method = ask.contributes.operations[0];
+  const lookup = { contract: "source.search", version: "1.0.0", methods: { find: method } };
+  const extension = defineExtension({ ...base,
+    features: { query: { name: "查询", requires }, full: { name: "检索", requires: ["services.search"] } },
+    contributes: { operations: [{ ...method, feature: "query" }, { ...method, key: "dynamic", feature },
+      { ...method, key: "full", feature: "full" }] },
+    services: { consumes: { search: lookup }, provides: {
+      index: { contract: "brand.index", version: "1.0.0", feature: "full", methods, background: ["find"] },
+    } },
+  });
+  type Operations = Handlers<typeof extension>;
+  type Proxy = Parameters<Operations["full"]>[0]["services"]["search"];
+  // @ts-expect-error 动态数组可能为空，不能按静态元组调用。
+  const query: Proxy = {} as Parameters<Operations["ask"]>[0]["services"]["search"];
+  // @ts-expect-error 入口可能选到没有搜索权限的功能。
+  const dynamic: Proxy = {} as Parameters<Operations["dynamic"]>[0]["services"]["search"];
+  type Request = Parameters<TypedServices<typeof extension>["index"]["find"]>[0];
+  function handle({ actor, services }: Request) {
+    // @ts-expect-error 宽方法键与后台名单有交集，不能假定有用户身份。
+    const user = actor.userId;
+    // @ts-expect-error 即使代理存在，后台也可能没有 find 授权。
+    services.search?.find({ query: "test" });
+    if (actor.kind === "user") return services.search?.find?.({ query: actor.userId });
+  }
+}
+
 const typedExtension = defineExtension({ ...base, contributes: { operations: [
   ask.contributes.operations[0],
   { key: "status", method: "GET", input: z.strictObject({}), output: z.strictObject({ ready: z.boolean() }) },

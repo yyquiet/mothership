@@ -81,7 +81,9 @@ export function ServiceSettings({ api, disabled, refresh }: { api: BrowserApi; d
                   <Typography.Text type={link.status === "failed" ? "danger" : "warning"}>
                     {t(link.status === "failed" ? "extensions.bindingFailed" : "extensions.pendingBinding")}
                   </Typography.Text>
-                  <span>{target ? `${target.key} · ${target.version}` : t("extensions.noActiveBinding")}</span>
+                  <span>{target ? `${target.key} · ${target.version}` : t("extensions.noActiveBinding")}
+                    {!!link.background.length && ` · ${t("extensions.backgroundMethods")}: ${link.background.join(", ")}`}
+                  </span>
                 </div>}
                 <Typography.Text type="secondary">{link.methods.join(", ")}</Typography.Text>
                 {link.diagnostic && <Alert type="warning" showIcon

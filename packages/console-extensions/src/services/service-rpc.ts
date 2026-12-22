@@ -118,6 +118,11 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
     return { methods, async call(alias, method, input, timeout) {
       const route = routes.get(alias);
       if (!route || !methods[alias]?.includes(method)) throw denied();
+      // 代理只代表取得时的上限；旧代理和等待异步鉴权的请求都必须服从当前授权。
+      const checkGrant = () => {
+        if (subject.actor.kind === "service" && !route.background.includes(method)) throw denied();
+      };
+      checkGrant();
       if (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600000))
         throw new ExtensionError(422, "Invalid service deadline.", "EXTENSION_CONTRACT_INVALID");
       if (chain.length >= maxServiceHops || chain.includes(route.node.id) || id === route.node.id) throw loadError(409, "EXTENSION_SERVICE_CYCLE");
@@ -148,12 +153,13 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
         const actor = await verify();
         if (subject.actor.kind === "user") {
           if (!actor || actor.userId !== subject.actor.userId) throw denied();
-        } else if (!route.background.includes(method)) throw denied();
+        }
         if (Object.hasOwn(data, "organizationId") && (!actor?.member || data.organizationId !== actor.member.organizationId)) throw denied();
         await authorization.authorize(actor);
         if (target && live.get(node.id) !== target) throw unavailable();
         if (signal.aborted) throw cancelled();
         // 等待鉴权或下游结果期间，任意必选节点都可能失联。
+        checkGrant();
         requireReady();
         return actor;
       };
@@ -168,6 +174,7 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
         // Worker 的 bind 在取得调用槽后、发送前执行；被通道拒绝的请求不消耗额度。
         const delivery = subject.delivery;
         function reserve() {
+          checkGrant();
           if (!delivery) return;
           const bytes = resource ? Buffer.byteLength(JSON.stringify(resource)) : 0;
           if (delivery.calls >= 256 || delivery.bytes + bytes > 4 * 1024 * 1024)

@@ -13,7 +13,7 @@ const unknownImpact = { resources: null, versions: null, references: null, grant
 /** One gate per host. Other deployment topologies never receive a process-exit callback. */
 export function management(deps: Dependencies, repo: ReturnType<typeof installations>,
   health: (id: string) => Summary["items"][number]["worker"], cleanup: (id: string) => RuntimeCleanup | undefined,
-  activeBindings: () => { revision: number; failures: string[]; pendingProviders(): Promise<{ revision: number; providers: Map<string, string> }> }) {
+  activeBindings: () => { revision: number | undefined; failures: string[]; pendingProviders(): Promise<{ revision: number; providers: Map<string, string> }> }) {
   const bootId = crypto.randomUUID();
   let pending = false,
     writers = 0;
