@@ -10,7 +10,8 @@ const actions = {
   select: "auditSelect", reinstall: "auditReinstall", grant: "auditGrant", revoke: "auditRevoke", budget: "auditBudget",
   reset: "auditReset", denied: "auditDenied", provider: "auditProvider", background: "auditBackground", disable: "auditDisable",
   disabled: "auditDisabled", activate: "auditActivate", configure: "auditConfigure", uninstall: "auditUninstall", failed: "auditFailed",
-  cleanup: "auditClean", "cleanup-failed": "auditCleanFailed", "runtime-cleaned": "auditClean", "runtime-cleanup-failed": "auditCleanFailed",
+  cleanup: "auditClean", "cleanup-failed": "auditCleanFailed",
+  "runtime-cleaned": "auditRuntimeClean", "runtime-cleanup-failed": "auditRuntimeCleanFailed",
   "runtime-cleanup-retry": "auditCleanRetry", "worker-retry": "auditWorker",
 } as const;
 

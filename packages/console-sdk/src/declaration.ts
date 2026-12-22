@@ -51,7 +51,8 @@ function extractServices(services: Extension["services"]) {
       return [id, { ...service, methods: Object.keys(methods) }];
     }));
   }
-  return { signatures, services: services && { provides: compile(services.provides), consumes: compile(services.consumes) } };
+  // 只替换方法签名，保留未知字段供打包和内置登记共用的严格校验拒绝。
+  return { signatures, services: services && { ...services, provides: compile(services.provides), consumes: compile(services.consumes) } };
 }
 
 /** 构建机提取契约；交付清单仅保留稳定引用，不携带源文件路径或函数。 */

@@ -64,25 +64,35 @@ export function registry(repo: Repository) {
   async function launch(entry: Entry, scheduledAt: Date, manual?: { actorId: string; signal: AbortSignal }) {
     const { task, settings, provider } = entry;
     const actorId = manual?.actorId ?? null;
+    // 预检拒绝也需要审计编号，但尚未占槽，不能计入运行耗时。
+    const id = crypto.randomUUID();
+    const admit = task.admit;
+    const check = admit && (async (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      // 只中断准入等待。底层查询可能稍后才返回，已开始的处理器仍由执行器等待退出。
+      const aborted = Promise.withResolvers<never>();
+      const stop = () => aborted.reject(signal.reason);
+      signal.addEventListener("abort", stop, { once: true });
+      try {
+        const allowed = await Promise.race([admit(id, actorId ?? undefined, signal), aborted.promise]);
+        signal.throwIfAborted();
+        if (!allowed) throw new SchedulerError(409, "Task dependencies unavailable.", "SCHEDULER_DEPENDENCY_BLOCKED");
+      } finally { signal.removeEventListener("abort", stop); }
+    });
+    if (manual && check) {
+      await check(manual.signal);
+      manual.signal.throwIfAborted();
+      if (find(settings.id, settings.revision) !== entry) throw stale();
+    }
     const run: Run = {
-      id: crypto.randomUUID(), taskId: settings.id, source: provider.source, ownerId: provider.ownerId, owner: provider.owner,
+      id, taskId: settings.id, source: provider.source, ownerId: provider.ownerId, owner: provider.owner,
       version: provider.version, key: task.key, title: task.title, trigger: actorId ? "manual" : "scheduled", actorId,
       scheduledAt: scheduledAt.toISOString(), startedAt: new Date().toISOString(), finishedAt: null, status: "running", reasonCode: null,
     };
-    const admit = task.admit;
-    if (!admit) return workers.launch(run, entry.timeoutSeconds, task.execute);
-    const check = async (signal: AbortSignal) => {
-      signal.throwIfAborted();
-      const allowed = await admit(run.id, actorId ?? undefined, signal);
-      signal.throwIfAborted();
-      if (!allowed) throw new SchedulerError(409, "Task dependencies unavailable.", "SCHEDULER_DEPENDENCY_BLOCKED");
-    };
-    if (manual) {
-      await check(manual.signal);
-      if (find(settings.id, settings.revision) !== entry) throw stale();
-    }
+    if (!check) return workers.launch(run, entry.timeoutSeconds, task.execute);
     return workers.launch(run, entry.timeoutSeconds, async context => {
       await check(context.signal);
+      context.signal.throwIfAborted();
       return task.execute(context);
     });
   }

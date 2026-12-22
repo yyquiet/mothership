@@ -2,6 +2,9 @@ import { expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { createConsoleExtensions, exposeServices, modelInstallations, recordModelChange, type BuiltinServices } from "@mothership/console-extensions";
 import { businessHost } from "../business-host";
+import { createAgentsModule } from "@mothership/agents";
+import { createExtensionResourcesModule } from "@mothership/extension-resources";
+import { createSystemPublications } from "@mothership/publications";
 import { createModelsModule } from "@mothership/models";
 import { createScheduler } from "@mothership/scheduler";
 import type { Overview } from "@mothership/scheduler/contracts";
@@ -517,6 +520,75 @@ test.skipIf(!url)("可选服务缺失时资源和关联页面一起隐藏，不�
   const [item] = (await fixture.catalog()).data as CatalogItem[];
   expect(item.pages.map(page => page.key)).toEqual(["home"]);
 });
+
+test.skipIf(!url)("资源服务失联后隐藏目录，表单和固定版本 MCP 各记一次拒绝，不派发也不误记无权请求", async () => {
+  await using f = await packageHost();
+  const { db } = f;
+  const { identity, cookie, request, scope, signInMember } = await enterpriseFixture(db);
+  const member = await identity.actor(new Headers({ cookie: await signInMember() }));
+  const output = z.strictObject({});
+  const source = { contract: "source.read", version: "1.0.0", methods: { read: { output } } };
+  expect((await f.upload(pack({ key: "source", name: "来源", version: "1.0.0", host: "^2", contributes: {},
+    services: { provides: { source } } }, `export function activate(){return {services:{source:{read:()=>({})}}}}`))).status).toBe(200);
+  const consumer = await f.upload(pack({ key: "reports", name: "报表", version: "1.0.0", host: "^2",
+    services: { consumes: { source: { ...source, optional: true } } },
+    features: { report: { name: "报表", requires: ["services.source"] } },
+    contributes: { operations: [{ key: "read", method: "GET", feature: "report", output },
+      { key: "count", method: "GET", output: z.strictObject({ calls: z.number() }) }],
+      resources: [{ key: "report", title: "报表", feature: "report", tool: "generate", protocol: 1, description: "生成", fields: {}, inputs: {} }] },
+  }, `export function activate(){let calls=0;return {handlers:{read:({services})=>services.source.read({}),count:()=>({calls})},
+    resources:{report:()=>String(++calls)}}}`));
+  await f.host.close();
+  f.host = await f.boot();
+  const [type] = await f.host.registry();
+  const { generation, installationId } = type;
+  expect(installationId).toBe(consumer.data.id);
+  const resources = createExtensionResourcesModule({ db, identity, registry: f.host.registry,
+    access: async req => req.headers.get("Authorization") === "Bearer fixture" ? scope : null,
+    authorizeAgent: (...args): Promise<boolean> => agents.canUseExtensionResource(...args) });
+  const agents = createAgentsModule({ db, identity, extensionResources: resources,
+    skills: createSystemPublications<object>({ db, identity, kind: "skill" }),
+    mcp: createSystemPublications<object>({ db, identity, kind: "mcp" }) });
+  const app = createApp(identity.plugin, agents.plugin, resources.plugin);
+  async function publish(path: string, definition: object) {
+    const api = async (url: string, body?: object, method?: string) => {
+      const result = await request(app, url, { cookie, body, method });
+      expect(result.ok, await result.clone().text()).toBe(true);
+      return (await result.json()).data;
+    };
+    const { id, revision } = await api(path, { name: "报表", key: crypto.randomUUID(), definition });
+    const version = await api(`${path}/${id}/publish`, { revision });
+    await api(`${path}/${id}/organizations`, { revision: (await api(`${path}/${id}`)).revision,
+      organizationIds: [], userIds: [member!.userId] }, "PATCH");
+    return version;
+  }
+  const version = await publish("/api/extension-resources", { type: "reports.report", generation, installationId, values: {} });
+  const agent = await publish("/api/agents", { description: "报表", instructions: "生成", extensionResources: [version.resourceId] });
+  const rpc = (method: string, pin = agent.id) => request(app, `/api/v1/runtime/extension-resources/${version.id}`, {
+    bearer: "fixture", headers: { Accept: "application/json, text/event-stream", "X-Mothership-Agent-Version": pin, "X-Request-Id": "untrusted" },
+    body: { jsonrpc: "2.0", id: 1, method, params: method === "tools/call" ? { name: "generate", arguments: {} } : {} },
+  });
+  expect((await (await rpc("tools/call")).json()).result.content[0].text).toBe("1");
+  expect((await f.host.call(base + "/source/selection", "PUT", { digest: null, revision: 1 })).status).toBe(200);
+  expect(await resources.current(scope)).toEqual([]);
+  expect(await agents.roster(scope)).toEqual([]);
+  const trace = crypto.randomUUID();
+  await expect(resources.run(scope, version.resourceId, version.id, {}, AbortSignal.timeout(2000), trace))
+    .rejects.toMatchObject({ status: 404, code: "EXTENSION_RESOURCE_UNAVAILABLE" });
+  expect((await rpc("tools/list")).status).toBe(403);
+  expect((await rpc("tools/call", crypto.randomUUID())).status).toBe(403);
+  const blocked = await rpc("tools/call");
+  expect(blocked.status).toBe(403);
+  const mcpTrace = blocked.headers.get("X-Request-Id");
+  expect(mcpTrace).toMatch(/^[a-f0-9-]{36}$/);
+  const events = (await f.host.call(`${base}/${installationId}/events?action=denied&feature=report`)).data.items;
+  expect(events).toHaveLength(2);
+  for (const id of [trace, mcpTrace]) expect(events).toContainEqual(expect.objectContaining({ actorId: member!.userId,
+    details: expect.objectContaining({ trace: id, entry: "resources.report", code: "EXTENSION_FEATURE_BLOCKED", reasons: ["serviceDown"] }) }));
+  const count = await f.host.call(`/api/v1/extensions/${installationId}/operations/count`, "GET", undefined,
+    { "X-Mothership-Generation": generation });
+  expect(count.data.calls).toBe(1);
+}, 15000);
 
 test.skipIf(!url)("无服务声明的旧版升级时，预检和确认均拒绝缺失的必选服务，可选服务不阻止升级", async () => {
   await using fixture = await packageHost();

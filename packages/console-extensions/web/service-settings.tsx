@@ -43,10 +43,15 @@ export function ServiceSettings({ api, disabled, refresh }: { api: BrowserApi; d
   const busy = disabled || query.isLoading || !!query.error || save.isPending;
   const failure = query.error ?? save.error;
   return <>
-    <Button disabled={disabled} onClick={() => { save.reset(); setOpen(true); }}>{t("extensions.serviceBindings")}</Button>
-    <Modal open={open} title={t("extensions.serviceBindings")} footer={null} width={680} onCancel={() => setOpen(false)}>
-      <div className="console-ext-bindings">
-        {query.isLoading && <Spin />}
+    <Button disabled={disabled} onClick={() => setOpen(true)}>{t("extensions.serviceBindings")}</Button>
+    <Modal open={open} title={t("extensions.serviceBindings")} footer={null} width={680}
+      closable={!save.isPending} keyboard={!save.isPending} mask={{ closable: !save.isPending }} onCancel={() => {
+        if (save.isPending) return;
+        setOpen(false);
+        save.reset();
+      }}>
+      <div className="console-ext-bindings" aria-busy={save.isPending}>
+        {(query.isLoading || save.isPending) && <Spin />}
         {failure && <Alert type="error" showIcon title={<FailureText failure={failure} />} />}
         {data && !groups.size && <Empty description={t("extensions.noServiceRequests")} />}
         {data && (data.pending || data.links.some(link => !link.runtimeOnly)) && <Alert type={data.pending ? "warning" : "info"} showIcon

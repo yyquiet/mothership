@@ -17,11 +17,11 @@ export function createResourceService(deps: ExtensionResourceDependencies) {
   const { registry, authorizeAgent } = deps;
   const store = managementStore(deps);
 
-  async function active(row: Row | null, connection?: Connection) {
-    return row && resolve(await registry(connection), row.version.definition) ? row : null;
+  async function active(row: Row | null, connection?: Connection, mode?: "invocation") {
+    return row && resolve(await registry(connection, undefined, mode), row.version.definition) ? row : null;
   }
   async function authorize(scope: ResourceScope, versionId: string, agentVersionId: string | null, resourceId?: string) {
-    const types = await registry();
+    const types = await registry(undefined, undefined, "invocation");
     const publication = await store.visibleWithActor(scope, versionId);
     if (!publication || (resourceId && publication.row.resource.id !== resourceId) ||
       (agentVersionId ? !await authorizeAgent(scope, agentVersionId, versionId) : publication.row.resource.currentVersionId !== versionId))
@@ -34,14 +34,22 @@ export function createResourceService(deps: ExtensionResourceDependencies) {
 
   /** Direct forms and MCP share the exact version, validated invocation, timeout and final authorization. */
   async function execute(check: () => ReturnType<typeof authorize>, input: unknown, signal: AbortSignal, requestId: string, tool?: string) {
-    const { row, type, actorId } = await check();
+    async function available() {
+      const result = await check();
+      if (result.type.recordUnavailable) {
+        await result.type.recordUnavailable(result.actorId, requestId);
+        throw new PublicationError(404, "资源扩展不可用", "EXTENSION_RESOURCE_UNAVAILABLE");
+      }
+      return result;
+    }
+    const { row, type, actorId } = await available();
     const { inputs, values } = row.version.definition;
     if (tool !== undefined && tool !== type.tool) throw new PublicationError(422, "工具名称无效", "EXTENSION_RESOURCE_TOOL_INVALID");
     const args = formValues(input, inputs, 2048);
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
     async function recheck() {
       deadline.throwIfAborted();
-      const latest = await check();
+      const latest = await available();
       if (latest.actorId !== actorId || latest.type.generation !== type.generation || deadline.aborted)
         throw new PublicationError(404, "资源已发生变化", "EXTENSION_RESOURCE_CHANGED");
     }
@@ -69,8 +77,8 @@ export function createResourceService(deps: ExtensionResourceDependencies) {
     types: async (actor: Parameters<typeof store.list>[0]) => (await registry(undefined, actor)).map(typeOf),
     currentVersion: async (id: string, connection?: Connection) => active(await store.currentVersion(id, connection), connection),
     publishedVersion: async (id: string, connection?: Connection) => active(await store.publishedVersion(id, connection), connection),
-    async visible(scope: ResourceScope, id: string) {
-      const row = await active(await store.visible(scope, id));
+    async visible(scope: ResourceScope, id: string, mode?: "invocation") {
+      const row = await active(await store.visible(scope, id), undefined, mode);
       return row && project(row);
     },
     async current(scope: ResourceScope) {

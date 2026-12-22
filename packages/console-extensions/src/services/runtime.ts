@@ -320,12 +320,12 @@ export function createRuntime(deps: Dependencies) {
     if (!match) throw new ExtensionError(404, "扩展未生效", "EXTENSION_INACTIVE");
     return match;
   }
-  const registry: ResourceRegistry = async (db, actor) =>
+  const registry: ResourceRegistry = async (db, actor, mode) =>
     (await current(db)).flatMap(({ row, item }) => {
       if (!executable(row, item) || !item.manifest.resources.length) return [];
       const enabled = featuresFor(item);
       return item.manifest.resources
-        .filter(r => enabled(r.feature) && (!actor || !r.pageKey || item.manifest.pages.some(p =>
+        .filter(r => (mode === "invocation" || enabled(r.feature)) && (!actor || !r.pageKey || item.manifest.pages.some(p =>
           p.key === r.pageKey && enabled(p.feature) && permitted(actor, p))))
         .map((r) => ({
           ...r,
@@ -340,6 +340,12 @@ export function createRuntime(deps: Dependencies) {
           installationId: item.id,
           generation: item.generation,
           packageKey: item.manifest.key,
+          recordUnavailable: mode === "invocation" && !enabled(r.feature) ? (actorId, requestId) => {
+            const missing = r.feature && item.graph[r.feature].some(dep => !dep.optional &&
+              dep.key.startsWith("services.") && !plan.routes.get(item.id)?.has(dep.key.slice(9)));
+            return recordDenial(deps.db, item, actorId, requestId, "resources." + r.key, r.feature,
+              enabled() ? "EXTENSION_FEATURE_BLOCKED" : "EXTENSION_SERVICE_UNAVAILABLE", [missing ? "serviceMissing" : "serviceDown"]);
+          } : undefined,
           async run({ definition, input, signal, actorId, requestId, authorize }) {
             // 发布服务可能已持有旧的资源描述；执行时再核对停用与运行代次。
             if (!await repo.active(item.id, item.generation)) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");

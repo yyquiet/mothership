@@ -330,6 +330,14 @@ test("仅发布成功的绑定才会固定；失败后新增第二个实现不�
   }
 });
 
+test("打包与内置服务登记都拒绝拼错的消费声明，不静默丢弃", () => {
+  const services = { provides: { docs: provide }, consume: { lookup: consume } };
+  expect(() => pack({ key: "store", name: "文档", version: "1.0.0", host: "^2", services, contributes: {} },
+    "export function activate(){}")).toThrow("manifest.json.services");
+  expect(() => exposeServices("store", services, { docs: { get: () => ({ value: "x" }) } }, () => true))
+    .toThrow("Invalid service declaration");
+});
+
 test("内置服务注册不能混用后台和组织权限、重用别名或声明未提供的方法", () => {
   const handlers = { docs: { get: () => ({ value: "x" }) } };
   for (const invalid of [{ access: "organization" as const }, { requires: ["extension.manage"] }]) {
