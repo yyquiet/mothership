@@ -61,14 +61,30 @@ export function registry(repo: Repository) {
     });
     for (const entry of candidates) entries.set(entry.settings.id, entry);
   }
-  function launch(entry: Entry, scheduledAt: Date, actorId: string | null) {
+  async function launch(entry: Entry, scheduledAt: Date, manual?: { actorId: string; signal: AbortSignal }) {
     const { task, settings, provider } = entry;
+    const actorId = manual?.actorId ?? null;
     const run: Run = {
       id: crypto.randomUUID(), taskId: settings.id, source: provider.source, ownerId: provider.ownerId, owner: provider.owner,
       version: provider.version, key: task.key, title: task.title, trigger: actorId ? "manual" : "scheduled", actorId,
       scheduledAt: scheduledAt.toISOString(), startedAt: new Date().toISOString(), finishedAt: null, status: "running", reasonCode: null,
     };
-    return workers.launch(run, entry.timeoutSeconds, task.execute);
+    const admit = task.admit;
+    if (!admit) return workers.launch(run, entry.timeoutSeconds, task.execute);
+    const check = async (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      const allowed = await admit(run.id, actorId ?? undefined, signal);
+      signal.throwIfAborted();
+      if (!allowed) throw new SchedulerError(409, "Task dependencies unavailable.", "SCHEDULER_DEPENDENCY_BLOCKED");
+    };
+    if (manual) {
+      await check(manual.signal);
+      if (find(settings.id, settings.revision) !== entry) throw stale();
+    }
+    return workers.launch(run, entry.timeoutSeconds, async context => {
+      await check(context.signal);
+      return task.execute(context);
+    });
   }
   return {
     async start(providers: Provider[]) {
@@ -109,7 +125,7 @@ export function registry(repo: Repository) {
       due.sort((a, b) => a.entry.lastGranted - b.entry.lastGranted);
       await Promise.all(due.map(async ({ entry, scheduled }) => {
         const order = ++grantOrder;
-        if (await launch(entry, scheduled, null)) entry.lastGranted = order;
+        if (await launch(entry, scheduled)) entry.lastGranted = order;
       }));
     },
     async overview(): Promise<Overview> {
@@ -139,8 +155,12 @@ export function registry(repo: Repository) {
       Object.assign(entry, updated, { settings, next });
       return { revision: settings.revision };
     },
-    manual(id: string, revision: number, actor: string) {
-      return launch(find(id, revision), new Date(), actor);
+    extensionEnabled(ownerId: string, key: string) {
+      for (const { provider, task, enabled } of entries.values())
+        if (provider.source === "extension" && provider.ownerId === ownerId && task.key === key) return enabled;
+    },
+    manual(id: string, revision: number, actor: string, signal: AbortSignal) {
+      return launch(find(id, revision), new Date(), { actorId: actor, signal });
     },
     history: repo.history,
     stop: workers.stop,

@@ -113,19 +113,31 @@ test("可选缺失不阻止启动；必选环展示完整链，传递阻止必�
 const actor = { userId: "user", name: "用户", email: "user@example.test", platformAdmin: false, permissions: {} };
 const identity = { actor: async () => actor, membership: async () => null };
 
-test("多层共享功能在一次投影只求值一次，下一次能感知服务失效", () => {
-  const features: NonNullable<Parameters<typeof featureCheck>[0]> = { leaf: { name: "搜索", requires: ["services.search"] } };
-  let deps = ["features.leaf"];
-  for (let i = 0; i < 40; i++) {
-    for (const key of ["a", "b"]) features[key + i] = { name: key, requires: deps };
-    deps = [`features.a${i}`, `features.b${i}`];
-  }
-  let reads = 0;
-  const enabled = featureCheck(features, () => ++reads === 1);
-  expect(enabled("a39")).toBe(true);
-  expect(enabled("b39")).toBe(true);
-  expect(reads).toBe(1);
-  expect(featureCheck(features, () => false)("a39")).toBe(false);
+test("同一调用方的其他功能不能拿到必选服务代理或伪造调用", async () => {
+  let calls = 0;
+  const target = exposeServices("docs", { provides: { docs: provide } }, {
+    docs: { get: () => ({ value: String(++calls) }) },
+  }, () => true);
+  await using report = await runningReport();
+  const router = serviceRouter(resolveServices([source, target], emptyPolicy()), report.live, [target], async () => true, identity);
+  const scope = router.scope(source.id);
+  const subject = { actor: { kind: "user" as const, userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor };
+  try {
+    const denied = scope(AbortSignal.timeout(3000), subject, new Set())!;
+    expect(denied.methods.lookup).toBeUndefined();
+    await expect(denied.call("lookup", "get", { id: "doc" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    const allowed = scope(AbortSignal.timeout(3000), subject, new Set(["services.lookup"]))!;
+    expect(await allowed.call("lookup", "get", { id: "doc" })).toEqual({ value: "1" });
+  } finally { router.close(); }
+});
+
+test("资源入口只因直接必选服务失效而隐藏", () => {
+  const enabled = featureCheck({
+    search: { name: "搜索", optional: ["services.index"] },
+    rebuild: { name: "重建", requires: ["services.index"] },
+  }, () => false);
+  expect(enabled("search")).toBe(true);
+  expect(enabled("rebuild")).toBe(false);
 });
 
 test("必选下游熔断时撤下上游可选代理并拒绝存量代理，重连后恢复，故障不跨可选边传播", async () => {
@@ -187,7 +199,7 @@ test("Worker 已持有的代理在另一必选依赖失联时停止派发，恢�
     const router = serviceRouter(resolveServices([caller, index, target], emptyPolicy()), report.live, [target], async () => true, identity);
     const rpc = router.scope(caller.id)(AbortSignal.timeout(5000), {
       actor: { kind: "user", userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor,
-    })!;
+    }, new Set(["services.lookup"]))!;
     return { read: (id: string) => rpc.call("lookup", "get", { id }), close: router.close };
   }
   try {
@@ -370,7 +382,7 @@ test("通道拒绝不扣最后一次派发额度，已经派发的失败调用�
     const rpc = router.scope(source.id)(AbortSignal.timeout(3000), {
       actor: { kind: "user", userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor,
       delivery: { calls: 255, bytes: 0, checks: [] },
-    })!;
+    }, new Set(["services.lookup"]))!;
     // 尚未读取的 SSE 已占用槽；取消时无需等待进程调度。
     for (let i = 0; i < 32; i++) worker.channel.stream({ kind: "operation", key: "hold", stream: true, input: {},
       requestId: crypto.randomUUID(), actor: { userId: actor.userId } }, slots.signal, () => ({ authorize: async () => {} }));
@@ -392,7 +404,7 @@ test("同一 HTTP 操作的并发调用共享复核额度，超限不执行处�
   const operation = () => router.scope(source.id)(new AbortController().signal, {
     actor: { kind: "user", userId: actor.userId }, requestId: crypto.randomUUID(), refresh: async () => actor,
     delivery: { calls: 0, bytes: 0, checks: [] },
-  })!;
+  }, new Set(["services.lookup"]))!;
   try {
     const first = operation();
     const read = () => first.call("lookup", "get", { id: "doc" });
@@ -418,7 +430,7 @@ test("后台调用需要方法和绑定双重授权，切换服务版本后原�
     if (version) policy["report/lookup/docs.lookup"] = { provider: target.id, backgroundGrant: { version, methods: ["get"] } };
     const router = serviceRouter(resolveServices([source, target], policy), report.live, [target], async () => true, identity);
     const scope = router.scope(source.id)(new AbortController().signal, { actor: { kind: "service", installationId: source.id },
-      requestId: "task", refresh: async () => null })!;
+      requestId: "task", refresh: async () => null }, new Set(["services.lookup"]))!;
     const call = scope.call("lookup", "get", { id: "report" });
     if (version === "1.0.0") await expect(call).resolves.toEqual({ value: "report" });
     else await expect(call).rejects.toMatchObject({ code: "PERMISSION_DENIED" });

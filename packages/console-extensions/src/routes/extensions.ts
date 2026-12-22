@@ -3,6 +3,7 @@ import { z } from "zod";
 import { can } from "@mothership/authorization";
 import { maxBytes } from "@mothership/console-sdk";
 import { inspect } from "../services/archive";
+import { events } from "../repositories/events";
 import type { createRuntime } from "../services/runtime";
 import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
 
@@ -56,7 +57,20 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
       return { hasDirectory: await runtime.hasDirectory() };
     })
     .get("/api/console-extensions", async ({ request }) => {
-      return manage.summary(await actor(request, true));
+      return runtime.summary(await actor(request, true));
+    })
+    .get("/api/console-extensions/:id/events", async ({ request, params, query }) => {
+      const user = await actor(request, true);
+      const filter = z.strictObject({ feature: z.string().max(64).optional(), actor: z.string().max(256).optional(),
+        action: z.string().max(64).optional(), page: z.coerce.number().int().min(1).max(100000).default(1) }).safeParse(query);
+      if (!z.uuid().safeParse(params.id).success || !filter.success)
+        throw new ExtensionError(422, "Invalid audit filter.", "EXTENSION_AUDIT_FILTER_INVALID");
+      const result = await events(deps.db, params.id, filter.data);
+      for (const { details } of result.items) if (details) {
+        if (!can(user, "budget.read")) { delete details.budget; delete details.previous; delete details.paused; }
+        if (!can(user, "model.read")) delete details.modelId;
+      }
+      return result;
     })
     .get("/api/console-extensions/service-bindings", async ({ request }) => {
       await actor(request, true);

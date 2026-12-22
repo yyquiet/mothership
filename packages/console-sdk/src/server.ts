@@ -28,6 +28,14 @@ type Client<M extends Methods> = { [K in keyof M]: (input: InputOf<M[K]>, option
 type OptionalFlag<C> = C extends unknown ? C["optional" & keyof C] : never;
 export type Clients<T extends Extension> = { [K in keyof Consumers<T>]:
   Client<Consumers<T>[K]["methods"]> | (true extends OptionalFlag<Consumers<T>[K]> ? undefined : never) };
+// 内置模块直接登记服务。外置入口仅保证当前功能必选的代理，可选或动态声明需先判空。
+type ServiceAlias<D> = D extends `services.${infer A}` ? A : never;
+type DirectServices<F, E> = E extends { feature: infer K extends keyof F }
+  ? F[K] extends { requires: readonly (infer D)[] } ? ServiceAlias<D> : never
+  : never;
+type EntryClients<T extends Extension, E> = T extends { features: infer F }
+  ? Partial<Clients<T>> & Pick<Clients<T>, DirectServices<F, E> & keyof Clients<T>>
+  : Clients<T>;
 /** 后台逐方法授权；即便服务是必选依赖，也可能完全没有后台权限。 */
 export type BackgroundClients<T extends Extension> = { [K in keyof Consumers<T>]?: Partial<Client<Consumers<T>[K]["methods"]>> };
 export type ServiceActor = ({ kind: "user" } & Invocation["actor"]) | { kind: "service"; installationId: string };
@@ -44,7 +52,7 @@ export type TypedServices<T extends Extension> = { [K in keyof Providers<T>]: {
   [M in keyof Providers<T>[K]["methods"]]: (request: {
     signal: AbortSignal;
     actor: M extends BackgroundMethods<Providers<T>[K]> ? ServiceActor : Extract<ServiceActor, { kind: "user" }>;
-    services: M extends BackgroundMethods<Providers<T>[K]> ? BackgroundClients<T> : Clients<T>;
+    services: M extends BackgroundMethods<Providers<T>[K]> ? BackgroundClients<T> : EntryClients<T, Providers<T>[K]>;
     input: InputOf<Providers<T>[K]["methods"][M]>;
   }) => OutputOf<Providers<T>[K]["methods"][M]> | Promise<OutputOf<Providers<T>[K]["methods"][M]>>;
 } };
@@ -106,6 +114,6 @@ export type Activate<T extends Extension | undefined = undefined> =
 /** 处理器按声明键穷举，普通返回值与流式数据块分别约束。 */
 export type Handlers<T extends Extension> = {
   [O in OperationOf<T> as O["key"]]: (request: Omit<Invocation, "input" | "services"> & { input: InputOf<O> } &
-    (O extends { stream: true } ? {} : { services: Clients<T> })) =>
+    (O extends { stream: true } ? {} : { services: EntryClients<T, O> })) =>
     O extends { stream: true } ? AsyncIterable<OutputOf<O>> : OutputOf<O> | Promise<OutputOf<O>>;
 };

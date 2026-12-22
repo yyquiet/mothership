@@ -21,7 +21,7 @@ export interface LiteLlmClient {
   deleteModel(id: string): Promise<void>;
   testModel(input: ManagedModelInput & { actorId: string; revision: number }): Promise<ModelTestResult>;
   setUser(input: { userId: string; budget: number; spend?: number }): Promise<void>;
-  userSpend(userId: string): Promise<number>;
+  userSpend(userId: string, signal?: AbortSignal): Promise<number>;
   createKey(input: { userId: string; models: string[]; metadata: Record<string, string>; blocked: boolean }, duration?: string): Promise<{ key: string }>;
   updateKey(input: { key: string; models: string[]; blocked: boolean }): Promise<void>;
   deleteKey(key: string): Promise<void>;
@@ -317,8 +317,8 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
     await discard(await successful(await call(path, { body })));
   }
 
-  function userInfo(userId: string): Promise<Response> {
-    return call(`v2/user/info?${new URLSearchParams({ user_id: userId })}`);
+  function userInfo(userId: string, signal?: AbortSignal): Promise<Response> {
+    return call(`v2/user/info?${new URLSearchParams({ user_id: userId })}`, { signal });
   }
 
   async function issueKey(input: Parameters<LiteLlmClient["createKey"]>[0], duration?: string): Promise<{ key: string }> {
@@ -409,8 +409,8 @@ export function createLiteLlmClient({ baseURL, key }: { baseURL: URL; key: strin
       }
       await write("user/update", body);
     },
-    async userSpend(userId) {
-      const result = await json(await successful(await userInfo(userId)));
+    async userSpend(userId, signal) {
+      const result = await json(await successful(await userInfo(userId, signal)));
       if (result.user_id !== userId || !nonnegative(result.spend)) throw invalidResponse();
       return result.spend;
     },

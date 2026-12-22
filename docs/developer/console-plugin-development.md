@@ -26,8 +26,29 @@ export default defineExtension({
 - `key` 是安装标识对应的稳定包键，`version` 是包版本，`host` 是宿主契约 semver 范围。说明、作者和变更记录用 `description`、`author`、`changelog`。声明键用小写字母开头，允许小写字母、数字和短横线，最长 64 字符。换包键会产生不同安装 ID。
 - `entry.server`、`entry.web` 是相对源码路径。`contributes` 收纳页面、操作、任务、分组、挂载项、品牌、目录、策略和资源；不再重复列举扩展点。构建生成格式 2 的 `manifest.json` 和 `contracts.json`，按需加入独立 ESM `server.mjs`、`web.mjs`。宿主通过 `entry.server` 识别服务端入口，统一在独立 Worker 中执行。禁止外部导入、远程脚本和自带 React。确定性无压缩 ZIP 上限 64 MiB（含头），不要手工重压。宿主不执行入口即可复核声明、契约、导出、权限目录、资源和品牌。
 - 用工作区导出的 `z` 写 `z.strictObject` 输入、输出。支持嵌套严格对象、数组、字符串、布尔、数字、整数、字符串枚举、可选字段、可空值、长度和包含端点的数值限制。禁止转换、非严格对象、自定义校验和异步校验。用 `Handlers<typeof extension>` 与 `WebHost<typeof extension>` 约束服务端处理器和前端调用；用 `import type` 引用声明。操作、流式数据块都按同一份接口检查。错误码 `EXTENSION_CONTRACT_INVALID` 或 `EXTENSION_CONFIG_INVALID` 的 `details.params.location` 只返回声明区段、文件或已声明的字段路径，不含输入值。
-- `features` 按键声明名称、`requires` 与 `optional`，引用如 `features.search`、`models.answer`、`storage.docs`、`scheduler`、`services.audit`，禁止重复、未知引用和环。入口用 `feature` 引用功能。将可选服务列为某功能的 `requires` 时，服务不可用只限制该功能。声明不是授权。
+- `features` 按键声明名称、`requires` 与 `optional`，只允许直接引用已声明的 `models.answer`、`storage.docs`、`scheduler`、`services.audit` 等能力。不能重复或引用其他功能。入口用 `feature` 关联功能。将可选服务列为某功能的 `requires` 时，服务不可用只限制该功能。声明不是授权。
 - `locales` 以语言代码分组，使用 `name`、`description`、`pages.键`、`groups.键`、`slots.键`、`config.键` 等词条。页面组件内调用 `const text = useText()`，用 `text("help", "帮助")` 取得当前语言、zh-CN 或默认文案。不要单独保存语言或按语言重建组件。
+
+### 功能和能力范围
+
+纯展示页面不必声明功能。使用受控能力时，用 `feature` 将操作、任务或服务提供方关联到对应功能。以下为声明片段，假定已声明模型用途 `answer` 和调度用途：
+
+```ts
+features: {
+  browse: { name: "文档浏览" },
+  ask: { name: "问答", requires: ["models.answer"] },
+  search: { name: "搜索", optional: ["models.answer"] },
+  daily: { name: "日报", requires: ["models.answer", "scheduler"] },
+}
+```
+
+未授权时浏览可用、搜索降级、问答和日报受限。多个功能使用同一能力时分别声明。每个模型用途和消费服务必须关联到能使用它的入口。只有声明流式模型用途的功能可调用模型流。任务必须关联含 `scheduler` 的功能。操作和任务指定的文件空间也要列入该功能的依赖。
+
+功能状态不是执行保证。服务已绑定且运行正常，不代表其内部依赖全部可用。操作和任务开始时只检查本地模型授权及预算配置，不预扣额度。实际请求仍可能因余额耗尽或下游拒绝而失败。依赖模型结果的写入应在调用成功后执行；可选能力失败时由处理器提供降级路径。
+
+资源工具只接收资源定义、输入和取消信号。关联功能可用于判断服务是否可用，但不会给资源处理器提供服务代理。每个消费服务必须另有非流式操作、任务或服务提供方关联；只在资源上引用会被打包和加载检查拒绝。服务调用最多经过 8 跳，同一安装不能出现在同一调用链的不同位置。
+
+页面在组件内调用 `useFeature("ask")`，读取 `status`（`available`、`degraded`、`blocked`、`unconfirmed`）。`unconfirmed` 表示未能及时确认状态，不等于停用或已授权；保留入口，可由用户主动尝试。已查明的依赖受限或降级优先显示。只对账号可访问的页面、挂载点和操作返回状态；未暴露的功能按受限处理。`api.canCall(key)` 还检查操作权限。整页受限由宿主提示；局部功能由插件按状态禁用或提供降级路径。目录每分钟、窗口重新聚焦及调用失败时刷新，不自动重放请求。前端判断不能替代服务端授权。
 
 ## 错误与兼容
 
@@ -59,7 +80,7 @@ export default defineExtension({
 
 ## 定时任务
 
-声明 `capabilities.scheduler: { purpose: "生成日报" }`，`contributes.schedules` 最多 10 项，例如 `[{"key":"daily-summary","title":"生成每日摘要","cron":"0 8 * * *","timeoutSeconds":600,"enabled":false}]`。服务端入口的处理器必须与声明一一对应。下面的示例还需要声明文件空间并在任务上指定 `storage: "default"`，不需要业务页面或 POST 操作。
+声明 `capabilities.scheduler: { purpose: "生成日报" }`，`contributes.schedules` 最多 10 项，例如 `[{"key":"daily-summary","feature":"daily","title":"生成每日摘要","cron":"0 8 * * *","timeoutSeconds":600,"enabled":false}]`。服务端入口的处理器必须与声明一一对应。下面的示例还需要声明文件空间并在任务上指定 `storage: "default"`，功能声明为 `features: { daily: { name: "日报", requires: ["scheduler", "storage.default"] } }`，不需要业务页面或 POST 操作。
 
 ```js
 export function activate() {

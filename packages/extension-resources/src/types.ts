@@ -27,7 +27,13 @@ export type ResourceRegistration = ResourceDeclaration & ResourceNavigation & {
   installationId: string;
   packageKey: string;
   generation: string;
-  run(args: { definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal }): string | Promise<string>;
+  run(args: {
+    definition: Record<string, string>; input: Record<string, string>; signal: AbortSignal;
+    /** 仅宿主记录拒绝事件使用，不作为执行授权或 Worker 入参。 */
+    actorId: string; requestId: string;
+    /** 宿主完成异步准备后、发送给资源处理器之前调用。不得向 Worker 暴露此回调。 */
+    authorize(): Promise<void>;
+  }): string | Promise<string>;
 };
 
 type Actor = SystemPublicationContext<unknown>["actor"];

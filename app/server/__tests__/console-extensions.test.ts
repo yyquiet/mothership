@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
-import { createConsoleExtensions, exposeServices, modelInstallations, type BuiltinServices } from "@mothership/console-extensions";
+import { createConsoleExtensions, exposeServices, modelInstallations, recordModelChange, type BuiltinServices } from "@mothership/console-extensions";
 import { businessHost } from "../business-host";
 import { createModelsModule } from "@mothership/models";
-import { gatewayModel } from "../../../packages/models/db/schema";
+import { createScheduler } from "@mothership/scheduler";
+import type { Overview } from "@mothership/scheduler/contracts";
+import { extensionBudget, gatewayModel } from "../../../packages/models/db/schema";
 import { artifact, extensionEvent, extensionFile, installation } from "../../../packages/console-extensions/db/schema";
 import { pack, unpack, z, defineExtension } from "@mothership/console-sdk";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
@@ -98,7 +100,7 @@ async function packageHost(services: BuiltinServices[] = []) {
       const text = await response.text();
       const json = response.headers.get("content-type")?.includes("json") ? JSON.parse(text) : {};
       if (json.error) expect(json.requestId).toBe(response.headers.get("X-Request-Id"));
-      return { text, status: response.status, data: json.data, error: json.error };
+      return { text, status: response.status, data: json.data, error: json.error, trace: response.headers.get("X-Request-Id") };
     };
     return { ...ext, call, handle: app.handle };
   }
@@ -140,17 +142,19 @@ test.skipIf(!url)("改选实现仅影响目标调用方，冷启动失败不切�
   await host.install("report", ["identity"], () => caller, (value, life) => life.expose(value));
   await using fixture = await packageHost(host.services());
   const provider = (key: string, version = "1.0.0", broken = false, serviceVersion = "1.0.0") => pack({
+    features: { format: { name: "format", requires: ["services.user"] } },
     key, version, name: key, host: "^2", contributes: {}, services: { consumes: { user },
-      provides: { formatter: { ...contract, version: serviceVersion, access: "authenticated", implements: true } } },
+      provides: { formatter: { ...contract, feature: "format", version: serviceVersion, access: "authenticated", implements: true } } },
   }, `export function activate(){return {services:{formatter:{async ${broken ? "wrong" : "format"}({input,services,signal}){
     if(input.text === 'invalid') return {result:42,secret:'sensitive'};
     if(input.text === 'wait') await new Promise(resolve=>signal.addEventListener('abort',resolve));
     return {result:'${key}:'+(await services.user.current({})).id+':'+input.text};
   }}}}}`);
   const client = pack({ key: "editor", name: "编辑器", version: "1.0.0", host: "^2",
+    features: { render: { name: "render", requires: ["services.formatter"] } },
     services: { consumes: { formatter: { ...contract, version: "^1" } } },
     contributes: { operations: [
-      { key: "render", method: "POST", access: "authenticated", ...contract.methods.format },
+      { key: "render", feature: "render", method: "POST", access: "authenticated", ...contract.methods.format },
       { key: "watch", method: "POST", stream: true, access: "authenticated", output: contract.methods.format.output },
     ] },
   }, `export function activate(){return {handlers:{async *watch({services}){
@@ -270,6 +274,52 @@ test.skipIf(!url)("改选实现仅影响目标调用方，冷启动失败不切�
   } finally { await fixture.host.close(); await host.close(); }
 }, 20000);
 
+test.skipIf(!url)("包级必选服务失联，未直接使用它的任务手动拒绝、自动跳过，并分别关联审计", async () => {
+  await using f = await packageHost();
+  const output = z.strictObject({});
+  const contract = { contract: "source.read", version: "1.0.0", methods: { read: { output } } };
+  const source = await f.upload(pack({ key: "source", name: "来源", version: "1.0.0", host: "^2",
+    contributes: { operations: [{ key: "exit", method: "GET", output }] }, services: { provides: { reports: contract } } },
+    `export function activate(){return {handlers:{exit(){process.exit(2)}},services:{reports:{read:()=>({})}}}}`));
+  const consumer = await f.upload(pack({ key: "daily", name: "日报", version: "1.0.0", host: "^2",
+    capabilities: { scheduler: { purpose: "每日清理" } }, services: { consumes: { reports: contract } },
+    features: { read: { name: "查询", requires: ["services.reports"] }, clean: { name: "清理", requires: ["scheduler"] } },
+    contributes: { operations: [{ key: "read", method: "GET", feature: "read", output }],
+      schedules: [{ key: "clean", title: "清理", cron: "0 8 * * *", feature: "clean" }] } },
+    `export function activate(){return {handlers:{read:({services})=>services.reports.read({})},schedules:{clean(){throw Error('unexpected dispatch')}}}}`));
+  await f.host.close();
+  f.host = await f.boot();
+  Object.assign(f.permissions, { "scheduler.read": "all", "scheduler.run": "all" });
+  const scheduler = createScheduler({ db: f.db, identity: f.identity, enabled: true, origin });
+  await using stop = { [Symbol.asyncDispose]: scheduler.close };
+  await scheduler.start(await f.host.schedules());
+  const app = createApp(scheduler.plugin);
+  const get = async (path: string) => (await (await app.handle(new Request(origin + "/api/scheduler/" + path))).json()).data;
+  const overview = async (): Promise<Overview> => get("tasks");
+  const [task] = (await overview()).tasks;
+  // 管理端会阻止主动停用必选提供方。让真实 Worker 退出，再撤销其代次，防止退避重启干扰断言。
+  const { id } = source.data;
+  const { generation } = (await f.host.call(base)).data.items.find((item: { id: string }) => item.id === id);
+  const exit = await f.host.call(`/api/v1/extensions/${id}/operations/exit`, "GET", undefined, { "X-Mothership-Generation": generation });
+  expect(exit.error.code).toBe("EXTENSION_WORKER_UNAVAILABLE");
+  await f.db.update(installation).set({ generation: null }).where(sql`${installation.id} = ${id}`);
+  const manual = await app.handle(new Request(`${origin}/api/scheduler/tasks/${task.id}/run`, { method: "POST",
+    headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ revision: task.revision }) }));
+  expect(manual.status).toBe(409);
+  expect((await manual.json()).error.code).toBe("SCHEDULER_DEPENDENCY_BLOCKED");
+  expect(await get("runs")).toEqual([]);
+  await scheduler.tick(Date.parse(task.next!));
+  while ((await overview()).tasks[0].active) continue;
+  const runs = await get("runs");
+  expect(runs).toEqual([expect.objectContaining({ status: "skipped", reasonCode: "SCHEDULER_DEPENDENCY_BLOCKED" })]);
+  const events = (await f.host.call(`${base}/${consumer.data.id}/events?action=denied&feature=clean`)).data.items;
+  expect(events).toHaveLength(2);
+  expect(events).toContainEqual(expect.objectContaining({ actorId: f.session.account }));
+  expect(events).toContainEqual(expect.objectContaining({ actorId: null, details: expect.objectContaining({
+    entry: "schedules.clean", reasons: ["serviceDown"], trace: runs[0].id, code: "EXTENSION_SERVICE_UNAVAILABLE",
+  }) }));
+});
+
 test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得明确的方法授权", async () => {
   await using fixture = await packageHost();
   const message = { output: z.strictObject({ caller: z.string() }) };
@@ -278,10 +328,10 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
     services: { provides: { notice: { ...contract, background: ["send", "remove"] } } },
   }, `export function activate(){return {services:{notice:{remove(){return {caller:'removed'}},send({actor}){return {caller:actor.kind==='service'?actor.installationId:'user'}}}}}}`);
   const consumer = pack({ key: "jobs", version: "1.0.0", host: "^2", name: "任务",
-    features: { reminder: { name: "提醒", requires: ["services.notice"] } },
-    services: { consumes: { notice: { ...contract, optional: true } } },
+    features: { daily: { name: "每日提醒", requires: ["scheduler"], optional: ["services.notice"] }, reminder: { name: "提醒", requires: ["services.notice"] } },
+    services: { consumes: { notice: { ...contract, optional: true, background: ["send", "remove"] } } },
     capabilities: { scheduler: { purpose: "每日报告" } },
-    contributes: { schedules: [{ key: "daily", title: "每日提醒", cron: "0 8 * * *" }],
+    contributes: { schedules: [{ key: "daily", title: "每日提醒", feature: "daily", cron: "0 8 * * *" }],
       operations: [{ key: "status", method: "GET", output: contract.methods.send.output },
         { key: "remind", method: "POST", feature: "reminder", output: contract.methods.send.output }] },
   }, `export function activate(){let caller='';return {handlers:{status:()=>({caller}),remind:({services})=>services.notice.send({})},
@@ -304,7 +354,8 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
   delete fixture.permissions["extension.read"];
   expect(await call("remind")).toMatchObject({ status: 403, error: { code: "PERMISSION_DENIED" } });
   fixture.permissions["extension.read"] = "all";
-  expect(await call("remind")).toMatchObject({ status: 503, error: { code: "EXTENSION_SERVICE_UNAVAILABLE" } });
+  expect(await call("remind")).toMatchObject({ status: 503, error: { code: "EXTENSION_FEATURE_BLOCKED" } });
+  expect(inactive.features).toMatchObject({ daily: { status: "degraded" }, reminder: { status: "blocked" } });
   expect((await call()).status).toBe(200);
   expect((await fixture.upload(provider)).status).toBe(200);
   await restart();
@@ -317,6 +368,7 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
   expect((await fixture.host.call(endpoint, "PUT", { ...body, methods: ["other"] })).status).toBe(409);
   expect((await fixture.host.call(endpoint, "PUT", { ...body, methods: ["send"] })).status).toBe(200);
   await restart();
+  expect((await fixture.host.call(base)).data.items.find((item: { id: string }) => item.id === id).features.daily.status).toBe("available");
   await run();
   expect((await call()).data.caller).toBe(id);
   const choose = async (provider: string | null) => fixture.host.call(endpoint, "PUT", { ...body, kind: "provider", provider,
@@ -379,12 +431,12 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
   expect((await call()).data.caller).toBe("none");
   expect((await call("remind")).data.caller).toBe("user");
   expect((await fixture.host.call(base + "/notice/selection", "PUT", { digest: null, revision: 1 })).status).toBe(200);
-  expect((await call("remind")).error.code).toBe("EXTENSION_SERVICE_UNAVAILABLE");
+  expect((await call("remind")).error.code).toBe("EXTENSION_FEATURE_BLOCKED");
   expect((await call()).data.caller).toBe("none");
   await restart();
   expect((await fixture.host.call(endpoint)).data.links[0]).toMatchObject({ status: "degraded", provider: link.provider });
   expect((await fixture.host.call(base)).data.serviceFailures).toEqual([]);
-  expect((await call("remind")).error.code).toBe("EXTENSION_SERVICE_UNAVAILABLE");
+  expect((await call("remind")).error.code).toBe("EXTENSION_FEATURE_BLOCKED");
   expect((await call()).status).toBe(200);
   // 明确选择了一个无法启动的实现，不能当作主动停用。
   const bad = await fixture.upload(pack({ key: "broken", version: "1.0.0", host: "^2", name: "失败", contributes: {},
@@ -398,16 +450,66 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
   expect((await fixture.host.call(base)).data.serviceFailures).toEqual(["jobs/notice"]);
 }, 15000);
 
+test.skipIf(!url)("同一功能区分用户和后台授权，任务开关只影响关联功能，待发布的绑定审计关联新版", async () => {
+  await using f = await packageHost();
+  const api = { contract: "source.read", version: "1.0.0", background: ["read"], methods: { read: { output: z.strictObject({ ok: z.boolean() }) } } };
+  const provider = await f.upload(pack({ key: "source", name: "来源", host: "^2", version: "1.0.0", contributes: {},
+    services: { provides: { report: api } } }, `export function activate(){return {services:{report:{read:()=>({ok:true})}}}}`));
+  const consumer = (key: string, version: string) => pack({ key: "reports", name: "报表", host: "^2", version,
+    services: { consumes: { report: api } }, capabilities: { scheduler: { purpose: "报告" } },
+    features: {
+      [key]: { name: "生成报告", requires: ["services.report", "scheduler"] },
+      digest: { name: "摘要", requires: ["scheduler"] },
+      dashboard: { name: "概览", optional: ["services.report"] },
+    }, contributes: {
+      pages: [{ key: "home", title: "报告", feature: "dashboard" }],
+      operations: [{ key: "generate", feature: key, method: "POST", ...api.methods.read }],
+      schedules: [{ key: "automatic", feature: key, title: "自动生成", cron: "0 8 * * *", enabled: true },
+        { key: "summary", feature: "digest", title: "生成摘要", cron: "0 9 * * *", enabled: false }],
+    } }, `export function activate(){return {handlers:{generate:({services})=>services.report.read({})},
+      schedules:{automatic:async ({services})=>{await services.report.read({})},summary:async()=>{}}}}`, "export function register(){}");
+  const { id } = (await f.upload(consumer("create", "1.0.0"))).data;
+  await f.host.close();
+  f.host = await f.boot();
+  const status = async () => (await f.host.call(base)).data.items.find((item: { id: string }) => item.id === id);
+  const { features, generation, running } = await status();
+  expect(features.create.status).toBe("degraded");
+  expect(features.create.dependencies).toContainEqual(expect.objectContaining({ issues: ["backgroundDenied"], affectedTasks: ["automatic"] }));
+  expect(features.digest).toMatchObject({ status: "blocked", dependencies: [{ key: "scheduler", disabledTasks: ["summary"] }] });
+  expect((await f.catalog()).data[0].features).toEqual({ create: { status: "available" }, dashboard: { status: "available" } });
+  expect((await f.host.call(`/api/v1/extensions/${id}/operations/generate`, "POST", {}, { "X-Mothership-Generation": generation })).data).toEqual({ ok: true });
+  const [jobs] = await f.host.schedules();
+  expect(await jobs.tasks[0].admit!(crypto.randomUUID(), "owner", AbortSignal.timeout(2000))).toBe(false);
+  expect(await jobs.tasks[1].admit!(crypto.randomUUID(), "owner", AbortSignal.timeout(2000))).toBe(true);
+  expect((await f.upload(consumer("export", "2.0.0"), 1)).status).toBe(200);
+  const { desired } = await status();
+  expect(desired).not.toBe(running);
+  const endpoint = base + "/service-bindings";
+  const { revision, links: [link] } = (await f.host.call(endpoint)).data;
+  expect((await f.host.call(endpoint, "PUT", { kind: "background", revision, id: link.id, provider: provider.data.id, methods: ["read"] })).status).toBe(200);
+  const audit = (await f.host.call(`${base}/${id}/events?action=background&feature=export`)).data.items;
+  expect(audit).toMatchObject([{ digest: desired, details: { entry: "report" } }]);
+  expect(audit[0].details.features.toSorted()).toEqual(["dashboard", "export"]);
+  expect(await jobs.tasks[0].admit!(crypto.randomUUID(), "owner", AbortSignal.timeout(2000))).toBe(false);
+});
+
 test.skipIf(!url)("可选服务缺失时资源和关联页面一起隐藏，不影响普通页面", async () => {
   await using fixture = await packageHost();
   fixture.permissions["extensionResource.read"] = "all";
   const manifest = (await import("../../../examples/console-extensions/enterprise/extension")).default;
-  const bytes = pack({ ...manifest,
-    services: { consumes: { search: { contract: "docs.read", optional: true, version: "^1", methods: { read: { output: z.strictObject({}) } } } } },
+  const read = { output: z.strictObject({}) };
+  const resourceOnly = { ...manifest,
+    services: { consumes: { search: { contract: "docs.read", optional: true, version: "^1", methods: { read } } } },
     features: { reports: { name: "报表", requires: ["services.search"] } },
     contributes: { pages: [{ key: "templates", title: "模板" }, { key: "home", title: "首页" }],
       resources: [{ ...manifest.contributes.resources[0], pageKey: "templates", feature: "reports" }] },
-  }, await Bun.file(new URL("enterprise/server.mjs", examples)).text(), "export function register(){}");
+  };
+  const web = "export function register(){}";
+  expect(() => pack(resourceOnly, "export function activate(){}", web)).toThrow("请将消费服务关联到功能");
+  const bytes = pack({ ...resourceOnly, contributes: { ...resourceOnly.contributes,
+    operations: [{ key: "search", method: "GET", feature: "reports", ...read }] } },
+    `export function activate(){return {handlers:{search:({services})=>services.search.read({})},
+      resources:{report:({definition})=>definition.template}}}`, web);
   expect((await fixture.upload(bytes)).status).toBe(200);
   await fixture.host.close();
   fixture.host = await fixture.boot();
@@ -423,7 +525,8 @@ for (const fault of ["missing", "activation"] as const) {
     const read = { output: z.strictObject({ value: z.string() }) };
     const docs = { contract: "docs.read", version: "1.0.0", methods: { read } };
     const reader = (key: string, upgrade = false) => pack({ key, name: key, version: upgrade ? "2.0.0" : "1.0.0", host: "^2",
-      contributes: { operations: [{ key: "read", method: "GET", requires: ["knowledge.read"], ...read }] },
+      features: upgrade ? { read: { name: "阅读", requires: ["services.docs"] } } : undefined,
+      contributes: { operations: [{ key: "read", feature: upgrade ? "read" : undefined, method: "GET", requires: ["knowledge.read"], ...read }] },
       services: upgrade ? { consumes: { docs } } : undefined,
     }, upgrade && fault === "activation" ? "export function activate(){throw Error('failed')}" :
       `export function activate(){return {handlers:{read:()=>({value:'${upgrade ? "new" : "original"}'})}}}`);
@@ -504,6 +607,33 @@ test.skipIf(!url)("组织或个人配置损坏时拒绝回退，修复后可重�
   expect(await state()).toMatchObject({ generation: null, running: null, failure: { code: "EXTENSION_ACTIVATION_FAILED" } });
 }, 15000);
 
+test.skipIf(!url)("目录只判断直接服务，实际 RPC 拒绝九跳且不影响八跳调用", async () => {
+  await using f = await packageHost();
+  const read = { output: z.strictObject({ value: z.string() }) };
+  const service = (n: number) => ({ contract: `step${n}.read`, version: "1.0.0", methods: { read } });
+  for (let i = 9; i > 0; i--) {
+    const result = await f.upload(pack({ key: `step${i}`, name: `服务${i}`, version: "1.0.0", host: "^2", contributes: {},
+      features: { next: { name: "下一跳", requires: i === 9 ? [] : ["services.next"] } },
+      services: { provides: { step: { ...service(i), feature: "next" } }, consumes: i === 9 ? undefined : { next: service(i + 1) } } },
+      `export function activate(){return {services:{step:{read:({services})=>${i === 9 ? "({value:'end'})" : "services.next.read({})"}}}}}`));
+    expect(result.status).toBe(200);
+  }
+  const { id } = (await f.upload(pack({ key: "reader", name: "查询", version: "1.0.0", host: "^2",
+    features: { long: { name: "九跳", requires: ["services.long"] }, short: { name: "八跳", requires: ["services.short"] } },
+    services: { consumes: { long: service(1), short: service(2) } }, contributes: {
+      pages: [{ key: "home", title: "查询" }], operations: ["long", "short"].map(key => ({ key, method: "GET" as const, feature: key, ...read })),
+    } }, `export function activate(){return {handlers:{long:({services})=>services.long.read({}),short:({services})=>services.short.read({})}}}`,
+    "export function register(){}"))).data;
+  await f.host.close();
+  f.host = await f.boot();
+  const [entry] = (await f.catalog()).data as CatalogItem[];
+  expect(entry.features).toMatchObject({ long: { status: "available" }, short: { status: "available" } });
+  const call = (key: string) => f.host.call(`/api/v1/extensions/${id}/operations/${key}`, "GET", undefined,
+    { "X-Mothership-Generation": entry.generation });
+  expect((await call("long")).error.code).toBe("EXTENSION_SERVICE_CYCLE");
+  expect((await call("short")).data).toEqual({ value: "end" });
+}, 15000);
+
 test.skipIf(!url)("计划取消后，跨 Worker 调用的内置服务尚未结束时不释放任务槽", async () => {
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const output = z.strictObject({});
@@ -514,11 +644,13 @@ test.skipIf(!url)("计划取消后，跨 Worker 调用的内置服务尚未结�
   }, actor => actor === null);
   await using fixture = await packageHost([gate]);
   expect((await fixture.upload(pack({ key: "relay", host: "^2", version: "1.0.0", name: "转发", contributes: {},
-    services: { provides: { relay }, consumes: { gate: wait } } },
+    features: { wait: { name: "wait", requires: ["services.gate"] } },
+    services: { provides: { relay: { ...relay, feature: "wait" } }, consumes: { gate: wait } } },
   `export function activate(){return {services:{relay:{wait:({services})=>services.gate.wait({})}}}}`))).status).toBe(200);
   const job = pack({ key: "jobs", name: "任务", host: "^2", version: "1.0.0", services: { consumes: { relay } },
+    features: { daily: { name: "daily", requires: ["scheduler","services.relay"] } },
     capabilities: { scheduler: { purpose: "执行任务" } }, contributes: {
-      schedules: [{ key: "daily", cron: "0 8 * * *", title: "每日" }],
+      schedules: [{ key: "daily", feature: "daily", cron: "0 8 * * *", title: "每日" }],
       operations: [{ key: "status", method: "GET", output: z.strictObject({ stopped: z.boolean() }) }],
     } }, `export function activate(){const stopped=Promise.withResolvers();return {handlers:{status:()=>stopped.promise},schedules:{
       async daily({services}){try{await services.relay.wait({})}finally{stopped.resolve({stopped:true})}}
@@ -561,7 +693,8 @@ test.skipIf(!url)("下游握手失败阻止上游启动；无关绑定不改变�
   const overview = async () => (await fixture.host.call(endpoint)).data;
   const state = async () => (await fixture.host.call(base)).data.items.find((item: { key: string }) => item.key === "search");
   const searchPackage = (upgrade: boolean) => pack({ key: "search", version: upgrade ? "2.0.0" : "1.0.0", name: "检索", host: "^2",
-    contributes: {}, services: { provides: { search }, consumes: upgrade ? { index, stable } : { stable } },
+    features: { search: { name: "检索", requires: upgrade ? ["services.index", "services.stable"] : ["services.stable"] } },
+    contributes: {}, services: { provides: { search: { ...search, feature: "search" } }, consumes: upgrade ? { index, stable } : { stable } },
   }, `export function activate(){return {services:{search:{get:({services})=>${upgrade ? "services.index.get({})" : "({result:'old'})"}}}}}`);
   const indexPackage = (broken: boolean) => pack({ key: "index", version: broken ? "1.0.0" : "1.0.1", name: "索引", host: "^2",
     contributes: {}, services: { provides: { index } },
@@ -615,8 +748,9 @@ test.skipIf(!url)("同一契约有两条必选绑定，修改另一条不能把�
     expect((await fixture.upload(bytes)).status).toBe(200);
   }
   const client = pack({ key: "reader", name: "阅读", host: "^2", version: "1.0.0",
+    features: { lookup: { name: "lookup", requires: ["services.first","services.second"] } },
     services: { consumes: { first: lookup, second: lookup } },
-    contributes: { operations: [{ key: "get", method: "POST", ...lookup.methods.get }] },
+    contributes: { operations: [{ key: "get", feature: "lookup", method: "POST", ...lookup.methods.get }] },
   }, `export function activate(){return {handlers:{get:({services})=>services.first.get({})}}}`);
   expect((await fixture.upload(client)).status).toBe(200);
   await fixture.host.close();
@@ -644,7 +778,8 @@ test.skipIf(!url)("组织 RPC 不能指定其他组织、绕过方法权限或�
   const caller = exposeServices("audit", { consumes: { lookup } }, {}, () => false);
   await using fixture = await packageHost([caller, blocker]);
   const bytes = pack({ key: "org", name: "组织", host: "^2", version: "1.0.0", contributes: {},
-    services: { consumes: { gate }, provides: { org: { ...lookup, access: "organizationAdmin" } } },
+    features: { org: { name: "org", requires: ["services.gate"] } },
+    services: { consumes: { gate }, provides: { org: { ...lookup, feature: "org", access: "organizationAdmin" } } },
   }, `export function activate(){return {services:{org:{async read({actor,services}){
     await services.gate.wait({});return {id:actor.organizationId};
   }}}}}`);
@@ -673,8 +808,9 @@ test.skipIf(!url)("最后一次 RPC 返回后撤销会话、操作权限、成�
   await using fixture = await packageHost([source]);
   const bytes = pack({ key: "reader", name: "阅读", version: "1.0.0", host: "^2",
     capabilities: { storage: { default: { purpose: "读取标记", permissions: ["read"] } } },
+    features: { read: { name: "read", requires: ["services.docs","storage.default"] } },
     services: { consumes: { docs } }, contributes: { operations: [
-      { key: "read", method: "GET", access: "organizationAdmin", storage: "default", ...read },
+      { key: "read", feature: "read", method: "GET", access: "organizationAdmin", storage: "default", ...read },
     ] } }, `export function activate(){return {handlers:{async read({services,storage}){
       const result=await services.docs.read({});await storage.exists('marker');return result;
     }}}}`);
@@ -729,16 +865,20 @@ test.skipIf(!url)("普通 HTTP 交付前复核嵌套 RPC 的每份资源与原�
   } } }, (_, _alias, _method, input) => revoked !== "alternate" || input.id !== "second");
   await using fixture = await packageHost([owner, alternate]);
   const middle = pack({ key: "middle", name: "汇总", version: "1.0.0", host: "^2", contributes: {},
-    services: { provides: { summary }, consumes: { docs } } }, `export function activate(){return {services:{summary:{async get({services}){
-      const a=await services.docs.read({id:'first'});const b=await services.docs.read({id:'second'});return {value:a.value+':'+b.value};
+    features: { summary: { name: "summary", requires: ["services.docs"] } },
+    services: { provides: { summary: { ...summary, feature: "summary" } }, consumes: { docs } } }, `export function activate(){return {services:{summary:{async get({services}){
+      try {const a=await services.docs.read({id:'first'});const b=await services.docs.read({id:'second'});return {value:a.value+':'+b.value}}
+      catch {return {value:'restricted'}}
     }}}}}`);
   const reader = pack({ key: "reader", name: "阅读", version: "1.0.0", host: "^2", services: { consumes: { summary } },
+    features: { read: { name: "read", requires: ["services.summary","storage.default"] } },
     capabilities: { storage: { default: { purpose: "读取标记", permissions: ["read"] } } },
-    contributes: { operations: [{ key: "read", method: "GET", storage: "default", output }] } },
+    contributes: { operations: [{ key: "read", feature: "read", method: "GET", storage: "default", output }] } },
     `export function activate(){return {handlers:{async read({services,storage}){
       const result=await services.summary.get({});await storage.exists('marker');return result;
     }}}}`);
-  expect((await fixture.upload(middle)).status).toBe(200);
+  const installed = await fixture.upload(middle);
+  expect(installed.status).toBe(200);
   const endpoint = base + "/service-bindings";
   const { revision, links: [link] } = (await fixture.host.call(endpoint)).data;
   expect((await fixture.host.call(endpoint, "PUT", { kind: "provider", revision, id: link.id, provider: alternate.id })).status).toBe(200);
@@ -746,6 +886,13 @@ test.skipIf(!url)("普通 HTTP 交付前复核嵌套 RPC 的每份资源与原�
   await fixture.host.close();
   fixture.host = await fixture.boot();
   const { generation } = (await fixture.host.call(base)).data.items.find((item: { id: string }) => item.id === id);
+  // 中间提供方捕获下游拒绝，最外层成功；拒绝记录应属于中间提供方，而不是最外层操作。
+  revoked = "owner";
+  const restricted = await fixture.host.call(`/api/v1/extensions/${id}/operations/read`, "GET", undefined, { "X-Mothership-Generation": generation });
+  expect(restricted.data).toEqual({ value: "restricted" });
+  const events = (await fixture.host.call(`${base}/${installed.data.id}/events?action=denied`)).data.items;
+  expect(events).toMatchObject([{ actorId: "owner", details: { trace: restricted.trace, entry: "services.summary",
+    features: ["summary"], code: "PERMISSION_DENIED" } }]);
   for (const change of ["", "owner", "alternate", "duringDelivery", ""]) {
     revoked = "";
     calls = 0;
@@ -778,9 +925,10 @@ test.skipIf(!url)("HTTP 最后一跳 ACL 复核期间停用已复核的可选提
   const provider = pack({ key: "docs", name: "文档", host: "^2", version: "1.0.0", contributes: {},
     services: { provides: { docs } } }, `export function activate(){return {services:{docs:{read:()=>({value:'private-result'})}}}}`);
   const reader = pack({ key: "reader", name: "阅读", host: "^2", version: "1.0.0",
+    features: { read: { name: "read", requires: ["services.docs","services.audit","storage.default"] } },
     services: { consumes: { docs: { ...docs, optional: true }, audit } },
     capabilities: { storage: { default: { purpose: "读取标记", permissions: ["read"] } } },
-    contributes: { operations: [{ key: "read", method: "GET", storage: "default", output }] } },
+    contributes: { operations: [{ key: "read", feature: "read", method: "GET", storage: "default", output }] } },
     `export function activate(){return {handlers:{async read({services,storage}){
       const result=await services.docs.read({});await services.audit.read({});await storage.exists('marker');return result;
     }}}}`);
@@ -931,7 +1079,8 @@ test.skipIf(!url)("停用已落库但宿主尚未对账时，保留页面、品�
   expect(await f.host.registry()).not.toHaveLength(0);
   // 直接写入停用事务的持久化结果，保留内存里的旧作用域，稳定复现对账断线窗口。
   await f.db.update(installation).set({ desired: null, generation: null, revision: 2, runtimeCleanup: { retries: 0 } });
-  expect((await f.catalog()).data[0].id).toBe(item.id);
+  expect(item.operations.some(o => o.key === "status")).toBe(true);
+  expect((await f.catalog()).data[0]).toMatchObject({ id: item.id, pages: item.pages, operations: [], configScopes: [] });
   expect((await f.host.call(base + "/appearance")).data.name).toBe("青屿协作");
   expect((await asset()).status).toBe(200);
   expect(await read()).toMatchObject({ status: 403, error: { code: "EXTENSION_DISABLED" } });
@@ -940,6 +1089,61 @@ test.skipIf(!url)("停用已落库但宿主尚未对账时，保留页面、品�
   expect((await asset()).status).toBe(403);
   expect((await f.catalog()).data).toEqual([]);
 });
+
+test.skipIf(!url)("SSE 首段后能力回调遇到会话过期，即使 Worker 捕获也按原请求审计", async () => {
+  await using f = await packageHost();
+  const bytes = pack({ key: "feed", name: "进度", host: "^2", version: "1.0.0",
+    features: { feed: { name: "进度", requires: ["storage.default"] } },
+    capabilities: { storage: { default: { purpose: "标记", permissions: ["read"] } } }, contributes: { operations: [
+      { key: "watch", feature: "feed", storage: "default", stream: true, method: "POST", output: z.strictObject({ ok: z.boolean() }) },
+    ] } }, `export function activate(){return {handlers:{async *watch({storage,config}){
+      yield {ok:true};await storage.exists('marker');try{await config.read()}catch{return}yield {ok:false};
+    }}}}`);
+  const { id } = (await f.upload(bytes)).data;
+  await f.host.close();
+  f.host = await f.boot();
+  const { generation } = (await f.host.call(base)).data.items[0];
+  f.objectStore.head = async () => { f.session.loggedIn = false; return null; };
+  const response = await f.host.handle(new Request(`${origin}/api/v1/extensions/${id}/operations/watch/stream`, {
+    method: "POST", headers: { origin, "Content-Type": "application/json", "X-Mothership-Generation": generation }, body: "{}",
+  }));
+  const text = await response.text();
+  expect(text).toContain('data: {"ok":true}');
+  expect(text).not.toContain('data: {"ok":false}');
+  f.session.loggedIn = true;
+  const events = (await f.host.call(`${base}/${id}/events?action=denied`)).data.items;
+  expect(events).toMatchObject([{ actorId: "owner", details: { trace: response.headers.get("X-Request-Id"),
+    entry: "operations.watch", code: "UNAUTHENTICATED" } }]);
+});
+
+test.skipIf(!url)("SSE 响应发送后会话失效，截断流并按原请求记录一次拒绝", async () => {
+  await using f = await packageHost();
+  const bytes = pack({ key: "feed", name: "进度", host: "^2", version: "1.0.0", contributes: { operations: [
+    { key: "watch", stream: true, method: "POST", output: z.strictObject({ ok: z.boolean() }) },
+  ] } }, `export function activate(){return {handlers:{async *watch({signal}){
+    yield {ok:true}; if(!signal.aborted) await new Promise(resolve=>signal.addEventListener('abort',resolve));
+  }}}}`);
+  const { id } = (await f.upload(bytes)).data;
+  await f.host.close();
+  f.host = await f.boot();
+  const { generation, running } = (await f.host.call(base)).data.items[0];
+  const response = await f.host.handle(new Request(`${origin}/api/v1/extensions/${id}/operations/watch/stream`, {
+    method: "POST", headers: { origin, "Content-Type": "application/json", "X-Mothership-Generation": generation }, body: "{}",
+  }));
+  const reader = response.body!.getReader(), decoder = new TextDecoder();
+  expect(decoder.decode((await reader.read()).value)).toContain("event: chunk");
+  f.session.loggedIn = false;
+  expect(decoder.decode((await reader.read()).value)).toContain("event: error");
+  expect((await reader.read()).done).toBe(true);
+  f.session.loggedIn = true;
+  // 中断流优先于审计落库，等待该请求的事务可见。
+  const events = async () => (await f.host.call(`${base}/${id}/events?action=denied`)).data.items;
+  const deadline = performance.now() + 1000;
+  let rows = await events();
+  while (!rows.length && performance.now() < deadline) { await Bun.sleep(10); rows = await events(); }
+  expect(rows).toMatchObject([{ actorId: "owner", digest: running,
+    details: { trace: response.headers.get("X-Request-Id"), entry: "operations.watch", code: "UNAUTHENTICATED" } }]);
+}, 8000);
 
 test.skipIf(!url)("停用回滚保留流与进程，提交后丢失回执仍关闭流、释放进程并允许重启", async () => {
   await using f = await packageHost();
@@ -999,8 +1203,9 @@ test.skipIf(!url)("停用回滚保留流与进程，提交后丢失回执仍关�
 
 async function fileOperations(f: Awaited<ReturnType<typeof packageHost>>) {
   const bytes = pack({ key: "late", name: "文件", version: "1.0.0", host: "^2",
+    features: { file: { name: "file", requires: ["storage.default"] } },
     capabilities: { storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } } },
-    contributes: { operations: [{ key: "file", method: "POST", storage: "default", input: z.strictObject({ action: z.string() }),
+    contributes: { operations: [{ key: "file", feature: "file", method: "POST", storage: "default", input: z.strictObject({ action: z.string() }),
       output: z.strictObject({ value: z.string(), exists: z.boolean(), paths: z.string() }) }] } },
     `export function activate(){return {handlers:{async file({storage,input:{action}}){
       if(action==='delete') await storage.delete('x');
@@ -1227,9 +1432,10 @@ test.skipIf(!url)("任务和操作按调用绑定配置与密钥，同一修订�
   await using fixture = await packageHost();
   const bytes = pack({ key: "rotation", name: "轮换", version: "1.0.0", host: "^2",
     config: { endpoint: { title: "地址", type: "string" }, token: { title: "凭据", type: "secret" } },
+    features: { rotate: { name: "rotate", requires: ["scheduler"] } },
     capabilities: { scheduler: { purpose: "检查配置" } },
     contributes: { pages: [{ key: "home", title: "轮换" }],
-      schedules: [{ key: "daily", title: "轮换", cron: "0 8 * * *" }],
+      schedules: [{ key: "daily", title: "轮换", feature: "rotate", cron: "0 8 * * *" }],
       operations: [
         { key: "rotate", method: "PUT", output: z.strictObject({ consistent: z.boolean() }) },
         { key: "read", method: "GET", output: z.strictObject({ current: z.boolean() }) },
@@ -1374,7 +1580,9 @@ test.skipIf(!url)(
     expect((await fixture.host.call(base + "/appearance")).data.name).toBe("青屿协作");
     const [type] = await fixture.host.registry();
     expect(
-      await type.run({ definition: { template: "v1 {period}" }, input: { period: "2026" }, signal: new AbortController().signal }),
+      await type.run({ definition: { template: "v1 {period}" }, input: { period: "2026" }, signal: new AbortController().signal,
+        actorId: fixture.session.account, requestId: crypto.randomUUID(),
+        async authorize() { expect((await fixture.host.registry())[0].generation).toBe(type.generation); } }),
     ).toBe("v1 2026");
     const prefix = "/api/v1/extensions/" + item.id;
     const asset = prefix + "/assets/" + item.digest;
@@ -1522,12 +1730,12 @@ test.skipIf(!url)("安装实例隔离文件，重复安装、升级、回退、�
   }
   function build(key: string, version = "1.0.0", requires = ["storage"]) {
     const storage = requires.length ? "default" : undefined;
-    return pack({ name: key, key, version, host: "^2", capabilities: storage ? { storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } } } : undefined, contributes: {
+    return pack({ name: key, key, version, host: "^2", features: storage ? { files: { name: "文件", requires: ["storage.default"] } } : undefined, capabilities: storage ? { storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } } } : undefined, contributes: {
       pages: [{ key: "home", title: "资料", access: "authenticated" }],
       operations: [
-        { key: "save", storage, method: "PUT", input: z.strictObject({ text: z.string() }), output: z.strictObject({}) },
-        { key: "read", storage, method: "GET", access: "authenticated", output: z.strictObject({ text: z.string(), paths: z.string() }) },
-        { key: "erase", storage, method: "GET", access: "authenticated", output: z.strictObject({}) },
+        { key: "save", storage, feature: storage ? "files" : undefined, method: "PUT", input: z.strictObject({ text: z.string() }), output: z.strictObject({}) },
+        { key: "read", storage, feature: storage ? "files" : undefined, method: "GET", access: "authenticated", output: z.strictObject({ text: z.string(), paths: z.string() }) },
+        { key: "erase", storage, feature: storage ? "files" : undefined, method: "GET", access: "authenticated", output: z.strictObject({}) },
       ] } }, `export function activate() {
         const file = "docs/指南.md";
         return { handlers: {
@@ -1704,6 +1912,102 @@ test.skipIf(!url)("无组织账号、成员和组织管理员直调扩展时按�
   expect((await request(runtime, operations + "search", { headers: { ...headers, Origin: "https://other.test" }, cookie: member, body })).status).toBe(403);
 }, 15000);
 
+test.skipIf(!url)("预算读取失败只影响关联功能的预览，实际执行不放行，拒绝审计故障不改拒绝结果", async () => {
+  await using f = await packageHost();
+  const { db } = f;
+  const { identity, cookie, request } = await enterpriseFixture(db);
+  const page = { key: "home", title: "首页" };
+  expect((await f.upload(pack({ key: "plain", name: "浏览", host: "^2", version: "1.0.0", contributes: { pages: [page] } },
+    undefined, "export function register(){}"))).status).toBe(200);
+  const reader = await f.upload(pack({ key: "reader", name: "阅读", host: "^2", version: "1.0.0",
+    features: { ask: { name: "问答", requires: ["models.chat"] } },
+    capabilities: { models: { chat: { name: "模型", purpose: "问答", type: "chat", stream: false } } },
+    contributes: { pages: [{ ...page, feature: "ask" }], operations: [{ key: "ask", method: "POST", feature: "ask", output: z.strictObject({}) }] },
+  }, "export function activate(){return {handlers:{ask:()=>({})}}}", "export function register(){}"));
+  expect(reader.status).toBe(200);
+  await f.host.close();
+  const secret = crypto.randomUUID();
+  const models = createModelsModule({ db, identity, access: async () => null, gateway: null,
+    management: { secret, directory: identity.directory, extensions: (tx, ids) => modelInstallations(tx ?? db, ids),
+      runtimeReference: () => null, runtimeScope: async () => null } });
+  const host = createConsoleExtensions({ db, identity, secret, origin, objectStore: f.objectStore, models: models.extensions });
+  await using close = { [Symbol.asyncDispose]: () => host.close() };
+  await host.start();
+  const app = createApp(host.plugin);
+  const catalog = async (): Promise<CatalogItem[]> => (await (await request(app, base + "/catalog", { cookie })).json()).data;
+  // 在隔离库中只让本地模型状态读取失败，安装、身份、权限及目录查询仍使用真实数据。
+  await db.execute(sql`alter table ${extensionBudget} rename to unavailable_budgets`);
+  const entries = await catalog();
+  expect(entries.map(item => item.key)).toEqual(["plain", "reader"]);
+  const item = entries[1];
+  expect(item.features?.ask).toEqual({ status: "unconfirmed" });
+  const summary = (await (await request(app, base, { cookie })).json()).data;
+  expect(summary.items.find((row: { id: string }) => row.id === item.id).features.ask.dependencies[0].issues).toEqual(["modelStateUnconfirmed"]);
+  const ask = () => request(app, `/api/v1/extensions/${item.id}/operations/ask`, { cookie, body: {},
+    headers: { "X-Mothership-Generation": item.generation } });
+  expect((await ask()).ok).toBe(false);
+  await db.execute(sql`alter table unavailable_budgets rename to gateway_extension_budgets`);
+  expect((await catalog())[1].features?.ask.status).toBe("blocked");
+  await db.execute(sql`alter table ${extensionEvent} add constraint reject_denial check (action <> 'denied')`);
+  const refused = await ask();
+  expect(refused.status).toBe(503);
+  expect((await refused.json()).error.code).toBe("EXTENSION_FEATURE_BLOCKED");
+});
+
+test.skipIf(!url)("前四个安装预览超时不影响后四个；资源拒绝按执行主体和请求编号记录", async () => {
+  await using f = await packageHost();
+  const { db } = f;
+  const { identity, cookie, request } = await enterpriseFixture(db);
+  const ids: string[] = [];
+  for (let i = 0; i < 8; i++) {
+    const result = await f.upload(pack({ key: `reader-${i}`, name: "文档", version: "1.0.0", host: "^2",
+      features: { ask: { name: "问答", requires: ["models.chat"] } },
+      capabilities: { models: { chat: { name: "模型", purpose: "问答", type: "chat", stream: false } } },
+      contributes: { pages: [{ key: "home", title: "首页", feature: "ask" }],
+        resources: [{ key: "report", title: "报表", feature: "ask", tool: "report", protocol: 1, description: "查询", fields: {}, inputs: {} }],
+        operations: [{ key: "ask", feature: "ask", method: "POST", output: z.strictObject({}) }] },
+    }, `export function activate(){return {handlers:{ask:()=>({})},resources:{report:()=>"unexpected"}}}`, "export function register(){}"));
+    expect(result.status).toBe(200);
+    ids.push(result.data.id);
+  }
+  await f.host.close();
+  const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+    const user = new URL(req.url).searchParams.get("user_id");
+    if (ids.slice(0, 4).some(id => user === "mothership-extension:" + id)) {
+      await new Promise<void>(resolve => req.signal.addEventListener("abort", () => resolve(), { once: true }));
+      return new Response(null, { status: 499 });
+    }
+    return Response.json({ user_id: user, spend: 0 });
+  } });
+  await using stop = { [Symbol.asyncDispose]: async () => { proxy.stop(true); } };
+  const secret = crypto.randomUUID();
+  const models = createModelsModule({ db, identity, access: async () => null,
+    gateway: { baseURL: new URL("/v1/", proxy.url), key: "sk-master-fixture" },
+    management: { secret, directory: identity.directory, extensions: (tx, selected) => modelInstallations(tx ?? db, selected),
+      runtimeReference: () => null, runtimeScope: async () => null } });
+  const host = createConsoleExtensions({ db, identity, secret, origin, objectStore: f.objectStore, models: models.extensions });
+  await using close = { [Symbol.asyncDispose]: () => host.close() };
+  await host.start();
+  const app = createApp(host.plugin);
+  const [resource] = await host.registry();
+  const trace = crypto.randomUUID();
+  await expect(Promise.resolve(resource.run({ definition: {}, input: {}, signal: AbortSignal.timeout(2000),
+    actorId: "member", requestId: trace, async authorize() { throw Error("不应派发"); } })))
+    .rejects.toMatchObject({ code: "EXTENSION_FEATURE_BLOCKED" });
+  const events = await request(app, `${base}/${resource.installationId}/events?action=denied&feature=ask`, { cookie });
+  expect((await events.json()).data.items).toMatchObject([{ actorId: "member", details: { trace, entry: "resources.report" } }]);
+  const config = { protocol: "openai" as const, baseURL: "https://fixture.invalid", model: "chat", contextWindow: 4096,
+    inputCostPerMillion: 1, outputCostPerMillion: 2, supportsTools: false, supportsImages: false };
+  const [model] = await db.insert(gatewayModel).values({ name: "测试", alias: "preview", apiKey: "sealed", enabled: true,
+    config, activeConfig: config, activeRevision: 1 }).returning();
+  await replaceGrants(db, "model", model.id, { organizationIds: [], userIds: [], extensionIds: ids });
+  await db.insert(extensionBudget).values(ids.map(installationId => ({ installationId, budget: "10",
+    periodStart: sql`date_trunc('month', now(), 'Asia/Shanghai')` })));
+  const catalog: CatalogItem[] = (await (await request(app, base + "/catalog", { cookie })).json()).data;
+  expect(catalog.map(item => item.id)).toEqual(ids);
+  expect(catalog.map(item => item.features?.ask.status)).toEqual(ids.map((_, i) => i < 4 ? "unconfirmed" : "available"));
+}, 15000);
+
 test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝、卸载撤权，重装不恢复扣费", async () => {
   const { client } = openDatabase(url!);
   await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
@@ -1716,6 +2020,8 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const spend = new Map<string, number>();
   const usageUsers: (string | null)[] = [];
   let deleted = 0, restarts = 0;
+  let slowGateway = false, spendReads = 0;
+  const disconnected = Promise.withResolvers<void>();
   let beforeHeaders: { started: () => void; cancelled: () => void; released: () => void } | undefined;
   let restarted = Promise.withResolvers<void>();
   let blockedDelete: Record<"arrived" | "gate" | "done", ReturnType<typeof Promise.withResolvers<void>>> | undefined;
@@ -1733,7 +2039,17 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const { pathname, searchParams } = new URL(req.url);
     const user = searchParams.get("user_id");
-    if (pathname === "/v2/user/info") return Response.json({ user_id: user, spend: spend.get(user!) ?? 0 });
+    if (pathname === "/v2/user/info") {
+      spendReads++;
+      if (slowGateway) {
+        const closed = Promise.withResolvers<void>();
+        req.signal.addEventListener("abort", () => closed.resolve(), { once: true });
+        await closed.promise;
+        disconnected.resolve();
+        return new Response(null, { status: 499 });
+      }
+      return Response.json({ user_id: user, spend: spend.get(user!) ?? 0 });
+    }
     if (pathname === "/user/update") return Response.json({});
     if (pathname === "/key/generate") {
       keys.push(await req.json() as Record<string, unknown>);
@@ -1786,7 +2102,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   await using stop = { [Symbol.asyncDispose]: async () => { proxy.stop(true); } };
   const models = createModelsModule({ db, identity, access: async () => null,
     gateway: { baseURL: new URL("/v1/", proxy.url), key: "sk-master-fixture" },
-    management: { secret, directory: identity.directory, extensions: (tx, ids) => modelInstallations(tx ?? db, ids),
+    management: { secret, directory: identity.directory, extensionAudit: recordModelChange, extensions: (tx, ids) => modelInstallations(tx ?? db, ids),
       runtimeReference: () => null, runtimeScope: async () => null } });
   const deps = { db, identity, secret, origin, models: models.extensions, objectStore: archiveStore(new Map()),
     restart: () => { restarts++; restarted.resolve(); } };
@@ -1803,11 +2119,12 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const taskModelId = crypto.randomUUID();
   const streamModelId = crypto.randomUUID();
   const bytes = pack({ name: "对话", key: "chat-test", version: "1.0.0", host: "^2",
+    features: { ask: { name: "问答", requires: ["models.chat"] }, daily: { name: "摘要", requires: ["scheduler", "models.chat", "storage.default"] } },
     capabilities: { models: { chat: { name: "对话", purpose: "回答问题", type: "chat", stream: true } }, storage: { default: { purpose: "文件", permissions: ["read", "write", "delete"] } }, scheduler: { purpose: "摘要" } }, contributes: {
-    schedules: [{ key: "daily", storage: "default", title: "每日摘要", cron: "0 2 * * *" }, { key: "first", title: "只读首段", cron: "0 3 * * *" }],
+    schedules: [{ key: "daily", storage: "default", title: "每日摘要", feature: "daily", cron: "0 2 * * *" }, { key: "first", title: "只读首段", feature: "daily", cron: "0 3 * * *" }],
     pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }], operations: [
-      { key: "ask", method: "POST", access: "authenticated", input: z.strictObject({ id: z.string(), extra: z.boolean() }), output: z.strictObject({ content: z.string() }) },
-      { key: "live", method: "POST", stream: true, access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) },
+      { key: "ask", feature: "ask", method: "POST", access: "authenticated", input: z.strictObject({ id: z.string(), extra: z.boolean() }), output: z.strictObject({ content: z.string() }) },
+      { key: "live", feature: "ask", method: "POST", stream: true, access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) },
       { key: "info", method: "GET", access: "authenticated", output: z.strictObject({ exposed: z.boolean() }) },
     ] } }, `export function activate() { return {handlers:{
       ask: ({models,input}) => models.chat({modelId:input.id,messages:[{role:"user",content:"你好"}],...(input.extra ? {user:"fake"} : {})}),
@@ -1879,7 +2196,18 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
     return data;
   }
   expect((await (await request(app, operations + "info", { cookie: member, headers })).json()).data).toEqual({ exposed: false });
-  expect((await ask(true)).status).toBe(422);
+  const states = async () => (await (await request(app, base + "/catalog", { cookie: member })).json()).data[0];
+  const events = (filter = "", session = cookie) => request(app, base + "/" + id + "/events" + filter, { cookie: session });
+  expect((await states()).features).toEqual({ ask: { status: "blocked", reason: "dependency" } });
+  const listing = (await (await request(app, base, { cookie })).json()).data.items[0];
+  expect(listing.features.daily.dependencies).toContainEqual(expect.objectContaining({ key: "models.chat", issues: ["modelMissing", "budgetEmpty"] }));
+  expect((await events("", member)).status).toBe(403);
+  expect((await events("?page=0")).status).toBe(422);
+  const refusal = await ask();
+  expect(refusal.status).toBe(503);
+  const rejected = (await (await events("?feature=ask&action=denied")).json()).data.items[0];
+  expect(rejected.details).toMatchObject({ trace: refusal.headers.get("X-Request-Id"), entry: "operations.ask", reasons: ["modelMissing", "budgetEmpty"] });
+  expect(JSON.stringify(rejected)).not.toContain("你好");
   expect((await grant(1, [id], [], member)).status).toBe(403);
   expect((await adjust(20, false, member)).status).toBe(403);
   expect((await grant(1, [crypto.randomUUID()])).status).toBe(422);
@@ -1891,17 +2219,50 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const daily = async () => provider.tasks[0].execute({ trigger: "scheduled", runId: crypto.randomUUID(),
     scheduledAt: new Date().toISOString(), signal: new AbortController().signal });
   expect((await get("extension-quotas"))[0]).toMatchObject({ id, budget: 0, remaining: 0 });
-  await expect(daily()).rejects.toThrow("模型调用失败");
+  expect(await provider.tasks[0].admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000))).toBe(false);
   expect((await ask()).status).toBe(503);
   expect((await adjustOK(2, true)).paused).toBe(true);
   expect((await ask()).status).toBe(503);
   expect((await grant(2, [], null)).status).toBe(200);
   await adjustOK(2);
   expect((await ask()).status).toBe(503);
-  expect(await (await live()).text()).toContain("event: error");
+  expect((await live()).status).toBe(503);
+  expect(await provider.tasks[0].admit!(crypto.randomUUID(), "operator", AbortSignal.timeout(2000))).toBe(false);
   expect(keys).toHaveLength(0);
   expect((await grant(3, [id])).status).toBe(200);
   expect((await grant(4)).status).toBe(200);
+  slowGateway = true;
+  const beforeAdmission = spendReads;
+  expect(await provider.tasks[0].admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000))).toBe(true);
+  expect(spendReads).toBe(beforeAdmission);
+  const limited = await states();
+  await Promise.race([disconnected.promise, Bun.sleep(1500).then(() => { throw Error("预览超时后网关请求未断开"); })]);
+  slowGateway = false;
+  expect(limited.pages.map((p: { key: string }) => p.key)).toEqual(["home"]);
+  expect(limited.features.ask).toEqual({ status: "unconfirmed" });
+  expect(await models.extensions.issues(id, AbortSignal.abort())).toEqual(["spendUnconfirmed"]);
+  expect(spendReads).toBe(beforeAdmission + 1);
+  expect(await states()).toMatchObject({ generation: headers["X-Mothership-Generation"], features: { ask: { status: "available" } } });
+  const reads = spendReads;
+  expect((await states()).features.ask.status).toBe("available");
+  expect(spendReads).toBe(reads);
+  // 目录和本地检查都不能代替网关：消费后仍允许进处理器，但实际调用必须拒绝且不能生成凭据。
+  const ledger = "mothership-extension:" + id;
+  spend.set(ledger, 2);
+  expect(await provider.tasks[0].admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000))).toBe(true);
+  expect(spendReads).toBe(reads);
+  const exhausted = await ask();
+  expect(exhausted.status).toBe(503);
+  expect((await exhausted.json()).error.code).toBe("EXTENSION_MODEL_FAILED");
+  // 网关同步账户和读取实时消费各查一次；操作入口不额外查询。
+  expect(spendReads).toBe(reads + 2);
+  expect(keys).toHaveLength(0);
+  spend.delete(ledger);
+  expect((await ask(true)).status).toBe(422);
+  const grants = (await (await events("?feature=daily&action=grant")).json()).data.items;
+  expect(grants).toHaveLength(2);
+  expect(grants[0]).toMatchObject({ digest: listing.running, details: { modelId: model.id, features: ["ask", "daily"] } });
+  expect((await (await events("?action=budget&actor=" + grants[0].actorId)).json()).data.items[0].details).toMatchObject({ budget: 2, paused: false });
   expect((await (await ask()).json()).data).toEqual({ content: "已回答" });
   const user = "mothership-extension:" + id;
   expect(keys[0]).toMatchObject({ user_id: user, models: [`mothership-model-${model.id}-r1`], duration: "2m" });
@@ -1960,13 +2321,15 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   expect((await get("extension-quotas"))[0]).toMatchObject({ used: 4, remaining: 16 });
   const revoked = await begin();
   expect((await grant(5, [])).status).toBe(200);
+  expect((await states()).features.ask.status).toBe("blocked");
+  expect((await (await events("?action=revoke&feature=ask")).json()).data.items[0].details.modelId).toBe(model.id);
   expect((await revoked.read()).value).toBe("event: error\ndata: {}\n\n");
   expect((await revoked.read()).done).toBe(true);
   expect(deleted).toBe(3);
   settle(3);
   await released[2].promise;
   expect((await get("extension-quotas"))[0].used).toBe(6);
-  await expect(daily()).rejects.toThrow("模型调用失败");
+  expect(await provider.tasks[0].admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000))).toBe(false);
   // 两个管理员基于同一份预算修订交错保存：旧表单不能覆盖暂停状态，也不能恢复模型调用。
   const concurrent = (await get("extension-quotas"))[0] as ExtensionQuota;
   expect(concurrent.revision).toBe(policyRevision);
@@ -2104,8 +2467,9 @@ test.skipIf(!url)("清单不兼容的模型扩展在加载失败及停用后均�
   const app = createApp(models.plugin);
   const key = "incompatible-models", digest = "c".repeat(64);
   const { manifest } = unpack(pack({ key, version: "1.0.0", name: "历史", host: "^2",
+    features: { ask: { name: "ask", requires: ["models.chat"] } },
     capabilities: { models: { chat: { name: "对话", purpose: "摘要", type: "chat", stream: false } } },
-    contributes: { operations: [{ key: "ask", method: "POST", output: z.strictObject({}) }] },
+    contributes: { operations: [{ key: "ask", feature: "ask", method: "POST", output: z.strictObject({}) }] },
   }, "export function activate(){return {handlers:{ask(){return {}}}}}"));
   const historical = { ...manifest, server: { runtime: "worker", contract: 1 } };
   const [{ id }] = await db.insert(installation).values({ key, desired: digest, revision: 1,
@@ -2158,9 +2522,9 @@ test.skipIf(!url)("扩展不再声明 models 后历史授权可保留或撤销�
     app = createApp(host.plugin, models.plugin);
   }
   const digest = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-  const v1 = pack({ name: "历史", key: "history-test", version: "1.0.0", host: "^2", capabilities: { models: { chat: { name: "对话", purpose: "回答问题", type: "chat", stream: true } } }, contributes: {
+  const v1 = pack({ name: "历史", key: "history-test", version: "1.0.0", host: "^2", features: { ask: { name: "问答", requires: ["models.chat"] } }, capabilities: { models: { chat: { name: "对话", purpose: "回答问题", type: "chat", stream: true } } }, contributes: {
     pages: [{ key: "home", title: "测试", area: "work", access: "authenticated" }],
-    operations: [{ key: "ask", method: "POST", access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) }] } },
+    operations: [{ key: "ask", feature: "ask", method: "POST", access: "authenticated", input: z.strictObject({ id: z.string() }), output: z.strictObject({ content: z.string() }) }] } },
     "export function activate(){return {handlers:{ask:()=>({content:'ok'})}}}",
     "export function register(){return {pages:{home:()=>null}}}");
   const v2 = pack({ name: "历史", key: "history-test", version: "2.0.0", host: "^2", contributes: {

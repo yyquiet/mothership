@@ -19,6 +19,7 @@ import { ActivationDiagnostic, ExtensionDetails, Impact, Review, type Change } f
 import { intent, manifestOf, needsRestart, path, slotTitle, version } from "./management";
 import { useRestart } from "./restart";
 import { ServiceSettings } from "./service-settings";
+import { FeatureCounts, type Repairs } from "./features";
 import "./style.css";
 export { ExtensionView, useCatalog, extensionPath, extensionSlots } from "./loader";
 
@@ -99,7 +100,8 @@ function rememberArchived(value: boolean) {
 }
 
 /** Review an immutable upload or a specific historical digest against the state the admin saw. */
-export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
+export function ConsoleExtensionsPage({ api, userId, models, openSchedules, repair }: {
+  repair?: Repairs;
   api: BrowserApi; userId: string; models?: (id: string) => React.ReactNode; openSchedules?: (installation: string) => void;
 }) {
   const t = useT();
@@ -109,7 +111,8 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
   const [change, setChange] = useState<Change>();
   const [uninstall, remove] = useState<Installation>();
   const [cleanup, setCleanup] = useState<{ userId: string; result: Cleanup; requestId: string }>();
-  const [detail, view] = useState<string>();
+  const [detail, setDetail] = useState<{ id: string; tab: string }>();
+  const view = (id?: string, tab = "basic") => setDetail(id ? { id, tab } : undefined);
   const [archived, setArchived] = useState(initialArchived);
   const archive = (value: boolean) => {
     setArchived(value);
@@ -226,7 +229,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
           .includes(q),
     ) ?? [];
   const modules = data?.builtins.filter((i) => (i.key + builtinName(i.key)).toLowerCase().includes(q)) ?? [];
-  const selected = data?.items.find((i) => i.id === detail);
+  const selected = data?.items.find((i) => i.id === detail?.id);
   return (
     <section className="ms-page">
       <PageHeader
@@ -359,6 +362,7 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
                           {i.desired !== i.running && t("extensions.target") + version(i, i.desired)}
                         </small>
                         <Contributions item={i} />
+                        <FeatureCounts item={i} open={() => view(i.id, "features")} />
                         {i.failure && <div><Typography.Text type={i.pendingProvider ? "warning" : "danger"}>
                           <ActivationDiagnostic item={i} />
                         </Typography.Text></div>}
@@ -431,7 +435,9 @@ export function ConsoleExtensionsPage({ api, userId, models, openSchedules }: {
           <Typography.Text type="secondary">{t("extensions.hostContract")} {data.contractVersion}　{t("extensions.enterpriseExtensionZipFilesUpTo")}</Typography.Text>
         </>
       )}
-      {selected && <ExtensionDetails api={api} item={selected} openSchedules={openSchedules} models={models?.(selected.id)} onClose={() => view(undefined)} choose={choose} disabled={disabled} />}
+      {selected && detail && <ExtensionDetails key={selected.id} api={api} item={selected} initialTab={detail.tab}
+        refresh={() => void summary.refetch()} repair={repair} openSchedules={openSchedules} models={models?.(selected.id)}
+        onClose={() => view()} choose={choose} disabled={disabled} />}
       {uninstall && (
         <Uninstall
           item={uninstall}

@@ -42,7 +42,7 @@ const securedService = service.extend({
   background: z.array(safeField).max(64).optional(),
 });
 const consumer = securedService.extend({ version: z.string().trim().min(1).max(128).refine(v => !!validRange(v)), optional: z.boolean().optional() });
-const provider = securedService.extend({ implements: z.literal(true).optional() });
+const provider = securedService.extend({ implements: z.literal(true).optional(), feature: key.optional() });
 
 export const definitions = {
   name: label,
@@ -55,7 +55,7 @@ export const definitions = {
   services: z.strictObject({ provides: z.record(key, provider).optional(), consumes: z.record(key, consumer).optional() }).optional(),
 };
 
-/** 功能依赖是包内有向图；跨包提供方选择和循环由宿主服务绑定时检查。 */
+/** 功能只引用本包声明的能力；跨包提供方选择和循环由宿主服务绑定时检查。 */
 export function checkDefinitions(m: z.infer<z.ZodObject<typeof definitions>> & { key: string }) {
   if (m.capabilities?.models && !Object.keys(m.capabilities.models).length)
     throw new ContractError("capabilities.models", "请至少声明一个模型用途，或移除 models");
@@ -93,25 +93,15 @@ function checkFeatures(m: z.infer<z.ZodObject<typeof definitions>>) {
   for (const kind of ["models", "storage"] as const) for (const k of Object.keys(m.capabilities?.[kind] ?? {})) deps.add(kind + "." + k);
   if (m.capabilities?.scheduler) deps.add("scheduler");
   for (const k of Object.keys(m.services?.consumes ?? {})) deps.add("services." + k);
-  const seen = new Set<string>(), stack = new Set<string>();
-  const visit = (id: string) => {
-    if (seen.has(id)) return;
-    if (stack.has(id)) throw new ContractError("features." + id, "功能循环依赖");
-    stack.add(id);
-    const f = m.features![id]!;
+  const features = Object.entries(m.features ?? {});
+  if (features.length > 128) throw new ContractError("features", "功能过多");
+  for (const [id, f] of features) {
     const unique = new Set<string>();
     for (const kind of ["requires", "optional"] as const) for (const dep of f[kind] ?? []) {
       const path = `features.${id}.${kind}`;
       if (unique.has(dep)) throw new ContractError(path, "依赖重复");
       unique.add(dep);
-      if (deps.has(dep)) continue;
-      if (!dep.startsWith("features.") || !Object.hasOwn(m.features!, dep.slice(9))) throw new ContractError(path, "未知依赖");
-      visit(dep.slice(9));
+      if (!deps.has(dep)) throw new ContractError(path, "Unknown capability; reference a declared capability directly");
     }
-    stack.delete(id);
-    seen.add(id);
-  };
-  const names = Object.keys(m.features ?? {});
-  if (names.length > 128) throw new ContractError("features", "功能过多");
-  names.forEach(visit);
+  }
 }

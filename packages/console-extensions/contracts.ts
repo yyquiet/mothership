@@ -1,5 +1,17 @@
 import type { FailureParams } from "@mothership/api/contracts";
-import type { ConfigScope, Contracts, Manifest } from "@mothership/console-sdk";
+import type { ConfigScope, Contracts, FeatureDependency, FeatureState, FeatureStatus, Manifest } from "@mothership/console-sdk";
+
+export type ModelIssue = "modelMissing" | "modelDisabled" | "budgetPaused" | "budgetEmpty" | "gatewayUnavailable" | "spendUnconfirmed" | "modelStateUnconfirmed";
+export type FeatureIssue = ModelIssue | "serviceMissing" | "serviceDown" | "backgroundDenied" | "schedulerOff" | "storageDown";
+export type FeatureReport = {
+  status: FeatureStatus;
+  dependencies: (FeatureDependency & { issues: FeatureIssue[]; disabledTasks?: string[]; affectedTasks?: string[] })[];
+};
+export type EventDetails = {
+  features?: string[]; entry?: string; code?: string; trace?: string; reasons?: FeatureIssue[];
+  modelId?: string; previous?: number; budget?: number; paused?: boolean; methods?: string[]; provider?: string | null;
+};
+export type AuditEntry = { id: string; action: string; actorId: string | null; at: string; digest: string | null; details: EventDetails | null };
 
 export type LoadFailureRecord = { code: string; params?: FailureParams };
 
@@ -52,6 +64,7 @@ export const slotDefinitions: Record<Manifest["slots"][number]["at"], { title: s
 /** Account-filtered navigation and operations. Bound pages use only the resource URL. */
 export type CatalogItem = Pick<Manifest, "slots" | "operations" | "key" | "groups" | "directory"> & {
   pages: (Manifest["pages"][number] & { resourceType?: string })[];
+  features?: Record<string, FeatureState>;
   locales?: Manifest["locales"];
   configScopes?: ConfigScope[];
   /** 仅存在已授权组织贡献时返回，加载模块和调用组织操作都要重新校验。 */
@@ -94,6 +107,7 @@ export type Installation = {
   running: string | null;
   generation?: string | null;
   canConfigure?: boolean;
+  features?: Record<string, FeatureReport>;
   uninstalled: boolean;
   cleanupPending: boolean;
   runtimeCleanup?: RuntimeCleanup;

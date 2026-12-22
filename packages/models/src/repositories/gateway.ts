@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { extensionBudget, gatewayAccount, gatewayAudit, gatewayCredential, gatewayModel, gatewaySettings } from "../../db/schema";
-import { grantedTo, grantScope, readGrants, replaceGrants, revokeExtensionModels, type GrantScope } from "@mothership/authorization/acl";
+import { grantedTo, grantedToExtension, grantScope, readGrants, replaceGrants, revokeExtensionModels, type GrantScope } from "@mothership/authorization/acl";
 import { activePlatformPermission, assertGrantUsers } from "@mothership/identity";
 import type { GatewayDirectory, GatewayManagement } from "../gateway-types";
 import { GatewayError } from "../gateway-types";
@@ -12,7 +12,7 @@ export type AccountRow = typeof gatewayAccount.$inferSelect;
 export type CredentialRow = typeof gatewayCredential.$inferSelect;
 
 /** All reads and writes are limited to tables owned by the models package. */
-function createGatewayDataRepository(db: PostgresJsDatabase) {
+function createGatewayDataRepository(db: PostgresJsDatabase, extensionAudit?: GatewayManagement["extensionAudit"]) {
   async function withGrants(rows: ModelRecord[]): Promise<ModelRow[]> {
     const grants = await readGrants(db, "model", rows.map(row => row.id));
     return rows.map(row => ({ ...row, ...(grants.get(row.id) ?? grantScope()) }));
@@ -26,6 +26,15 @@ function createGatewayDataRepository(db: PostgresJsDatabase) {
     async extensions(directory: GatewayManagement["extensions"], ids: string[]) {
       return ids.length && directory ? directory(db, ids) : [];
     },
+    extensionEvent: extensionAudit?.bind(null, db),
+    // 目录刷新只读：不初始化账本、不加行锁、不读取模型密钥。
+    async extensionState(installationId: string) {
+      const [budget] = await db.select().from(extensionBudget).where(eq(extensionBudget.installationId, installationId));
+      const models = await db.select({ enabled: gatewayModel.enabled,
+        active: sql<boolean>`${gatewayModel.activeConfig} is not null` }).from(gatewayModel)
+        .where(and(isNull(gatewayModel.deletedAt), grantedToExtension(gatewayModel.id, installationId)));
+      return { budget, models };
+    },
     async budgetFor(installationId: string, periodStart: string) {
       await db.insert(extensionBudget).values({ installationId, periodStart: new Date(periodStart) }).onConflictDoNothing();
       return (await db.select().from(extensionBudget).where(eq(extensionBudget.installationId, installationId)).for("update"))[0]!;
@@ -33,8 +42,11 @@ function createGatewayDataRepository(db: PostgresJsDatabase) {
     async updateBudget(id: string, patch: Partial<typeof extensionBudget.$inferInsert>) {
       return (await db.update(extensionBudget).set(patch).where(eq(extensionBudget.id, id)).returning())[0]!;
     },
-    async uninstallExtension(installationId: string, actorId: string) {
+    async uninstallExtension(db: PostgresJsDatabase, installationId: string, actorId: string) {
       const ids = await revokeExtensionModels(db, installationId);
+      for (const modelId of ids) await extensionAudit?.(db, installationId, actorId, { action: "revoke", modelId });
+      const [previous] = await db.select({ budget: extensionBudget.budget }).from(extensionBudget).where(eq(extensionBudget.installationId, installationId));
+      if (previous) await extensionAudit?.(db, installationId, actorId, { action: "budget", previous: Number(previous.budget), budget: 0, paused: false });
       if (ids.length) await db.update(gatewayModel).set({ grantRevision: sql`${gatewayModel.grantRevision} + 1`, updatedAt: new Date() })
         .where(inArray(gatewayModel.id, ids));
       const budgets = await db.update(extensionBudget).set({ budget: "0", paused: false,
@@ -117,12 +129,12 @@ type GatewayRepository = ReturnType<typeof createGatewayDataRepository> & {
 };
 
 /** Composes persistence with ordered database locks shared by account and model transitions. */
-export function createGatewayRepository(db: PostgresJsDatabase): GatewayRepository {
-  return { ...createGatewayDataRepository(db),
+export function createGatewayRepository(db: PostgresJsDatabase, extensionAudit?: GatewayManagement["extensionAudit"]): GatewayRepository {
+  return { ...createGatewayDataRepository(db, extensionAudit),
     async locked<T>(keys: string[], run: (repository: GatewayRepository) => Promise<T>): Promise<T> {
       return db.transaction(async tx => {
         for (const key of [...new Set(keys)].sort()) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'mothership.models:' + key}, 0))`);
-        return run(createGatewayRepository(tx));
+        return run(createGatewayRepository(tx, extensionAudit));
       });
     },
   };

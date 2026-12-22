@@ -44,6 +44,12 @@ export function grantedTo(kind: string | SQLWrapper, id: SQLWrapper, organizatio
   ))`;
 }
 
+/** 扩展不继承用户、组织或全员的模型授权。仅供模型目录做只读可用性判断。 */
+export function grantedToExtension(id: SQLWrapper, installationId: string) {
+  return sql<boolean>`exists (select 1 from ${grant} where ${grant.kind} = 'model' and ${grant.action} = 'use'
+    and ${grant.resourceId} = ${id} and ${grant.subjectType} = 'extension' and ${grant.subjectId} = ${installationId})`;
+}
+
 /** Reads an administration snapshot without materializing users from organization membership. */
 export async function readGrants(db: PostgresJsDatabase, kind: string, ids: readonly string[]) {
   const scopes = new Map<string, GrantScope>();

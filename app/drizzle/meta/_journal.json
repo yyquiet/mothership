@@ -92,6 +92,13 @@
       "when": 1797664642758,
       "tag": "0012_extension_service_bindings",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797904003727,
+      "tag": "0013_extension_feature_audit",
+      "breakpoints": true
     }
   ]
 }

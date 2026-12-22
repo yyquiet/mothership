@@ -1,3 +1,4 @@
+import { requestIdFor } from "@mothership/api/server";
 import { PublicationError } from "@mothership/publications";
 import { dshExtensionResourcesHeader, dshResourceViewerPath } from "../../contracts";
 import type { createResourceViewerService, DshViewerContext } from "../services/resource-viewer";
@@ -80,7 +81,7 @@ export function createResourceViewerRoutes(viewer: ReturnType<typeof createResou
         await viewer.authorize(context);
         if (run) {
           if (Object.keys(body).length !== 1 || !Object.hasOwn(body, "input")) return failure(422);
-          const result = await viewer.run(context.scope, id!.toLowerCase(), versionId!.toLowerCase(), body.input, request.signal);
+          const result = await viewer.run(context.scope, id!.toLowerCase(), versionId!.toLowerCase(), body.input, request.signal, requestIdFor(request));
           return Response.json(result, { headers });
         }
         if (Object.keys(body).length !== 2 || typeof body.enabled !== "boolean" || typeof body.revision !== "number" ||

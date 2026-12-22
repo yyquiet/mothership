@@ -7,6 +7,7 @@ export type Access = Pick<Invocation, "storage" | "models"> & {
   config?: Pick<Invocation["config"], "read"> & Partial<Pick<Invocation["config"], "update">>;
   rpc?: { methods: Record<string, string[]>; call(alias: string, method: string, input: unknown, timeout?: number): Promise<Record<string, unknown>> };
   authorize(): Promise<void>;
+  denied?(code: string): Promise<void>;
 };
 export type Bind = (signal: AbortSignal) => Access;
 
@@ -58,6 +59,19 @@ export class Capabilities {
   }
 
   async handle(method: string, args: unknown[]) {
+    try { return await this.dispatch(method, args); }
+    catch (error) {
+      // Worker 可以捕获宿主拒绝后正常返回；审计不能依赖顶层调用的结果。
+      if (error instanceof ExtensionError && (error.status === 401 || error.status === 403 ||
+        error.code === "EXTENSION_MODEL_FAILED" || error.code === "EXTENSION_SERVICE_UNAVAILABLE")) {
+        try { await this.access.denied?.(error.code); }
+        catch { console.warn("[extension] Denial callback failed", error.code); }
+      }
+      throw error;
+    }
+  }
+
+  private async dispatch(method: string, args: unknown[]) {
     const { storage, config, secrets, models, authorize } = this.access;
     this.signal.throwIfAborted();
     // 流句柄仅在本调用内有效。归还句柄是清理，不应因撤权而被拒绝。

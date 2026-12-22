@@ -169,7 +169,8 @@ test("管理摘要和重启确认使用待生效提供方所在的修订", async
 function missingProvider() {
   const service = { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } };
   const bytes = pack({ key: "reader", version: "1.0.0", host: "^2", name: "阅读", services: { consumes: { docs: service } },
-    contributes: { operations: [{ key: "read", method: "GET", ...service.methods.read }] },
+    features: { read: { name: "read", requires: ["services.docs"] } },
+    contributes: { operations: [{ key: "read", feature: "read", method: "GET", ...service.methods.read }] },
   }, `export function activate(){return {handlers:{read:()=>({})}}}`);
   const client = inspect(bytes);
   const docs = inspect(pack({ key: "docs", version: "1.0.0", host: "^2", name: "文档", services: { provides: { docs: service } },
@@ -232,7 +233,8 @@ for (const phase of ["握手后", "发布事务中"]) test.serial(`${phase}进�
   host.repo.bindings.snapshot = async () => ({ ...snapshot, nodes: [snapshot.nodes[0], { ...snapshot.nodes[1], id: "builtin:docs" }] });
   function store(version: string, body: string) {
     const bytes = pack({ key: row.key, version, host: "^2", name: "阅读",
-      contributes: { operations: [{ key: "read", method: "GET", output: z.strictObject({}) }] },
+      features: { read: { name: "read", requires: ["services.docs"] } },
+      contributes: { operations: [{ key: "read", feature: "read", method: "GET", output: z.strictObject({}) }] },
       services: { consumes: { docs: { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } } } },
     }, `export function activate(){return {handlers:{read(){${body}}}}}`);
     const { digest } = inspect(bytes);
@@ -322,6 +324,63 @@ test("停用回执和首次对账都断线时，恢复连接后只清理一次�
     await cleaned.promise;
     expect([attempts, reads]).toEqual([1, 2]);
   } finally { await host.close(); }
+});
+
+test("功能准入期间账号、权限、成员代次或安装变化，普通和流式操作都不能进入 Worker", async () => {
+  const source = `export function activate(){let count=0; return {handlers:{run(){count++;return {}},
+    async *watch(){count++;yield {}},count(){return {count}}}}}`;
+  const operation = { method: "POST" as const, feature: "write", access: "organizationAdmin" as const, output: z.strictObject({}) };
+  const { manifest, contracts } = inspect(pack({ name: "Test", key: "extension", host: "^2", version: "1.0.0",
+    features: { write: { name: "写入" } }, contributes: { operations: [
+      { ...operation, key: "run" }, { ...operation, key: "watch", stream: true },
+      { key: "count", method: "GET", access: "authenticated", output: z.strictObject({ count: z.number() }) },
+    ] } }, source));
+  const host = createRuntime(deps);
+  const row = { id: crypto.randomUUID(), desired: "active", generation: "current" } as Row;
+  const member = { organizationId: "team", id: "member", generation: "one", permissions: { "organizationExtension.manage": "organization" as const } };
+  const original = { ...actor, member };
+  const worker = new ExtensionWorker({ installationId: row.id, handlers: ["run", "watch", "count"], resources: [], schedules: [], source },
+    "fixture@1", async () => false);
+  const signal = new AbortController().signal;
+  try {
+    await worker.start();
+    for (const key of ["run", "watch"]) for (const change of ["account", "permission", "generation", "installation"]) {
+      let admitted = false;
+      host.repo.active = async () => !admitted || change !== "installation";
+      const principal = async () => !admitted ? original : change === "account" ? { ...original, userId: "other" }
+        : change === "permission" ? { ...actor, member: { ...member, permissions: {} } }
+        : change === "generation" ? { ...actor, member: { ...member, generation: "two" } } : original;
+      await expect(invoke(host.repo, deps, row, manifest, contracts, worker, original, new Request(origin, { method: "POST" }),
+        key, {}, () => {}, principal, key === "watch" ? () => {} : undefined, signal, undefined, async () => {
+          admitted = true;
+          return new Set<string>();
+        })).rejects.toMatchObject({ code: change === "installation" ? "EXTENSION_DISABLED" : "PERMISSION_DENIED" });
+    }
+    for (const key of ["run", "watch"]) for (const step of ["feature", "principal", "active"]) {
+      const controller = new AbortController();
+      const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      async function pause(at: string) {
+        if (step !== at) return;
+        entered.resolve();
+        await release.promise;
+      }
+      host.repo.active = async () => { await pause("active"); return true; };
+      const request = new Request(origin, { method: "POST", signal: controller.signal });
+      const result = invoke(host.repo, deps, row, manifest, contracts, worker, original, request, key, {}, () => {},
+        async () => { await pause("principal"); return original; }, key === "watch" ? () => {} : undefined, signal,
+        undefined, async () => { await pause("feature"); return new Set<string>(); });
+      await entered.promise;
+      controller.abort();
+      try { await expect(result).rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" }); }
+      finally { release.resolve(); }
+    }
+    host.repo.active = async () => true;
+    expect(await invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin), "count", {}, () => {},
+      async () => actor, undefined, signal)).toEqual({ count: 0 });
+  } finally {
+    await worker.close();
+    await host.close();
+  }
 });
 
 test("第三方异常不能伪造身份响应，配置能力的宿主错误仍返回原状态和原因", async () => {

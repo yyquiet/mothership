@@ -4,6 +4,7 @@ import type { Dependencies } from "./types";
 export { consoleExtensionErrorCodes } from "./errors";
 export { exposeServices, type BuiltinServices } from "./services/service-rpc";
 export { modelInstallations } from "./repositories/installations";
+export { recordModelChange } from "./repositories/events";
 
 /** Load only at startup. The management routes remain available in safe mode. */
 export function createConsoleExtensions(deps: Dependencies) {
