@@ -1,3 +1,4 @@
+import { prepareHandoff } from "./handoff";
 import { workbenchIdentityFixture } from "@mothership/identity/testing";
 import { expect, test } from "bun:test";
 import { createWorkbench } from "../gateway";
@@ -13,10 +14,11 @@ test("proofs expire after ten minutes and only resolve the issuing workspace ses
   let now = Date.now();
   const sessions = createWorkbenchSessions(() => now);
   const workspace = crypto.randomUUID();
-  const session = sessions.redeem(
+  const { selector, proof: browserProof } = sessions.bind(
     sessions.issue({ workspaceId: workspace, organizationId: "org", identityCookie: "original" })!,
     workspace,
   )!;
+  const session = sessions.redeem(selector, workspace, browserProof)!;
   const upload = crypto.randomUUID();
   const proof = sessions.issueProof(session, workspace, upload)!;
   expect(proof).not.toBe(session);
@@ -57,7 +59,7 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
   const port = portProbe.port!;
   await portProbe.stop(true);
   const proofs: PluginUploadProof[] = [];
-  const bench = createWorkbench({
+  const bench = createWorkbench({ platformOrigin: new URL("http://localhost"),
     domain: "localhost",
     port,
     secure: false,
@@ -106,9 +108,9 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
         headers: { cookie: "login=original" },
       }),
     );
-    const handoff = new URL((await res.json()).url);
+    const { url: handoff, input: handshake } = await prepareHandoff(base, await res.json());
     const headers = { origin: handoff.origin, host: handoff.host };
-    const exchange = await fetch(base + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
+    const exchange = await fetch(base + "/_handoff", handshake);
     const cookie = exchange.headers.get("set-cookie")!.split(";")[0]!;
     const post = (extra: Record<string, string>) =>
       fetch(base + "/api/v1/workbench/plugins/upload-intents", {
@@ -237,7 +239,7 @@ test.skipIf(!process.env.MOTHERSHIP_TEST_DATABASE_URL)(
           bench.verifyPluginProof(binding, connection),
         resolveRuntime: async () => null,
       });
-      const bench = createWorkbench({
+      const bench = createWorkbench({ platformOrigin: new URL("http://localhost"),
         domain: "localhost",
         port,
         secure: false,
@@ -271,9 +273,9 @@ test.skipIf(!process.env.MOTHERSHIP_TEST_DATABASE_URL)(
           "/api/organizations/" + organizationId + "/sandboxes/" + workspaceId + "/connect",
           { cookie, method: "POST" },
         );
-        const handoff = new URL((await connect.json()).url);
+        const { url: handoff, input: handshake } = await prepareHandoff(base, await connect.json());
         const headers = { Origin: handoff.origin, Host: handoff.host };
-        const exchange = await fetch(base + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
+        const exchange = await fetch(base + "/_handoff", handshake);
         const workbenchCookie = exchange.headers.getSetCookie()[0]!.split(";")[0]!;
         const request = (path: string, body?: unknown) =>
           fetch(base + "/api/v1/workbench/plugins/" + path, {

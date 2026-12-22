@@ -10,7 +10,7 @@ export function localOperation(result: { url: string; operationId?: string }, ex
   const originId = /^l-([\da-f-]+)\.[\da-f]{32}\.localhost$/.exec(url.hostname)?.[1];
   if (url.protocol !== "http:" || url.username || url.password || !url.port ||
       !originId || !uuid.test(originId) ||
-      (expectedOriginId && expectedOriginId !== originId) || url.pathname !== "/_handoff" || !url.hash ||
+      (expectedOriginId && expectedOriginId !== originId) || url.pathname !== "/_handoff" || url.hash ||
       [...url.searchParams.keys()].some(key => key !== "returnTo") || url.searchParams.getAll("returnTo").length > 1 ||
       !result.operationId || !uuid.test(result.operationId)) {
     throw new MessageError("console.invalidLocalAddress");

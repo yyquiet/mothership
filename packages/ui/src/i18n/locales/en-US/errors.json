@@ -322,6 +322,7 @@
   "WORKBENCH_RESTART_REJECTED": "Restart request rejected. Check the workspace connection.",
   "RESULT_UNKNOWN": "Restart unconfirmed. Check the device status before trying again.",
   "WORKBENCH_MISSING": "Workspace unavailable. Refresh the page.",
+  "WORKBENCH_HANDOFF_REQUIRED": "You can’t sign in with this link. Open DSH from My workspace in Mothership.",
   "WORKBENCH_HANDOFF_EXPIRED": "The direct access request expired. Open the workspace again.",
   "WORKBENCH_PENDING_LIMIT": "Too many pending connections. Please try again later.",
   "DSH_STATE_LAUNCHER_OUTDATED": "Update the launcher on the original device to enable remote restart.",

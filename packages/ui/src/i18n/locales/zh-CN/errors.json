@@ -321,6 +321,7 @@
   "WORKBENCH_RESTART_REJECTED": "重启请求被拒绝，请检查工作台连接。",
   "RESULT_UNKNOWN": "尚未确认重启结果，请先核对设备状态，避免重复重启。",
   "WORKBENCH_MISSING": "工作台不可用，请刷新页面。",
+  "WORKBENCH_HANDOFF_REQUIRED": "无法通过此链接登录。请在 Mothership 的「我的工作台」中打开 DSH。",
   "WORKBENCH_HANDOFF_EXPIRED": "本机打开请求已失效，请重新打开。",
   "WORKBENCH_PENDING_LIMIT": "等待连接的请求过多，请稍后重试。",
   "DSH_STATE_LAUNCHER_OUTDATED": "当前启动器不支持远程重启，请在原设备上更新启动器。",

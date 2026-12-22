@@ -9,6 +9,7 @@ export function terminalLanguage(env = process.env) {
 export const messages = {
   HANDOFF_TITLE: ["进入本地工作台", "Open local workspace"],
   HANDOFF_CONNECTING: ["正在连接工作台…", "Connecting to workspace…"],
+  HANDOFF_REQUIRED: ["无法通过此链接登录。请在 Mothership 的「我的工作台」中点击「在本机打开」。", "You can’t sign in with this link. Go to My workspace in Mothership and select Open locally."],
   HANDOFF_INVALID: ["打开链接无效。请从 Mothership 重新打开工作台。", "Invalid link. Reopen the workspace from Mothership."],
   HANDOFF_AUTH: ["无法验证本次访问。请在 Mothership 核对登录状态后重新打开。", "Could not verify access. Check your sign-in status in Mothership and reopen the workspace."],
   HANDOFF_DENIED: ["无法访问此工作台。请在 Mothership 核对账号和访问权限。", "Access denied. Check your account and workspace permissions in Mothership."],

@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import { directSessions } from "../supervisor/direct-sessions.mjs";
 import { startDirect } from "../supervisor/direct.mjs";
 
+const platform = "https://console.example.test";
 const identity = { workbenchId: randomUUID(), instanceId: randomUUID() };
 const context = { workspaceId: identity.workbenchId, originId: identity.instanceId, userId: randomUUID(), organizationId: randomUUID() };
 const token = () => randomBytes(24).toString("base64url");
@@ -50,7 +51,7 @@ async function setup(t, binding = identity) {
   const proxyOrigin = "http://" + label + ":" + await listen(remote);
   const state = { grant: { ...grant(), context: scope }, status: 200, permit: token(), proxyOrigin,
     target: { origin: "http://127.0.0.1:" + await listen(native), cookie: "dsh-auth-fixture=native" } };
-  const direct = await startDirect({ identity: binding, target: () => state.target, request: async (action, value) => {
+  const direct = await startDirect({ identity: { ...binding, platformOrigin: platform }, target: () => state.target, request: async (action, value) => {
     if (action === "redeem") return state.grant;
     if (action === "confirm" && value === state.grant.session) {
       state.active ??= state.grant.session;
@@ -73,8 +74,23 @@ async function setup(t, binding = identity) {
     req.once("upgrade", (response, socket) => resolve({ response, socket }));
     req.end(body);
   });
+  async function prepare(path = "/_handoff") {
+    const ticket = token();
+    const response = await send(path, { origin: platform, "content-type": "application/x-www-form-urlencoded",
+      "sec-fetch-site": "cross-site" }, "POST", "ticket=" + ticket);
+    assert.equal(response.statusCode, 200);
+    const html = (await body(response)).toString();
+    assert.ok(!html.includes(ticket) && !html.includes("location.hash"));
+    const selector = html.match(/const selector\s*=\s*"([\w-]{32})"/)[1];
+    const cookie = response.headers["set-cookie"][0].split(";")[0];
+    return { html, selector, cookie };
+  }
+  async function redeem(cookie) {
+    const pending = await prepare();
+    return send("/_handoff", { origin, cookie: [pending.cookie, cookie].filter(Boolean).join("; ") }, "POST", pending.selector);
+  }
   async function open(cookie) {
-    const redemption = await send("/_handoff", { origin, ...(cookie ? { cookie } : {}) }, "POST", token());
+    const redemption = await redeem(cookie);
     assert.equal(redemption.statusCode, 204);
     state.nonce = redemption.headers["x-mothership-handoff"];
     assert.match(state.nonce, /^[\w-]{32}$/);
@@ -89,7 +105,7 @@ async function setup(t, binding = identity) {
     assert.equal(response.statusCode, 204);
     assert.deepEqual(JSON.parse(response.headers["x-mothership-workbench-context"]), { ...scope, mode: "local" });
   }
-  return { send, origin, state, direct, open, confirm, native, nativeCalls, enterpriseCalls };
+  return { send, origin, state, direct, open, prepare, redeem, confirm, native, nativeCalls, enterpriseCalls };
 }
 
 async function body(response) {
@@ -107,17 +123,28 @@ if (process.versions.bun) {
 } else {
   const { test } = await import("node:test");
 
-  test("host, origin, fragment-only handoff, confirmation, binding and login isolation", async t => {
-    const { send, open, confirm, origin, state } = await setup(t);
-    const page = await body(await send("/_handoff?returnTo=%2Fhistory%23anchor", { "Sec-Fetch-Site": "cross-site" }));
-    assert.match(page.toString(), /history.replaceState.*[\s\S]*post\("\/_handoff",ticket\).*?[\s\S]*location.replace\("\/history#anchor"\)/);
-    assert.ok(page.toString().includes('sessionStorage.setItem("mothership:handoff-language","zh")'));
-    const english = (await body(await send("/_handoff?lang=en&returnTo=%2Fhistory%23anchor"))).toString();
+  test("host, origin, browser-bound handoff, confirmation, binding and login isolation", async t => {
+    const { send, open, prepare, redeem, confirm, origin, state } = await setup(t);
+    for (const [lang, expected] of [["zh", /无法通过此链接登录.*在本机打开/], ["en", /You can’t sign in with this link.*Open locally/]]) {
+      const response = await send("/_handoff?lang=" + lang);
+      assert.equal(response.statusCode, 401);
+      const script = (await body(response)).toString().match(/<script>([\s\S]+)<\/script>/)[1];
+      const node = {};
+      await runInNewContext(script, { location: { pathname: "/_handoff" }, history: { replaceState() {} },
+        document: { getElementById: () => node } });
+      assert.match(node.textContent, expected);
+    }
+    assert.equal((await send("/_handoff", { origin: "https://other.test" }, "POST", "ticket=" + token())).statusCode, 403);
+    const page = await prepare("/_handoff?returnTo=%2Fhistory%23anchor");
+    assert.match(page.html, /history.replaceState.*[\s\S]*post\("\/_handoff",selector\).*?[\s\S]*location.replace\("\/history#anchor"\)/);
+    assert.ok(page.html.includes('sessionStorage.setItem("mothership:handoff-language","zh")'));
+    assert.equal((await send("/_handoff", { origin }, "POST", page.selector)).statusCode, 401);
+    const english = (await prepare("/_handoff?lang=en&returnTo=%2Fhistory%23anchor")).html;
     assert.ok(english.includes('sessionStorage.setItem("mothership:handoff-language","en")'));
     assert.ok(english.includes('location.replace("/history#anchor")'));
     assert.match(english, /Could not connect to the local workspace/);
     for (const value of ["//elsewhere.test", "/%2felsewhere.test", "/api/v1/workbench/connection", "/?token=bad", "/_handoff"]) {
-      assert.match((await body(await send("/_handoff?returnTo=" + encodeURIComponent(value)))).toString(), /location.replace\("\/"\)/);
+      assert.match((await prepare("/_handoff?returnTo=" + encodeURIComponent(value))).html, /location.replace\("\/"\)/);
     }
     assert.equal((await send("/", { host: "wrong" })).statusCode, 403);
     assert.equal((await send("/_handoff", {}, "POST", token())).statusCode, 403);
@@ -142,18 +169,32 @@ if (process.versions.bun) {
     assert.equal((await send("/_handoff/confirm", wrong, "POST")).statusCode, 401);
     assert.equal((await send("/_handoff", wrong, "POST", token())).statusCode, 401);
     state.grant.context = { ...context, originId: randomUUID() };
-    assert.equal((await send("/_handoff", { origin }, "POST", token())).statusCode, 401);
+    assert.equal((await redeem()).statusCode, 401);
     state.status = 403;
     assert.equal((await send("/", { cookie })).statusCode, 403);
     state.status = 200;
     assert.equal((await send("/", { cookie })).statusCode, 401);
   });
 
+  test("concurrent handoffs require their own cookie and can only be redeemed once", async t => {
+    const { send, prepare, origin } = await setup(t);
+    const first = await prepare(), second = await prepare();
+    const exchange = cookie => send("/_handoff", { origin, cookie }, "POST", first.selector);
+    assert.equal((await exchange(second.cookie)).statusCode, 401);
+    assert.equal((await exchange(first.cookie + "; " + first.cookie)).statusCode, 401);
+    const cookies = first.cookie + "; " + second.cookie;
+    const result = await exchange(cookies);
+    assert.equal(result.statusCode, 204);
+    assert.ok(result.headers["set-cookie"].some(value =>
+      value.startsWith("mothership-handoff-" + first.selector + "=;") && value.includes("Max-Age=0")));
+    assert.equal((await exchange(cookies)).statusCode, 401);
+  });
+
   test("handoff executes in the hinted language, retries only confirmation once and never echoes protocol data", async t => {
-    const { send } = await setup(t);
+    const { prepare } = await setup(t);
     for (const hint of ["en", "zh", "unknown"]) {
       const lang = hint === "en" ? "en" : "zh";
-      const page = (await body(await send("/_handoff?lang=" + hint))).toString();
+      const { html: page, selector } = await prepare("/_handoff?lang=" + hint);
       const script = page.match(/<script>([\s\S]+)<\/script>/)[1];
       for (const [replies, key] of [
         [[400], "HANDOFF_INVALID"], [[401], "HANDOFF_AUTH"], [[403], "HANDOFF_DENIED"],
@@ -177,7 +218,7 @@ if (process.versions.bun) {
           },
         });
         assert.equal(calls.length, replies.length);
-        assert.equal(calls[0].init.body, ticket);
+        assert.equal(calls[0].init.body, selector);
         assert.equal(calls[0].cleared, true);
         for (const { path, init } of calls.slice(1)) {
           assert.equal(path, "/_handoff/confirm");

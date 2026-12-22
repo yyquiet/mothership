@@ -140,7 +140,9 @@ const fixture = Bun.serve<Bridge>({ hostname: "0.0.0.0", port: Number(process.en
         method: "POST", headers: { Cookie: "fixture-browser=preview" },
       }));
       if (!response.ok) return new Response("Native DSH is starting; retry shortly.", { status: 503 });
-      return Response.redirect((await response.json() as { url: string }).url, 302);
+      const { url: target, ticket } = await response.json();
+      return new Response(`<form method="post" action="${target}"><input type="hidden" name="ticket" value="${ticket}"></form>
+        <script>document.forms[0].submit()</script>`, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } });
     }
     if (!nativeOrigin || request.headers.get("authorization") !== "Bearer fixture-cluster") return new Response(null, { status: 403 });
     const marker = request.headers.get("upgrade")?.toLowerCase() === "websocket" ? "/ws/3080" : "/proxy/3080";
@@ -180,7 +182,7 @@ const fixture = Bun.serve<Bridge>({ hostname: "0.0.0.0", port: Number(process.en
 const portProbe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
 const gatewayPort = portProbe.port!;
 await portProbe.stop(true);
-workbench = createWorkbench({ identity: { actor: async headers => headers.get("cookie") === "fixture-browser=preview" ? actor : null },
+workbench = createWorkbench({ platformOrigin: new URL(`http://127.0.0.1:${fixture.port}`), identity: { actor: async headers => headers.get("cookie") === "fixture-browser=preview" ? actor : null },
   workspaces: { ownedTarget: async (person, orgId, id) => person.userId === actor.userId && orgId === organizationId && id === workspaceId ?
     { instanceId, providerId: "preview", memberId, expiresAt: new Date(Date.now() + 12 * 3600_000) } : null,
     adminTarget: async () => { throw new Error("Preview is member-only"); } },
