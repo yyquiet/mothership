@@ -28,7 +28,7 @@ type Client<M extends Methods> = { [K in keyof M]: (input: InputOf<M[K]>, option
 type OptionalFlag<C> = C extends unknown ? C["optional" & keyof C] : never;
 export type Clients<T extends Extension> = { [K in keyof Consumers<T>]:
   Client<Consumers<T>[K]["methods"]> | (true extends OptionalFlag<Consumers<T>[K]> ? undefined : never) };
-// 内置模块直接登记服务。外置入口仅保证当前功能直接列出的代理；继承或动态声明需先判空。
+// 内置模块直接登记服务。外置入口仅保证当前功能必选的代理，可选或动态声明需先判空。
 type ServiceAlias<D> = D extends `services.${infer A}` ? A : never;
 type DirectServices<F, E> = E extends { feature: infer K extends keyof F }
   ? F[K] extends { requires: readonly (infer D)[] } ? ServiceAlias<D> : never

@@ -43,8 +43,8 @@ export function exposeServices<const S extends Definition>(key: string, declarat
   return { key, id: `builtin:${key}`, declaration, services, signatures, handlers: handlers as BuiltinServices["handlers"], authorize, replaceable };
 }
 
-// 第一跳的调用方链为空；投影和实际派发按经过的服务边数计数。
-export const maxServiceHops = 8;
+// 第一跳的调用方链为空，只在实际派发时计算跳数。
+const maxServiceHops = 8;
 const denied = () => new ExtensionError(403, "Service access denied.", "PERMISSION_DENIED");
 const unavailable = () => loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
 const cancelled = () => new ExtensionError(503, "Service call cancelled.", "EXTENSION_CALL_CANCELLED");

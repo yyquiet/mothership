@@ -124,6 +124,7 @@ function Entry({ api, item, name, source, context }: {
   if (View instanceof MessageError) return <Alert type="error" title={t(View.key)} />;
   return <FeatureContext.Provider value={item.features}>
     {status === "degraded" && <Alert type="info" showIcon title={t("extensions.featureLimited")} />}
+    {status === "unconfirmed" && <Alert type="info" showIcon title={t("extensions.featurePendingCheck")} />}
     <Boundary><View {...context} /></Boundary>
   </FeatureContext.Provider>;
 }

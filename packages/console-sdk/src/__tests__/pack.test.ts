@@ -17,16 +17,18 @@ const ask = defineExtension({ ...base, contributes: { operations: [
   { key: "progress", method: "POST", stream: true, output: z.strictObject({ step: z.number() }) },
 ] } });
 
-test("包内继承保留可选降级路径，重复能力优先必选和直接声明", () => {
-  const graph = featureDependencies({
-    ask: { name: "问答", requires: ["models.chat"] },
-    search: { name: "搜索", optional: ["features.ask"] },
-    daily: { name: "日报", requires: ["features.search", "features.ask"] },
-    direct: { name: "直接", requires: ["features.daily", "models.chat"] },
+test("不同功能可直接共享能力，不能通过必选或可选功能引用间接取得能力", () => {
+  const query = { name: "问答", requires: ["models.chat"] };
+  const extension = { ...ask, capabilities: { models }, contributes: { operations: [{ ...ask.contributes.operations[0], feature: "ask" }] } };
+  const valid = pack({ ...extension, features: { ask: query, search: { name: "搜索", optional: ["models.chat"] } } }, server);
+  expect(featureDependencies(unpack(valid).manifest.features)).toEqual({
+    ask: [{ key: "models.chat", optional: false }], search: [{ key: "models.chat", optional: true }],
   });
-  expect(graph.search).toEqual([{ key: "models.chat", via: "ask", optional: true }]);
-  expect(graph.daily).toEqual([{ key: "models.chat", via: "ask", optional: false }]);
-  expect(graph.direct).toEqual([{ key: "models.chat", via: undefined, optional: false }]);
+  for (const kind of ["requires", "optional"]) {
+    expect(() => pack({ ...extension, features: { ask: query, search: { name: "搜索", [kind]: ["features.ask"] } } }, server))
+      .toThrow(`features.search.${kind}`);
+  }
+  expect(() => pack({ ...extension, features: { ask: { ...query, optional: ["models.chat"] } } }, server)).toThrow("features.ask.optional");
 });
 
 test("共享权限写入消费契约，后台按别名和方法分别检查授权", () => {
@@ -184,7 +186,7 @@ test("操作长度按码点校验，单个补充平面字符和 ASCII 的上下�
   }
 });
 
-test("拒绝不可无损表达的校验、转换、未知依赖、功能环和密钥默认值", () => {
+test("拒绝不可无损表达的校验、转换、未知依赖和密钥默认值", () => {
   for (const bad of [z.object({}), z.string().refine(async () => true), z.string().transform(v => v.length), z.string().trim(), z.coerce.string()]) {
     const op = { ...ask.contributes.operations[0], input: z.strictObject({ bad }) };
     expect(() => pack({ ...base, contributes: { operations: [op] } }, server)).toThrow("operations.ask.input.bad");

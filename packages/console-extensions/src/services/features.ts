@@ -1,106 +1,96 @@
-import { featureDependencies, type Manifest, type FeatureState } from "@mothership/console-sdk";
+import type { featureDependencies, Manifest, FeatureState } from "@mothership/console-sdk";
 import type { FeatureIssue, FeatureReport, ModelIssue } from "../../contracts";
 import type { Dependencies } from "../types";
-import { ExtensionError } from "../types";
 import type { Plan } from "./service-plan";
-import { maxServiceHops, serviceAvailability } from "./service-rpc";
-import type { ExtensionWorker } from "./worker/supervisor";
+import { serviceAvailability } from "./service-rpc";
 
 type Instance = { id: string; manifest: Manifest; graph: ReturnType<typeof featureDependencies> };
-type Context = { task?: string; manual?: boolean; background?: boolean };
+type Context = { background: boolean; task?: string; manual?: boolean };
+type Availability = ReturnType<typeof serviceAvailability>;
 
-/** 同一次请求共享只读查询，不跨请求缓存授权。跨包仅检查公开服务对应的功能，不继承其能力。 */
-export function featureProjection(deps: Dependencies, plan: Plan,
-  live: ReadonlyMap<string, Instance & { generation: string; worker?: ExtensionWorker; scope: { signal: AbortSignal } }>,
-  queryOptions: { signal: AbortSignal; preview?: boolean }) {
+// 只看直接绑定是否可用。提供方内部的功能和权限由它自己的调用入口核验。
+function serviceIssue(plan: Plan, available: Availability, id: string, alias: string, background: boolean): FeatureIssue | undefined {
+  const route = plan.routes.get(id)?.get(alias);
+  if (!route) return "serviceMissing";
+  if (!available(route.node.id)) return "serviceDown";
+  if (background && !route.background.length) return "backgroundDenied";
+}
+
+function disabled(deps: Dependencies, id: string, task: { key: string; enabled?: boolean }) {
+  return deps.scheduleEnabled ? !deps.scheduleEnabled(id, task.key) : task.enabled === false;
+}
+
+/** 执行只检查必选能力的本地状态。可选能力由处理器降级，实际模型、服务和文件调用仍独立鉴权。 */
+export async function blockingIssues(deps: Dependencies, plan: Plan, available: Availability, item: Instance,
+  key: string, context: Context): Promise<FeatureIssue[]> {
+  const required = item.manifest.features![key].requires ?? [];
+  const issues = new Set<FeatureIssue>();
+  if (required.some(dep => dep.startsWith("models."))) {
+    if (!deps.models) issues.add("gatewayUnavailable");
+    else for (const issue of await deps.models.issues(item.id)) issues.add(issue);
+  }
+  for (const dep of required) {
+    if (dep.startsWith("services.")) {
+      const issue = serviceIssue(plan, available, item.id, dep.slice(9), context.background);
+      if (issue) issues.add(issue);
+    } else if (dep.startsWith("storage.") && !deps.objectStore) issues.add("storageDown");
+    else if (dep === "scheduler" && !context.manual && !item.manifest.schedules?.some(task => task.feature === key &&
+      (!context.task || context.task === task.key) && !disabled(deps, item.id, task))) issues.add("schedulerOff");
+  }
+  return [...issues];
+}
+
+/** 仅供目录和管理页展示。同一批次按安装共享消费额查询，不预测下游功能，也不缓存调用路径。 */
+export function featureProjection(deps: Dependencies, plan: Plan, live: Parameters<typeof serviceAvailability>[1], preview: AbortSignal) {
   const models = new Map<string, Promise<ModelIssue[]>>();
   const available = serviceAvailability(plan, live);
-  const results = new Map<string, FeatureReport>();
-  async function evaluate(item: Instance, key: string, context: Context = {}, path = new Set<string>()): Promise<FeatureReport> {
+  return async (item: Instance, key: string, management = false): Promise<FeatureReport> => {
     const { id, manifest } = item;
-    // RPC 按安装判环，而非按功能判环。服务结果依赖上游路径；模型查询仍在整个请求内共享。
-    const ref = [id, key, context.task, context.manual, context.background].join(":");
-    const cacheKey = path.size && item.graph[key].some(dep => dep.key.startsWith("services."))
-      ? [...path, ref].join(">") : ref;
-    const memo = results.get(cacheKey);
-    if (memo) return memo;
+    const tasks = manifest.schedules?.filter(task => task.feature === key) ?? [];
+    const background = management && tasks.length > 0;
+    // 同一功能可同时服务用户和任务。仅后台缺授权时不能把用户入口标成不可用。
+    const mixed = background && (manifest.operations.some(op => op.feature === key) || manifest.resources.some(r => r.feature === key) ||
+      manifest.pages.some(page => page.feature === key) || manifest.slots.some(slot => slot.feature === key) ||
+      Object.values(manifest.services?.provides ?? {}).some(service => service.feature === key));
     const report: FeatureReport = { status: "available", dependencies: [] };
-    const tasks = manifest.schedules?.filter(task => task.feature === key && (!context.task || task.key === context.task)) ?? [];
-    // 只有管理摘要需要合并两种主体。目录、调用和服务递归始终按真实主体独立判定。
-    if (context.background === undefined && tasks.length && (manifest.operations.some(op => op.feature === key) ||
-      manifest.resources.some(resource => resource.feature === key) || manifest.pages.some(page => page.feature === key) ||
-      manifest.slots.some(slot => slot.feature === key) || Object.values(manifest.services?.provides ?? {}).some(service => service.feature === key))) {
-      const user = await evaluate(item, key, { background: false });
-      const job = await evaluate(item, key, { background: true });
-      report.status = user.status === job.status ? user.status : "degraded";
-      report.dependencies = user.dependencies.map((dep, i) => {
-        const other = job.dependencies[i];
-        if (!other.issues.length) return dep;
-        return { ...other, issues: [...new Set([...dep.issues, ...other.issues])] };
-      });
-      results.set(cacheKey, report);
-      return report;
-    }
-    const background = context.background ?? tasks.length > 0;
-    path.add(id);
     for (const dep of item.graph[key]) {
+      const row: FeatureReport["dependencies"][number] = { ...dep, issues: [] };
       let partial = false;
-      const issues: FeatureIssue[] = [];
-      let disabledTasks: string[] | undefined;
       if (dep.key.startsWith("models.")) {
         let query = models.get(id);
         if (!query) {
-          query = deps.models ? deps.models.issues(id, queryOptions) : Promise.resolve(["gatewayUnavailable"]);
+          // 每个安装首次查询时才开始计时。总期限耗尽后仍读本地授权，不能推断网关故障。
+          query = deps.models ? deps.models.issues(id, AbortSignal.any([preview, AbortSignal.timeout(1200)])) : Promise.resolve(["gatewayUnavailable"]);
           models.set(id, query);
         }
-        issues.push(...await query);
+        row.issues = await query;
       } else if (dep.key.startsWith("services.")) {
-        const route = plan.routes.get(id)?.get(dep.key.slice(9));
-        if (!route) issues.push("serviceMissing");
-        else {
-          // 当前节点也在 path 里，大小就是即将调用的这一跳序号。无功能声明的末跳同样受限。
-          if (path.size > maxServiceHops || path.has(route.node.id) || !available(route.node.id)) issues.push("serviceDown");
-          // 契约的 background 是允许范围，不是任务必须调用的全部方法。实际调用按授权子集逐项检查。
-          if (background && !route.background.length) issues.push("backgroundDenied");
-          const target = live.get(route.node.id), feature = route.offer.feature;
-          if (target && feature && !issues.includes("serviceDown")) {
-            const state = (await evaluate(target, feature, { background }, path)).status;
-            if (state !== "available") {
-              partial = !issues.length && state === "degraded";
-              issues.push(partial ? "serviceDegraded" : "serviceDown");
-            }
-          }
+        const issue = serviceIssue(plan, available, id, dep.key.slice(9), background);
+        if (issue) {
+          row.issues.push(issue);
+          partial = mixed && issue === "backgroundDenied";
+          if (background) row.affectedTasks = tasks.map(task => task.key);
         }
-      } else if (dep.key === "scheduler" && !(context.manual && dep.schedulerSource === key)) {
-        const affected = dep.schedulerSource === key ? tasks : manifest.schedules?.filter(t => t.feature === dep.schedulerSource) ?? [];
-        disabledTasks = affected.filter(task => deps.scheduleEnabled ? !deps.scheduleEnabled(id, task.key) : task.enabled === false).map(t => t.key);
-        partial = disabledTasks.length < affected.length;
-        if (disabledTasks.length || !affected.length) issues.push("schedulerOff");
-      } else if (dep.key.startsWith("storage.") && !deps.objectStore) issues.push("storageDown");
-      const affectedTasks = background && issues.length && tasks.length && dep.key.startsWith("services.")
-        ? tasks.map(task => task.key) : undefined;
-      report.dependencies.push({ ...dep, issues, disabledTasks, affectedTasks });
-      if (issues.length && report.status !== "blocked") {
-        report.status = dep.optional || partial ? "degraded" : "blocked";
-      }
+      } else if (dep.key === "scheduler") {
+        row.disabledTasks = tasks.filter(task => disabled(deps, id, task)).map(task => task.key);
+        partial = row.disabledTasks.length < tasks.length;
+        if (row.disabledTasks.length || !tasks.length) row.issues.push("schedulerOff");
+      } else if (dep.key.startsWith("storage.") && !deps.objectStore) row.issues.push("storageDown");
+      report.dependencies.push(row);
+      if (!row.issues.length || report.status === "blocked") continue;
+      if (row.issues.every(issue => issue === "spendUnconfirmed")) {
+        if (report.status === "available") report.status = "unconfirmed";
+      } else report.status = dep.optional || partial ? "degraded" : "blocked";
     }
-    path.delete(id);
-    results.set(cacheKey, report);
     return report;
-  }
-  return evaluate;
+  };
 }
 
-/** 静态范围只来自宿主解析的入口，不信任 Worker 传入的功能名。 */
+/** 代理范围只来自宿主解析的当前入口，不接受 Worker 指定功能。 */
 export function grants(graph: Instance["graph"], feature?: string) {
   return new Set(feature ? graph[feature].map(dep => dep.key) : []);
 }
 
 export function publicState(report: FeatureReport): FeatureState {
-  return report.status === "available" ? { status: report.status } : { status: report.status, reason: "dependency" };
-}
-
-export function requireFeature(report: FeatureReport) {
-  if (report.status !== "blocked") return;
-  throw new ExtensionError(503, "Required feature dependency unavailable.", "EXTENSION_FEATURE_BLOCKED");
+  return report.status === "blocked" || report.status === "degraded" ? { status: report.status, reason: "dependency" } : { status: report.status };
 }

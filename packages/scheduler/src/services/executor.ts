@@ -20,7 +20,7 @@ export interface Provider {
   onRegistered?(release: () => Promise<void>): void;
   tasks: {
     key: string; title: string; cron: string; enabled?: boolean; timeoutSeconds?: number;
-    /** 准入期间仅锁定同一任务，不占执行配额。手动预检通过后仍在派发前复核。 */
+    /** 手动提交前可预检；受理后在同一执行位置及取消期限内复核。 */
     admit?(runId: string, actorId: string | undefined, signal: AbortSignal): Promise<boolean>;
     execute(context: Execution): Promise<void> | void;
   }[];
@@ -33,15 +33,13 @@ type Slot = {
   cancelling?: Promise<void>;
   outcome?: "timeout" | "cancelled";
   settled: boolean;
-  executing: boolean;
 };
 
 const capacity = 4;
 
-/** 同键锁覆盖入库、准入和执行。已派发的处理器必须退出后才能归还执行位置。 */
+/** 按派发顺序同步占位。同一个槽覆盖入库、依赖检查及执行，取消后仍等处理器退出。 */
 export function executor(repo: Pick<Repository, "insert" | "finish">) {
   const slots = new Map<string, Slot>();
-  let executing = 0;
   let closed = false;
   // 只保留终态写入参数，不保留处理器或业务数据。短重试用尽后每分钟对账一次。
   type Pending = { result: Parameters<Repository["finish"]>; attempts: number; next: number; saving?: Promise<void> };
@@ -66,24 +64,13 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
     slot.cancelling = slot.saved.then(() => repo.finish(slot.run.id, waiting, null))
       .catch(() => console.warn("调度取消状态保存失败"));
   }
-  async function execute(slot: Slot, seconds: number, handler: Provider["tasks"][number]["execute"],
-    admit?: Provider["tasks"][number]["admit"]) {
+  async function execute(slot: Slot, seconds: number, handler: Provider["tasks"][number]["execute"]) {
     const { run, controller } = slot;
     const timer = setTimeout(() => cancel(slot, "timeout"), seconds * 1000);
     let failure: RunResult | undefined;
     try {
       controller.signal.throwIfAborted();
-      if (admit) {
-        const allowed = await admit(run.id, run.actorId ?? undefined, controller.signal);
-        controller.signal.throwIfAborted();
-        if (!allowed) failure = outcome("SCHEDULER_DEPENDENCY_BLOCKED");
-        else if (executing >= capacity) failure = outcome("SCHEDULER_CONCURRENCY_LIMIT");
-        else {
-          slot.executing = true;
-          executing++;
-        }
-      }
-      if (slot.executing) await handler({ runId: run.id, ...(run.actorId && { actorId: run.actorId }), trigger: run.trigger, scheduledAt: run.scheduledAt, signal: controller.signal });
+      await handler({ runId: run.id, ...(run.actorId && { actorId: run.actorId }), trigger: run.trigger, scheduledAt: run.scheduledAt, signal: controller.signal });
     } catch (error) {
       failure = error instanceof SchedulerError && error.code === "SCHEDULER_DEPENDENCY_BLOCKED"
         ? outcome(error.code) : outcome("SCHEDULER_FAILED");
@@ -113,10 +100,9 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
       const slot = slots.get(id);
       return slot ? { id: slot.run.id, status: slot.outcome ? "cancelling" as const : "running" as const } : null;
     },
-    async launch(run: Run, seconds: number, handler: Provider["tasks"][number]["execute"],
-      admit?: Provider["tasks"][number]["admit"]) {
+    async launch(run: Run, seconds: number, handler: Provider["tasks"][number]["execute"]) {
       if (closed) throw new SchedulerError(409, "调度中心正在关闭", "SCHEDULER_CLOSING");
-      if (slots.has(run.taskId) || executing >= capacity) {
+      if (slots.has(run.taskId) || slots.size >= capacity) {
         const busy = slots.has(run.taskId);
         const conflict = outcome(busy ? "SCHEDULER_TASK_BUSY" : "SCHEDULER_CONCURRENCY_LIMIT");
         if (run.trigger === "manual")
@@ -125,16 +111,11 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
         return;
       }
       const saved = repo.insert(run);
-      // 无异步准入的任务仍按调度顺序同步占位，不让 INSERT 完成顺序改变公平性。
-      const slot: Slot = { run, controller: new AbortController(), settled: false, saved, done: saved, executing: !admit };
-      if (slot.executing) executing++;
+      const slot: Slot = { run, controller: new AbortController(), settled: false, saved, done: saved };
       slots.set(run.taskId, slot);
-      slot.done = saved.then(() => execute(slot, seconds, handler, admit))
+      slot.done = saved.then(() => execute(slot, seconds, handler))
         .catch(() => console.warn("调度记录保存失败，运行 ID：%s", run.id))
-        .finally(() => {
-          if (slot.executing) executing--;
-          slots.delete(run.taskId);
-        });
+        .finally(() => slots.delete(run.taskId));
       await saved;
       return { id: run.id };
     },

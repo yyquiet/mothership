@@ -131,19 +131,13 @@ test("同一调用方的其他功能不能拿到必选服务代理或伪造调�
   } finally { router.close(); }
 });
 
-test("多层共享功能在一次投影只求值一次，下一次能感知服务失效", () => {
-  const features: NonNullable<Parameters<typeof featureCheck>[0]> = { leaf: { name: "搜索", requires: ["services.search"] } };
-  let deps = ["features.leaf"];
-  for (let i = 0; i < 40; i++) {
-    for (const key of ["a", "b"]) features[key + i] = { name: key, requires: deps };
-    deps = [`features.a${i}`, `features.b${i}`];
-  }
-  let reads = 0;
-  const enabled = featureCheck(features, () => ++reads === 1);
-  expect(enabled("a39")).toBe(true);
-  expect(enabled("b39")).toBe(true);
-  expect(reads).toBe(1);
-  expect(featureCheck(features, () => false)("a39")).toBe(false);
+test("资源入口只因直接必选服务失效而隐藏", () => {
+  const enabled = featureCheck({
+    search: { name: "搜索", optional: ["services.index"] },
+    rebuild: { name: "重建", requires: ["services.index"] },
+  }, () => false);
+  expect(enabled("search")).toBe(true);
+  expect(enabled("rebuild")).toBe(false);
 });
 
 test("必选下游熔断时撤下上游可选代理并拒绝存量代理，重连后恢复，故障不跨可选边传播", async () => {

@@ -36,7 +36,7 @@ export type DshViewerSources = {
   mcp: CatalogSource;
   knowledge?: CatalogSource;
   extensionResources?: CatalogSource & {
-    run(scope: ResourceScope, id: string, versionId: string, input: unknown, signal: AbortSignal): Promise<{ text: string }>;
+    run(scope: ResourceScope, id: string, versionId: string, input: unknown, signal: AbortSignal, requestId: string): Promise<{ text: string }>;
   };
   agents: { roster(scope: ResourceScope): Promise<AgentPublication[]> };
   preferences?: Pick<DshResourcePreferences, "list"> & Partial<Pick<DshResourcePreferences, "set">>;
@@ -275,9 +275,9 @@ export function createResourceViewerService({ identity, models, skills, mcp, kno
       if (!direct) throw new PublicationError(404, "资源未直接授权");
       return { id, preference: await preferences.set(preferenceScope(context), id, enabled, revision, verify) };
     },
-    async run(scope: ResourceScope, id: string, versionId: string, input: unknown, signal: AbortSignal) {
+    async run(scope: ResourceScope, id: string, versionId: string, input: unknown, signal: AbortSignal, requestId: string) {
       if (!extensionResources) throw new PublicationError(404, "资源不可用");
-      return extensionResources.run(scope, id, versionId, input, signal);
+      return extensionResources.run(scope, id, versionId, input, signal, requestId);
     },
     async preview(scope: ResourceScope, id: string, versionId: string, path: string) {
       const file = await skills.previewVersion(scope, id, versionId, path);

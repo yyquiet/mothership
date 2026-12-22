@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { wrapApiResponse } from "@mothership/api/server";
 import { syncAuthorization } from "@mothership/authorization";
 import { createAgentsModule } from "@mothership/agents";
 import { createDshIntegration, createDshResourceViewer } from "@mothership/dsh-integration";
@@ -68,7 +69,7 @@ async function setup(catalog?: Awaited<ReturnType<typeof catalogFixture>>) {
   const manifest = async (legacy = false) =>
     (await (await request(app, "/api/v1/runtime/manifest", { bearer: "fixture", headers: legacy ? {} : headers })).json()).data;
   const rpc = (id: string, agent?: string, args?: object) => request(app, "/api/v1/runtime/extension-resources/" + id, {
-    bearer: "fixture", headers: { Accept: "application/json, text/event-stream", ...(agent && { "X-Mothership-Agent-Version": agent }) },
+    bearer: "fixture", headers: { Accept: "application/json, text/event-stream", "X-Request-Id": "untrusted", ...(agent && { "X-Mothership-Agent-Version": agent }) },
     body: { jsonrpc: "2.0", id: 1, method: args ? "tools/call" : "tools/list", params: args ? { name: "generate", arguments: args } : {} },
   });
   const definition = (marker: string, type = "acme.report") => ({ installationId, type, generation: "one", values: { marker } });
@@ -86,6 +87,13 @@ async function setup(catalog?: Awaited<ReturnType<typeof catalogFixture>>) {
     return version;
   }
   return { api, grant, create, publish, manifest, view, rpc, choices, agent, agents, registered, report, definition,
+    async runWithTrace(id: string, versionId: string) {
+      const request = new Request(`https://workspace.test${dshResourceViewerPath}/items/${id}/run?versionId=${versionId}`, {
+        method: "POST", headers: { ...headers, "Content-Type": "application/json", "X-Request-Id": "untrusted" },
+        body: JSON.stringify({ input: { title: "月报" } }),
+      });
+      return wrapApiResponse(request, await viewer(request, context), "/api/v1/workbench/*");
+    },
     publisher, extensionResources, actor,
     asMember: (path: string, body?: object, method?: string) => request(app, path, { cookie: member, body, method }),
     memberRead: () => request(app, "/api/extension-resource-types", { cookie: member }) };
@@ -149,6 +157,29 @@ test.skipIf(!url)("extension resources pin the exact template per Agent and gate
   expect((await f.rpc(v1.id, agent.id)).status).toBe(403);
   expect((await run(v2.id)).status).toBe(200);
   expect(JSON.stringify(await f.manifest())).not.toContain(agent.id);
+});
+
+test.skipIf(!url)("工作台与 Agent 工具使用发布鉴权账号和服务端追踪编号，不采信客户端请求头", async () => {
+  const f = await setup();
+  const { id } = await f.create();
+  const version = await f.publish(root + "/" + id);
+  await f.grant(root + "/" + id);
+  const agent = await f.agent([id]);
+  const denied: { actorId: string; requestId: string }[] = [];
+  f.report.run = ({ actorId, requestId }) => {
+    denied.push({ actorId, requestId });
+    throw new Error("private details");
+  };
+  const direct = await f.runWithTrace(id, version.id);
+  expect(direct.status).toBe(503);
+  const rpc = await f.rpc(version.id, agent.id, { title: "月报" });
+  expect(await rpc.json()).toHaveProperty("error");
+  const traces = [direct, rpc].map(response => response.headers.get("X-Request-Id"));
+  expect((await direct.json()).requestId).toBe(traces[0]);
+  expect(traces[0]).not.toBe(traces[1]);
+  for (const id of traces) expect(id).toMatch(/^[a-f0-9-]{36}$/);
+  expect(denied.map(event => event.actorId)).toEqual([f.actor.userId, f.actor.userId]);
+  expect(traces).toEqual(denied.map(event => event.requestId));
 });
 
 test.skipIf(!url)("the final DSH plugin snapshot includes indirectly selected extension resources", async () => {
@@ -219,6 +250,20 @@ test.skipIf(!url)("ownership, protocol changes, disabled registrations, revocati
   expect((await f.view(detail)).status).toBe(404);
   expect((await f.rpc(version.id)).status).toBe(403);
   f.registered.unshift(f.report);
+  // 依赖检查期间直接撤销资源，或只撤销 Agent 所需的另一个固定版本，均不能派发。
+  let dispatched = false;
+  for (const revoke of [path, root + "/" + second.id]) {
+    f.report.run = async ({ authorize }) => {
+      await f.grant(revoke, false);
+      await authorize();
+      dispatched = true;
+      return "must-not-leak";
+    };
+    if (revoke === path) expect((await run()).status).toBe(404);
+    else expect(await (await f.rpc(version.id, agent.id, { title: "测试" })).json()).toHaveProperty("error");
+    expect(dispatched).toBe(false);
+    await f.grant(revoke);
+  }
   f.report.run = () => { throw new Error("private details"); };
   expect(await (await run()).text()).not.toContain("private details");
   f.report.run = async () => { await f.grant(path, false); return "must-not-leak"; };

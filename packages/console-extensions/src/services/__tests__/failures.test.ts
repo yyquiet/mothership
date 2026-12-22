@@ -356,6 +356,24 @@ test("功能准入期间账号、权限、成员代次或安装变化，普通�
           return new Set<string>();
         })).rejects.toMatchObject({ code: change === "installation" ? "EXTENSION_DISABLED" : "PERMISSION_DENIED" });
     }
+    for (const key of ["run", "watch"]) for (const step of ["feature", "principal", "active"]) {
+      const controller = new AbortController();
+      const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      async function pause(at: string) {
+        if (step !== at) return;
+        entered.resolve();
+        await release.promise;
+      }
+      host.repo.active = async () => { await pause("active"); return true; };
+      const request = new Request(origin, { method: "POST", signal: controller.signal });
+      const result = invoke(host.repo, deps, row, manifest, contracts, worker, original, request, key, {}, () => {},
+        async () => { await pause("principal"); return original; }, key === "watch" ? () => {} : undefined, signal,
+        undefined, async () => { await pause("feature"); return new Set<string>(); });
+      await entered.promise;
+      controller.abort();
+      try { await expect(result).rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" }); }
+      finally { release.resolve(); }
+    }
     host.repo.active = async () => true;
     expect(await invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin), "count", {}, () => {},
       async () => actor, undefined, signal)).toEqual({ count: 0 });

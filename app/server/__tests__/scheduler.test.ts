@@ -179,6 +179,37 @@ test.skipIf(!url)("计划依赖受限、手动预检后撤权均记录为跳过�
   });
 });
 
+test.skipIf(!url)("慢检查不会让出已分配的位置，下一轮优先派发上轮满载跳过的任务，取消后不进处理器", async () => {
+  const pending = Promise.withResolvers<boolean>();
+  const started = Promise.withResolvers<AbortSignal>();
+  const ran: string[] = [];
+  await withTasks(["a", "b", "c", "d", "e"].map(key => ({ key, title: key, cron: "* * * * *",
+    async admit(_, __, signal) {
+      if (key !== "a") return true;
+      started.resolve(signal);
+      return pending.promise;
+    },
+    execute() { ran.push(key); },
+  })), async ({ scheduler, overview, app }) => {
+    const start = Date.parse((await overview()).tasks[0].next!);
+    try {
+      await scheduler.tick(start);
+      const signal = await started.promise;
+      const task = (await overview()).tasks.find(task => task.key === "a")!;
+      const response = await app.handle(new Request(`${origin}/api/scheduler/tasks/${task.id}/stop`, { method: "POST",
+        headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ runId: task.active!.id }) }));
+      expect(response.status).toBe(200);
+      expect(signal.aborted).toBe(true);
+    } finally { pending.resolve(true); }
+    await waitForIdle(overview);
+    expect(ran.sort()).toEqual(["b", "c", "d"]);
+    ran.length = 0;
+    await scheduler.tick(start + 60_000);
+    await waitForIdle(overview);
+    expect(ran.sort()).toEqual(["a", "b", "c", "e"]);
+  });
+});
+
 test.skipIf(!url)("混合周期连续竞争四个位置时，双分钟任务不会饿死", async () => {
   const keys = ["A", "B", "C", "D", "E"];
   const counts = keys.map(() => 0);

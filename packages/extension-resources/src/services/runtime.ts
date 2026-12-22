@@ -1,6 +1,7 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { requestIdFor } from "@mothership/api/server";
 import type { ResourceAccess, ResourceScope } from "@mothership/publications";
 import { z } from "zod";
 import type { createResourceService } from "./resources";
@@ -22,6 +23,8 @@ export function createResourceRuntime(access: ResourceAccess, resources: ReturnT
     try { await check(); }
     catch { return Response.json({ error: "Resource unavailable" }, { status: 403 }); }
 
+    // MCP 透传原生 JSON-RPC，不经过普通 JSON 包装；请求头与宿主审计共用服务端编号。
+    const requestId = requestIdFor(request);
     const server = new Server({ name: "mothership-extension-resources", version: "1.0.0" }, { capabilities: { tools: {} } });
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true, maxRequestBodySize: 128 * 1024 });
     const unavailable = () => new McpError(ErrorCode.InternalError, "Resource unavailable or input invalid");
@@ -35,12 +38,16 @@ export function createResourceRuntime(access: ResourceAccess, resources: ReturnT
     });
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       try {
-        const { text } = await resources.execute(check, params.arguments ?? {}, request.signal, params.name);
+        const { text } = await resources.execute(check, params.arguments ?? {}, request.signal, requestId, params.name);
         return { content: [{ type: "text", text }] };
       } catch { throw unavailable(); }
     });
-    try { await server.connect(transport); return await transport.handleRequest(request); }
-    catch { return Response.json({ error: "Resource runtime unavailable" }, { status: 503 }); }
+    try {
+      await server.connect(transport);
+      const response = await transport.handleRequest(request);
+      response.headers.set("X-Request-Id", requestId);
+      return response;
+    } catch { return Response.json({ error: "Resource runtime unavailable" }, { status: 503, headers: { "X-Request-Id": requestId } }); }
     finally { await server.close().catch(() => undefined); }
   };
 }

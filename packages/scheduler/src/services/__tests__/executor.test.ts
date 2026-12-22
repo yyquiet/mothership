@@ -10,37 +10,6 @@ function run(): Run {
     finishedAt: null, status: "running", reasonCode: null };
 }
 
-test("慢准入只占同键锁，取消传递到查询，准入完成仍不能超出四个处理器", async () => {
-  const results = new Map<string, RunResult>();
-  const worker = executor({ async insert() {}, async finish(id, result) { results.set(id, result); } });
-  const pending = Promise.withResolvers<boolean>(), release = Promise.withResolvers<void>();
-  const signals: AbortSignal[] = [];
-  const started: string[] = [];
-  const handler = async ({ runId }: { runId: string }) => { started.push(runId); await release.promise; };
-  const jobs = Array.from({ length: 8 }, (_, i) => ({ ...run(), taskId: String(i) }));
-  try {
-    for (const job of jobs.slice(0, 4)) await worker.launch(job, 60, handler, async (_, actor, signal) => {
-      expect(actor).toBeUndefined();
-      signals.push(signal);
-      return pending.promise;
-    });
-    await expect(worker.launch({ ...run(), taskId: "0", trigger: "manual" }, 60, handler)).rejects.toMatchObject({ code: "SCHEDULER_TASK_BUSY" });
-    worker.stop("0", jobs[0].id);
-    expect(signals[0].aborted).toBe(true);
-    for (const job of jobs.slice(4)) await worker.launch(job, 60, handler);
-    expect(started).toEqual(jobs.slice(4).map(job => job.id));
-    pending.resolve(true);
-    await Bun.sleep(0);
-    expect(results.get(jobs[0].id)?.reasonCode).toBe("SCHEDULER_CANCELLED");
-    for (const job of jobs.slice(1, 4)) expect(results.get(job.id)?.reasonCode).toBe("SCHEDULER_CONCURRENCY_LIMIT");
-    expect(started).toHaveLength(4);
-  } finally {
-    pending.resolve(false);
-    release.resolve();
-    await worker.close();
-  }
-});
-
 test("停止早于运行记录提交时，先撤销执行资格，再按顺序记录取消与最终状态", async () => {
   const inserted = Promise.withResolvers<void>();
   const history: string[] = [];

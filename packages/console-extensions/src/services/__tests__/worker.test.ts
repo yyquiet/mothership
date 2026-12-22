@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { ExtensionWorker } from "../worker/supervisor";
 import { Capabilities, type Access } from "../worker/capabilities";
+import { loadError } from "../../errors";
 import type { Call } from "../worker/protocol";
 
 // 仅压缩监督时钟，执行与生产相同的 Bun 入口、IPC 和强制退出路径。
@@ -196,6 +197,22 @@ test("仅声明普通聊天时 Worker 不暴露流式方法，直接请求也被
     const caps = new Capabilities(bind(), signal());
     await expect(caps.handle("stream", [{}])).rejects.toMatchObject({ status: 403 });
     expect(await caps.handle("chat", [{}])).toEqual({ content: "普通回答" });
+  } finally { await instance.close(); }
+});
+
+test("Worker 捕获可选服务停用错误后正常返回，仍记录宿主拒绝", async () => {
+  const instance = worker(`export function activate(){return {handlers:{async run({services}) {
+    try { return await services.docs.read({}); } catch { return 'degraded'; }
+  }}}}`);
+  const recorded: string[] = [];
+  try {
+    await instance.start();
+    const result = await instance.channel.request(call("read"), signal(), () => ({ ...access(),
+      denied: async code => { recorded.push(code); },
+      rpc: { methods: { docs: ["read"] }, async call() { throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE"); } },
+    }));
+    expect(result).toBe("degraded");
+    expect(recorded).toEqual(["EXTENSION_SERVICE_UNAVAILABLE"]);
   } finally { await instance.close(); }
 });
 

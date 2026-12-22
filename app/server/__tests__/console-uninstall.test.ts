@@ -215,7 +215,9 @@ test.skipIf(!url)(
     const [upgraded] = await plans();
     expect(upgraded.enabled).toBe(true);
     const [resource] = await host.registry();
-    const run = async () => resource.run({ definition: {}, input: {}, signal: new AbortController().signal });
+    const run = async () => resource.run({ definition: {}, input: {}, signal: new AbortController().signal,
+      actorId: "admin", requestId: crypto.randomUUID(),
+      async authorize() { expect((await host.registry())[0].generation).toBe(resource.generation); } });
     expect(await run()).toBe("report");
     expect((await select(2, null)).status).toBe(200);
     await expect(run()).rejects.toThrow("扩展已停用");

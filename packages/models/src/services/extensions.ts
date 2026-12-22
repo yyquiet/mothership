@@ -16,7 +16,7 @@ type Change = { actor: Actor; installationRevision: number; revision: number; po
 type Chat = { modelId: string; messages: { role: string; content: string }[] };
 
 /** 调用前和交付前均按安装代次、当前生效模型与扩展专属授权判定。 */
-type Issue = "modelMissing" | "modelDisabled" | "budgetPaused" | "budgetEmpty" | "gatewayUnavailable";
+type Issue = "modelMissing" | "modelDisabled" | "budgetPaused" | "budgetEmpty" | "gatewayUnavailable" | "spendUnconfirmed";
 export function createExtensionModels(repository: Repository, client: LiteLlmClient, directory: GatewayManagement["extensions"], configured = true) {
   // 只有目录和管理页传入预览期限。缓存消费额而非授权结论，失败不缓存，改预算后旧修订立即失效。
   const previews = new Map<string, { revision: number; spend: number }>();
@@ -30,7 +30,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
     setTimeout(() => { if (previews.get(id) === entry) previews.delete(id); }, 5000).unref();
     return spend;
   }
-  async function issues(id: string, { signal, preview }: { signal: AbortSignal; preview?: boolean }): Promise<Issue[]> {
+  async function issues(id: string, preview?: AbortSignal): Promise<Issue[]> {
     const { models, budget } = await repository.extensionState(id);
     const result: Issue[] = [];
     if (!models.length) result.push("modelMissing");
@@ -38,13 +38,13 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
     if (!configured) result.push("gatewayUnavailable");
     if (budget?.paused) result.push("budgetPaused");
     if (!budget || Number(budget.budget) <= 0) result.push("budgetEmpty");
-    else if (configured && budget.periodStart.toISOString() === budgetPeriod().start) {
+    else if (preview && !result.length && budget.periodStart.toISOString() === budgetPeriod().start) {
       // 跨月首调由 allowance 重置基线；这里只读取当月消费，不同步账户或申请 Key。
       try {
-        const spend = preview ? await previewSpend(id, budget.revision, signal) : await client.userSpend(extensionPrefix + id, signal);
+        const spend = await previewSpend(id, budget.revision, preview);
         if (spend + 1e-8 < Number(budget.spendBaseline)) result.push("gatewayUnavailable");
         else if (spend - Number(budget.spendBaseline) >= Number(budget.budget)) result.push("budgetEmpty");
-      } catch { result.push("gatewayUnavailable"); }
+      } catch { result.push(preview.aborted ? "spendUnconfirmed" : "gatewayUnavailable"); }
     }
     return result;
   }

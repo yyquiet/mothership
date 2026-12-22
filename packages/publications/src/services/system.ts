@@ -128,11 +128,22 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       throw new PublicationError(503, "Resource deleted; runtime cleanup failed; retry deletion", "PUBLICATION_CLEANUP_FAILED");
     }
   };
+  async function reader(scope: ResourceScope) {
+    const member = await identity.activeMember(scope.organizationId, scope.memberId);
+    return member && can(member, kind + ".use") ? member : null;
+  }
   const authorized = async <Output>(scope: ResourceScope,
     run: (userId: string, member: NonNullable<Awaited<ReturnType<typeof identity.activeMember>>>) => Promise<Output[]>): Promise<Output[]> => {
-    const member = await identity.activeMember(scope.organizationId, scope.memberId);
-    return member && can(member, kind + ".use") ? run(member.userId, member) : [];
+    const member = await reader(scope);
+    return member ? run(member.userId, member) : [];
   };
+  // 审计主体取自本次授权使用的成员，不能用成员 ID 代替账号，也不再查询一次身份。
+  async function visibleWithActor(scope: ResourceScope, versionId: string) {
+    const member = await reader(scope);
+    if (!member) return null;
+    const [row] = await repository().published({ userId: member.userId, member, organizationId: scope.organizationId, versionId });
+    return row ? { row, userId: member.userId } : null;
+  }
   const changeWithdrawal = async (actor: Actor, id: string, versionId: string, revision: number, withdraw: boolean) =>
     write(actor, "publish", async (store, connection) => {
       const entry = await find(store, id, revision);
@@ -320,8 +331,9 @@ export function createSystemPublicationService<Draft, Definition = Draft>({ db, 
       return (await repository(connection).published({ resourceId, current: true }))[0] ?? null;
     },
     publishedForResource: (resourceId: string, connection?: PostgresJsDatabase) => repository(connection).published({ resourceId }),
+    visibleWithActor,
     async visible(scope: ResourceScope, versionId: string): Promise<SystemPublication<Definition, Date> | null> {
-      return (await authorized(scope, (userId, member) => repository().published({ userId, member, organizationId: scope.organizationId, versionId })))[0] ?? null;
+      return (await visibleWithActor(scope, versionId))?.row ?? null;
     },
     /** Confirms enabled, granted, unwithdrawn versions across system kinds without returning domain definitions. */
     async authorizedVersions(scope: ResourceScope, versionIds: readonly string[]) {

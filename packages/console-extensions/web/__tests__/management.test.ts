@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { addedStoragePermissions, compareRestart, intent, navigationChanges, restartTicket } from "../management";
+import { addedStoragePermissions, compareRestart, expandedOperations, intent, navigationChanges, restartTicket } from "../management";
 import { extensionText, type Installation, type Summary } from "../../contracts";
 import { pack, unpack, z } from "@mothership/console-sdk";
 
@@ -92,6 +92,36 @@ test("同一文件空间升级提示新增写入和删除权限，不误报顺�
   expect(addedStoragePermissions(old, next)).toEqual([{ space: "docs", added: ["write", "delete"], entries: ["schedules.index"] }]);
   expect(addedStoragePermissions(next, manifest(["delete", "read", "write"]))).toEqual([]);
   expect(addedStoragePermissions(next, old)).toEqual([]);
+});
+
+test("声明不变时按操作比较 GET 转写入、换空间和流式转普通操作，不把同名任务算作扩权", () => {
+  const output = z.strictObject({});
+  const space = { purpose: "文档", permissions: ["read", "write", "delete"] as ("read" | "write" | "delete")[] };
+  const manifest = (after: boolean) => unpack(pack({
+    key: "reports", name: "报告", host: "^2", version: "1.0.0",
+    features: { daily: { name: "日报", requires: ["storage.docs", "storage.logs", "models.chat", "services.search", "scheduler"] } },
+    capabilities: { storage: { docs: space, logs: space }, scheduler: { purpose: "日报" },
+      models: { chat: { name: "问答", purpose: "回答问题", type: "chat", stream: false } } },
+    services: { consumes: { search: { contract: "docs.search", version: "^1", methods: { find: { output } } } } },
+    contributes: {
+      operations: [
+        { key: "report", method: after ? "POST" : "GET", feature: "daily", storage: "docs", output },
+        { key: "query", method: "POST", ...(!after && { stream: true as const }), feature: "daily", storage: after ? "logs" : "docs", output },
+        { key: "read", method: "GET", storage: "docs", feature: "daily", output },
+      ],
+      schedules: [{ key: "report", cron: "0 6 * * *", feature: "daily", storage: "docs", title: "日报" }],
+    },
+  }, "export function activate(){}")).manifest;
+  const old = manifest(false), next = manifest(true);
+  expect(addedStoragePermissions(old, next)).toEqual([
+    { space: "docs", added: ["write", "delete"], entries: ["operations.report"] },
+    { space: "logs", added: ["read", "write", "delete"], entries: ["operations.query"] },
+  ]);
+  expect(expandedOperations(old, next)).toEqual([
+    { entry: "operations.report", added: ["models.chat"] }, { entry: "operations.query", added: ["services.search"] },
+  ]);
+  expect(expandedOperations(next, old)).toEqual([]);
+  expect(addedStoragePermissions(next, old).flatMap(row => row.entries)).toEqual(["operations.query"]);
 });
 
 test("安装预览区分工作区和三个挂载点的同名入口", () => {
