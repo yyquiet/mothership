@@ -62,7 +62,7 @@ export class Capabilities {
     try { return await this.dispatch(method, args); }
     catch (error) {
       // Worker 可以捕获宿主拒绝后正常返回；审计不能依赖顶层调用的结果。
-      if (error instanceof ExtensionError && (error.status === 403 || error.code === "EXTENSION_MODEL_FAILED"))
+      if (error instanceof ExtensionError && (error.status === 401 || error.status === 403 || error.code === "EXTENSION_MODEL_FAILED"))
         await this.access.denied?.(error.code);
       throw error;
     }

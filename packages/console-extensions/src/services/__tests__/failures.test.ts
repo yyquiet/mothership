@@ -326,6 +326,45 @@ test("停用回执和首次对账都断线时，恢复连接后只清理一次�
   } finally { await host.close(); }
 });
 
+test("功能准入期间账号、权限、成员代次或安装变化，普通和流式操作都不能进入 Worker", async () => {
+  const source = `export function activate(){let count=0; return {handlers:{run(){count++;return {}},
+    async *watch(){count++;yield {}},count(){return {count}}}}}`;
+  const operation = { method: "POST" as const, feature: "write", access: "organizationAdmin" as const, output: z.strictObject({}) };
+  const { manifest, contracts } = inspect(pack({ name: "Test", key: "extension", host: "^2", version: "1.0.0",
+    features: { write: { name: "写入" } }, contributes: { operations: [
+      { ...operation, key: "run" }, { ...operation, key: "watch", stream: true },
+      { key: "count", method: "GET", access: "authenticated", output: z.strictObject({ count: z.number() }) },
+    ] } }, source));
+  const host = createRuntime(deps);
+  const row = { id: crypto.randomUUID(), desired: "active", generation: "current" } as Row;
+  const member = { organizationId: "team", id: "member", generation: "one", permissions: { "organizationExtension.manage": "organization" as const } };
+  const original = { ...actor, member };
+  const worker = new ExtensionWorker({ installationId: row.id, handlers: ["run", "watch", "count"], resources: [], schedules: [], source },
+    "fixture@1", async () => false);
+  const signal = new AbortController().signal;
+  try {
+    await worker.start();
+    for (const key of ["run", "watch"]) for (const change of ["account", "permission", "generation", "installation"]) {
+      let admitted = false;
+      host.repo.active = async () => !admitted || change !== "installation";
+      const principal = async () => !admitted ? original : change === "account" ? { ...original, userId: "other" }
+        : change === "permission" ? { ...actor, member: { ...member, permissions: {} } }
+        : change === "generation" ? { ...actor, member: { ...member, generation: "two" } } : original;
+      await expect(invoke(host.repo, deps, row, manifest, contracts, worker, original, new Request(origin, { method: "POST" }),
+        key, {}, () => {}, principal, key === "watch" ? () => {} : undefined, signal, undefined, async () => {
+          admitted = true;
+          return new Set<string>();
+        })).rejects.toMatchObject({ code: change === "installation" ? "EXTENSION_DISABLED" : "PERMISSION_DENIED" });
+    }
+    host.repo.active = async () => true;
+    expect(await invoke(host.repo, deps, row, manifest, contracts, worker, actor, new Request(origin), "count", {}, () => {},
+      async () => actor, undefined, signal)).toEqual({ count: 0 });
+  } finally {
+    await worker.close();
+    await host.close();
+  }
+});
+
 test("第三方异常不能伪造身份响应，配置能力的宿主错误仍返回原状态和原因", async () => {
   const bytes = pack({ name: "Test", key: "extension", host: "^2", version: "1.0.0", contributes: {
     operations: [{ key: "read", method: "GET", access: "authenticated", output: z.strictObject({}) }],

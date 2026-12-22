@@ -178,6 +178,8 @@ export async function invoke(
       },
     },
   });
+  // 功能准入可能等待网关。派发后即使拦截返回值，也无法撤销处理器已经产生的副作用。
+  if (op.feature) await verifyOperation();
   if (trackStream) {
     trackStream(signal);
     try {

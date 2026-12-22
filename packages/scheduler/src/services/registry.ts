@@ -61,18 +61,25 @@ export function registry(repo: Repository) {
     });
     for (const entry of candidates) entries.set(entry.settings.id, entry);
   }
-  async function launch(entry: Entry, scheduledAt: Date, actorId: string | null) {
+  async function launch(entry: Entry, scheduledAt: Date, manual?: { actorId: string; signal: AbortSignal }) {
     const { task, settings, provider } = entry;
+    const actorId = manual?.actorId ?? null;
     const run: Run = {
       id: crypto.randomUUID(), taskId: settings.id, source: provider.source, ownerId: provider.ownerId, owner: provider.owner,
       version: provider.version, key: task.key, title: task.title, trigger: actorId ? "manual" : "scheduled", actorId,
       scheduledAt: scheduledAt.toISOString(), startedAt: new Date().toISOString(), finishedAt: null, status: "running", reasonCode: null,
     };
-    if (actorId && task.admit) {
-      if (!await task.admit(run.id, actorId)) throw new SchedulerError(409, "Task dependencies unavailable.", "SCHEDULER_DEPENDENCY_BLOCKED");
+    if (manual && task.admit) {
+      if (!await task.admit(run.id, manual.actorId, manual.signal)) throw new SchedulerError(409, "Task dependencies unavailable.", "SCHEDULER_DEPENDENCY_BLOCKED");
+      manual.signal.throwIfAborted();
       if (find(settings.id, settings.revision) !== entry) throw stale();
     }
-    return workers.launch(run, entry.timeoutSeconds, task.execute);
+    // 按到期顺序编号，只在确实取得执行位置时记账。准入失败或等待期间满载不算执行机会。
+    const order = manual ? 0 : ++grantOrder;
+    return workers.launch(run, entry.timeoutSeconds, context => {
+      if (order) entry.lastGranted = order;
+      return task.execute(context);
+    }, task.admit);
   }
   return {
     async start(providers: Provider[]) {
@@ -111,10 +118,7 @@ export function registry(repo: Repository) {
       }
       // 优先派发最久没拿到执行位置的任务；按派发顺序记账，不受数据库返回顺序影响。
       due.sort((a, b) => a.entry.lastGranted - b.entry.lastGranted);
-      await Promise.all(due.map(async ({ entry, scheduled }) => {
-        const order = ++grantOrder;
-        if (await launch(entry, scheduled, null)) entry.lastGranted = order;
-      }));
+      await Promise.all(due.map(({ entry, scheduled }) => launch(entry, scheduled)));
     },
     async overview(): Promise<Overview> {
       const [rows, stats] = await Promise.all([repo.latest([...entries.keys()]), repo.today()]);
@@ -147,8 +151,8 @@ export function registry(repo: Repository) {
       for (const { provider, task, enabled } of entries.values())
         if (provider.source === "extension" && provider.ownerId === ownerId && task.key === key) return enabled;
     },
-    manual(id: string, revision: number, actor: string) {
-      return launch(find(id, revision), new Date(), actor);
+    manual(id: string, revision: number, actor: string, signal: AbortSignal) {
+      return launch(find(id, revision), new Date(), { actorId: actor, signal });
     },
     history: repo.history,
     stop: workers.stop,

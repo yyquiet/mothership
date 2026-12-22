@@ -30,7 +30,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
     setTimeout(() => { if (previews.get(id) === entry) previews.delete(id); }, 5000).unref();
     return spend;
   }
-  async function issues(id: string, preview?: AbortSignal): Promise<Issue[]> {
+  async function issues(id: string, { signal, preview }: { signal: AbortSignal; preview?: boolean }): Promise<Issue[]> {
     const { models, budget } = await repository.extensionState(id);
     const result: Issue[] = [];
     if (!models.length) result.push("modelMissing");
@@ -41,7 +41,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
     else if (configured && budget.periodStart.toISOString() === budgetPeriod().start) {
       // 跨月首调由 allowance 重置基线；这里只读取当月消费，不同步账户或申请 Key。
       try {
-        const spend = preview ? await previewSpend(id, budget.revision, preview) : await client.userSpend(extensionPrefix + id);
+        const spend = preview ? await previewSpend(id, budget.revision, signal) : await client.userSpend(extensionPrefix + id, signal);
         if (spend + 1e-8 < Number(budget.spendBaseline)) result.push("gatewayUnavailable");
         else if (spend - Number(budget.spendBaseline) >= Number(budget.budget)) result.push("budgetEmpty");
       } catch { result.push("gatewayUnavailable"); }

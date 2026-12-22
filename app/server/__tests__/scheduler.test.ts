@@ -144,7 +144,7 @@ async function withTasks(tasks: Provider["tasks"], check: (fixture: {
   const { client } = openDatabase(url!);
   await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
   await using isolated = await temporaryDatabase(url!, client);
-  const permissions = { "scheduler.read": "all", "scheduler.manage": "all" } as const;
+  const permissions = { "scheduler.read": "all", "scheduler.manage": "all", "scheduler.run": "all" } as const;
   const identity = { actor: async () => ({ userId: "operator", permissions }) };
   const scheduler = createScheduler({ db: isolated.db, identity, origin, enabled: true });
   await using close = { [Symbol.asyncDispose]: scheduler.close };
@@ -153,6 +153,31 @@ async function withTasks(tasks: Provider["tasks"], check: (fixture: {
   const overview = async () => (await (await app.handle(new Request(origin + "/api/scheduler/tasks"))).json()).data as Overview;
   await check({ scheduler, overview, app, db: isolated.db });
 }
+
+test.skipIf(!url)("计划依赖受限、手动预检后撤权均记录为跳过，预检拒绝不生成运行记录", async () => {
+  let executions = 0, manualAllowed = false;
+  await withTasks([{ key: "report", title: "报表", cron: "* * * * *",
+    async admit(_, actor) {
+      if (actor !== "operator" || !manualAllowed) return false;
+      manualAllowed = false;
+      return true;
+    },
+    execute() { executions++; },
+  }], async ({ scheduler, app, overview }) => {
+    const [task] = (await overview()).tasks;
+    const run = async () => app.handle(new Request(`${origin}/api/scheduler/tasks/${task.id}/run`, { method: "POST",
+      headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ revision: task.revision }) }));
+    await scheduler.tick(Date.parse(task.next!));
+    await waitForIdle(overview);
+    expect((await (await run()).json()).error.code).toBe("SCHEDULER_DEPENDENCY_BLOCKED");
+    manualAllowed = true;
+    expect((await run()).status).toBe(200);
+    await waitForIdle(overview);
+    const history = await (await app.handle(new Request(origin + "/api/scheduler/runs"))).json();
+    expect(history.data.map((row: Run) => row.reasonCode)).toEqual(["SCHEDULER_DEPENDENCY_BLOCKED", "SCHEDULER_DEPENDENCY_BLOCKED"]);
+    expect(executions).toBe(0);
+  });
+});
 
 test.skipIf(!url)("混合周期连续竞争四个位置时，双分钟任务不会饿死", async () => {
   const keys = ["A", "B", "C", "D", "E"];

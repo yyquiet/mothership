@@ -28,8 +28,8 @@ export interface Dependencies {
   /** undefined 表示调度中心关闭或该任务未注册。 */
   scheduleEnabled?(id: string, key: string): boolean | undefined;
   models?: {
-    /** 仅目录和管理页传入预览期限；执行准入必须读取实时额度。 */
-    issues(id: string, preview?: AbortSignal): Promise<import("../contracts").ModelIssue[]>;
+    /** 只有目录与管理页可复用消费额。准入信号仅用于取消实时查询。 */
+    issues(id: string, options: { signal: AbortSignal; preview?: boolean }): Promise<import("../contracts").ModelIssue[]>;
     chat(
       installationId: string,
       generation: string,

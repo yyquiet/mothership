@@ -61,7 +61,7 @@ export function taskRoutes({ identity, origin, enabled }: Access, service: Regis
     })
     .post("/api/scheduler/tasks/:id/run", async ({ request, params, body }) => {
       const user = await actor(request, "scheduler.run");
-      return service.manual(parse(z.uuid(), params.id), parse(z.strictObject({ revision }), body).revision, user);
+      return service.manual(parse(z.uuid(), params.id), parse(z.strictObject({ revision }), body).revision, user, request.signal);
     })
     .post("/api/scheduler/tasks/:id/stop", async ({ request, params, body }) => {
       await actor(request, "scheduler.run");

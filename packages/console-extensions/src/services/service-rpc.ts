@@ -43,6 +43,8 @@ export function exposeServices<const S extends Definition>(key: string, declarat
   return { key, id: `builtin:${key}`, declaration, services, signatures, handlers: handlers as BuiltinServices["handlers"], authorize, replaceable };
 }
 
+// 第一跳的调用方链为空；投影和实际派发按经过的服务边数计数。
+export const maxServiceHops = 8;
 const denied = () => new ExtensionError(403, "Service access denied.", "PERMISSION_DENIED");
 const unavailable = () => loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
 const cancelled = () => new ExtensionError(503, "Service call cancelled.", "EXTENSION_CALL_CANCELLED");
@@ -97,7 +99,8 @@ export function serviceAvailability(plan: Plan, live: ReadonlyMap<string, Provid
 /** 只使用启动事务发布的路由。调用树继承原始主体、请求编号和上游整个生命周期，不能由 IPC 指定目标。 */
 export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins: BuiltinServices[],
   active: (id: string, generation: string) => Promise<boolean>, identity: Dependencies["identity"],
-  checkProvider?: (id: string, alias: string, feature: string | undefined, subject: Subject) => Promise<ReadonlySet<string>>) {
+  checkProvider?: (id: string, alias: string, feature: string | undefined, subject: Subject, signal: AbortSignal) =>
+    Promise<{ capabilities: ReadonlySet<string>; denied: (code: string) => Promise<void> }>) {
   const lifetime = new AbortController();
   const busy = new Map<string, number>();
   function bind(id: string, parent: AbortSignal, subject: Subject, chain: string[] = [],
@@ -117,7 +120,7 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
       if (!route || !methods[alias]?.includes(method)) throw denied();
       if (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600000))
         throw new ExtensionError(422, "Invalid service deadline.", "EXTENSION_CONTRACT_INVALID");
-      if (chain.length >= 8 || chain.includes(route.node.id) || id === route.node.id) throw loadError(409, "EXTENSION_SERVICE_CYCLE");
+      if (chain.length >= maxServiceHops || chain.includes(route.node.id) || id === route.node.id) throw loadError(409, "EXTENSION_SERVICE_CYCLE");
       const { node } = route;
       const signature = node.signatures[route.alias][method];
       const location = mismatch(signature.input, input, "input");
@@ -157,9 +160,10 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
       const invoke = async () => {
         await check();
         // 服务处理器使用自己的声明，不能沿用上游操作或其他服务持有的能力。
-        const delegated = target && checkProvider ? await checkProvider(node.id, route.alias, route.offer.feature, subject) : undefined;
-        if (delegated) requireReady();
-        const nested = (child: AbortSignal) => bind(node.id, child, subject, [...chain, id], check, delegated);
+        const delegated = target && checkProvider ? await checkProvider(node.id, route.alias, route.offer.feature, subject, signal) : undefined;
+        // 等待提供方依赖时，上游身份和原模块资源 ACL 都可能失效。
+        if (delegated && route.offer.feature) await check();
+        const nested = (child: AbortSignal) => bind(node.id, child, subject, [...chain, id], check, delegated?.capabilities);
         if (signal.aborted) throw cancelled();
         // Worker 的 bind 在取得调用槽后、发送前执行；被通道拒绝的请求不消耗额度。
         const delivery = subject.delivery;
@@ -176,7 +180,7 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
           result = await channel.request({ kind: "service", key: route.alias, method, actor: subject.actor,
             input: data, requestId: subject.requestId }, signal, child => {
             reserve();
-            return { rpc: nested(child), authorize: async () => { await check(); } };
+            return { rpc: nested(child), denied: delegated?.denied, authorize: async () => { await check(); } };
           });
         } else {
           reserve();

@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { ExtensionWorker } from "./worker/supervisor";
 import { workerReleased } from "./worker/lock";
 import type { ResourceRegistry } from "@mothership/extension-resources";
-import { SchedulerError, type Provider } from "@mothership/scheduler";
+import type { Provider } from "@mothership/scheduler";
 import { requestIdFor } from "@mothership/api/server";
 import { featureDependencies } from "@mothership/console-sdk";
 import { featureProjection, grants, publicState, requireFeature } from "./features";
@@ -285,12 +285,14 @@ export function createRuntime(deps: Dependencies) {
     await prepare().catch(abort);
     staged.clear();
     activeRevision = state.revision;
-    router = serviceRouter(plan, live, builtins, repo.active, deps.identity, async (id, alias, feature, subject) => {
+    router = serviceRouter(plan, live, builtins, repo.active, deps.identity, async (id, alias, feature, subject, signal) => {
       const item = live.get(id);
       if (!item) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
       const background = subject.actor.kind === "service";
       const actorId = subject.actor.kind === "user" ? subject.actor.userId : subject.operator;
-      return admit(item, feature, actorId, subject.requestId, "services." + alias, { background });
+      const entry = "services." + alias;
+      const capabilities = await admit(item, feature, actorId, subject.requestId, entry, { background }, signal);
+      return { capabilities, denied: denialRecorder(item, actorId, subject.requestId, entry, feature) };
     });
     published.resolve(true);
     for (const row of rows) {
@@ -352,7 +354,7 @@ export function createRuntime(deps: Dependencies) {
           async run({ definition, input, signal }) {
             // 发布服务可能已持有旧的资源描述；执行时再核对停用与运行代次。
             if (!await repo.active(item.id, item.generation)) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
-            await admit(item, r.feature, actor?.userId, crypto.randomUUID(), "resources." + r.key, { background: false });
+            await admit(item, r.feature, actor?.userId, crypto.randomUUID(), "resources." + r.key, { background: false }, signal);
             const result = await item.worker!.channel.request({ kind: "resource", key: r.key, definition, input },
               AbortSignal.any([signal, item.scope.signal]));
             if (typeof result !== "string") throw new ExtensionError(502, "资源返回格式无效", "EXTENSION_OUTPUT_INVALID");
@@ -435,14 +437,26 @@ export function createRuntime(deps: Dependencies) {
   }
   // 整批安装共用网关时限，避免每个故障扩展各自拖延一次。按批限制数据库与网关并发，保留目录顺序。
   async function preview<T>(items: T[], projectItem: (item: T, evaluate: ReturnType<typeof featureProjection>) => Promise<void>) {
-    const evaluate = featureProjection(deps, plan, live, AbortSignal.timeout(1200));
+    const evaluate = featureProjection(deps, plan, live, { preview: true, signal: AbortSignal.timeout(1200) });
     for (let i = 0; i < items.length; i += 4)
       await Promise.all(items.slice(i, i + 4).map(item => projectItem(item, evaluate)));
   }
+  // 每个处理器调用独立归因，避免回调抛错、流监控和外层捕获重复记录同一次拒绝。
+  function denialRecorder(item: Live, actorId: string | undefined, trace: string, entry: string, feature?: string) {
+    const recorded = new Set<string>();
+    return async (code: string) => {
+      if (recorded.has(code)) return;
+      recorded.add(code);
+      await recordDenial(deps.db, item, actorId, trace, entry, feature, code);
+    };
+  }
   async function admit(item: Live, feature: string | undefined, actorId: string | undefined, trace: string, entry: string,
-    context: { background?: boolean; task?: string; manual?: boolean } = {}) {
+    context: { background: boolean; task?: string; manual?: boolean }, signal: AbortSignal) {
     if (feature) {
-      const report = await featureProjection(deps, plan, live)(item, feature, context);
+      // 任务的整条依赖链共用网关查询期限。网关超时按依赖失败处理，主动取消则不记为授权拒绝。
+      const lookup = context.task ? AbortSignal.any([signal, AbortSignal.timeout(1200)]) : signal;
+      const report = await featureProjection(deps, plan, live, { signal: lookup })(item, feature, context);
+      signal.throwIfAborted();
       if (report.status === "blocked") {
         await recordDenial(deps.db, item, actorId, trace, entry, feature, "EXTENSION_FEATURE_BLOCKED",
           [...new Set(report.dependencies.flatMap(d => d.issues))]);
@@ -494,10 +508,11 @@ export function createRuntime(deps: Dependencies) {
       onRegistered: release => item.scope.own("schedule", release),
       tasks: manifest.schedules.map(task => ({
         ...task,
-        async admit(runId, actorId) {
+        async admit(runId, actorId, signal) {
           if (item.scope.signal.aborted || !await repo.active(id, item.generation)) return false;
           try {
-            await admit(item, task.feature, actorId, runId, "schedules." + task.key, { background: true, task: task.key, manual: true });
+            await admit(item, task.feature, actorId, runId, "schedules." + task.key,
+              { background: true, task: task.key, manual: actorId !== undefined }, AbortSignal.any([signal, item.scope.signal]));
             return true;
           } catch (error) {
             if (error instanceof ExtensionError && error.code === "EXTENSION_FEATURE_BLOCKED") return false;
@@ -509,12 +524,8 @@ export function createRuntime(deps: Dependencies) {
           const currentRow = await repo.running(id, item.generation);
           if (!currentRow.desired || live.get(id) !== item) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
           const { runId, scheduledAt, trigger } = context;
-          const scope = await admit(item, task.feature, context.actorId, runId, "schedules." + task.key,
-            { background: true, task: task.key, manual: trigger === "manual" }).catch(error => {
-              if (error instanceof ExtensionError && error.code === "EXTENSION_FEATURE_BLOCKED")
-                throw new SchedulerError(409, "Task dependencies unavailable.", "SCHEDULER_DEPENDENCY_BLOCKED");
-              throw error;
-            });
+          // 调度器在取得全局执行位置前完成准入。此处只分配声明的代理，具体能力使用时仍实时鉴权。
+          const scope = grants(item.graph, task.feature);
           const descendants = new Set<Promise<unknown>>();
           await item.worker!.channel.request({ kind: "schedule", key: task.key, task: { runId, scheduledAt, trigger } },
             AbortSignal.any([context.signal, item.scope.signal]), signal => {
@@ -522,7 +533,7 @@ export function createRuntime(deps: Dependencies) {
               let snapshot: ReturnType<typeof configuration> | undefined;
               const config = () => snapshot ??= configuration(deps.secret, currentRow, manifest);
               return {
-                denied: code => recordDenial(deps.db, item, context.actorId, runId, "schedules." + task.key, task.feature, code),
+                denied: denialRecorder(item, context.actorId, runId, "schedules." + task.key, task.feature),
                 async authorize() {
                   if (!await repo.active(id, item.generation)) throw new ExtensionError(409, "扩展已停用", "EXTENSION_DISABLED");
                 },
@@ -661,21 +672,16 @@ export function createRuntime(deps: Dependencies) {
       const { row, item } = await find(id);
       const trace = requestIdFor(request);
       const op = item.manifest.operations.find(o => o.key === operation);
-      const recorded = new Set<string>();
-      async function denied(code: string) {
-        if (!op || recorded.has(code)) return;
-        recorded.add(code);
-        await recordDenial(deps.db, item, actor.userId, trace, "operations." + operation, op.feature, code);
-      }
+      const denied = op && denialRecorder(item, actor.userId, trace, "operations." + operation, op.feature);
       try {
         if (request.headers.get("X-Mothership-Generation") !== item.generation) throw new ExtensionError(409, "请刷新扩展页面", "EXTENSION_GENERATION_CHANGED");
         if (!executable(row, item)) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
         return await invoke(repo, deps, row, item.manifest, item.contracts, item.worker, actor, request, operation, input,
           manage.retain, principal, streaming ? manage.trackStream : undefined, item.scope.signal, router?.scope(id),
-          feature => admit(item, feature, actor.userId, trace, "operations." + operation, { background: false }), denied);
+          feature => admit(item, feature, actor.userId, trace, "operations." + operation, { background: false }, request.signal), denied);
       } catch (error) {
         if (error instanceof ExtensionError && error.code !== "EXTENSION_FEATURE_BLOCKED" &&
-          (error.status === 403 || error.status === 409 || error.status === 503)) await denied(error.code);
+          (error.status === 401 || error.status === 403 || error.status === 409 || error.status === 503)) await denied?.(error.code);
         throw error;
       }
     },

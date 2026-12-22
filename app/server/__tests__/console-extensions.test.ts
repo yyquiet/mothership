@@ -98,7 +98,7 @@ async function packageHost(services: BuiltinServices[] = []) {
       const text = await response.text();
       const json = response.headers.get("content-type")?.includes("json") ? JSON.parse(text) : {};
       if (json.error) expect(json.requestId).toBe(response.headers.get("X-Request-Id"));
-      return { text, status: response.status, data: json.data, error: json.error };
+      return { text, status: response.status, data: json.data, error: json.error, trace: response.headers.get("X-Request-Id") };
     };
     return { ...ext, call, handle: app.handle };
   }
@@ -433,8 +433,8 @@ test.skipIf(!url)("同一功能区分用户和后台授权，多层调度按来�
   expect((await f.catalog()).data[0].features).toEqual({ create: { status: "available" }, dashboard: { status: "blocked", reason: "dependency" } });
   expect((await f.host.call(`/api/v1/extensions/${id}/operations/generate`, "POST", {}, { "X-Mothership-Generation": generation })).data).toEqual({ ok: true });
   const [jobs] = await f.host.schedules();
-  expect(await jobs.tasks[0].admit!(crypto.randomUUID(), "owner")).toBe(false);
-  expect(await jobs.tasks[1].admit!(crypto.randomUUID(), "owner")).toBe(true);
+  expect(await jobs.tasks[0].admit!(crypto.randomUUID(), "owner", AbortSignal.timeout(2000))).toBe(false);
+  expect(await jobs.tasks[1].admit!(crypto.randomUUID(), "owner", AbortSignal.timeout(2000))).toBe(true);
   expect((await f.upload(consumer("export", "2.0.0"), 1)).status).toBe(200);
   const { desired } = await status();
   expect(desired).not.toBe(running);
@@ -444,19 +444,26 @@ test.skipIf(!url)("同一功能区分用户和后台授权，多层调度按来�
   const audit = (await f.host.call(`${base}/${id}/events?action=background&feature=export`)).data.items;
   expect(audit).toMatchObject([{ digest: desired, details: { entry: "report" } }]);
   expect(audit[0].details.features.toSorted()).toEqual(["dashboard", "export"]);
-  expect(await jobs.tasks[0].admit!(crypto.randomUUID(), "owner")).toBe(false);
+  expect(await jobs.tasks[0].admit!(crypto.randomUUID(), "owner", AbortSignal.timeout(2000))).toBe(false);
 });
 
 test.skipIf(!url)("可选服务缺失时资源和关联页面一起隐藏，不影响普通页面", async () => {
   await using fixture = await packageHost();
   fixture.permissions["extensionResource.read"] = "all";
   const manifest = (await import("../../../examples/console-extensions/enterprise/extension")).default;
-  const bytes = pack({ ...manifest,
-    services: { consumes: { search: { contract: "docs.read", optional: true, version: "^1", methods: { read: { output: z.strictObject({}) } } } } },
+  const read = { output: z.strictObject({}) };
+  const resourceOnly = { ...manifest,
+    services: { consumes: { search: { contract: "docs.read", optional: true, version: "^1", methods: { read } } } },
     features: { reports: { name: "报表", requires: ["services.search"] } },
     contributes: { pages: [{ key: "templates", title: "模板" }, { key: "home", title: "首页" }],
       resources: [{ ...manifest.contributes.resources[0], pageKey: "templates", feature: "reports" }] },
-  }, await Bun.file(new URL("enterprise/server.mjs", examples)).text(), "export function register(){}");
+  };
+  const web = "export function register(){}";
+  expect(() => pack(resourceOnly, "export function activate(){}", web)).toThrow("请将消费服务关联到功能");
+  const bytes = pack({ ...resourceOnly, contributes: { ...resourceOnly.contributes,
+    operations: [{ key: "search", method: "GET", feature: "reports", ...read }] } },
+    `export function activate(){return {handlers:{search:({services})=>services.search.read({})},
+      resources:{report:({definition})=>definition.template}}}`, web);
   expect((await fixture.upload(bytes)).status).toBe(200);
   await fixture.host.close();
   fixture.host = await fixture.boot();
@@ -552,6 +559,33 @@ test.skipIf(!url)("组织或个人配置损坏时拒绝回退，修复后可重�
   expect((await select(4, desired)).status).toBe(200);
   await restart();
   expect(await state()).toMatchObject({ generation: null, running: null, failure: { code: "EXTENSION_ACTIVATION_FAILED" } });
+}, 15000);
+
+test.skipIf(!url)("同一目录先走九跳再走八跳，超限不污染短路径，实际 RPC 能到达第八跳", async () => {
+  await using f = await packageHost();
+  const read = { output: z.strictObject({ value: z.string() }) };
+  const service = (n: number) => ({ contract: `step${n}.read`, version: "1.0.0", methods: { read } });
+  for (let i = 9; i > 0; i--) {
+    const result = await f.upload(pack({ key: `step${i}`, name: `服务${i}`, version: "1.0.0", host: "^2", contributes: {},
+      features: { next: { name: "下一跳", requires: i === 9 ? [] : ["services.next"] } },
+      services: { provides: { step: { ...service(i), feature: "next" } }, consumes: i === 9 ? undefined : { next: service(i + 1) } } },
+      `export function activate(){return {services:{step:{read:({services})=>${i === 9 ? "({value:'end'})" : "services.next.read({})"}}}}}`));
+    expect(result.status).toBe(200);
+  }
+  const { id } = (await f.upload(pack({ key: "reader", name: "查询", version: "1.0.0", host: "^2",
+    features: { long: { name: "九跳", requires: ["services.long"] }, short: { name: "八跳", requires: ["services.short"] } },
+    services: { consumes: { long: service(1), short: service(2) } }, contributes: {
+      pages: [{ key: "home", title: "查询" }], operations: ["long", "short"].map(key => ({ key, method: "GET" as const, feature: key, ...read })),
+    } }, `export function activate(){return {handlers:{long:({services})=>services.long.read({}),short:({services})=>services.short.read({})}}}`,
+    "export function register(){}"))).data;
+  await f.host.close();
+  f.host = await f.boot();
+  const [entry] = (await f.catalog()).data as CatalogItem[];
+  expect(entry.features).toMatchObject({ long: { status: "blocked" }, short: { status: "available" } });
+  const call = (key: string) => f.host.call(`/api/v1/extensions/${id}/operations/${key}`, "GET", undefined,
+    { "X-Mothership-Generation": entry.generation });
+  expect((await call("long")).error.code).toBe("EXTENSION_FEATURE_BLOCKED");
+  expect((await call("short")).data).toEqual({ value: "end" });
 }, 15000);
 
 test.skipIf(!url)("计划取消后，跨 Worker 调用的内置服务尚未结束时不释放任务槽", async () => {
@@ -787,7 +821,8 @@ test.skipIf(!url)("普通 HTTP 交付前复核嵌套 RPC 的每份资源与原�
   const middle = pack({ key: "middle", name: "汇总", version: "1.0.0", host: "^2", contributes: {},
     features: { summary: { name: "summary", requires: ["services.docs"] } },
     services: { provides: { summary: { ...summary, feature: "summary" } }, consumes: { docs } } }, `export function activate(){return {services:{summary:{async get({services}){
-      const a=await services.docs.read({id:'first'});const b=await services.docs.read({id:'second'});return {value:a.value+':'+b.value};
+      try {const a=await services.docs.read({id:'first'});const b=await services.docs.read({id:'second'});return {value:a.value+':'+b.value}}
+      catch {return {value:'restricted'}}
     }}}}}`);
   const reader = pack({ key: "reader", name: "阅读", version: "1.0.0", host: "^2", services: { consumes: { summary } },
     features: { read: { name: "read", requires: ["services.summary","storage.default"] } },
@@ -796,7 +831,8 @@ test.skipIf(!url)("普通 HTTP 交付前复核嵌套 RPC 的每份资源与原�
     `export function activate(){return {handlers:{async read({services,storage}){
       const result=await services.summary.get({});await storage.exists('marker');return result;
     }}}}`);
-  expect((await fixture.upload(middle)).status).toBe(200);
+  const installed = await fixture.upload(middle);
+  expect(installed.status).toBe(200);
   const endpoint = base + "/service-bindings";
   const { revision, links: [link] } = (await fixture.host.call(endpoint)).data;
   expect((await fixture.host.call(endpoint, "PUT", { kind: "provider", revision, id: link.id, provider: alternate.id })).status).toBe(200);
@@ -804,6 +840,13 @@ test.skipIf(!url)("普通 HTTP 交付前复核嵌套 RPC 的每份资源与原�
   await fixture.host.close();
   fixture.host = await fixture.boot();
   const { generation } = (await fixture.host.call(base)).data.items.find((item: { id: string }) => item.id === id);
+  // 中间提供方捕获下游拒绝，最外层成功；拒绝记录应属于中间提供方，而不是最外层操作。
+  revoked = "owner";
+  const restricted = await fixture.host.call(`/api/v1/extensions/${id}/operations/read`, "GET", undefined, { "X-Mothership-Generation": generation });
+  expect(restricted.data).toEqual({ value: "restricted" });
+  const events = (await fixture.host.call(`${base}/${installed.data.id}/events?action=denied`)).data.items;
+  expect(events).toMatchObject([{ actorId: "owner", details: { trace: restricted.trace, entry: "services.summary",
+    features: ["summary"], code: "PERMISSION_DENIED" } }]);
   for (const change of ["", "owner", "alternate", "duringDelivery", ""]) {
     revoked = "";
     calls = 0;
@@ -999,6 +1042,32 @@ test.skipIf(!url)("停用已落库但宿主尚未对账时，保留页面、品�
   delete f.permissions["extension.read"];
   expect((await asset()).status).toBe(403);
   expect((await f.catalog()).data).toEqual([]);
+});
+
+test.skipIf(!url)("SSE 首段后能力回调遇到会话过期，即使 Worker 捕获也按原请求审计", async () => {
+  await using f = await packageHost();
+  const bytes = pack({ key: "feed", name: "进度", host: "^2", version: "1.0.0",
+    features: { feed: { name: "进度", requires: ["storage.default"] } },
+    capabilities: { storage: { default: { purpose: "标记", permissions: ["read"] } } }, contributes: { operations: [
+      { key: "watch", feature: "feed", storage: "default", stream: true, method: "POST", output: z.strictObject({ ok: z.boolean() }) },
+    ] } }, `export function activate(){return {handlers:{async *watch({storage,config}){
+      yield {ok:true};await storage.exists('marker');try{await config.read()}catch{return}yield {ok:false};
+    }}}}`);
+  const { id } = (await f.upload(bytes)).data;
+  await f.host.close();
+  f.host = await f.boot();
+  const { generation } = (await f.host.call(base)).data.items[0];
+  f.objectStore.head = async () => { f.session.loggedIn = false; return null; };
+  const response = await f.host.handle(new Request(`${origin}/api/v1/extensions/${id}/operations/watch/stream`, {
+    method: "POST", headers: { origin, "Content-Type": "application/json", "X-Mothership-Generation": generation }, body: "{}",
+  }));
+  const text = await response.text();
+  expect(text).toContain('data: {"ok":true}');
+  expect(text).not.toContain('data: {"ok":false}');
+  f.session.loggedIn = true;
+  const events = (await f.host.call(`${base}/${id}/events?action=denied`)).data.items;
+  expect(events).toMatchObject([{ actorId: "owner", details: { trace: response.headers.get("X-Request-Id"),
+    entry: "operations.watch", code: "UNAUTHENTICATED" } }]);
 });
 
 test.skipIf(!url)("SSE 响应发送后会话失效，截断流并按原请求记录一次拒绝", async () => {
@@ -1808,6 +1877,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const usageUsers: (string | null)[] = [];
   let deleted = 0, restarts = 0;
   let slowGateway = false, spendReads = 0;
+  const checking = Promise.withResolvers<void>(), disconnected = Promise.withResolvers<void>();
   let beforeHeaders: { started: () => void; cancelled: () => void; released: () => void } | undefined;
   let restarted = Promise.withResolvers<void>();
   let blockedDelete: Record<"arrived" | "gate" | "done", ReturnType<typeof Promise.withResolvers<void>>> | undefined;
@@ -1827,7 +1897,15 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
     const user = searchParams.get("user_id");
     if (pathname === "/v2/user/info") {
       spendReads++;
-      if (slowGateway) await new Promise<void>(resolve => req.signal.addEventListener("abort", () => resolve(), { once: true }));
+      if (slowGateway) {
+        const closed = Promise.withResolvers<void>();
+        req.signal.addEventListener("abort", () => closed.resolve(), { once: true });
+        // 等服务端完成挂起后再发停止信号，避免在同一轮 fetch 回调内抢先取消。
+        setImmediate(checking.resolve);
+        await closed.promise;
+        disconnected.resolve();
+        return new Response(null, { status: 499 });
+      }
       return Response.json({ user_id: user, spend: spend.get(user!) ?? 0 });
     }
     if (pathname === "/user/update") return Response.json({});
@@ -1999,7 +2077,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   const daily = async () => provider.tasks[0].execute({ trigger: "scheduled", runId: crypto.randomUUID(),
     scheduledAt: new Date().toISOString(), signal: new AbortController().signal });
   expect((await get("extension-quotas"))[0]).toMatchObject({ id, budget: 0, remaining: 0 });
-  await expect(daily()).rejects.toMatchObject({ code: "SCHEDULER_DEPENDENCY_BLOCKED" });
+  expect(await provider.tasks[0].admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000))).toBe(false);
   expect((await ask()).status).toBe(503);
   expect((await adjustOK(2, true)).paused).toBe(true);
   expect((await ask()).status).toBe(503);
@@ -2007,11 +2085,18 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   await adjustOK(2);
   expect((await ask()).status).toBe(503);
   expect((await live()).status).toBe(503);
-  expect(await provider.tasks[0].admit!(crypto.randomUUID(), "operator")).toBe(false);
+  expect(await provider.tasks[0].admit!(crypto.randomUUID(), "operator", AbortSignal.timeout(2000))).toBe(false);
   expect(keys).toHaveLength(0);
   expect((await grant(3, [id])).status).toBe(200);
   expect((await grant(4)).status).toBe(200);
   slowGateway = true;
+  const controller = new AbortController();
+  const admission = provider.tasks[0].admit!(crypto.randomUUID(), undefined, controller.signal);
+  await Promise.race([checking.promise, admission.then(() => { throw Error("未进入网关查询"); })]);
+  controller.abort();
+  expect(await admission.catch((error: unknown) => error)).toBe(controller.signal.reason);
+  await Promise.race([disconnected.promise, Bun.sleep(1500).then(() => { throw Error("停止任务后网关请求未断开"); })]);
+  expect(await provider.tasks[0].admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(3000))).toBe(false);
   const limited = await states();
   slowGateway = false;
   expect(limited.pages.map((p: { key: string }) => p.key)).toEqual(["home"]);
@@ -2097,7 +2182,7 @@ test.skipIf(!url)("扩展聊天只用安装授权和独立额度，停用拒绝�
   settle(3);
   await released[2].promise;
   expect((await get("extension-quotas"))[0].used).toBe(6);
-  await expect(daily()).rejects.toMatchObject({ code: "SCHEDULER_DEPENDENCY_BLOCKED" });
+  expect(await provider.tasks[0].admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000))).toBe(false);
   // 两个管理员基于同一份预算修订交错保存：旧表单不能覆盖暂停状态，也不能恢复模型调用。
   const concurrent = (await get("extension-quotas"))[0] as ExtensionQuota;
   expect(concurrent.revision).toBe(policyRevision);

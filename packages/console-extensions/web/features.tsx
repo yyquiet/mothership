@@ -16,6 +16,11 @@ function name(m: Manifest, key: string) {
   return extensionText(m.locales, currentLanguage(), "features." + key, m.features?.[key]?.name ?? key);
 }
 
+function description(m: Manifest, key: string) {
+  const fallback = m.features?.[key].description;
+  return fallback && <div>{extensionText(m.locales, currentLanguage(), "features." + key + ".description", fallback)}</div>;
+}
+
 function entries(m: Manifest, key: string) {
   const result: string[] = [];
   for (const area of ["operations", "pages", "slots", "schedules", "resources"] as const)
@@ -41,7 +46,7 @@ export function FeatureChanges({ previous, next }: { previous?: Manifest; next: 
     });
     if (!changed.length) return [];
     return <div key={key}><strong>{name(next, key)}</strong> · {changed.map(d => d.key).join(t("common.listSeparator"))}
-      <div>{next.features?.[key].description}</div>{linked.join(t("common.listSeparator"))}</div>;
+      {description(next, key)}{linked.join(t("common.listSeparator"))}</div>;
   });
   for (const { space, added, entries } of addedStoragePermissions(previous, next)) {
     changes.push(<div key={"storage." + space}>
@@ -89,11 +94,12 @@ export function Features({ api, item, repair, refresh, disabled, scheduling }: {
       <ServiceSettings api={api} disabled={disabled} refresh={refresh}/>;
     if (!repair) return;
     const kind = issue === "schedulerOff" ? scheduling && permissions["scheduler.read"] && permissions["scheduler.manage"] && "scheduler" :
-      issue.startsWith("budget") ? permissions["budget.read"] && permissions["budget.update"] && "budget" :
+      issue.startsWith("budget") ? permissions["budget.read"] &&
+        (permissions["budget.update"] || (issue === "budgetEmpty" && permissions["budget.reset"])) && "budget" :
       issue === "storageDown" ? undefined : permissions["model.read"] && (permissions["model.grant"] || permissions["model.enable"]) && "models";
     return kind && <Button type="link" onClick={() => setPanel(kind)}>{titles[kind]}</Button>;
   }
-  const rows = Object.entries(m.features).map(([key, feature]) => {
+  const rows = Object.keys(m.features).map(key => {
     const report = item.features?.[key];
     const deps: FeatureReport["dependencies"] = report?.dependencies ?? graph?.[key]?.map(d => ({ ...d, issues: [] })) ?? [];
     const linked = entries(m, key);
@@ -101,7 +107,7 @@ export function Features({ api, item, repair, refresh, disabled, scheduling }: {
     return { key, label: <strong>{name(m, key)}</strong>,
       extra: status && <Tag color={status === "available" ? "success" : status === "blocked" ? "error" : "warning"}>{t(`extensions.${status}`)}</Tag>,
       children: <div className="console-ext-bindings">
-        {feature.description && <div>{extensionText(m.locales, currentLanguage(), "features." + key + ".description", feature.description)}</div>}
+        {description(m, key)}
         {!!linked.length && <Typography.Text type="secondary">{t("extensions.featureImpact")}{t("common.colon")}{linked.join(t("common.listSeparator"))}</Typography.Text>}
         {!deps.length && <span>{t("extensions.featureNone")}</span>}
         {deps.map(d => {

@@ -201,7 +201,7 @@ export function validateManifest(input: unknown, server?: string, web?: string):
     if (item.storage && !keys.has("storage." + item.storage)) throw new ContractError(item.key + ".feature", "功能未声明文件空间");
   }
   for (const service of Object.values(m.services?.provides ?? {})) associate(service, false, true);
-  for (const resource of m.resources) associate(resource, false, true);
+  // 资源工具只接收定义、输入和取消信号。可依赖服务健康，但不能单独证明存在可调用该服务的入口。
   for (const key of Object.keys(m.capabilities?.models ?? {})) if (!used.has("models." + key))
     throw new ContractError("capabilities.models." + key, "请将模型用途关联到操作或任务功能");
   for (const alias of Object.keys(m.services?.consumes ?? {})) if (!used.has("services." + alias))
