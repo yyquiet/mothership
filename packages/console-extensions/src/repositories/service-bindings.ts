@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { artifact, extensionEvent, installation, servicePolicy } from "../../db/schema";
 import { ExtensionError, loadError } from "../errors";
+import { recordChange } from "./events";
 import type { BindingPolicy, ServiceBindings } from "../../contracts";
 import { emptyPolicy, propagate, resolveServices, validateChange, type Plan, type ServiceNode } from "../services/service-plan";
 
@@ -119,8 +120,10 @@ export function serviceBindings(db: DB, builtins: ServiceNode[]) {
         }
         validateChange(before, resolveServices(nodes, policy));
         const result = await save(tx, current, policy);
-        const methods = parsed.data.kind === "background" ? parsed.data.methods.join(",") : "";
-        await tx.insert(extensionEvent).values({ actorId, action: `service-${kind}:${id}:${provider ?? "-"}:${methods}` });
+        const methods = parsed.data.kind === "background" ? parsed.data.methods : undefined;
+        if (link.consumer.startsWith("builtin:")) {
+          await tx.insert(extensionEvent).values({ actorId, action: `service-${kind}:${id}:${provider ?? "-"}:${methods?.join(",") ?? ""}` });
+        } else await recordChange(tx, link.consumer, actorId, kind, { entry: link.alias, provider, methods }, "services." + link.alias);
         return { revision: result };
       });
     },

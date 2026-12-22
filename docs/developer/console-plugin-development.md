@@ -29,6 +29,23 @@ export default defineExtension({
 - `features` 按键声明名称、`requires` 与 `optional`，引用如 `features.search`、`models.answer`、`storage.docs`、`scheduler`、`services.audit`，禁止重复、未知引用和环。入口用 `feature` 引用功能。将可选服务列为某功能的 `requires` 时，服务不可用只限制该功能。声明不是授权。
 - `locales` 以语言代码分组，使用 `name`、`description`、`pages.键`、`groups.键`、`slots.键`、`config.键` 等词条。页面组件内调用 `const text = useText()`，用 `text("help", "帮助")` 取得当前语言、zh-CN 或默认文案。不要单独保存语言或按语言重建组件。
 
+### 功能和能力范围
+
+纯展示页面不必声明功能。使用受控能力时，用 `feature` 将操作、任务或服务提供方关联到对应功能。以下为声明片段，假定已声明模型用途 `answer` 和调度用途：
+
+```ts
+features: {
+  browse: { name: "文档浏览" },
+  ask: { name: "问答", requires: ["models.answer"] },
+  search: { name: "搜索", optional: ["features.ask"] },
+  daily: { name: "日报", requires: ["features.ask", "scheduler"] },
+}
+```
+
+未授权时浏览可用、搜索降级、问答和日报受限。包内引用同时继承状态与调用范围，多条路径重复引用时必选优先。继承不能突破入口类型、模型授权、文件空间权限或后台服务方法授权；跨包只走服务契约。每个模型用途和消费服务必须可从相应入口到达。只有声明流式模型用途的功能可调用模型流。任务必须关联含 `scheduler` 的功能。操作和任务指定的文件空间也要列入该功能的依赖。
+
+页面在组件内调用 `useFeature("ask")`，读取 `status`（`available`、`degraded`、`blocked`）。只对账号可访问的页面、挂载点和操作返回状态；未暴露的功能按受限处理。`api.canCall(key)` 还检查操作权限。整页受限由宿主提示；局部功能由插件按状态禁用或提供降级路径。目录每分钟、窗口重新聚焦及调用失败时刷新，不自动重放请求。前端判断不能替代服务端授权。
+
 ## 错误与兼容
 
 控制台宿主遵循[业务错误码与公开参数](development.md#business-errors)及[失败展示](ui-guidelines.md#failure-display)。扩展按操作声明返回自有数据，业务失败保留可判定的状态、稳定原因和允许公开的参数。扩展页面自行提供相应的语言资源。禁止回显异常、资源凭据和上游原始响应，禁止按提示文本决定鉴权或重试。不要用宿主账号错误码表示扩展的上游认证失败。旧包缺少新增字段时应能继续查看安全说明。已开始的流按原有事件结束，切换语言不重新提交。
@@ -59,7 +76,7 @@ export default defineExtension({
 
 ## 定时任务
 
-声明 `capabilities.scheduler: { purpose: "生成日报" }`，`contributes.schedules` 最多 10 项，例如 `[{"key":"daily-summary","title":"生成每日摘要","cron":"0 8 * * *","timeoutSeconds":600,"enabled":false}]`。服务端入口的处理器必须与声明一一对应。下面的示例还需要声明文件空间并在任务上指定 `storage: "default"`，不需要业务页面或 POST 操作。
+声明 `capabilities.scheduler: { purpose: "生成日报" }`，`contributes.schedules` 最多 10 项，例如 `[{"key":"daily-summary","feature":"daily","title":"生成每日摘要","cron":"0 8 * * *","timeoutSeconds":600,"enabled":false}]`。服务端入口的处理器必须与声明一一对应。下面的示例还需要声明文件空间并在任务上指定 `storage: "default"`，功能声明为 `features: { daily: { name: "日报", requires: ["scheduler", "storage.default"] } }`，不需要业务页面或 POST 操作。
 
 ```js
 export function activate() {

@@ -61,13 +61,17 @@ export function registry(repo: Repository) {
     });
     for (const entry of candidates) entries.set(entry.settings.id, entry);
   }
-  function launch(entry: Entry, scheduledAt: Date, actorId: string | null) {
+  async function launch(entry: Entry, scheduledAt: Date, actorId: string | null) {
     const { task, settings, provider } = entry;
     const run: Run = {
       id: crypto.randomUUID(), taskId: settings.id, source: provider.source, ownerId: provider.ownerId, owner: provider.owner,
       version: provider.version, key: task.key, title: task.title, trigger: actorId ? "manual" : "scheduled", actorId,
       scheduledAt: scheduledAt.toISOString(), startedAt: new Date().toISOString(), finishedAt: null, status: "running", reasonCode: null,
     };
+    if (actorId && task.admit) {
+      if (!await task.admit(run.id, actorId)) throw new SchedulerError(409, "Task dependencies unavailable.", "SCHEDULER_DEPENDENCY_BLOCKED");
+      if (find(settings.id, settings.revision) !== entry) throw stale();
+    }
     return workers.launch(run, entry.timeoutSeconds, task.execute);
   }
   return {
@@ -138,6 +142,10 @@ export function registry(repo: Repository) {
         updated.enabled ? updated.clock.nextRun(new Date(Math.max(Date.now(), entry.consumed))) : null;
       Object.assign(entry, updated, { settings, next });
       return { revision: settings.revision };
+    },
+    extensionEnabled(ownerId: string, key: string) {
+      for (const { provider, task, enabled } of entries.values())
+        if (provider.source === "extension" && provider.ownerId === ownerId && task.key === key) return enabled;
     },
     manual(id: string, revision: number, actor: string) {
       return launch(find(id, revision), new Date(), actor);

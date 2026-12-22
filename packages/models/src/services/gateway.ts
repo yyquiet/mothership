@@ -33,7 +33,7 @@ function workspaceVersionId(id: string, revision: number) {
 
 /** Resolves pinned models by gateway ID under the same grants as the workspace catalog. */
 export function createManagedModelService(deps: PublicationDependencies & { gateway: ModelGateway | null; management: GatewayManagement }) {
-  const { identity, management } = deps, repository = createGatewayRepository(deps.db), secrets = modelSecrets(management.secret);
+  const { identity, management } = deps, repository = createGatewayRepository(deps.db, management.extensionAudit), secrets = modelSecrets(management.secret);
   const unavailable = async (): Promise<never> => { throw new GatewayError(503, "MODEL_GATEWAY_UNCONFIGURED"); };
   const client: LiteLlmClient = deps.gateway ? createLiteLlmClient(deps.gateway) : {
     upsertModel: unavailable, deleteModel: unavailable, testModel: unavailable, setUser: unavailable, userSpend: unavailable,
@@ -53,7 +53,7 @@ export function createManagedModelService(deps: PublicationDependencies & { gate
   const usage = createGatewayUsage(repository, client, management.directory, management.extensions);
   return {
     catalog, quotas, usage, runtime,
-    extensions: createExtensionModels(repository, client, management.extensions),
+    extensions: createExtensionModels(repository, client, management.extensions, !!deps.gateway),
     personalUsage: createPersonalModelUsage({ quota: quotas.allowance, report: (actor, query, personal, now) => usage.report(actor, query, personal, now) }),
     configured: !!deps.gateway,
     /** Lists active capabilities independently of the account's remaining invocation budget. */

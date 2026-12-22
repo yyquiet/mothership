@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Run } from "../../../contracts";
-import { publicRun, type RunResult } from "../errors";
+import { publicRun, SchedulerError, type RunResult } from "../errors";
 import { executor } from "../executor";
 
 function run(): Run {
@@ -131,6 +131,14 @@ test("超时等待不释放槽，迟到的停止和处理器异常不能替换�
     { status: "cancelling", reasonCode: "SCHEDULER_TIMEOUT_PENDING", finishedAt: null },
     { status: "timeout", reasonCode: "SCHEDULER_TIMEOUT", finishedAt: expect.any(String) },
   ]);
+});
+
+test("任务在派发前发现依赖撤销时记为跳过而非执行失败", async () => {
+  const results: RunResult[] = [];
+  const worker = executor({ async insert() {}, async finish(_, result) { results.push(result); } });
+  await worker.launch(run(), 30, () => { throw new SchedulerError(409, "blocked", "SCHEDULER_DEPENDENCY_BLOCKED"); });
+  await worker.close();
+  expect(results).toEqual([{ status: "skipped", reasonCode: "SCHEDULER_DEPENDENCY_BLOCKED" }]);
 });
 
 test("历史只按状态与错误码白名单校验，与文案解耦", () => {

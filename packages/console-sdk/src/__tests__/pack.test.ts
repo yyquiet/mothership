@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { strToU8, unzipSync, zipSync } from "fflate";
-import { defineExtension, maxBytes, mismatch, pack, unpack, z } from "../index";
+import { defineExtension, featureDependencies, maxBytes, mismatch, pack, unpack, z } from "../index";
 import type { Activate, BackgroundClients, Clients, Handlers, ScheduleInvocation, TypedServices } from "../server";
 import type { Register, WebHost } from "../web";
 
@@ -17,12 +17,30 @@ const ask = defineExtension({ ...base, contributes: { operations: [
   { key: "progress", method: "POST", stream: true, output: z.strictObject({ step: z.number() }) },
 ] } });
 
+test("包内继承保留可选降级路径，重复能力优先必选和直接声明", () => {
+  const graph = featureDependencies({
+    ask: { name: "问答", requires: ["models.chat"] },
+    search: { name: "搜索", optional: ["features.ask"] },
+    daily: { name: "日报", requires: ["features.search", "features.ask"] },
+    direct: { name: "直接", requires: ["features.daily", "models.chat"] },
+  });
+  expect(graph.search).toEqual([{ key: "models.chat", via: "ask", optional: true }]);
+  expect(graph.daily).toEqual([{ key: "models.chat", via: "ask", optional: false }]);
+  expect(graph.direct).toEqual([{ key: "models.chat", via: undefined, optional: false }]);
+});
+
 test("共享权限写入消费契约，后台按别名和方法分别检查授权", () => {
   const lookup = { contract: "brand.search", version: "^1", access: "authenticated" as const,
     methods: { find: ask.contributes.operations[0], list: ask.contributes.operations[0] } };
-  const extension = defineExtension({ ...ask, services: { consumes: { search: lookup } } });
+  const extension = defineExtension({ ...ask, features: { query: { name: "查询", requires: ["services.search"] } }, contributes: { operations: [{ ...ask.contributes.operations[0], feature: "query" }, ask.contributes.operations[1]] }, services: { consumes: { search: lookup } } });
   const { manifest } = unpack(pack(extension, server));
   expect(manifest.services?.consumes?.search.access).toBe("authenticated");
+  const scoped = defineExtension({ ...extension, contributes: { operations: [...extension.contributes.operations,
+    { key: "info", method: "GET", output: z.strictObject({}) }] } });
+  type Operations = Handlers<typeof scoped>;
+  type Search = Parameters<Operations["ask"]>[0]["services"]["search"];
+  // @ts-expect-error 未关联查询功能的入口不能假定自己也有搜索代理。
+  const unavailable: Search = {} as Parameters<Operations["info"]>[0]["services"]["search"];
   type Progress = Parameters<Handlers<typeof extension>["progress"]>[0];
   // @ts-expect-error 流式响应不能先获取受保护的服务结果再分块交付。
   type StreamServices = Progress["services"];
@@ -34,7 +52,7 @@ test("共享权限写入消费契约，后台按别名和方法分别检查授�
   expect(required.search.list).toBeUndefined();
   expect(absent.search).toBeUndefined();
   const widened = { ...lookup, optional: true };
-  const mixed = defineExtension({ ...ask, services: { consumes: { maybe: widened, always: { ...lookup, optional: false } } } });
+  const mixed = defineExtension({ ...ask, features: { query: { name: "查询", requires: ["services.always"], optional: ["services.maybe"] } }, contributes: { operations: [{ ...ask.contributes.operations[0], feature: "query" }] }, services: { consumes: { maybe: widened, always: { ...lookup, optional: false } } } });
   type Mixed = Clients<typeof mixed>;
   const missing: Mixed["maybe"] = undefined;
   // @ts-expect-error 显式 false 保持必选，不能误将所有代理都放宽为可缺失。
@@ -181,7 +199,8 @@ test("拒绝不可无损表达的校验、转换、未知依赖、功能环和�
 test("流式操作和模型限 POST，文件授权校验到空间", () => {
   expect(() => pack({ ...manifest, capabilities: { models } })).toThrow("POST");
   expect(() => pack({ ...ask, capabilities: { models: {} } }, server)).toThrow("capabilities.models");
-  const files = unzipSync(pack({ ...ask, capabilities: { models } }, server));
+  expect(() => pack({ ...ask, capabilities: { models } }, server)).toThrow("capabilities.models.chat");
+  const files = unzipSync(pack({ ...ask, features: { query: { name: "问答", requires: ["models.chat"] } }, contributes: { operations: [{ ...ask.contributes.operations[0], feature: "query" }] }, capabilities: { models } }, server));
   const raw = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
   delete raw.capabilities.models.chat.stream;
   expect(() => unpack(zipSync({ ...files, "manifest.json": strToU8(JSON.stringify(raw)) }, { level: 0 })))
@@ -198,9 +217,11 @@ test("流式操作和模型限 POST，文件授权校验到空间", () => {
 });
 
 test("任务可独立申请模型和存储，拒绝缺失声明、秒级计划、重名及越界声明", () => {
-  const task = { key: "daily", title: "日报", cron: "0 8 * * 1-5", storage: "docs" };
-  const data = { ...base, capabilities: { scheduler: { purpose: "日报" }, models, storage }, contributes: { schedules: [task] } };
+  const task = { key: "daily", title: "日报", feature: "daily", cron: "0 8 * * 1-5", storage: "docs" };
+  const data = { ...base, features: { daily: { name: "日报", requires: ["models.chat", "scheduler", "storage.docs"] } }, capabilities: { scheduler: { purpose: "日报" }, models, storage }, contributes: { schedules: [task] } };
   expect(unpack(pack(data, server)).manifest.schedules).toEqual([task]);
+  expect(() => pack({ ...data, contributes: { schedules: [{ ...task, feature: undefined }] } }, server)).toThrow("schedules.daily.feature");
+  expect(() => pack({ ...data, features: { daily: { name: "日报", requires: ["scheduler", "models.chat"] } } }, server)).toThrow("daily.feature");
   expect(() => pack(data)).toThrow("入口");
   expect(() => pack({ ...data, capabilities: {} }, server)).toThrow("schedules");
   expect(() => pack({ ...manifest, capabilities: data.capabilities }, server)).toThrow("schedules");

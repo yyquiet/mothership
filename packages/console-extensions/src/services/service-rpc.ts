@@ -16,12 +16,14 @@ export type ServiceDelivery = { checks: ReturnType<typeof serviceAuthorization>[
 type Subject = {
   actor: ServiceActor;
   requestId: string;
+  /** 手动任务的发起者只用于宿主审计，不向处理器提供用户身份。 */
+  operator?: string;
   refresh(): Promise<ExtensionActor | null>;
   delivery?: ServiceDelivery;
   /** 同一任务的每一跳共享；超时只终止结果交付，不代表处理器已经退出。 */
   descendants?: Set<Promise<unknown>>;
 };
-export type ServiceScope = (signal: AbortSignal, subject: Subject) => Rpc | undefined;
+export type ServiceScope = (signal: AbortSignal, subject: Subject, allowed: ReadonlySet<string>) => Rpc | undefined;
 type Provider = { generation: string; worker?: ExtensionWorker; scope: { signal: AbortSignal } };
 export type BuiltinServices<S extends Definition = Definition> = ServiceNode & {
   declaration: S;
@@ -94,16 +96,18 @@ export function serviceAvailability(plan: Plan, live: ReadonlyMap<string, Provid
 
 /** 只使用启动事务发布的路由。调用树继承原始主体、请求编号和上游整个生命周期，不能由 IPC 指定目标。 */
 export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins: BuiltinServices[],
-  active: (id: string, generation: string) => Promise<boolean>, identity: Dependencies["identity"]) {
+  active: (id: string, generation: string) => Promise<boolean>, identity: Dependencies["identity"],
+  checkProvider?: (id: string, alias: string, feature: string | undefined, subject: Subject) => Promise<ReadonlySet<string>>) {
   const lifetime = new AbortController();
   const busy = new Map<string, number>();
   function bind(id: string, parent: AbortSignal, subject: Subject, chain: string[] = [],
-    verify: () => Promise<ExtensionActor | null> = subject.refresh): Rpc | undefined {
+    verify: () => Promise<ExtensionActor | null> = subject.refresh, capabilities?: ReadonlySet<string>): Rpc | undefined {
     const routes = plan.routes.get(id);
     if (!routes?.size) return;
     const methods: Record<string, string[]> = Object.create(null);
     const available = serviceAvailability(plan, live);
     for (const [alias, route] of routes) {
+      if (capabilities && !capabilities.has("services." + alias)) continue;
       // 必选代理保留类型约定，调用时返回服务不可用；可选代理直接省略。
       const allowed = subject.actor.kind === "service" ? route.background : route.methods;
       if (allowed.length && (!route.optional || available(route.node.id))) methods[alias] = allowed;
@@ -152,7 +156,10 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
       };
       const invoke = async () => {
         await check();
-        const nested = (child: AbortSignal) => bind(node.id, child, subject, [...chain, id], check);
+        // 服务处理器使用自己的声明，不能沿用上游操作或其他服务持有的能力。
+        const delegated = target && checkProvider ? await checkProvider(node.id, route.alias, route.offer.feature, subject) : undefined;
+        if (delegated) requireReady();
+        const nested = (child: AbortSignal) => bind(node.id, child, subject, [...chain, id], check, delegated);
         if (signal.aborted) throw cancelled();
         // Worker 的 bind 在取得调用槽后、发送前执行；被通道拒绝的请求不消耗额度。
         const delivery = subject.delivery;
@@ -209,7 +216,7 @@ export function serviceRouter(plan: Plan, live: Map<string, Provider>, builtins:
   }
   return {
     close: () => lifetime.abort(),
-    scope: (id: string): ServiceScope => (signal, subject) => bind(id, signal, subject),
+    scope: (id: string): ServiceScope => (signal, subject, allowed) => bind(id, signal, subject, [], subject.refresh, allowed),
     async clients<S extends Definition>(source: BuiltinServices<S>, request: Request, organizationId?: string) {
       if (!builtins.includes(source) || !serviceAvailability(plan, live)(source.id) || lifetime.signal.aborted) throw unavailable();
       const user = await identity.actor(request.headers);

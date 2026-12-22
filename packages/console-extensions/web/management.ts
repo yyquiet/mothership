@@ -47,6 +47,20 @@ export function intent(row: Installation) {
   return !row.desired ? translate("extensions.pendingDisable") : row.running ? translate("extensions.pendingVersionChange") : translate("extensions.pendingEnable");
 }
 
+/** 权限属于文件空间，功能名和依赖键不变也可能新增写入或删除权。仅比较集合，不把排列变化视为扩权。 */
+export function addedStoragePermissions(previous: Manifest | undefined, next: Manifest) {
+  return Object.entries(next.capabilities?.storage ?? {}).flatMap(([space, storage]) => {
+    const before = previous?.capabilities?.storage?.[space]?.permissions;
+    const added = storage.permissions.filter(permission => !before?.includes(permission));
+    if (!added.length) return [];
+    const entries = [
+      ...next.operations.filter(op => op.storage === space && (op.method !== "GET" || added.includes("read"))).map(op => "operations." + op.key),
+      ...(next.schedules ?? []).filter(task => task.storage === space).map(task => "schedules." + task.key),
+    ];
+    return [{ space, added, entries }];
+  });
+}
+
 /** Compare by stable declaration key. A move preserves the URL and the installation identity. */
 export function destinations(manifest?: Manifest) {
   const items = new Map<string, string>();

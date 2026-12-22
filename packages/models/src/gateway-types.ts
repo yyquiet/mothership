@@ -18,6 +18,9 @@ export interface GatewayManagement {
   directory: GatewayDirectory;
   /** 传入事务时锁定指定安装，防止授权或扣费与卸载交错。 */
   extensions?(tx?: PostgresJsDatabase, ids?: string[]): Promise<(ExtensionOption & { generation: string | null })[]>;
+  /** 在授权事务内通知归属包，只传变更字段，不传模型凭据。 */
+  extensionAudit?(tx: PostgresJsDatabase, id: string, actorId: string, change:
+    { action: "grant" | "revoke"; modelId: string } | { action: "budget" | "reset"; previous: number; budget: number; paused: boolean }): Promise<void>;
   runtimeReference(request: Request): string | null;
   runtimeScope(reference: string): Promise<ResourceScope | null>;
 }

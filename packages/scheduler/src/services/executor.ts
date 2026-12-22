@@ -4,6 +4,7 @@ import type { Reinstall, Repository } from "../repositories/schedules";
 
 export interface Execution {
   runId: string;
+  actorId?: string;
   trigger: Trigger;
   scheduledAt: string;
   signal: AbortSignal;
@@ -19,6 +20,8 @@ export interface Provider {
   onRegistered?(release: () => Promise<void>): void;
   tasks: {
     key: string; title: string; cron: string; enabled?: boolean; timeoutSeconds?: number;
+    /** 手动执行先反馈拒绝；真正派发前仍由来源校验，不能沿用预检结果。 */
+    admit?(runId: string, actorId: string): Promise<boolean>;
     execute(context: Execution): Promise<void> | void;
   }[];
 }
@@ -62,12 +65,13 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
   async function execute(slot: Slot, seconds: number, handler: Provider["tasks"][number]["execute"]) {
     const { run, controller } = slot;
     const timer = setTimeout(() => cancel(slot, "timeout"), seconds * 1000);
-    let failed = false;
+    let failure: RunResult | undefined;
     try {
       controller.signal.throwIfAborted();
-      await handler({ runId: run.id, trigger: run.trigger, scheduledAt: run.scheduledAt, signal: controller.signal });
-    } catch {
-      failed = true;
+      await handler({ runId: run.id, ...(run.actorId && { actorId: run.actorId }), trigger: run.trigger, scheduledAt: run.scheduledAt, signal: controller.signal });
+    } catch (error) {
+      failure = error instanceof SchedulerError && error.code === "SCHEDULER_DEPENDENCY_BLOCKED"
+        ? outcome(error.code) : outcome("SCHEDULER_FAILED");
     } finally {
       clearTimeout(timer);
       slot.settled = true;
@@ -77,7 +81,7 @@ export function executor(repo: Pick<Repository, "insert" | "finish">) {
     await slot.cancelling;
     const final: RunResult = slot.outcome === "timeout" ? outcome("SCHEDULER_TIMEOUT")
       : slot.outcome === "cancelled" ? outcome("SCHEDULER_CANCELLED")
-      : failed ? outcome("SCHEDULER_FAILED") : { status: "success", reasonCode: null };
+      : failure ?? { status: "success", reasonCode: null };
     const result: Pending["result"] = [run.id, final, finishedAt];
     try {
       await repo.finish(...result);

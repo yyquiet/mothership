@@ -8,7 +8,7 @@ import { ModelAccess, ModelEditor } from "./model-access";
 import { PersonalQuotas } from "./personal-quotas";
 import { AdminUsage } from "./usage";
 import { ExtensionQuotas } from "./extension-quotas";
-export { ExtensionModelSummary } from "./extension-quotas";
+export { ExtensionModelSummary, ExtensionQuotas } from "./extension-quotas";
 import "./styles.css";
 
 export { MyModelUsagePage, WorkbenchModelQuota } from "./usage";

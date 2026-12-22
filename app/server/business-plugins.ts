@@ -37,7 +37,7 @@ import {
 import { createIdentityModule } from "@mothership/identity";
 
 import { createScheduler } from "@mothership/scheduler";
-import { createConsoleExtensions, exposeServices, modelInstallations } from "@mothership/console-extensions";
+import { createConsoleExtensions, exposeServices, modelInstallations, recordModelChange } from "@mothership/console-extensions";
 import { sessionContract } from "@mothership/console-sdk";
 import { createExtensionResourcesModule } from "@mothership/extension-resources";
 import type { ObjectStore } from "@mothership/oss";
@@ -219,6 +219,7 @@ export async function assembleBusiness(
           secret: BETTER_AUTH_SECRET,
           directory: identity.directory,
           extensions: (tx, ids) => modelInstallations(tx ?? db, ids),
+          extensionAudit: recordModelChange,
           runtimeReference,
           runtimeScope,
         },
@@ -348,6 +349,7 @@ export async function assembleBusiness(
         db,
         identity,
         models: models.extensions,
+        scheduleEnabled: scheduler.extensionEnabled,
         secret: BETTER_AUTH_SECRET,
         origin: platformOrigin.origin,
         objectStore,

@@ -1,7 +1,6 @@
 import { EventSourceParserStream } from "eventsource-parser/stream";
 import { settlementResponse } from "../adapters/settlement";
 import type { Actor } from "@mothership/identity";
-import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { ExtensionQuota } from "../../contracts";
 import { GatewayUpstreamError, isUsageOnlyCompletion, managementFailure, type LiteLlmClient } from "../adapters/gateway";
 import { GatewayError, type GatewayManagement } from "../gateway-types";
@@ -17,7 +16,38 @@ type Change = { actor: Actor; installationRevision: number; revision: number; po
 type Chat = { modelId: string; messages: { role: string; content: string }[] };
 
 /** 调用前和交付前均按安装代次、当前生效模型与扩展专属授权判定。 */
-export function createExtensionModels(repository: Repository, client: LiteLlmClient, directory: GatewayManagement["extensions"]) {
+type Issue = "modelMissing" | "modelDisabled" | "budgetPaused" | "budgetEmpty" | "gatewayUnavailable";
+export function createExtensionModels(repository: Repository, client: LiteLlmClient, directory: GatewayManagement["extensions"], configured = true) {
+  // 只有目录和管理页传入预览期限。缓存消费额而非授权结论，失败不缓存，改预算后旧修订立即失效。
+  const previews = new Map<string, { revision: number; spend: number }>();
+  async function previewSpend(id: string, revision: number, signal: AbortSignal) {
+    const cached = previews.get(id);
+    if (cached?.revision === revision) return cached.spend;
+    signal.throwIfAborted();
+    const spend = await client.userSpend(extensionPrefix + id, signal);
+    const entry = { revision, spend };
+    previews.set(id, entry);
+    setTimeout(() => { if (previews.get(id) === entry) previews.delete(id); }, 5000).unref();
+    return spend;
+  }
+  async function issues(id: string, preview?: AbortSignal): Promise<Issue[]> {
+    const { models, budget } = await repository.extensionState(id);
+    const result: Issue[] = [];
+    if (!models.length) result.push("modelMissing");
+    else if (!models.some(m => m.enabled && m.active)) result.push("modelDisabled");
+    if (!configured) result.push("gatewayUnavailable");
+    if (budget?.paused) result.push("budgetPaused");
+    if (!budget || Number(budget.budget) <= 0) result.push("budgetEmpty");
+    else if (configured && budget.periodStart.toISOString() === budgetPeriod().start) {
+      // 跨月首调由 allowance 重置基线；这里只读取当月消费，不同步账户或申请 Key。
+      try {
+        const spend = preview ? await previewSpend(id, budget.revision, preview) : await client.userSpend(extensionPrefix + id);
+        if (spend + 1e-8 < Number(budget.spendBaseline)) result.push("gatewayUnavailable");
+        else if (spend - Number(budget.spendBaseline) >= Number(budget.budget)) result.push("budgetEmpty");
+      } catch { result.push("gatewayUnavailable"); }
+    }
+    return result;
+  }
   async function authorized(tx: Repository, id: string, generation: string, modelId: string) {
     const [instance] = await tx.extensions(directory, [id]);
     if (!instance?.active || instance.generation !== generation) throw new GatewayError(403, "MODEL_EXTENSION_INACTIVE");
@@ -59,6 +89,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
       spendBaseline: String(baseline), periodStart: new Date(period.start),
       ...(change ? { revision: row.revision + 1 } : {}) }) : row;
     if (change) await tx.audit(change.actor.userId, change.policy ? "extension.budget" : "extension.reset", [id], { budget, paused, baseline });
+    if (change) await tx.extensionEvent?.(id, change.actor.userId, { action: change.policy ? "budget" : "reset", previous: Number(row.budget), budget, paused });
     const used = Math.max(0, spend - baseline);
     return { id, key: instance.key, installationRevision: instance.installationRevision, active: instance.active, installed: true,
       revision: updated.revision, budget, paused, used, remaining: Math.max(0, budget - used), nextResetAt: period.nextResetAt };
@@ -183,6 +214,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
   }
 
   return {
+    issues,
     async list() {
       const items = (await directory?.() ?? []).filter(item => item.installed);
       const rows: ExtensionQuota[] = [];
@@ -195,7 +227,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
     },
     reset: (actor: Actor, id: string, installationRevision: number, revision: number) =>
       quota(id, { actor, installationRevision, revision }),
-    uninstall: (tx: PostgresJsDatabase, id: string, actorId: string) => createGatewayRepository(tx).uninstallExtension(id, actorId),
+    uninstall: repository.uninstallExtension,
     chat(id: string, generation: string, input: Chat, signal: AbortSignal, retain?: (work: Promise<unknown>) => void) {
       const lifecycle = Promise.withResolvers<void>();
       retain?.(lifecycle.promise);
@@ -203,6 +235,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
         try {
           return await runChat(id, generation, input, signal);
         } finally {
+          previews.delete(id);
           lifecycle.resolve();
         }
       })();
@@ -211,6 +244,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
       return (async function* () {
         const lifecycle = Promise.withResolvers<void>();
         retain?.(lifecycle.promise);
+        void lifecycle.promise.then(() => previews.delete(id));
         yield* runStream(id, generation, input, signal, lifecycle);
       })();
     },

@@ -11,7 +11,6 @@ import { requestIdFor } from "@mothership/api/server";
 import { slotDefinitions } from "../../contracts";
 import type { Row, installations } from "../repositories/installations";
 import { ExtensionError, type ExtensionActor, type Dependencies } from "../types";
-import { loadError } from "../errors";
 import { streamOperation } from "./stream";
 import { storageFor } from "./storage";
 import { configuration, type Owner } from "../configuration";
@@ -70,9 +69,9 @@ const chatInput = z.strictObject({
 
 /** 用户调用与调度任务复用同一输入校验、预算归属、代次和撤销信号；模型生命周期单独计入重启等待。 */
 export function modelAccess(chat: Dependencies["models"], manifest: Manifest, row: Row, signal: AbortSignal,
-  retain: (work: Promise<unknown>) => void): Invocation["models"] {
-  const purposes = manifest.capabilities?.models;
-  if (!chat || !purposes) return;
+  retain: (work: Promise<unknown>) => void, allowed: ReadonlySet<string>): Invocation["models"] {
+  const purposes = Object.entries(manifest.capabilities?.models ?? {}).filter(([key]) => allowed.has("models." + key));
+  if (!chat || !purposes.length) return;
   const parseChat = (input: unknown) => {
     signal.throwIfAborted();
     const parsed = chatInput.safeParse(input);
@@ -86,7 +85,7 @@ export function modelAccess(chat: Dependencies["models"], manifest: Manifest, ro
       try { return await chat.chat(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
     },
-    stream: Object.values(purposes).some(model => model.stream) ? async function* (input) {
+    stream: purposes.some(([, model]) => model.stream) ? async function* (input) {
       const checked = parseChat(input);
       try { yield* chat.stream(row.id, row.generation!, checked, signal, retain); }
       catch { throw failed(); }
@@ -111,14 +110,14 @@ export async function invoke(
   trackStream: ((signal: AbortSignal) => void) | undefined,
   installationSignal: AbortSignal,
   services?: ServiceScope,
-  enabled?: (feature?: string) => boolean,
+  check?: (feature?: string) => Promise<ReadonlySet<string>>,
+  denied?: (code: string) => Promise<void>,
 ) {
   const op = manifest.operations.find((o) => o.key === key && o.method === request.method);
   if (!op || !!op.stream !== !!trackStream) throw new ExtensionError(404, "操作不存在", "EXTENSION_OPERATION_NOT_FOUND");
   if (!permitted(actor, op)) throw new ExtensionError(403, "没有操作权限", "PERMISSION_DENIED");
   if (!row.desired) throw new ExtensionError(403, "扩展已停用", "EXTENSION_DISABLED");
   // 匹配方法、流式模式和权限之后才能向调用方披露功能状态。
-  if (enabled && !enabled(op.feature)) throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
   const contract = contracts.operations[key]!;
   const failure = mismatch(contract.input, data, "input");
   if (failure) throw new ExtensionError(422, "操作参数无效", "EXTENSION_CONTRACT_INVALID", { location: failure });
@@ -126,7 +125,9 @@ export async function invoke(
   const scope = member ? "organization" : op.access === "authenticated" ? "user" : "platform";
   if (!worker) throw unavailable();
   const channel = worker.channel;
-  const chat = op.method === "POST" && manifest.capabilities?.models ? deps.models : undefined;
+  const capabilities = await check?.(op.feature) ?? new Set<string>();
+  const chat = op.method === "POST" && Object.keys(manifest.capabilities?.models ?? {}).some(k => capabilities.has("models." + k))
+    ? deps.models : undefined;
   const lifetime = new AbortController();
   const signal = AbortSignal.any([request.signal, lifetime.signal, installationSignal, channel.signal,
     AbortSignal.timeout(trackStream ? 300_000 : chat ? 60_000 : 10_000)]);
@@ -159,12 +160,13 @@ export async function invoke(
     return member ? current : { ...current, member: undefined };
   }
   const bind: Bind = active => ({
+    denied,
     async authorize() { await verifyOperation(); },
     // SSE 不开放服务代理。不给 IPC 注册回调，即使伪造方法名也不能跨插件取数。
     rpc: trackStream ? undefined : services?.(active, { requestId: call.requestId, actor: { kind: "user", ...call.actor }, delivery,
-      refresh: serviceActor }),
+      refresh: serviceActor }, capabilities),
     storage: storageFor(deps.objectStore, repo.files, row, active, op.method !== "GET", manifest, op.storage),
-    models: modelAccess(chat, manifest, row, active, retain),
+    models: modelAccess(chat, manifest, row, active, retain, capabilities),
     secrets: { get: async name => (await config()).get(name) },
     config: {
       read: async () => (await config()).read(),
@@ -181,7 +183,19 @@ export async function invoke(
     try {
       const source = channel.stream(call, signal, bind);
       return streamOperation(async () => source, value => !mismatch(contract.output, value, "output"),
-        signal, lifetime, async () => await allowed() && await repo.active(row.id, row.generation!));
+        signal, lifetime, async () => {
+          try {
+            await verifyOperation();
+            return true;
+          } catch (error) {
+            // 响应头已发送，外层 HTTP 捕获不到定时复核失败。先截断交付，不能让审计写入延长授权。
+            if (!signal.aborted && error instanceof ExtensionError && (error.status === 401 || error.status === 403)) {
+              lifetime.abort();
+              await denied?.(error.code);
+            }
+            throw error;
+          }
+        });
     } catch (error) {
       lifetime.abort();
       throw error;

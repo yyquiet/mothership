@@ -72,6 +72,7 @@ export const extensionEvent = pgTable("console_extension_event", {
   installationId: uuid("installation_id").references(() => installation.id),
   actorId: text("actor_id"),
   action: text().notNull(),
+  details: jsonb().$type<import("../contracts").EventDetails>(),
   digest: text(),
   at: timestamp({ withTimezone: true }).defaultNow().notNull(),
 });

@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
-import { compareRestart, intent, navigationChanges, restartTicket } from "../management";
+import { addedStoragePermissions, compareRestart, intent, navigationChanges, restartTicket } from "../management";
 import { extensionText, type Installation, type Summary } from "../../contracts";
-import { pack, unpack } from "@mothership/console-sdk";
+import { pack, unpack, z } from "@mothership/console-sdk";
 
 test("同名词条按扩展版本隔离，当前语言缺译时回退中文和声明", () => {
   const a = { "en-US": { title: "A" }, "zh-CN": { title: "甲" } };
@@ -77,6 +77,21 @@ test("show explicit group moves, removed entries, fallback and top-level placeme
   expect(navigationChanges(manifest(), manifest(null))).toEqual(["移动　控制台扩展 / 成本 → 成本"]);
   expect(navigationChanges(undefined, manifest("organization"))).toEqual(["新增　组织与访问 / 成本"]);
   expect(navigationChanges(manifest("resources"), undefined)).toEqual(["移除　资源管理 / 成本"]);
+});
+
+test("同一文件空间升级提示新增写入和删除权限，不误报顺序变化、收窄或只读入口", () => {
+  const manifest = (permissions: ("read" | "write" | "delete")[]) => unpack(pack({
+    key: "docs", name: "文档", host: "^2", version: "1.0.0", features: { wiki: { name: "文档", requires: ["storage.docs", "scheduler"] } },
+    capabilities: { storage: { docs: { purpose: "文档", permissions } }, scheduler: { purpose: "更新文档" } },
+    contributes: {
+      operations: [{ key: "list", method: "GET", storage: "docs", feature: "wiki", output: z.strictObject({}) }],
+      schedules: [{ key: "index", title: "更新", cron: "0 2 * * *", storage: "docs", feature: "wiki" }],
+    },
+  }, "export function activate(){}")).manifest;
+  const old = manifest(["read"]), next = manifest(["read", "write", "delete"]);
+  expect(addedStoragePermissions(old, next)).toEqual([{ space: "docs", added: ["write", "delete"], entries: ["schedules.index"] }]);
+  expect(addedStoragePermissions(next, manifest(["delete", "read", "write"]))).toEqual([]);
+  expect(addedStoragePermissions(next, old)).toEqual([]);
 });
 
 test("安装预览区分工作区和三个挂载点的同名入口", () => {

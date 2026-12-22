@@ -25,7 +25,11 @@ export interface Dependencies {
   origin: string;
   secret: string;
   safe?: boolean;
+  /** undefined 表示调度中心关闭或该任务未注册。 */
+  scheduleEnabled?(id: string, key: string): boolean | undefined;
   models?: {
+    /** 仅目录和管理页传入预览期限；执行准入必须读取实时额度。 */
+    issues(id: string, preview?: AbortSignal): Promise<import("../contracts").ModelIssue[]>;
     chat(
       installationId: string,
       generation: string,

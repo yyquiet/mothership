@@ -276,6 +276,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             return { id: row.id, revision: row.revision };
           }
           if (row.revision !== revision) throw changed();
+          let features: string[] = [];
           if (digest) {
             const history = await tx.select().from(artifact).where(eq(artifact.key, key));
             const existing = history.find((item) => item.digest === digest);
@@ -285,6 +286,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             if (!candidate && !isSupportedManifest(target.manifest))
               throw new ExtensionError(422, "请按当前契约重新构建扩展", "EXTENSION_CONTRACT_INVALID");
             await check(tx, row, target, history);
+            features = Object.keys(target.manifest.features ?? {});
             const serviceSignatures = candidate?.contracts?.services ?? existing?.serviceSignatures ?? {};
             await bindings.selection(tx, { id: row.id, key, services: target.manifest.services, signatures: serviceSignatures });
             if (candidate && existing?.available) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
@@ -303,7 +305,9 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
               ...(!digest && row.generation && { generation: null, runtimeCleanup: { retries: 0 } }),
             })
             .where(eq(installation.id, row.id));
-          await audit(tx, row.id, row.uninstalled ? "reinstall" : digest ? "select" : "disable", digest, actorId);
+          if (digest) {
+            await tx.insert(extensionEvent).values({ installationId: row.id, digest, actorId, action: row.uninstalled ? "reinstall" : "select", details: { features } });
+          } else await audit(tx, row.id, "disable", null, actorId);
           if (upload && candidate) await saveArchive(store, candidate.bytes, upload);
           return { id: row.id, revision: revision + 1 };
         });

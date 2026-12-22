@@ -42,7 +42,7 @@ const securedService = service.extend({
   background: z.array(safeField).max(64).optional(),
 });
 const consumer = securedService.extend({ version: z.string().trim().min(1).max(128).refine(v => !!validRange(v)), optional: z.boolean().optional() });
-const provider = securedService.extend({ implements: z.literal(true).optional() });
+const provider = securedService.extend({ implements: z.literal(true).optional(), feature: key.optional() });
 
 export const definitions = {
   name: label,

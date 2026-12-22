@@ -169,7 +169,8 @@ test("管理摘要和重启确认使用待生效提供方所在的修订", async
 function missingProvider() {
   const service = { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } };
   const bytes = pack({ key: "reader", version: "1.0.0", host: "^2", name: "阅读", services: { consumes: { docs: service } },
-    contributes: { operations: [{ key: "read", method: "GET", ...service.methods.read }] },
+    features: { read: { name: "read", requires: ["services.docs"] } },
+    contributes: { operations: [{ key: "read", feature: "read", method: "GET", ...service.methods.read }] },
   }, `export function activate(){return {handlers:{read:()=>({})}}}`);
   const client = inspect(bytes);
   const docs = inspect(pack({ key: "docs", version: "1.0.0", host: "^2", name: "文档", services: { provides: { docs: service } },
@@ -232,7 +233,8 @@ for (const phase of ["握手后", "发布事务中"]) test.serial(`${phase}进�
   host.repo.bindings.snapshot = async () => ({ ...snapshot, nodes: [snapshot.nodes[0], { ...snapshot.nodes[1], id: "builtin:docs" }] });
   function store(version: string, body: string) {
     const bytes = pack({ key: row.key, version, host: "^2", name: "阅读",
-      contributes: { operations: [{ key: "read", method: "GET", output: z.strictObject({}) }] },
+      features: { read: { name: "read", requires: ["services.docs"] } },
+      contributes: { operations: [{ key: "read", feature: "read", method: "GET", output: z.strictObject({}) }] },
       services: { consumes: { docs: { contract: "docs.read", version: "1.0.0", methods: { read: { output: z.strictObject({}) } } } } },
     }, `export function activate(){return {handlers:{read(){${body}}}}}`);
     const { digest } = inspect(bytes);
