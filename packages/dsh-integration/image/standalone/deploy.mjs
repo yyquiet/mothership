@@ -32,7 +32,7 @@ async function verify() {
   const metadata = await file("manifest.json", 128 * 1024);
   manifest = JSON.parse(metadata);
   identity = digest(metadata);
-  check(manifest.formatVersion === 1 && manifest.templateVersion === "1.0.0" && manifest.nodeVersion === process.versions.node &&
+  check(manifest.formatVersion === 1 && manifest.templateVersion === "1.0.1" && manifest.nodeVersion === process.versions.node &&
     manifest.nodeVersion === "24.24.0" && manifest.pnpmVersion === "11.28.5" && manifest.dshVersion === "0.2.2-rc.5");
   const template = {};
   for (const name of ["README.md", "Dockerfile", ".dockerignore", "compose.yaml", ".env.example",
@@ -189,7 +189,9 @@ async function start() {
   await rm(patch, { force: true });
   await writeFile(patch, JSON.stringify([{ id: "mothership-appearance", config: {brand: await read("config/brand.json")} }]), { flag:"wx" });
   await rm(urlFile, { force:true });
-  const child = spawn(dsh, ["web", "--patch", resolve("config/standalone.patch.yml"), "--patch", patch, "--no-open",
+  // DSH's first Linux session lock reads glibc from a Node report. Synchronous reverse DNS can stall all Web requests.
+  const child = spawn(process.execPath, ["--report-exclude-network", dsh, "web",
+    "--patch", resolve("config/standalone.patch.yml"), "--patch", patch, "--no-open",
     "--host", host, "--port", String(container ? 3080 : port), "--public-url", publicUrl.origin, "--trusted-host", publicUrl.host],
     { cwd: workspace, env: env(home), stdio: ["ignore", "pipe", "ignore"] });
   const exited = new Promise(resolve => child.once("error", () => resolve(1)).once("exit", code => resolve(code ?? 1)));

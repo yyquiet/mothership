@@ -142,6 +142,10 @@ test("the cloud release carries complete modules and identical inputs give ident
     const { appearance, files: deployment } = JSON.parse(standalone);
     expect(digest(Buffer.from(appearance, "base64"))).toBe(trusted.appearanceSha256);
     expect(digest(JSON.stringify(deployment, null, 2) + "\n")).toBe(trusted.templateSha256);
+    // Both Linux launchers must scope this to the DSH process, not every tool in its environment.
+    for (const launcher of [deployment["deploy.mjs"], files.get("relay.mjs")]) {
+      expect(launcher).toMatch(/spawn\(process\.execPath,\s*\[\s*"--report-exclude-network",\s*\w+,\s*"web"/);
+    }
     for (const path of ["workbench/host.mjs", "app-export/host.mjs", "app-export/standalone.json", "plugin-check.mjs",
       "skills/mothership-plugin-development/references/submission.md", "appearance/host.mjs", "appearance/client.js", "resources/host.mjs",
       "resources/client.js", "plugins/host.mjs", "plugins/client.js", "runtime-sync.mjs",

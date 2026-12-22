@@ -57,7 +57,8 @@ async function verifiesNative(token, markers, signal) {
 }
 
 /** Prepare the patch without binding any ports or interrupting the serving runtime. */
-export async function prepareRelay({ relayKey, bundle, manifest, environment, scratch, verify = true, restartProbe }) {
+export async function prepareRelay({ relayKey, bundle, manifest, environment, scratch, verify = true, restartProbe,
+  dsh = "/usr/local/bin/dsh" }) {
   const allowed = key => typeof key === "string" && Buffer.byteLength(key) === Buffer.byteLength(relayKey) &&
     timingSafeEqual(Buffer.from(key), Buffer.from(relayKey));
   const resourceConfig = {
@@ -91,7 +92,9 @@ export async function prepareRelay({ relayKey, bundle, manifest, environment, sc
     if (terminating || worker) throw new Error("DSH cannot start");
     token = undefined;
 
-    const child = spawn("dsh", ["web", "--patch", overlay.overlay, "--no-open", "--host", "127.0.0.1", "--port", "3081"], {
+    // Linux session locking reads glibc from a Node report. Skip synchronous reverse DNS only in the Web host.
+    const child = spawn(process.execPath, ["--report-exclude-network", dsh, "web",
+      "--patch", overlay.overlay, "--no-open", "--host", "127.0.0.1", "--port", "3081"], {
       stdio: ["ignore", "pipe", "inherit"], env: environment,
     });
     let reportExit;
