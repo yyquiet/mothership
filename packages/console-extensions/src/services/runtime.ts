@@ -397,13 +397,33 @@ export function createRuntime(deps: Dependencies) {
       failedRequirements.get(link.consumer) !== link.id) return {};
     return { active, status: pending ? "pending" : mismatch ? "failed" : undefined };
   }
-  async function configureBinding(input: unknown, actorId: string) {
-    // 数据库选择锁在提交时释放；把提交后的内存发布也串行化，防止较早的授权晚于撤权到达。
+  // 数据库选择锁在提交时释放；把切版和授权的内存发布一起串行化，防止旧授权晚于撤权到达。
+  async function writeBinding<T>(write: () => Promise<T>) {
     const previous = bindingWrite;
     const done = Promise.withResolvers<void>();
     bindingWrite = done.promise;
     await previous;
-    try {
+    try { return await write(); } finally { done.resolve(); }
+  }
+  function select(...args: Parameters<typeof repo.select>) {
+    return writeBinding(async () => {
+      const { id, revision, retained } = await repo.select(...args);
+      // 只在事务提交后收缩运行授权。已从目标版本移除的依赖没有对应项，旧代理也必须失效。
+      if (retained && router) for (const link of plan.links) {
+        if (!link.background.length) continue;
+        const allowed = retained.get(link.id);
+        if (allowed && link.background.every(method => allowed.includes(method))) continue;
+        const route = plan.routes.get(link.consumer)?.get(link.alias);
+        if (!route) continue;
+        const methods = allowed ? link.background.filter(method => allowed.includes(method)) : [];
+        router.setBackground(route, methods);
+        link.background = methods;
+      }
+      return { id, revision };
+    });
+  }
+  function configureBinding(input: unknown, actorId: string) {
+    return writeBinding(async () => {
       const { revision, kind, link, nodes } = await repo.bindings.configure(input, actorId);
       const running = plan.links.find(l => l.id === link.id);
       const route = running && plan.routes.get(running.consumer)?.get(running.alias);
@@ -422,7 +442,7 @@ export function createRuntime(deps: Dependencies) {
       running.background = methods;
       if (online && revision === routingRevision + 1) routingRevision = revision;
       return { revision };
-    } finally { done.resolve(); }
+    });
   }
   async function serviceBindings() {
     const { bindings, nodes } = await repo.bindings.overview(routingRevision);
@@ -590,6 +610,7 @@ export function createRuntime(deps: Dependencies) {
     start,
     manage,
     repo,
+    select,
     serviceBindings,
     configureBinding,
     clients: ((...args: Parameters<ReturnType<typeof serviceRouter>["clients"]>) => {
@@ -616,7 +637,7 @@ export function createRuntime(deps: Dependencies) {
         if (item && !item.scope.signal.aborted && consumers.length)
           throw loadError(409, "EXTENSION_SERVICE_REQUIRED", { services: consumers.map(link => link.key).join(", ") });
         try {
-          const result = await repo.select(row.key, null, revision, actorId, undefined, configRevision);
+          const result = await select(row.key, null, revision, actorId, undefined, configRevision);
           if (item && !item.scope.signal.aborted) cleanup.start(row.id, result.revision, { retries: 0 }, item.scope);
           return result;
         } catch (error) {

@@ -247,6 +247,15 @@ test("流式操作和模型限 POST，文件授权校验到空间", () => {
   expect(() => pack({ ...base, capabilities: { storage }, contributes: { operations: [op] } }, server)).toThrow("ask.storage");
 });
 
+test("旧文件操作需把空间关联到入口功能后再打包", () => {
+  const view = { key: "view", method: "GET" as const, storage: "docs", output: z.strictObject({}) };
+  const legacy = { ...base, capabilities: { storage }, contributes: { operations: [view] } };
+  expect(() => pack(legacy, server)).toThrow("view.feature");
+  const migrated = pack({ ...legacy, version: "1.0.1", features: { view: { name: "查看", requires: ["storage.docs"] } },
+    contributes: { operations: [{ ...view, feature: "view" }] } }, server);
+  expect(unpack(migrated).manifest.operations[0]).toMatchObject({ key: "view", storage: "docs", feature: "view" });
+});
+
 test("任务可独立申请模型和存储，拒绝缺失声明、秒级计划、重名及越界声明", () => {
   const task = { key: "daily", title: "日报", feature: "daily", cron: "0 8 * * 1-5", storage: "docs" };
   const data = { ...base, features: { daily: { name: "日报", requires: ["models.chat", "scheduler", "storage.docs"] } }, capabilities: { scheduler: { purpose: "日报" }, models, storage }, contributes: { schedules: [task] } };

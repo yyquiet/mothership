@@ -13,7 +13,7 @@ import { artifact, extensionEvent, extensionFile, installation } from "../../../
 import { pack, unpack, z, defineExtension } from "@mothership/console-sdk";
 import { ObjectStoreError, type ObjectStore } from "@mothership/oss";
 import type { Permissions } from "@mothership/authorization";
-import { replaceGrants } from "@mothership/authorization/acl";
+import { readGrants, replaceGrants } from "@mothership/authorization/acl";
 import { createApp } from "../app";
 import { openDatabase } from "../db/database";
 import { temporaryDatabase } from "./temporary-database";
@@ -436,9 +436,16 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
   // 同一个安装先升级到不再消费服务的版本，停用、卸载再重装原包，旧任务不能取回授权。
   fixture.permissions["extension.uninstall"] = "all";
   const plain = pack({ key: "jobs", version: "2.0.0", host: "^2", name: "任务", contributes: { directory: true } });
+  expect((await fixture.upload(plain, 1, false)).status).toBe(200);
+  expect((await fixture.upload(plain, 0)).status).toBe(409);
+  await run();
+  expect((await call()).data.caller).toBe(id);
   expect((await fixture.upload(plain, 1)).status).toBe(200);
   const pending = (await fixture.host.call(endpoint)).data;
-  expect(pending.links[0]).toMatchObject({ runtimeOnly: { version: "1.0.0" }, active: { key: "notice" } });
+  expect(pending.links[0]).toMatchObject({ runtimeOnly: { version: "1.0.0" }, active: { key: "notice", background: [] } });
+  await run();
+  expect((await call()).data.caller).toBe("none");
+  expect((await call("remind")).data.caller).toBe("user");
   expect((await choose(null)).status).toBe(409);
   await restart();
   expect((await fixture.host.call(endpoint)).data.links).toEqual([]);
@@ -471,14 +478,16 @@ test.skipIf(!url)("可选服务只限制关联功能，后台任务必须获得�
 }, 15000);
 
 test.skipIf(!url)("后台撤权立即拦截已取得的代理，保留其他方法，重启和回选旧包不恢复授权", async () => {
-  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const gate = () => ({ entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() });
+  let pause: ReturnType<typeof gate> | undefined;
   const method = { output: z.strictObject({}) };
   const notice = { contract: "mothership.notice", version: "1.0.0", methods: { send: method, read: method }, background: ["send", "read"] };
   let sent = 0, reads = 0;
   const service = exposeServices("notice", { provides: { notice } }, { notice: {
     send() { sent++; return {}; },
     async read() {
-      if (++reads === 2) { entered.resolve(); await release.promise; }
+      reads++;
+      if (pause) { pause.entered.resolve(); await pause.release.promise; }
       return {};
     },
   } }, actor => actor === null);
@@ -493,9 +502,10 @@ test.skipIf(!url)("后台撤权立即拦截已取得的代理，保留其他方�
   }, `export function activate(){let result='';return {handlers:{status:()=>({result})},schedules:{
     async daily({services}) {
       const send=services.notice?.send;
-      await services.notice?.read?.({});
+      let readDenied=false;
+      try {await services.notice?.read?.({})} catch {readDenied=true}
       if (!send) {result=services.notice?'read':'local';return}
-      try {await send({});result='sent'} catch {result='denied'}
+      try {await send({});result='sent'} catch {result=readDenied?'both denied':'send denied'}
     },
     async required({services}) {await services.notice.read({})}
   }}}`);
@@ -523,15 +533,22 @@ test.skipIf(!url)("后台撤权立即拦截已取得的代理，保留其他方�
   await save(["read", "send"]);
   expect(await required.admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000))).toBe(true);
   expect(await run()).toBe("sent");
+  async function revokeWhileRunning(trace: ReturnType<typeof crypto.randomUUID>, revoke: () => Promise<void>) {
+    pause = gate();
+    const holding = run(trace);
+    try {
+      await Promise.race([pause.entered.promise, holding.then(() => { throw Error("任务未等待撤权"); })]);
+      await revoke();
+    } finally {
+      pause.release.resolve();
+      pause = undefined;
+    }
+    return holding;
+  }
   const trace = crypto.randomUUID();
-  const holding = run(trace);
-  try {
-    await Promise.race([entered.promise, holding.then(() => { throw Error("任务未等待撤权"); })]);
-    await save(["read"]);
-    expect(await info()).toMatchObject({ pending: false, links: [{ active: { background: ["read"] } }] });
-    expect((await f.host.call(base)).data.serviceChanges).toBe(false);
-  } finally { release.resolve(); }
-  expect(await holding).toBe("denied");
+  expect(await revokeWhileRunning(trace, () => save(["read"]))).toBe("send denied");
+  expect(await info()).toMatchObject({ pending: false, links: [{ active: { background: ["read"] } }] });
+  expect((await f.host.call(base)).data.serviceChanges).toBe(false);
   expect(await run()).toBe("read");
   expect([sent, reads]).toEqual([1, 3]);
   expect(await required.admit!(crypto.randomUUID(), undefined, AbortSignal.timeout(2000))).toBe(true);
@@ -569,7 +586,24 @@ test.skipIf(!url)("后台撤权立即拦截已取得的代理，保留其他方�
     entry: "schedules.required", code: "EXTENSION_FEATURE_BLOCKED", reasons: ["backgroundDenied"] }) }));
   expect(events).toContainEqual(expect.objectContaining({ actorId: f.session.account, details: expect.objectContaining({
     entry: "schedules.required", reasons: ["backgroundDenied"] }) }));
-  expect((await f.upload(job("2.0.0"), initial.revision)).status).toBe(200);
+  // 切换到没有服务声明的版本时，运行中的任务已经持有 send。回选原包也不能恢复它。
+  await save(["send", "read"]);
+  const plain = pack({ key: "alerts", name: "通知", version: "1.1.0", host: "^2", contributes: { directory: true } });
+  expect(await revokeWhileRunning(crypto.randomUUID(), async () => {
+    expect((await f.upload(plain, initial.revision)).status).toBe(200);
+  })).toBe("both denied");
+  expect(sent).toBe(2);
+  expect(await run()).toBe("local");
+  const select = async (digest: string) => f.host.call(base + "/alerts/selection", "PUT", { digest, revision: (await status()).revision });
+  const plainDigest = (await status()).desired;
+  expect((await select(initial.desired)).status).toBe(200);
+  expect((await info()).links[0]).toMatchObject({ background: [], active: { background: [] } });
+  expect(await run()).toBe("local");
+  await save(["send"]);
+  expect(await run()).toBe("sent");
+  expect((await select(plainDigest)).status).toBe(200);
+  expect(await run()).toBe("local");
+  expect((await f.upload(job("2.0.0"), (await status()).revision)).status).toBe(200);
   await restart();
   expect((await info()).links[0].active.background).toEqual([]);
   expect((await f.host.call(base + "/alerts/selection", "PUT", { digest: initial.desired, revision: (await status()).revision })).status).toBe(200);
@@ -2726,6 +2760,52 @@ test.skipIf(!url)("空模型声明不被视为模型扩展，不能使用或新�
   await db.update(installation).set({ desired: null, running: null, generation: null });
   expect(await modelInstallations(db, [row.id])).toEqual([]);
 });
+
+test.skipIf(!url)("卸载持有安装锁时并发删除模型，双方提交且每个安装只撤权一次", async () => {
+  const { client } = openDatabase(url!);
+  await using cleanup = { [Symbol.asyncDispose]: () => client.end() };
+  await using isolated = await temporaryDatabase(url!, client);
+  const { db } = isolated;
+  const { identity, cookie, request } = await enterpriseFixture(db);
+  const secret = crypto.randomUUID();
+  const proxy = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    return new URL(req.url).pathname === "/model/delete" ? Response.json({}) : new Response(null, { status: 404 });
+  } });
+  await using stop = { [Symbol.asyncDispose]: async () => { proxy.stop(true); } };
+  const models = createModelsModule({ db, identity, access: async () => null,
+    gateway: { baseURL: new URL("/v1/", proxy.url), key: "fixture-master" },
+    management: { secret, directory: identity.directory, extensions: (tx, ids) => modelInstallations(tx ?? db, ids),
+      extensionAudit: recordModelChange, runtimeReference: () => null, runtimeScope: async () => null } });
+  const [first, second] = await db.insert(installation).values([{ key: "alpha" }, { key: "beta" }]).returning();
+  const [model] = await db.insert(gatewayModel).values({ name: "测试", alias: "delete-model", apiKey: "sealed",
+    config: { protocol: "openai", baseURL: "https://fixture.invalid", model: "chat", contextWindow: 4096,
+      inputCostPerMillion: 1, outputCostPerMillion: 2, supportsTools: false, supportsImages: false } }).returning();
+  await replaceGrants(db, "model", model.id, { organizationIds: [], userIds: [], extensionIds: [first.id, second.id] });
+  const gateway = createApp(models.plugin);
+  let deletion!: Promise<Response>;
+  const host = createConsoleExtensions({ db, identity, secret, origin, objectStore: null, models: { ...models.extensions,
+    async uninstall(tx, id, actorId) {
+      // 卸载已取得安装行锁。等删除事务确实被它阻塞后，再放行卸载的授权清理，避免依赖计时猜测。
+      deletion = request(gateway, `/api/model-gateway/models/${model.id}`, { cookie, method: "DELETE" });
+      const deadline = AbortSignal.timeout(3000);
+      while (true) {
+        deadline.throwIfAborted();
+        const [waiting] = await tx.execute(sql`select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`);
+        if (waiting) break;
+      }
+      await models.extensions.uninstall(tx, id, actorId);
+    },
+  } });
+  await using finish = { [Symbol.asyncDispose]: () => host.close() };
+  await host.start();
+  const uninstall = await request(createApp(host.plugin), `${base}/${first.id}/uninstall`, { cookie, body: { revision: first.revision } });
+  const removed = await deletion;
+  expect([uninstall.status, removed.status]).toEqual([200, 200]);
+  expect((await readGrants(db, "model", [model.id])).has(model.id)).toBe(false);
+  const events = await db.select().from(extensionEvent).where(sql`${extensionEvent.action} = 'revoke'`);
+  expect(events.map(e => e.installationId).sort()).toEqual([first.id, second.id].sort());
+  expect(events.every(e => e.details?.modelId === model.id)).toBe(true);
+}, 10000);
 
 test.skipIf(!url)("清单不兼容的模型扩展在加载失败及停用后均不能新增授权，历史授权可撤销", async () => {
   await using f = await packageHost();

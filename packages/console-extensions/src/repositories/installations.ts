@@ -273,10 +273,11 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
           if (configRevision !== undefined && row.configRevision !== configRevision) throw changed();
           if (row.desired === digest) {
             if (candidate && row.revision === revision) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
-            return { id: row.id, revision: row.revision };
+            return { id: row.id, revision: row.revision, retained: undefined };
           }
           if (row.revision !== revision) throw changed();
           let features: string[] = [];
+          let retained: Map<string, string[]> | undefined;
           if (digest) {
             const history = await tx.select().from(artifact).where(eq(artifact.key, key));
             const existing = history.find((item) => item.digest === digest);
@@ -288,7 +289,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             await check(tx, row, target, history);
             features = Object.keys(target.manifest.features ?? {});
             const serviceSignatures = candidate?.contracts?.services ?? existing?.serviceSignatures ?? {};
-            await bindings.selection(tx, { id: row.id, key, services: target.manifest.services, signatures: serviceSignatures });
+            retained = await bindings.selection(tx, { id: row.id, key, services: target.manifest.services, signatures: serviceSignatures });
             if (candidate && existing?.available) await verifyOrRepairArchive(store, candidate.bytes, candidate.digest);
             else if (candidate) {
               if (!store) throw loadError(503, "EXTENSION_STORAGE_UNCONFIGURED");
@@ -297,7 +298,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
               else await tx.insert(artifact).values({ key, version: manifest.version, digest, manifest, serviceSignatures });
               upload = digest;
             }
-          } else await bindings.selection(tx, row.id);
+          } else retained = await bindings.selection(tx, row.id);
           await tx
             .update(installation)
             .set({ revision: revision + 1, desired: digest, failure: null, uninstalled: false,
@@ -309,7 +310,7 @@ export function installations(db: DB, deps?: Pick<Dependencies, "secret" | "obje
             await tx.insert(extensionEvent).values({ installationId: row.id, digest, actorId, action: row.uninstalled ? "reinstall" : "select", details: { features } });
           } else await audit(tx, row.id, "disable", null, actorId);
           if (upload && candidate) await saveArchive(store, candidate.bytes, upload);
-          return { id: row.id, revision: revision + 1 };
+          return { id: row.id, revision: revision + 1, retained };
         });
       } catch (error) {
         if (!upload) throw error;

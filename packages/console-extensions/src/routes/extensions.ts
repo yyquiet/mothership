@@ -128,7 +128,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
         return manage.write(async () => {
           const old = (await runtime.repo.all()).find((row) => row.key === candidate.manifest.key);
           if (old?.running && old.running !== digest) await manage.checkImpact(user, old.id);
-          return runtime.repo.select(
+          return runtime.select(
             candidate.manifest.key,
             digest,
             Number(revision),
@@ -151,7 +151,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
           if (!current) throw new ExtensionError(404, "未安装此扩展", "EXTENSION_NOT_INSTALLED");
           return runtime.disable(current, result.data.revision, user.userId, result.data.configRevision);
         }
-        return runtime.repo.select(
+        return runtime.select(
           params.key,
           result.data.digest,
           result.data.revision,

@@ -206,7 +206,11 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
     async remove(actor: Actor, id: string) {
       const row = await repository.locked(["model:" + id], async tx => {
         await tx.authorize(actor.userId, ["model.delete"]);
-        const current = await tx.model(id);
+        // 与授权修改、扩展卸载保持相同锁序。等待安装锁时卸载可能已提交，不能重复记录撤权。
+        const snapshot = await tx.model(id);
+        const installationIds = snapshot?.extensionIds;
+        if (installationIds?.length) await tx.extensions(extensions, installationIds);
+        const current = installationIds?.length ? await tx.model(id, { forUpdate: true }) : snapshot;
         if (!current) throw new GatewayError(404, "MODEL_NOT_FOUND");
         if (current.deletedAt) return current;
         const removed = await tx.updateModel(id, { enabled: false, deletedAt: new Date(), deletionPending: true,

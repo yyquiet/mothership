@@ -77,6 +77,7 @@ export function serviceBindings(db: DB, builtins: ServiceNode[]) {
         else delete entry.backgroundGrant;
       }
       await save(tx, current, current.policy);
+      return retained;
     },
     async publish(tx: DB, revision: number, policy: BindingPolicy) {
       const current = await state(tx);

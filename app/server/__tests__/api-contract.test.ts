@@ -65,6 +65,36 @@ test("created and paged responses match their OpenAPI contract", async () => {
   expect(responses[422].content["application/json"].schema.required).toContain("error");
 });
 
+test("服务依赖错误的公开参数符合 OpenAPI，拒绝未知字段、非法服务名和超长值", async () => {
+  const path = "/api/console-extensions/service-bindings";
+  const params = { reason: "INPUT", contract: "notice.send", services: "notice, backup", method: "send_2",
+    declared: ">=1.0.0 <2.0.0", current: "1.1.0-rc.1" };
+  const service = createApp(new Elysia().put(path, ({ status }) => status(409, {
+    code: "EXTENSION_SERVICE_REQUIRED", error: "Incompatible service", params: { ...params, token: "private" },
+  })));
+  const result = await service.handle(new Request("http://localhost" + path, { method: "PUT" }));
+  const actual = (await result.json()).error.details.params;
+  expect(actual).toEqual(params);
+  const { paths } = await (await service.handle(new Request("http://localhost/openapi/json"))).json();
+  const schema = paths[path].put.responses[409].content["application/json"].schema.properties.error.properties.details.properties.params;
+  expect(schema.additionalProperties).toBe(false);
+  expect(schema.properties.token).toBeUndefined();
+  for (const [name, value] of Object.entries(actual)) {
+    const field = schema.properties[name];
+    expect(field.type).toBe("string");
+    expect(value).toMatch(new RegExp(field.pattern, "u"));
+  }
+  for (const [key, maxLength, invalid] of [
+    ["contract", 128, "notice"], ["services", 4096, "notice, https://private"], ["method", 64, "send/key"],
+    ["declared", 128, "{{secret}}"], ["current", 64, "^1.0"],
+  ] as const) {
+    const field = schema.properties[key];
+    expect(field.maxLength).toBe(maxLength);
+    expect(invalid).not.toMatch(new RegExp(field.pattern, "u"));
+  }
+  expect("notice → backup → notice").toMatch(new RegExp(schema.properties.services.pattern, "u"));
+});
+
 test.each([
   ["/api/account-sessions", 409, "ACCOUNT_CHANGED", undefined],
   ["/api/invitations", 500, "INTERNAL_ERROR", undefined],
