@@ -9,6 +9,7 @@ const evaluate = async (code) => JSON.parse(await browser("--json", "eval", code
 const url = "http://127.0.0.1:" + (process.env.PORT ?? 4195) + "/?export";
 const checkSize = async () => assert.equal(await evaluate("document.documentElement.scrollWidth<=innerWidth"), true);
 const checked = () => evaluate("Array.from(document.querySelectorAll('input[type=checkbox]'), el => el.checked)");
+const selectLocal = () => browser("find", "role", "checkbox", "check", "--name", "@app/contract-assistant");
 const openRecent = async () => {
   await browser("wait", ".me-history");
   await browser("click", ".me-history");
@@ -18,6 +19,7 @@ const submit = async (scenario) => {
   await browser("open", url + "&" + scenario);
   await browser("wait", "input[type=checkbox]");
   await browser("fill", "input[maxlength='120']", "Example");
+  await selectLocal();
   await browser("click", ".mp-primary");
   await browser("wait", ".me-list");
   await browser("click", ".mp-primary");
@@ -28,6 +30,7 @@ try {
     await browser("open", url + "&previewError&refreshError");
     await browser("wait", "input[type=checkbox]");
     await browser("fill", "input[maxlength='120']", "Example");
+    await selectLocal();
     await browser("click", ".mp-primary");
     await browser("wait", "[role=alert]");
     assert.match(await evaluate("document.querySelector('[role=alert]').innerText"), /@agentclientprotocol\/sdk/);
@@ -49,9 +52,14 @@ try {
     await browser("open", url + (width === 390 ? "&theme=dark" : ""));
     await browser("wait", "input[type=checkbox]");
     await checkSize();
-    assert.deepEqual(await checked(), [true, false]);
+    assert.deepEqual(await checked(), [false, false]);
+    assert.equal(await evaluate("document.querySelector('.mp-selection-count').innerText"), "0");
+    assert.equal(await evaluate("document.querySelector('.me-all').innerText"), "全选");
     assert.equal(await evaluate("!!document.querySelector('dialog[open]')"), false);
     await browser("fill", "input[maxlength='120']", "合同助手");
+    assert.equal(await evaluate("document.querySelector('.mp-primary').disabled"), true);
+    await selectLocal();
+    assert.deepEqual(await checked(), [true, false]);
     await browser("fill", "input[type=search]", "workbench");
     assert.deepEqual(await checked(), [false]);
     await browser("click", ".me-all");
