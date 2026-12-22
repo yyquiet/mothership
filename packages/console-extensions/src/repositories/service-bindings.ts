@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { eq, or, sql } from "drizzle-orm";
 import type { PostgresJsDatabase as DB } from "drizzle-orm/postgres-js";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -29,10 +29,11 @@ export function serviceBindings(db: DB, builtins: ServiceNode[]) {
     else await tx.insert(servicePolicy).values(values);
     return values.revision;
   }
-  async function selected(tx: DB) {
+  async function selected(tx: DB, includeId?: string) {
     const rows = await tx.select({ id: installation.id, key: installation.key, digest: artifact.digest, services: sql<ServiceNode["services"]>`${artifact.manifest}->'services'`,
       signatures: artifact.serviceSignatures }).from(installation).innerJoin(artifact, eq(artifact.digest, installation.desired))
-      .where(sql`${artifact.manifest} ? 'services'`).orderBy(installation.key);
+      .where(or(sql`${artifact.manifest} ? 'services'`, includeId ? eq(installation.id, includeId) : undefined))
+      .orderBy(installation.key);
     return [...builtins, ...rows];
   }
   return {
@@ -48,7 +49,8 @@ export function serviceBindings(db: DB, builtins: ServiceNode[]) {
     async selection(tx: DB, change: ServiceNode | string, preview = false) {
       const target = typeof change === "string" ? undefined : change;
       const id = typeof change === "string" ? change : change.id;
-      const nodes = await selected(tx);
+      // 新版首次声明服务时，旧版也要参与前后对比；首次安装没有已选制品，仍可等待补齐依赖。
+      const nodes = await selected(tx, target?.services ? id : undefined);
       const participates = !!target?.services || nodes.some(n => n.id === id);
       if (!participates) return;
       const current = await state(tx);

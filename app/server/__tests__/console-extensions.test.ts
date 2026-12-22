@@ -518,6 +518,41 @@ test.skipIf(!url)("可选服务缺失时资源和关联页面一起隐藏，不�
   expect(item.pages.map(page => page.key)).toEqual(["home"]);
 });
 
+test.skipIf(!url)("无服务声明的旧版升级时，预检和确认均拒绝缺失的必选服务，可选服务不阻止升级", async () => {
+  await using fixture = await packageHost();
+  const restart = async () => { await fixture.host.close(); fixture.host = await fixture.boot(); };
+  const state = async () => (await fixture.host.call(base)).data.items[0];
+  const guide = { key: "guide", name: "文档", host: "^2" };
+  const pages = [{ key: "home", title: "浏览" }];
+  const web = "export function register(){}";
+  const search = { output: z.strictObject({ found: z.boolean() }) };
+  const upgrade = (optional: boolean) => pack({ ...guide, version: "2.0.0",
+    services: { consumes: { search: { contract: "docs.search", version: "^1", optional, methods: { search } } } },
+    features: { search: { name: "搜索", requires: ["services.search"] } },
+    contributes: { pages, operations: [{ key: "search", feature: "search", method: "GET", ...search }] },
+  }, `export function activate(){return {handlers:{search:({services})=>services.search.search({})}}}`, web);
+  expect((await fixture.upload(pack({ ...guide, version: "1.0.0", contributes: { pages } }, undefined, web))).status).toBe(200);
+  await restart();
+  const { running, revision } = await state();
+  const required = upgrade(false);
+  const blocked = { status: 409, error: { code: "EXTENSION_SERVICE_REQUIRED",
+    details: { params: { reason: "MISSING", contract: "docs.search", declared: "^1" } } } };
+  expect(await fixture.upload(required, revision, false)).toMatchObject(blocked);
+  // 直接提交确认也必须在选择事务内复核，不能依赖客户端先做预检。
+  const form = new FormData();
+  form.set("file", new File([Buffer.from(required)], "extension.zip"));
+  form.set("digest", new Bun.CryptoHasher("sha256").update(required).digest("hex"));
+  form.set("revision", String(revision));
+  expect(await fixture.host.call(base + "/packages", "POST", form)).toMatchObject(blocked);
+  await restart();
+  expect(await state()).toMatchObject({ running, desired: running, revision });
+  expect((await fixture.catalog()).data[0].pages[0].key).toBe("home");
+  expect((await fixture.upload(upgrade(true), revision)).status).toBe(200);
+  await restart();
+  expect(await state()).toMatchObject({ features: { search: { status: "blocked" } } });
+  expect((await fixture.catalog()).data[0].pages[0].key).toBe("home");
+});
+
 for (const fault of ["missing", "activation"] as const) {
   test.skipIf(!url)(`冷启动 ${fault} 连续失败不混用历史包，显式回退重新校验权限`, async () => {
     await using fixture = await packageHost();
@@ -539,15 +574,17 @@ for (const fault of ["missing", "activation"] as const) {
       return fixture.host.call(`/api/v1/extensions/${id}/operations/read`, "GET", undefined, { "X-Mothership-Generation": generation });
     };
     for (const key of ["reader", "independent"]) expect((await fixture.upload(reader(key))).status).toBe(200);
-    if (fault === "activation") expect((await fixture.upload(provider(false))).status).toBe(200);
+    expect((await fixture.upload(provider(false))).status).toBe(200);
     await restart();
     const v1 = await status("reader");
     expect((await fixture.upload(reader("reader", true), 1)).status).toBe(200);
     expect((await call("reader")).data.value).toBe("original");
+    // 确认时依赖可用，重启前提供方归档丢失，不能自动切回旧版。
+    if (fault === "missing") fixture.objects.delete(`console-extensions/${(await status("docs")).desired}.zip`);
     for (let i = 0; i < 2; i++) {
       await restart();
       expect(await status("reader")).toMatchObject({ running: null, generation: null, failure: fault === "missing"
-        ? { code: "EXTENSION_SERVICE_REQUIRED", params: { reason: "MISSING", contract: docs.contract } }
+        ? { code: "EXTENSION_SERVICE_REQUIRED", params: { reason: "PROVIDER", contract: docs.contract, services: "docs" } }
         : { code: "EXTENSION_ACTIVATION_FAILED" } });
       expect((await call("independent")).data.value).toBe("original");
     }
