@@ -1,7 +1,6 @@
 import { createElement as h, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { newRequestId } from "@mothership/api/client";
 import { msg, subscribeLocale, displayLocale } from "../locale.mjs";
-import { ResourceIcon } from "../resources/view.mjs";
 import { submissionController } from "./submission-controller.mjs";
 import { registerSubmissionChat } from "./submission-chat.mjs";
 import { Receipt } from "./views/submission-receipt.mjs";
@@ -146,7 +145,13 @@ export function registerSubmissionSidebar(ctx, api, invoke) {
       h(
         Button,
         { "data-sidebar-right-guide-entry": kind, onClick: () => tab.actions.openTab(kind, { replaceTab: true }) },
-        h(ResourceIcon, { name: "plugin", size: 26 }),
+        h(
+          "svg",
+          { width: 26, height: 26, viewBox: "0 0 26 26", fill: "currentColor", "aria-hidden": true },
+          h("path", {
+            d: "M7 6h3a2.5 2.5 0 1 1 5 0h3a1.6 1.6 0 0 1 1.6 1.6v3.1a2.5 2.5 0 1 1 0 5v3.1a1.6 1.6 0 0 1-1.6 1.6h-3.1a2.45 2.45 0 1 0-4.9 0H6.8a1.6 1.6 0 0 1-1.6-1.6v-3.2a2.45 2.45 0 1 0 0-4.9V7.6A1.6 1.6 0 0 1 7 6Z",
+          }),
+        ),
         h("span", null, h("span", null, msg("submissionGuideTitle")), h("small", null, msg("submissionGuideHint"))),
       ),
     );
