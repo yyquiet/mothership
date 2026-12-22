@@ -36,7 +36,8 @@ export function createOperations(db: PostgresJsDatabase, binding: ReturnType<typ
         if (device.dshState !== "failed") throw new WorkbenchError(409, "DSH_STATE");
         const createdAt = new Date();
         const row = await locked.enqueue({ workbenchId: id, requestKey: key, bindingGeneration: expectedGeneration, connectionId: device.connectionId,
-          createdAt, expiresAt: new Date(createdAt.getTime() + 60_000) });
+          // The launcher allows 150s for two native attempts. Leave room for dispatch and teardown.
+          createdAt, expiresAt: new Date(createdAt.getTime() + 180_000) });
         if (!row) throw new WorkbenchError(409, "OPERATION_BUSY");
         return { row, device };
       });

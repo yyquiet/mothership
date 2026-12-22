@@ -119,7 +119,8 @@ test.skipIf(!url)("rebind rotates the origin and suspension immediately closes t
   const key = crypto.randomUUID();
   const queued = await restart(key);
   expect(queued.status).toBe(202);
-  const operation = (await queued.json()).data as { id: string };
+  const operation = (await queued.json()).data as { id: string; createdAt: string; expiresAt: string };
+  expect(Date.parse(operation.expiresAt) - Date.parse(operation.createdAt)).toBe(180_000);
   expect((await (await dispatch.promise).json()).data).toMatchObject({ id: operation.id, status: "dispatched" });
   expect((await restart(crypto.randomUUID())).status).toBe(409);
   await module.acknowledgeRestart(device, { operationId: operation.id, result: "ready" });

@@ -15,7 +15,7 @@ const dshEntry = fileURLToPath(new URL("../../node_modules/@deepseek-ai/dsh/lib/
 const launcherPackage = fileURLToPath(new URL("../../package.json", import.meta.url));
 
 /** Runs one exclusive, detachable workbench supervisor and owns its cleanup. */
-export async function supervise(path, identity) {
+export async function supervise(path, identity, root) {
   const run = join(path, "run");
   const statusFile = join(run, "control.json");
   const credentialFile = join(run, "runtime.json");
@@ -41,7 +41,8 @@ export async function supervise(path, identity) {
     process.on("SIGTERM", shutdown);
     process.on("SIGINT", shutdown);
     closeLocal = await startLocalControl({ path: statusFile, stop: shutdown,
-      status: () => ({ ...status, runtime: dsh?.diagnostic?.() }),
+      status: () => ({ ...status, runtime: dsh?.diagnostic?.(),
+        runtimeStarting: !!startup && status.dshState === "starting" && !status.stopping }),
     });
     const call = platformClient(identity.platformOrigin, fetch, signal);
     const revoked = error => {
@@ -55,6 +56,8 @@ export async function supervise(path, identity) {
     let notifyControl;
     let requestDirect;
     dsh = await createSupervisorRuntime({ path, identity, entry: dshEntry, signal, credentialFile,
+      logs: { root, metadata },
+      onStartupFailure(reason, file) { status.startupFailure = reason; status.startupLog = file; },
       changed: () => {
         if (dsh) status = { ...status, dshState: dsh.state() };
         direct?.changed();
