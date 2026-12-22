@@ -39,6 +39,7 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
     providerId: "native",
     expiresAt: new Date(Date.now() + 60_000),
   };
+  let maySubmit = false;
   let activeUser: string | null = "author";
   let nativeCalls = 0;
   let changeDuringNativeCall = false;
@@ -88,6 +89,7 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
       lockMemberSession: async () => null,
       lockTarget: async () => null,
       canExport: async () => true,
+      canSubmit: async () => maySubmit,
       exports: async (request) => new URL(request.url).pathname.endsWith("/download")
         ? new Response("archive", { headers: { "Content-Type": "application/gzip" } }) : Response.json({ items: [] }),
       browser: async (_request, ctx) => {
@@ -123,7 +125,7 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
     expect(first.status).toBe(200);
     const binding = first.headers.get("x-mothership-plugin-binding");
     expect(binding).toBeTruthy();
-    const remote = (tag: string | null, method = "mothershipPluginAuthor/invoke") =>
+    const remote = (tag: string | null, method = "mothershipPluginAuthor/invoke", action = "projects") =>
       fetch(base + "/api/" + method, {
         method: "POST",
         headers: { ...headers, cookie, "Content-Type": "application/json" },
@@ -131,9 +133,12 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
           type: "client-request",
           method,
           rpcId: crypto.randomUUID(),
-          payload: { args: { input: { binding: tag, requestId: crypto.randomUUID(), method: "projects" } } },
+          payload: { args: { input: { binding: tag, requestId: crypto.randomUUID(), method: action } } },
         }),
       });
+    expect((await remote(binding, undefined, "draft")).status).toBe(403);
+    maySubmit = true;
+    expect((await remote(binding, undefined, "draft")).status).toBe(200);
     const oversized = await fetch(base + "/api/mothershipPluginAuthor/invoke", {
       method: "POST",
       headers: { ...headers, cookie, "Content-Type": "application/json" },
@@ -156,7 +161,7 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
     expect((await remote(null, "mothershipPluginInstall/invoke")).status).toBe(401);
     expect((await remote(binding, "mothershipPluginInstall/invoke")).status).toBe(200);
     expect((await remote(binding)).status).toBe(200);
-    expect(nativeCalls).toBe(1);
+    expect(nativeCalls).toBe(2);
     const proof = proofs[0]!;
     expect(proof.proofId).not.toContain(cookie);
     expect(await bench.verifyPluginProof(proof)).toBe(true);
@@ -164,7 +169,7 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
     activeUser = "other";
     expect((await remote(binding, "mothershipPluginInstall/invoke")).status).toBe(401);
     expect((await remote(binding)).status).toBe(401);
-    expect(nativeCalls).toBe(1);
+    expect(nativeCalls).toBe(2);
     expect((await post({ ...headers, cookie, "x-mothership-plugin-binding": binding! })).status).toBe(401);
     expect(proofs).toHaveLength(1);
     expect(await bench.verifyPluginProof(proof)).toBe(false);
@@ -177,7 +182,7 @@ test("browser handoff issues isolated upload proofs and rechecks original login,
     activeUser = "author";
     changeDuringNativeCall = true;
     expect((await remote(binding)).status).toBe(401);
-    expect(nativeCalls).toBe(2);
+    expect(nativeCalls).toBe(3);
     activeUser = "author";
     const originalMember = target.memberId;
     target.memberId = crypto.randomUUID();

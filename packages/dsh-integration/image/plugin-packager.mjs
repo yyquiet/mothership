@@ -449,7 +449,7 @@ export function createPackager({
     }));
     return observed;
   }
-  async function build(id, signal = AbortSignal.timeout(120_000), sourceOnly = false, applicationRows) {
+  async function build(id, signal = AbortSignal.timeout(120_000), sourceOnly = false, applicationRows, authorize = authorizeRead) {
     signal.throwIfAborted();
     const limits = await effectiveLimits(signal);
     const job = join(scratch, randomUUID()),
@@ -458,7 +458,7 @@ export function createPackager({
     try {
       const identity = await withProject(id, async (dir, check) => {
         const path = await realpath(dir);
-        if (authorizeRead) await authorizeRead(path, signal);
+        if (authorize) await authorize(path, signal);
         const name = id.startsWith("installed/") && id.slice(10);
         const proveLink = await storeProof(path, name).catch(() => undefined);
         return snapshot(dir, stage, check, signal, limits, proveLink);
@@ -518,7 +518,7 @@ export function createPackager({
       await rm(job, { recursive: true, force: true });
     }
   }
-  async function composition(input, signal = AbortSignal.timeout(120_000)) {
+  async function composition(input, signal = AbortSignal.timeout(120_000), authorize) {
     if (!input || !Array.isArray(input.sources) || !input.sources.length || input.sources.length > 32 ||
       !validName(input.target?.packageName) || !validVersion(input.target?.packageVersion) ||
       (input.target.description !== undefined && (typeof input.target.description !== "string" || input.target.description.length > 4000))) fail("manifest");
@@ -532,7 +532,7 @@ export function createPackager({
     for (const row of compositionInput.sources) {
       signal.throwIfAborted();
       try {
-        const built = await build(row.projectId, signal, true);
+        const built = await build(row.projectId, signal, true, undefined, authorize);
         compressed += built.bytes.length;
         if (compressed > limits.compressedBytes) fail("archive-limit");
         sources.push({ ...row, bytes: built.bytes });
@@ -582,8 +582,8 @@ export function createPackager({
     directories,
     findProjects,
     provenance,
-    source: async (id, signal) => (await build(id, signal, true)).preview,
-    compose: async (input, signal) => (await composition(input, signal)).preview,
+    source: async (id, signal, authorize) => (await build(id, signal, true, undefined, authorize)).preview,
+    compose: async (input, signal, authorize) => (await composition(input, signal, authorize)).preview,
     async uploadComposition(input, expected, auth, signal) {
       const { bytes, preview } = await composition(input, signal);
       if (preview.sha256 !== expected?.sha256 || preview.size !== expected?.size) return { changed: preview };
@@ -610,7 +610,7 @@ export function createPackager({
       }
       return build(id, signal, false, applicationRows);
     },
-    preview: async (id, signal) => (await build(id, signal)).preview,
+    preview: async (id, signal, authorize) => (await build(id, signal, false, undefined, authorize)).preview,
     async upload(id, expected, auth, signal) {
       const { bytes, preview } = await build(id, signal);
       if (preview.sha256 !== expected?.sha256 || preview.size !== expected?.size) return { changed: preview };

@@ -74,6 +74,7 @@ export function createPluginsModule(options: {
       options.objectStore,
     ),
     ...pluginReferences(store, options),
+    canSubmit: maySubmit,
     browser: browserRoutes(uploads, submissions, catalog, receipts, maySubmit, async id => {
       const version = await store.publicationSnapshot(id);
       return version ? { name: version.name, definition: version.definition } : null;

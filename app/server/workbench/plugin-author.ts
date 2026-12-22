@@ -29,8 +29,9 @@ export async function readPluginEnvelope(request: Request, maxBytes = 16 * 1024)
       chunks.push(value);
     }
     const body = Buffer.concat(chunks, length).toString("utf8");
-    const binding: unknown = JSON.parse(body)?.payload?.args?.input?.binding;
-    return { body, binding };
+    const input = JSON.parse(body)?.payload?.args?.input;
+    const binding: unknown = input?.binding;
+    return { body, binding, draft: input?.method === "draft" };
   } catch {
     return new Response(null, { status: 400 });
   } finally {

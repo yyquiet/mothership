@@ -26,3 +26,16 @@ test("ordinary resource preferences do not remove Agent pins, models, or the aut
   expect(result.agents[0]).toMatchObject({ definition: { skills: ["skill-pinned"], mcp: ["mcp"], knowledge: ["knowledge"] },
     mcp: [{ id: "mcp" }, { id: "knowledge", kind: "knowledge" }] });
 });
+
+test("creator submission tools require the current workspace member's submission capability", async () => {
+  let allowed = true;
+  const current = async () => [];
+  const manifest = createManifestService({
+    models: { current }, skills: { current }, mcp: { current }, agents: { roster: current },
+    canSubmit: async member => member.memberId === scope.memberId && allowed,
+  });
+  const workspace = { ...scope, workspaceSource: "local" as const, workspaceId: "device" };
+  expect((await manifest(workspace)).pluginSubmission).toBe(true);
+  allowed = false;
+  expect((await manifest(workspace)).pluginSubmission).toBeUndefined();
+});

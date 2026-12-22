@@ -76,6 +76,7 @@ export function createWorkbench(options: {
   plugins?: {
     browser: PluginBrowserHandler;
     exports?: PluginBrowserHandler;
+    canSubmit?(identity: PluginWorkspaceIdentity): Promise<boolean>;
     canExport?(identity: PluginWorkspaceIdentity): Promise<boolean>;
     actorSession: ReturnType<typeof createIdentityModule>["actorSession"];
     lockMemberSession: ReturnType<typeof createIdentityModule>["lockWorkbenchMemberSession"];
@@ -599,6 +600,8 @@ export function createWorkbench(options: {
             pluginRpcBinding = { userId: context.actor.userId, workspaceId: context.workspaceId, ...context.scope, instanceId: target.instanceId };
             if (envelope.binding !== pluginBinding(pluginRpcBinding))
               return viewerError(401, "工作台身份已变化，请重新打开插件页。");
+            if (envelope.draft && !await options.plugins.canSubmit?.(pluginRpcBinding))
+              return new Response(null, { status: 403 });
             if (exportRpc && !await options.plugins.canExport?.(pluginRpcBinding))
               return new Response(null, { status: 403 });
             if (exportRpc) server.timeout(request, 180);
