@@ -30,7 +30,17 @@ test("all registered control-plane errors, including partial failures, have comp
   for (const lang of ["zh-CN", "en-US"]) {
     const url = new URL(`../../../packages/ui/src/i18n/locales/${lang}/errors.json`, import.meta.url);
     const catalog: Catalog = await Bun.file(url).json();
-    checkTemplates(catalog, [...base, ...variants], parameterFields);
+    const service = ["contract", "declared"];
+    const provider = [...service, "services"];
+    const version = [...provider, "current"];
+    const method = [...version, "method"];
+    checkTemplates(catalog, [...base, ...variants], {
+      ...parameterFields,
+      EXTENSION_SERVICE_REQUIRED_AMBIGUOUS: provider, EXTENSION_SERVICE_REQUIRED_PROVIDER: provider,
+      EXTENSION_SERVICE_REQUIRED_MISSING: service, EXTENSION_SERVICE_REQUIRED_REMOVED: service,
+      EXTENSION_SERVICE_REQUIRED_VERSION: version, EXTENSION_SERVICE_REQUIRED_PERMISSION: version,
+      EXTENSION_SERVICE_REQUIRED_METHOD: method, EXTENSION_SERVICE_REQUIRED_INPUT: method, EXTENSION_SERVICE_REQUIRED_OUTPUT: method,
+    });
     if (lang === "en-US") {
       const singular = Object.entries(parameterFields)
         .filter(([, fields]) => fields.includes("limit") || fields.includes("maxFiles"))

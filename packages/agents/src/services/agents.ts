@@ -17,9 +17,9 @@ export function createAgentRuntime(resources: AgentResources, store: Pick<AgentS
   const resolve = resolveVisibleDependencies(resources);
   const resolvePolicy = resolveVisibleDependencies(resources, true);
   type Publication = NonNullable<Awaited<ReturnType<AgentStore["visible"]>>>;
-  async function authorizedCandidates(scope: ResourceScope, candidates: Publication[], localKnowledgePolicy = false) {
+  async function authorizedCandidates(scope: ResourceScope, candidates: Publication[], localKnowledgePolicy = false, invokedExtension?: string) {
     const resolved = (await Promise.all(candidates.map(async entry => {
-      const dependencies = await (localKnowledgePolicy ? resolvePolicy : resolve)(scope, entry.version.definition);
+      const dependencies = await (localKnowledgePolicy ? resolvePolicy : resolve)(scope, entry.version.definition, invokedExtension);
       return dependencies ? { ...entry, ...dependencies } : null;
     }))).filter(row => row !== null);
     if (!resolved.length) return [];
@@ -41,7 +41,8 @@ export function createAgentRuntime(resources: AgentResources, store: Pick<AgentS
   }
   const permits = async (scope: ResourceScope, kind: DependencyKind, agentVersionId: string, versionId: string) => {
     const entry = await store.visible(scope, agentVersionId);
-    return !!entry?.version.definition[kind]?.includes(versionId) && (await authorizedCandidates(scope, [entry], kind === "knowledge")).length > 0;
+    return !!entry?.version.definition[kind]?.includes(versionId) &&
+      (await authorizedCandidates(scope, [entry], kind === "knowledge", kind === "extensionResources" ? versionId : undefined)).length > 0;
   };
   async function roster(scope: ResourceScope) {
     const rows = await authorizedCandidates(scope, await store.publishedTo(scope));

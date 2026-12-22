@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
-import { compareRestart, intent, navigationChanges, restartTicket } from "../management";
+import { addedStoragePermissions, compareRestart, expandedOperations, intent, navigationChanges, restartTicket } from "../management";
 import { extensionText, type Installation, type Summary } from "../../contracts";
-import { pack, unpack } from "@mothership/console-sdk";
+import { pack, unpack, z } from "@mothership/console-sdk";
 
 test("同名词条按扩展版本隔离，当前语言缺译时回退中文和声明", () => {
   const a = { "en-US": { title: "A" }, "zh-CN": { title: "甲" } };
@@ -46,6 +46,7 @@ test("check startup identity and actual activation, including failed loads, roll
   expect(inspect([])).toEqual(["demo"]);
   expect(inspect([{ ...row, desired: "a" }])).toEqual(["demo"]);
   expect(inspect([{ ...row, running: null, failure: { code: "EXTENSION_ACTIVATION_FAILED" } }])).toEqual(["demo"]);
+  expect(intent({ ...row, failure: { code: "EXTENSION_ACTIVATION_FAILED" }, generation: null, running: null })).toBe("未生效");
   expect(intent({ ...row, desired: null })).toBe("待停用");
   expect(intent({ ...row, running: null })).toBe("待启用");
   const reselected = { ...row, generation: null, running: "b" };
@@ -53,6 +54,16 @@ test("check startup identity and actual activation, including failed loads, roll
   expect(inspect([reselected])).toEqual(["demo"]);
   expect(intent({ ...row, runtimeCleanup: { retries: 0 } })).toBe("正在清理运行资源");
   expect(intent({ ...row, uninstalled: true })).toBe("已卸载");
+});
+test("仅服务绑定变化也要核对重启修订、实际路由和失败项", () => {
+  const requested = { ...data, items: [], serviceChanges: true, serviceRevision: 4 };
+  const ticket = restartTicket(requested);
+  const next = { ...requested, restart: { ...data.restart, bootId: "new" }, serviceChanges: false };
+  expect(compareRestart(ticket, requested)).toBeUndefined();
+  expect(compareRestart(ticket, next)).toEqual([]);
+  expect(compareRestart(ticket, { ...next, serviceRevision: 5 })).toBe("bindings");
+  expect(compareRestart(ticket, { ...next, serviceChanges: true })).toBe("bindings");
+  expect(compareRestart(ticket, { ...next, serviceFailures: ["reports/search"] })).toEqual(["reports/search"]);
 });
 test("show explicit group moves, removed entries, fallback and top-level placement", () => {
   const manifest = (group?: string | null) =>
@@ -66,6 +77,51 @@ test("show explicit group moves, removed entries, fallback and top-level placeme
   expect(navigationChanges(manifest(), manifest(null))).toEqual(["移动　控制台扩展 / 成本 → 成本"]);
   expect(navigationChanges(undefined, manifest("organization"))).toEqual(["新增　组织与访问 / 成本"]);
   expect(navigationChanges(manifest("resources"), undefined)).toEqual(["移除　资源管理 / 成本"]);
+});
+
+test("同一文件空间升级提示新增写入和删除权限，不误报顺序变化、收窄或只读入口", () => {
+  const manifest = (permissions: ("read" | "write" | "delete")[]) => unpack(pack({
+    key: "docs", name: "文档", host: "^2", version: "1.0.0", features: { wiki: { name: "文档", requires: ["storage.docs", "scheduler"] } },
+    capabilities: { storage: { docs: { purpose: "文档", permissions } }, scheduler: { purpose: "更新文档" } },
+    contributes: {
+      operations: [{ key: "list", method: "GET", storage: "docs", feature: "wiki", output: z.strictObject({}) }],
+      schedules: [{ key: "index", title: "更新", cron: "0 2 * * *", storage: "docs", feature: "wiki" }],
+    },
+  }, "export function activate(){}")).manifest;
+  const old = manifest(["read"]), next = manifest(["read", "write", "delete"]);
+  expect(addedStoragePermissions(old, next)).toEqual([{ space: "docs", added: ["write", "delete"], entries: ["schedules.index"] }]);
+  expect(addedStoragePermissions(next, manifest(["delete", "read", "write"]))).toEqual([]);
+  expect(addedStoragePermissions(next, old)).toEqual([]);
+});
+
+test("声明不变时按操作比较 GET 转写入、换空间和流式转普通操作，不把同名任务算作扩权", () => {
+  const output = z.strictObject({});
+  const space = { purpose: "文档", permissions: ["read", "write", "delete"] as ("read" | "write" | "delete")[] };
+  const manifest = (after: boolean) => unpack(pack({
+    key: "reports", name: "报告", host: "^2", version: "1.0.0",
+    features: { daily: { name: "日报", requires: ["storage.docs", "storage.logs", "models.chat", "services.search", "scheduler"] } },
+    capabilities: { storage: { docs: space, logs: space }, scheduler: { purpose: "日报" },
+      models: { chat: { name: "问答", purpose: "回答问题", type: "chat", stream: false } } },
+    services: { consumes: { search: { contract: "docs.search", version: "^1", methods: { find: { output } } } } },
+    contributes: {
+      operations: [
+        { key: "report", method: after ? "POST" : "GET", feature: "daily", storage: "docs", output },
+        { key: "query", method: "POST", ...(!after && { stream: true as const }), feature: "daily", storage: after ? "logs" : "docs", output },
+        { key: "read", method: "GET", storage: "docs", feature: "daily", output },
+      ],
+      schedules: [{ key: "report", cron: "0 6 * * *", feature: "daily", storage: "docs", title: "日报" }],
+    },
+  }, "export function activate(){}")).manifest;
+  const old = manifest(false), next = manifest(true);
+  expect(addedStoragePermissions(old, next)).toEqual([
+    { space: "docs", added: ["write", "delete"], entries: ["operations.report"] },
+    { space: "logs", added: ["read", "write", "delete"], entries: ["operations.query"] },
+  ]);
+  expect(expandedOperations(old, next)).toEqual([
+    { entry: "operations.report", added: ["models.chat"] }, { entry: "operations.query", added: ["services.search"] },
+  ]);
+  expect(expandedOperations(next, old)).toEqual([]);
+  expect(addedStoragePermissions(next, old).flatMap(row => row.entries)).toEqual(["operations.query"]);
 });
 
 test("安装预览区分工作区和三个挂载点的同名入口", () => {

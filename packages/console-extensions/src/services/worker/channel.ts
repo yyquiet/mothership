@@ -53,7 +53,7 @@ export class Channel {
     let sent = false, lastSeq = 0, logs = 0;
     let terminal: ExtensionError | undefined;
     const log = (level: "info" | "warn" | "error", event: string) => {
-      const trace = call.kind === "operation" ? call.requestId : call.kind === "schedule" ? call.task.runId : id;
+      const trace = "requestId" in call ? call.requestId : call.kind === "schedule" ? call.task.runId : id;
       console[level](JSON.stringify({ extension: this.label, kind: call.kind, key: call.key, requestId: trace,
         durationMs: Math.round(performance.now() - started), event }));
     };
@@ -83,8 +83,8 @@ export class Channel {
       if (!sent) return finish(reason);
       terminal = reason;
       release();
-      // HTTP 立即结束，但保留调用槽直到收到处理器终态。任务还需占住调度槽，避免重入。
-      if (call.kind !== "schedule") {
+      // HTTP 立即结束；任务及其下游服务需要等处理器终态或进程退出，避免调度重入。
+      if (call.kind !== "schedule" && !(call.kind === "service" && call.actor.kind === "service")) {
         waiting?.reject(reason);
         waiting = undefined;
       }
@@ -154,7 +154,7 @@ export class Channel {
       else {
         sent = true;
         const models = capabilities?.access.models;
-        this.send({ type: "run", id, call, storage: !!capabilities?.access.storage,
+        this.send({ type: "run", id, call, services: capabilities?.access.rpc?.methods, storage: !!capabilities?.access.storage,
           models: !models ? false : models.stream ? "stream" : "chat" });
       }
       return step.promise;

@@ -1,5 +1,7 @@
-import { currentLanguage, translate, useT } from "@mothership/ui/i18n";
-import { Alert, Button, Card, Space, Tag, Typography } from "antd";
+import { currentLanguage, failureMessage, translate, useT } from "@mothership/ui/i18n";
+import { Alert, Button, Card, Space, Tabs, Tag, Typography } from "antd";
+import { Audit } from "./audit";
+import { Features, FeatureChanges, type Repairs } from "./features";
 import { FailureText, WorkDrawer, type BrowserApi } from "@mothership/ui";
 import { Settings } from "./settings";
 import { declaresModels, extensionText, runtimeCleanupErrors, slotDefinitions, type Candidate, type Installation } from "../contracts";
@@ -7,6 +9,20 @@ import { destinations, manifestOf, navigationChanges, slotTitle } from "./manage
 
 /** A reviewed upload includes the same revisions that the server inspected. */
 export type Change = { current?: Installation; candidate?: Candidate; file?: File; undo?: boolean };
+
+/** 上一次启动的诊断不会因保存新选择消失；同时说明当前选择，避免重复操作。 */
+export function ActivationDiagnostic({ item, detailed = false }: { item: Installation; detailed?: boolean }) {
+  const t = useT();
+  if (!item.failure) return null;
+  const { code, params } = item.failure;
+  const failure = { code, details: { params } };
+  return <>
+    {item.pendingProvider && t("extensions.lastBindingAttempt")}
+    {detailed ? <FailureText failure={failure} /> : failureMessage(failure)}
+    {item.pendingProvider ? <><br />{t("extensions.applyProvider", { provider: item.pendingProvider })}</>
+      : params?.reason === "AMBIGUOUS" && <><br />{t("extensions.chooseProvider")}</>}
+  </>;
+}
 
 /** Counts never imply a zero impact when the caller cannot inspect dependencies. */
 export function Impact({ item }: { item: Installation }) {
@@ -55,6 +71,9 @@ export function ExtensionDetails({
   onClose,
   models,
   openSchedules,
+  repair,
+  initialTab,
+  refresh,
   choose,
   disabled,
 }: {
@@ -62,6 +81,9 @@ export function ExtensionDetails({
   item: Installation;
   models?: React.ReactNode;
   openSchedules?: (installation: string) => void;
+  repair?: Repairs;
+  initialTab: string;
+  refresh(): void;
   onClose(): void;
   choose: (c: Change) => void;
   disabled: boolean;
@@ -70,7 +92,9 @@ export function ExtensionDetails({
   const manifest = manifestOf(item);
   const cleanup = item.runtimeCleanup;
   return (
-    <WorkDrawer open title={t("extensions.extensionDetails") + item.key} size={580} onClose={onClose} footer={null}>
+    <WorkDrawer open title={t("extensions.extensionDetails") + item.key} size={680} onClose={onClose} footer={null}>
+      <Tabs defaultActiveKey={initialTab} items={[
+        { key: "basic", label: t("extensions.basicTab"), children:
       <Space orientation="vertical" size={16} className="ms-full-width">
         {item.uninstalled && (
           <Alert
@@ -81,7 +105,7 @@ export function ExtensionDetails({
           />
         )}
         {item.failure && <Alert type="error" showIcon title={t("extensions.loadDiagnostics")}
-          description={<FailureText failure={{ code: item.failure.code, details: item.failure.params ? { params: item.failure.params } : undefined }} />} />}
+          description={<ActivationDiagnostic item={item} detailed />} />}
         {cleanup && <Alert showIcon type={cleanup.failure ? "error" : "info"}
           title={cleanup.failure ? t("extensions.runtimeCleanupFailed") : t("extensions.runtimeCleaning")}
           description={cleanup.failure && <>
@@ -96,8 +120,6 @@ export function ExtensionDetails({
         <strong>{t("extensions.linkedResourcesAndImpact")}</strong>
         <Impact item={item} />
         {declaresModels(manifest) && models}
-        {item.canConfigure && item.generation && manifest && Object.values(manifest.config).some(f => f.scope === "platform") &&
-          <Settings key={item.generation} api={api} target={{ id: item.id, generation: item.generation, locales: manifest.locales }} scopes={["platform"]} />}
         {manifest?.schedules && <div>
           <strong>{t("extensions.scheduledTasks")} {manifest.schedules.length}</strong>
           {openSchedules && <Button type="link" onClick={() => openSchedules(item.id)}>{t("extensions.openScheduler")}</Button>}
@@ -108,7 +130,15 @@ export function ExtensionDetails({
           <span key={key}>{location}</span>
         ))}
         {!destinations(manifest).size && <Typography.Text type="secondary">{t("extensions.noStandalonePagesOrTabs")}</Typography.Text>}
-        <strong>{t("common.versionHistory2")}</strong>
+      </Space> },
+        { key: "features", label: t("extensions.featureTab"), children:
+          <Features api={api} item={item} repair={repair} refresh={refresh} disabled={disabled} scheduling={!!openSchedules}/> },
+        ...(item.canConfigure && item.generation && manifest && Object.values(manifest.config).some(f => f.scope === "platform") ? [{
+          key: "config", label: t("extensions.configTab"), children:
+            <Settings key={item.generation} api={api} target={{ id: item.id, generation: item.generation, locales: manifest.locales }} scopes={["platform"]} />,
+        }] : []),
+        { key: "history", label: t("common.versionHistory2"), children:
+      <Space orientation="vertical" size={16} className="ms-full-width">
         {item.history.map((h) => (
           <Card size="small" key={h.digest}>
             <Space wrap>
@@ -130,7 +160,9 @@ export function ExtensionDetails({
             )}
           </Card>
         ))}
-      </Space>
+      </Space> },
+        { key: "audit", label: t("extensions.auditTab"), children: <Audit api={api} item={item}/> },
+      ]}/>
     </WorkDrawer>
   );
 }
@@ -225,6 +257,7 @@ export function Review({ current, candidate }: Change) {
         <Alert type="warning" showIcon title={t("extensions.reinstallingReusesExistingFilesAndSettings")}
           description={t("extensions.differentAuthorsCanUseTheSame")} />
       )}
+      {current && manifest && <FeatureChanges previous={previous} next={manifest}/>}
       {previous && (
         <Card size="small" title={t("extensions.activeNow")}>
           {details(previous)}

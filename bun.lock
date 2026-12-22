@@ -124,6 +124,7 @@
       "name": "@mothership/dsh-integration",
       "dependencies": {
         "@mothership/agents": "workspace:*",
+        "@mothership/api": "workspace:*",
         "@mothership/identity": "workspace:*",
         "@mothership/mcp": "workspace:*",
         "@mothership/models": "workspace:*",
@@ -136,7 +137,6 @@
         "tar-stream": "3.3.0",
       },
       "devDependencies": {
-        "@mothership/api": "workspace:*",
         "semver": "7.8.6",
         "yaml": "2.9.1",
       },
@@ -145,6 +145,7 @@
       "name": "@mothership/extension-resources",
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.32.2",
+        "@mothership/api": "workspace:*",
         "@mothership/authorization": "workspace:*",
         "@mothership/publications": "workspace:*",
         "@mothership/ui": "workspace:*",

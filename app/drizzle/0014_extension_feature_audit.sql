@@ -1,0 +1,1 @@
+ALTER TABLE "console_extension_event" ADD COLUMN "details" jsonb;

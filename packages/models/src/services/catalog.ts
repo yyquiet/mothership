@@ -143,6 +143,12 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
           ...(grants ? { grantRevision: row.grantRevision + 1 } : {}), ...(input.enabled === false ? { enabled: false } : {}),
           ...(changed ? { revision: row.revision + 1, testedRevision: null, testResult: null,
             ...(hasTestSummary(row) ? { lastError: null } : {}) } : {}) }, grants);
+        if (grants) {
+          for (const installation of requested) if (!row.extensionIds?.includes(installation))
+            await tx.extensionEvent?.(installation, actor.userId, { action: "grant", modelId: id });
+          for (const installation of row.extensionIds ?? []) if (!requested.includes(installation))
+            await tx.extensionEvent?.(installation, actor.userId, { action: "revoke", modelId: id });
+        }
         await tx.audit(actor.userId, "model.update", [id], { enabled: updated.enabled, revision: updated.revision, ...grants });
         return updated;
       });
@@ -200,11 +206,17 @@ export function createGatewayCatalog(repository: ReturnType<typeof createGateway
     async remove(actor: Actor, id: string) {
       const row = await repository.locked(["model:" + id], async tx => {
         await tx.authorize(actor.userId, ["model.delete"]);
-        const current = await tx.model(id);
+        // 与授权修改、扩展卸载保持相同锁序。等待安装锁时卸载可能已提交，不能重复记录撤权。
+        const snapshot = await tx.model(id);
+        const installationIds = snapshot?.extensionIds;
+        if (installationIds?.length) await tx.extensions(extensions, installationIds);
+        const current = installationIds?.length ? await tx.model(id, { forUpdate: true }) : snapshot;
         if (!current) throw new GatewayError(404, "MODEL_NOT_FOUND");
         if (current.deletedAt) return current;
         const removed = await tx.updateModel(id, { enabled: false, deletedAt: new Date(), deletionPending: true,
           apiKey: "", activeApiKey: null, lastError: null }, { organizationIds: [], userIds: [] });
+        for (const installation of current.extensionIds ?? [])
+          await tx.extensionEvent?.(installation, actor.userId, { action: "revoke", modelId: id });
         await tx.audit(actor.userId, "model.delete", [id], { name: current.name, alias: current.alias });
         return removed;
       });

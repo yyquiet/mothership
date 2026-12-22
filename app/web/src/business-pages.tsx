@@ -4,7 +4,7 @@ import { AgentsPage } from "@mothership/agents/web";
 import { McpPage } from "@mothership/mcp/web";
 import { SkillsPage } from "@mothership/skills/web";
 import { PluginsPage } from "@mothership/plugins/web";
-import { ExtensionModelSummary, ModelsPage, MyModelUsagePage } from "@mothership/models/web";
+import { ExtensionModelSummary, ExtensionQuotas, ModelsPage, MyModelUsagePage } from "@mothership/models/web";
 import { KnowledgePage } from "@mothership/knowledge/web";
 import { Alert, Button, Empty, Space } from "antd";
 import { EnterpriseDirectories, MembersPage, UserManagementPage, type Organization } from "@mothership/identity/web";
@@ -61,6 +61,8 @@ export const businessPages = {
   "/extension-resources": extensionPage,
   "/scheduler": ({ api, schedulerOwner }) => <SchedulerPage api={api} initialOwner={schedulerOwner} key={schedulerOwner} />,
   "/console-extensions": ({ api, actor, openSchedules }) => <ConsoleExtensionsPage api={api} userId={actor.userId} openSchedules={openSchedules}
+    repair={(kind, id) => kind === "budget" ? <ExtensionQuotas api={api}/> : kind === "models" ? <ModelsPage api={api}/> :
+      openSchedules && <SchedulerPage api={api} initialOwner={id}/>}
     models={id => <ExtensionModelSummary api={api} id={id}/>} />,
   "/extensions": extensionPage,
 } satisfies Record<Exclude<BasePage, "/organizations" | "/" | "/members" | "/workbench">, (props: PlatformProps) => React.ReactNode>;

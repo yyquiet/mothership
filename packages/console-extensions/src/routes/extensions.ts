@@ -3,6 +3,7 @@ import { z } from "zod";
 import { can } from "@mothership/authorization";
 import { maxBytes } from "@mothership/console-sdk";
 import { inspect } from "../services/archive";
+import { events } from "../repositories/events";
 import type { createRuntime } from "../services/runtime";
 import { ExtensionError, type Dependencies, type ExtensionActor } from "../types";
 
@@ -56,7 +57,28 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
       return { hasDirectory: await runtime.hasDirectory() };
     })
     .get("/api/console-extensions", async ({ request }) => {
-      return manage.summary(await actor(request, true));
+      return runtime.summary(await actor(request, true));
+    })
+    .get("/api/console-extensions/:id/events", async ({ request, params, query }) => {
+      const user = await actor(request, true);
+      const filter = z.strictObject({ feature: z.string().max(64).optional(), actor: z.string().max(256).optional(),
+        action: z.string().max(64).optional(), page: z.coerce.number().int().min(1).max(100000).default(1) }).safeParse(query);
+      if (!z.uuid().safeParse(params.id).success || !filter.success)
+        throw new ExtensionError(422, "Invalid audit filter.", "EXTENSION_AUDIT_FILTER_INVALID");
+      const result = await events(deps.db, params.id, filter.data);
+      for (const { details } of result.items) if (details) {
+        if (!can(user, "budget.read")) { delete details.budget; delete details.previous; delete details.paused; }
+        if (!can(user, "model.read")) delete details.modelId;
+      }
+      return result;
+    })
+    .get("/api/console-extensions/service-bindings", async ({ request }) => {
+      await actor(request, true);
+      return runtime.serviceBindings();
+    })
+    .put("/api/console-extensions/service-bindings", async ({ request, body }) => {
+      const user = await actor(request, true);
+      return manage.write(() => runtime.configureBinding(body, user.userId));
     })
     .post("/api/console-extensions/restart", async ({ request, body }) => manage.restart(await actor(request, true), body))
     .post("/api/console-extensions/:id/worker-retries", async ({ request, params, body }) => {
@@ -98,15 +120,15 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
           throw new ExtensionError(422, `需要 ${maxBytes / 1024 / 1024} MiB 以内的 SDK 扩展包`, "EXTENSION_PACKAGE_SIZE_LIMIT", { maxBytes });
         const bytes = new Uint8Array(await file.arrayBuffer());
         const archive = inspect(bytes);
-        const candidate = { manifest: archive.manifest, digest: archive.digest };
-        if (digest === undefined) return { ...candidate, contracts: archive.contracts, ...(await runtime.repo.preview(candidate)) };
+        const candidate = { manifest: archive.manifest, digest: archive.digest, contracts: archive.contracts };
+        if (digest === undefined) return { ...candidate, ...(await runtime.repo.preview(candidate)) };
         if (configRevision !== undefined && !/^\d+$/.test(configRevision)) throw new ExtensionError(422, "无效的配置修订", "EXTENSION_CONFIG_REVISION_INVALID");
         if (!sha.safeParse(digest).success || !revision || !/^\d+$/.test(revision))
           throw new ExtensionError(422, "需要确认摘要和安装修订", "EXTENSION_CONFIRMATION_REQUIRED");
         return manage.write(async () => {
           const old = (await runtime.repo.all()).find((row) => row.key === candidate.manifest.key);
           if (old?.running && old.running !== digest) await manage.checkImpact(user, old.id);
-          return runtime.repo.select(
+          return runtime.select(
             candidate.manifest.key,
             digest,
             Number(revision),
@@ -129,7 +151,7 @@ export function extensionRoutes(deps: Dependencies, runtime: ReturnType<typeof c
           if (!current) throw new ExtensionError(404, "未安装此扩展", "EXTENSION_NOT_INSTALLED");
           return runtime.disable(current, result.data.revision, user.userId, result.data.configRevision);
         }
-        return runtime.repo.select(
+        return runtime.select(
           params.key,
           result.data.digest,
           result.data.revision,

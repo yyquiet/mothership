@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { ExtensionWorker } from "../worker/supervisor";
 import { Capabilities, type Access } from "../worker/capabilities";
+import { loadError } from "../../errors";
 import type { Call } from "../worker/protocol";
 
 // 仅压缩监督时钟，执行与生产相同的 Bun 入口、IPC 和强制退出路径。
@@ -124,8 +125,10 @@ const access = (): Access => ({
 
 test("心跳正常但忽略取消时回收进程，普通请求立即结束，任务等到退出才释放", async () => {
   const instance = new ExtensionWorker({ installationId: crypto.randomUUID(), handlers: ["run"], schedules: ["hang"], resources: [],
+    services: { jobs: ["wait"] },
     source: `export function activate() { return {
       handlers: { run: ({input}) => input.mode === 'hang' ? new Promise(()=>{}) : process.pid },
+      services: { jobs: { wait: () => new Promise(()=>{}) } },
       schedules: { hang: () => new Promise(()=>{}) }
     }; }` }, "hung@1", async () => true, policy);
   try {
@@ -146,6 +149,11 @@ test("心跳正常但忽略取消时回收进程，普通请求立即结束，�
     await expect(instance.channel.request(scheduled, AbortSignal.timeout(40))).rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" });
     await running(instance);
     expect(await pid()).not.toBe(second);
+    const channel = instance.channel;
+    await expect(channel.request({ kind: "service", actor: { kind: "service", installationId: crypto.randomUUID() },
+      requestId: crypto.randomUUID(), key: "jobs", method: "wait", input: {} }, AbortSignal.timeout(40)))
+      .rejects.toMatchObject({ code: "EXTENSION_CALL_CANCELLED" });
+    expect(channel.signal.aborted).toBe(true);
   } finally { await instance.close(); }
 });
 
@@ -190,6 +198,36 @@ test("仅声明普通聊天时 Worker 不暴露流式方法，直接请求也被
     await expect(caps.handle("stream", [{}])).rejects.toMatchObject({ status: 403 });
     expect(await caps.handle("chat", [{}])).toEqual({ content: "普通回答" });
   } finally { await instance.close(); }
+});
+
+test("Worker 捕获可选服务停用错误后正常返回，仍记录宿主拒绝", async () => {
+  const instance = worker(`export function activate(){return {handlers:{async run({services}) {
+    try { return await services.docs.read({}); } catch { return 'degraded'; }
+  }}}}`);
+  const recorded: string[] = [];
+  try {
+    await instance.start();
+    const result = await instance.channel.request(call("read"), signal(), () => ({ ...access(),
+      denied: async code => { recorded.push(code); },
+      rpc: { methods: { docs: ["read"] }, async call() { throw loadError(503, "EXTENSION_SERVICE_UNAVAILABLE"); } },
+    }));
+    expect(result).toBe("degraded");
+    expect(recorded).toEqual(["EXTENSION_SERVICE_UNAVAILABLE"]);
+  } finally { await instance.close(); }
+});
+
+test.serial("嵌套服务拒绝后审计回调异常，仍交付原始宿主错误，日志不带异常正文", async () => {
+  const unavailable = loadError(503, "EXTENSION_SERVICE_UNAVAILABLE");
+  const caps = new Capabilities({ ...access(),
+    async denied() { throw Error("private-database-error"); },
+    rpc: { methods: { docs: ["read"] }, async call() { throw unavailable; } },
+  }, signal());
+  const log = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await expect(caps.handle("service", ["docs", "read", {}, undefined])).rejects.toBe(unavailable);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private-database-error");
+  } finally { log.mockRestore(); caps.close(); }
 });
 
 test("注册流后至首次拉取前撤权，不发起上游计费请求", async () => {

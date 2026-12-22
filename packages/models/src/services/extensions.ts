@@ -1,7 +1,6 @@
 import { EventSourceParserStream } from "eventsource-parser/stream";
 import { settlementResponse } from "../adapters/settlement";
 import type { Actor } from "@mothership/identity";
-import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { ExtensionQuota } from "../../contracts";
 import { GatewayUpstreamError, isUsageOnlyCompletion, managementFailure, type LiteLlmClient } from "../adapters/gateway";
 import { GatewayError, type GatewayManagement } from "../gateway-types";
@@ -17,7 +16,53 @@ type Change = { actor: Actor; installationRevision: number; revision: number; po
 type Chat = { modelId: string; messages: { role: string; content: string }[] };
 
 /** 调用前和交付前均按安装代次、当前生效模型与扩展专属授权判定。 */
-export function createExtensionModels(repository: Repository, client: LiteLlmClient, directory: GatewayManagement["extensions"]) {
+type Issue = "modelMissing" | "modelDisabled" | "budgetPaused" | "budgetEmpty" | "gatewayUnavailable" | "spendUnconfirmed";
+export function createExtensionModels(repository: Repository, client: LiteLlmClient, directory: GatewayManagement["extensions"], configured = true) {
+  // 同一个网关的目录和管理页共享在途查询。仅缓存消费额，不共享授权判断或实际扣费请求。
+  const previews = new Map<string, { revision: number; period: string; spend: Promise<number | undefined> }>();
+  let activePreviews = 0;
+  function previewSpend(id: string, revision: number, period: string) {
+    const cached = previews.get(id);
+    if (cached?.revision === revision && cached.period === period) return cached.spend;
+    // 旧快照不能挤掉新修订；满载时不排队，已在途的相同查询仍可加入。
+    if (activePreviews >= 4 || (cached && (cached.revision > revision || cached.period > period))) return;
+    activePreviews++;
+    const deadline = AbortSignal.timeout(1200);
+    const forget = () => { if (previews.get(id) === entry) previews.delete(id); };
+    // 共享查询独立计时，某个页面的剩余等待时间不能截断其他页面的查询。
+    const spend = Promise.resolve().then(() => client.userSpend(extensionPrefix + id, deadline)).then(value => {
+      if (deadline.aborted) { forget(); return undefined; }
+      setTimeout(forget, 5000).unref();
+      return value;
+    }, error => {
+      forget();
+      if (!deadline.aborted) throw error;
+      return undefined;
+    }).finally(() => { activePreviews--; });
+    const entry = { revision, period, spend };
+    previews.set(id, entry);
+    return spend;
+  }
+  async function issues(id: string, preview?: AbortSignal): Promise<Issue[]> {
+    const { models, budget } = await repository.extensionState(id);
+    const result: Issue[] = [];
+    if (!models.length) result.push("modelMissing");
+    else if (!models.some(m => m.enabled && m.active)) result.push("modelDisabled");
+    if (!configured) result.push("gatewayUnavailable");
+    if (budget?.paused) result.push("budgetPaused");
+    if (!budget || Number(budget.budget) <= 0) result.push("budgetEmpty");
+    else if (preview && !result.length && budget.periodStart.toISOString() === budgetPeriod().start) {
+      // 跨月首调由 allowance 重置基线；这里只读取当月消费，不同步账户或申请 Key。
+      try {
+        preview.throwIfAborted();
+        const spend = await previewSpend(id, budget.revision, budget.periodStart.toISOString());
+        if (spend === undefined || preview.aborted) result.push("spendUnconfirmed");
+        else if (spend + 1e-8 < Number(budget.spendBaseline)) result.push("gatewayUnavailable");
+        else if (spend - Number(budget.spendBaseline) >= Number(budget.budget)) result.push("budgetEmpty");
+      } catch { result.push(preview.aborted ? "spendUnconfirmed" : "gatewayUnavailable"); }
+    }
+    return result;
+  }
   async function authorized(tx: Repository, id: string, generation: string, modelId: string) {
     const [instance] = await tx.extensions(directory, [id]);
     if (!instance?.active || instance.generation !== generation) throw new GatewayError(403, "MODEL_EXTENSION_INACTIVE");
@@ -59,6 +104,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
       spendBaseline: String(baseline), periodStart: new Date(period.start),
       ...(change ? { revision: row.revision + 1 } : {}) }) : row;
     if (change) await tx.audit(change.actor.userId, change.policy ? "extension.budget" : "extension.reset", [id], { budget, paused, baseline });
+    if (change) await tx.extensionEvent?.(id, change.actor.userId, { action: change.policy ? "budget" : "reset", previous: Number(row.budget), budget, paused });
     const used = Math.max(0, spend - baseline);
     return { id, key: instance.key, installationRevision: instance.installationRevision, active: instance.active, installed: true,
       revision: updated.revision, budget, paused, used, remaining: Math.max(0, budget - used), nextResetAt: period.nextResetAt };
@@ -183,6 +229,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
   }
 
   return {
+    issues,
     async list() {
       const items = (await directory?.() ?? []).filter(item => item.installed);
       const rows: ExtensionQuota[] = [];
@@ -195,7 +242,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
     },
     reset: (actor: Actor, id: string, installationRevision: number, revision: number) =>
       quota(id, { actor, installationRevision, revision }),
-    uninstall: (tx: PostgresJsDatabase, id: string, actorId: string) => createGatewayRepository(tx).uninstallExtension(id, actorId),
+    uninstall: repository.uninstallExtension,
     chat(id: string, generation: string, input: Chat, signal: AbortSignal, retain?: (work: Promise<unknown>) => void) {
       const lifecycle = Promise.withResolvers<void>();
       retain?.(lifecycle.promise);
@@ -203,6 +250,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
         try {
           return await runChat(id, generation, input, signal);
         } finally {
+          previews.delete(id);
           lifecycle.resolve();
         }
       })();
@@ -211,6 +259,7 @@ export function createExtensionModels(repository: Repository, client: LiteLlmCli
       return (async function* () {
         const lifecycle = Promise.withResolvers<void>();
         retain?.(lifecycle.promise);
+        void lifecycle.promise.then(() => previews.delete(id));
         yield* runStream(id, generation, input, signal, lifecycle);
       })();
     },

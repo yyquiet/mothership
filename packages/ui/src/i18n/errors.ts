@@ -74,7 +74,10 @@ export function failureMessage(error: PublicFailure): string {
     ? (details as { params?: unknown }).params : undefined);
   if (params?.reason) {
     const variant = key + "_" + params.reason;
-    if (translations.exists(variant)) return translations.t(variant);
+    if (translations.exists(variant)) return translations.t(variant, {
+      contract: params.contract, declared: params.declared, current: params.current, method: params.method,
+      services: params.services?.split(", ").join(translate("common.listSeparator")),
+    });
   }
   if (Object.hasOwn(parameterFields, error.code) && !params) return message;
   const summary = translations.t(key, params ? interpolation(params) : {});
@@ -82,7 +85,7 @@ export function failureMessage(error: PublicFailure): string {
     if (params?.location) return translate("errors.detail", { summary, detail: params.location });
   }
   if (params) {
-    const detail = params.group ?? params.page ?? params.entry ??
+    const detail = params.services ?? params.group ?? params.page ?? params.entry ??
       (params.declared && params.current ? `${params.declared} / ${params.current}` : undefined);
     if (detail) return translate("errors.detail", { summary, detail });
   }

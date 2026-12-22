@@ -47,7 +47,8 @@ class Execution {
     this.pending.clear();
   }
 
-  async run({ call, storage, models }: Extract<Command, { type: "run" }>) {
+  async run(message: Extract<Command, { type: "run" }>) {
+    const { call, storage, models } = message;
     const { id, controller: { signal } } = this;
     const request = this.request.bind(this);
     const files: Invocation["storage"] = storage ? {
@@ -68,11 +69,20 @@ class Execution {
         } finally { if (!signal.aborted) await request("return", stream); }
       } : undefined,
     } : undefined;
-    const capabilities = { signal, storage: files, models: chat,
+    const services: Invocation["services"] = Object.create(null);
+    for (const [alias, methods] of Object.entries(message.services ?? {})) {
+      const proxy = services[alias] = Object.create(null);
+      for (const method of methods) proxy[method] = (input: unknown, options?: { timeoutMs?: number }) =>
+        request("service", alias, method, input, options?.timeoutMs);
+    }
+    const capabilities = { signal, services, storage: files, models: chat,
       secrets: { get: (name: string) => request<string | undefined>("secret", name) } };
     const read: Invocation["config"]["read"] = () => request("config");
     try {
-      if (call.kind === "resource") {
+      if (call.kind === "service") {
+        const value = await api.services![call.key][call.method]({ input: call.input, signal, services, actor: Object.freeze(call.actor) });
+        send({ type: "result", id, value });
+      } else if (call.kind === "resource") {
         const value = await api.resources![call.key]({ definition: call.definition, input: call.input, signal });
         send({ type: "result", id, value });
       } else if (call.kind === "schedule") {
@@ -118,6 +128,13 @@ async function boot(message: Boot) {
       const handlers = api[kind] ?? {};
       if (Object.keys(handlers).length !== message[kind].length ||
         !message[kind].every(key => Object.hasOwn(handlers, key) && typeof handlers[key] === "function")) throw new Error();
+    }
+    const exposed = api.services ?? {};
+    if (Object.keys(exposed).length !== Object.keys(message.services ?? {}).length) throw new Error();
+    for (const [alias, methods] of Object.entries(message.services ?? {})) {
+      const table = exposed[alias];
+      if (!Object.hasOwn(exposed, alias) || Object.keys(table).length !== methods.length ||
+          !methods.every(key => Object.hasOwn(table, key) && typeof table[key] === "function")) throw new Error();
     }
     send({ type: "ready" });
   } catch { send({ type: "invalid" }); }

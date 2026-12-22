@@ -36,7 +36,14 @@ const model = z.strictObject({ name: label, purpose, type: z.literal("chat"), st
 const space = z.strictObject({ purpose, permissions: z.array(z.enum(["read", "write", "delete"])).min(1).max(3).refine(v => new Set(v).size === v.length) });
 const service = z.strictObject({ contract: z.string().regex(/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/).max(128), version,
   methods: z.array(safeField).min(1).max(64).refine(v => new Set(v).size === v.length) });
-const consumer = service.extend({ version: z.string().trim().min(1).max(128).refine(v => !!validRange(v)), optional: z.boolean().optional() });
+const securedService = service.extend({
+  access: z.enum(["platform", "authenticated", "organization", "organizationAdmin"]).optional(),
+  requires: z.array(z.string().regex(/^[a-zA-Z]+\.[a-zA-Z]+$/)).max(32).optional(),
+  background: z.array(safeField).max(64).optional(),
+});
+const consumer = securedService.extend({ version: z.string().trim().min(1).max(128).refine(v => !!validRange(v)), optional: z.boolean().optional() });
+const provider = securedService.extend({ implements: z.literal(true).optional(), feature: key.optional() });
+
 export const definitions = {
   name: label,
   description: purpose.optional(),
@@ -45,10 +52,10 @@ export const definitions = {
   config: z.record(safeField, configField).default({}),
   features: z.record(key, feature).optional(),
   capabilities: z.strictObject({ models: z.record(key, model).optional(), storage: z.record(key, space).optional(), scheduler: z.strictObject({ purpose }).optional() }).optional(),
-  services: z.strictObject({ provides: z.record(key, service).optional(), consumes: z.record(key, consumer).optional() }).optional(),
+  services: z.strictObject({ provides: z.record(key, provider).optional(), consumes: z.record(key, consumer).optional() }).optional(),
 };
 
-/** 功能依赖是包内有向图；跨包提供方选择和循环由宿主服务绑定时检查。 */
+/** 功能只引用本包声明的能力；跨包提供方选择和循环由宿主服务绑定时检查。 */
 export function checkDefinitions(m: z.infer<z.ZodObject<typeof definitions>> & { key: string }) {
   if (m.capabilities?.models && !Object.keys(m.capabilities.models).length)
     throw new ContractError("capabilities.models", "请至少声明一个模型用途，或移除 models");
@@ -56,39 +63,45 @@ export function checkDefinitions(m: z.infer<z.ZodObject<typeof definitions>> & {
     if ((field.type === "number" && (field.min ?? -Infinity) > (field.max ?? Infinity)) ||
       ("default" in field && field.default !== undefined && !accepts(field, field.default))) throw new ContractError("config." + id, "配置范围或默认值无效");
   }
+  checkServices(m.services, m.key);
+  checkFeatures(m);
+}
+
+/** 内置服务由宿主登记命名空间，方法、主体和授权规则与上传包相同。 */
+export function checkServices(services: z.infer<typeof definitions.services>, owner?: string) {
   const provided = new Set<string>();
-  for (const [id, s] of Object.entries(m.services?.provides ?? {})) {
-    if ((!s.contract.startsWith(m.key + ".") && !s.contract.startsWith("mothership.")) || provided.has(s.contract))
-      throw new ContractError("services.provides." + id, "契约命名空间无效或重复");
-    provided.add(s.contract);
+  for (const [id, s] of Object.entries(services?.provides ?? {})) {
+    const family = `${s.contract}@${s.version.split(".")[0]}`;
+    if ((owner && !s.contract.startsWith(owner + ".") && !s.implements) || provided.has(family) || Object.hasOwn(services?.consumes ?? {}, id))
+      throw new ContractError("services.provides." + id, "Invalid namespace, alias or duplicate service major version");
+    if (s.background?.some(method => !s.methods.includes(method)) ||
+      (s.background?.length && (s.requires?.length || s.access === "organization" || s.access === "organizationAdmin")))
+      throw new ContractError("services.provides." + id, "Background calls cannot assume user or organization permissions");
+    provided.add(family);
   }
-  for (const [id, s] of Object.entries(m.services?.consumes ?? {})) {
-    if (!s.optional && Object.values(m.services?.provides ?? {}).some(p => p.contract === s.contract && satisfies(p.version, s.version)))
+  for (const [id, s] of Object.entries(services?.consumes ?? {})) {
+    if (s.background?.some(method => !s.methods.includes(method)) ||
+      (s.background?.length && (s.requires?.length || s.access === "organization" || s.access === "organizationAdmin")))
+      throw new ContractError("services.consumes." + id, "Background calls cannot assume user or organization permissions");
+    if (!s.optional && Object.values(services?.provides ?? {}).some(p => p.contract === s.contract && satisfies(p.version, s.version)))
       throw new ContractError("services.consumes." + id, "服务不能强依赖自身");
   }
+}
+
+function checkFeatures(m: z.infer<z.ZodObject<typeof definitions>>) {
   const deps = new Set<string>();
   for (const kind of ["models", "storage"] as const) for (const k of Object.keys(m.capabilities?.[kind] ?? {})) deps.add(kind + "." + k);
   if (m.capabilities?.scheduler) deps.add("scheduler");
   for (const k of Object.keys(m.services?.consumes ?? {})) deps.add("services." + k);
-  const seen = new Set<string>(), stack = new Set<string>();
-  const visit = (id: string) => {
-    if (seen.has(id)) return;
-    if (stack.has(id)) throw new ContractError("features." + id, "功能循环依赖");
-    stack.add(id);
-    const f = m.features![id]!;
+  const features = Object.entries(m.features ?? {});
+  if (features.length > 128) throw new ContractError("features", "功能过多");
+  for (const [id, f] of features) {
     const unique = new Set<string>();
     for (const kind of ["requires", "optional"] as const) for (const dep of f[kind] ?? []) {
       const path = `features.${id}.${kind}`;
       if (unique.has(dep)) throw new ContractError(path, "依赖重复");
       unique.add(dep);
-      if (deps.has(dep)) continue;
-      if (!dep.startsWith("features.") || !Object.hasOwn(m.features!, dep.slice(9))) throw new ContractError(path, "未知依赖");
-      visit(dep.slice(9));
+      if (!deps.has(dep)) throw new ContractError(path, "Unknown capability; reference a declared capability directly");
     }
-    stack.delete(id);
-    seen.add(id);
-  };
-  const names = Object.keys(m.features ?? {});
-  if (names.length > 128) throw new ContractError("features", "功能过多");
-  names.forEach(visit);
+  }
 }

@@ -13,12 +13,26 @@ export type FailureParams = Partial<Record<Field, number>> & {
   reason?: string;
   location?: string;
   group?: string;
+  services?: string;
+  contract?: string;
+  method?: string;
   page?: string;
   entry?: "server.mjs" | "web.mjs";
   declared?: string;
   current?: string;
 };
-const extensionSlug = /^[a-z][a-z0-9-]{0,63}$/;
+const slug = "[a-z][a-z0-9-]{0,63}";
+const extensionSlug = new RegExp(`^${slug}$`);
+const serviceList = new RegExp(`^${slug}(?:, ${slug})*$`);
+const serviceCycle = new RegExp(`^${slug}(?: → ${slug})*$`);
+/** 服务诊断的字段约束与 OpenAPI 共用。具体错误码仍单独限制字段组合和服务键分隔符。 */
+export const serviceParams = {
+  contract: { maxLength: 128, pattern: /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/ },
+  services: { maxLength: 4096, pattern: new RegExp(`${serviceList.source}|${serviceCycle.source}`) },
+  method: { maxLength: 64, pattern: /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/ },
+  declared: { maxLength: 128, pattern: /^[a-zA-Z0-9.~^<>=*| +\-]+$/ },
+  current: { maxLength: 64, pattern: /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/ },
+};
 const extensionVersion = /^[\d.v~^<>=*| xX-]{1,128}$/;
 const hostVersion = /^\d+\.\d+\.\d+$/;
 const extensionGroupCodes = new Set([
@@ -58,6 +72,7 @@ export const parameterFields: Readonly<Record<string, readonly Field[]>> = {
 
 /** A subtype refines a published reason without changing recovery decisions. */
 export const parameterReasons: Readonly<Record<string, readonly string[]>> = {
+  EXTENSION_SERVICE_REQUIRED: ["AMBIGUOUS", "MISSING", "REMOVED", "VERSION", "METHOD", "INPUT", "OUTPUT", "PERMISSION", "PROVIDER"],
   DSH_STATE: ["LAUNCHER_OUTDATED"],
   NO_ELIGIBLE_NODE: ["POOL", "NODE", "NODE_COMPUTE", "NODE_STORAGE", "NODE_SLOTS", "NODE_RESOURCES"],
   INVALID_CUSTOM_TAG: ["COUNT", "LENGTH", "EMPTY", "RESERVED", "CONTROL"],
@@ -83,6 +98,31 @@ export function projectErrorParams(code: string, input: unknown): FailureParams 
     if (location === "capabilities.models") return { location };
     const section = /^(manifest\.json|contracts\.json|extension\.zip|web\.mjs|server\.mjs|services|operations|features|capabilities|config|entry|resources|schedules|pages|slots|host)(?:\.|$)/.exec(location);
     return section ? { location: section[1]! } : undefined;
+  }
+  if (code === "EXTENSION_SERVICE_REQUIRED" && Object.hasOwn(source, "reason")) {
+    const { reason, contract, declared, services, current, method } = source;
+    if (typeof reason !== "string" || !parameterReasons[code]!.includes(reason) ||
+      !Object.hasOwn(source, "contract") || typeof contract !== "string" || contract.length > serviceParams.contract.maxLength || !serviceParams.contract.pattern.test(contract) ||
+      !Object.hasOwn(source, "declared") || typeof declared !== "string" || declared.length > serviceParams.declared.maxLength) return;
+    // 只规范公开诊断，不改动已签名的清单和实际参与版本匹配的范围。
+    const range = declared.trim().replace(/\s+/g, " ");
+    if (!serviceParams.declared.pattern.test(range)) return;
+    const params = { reason, contract, declared: range };
+    if (reason === "MISSING" || reason === "REMOVED") return params;
+    if (!Object.hasOwn(source, "services") || typeof services !== "string" || services.length > serviceParams.services.maxLength ||
+      !serviceList.test(services)) return;
+    if (reason === "AMBIGUOUS" || reason === "PROVIDER") return { ...params, services };
+    if (!Object.hasOwn(source, "current") || typeof current !== "string" || current.length > serviceParams.current.maxLength ||
+      !serviceParams.current.pattern.test(current)) return;
+    if (reason === "VERSION" || reason === "PERMISSION") return { ...params, services, current };
+    if (!Object.hasOwn(source, "method") || typeof method !== "string" || !serviceParams.method.pattern.test(method)) return;
+    return { ...params, services, current, method };
+  }
+  if (code === "EXTENSION_SERVICE_CYCLE" || code === "EXTENSION_SERVICE_REQUIRED") {
+    const services = Object.hasOwn(source, "services") ? source.services : undefined;
+    if (typeof services !== "string" || services.length > serviceParams.services.maxLength) return;
+    const pattern = code === "EXTENSION_SERVICE_CYCLE" ? serviceCycle : serviceList;
+    return pattern.test(services) ? { services } : undefined;
   }
   if (extensionGroupCodes.has(code)) {
     const group = Object.hasOwn(source, "group") ? source.group : undefined;

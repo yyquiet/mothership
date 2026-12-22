@@ -158,7 +158,7 @@ export function SchedulerPage({ api, initialOwner }: { api: BrowserApi; initialO
           ? <><FailureText failure={{ code: row.reasonCode }}/>
             <div><Typography.Text type="secondary" copyable={{ text: row.id }}>{t("scheduler.runId")} <bdi>{row.id}</bdi></Typography.Text></div></>
           : "—" },
-      ]}/> : <Table<Task> rowKey="id" loading={overview.isPending} dataSource={visible} scroll={{ x: 1030 }}
+      ]}/> : <Table<Task> rowKey="id" loading={overview.isPending} dataSource={visible} scroll={{ x: 1040 }}
       pagination={{ current: page, pageSize: 20, showSizeChanger: false, onChange: setPage }}
       locale={{ emptyText: <Empty description={tasks.length ? t("scheduler.noMatchingTasks") : t("scheduler.noScheduledTasksYetEnableAn")}/> }}
       columns={[
@@ -166,7 +166,7 @@ export function SchedulerPage({ api, initialOwner }: { api: BrowserApi; initialO
         { title: t("scheduler.schedule"), width: 140, render: (_, row) => <>{row.cron}<br/><Typography.Text type="secondary">{t("scheduler.timeoutDuration", { count: row.timeoutSeconds })}</Typography.Text></> },
         { title: t("scheduler.lastRun"), width: 125, render: (_, row) => <>{state(row.active?.status ?? row.last?.status)}<br/><TableDateTime value={row.last?.scheduledAt}/></> },
         { title: t("scheduler.nextRun"), width: 125, render: (_, row) => <TableDateTime value={row.next}/> },
-        { title: t("scheduler.automaticScheduling"), width: 100, render: (_, row) => <Switch aria-label={t("common.fieldLabel", { group: row.title, field: t("scheduler.automaticScheduling") })} checked={row.enabled} disabled={!manage || change.isPending} onChange={() => confirm(row, "toggle")}/> },
+        { title: t("scheduler.automaticScheduling"), width: 165, render: (_, row) => <Switch aria-label={t("common.fieldLabel", { group: row.title, field: t("scheduler.automaticScheduling") })} checked={row.enabled} disabled={!manage || change.isPending} onChange={() => confirm(row, "toggle")}/> },
         { title: t("common.actions"), fixed: "right", width: 155, render: (_, row) => <Space size={8} wrap>
           {run && <Button type="link" danger={!!row.active} disabled={change.isPending || row.active?.status === "cancelling"}
             onClick={() => confirm(row, row.active ? "stop" : "run")}>{row.active ? t("common.stop") : t("scheduler.run")}</Button>}

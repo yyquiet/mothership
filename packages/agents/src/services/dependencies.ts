@@ -21,7 +21,10 @@ type DependencySource = {
 };
 
 /** Reads of Agent dependencies delegated by the application. */
-export type AgentResources = { skills: DependencySource; mcp: DependencySource; extensionResources?: DependencySource; knowledge?: DependencySource & {
+export type AgentResources = { skills: DependencySource; mcp: DependencySource; extensionResources?: DependencySource & {
+  /** 仅目标版本的执行鉴权使用；依赖失联的登记只用于拒绝审计。 */
+  visible(scope: ResourceScope, versionId: string, mode: "invocation"): Promise<DependencyPublication | null>;
+}; knowledge?: DependencySource & {
   /** Current platform policy only; final delivery must not introduce another upstream wait. */
   policyVisible?: DependencySource["visible"];
   /** Administrative scope reads remain independent of live content availability. */
@@ -206,10 +209,16 @@ export function createAgentDependencyRules(resources: AgentResources) {
 export function resolveVisibleDependencies(resources: AgentResources, localKnowledgePolicy = false) {
   const sources = { ...resources, knowledge: resources.knowledge ?? unavailableSource,
     extensionResources: resources.extensionResources ?? unavailableSource };
-  return async (scope: ResourceScope, definition: AgentDefinition) => {
+  return async (scope: ResourceScope, definition: AgentDefinition, invokedExtension?: string) => {
     const refs = await Promise.all(kinds.map(kind =>
-      Promise.all((definition[kind] ?? []).map(id => kind === "knowledge" && localKnowledgePolicy && resources.knowledge?.policyVisible
-        ? resources.knowledge.policyVisible(scope, id) : sources[kind].visible(scope, id)))));
+      Promise.all((definition[kind] ?? []).map(id => {
+        if (kind === "knowledge" && localKnowledgePolicy && resources.knowledge?.policyVisible)
+          return resources.knowledge.policyVisible(scope, id);
+        // 仅对本次调用的固定版本分开判断发布权限与服务健康，其他依赖仍须全部可用。
+        if (kind === "extensionResources" && id === invokedExtension && resources.extensionResources)
+          return resources.extensionResources.visible(scope, id, "invocation");
+        return sources[kind].visible(scope, id);
+      }))));
     if (refs.some((rows, kindIndex) => rows.some((row, index) => row?.version.id !== definition[kinds[kindIndex]!]![index]))) return null;
     const [skillRefs, mcpRefs, knowledgeRefs, extensionRefs] = refs;
     const skills = skillRefs.filter((item) => item !== null);
