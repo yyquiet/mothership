@@ -6,6 +6,10 @@ param(
   [string]$Code
 )
 $ErrorActionPreference = "Stop"
+# The installed CLI handles native exit codes and prints one localized diagnostic.
+$PSNativeCommandUseErrorActionPreference = $false
+# Windows PowerShell 5.1 redraws a verbose transfer panel for each download chunk.
+$ProgressPreference = "SilentlyContinue"
 Set-StrictMode -Version Latest
 $language = @($env:LC_ALL, $env:LC_MESSAGES, $env:LANG, (Get-UICulture).Name) | Where-Object { $_ } | Select-Object -First 1
 function Message([string]$Zh, [string]$En) {
@@ -140,7 +144,7 @@ try {
   if ($LASTEXITCODE -ne 0) {
     # An interactive ScriptBlock must never exit the user's PowerShell process.
     if ($PSCommandPath) { exit 1 }
-    $failure = Message "本机工作台操作未完成。" "Local workspace operation did not complete."; throw $failure
+    return
   }
 } finally {
   $env:LC_MESSAGES = $previousMessages

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { fork } from "node:child_process";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -14,6 +15,7 @@ const identity = { instanceId: randomUUID(), workbenchId: randomUUID(), platform
   projectDirectory: launcher };
 const entry = fileURLToPath(new URL("./native-fixture.mjs", import.meta.url));
 const credentialFile = join(path, "run", "runtime.json");
+const startup = async (name = "startup.json") => JSON.parse(await readFile(join(path, "run", name), "utf8"));
 const events = [];
 const runtime = await createSupervisorRuntime({ path, identity, entry, credentialFile, signal: new AbortController().signal,
   changed() { events.push({ state: runtime.state(), target: runtime.target() }); },
@@ -31,6 +33,7 @@ try {
   assert.equal(runtime.target(), undefined);
   await start;
   assert.equal(runtime.state(), "ready");
+  assert.equal((await startup()).readyMs, 60_000);
   await checkNativeReport();
   const initial = runtime.target();
   assert.match(initial.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -57,6 +60,7 @@ try {
     await runtime.idle();
     const diagnostic = (await runtime.command("diagnostic")).body.runtimeUpdate;
     assert.equal(diagnostic.operation.phase, "rolledBack");
+    assert.equal((await startup("startup-failure.json")).attempts[0].result, "EXTENSIONS_FAILED");
     assert.deepEqual(runtime.diagnostic(), { phase: "rolledBack", errorCode: "START_FAILED" });
     assert.equal(diagnostic.runningSha256, current);
     assert.notEqual(runtime.target().cookie, before.cookie);
@@ -72,6 +76,7 @@ try {
   const ready = new Promise(resolve => child.on("message", msg => { if (msg.state === "ready") resolve(msg); }));
   child.send({ type: "start", path, projectDirectory: launcher, entry, credentialFile, identity });
   assert.deepEqual(await ready, { state: "ready" });
+  assert.equal((await startup()).readyMs, 35_000);
 } finally {
   const exit = once(child, "exit");
   child.send({ type: "stop" });

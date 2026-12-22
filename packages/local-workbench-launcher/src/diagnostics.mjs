@@ -50,15 +50,26 @@ export function runtimeDiagnostic({ operation, lastError }, state) {
   return { phase: operation.phase, errorCode: runtimeErrors.has(operation.errorCode) ? operation.errorCode : undefined };
 }
 
+const startupReasons = new Set(["NATIVE_READY_TIMEOUT", "NATIVE_PROCESS_EXITED", "EXTENSIONS_FAILED",
+  "RESOURCE_SYNC_FAILED", "PREPARE_FAILED"]);
+
+export function startupReason(value) {
+  return startupReasons.has(value) ? value : undefined;
+}
+
 export function statusText(status, lang) {
   if (status.revoked) return describe(status.deviceError ?? { key: "REVOKED" }, lang);
   if (status.stopping) return text("STOPPING", lang);
+  const update = status.runtime;
+  if (status.connected && status.dshState === "failed" && (!update || update.errorCode === "START_FAILED")) {
+    const reason = text(startupReason(status.startupFailure) ?? "DSH_FAILED", lang);
+    return reason + "\n" + text(update ? "CHECK_AND_START" : "RESTART_DSH", lang);
+  }
   const ready = status.connected && status.dshState === "ready";
   const lines = [text(status.dshState === "failed" ? "DSH_FAILED" : ready ? "READY" : "CONNECTING", lang)];
   if (!status.connected && status.controlError) lines.push(describe(status.controlError, lang));
   if (status.credentialError) lines.push(describe(status.credentialError, lang));
   if (ready && status.directUnavailable) lines.push(text("DIRECT_UNAVAILABLE", lang));
-  const update = status.runtime;
   if (update?.phase === "rolledBack") lines.push(text("ROLLED_BACK", lang));
   if (update?.phase === "failed") lines.push(text("UPDATE_FAILED", lang));
   if (runtimeErrors.has(update?.errorCode)) lines.push(text(update.errorCode, lang));

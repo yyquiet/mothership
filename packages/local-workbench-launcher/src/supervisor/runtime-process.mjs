@@ -6,6 +6,9 @@ import { readRecord } from "../instance/storage.mjs";
 import { createRuntimeStore } from "../install/runtime-package.mjs";
 import { sha256 } from "../install/runtime-format.mjs";
 import { localUpdates } from "./updates.mjs";
+import { startupReason } from "../diagnostics.mjs";
+import { nativeReadyMs, runtimeStartMs } from "./startup-budget.mjs";
+import { saveStartupLog } from "./startup-log.mjs";
 
 const launcher = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -20,7 +23,7 @@ function nativeTarget(message) {
 }
 
 /** Run each candidate in a separate process. A module-load failure cannot take down the update channel. */
-function runtimeProcess(directory, configuration, signal, changed) {
+function runtimeProcess(directory, configuration, signal, changed, onStartupFailure, logs) {
   const exited = Promise.withResolvers();
   let child;
   let ready = false;
@@ -44,13 +47,23 @@ function runtimeProcess(directory, configuration, signal, changed) {
   const close = () => stopping ??= stop();
   async function start() {
     signal.throwIfAborted();
+    onStartupFailure(undefined);
     const startup = Promise.withResolvers();
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(40_000)]);
+    const startedAt = new Date();
+    let stderr = "";
+    let result;
+    let attempts;
+    let worker;
+    const collect = chunk => { stderr = (stderr + chunk).slice(-32_768); };
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(runtimeStartMs)]);
     const fail = () => startup.reject(new Error("Runtime startup failed"));
     child = fork(join(directory, "src/supervisor/runtime.mjs"), [], {
-      cwd: directory, windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"], execArgv: [],
+      cwd: directory, windowsHide: true, stdio: ["ignore", "ignore", logs ? "pipe" : "ignore", "ipc"], execArgv: [],
     });
-    const finished = () => {
+    const errors = child.stderr;
+    errors?.setEncoding("utf8").on("data", collect);
+    const finished = (exitCode, signal) => {
+      worker = { exitCode, signal };
       ready = false;
       target = undefined;
       child = undefined;
@@ -75,15 +88,34 @@ function runtimeProcess(directory, configuration, signal, changed) {
       ready = message?.state === "ready";
       target = ready ? nativeTarget(message) : undefined;
       if (ready) startup.resolve();
-      if (message?.state === "failed") fail();
+      if (message?.state === "failed") {
+        result = startupReason(message.startupFailure);
+        attempts = message.attempts;
+        fail();
+      }
       changed();
     });
     deadline.addEventListener("abort", fail, { once: true });
     try {
-      send({ type: "start", directApi: 1, ...configuration });
+      send({ type: "start", directApi: 1, nativeReadyMs, startupLogApi: logs ? 1 : undefined, ...configuration });
       await startup.promise;
       signal.throwIfAborted();
-    } finally { deadline.removeEventListener("abort", fail); }
+    } catch (error) {
+      // Exit and IPC can arrive before the last stderr bytes. An inherited pipe
+      // can also outlive its owner, so never wait indefinitely for EOF.
+      if (errors && !errors.readableEnded && !errors.destroyed && !deadline.aborted && !stopping) {
+        await Promise.race([new Promise(resolve => errors.once("end", resolve)), sleep(150)]);
+      }
+      if (!signal.aborted && !stopping) {
+        const file = logs && await saveStartupLog(logs, { startedAt, result, attempts, stderr, worker });
+        onStartupFailure(result, file);
+      }
+      throw error;
+    } finally {
+      deadline.removeEventListener("abort", fail);
+      errors?.off("data", collect).resume();
+      stderr = "";
+    }
   }
   return { directory, start, stop: close, exited: exited.promise, live: () => ready,
     target: () => target,
@@ -126,10 +158,10 @@ function fixedRuntime(prepare, changed) {
 }
 
 /** Keep private device keys and the long-lived control socket in the fixed supervisor. */
-export async function createSupervisorRuntime({ path, identity, entry, signal, credentialFile, changed }) {
+export async function createSupervisorRuntime({ path, identity, entry, signal, credentialFile, changed, logs, onStartupFailure = () => {} }) {
   const { instanceId, workbenchId, platformOrigin, projectDirectory } = identity;
   const config = { path, entry, credentialFile, projectDirectory, identity: { instanceId, workbenchId, platformOrigin } };
-  const prepare = ({ directory }) => runtimeProcess(directory, config, signal, changed);
+  const prepare = ({ directory }) => runtimeProcess(directory, config, signal, changed, onStartupFailure, logs);
   const base = await readRecord(join(launcher, "runtime-base.json"));
   if (!base) return fixedRuntime(prepare, changed);
 
