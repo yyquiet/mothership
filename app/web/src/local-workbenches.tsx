@@ -10,7 +10,7 @@ import { localOperation, refreshForLocalRetry, unconfirmed, waitForLocalHandoff 
 import { useDshUpdate } from "./dsh-update";
 import { localWorkbenchCommand } from "./local-workbench-command";
 import { LocalWorkbenchSetup, osNames, WorkbenchCommandText, type SetupIntent } from "./local-workbench-setup";
-import { localizedHandoff, openWorkbenchTab, WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
+import { submitHandoff, type WorkbenchHandoff, openWorkbenchTab, WorkbenchCard, type WorkbenchCardStatus } from "./workbench-card";
 
 import { catalogKey, newWorkbenchRequestId, postWorkbench, retryable, type Catalog, type useWorkbenchCatalog } from "./local-workbench-api";
 
@@ -165,7 +165,7 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
     setIssue(undefined);
     try {
       const original = target ? { returnTo: target.returnTo, expectedOriginId: target.originId } : undefined;
-      const result = await api<{ url: string; operationId?: string }>(path + "/connect", "POST",
+      const result = await api<WorkbenchHandoff & { operationId?: string }>(path + "/connect", "POST",
         direct ? { mode, expectedGeneration: item.bindingGeneration, ...original } : original,
         direct ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : signal);
       if (signal.aborted) return;
@@ -176,9 +176,9 @@ function LocalCard({ item, base, api, onSetup, reconnect, refresh }: {
         return;
       }
       const operation = direct ? localOperation(result, target?.originId) : undefined;
-      if (target) location.replace(localizedHandoff(result.url));
+      if (target) submitHandoff(result);
       else if (pendingLaunch && !pendingLaunch.tab.closed) {
-        pendingLaunch.tab.location.replace(localizedHandoff(result.url, pendingLaunch));
+        submitHandoff(result, pendingLaunch);
         launch.current = null;
         if (operation) {
           const status = await waitForLocalHandoff(api, path, operation, signal);

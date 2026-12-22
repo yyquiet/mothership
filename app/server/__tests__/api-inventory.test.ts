@@ -97,7 +97,7 @@ test("assembled feature routes have a documented transport and version", async (
   const sandboxes = createSandboxesModule({ db, identity, image: "test", persistent: false, cluster: createCluster({
     ...cluster, poolId: "default", cpu: 1, memoryMb: 512, diskGb: 1, relaySecret: secret,
   }) });
-  const gateway = createWorkbench({ identity, cluster, workspaces: sandboxes.service,
+  const gateway = createWorkbench({ platformOrigin: new URL(baseURL), identity, cluster, workspaces: sandboxes.service,
     domain: "test.local", port: 0, secure: false, relaySecret: secret });
   try {
     const scheduler = createScheduler({ db, identity, origin: baseURL, enabled: true });

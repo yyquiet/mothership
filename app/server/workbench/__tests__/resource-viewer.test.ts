@@ -1,3 +1,4 @@
+import { prepareHandoff } from "./handoff";
 import { expect, test } from "bun:test";
 import { createDshResourceViewer, type DshViewerContext } from "@mothership/dsh-integration";
 import { createWorkbench } from "../gateway";
@@ -26,7 +27,7 @@ async function fixture(viewer?: (request: Request, context: DshViewerContext) =>
   const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   const port = probe.port!;
   await probe.stop(true);
-  const workbench = createWorkbench({
+  const workbench = createWorkbench({ platformOrigin: new URL("http://localhost"),
     identity: { actor: async headers => {
       if (identityDown) throw new Error("identity backend unavailable");
       return revoked || headers.get("cookie") !== "identity=original" ? null :
@@ -46,13 +47,13 @@ async function fixture(viewer?: (request: Request, context: DshViewerContext) =>
   const connect = await workbench.plugin.handle(new Request(`http://localhost/api/organizations/${organizationId}/sandboxes/${workspaceId}/connect`, {
     method: "POST", headers: { Cookie: "identity=original" },
   }));
-  const handoff = new URL((await connect.json() as { url: string }).url);
   const url = `http://127.0.0.1:${port}`;
+  const { url: handoff, input, html } = await prepareHandoff(url, await connect.json());
   const headers = { Host: handoff.host, Origin: handoff.origin };
-  const exchange = await fetch(url + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
+  const exchange = await fetch(url + "/_handoff", input);
   const cookie = exchange.headers.get("set-cookie")!.split(";")[0]!;
   return {
-    workspaceId, organizationId, memberId,
+    workspaceId, organizationId, memberId, html, selector: input.body,
     request: (path = "/api/v1/workbench/resources/catalog", extra?: RequestInit) => fetch(url + path,
       { ...extra, headers: { ...headers, Cookie: cookie, ...extra?.headers } }),
     revoke: () => { revoked = true; },
@@ -64,7 +65,7 @@ async function fixture(viewer?: (request: Request, context: DshViewerContext) =>
   };
 }
 
-test("handoff renders stable errors in the browser and clears the ticket before exchange", async () => {
+test("handoff renders stable errors and ignores URL fragments even with an active session", async () => {
   await using app = await fixture();
   const page = await app.request("/_handoff?lang=en&returnTo=//other.test");
   expect(page.headers.get("cache-control")).toBe("no-store");
@@ -73,13 +74,32 @@ test("handoff renders stable errors in the browser and clears the ticket before 
   const denied = await app.request("/_handoff", { method: "POST", headers: { Origin: "https://other.test" }, body: "a".repeat(32) });
   expect(denied.status).toBe(403);
   expect(denied.headers.get("X-Mothership-Error-Code")).toBe("INVALID_ORIGIN");
-  const html = await page.text();
+  expect(page.status).toBe(401);
+  expect(page.headers.get("X-Mothership-Error-Code")).toBe("WORKBENCH_HANDOFF_REQUIRED");
+  const expired = await app.request("/_handoff", { method: "POST", headers: { Origin: "http://localhost" },
+    body: new URLSearchParams({ ticket: "x".repeat(32) }) });
+  expect(expired.status).toBe(401);
+  expect(expired.headers.get("X-Mothership-Error-Code")).toBe("WORKBENCH_HANDOFF_EXPIRED");
+  const html = await page.text(), expiredHtml = await expired.text();
+  for (const [source, lang, expected] of [
+    [html, "zh", "无法通过此链接登录"], [html, "en", "You can’t sign in with this link"],
+    [expiredHtml, "zh", "本次打开请求已失效"], [expiredHtml, "en", "This request is no longer valid"],
+  ] as const) {
+    const state = { textContent: "" };
+    const render = new Function("location", "history", "document", "fetch", source.match(/<script>([\s\S]+?)<\/script>/)![1]!);
+    let posted = false;
+    render({ search: "?lang=" + lang, pathname: "/_handoff" }, { replaceState() {} },
+      { documentElement: {}, getElementById: () => state }, () => { posted = true; });
+    expect(posted).toBe(false);
+    expect(state.textContent).toContain(expected);
+  }
+  expect(html).not.toContain("location.hash");
   expect(await (await app.request("/_handoff?lang=zh")).text()).toBe(html);
-  const script = html.match(/<script>([\s\S]+?)<\/script>/)![1]!;
+  const script = app.html.match(/<script>([\s\S]+?)<\/script>/)![1]!;
   const run = new Function("location", "history", "document", "fetch", "sessionStorage", script);
   for (const [lang, code, expected] of [
     ["en", "NOT_READY", "not ready"], ["zh", "WORKBENCH_LOOKUP_FAILED", "无法查询"],
-    ["en", "WORKBENCH_PENDING_LIMIT", "Too many"], ["zh", "WORKBENCH_HANDOFF_EXPIRED", "已过期"],
+    ["en", "WORKBENCH_PENDING_LIMIT", "Too many"], ["zh", "WORKBENCH_HANDOFF_EXPIRED", "已失效"],
     ["other", "UNKNOWN", "无法连接"], ["en", "", "Connecting"], ["zh", "", "正在连接"],
   ] as const) {
     const state = { textContent: "" }, document = { documentElement: { lang: "" }, getElementById: () => state };
@@ -93,7 +113,7 @@ test("handoff renders stable errors in the browser and clears the ticket before 
           : new Response(null, { status: 204, headers: { "X-Mothership-Workbench-Context": "{}" } });
       }, { setItem: storage.set.bind(storage) });
     await Promise.resolve();
-    expect(posted).toEqual({ path: "/_handoff", url: "/_handoff", method: "POST", body: "ticket" });
+    expect(posted).toEqual({ path: "/_handoff", url: "/_handoff", method: "POST", body: app.selector, redirect: "error" });
     expect(document.documentElement.lang).toBe(lang === "en" ? "en" : "zh-CN");
     expect(state.textContent).toContain(expected);
     expect(destination).toBe(code ? "" : "/");

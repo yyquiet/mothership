@@ -60,7 +60,7 @@ async function withControl(test) {
 
 test("legacy control greetings only allow relay and local status follows the send callback", () =>
   withControl(async ({ socket, welcome, receive, connectionId, changes, request, update }) => {
-    receive(welcome);
+    receive({ ...welcome, directApi: 1 });
     expect(socket.frames[0].message).toMatchObject({ type: "heartbeat", dshState: "starting", runtimeApi: 1 });
     socket.frames[0].flushed();
     update("ready", { origin: "http://127.0.0.1:56789", cookie: "dsh-auth-fixture=secret" });
@@ -85,10 +85,10 @@ test("legacy control greetings only allow relay and local status follows the sen
 
 test("direct requests require a negotiated channel, bounded capacity and matching replies", () =>
   withControl(async ({ socket, welcome, receive, connectionId, request, update }) => {
-    receive({ ...welcome, directApi: 1 });
+    receive({ ...welcome, directApi: 2 });
     const last = () => socket.frames.at(-1).message;
     const target = { origin: "http://127.0.0.1:56789", cookie: "dsh-auth-fixture=secret" };
-    expect(last()).toMatchObject({ dshState: "starting", directApi: 1 });
+    expect(last()).toMatchObject({ dshState: "starting", directApi: 2 });
     expect(last().directPort).toBeUndefined();
     update("ready"); // Legacy runtime.
     expect(last().directPort).toBeUndefined();
@@ -132,7 +132,7 @@ test("direct requests require a negotiated channel, bounded capacity and matchin
 
 test("direct timeouts ignore late replies and wrong connections fail closed", () =>
   withControl(async ({ socket, welcome, receive, connectionId, request }) => {
-    receive({ ...welcome, directApi: 1 });
+    receive({ ...welcome, directApi: 2 });
     const token = "x".repeat(32);
     const confirm = request("confirm", token);
     const nonce = socket.frames.at(-1).message.nonce;

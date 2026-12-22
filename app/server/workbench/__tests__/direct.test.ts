@@ -33,7 +33,7 @@ function fixture(lifetime = 24 * 60 * 60_000) {
 test("direct handoffs require the original device, login, binding and cookie confirmation", async () => {
   const { device, binding, login, direct, sessions, host, issue, revoke } = fixture();
   const { ticket, operationId } = issue();
-  expect(sessions.redeem(ticket, host)).toBeNull();
+  expect(sessions.bind(ticket, host)).toBeNull();
   expect(direct.operation(binding, { ...login, id: "other" }, operationId, true)).toBeNull();
   expect(direct.operation({ ...binding, bindingGeneration: 2 }, login, operationId, true)).toBeNull();
   expect((await direct.request({ ...device, connectionId: "wrong" }, "redeem", ticket)).status).toBe(401);

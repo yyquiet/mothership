@@ -10,7 +10,7 @@ const hostLabel = (entry: Entry) => entry.localBinding ? "l-" + entry.localBindi
 
 /** Keeps the platform login cookie server-side across the one-time browser handoff. */
 export function createWorkbenchSessions(now = Date.now, capacity = 2048) {
-  const handoffs = new Map<string, Ticket>();
+  const handoffs = new Map<string, Ticket & { proof?: string }>();
   function available<T extends Expiring>(map: Map<string, T>) {
     const at = now();
     for (const [key, ticket] of map) if (ticket.expires <= at) map.delete(key);
@@ -22,7 +22,7 @@ export function createWorkbenchSessions(now = Date.now, capacity = 2048) {
     map.set(token, value);
     return token;
   }
-  const read = (map: Map<string, Ticket>, key: string, workspaceId: string) => {
+  const read = <T extends Ticket>(map: Map<string, T>, key: string, workspaceId: string) => {
     const ticket = map.get(key);
     if (!ticket || ticket.expires <= now() || hostLabel(ticket) !== workspaceId) return null;
     return ticket;
@@ -51,6 +51,10 @@ export function createWorkbenchSessions(now = Date.now, capacity = 2048) {
       },
     };
   }
+  function pending(selector: string, host: string, proof: string) {
+    const ticket = read(handoffs, selector, host);
+    return proof && ticket?.proof === proof ? ticket : null;
+  }
   const direct = pool(), relay = pool();
   return {
     direct,
@@ -58,12 +62,22 @@ export function createWorkbenchSessions(now = Date.now, capacity = 2048) {
     issueProof: relay.issueProof,
     releaseProof: relay.releaseProof,
     issue: (entry: Entry) => relay.available() ? add(handoffs, { ...entry, expires: now() + 60_000 }) : null,
-    pending: (token: string, host: string) => read(handoffs, token, host),
-    redeem(token: string, workspaceId: string) {
-      const ticket = read(handoffs, token, workspaceId);
+    // Rotate the console ticket before rendering anything. Neither the page nor its cookie suffices alone.
+    bind(token: string, host: string) {
+      const ticket = read(handoffs, token, host);
+      if (!ticket || ticket.proof) return null;
+      handoffs.delete(token);
+      const selector = random(), proof = random();
+      handoffs.set(selector, { ...ticket, proof });
+      return { selector, proof };
+    },
+    pending,
+    redeem(selector: string, host: string, proof: string) {
+      const ticket = pending(selector, host, proof);
       if (!ticket) return null;
-      const session = relay.create(ticket, now() + 12 * 60 * 60_000);
-      if (session) handoffs.delete(token);
+      const { proof: _, ...entry } = ticket;
+      const session = relay.create(entry, now() + 12 * 60 * 60_000);
+      if (session) handoffs.delete(selector);
       return session;
     },
     /** A plugin callback carries only its proof, so resolve it against the original issuing pool. */

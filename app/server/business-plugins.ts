@@ -513,7 +513,7 @@ export async function assembleBusiness(
           cluster: settings ?? undefined,
           ...workbenchConfig,
           local: local ?? undefined,
-          localPlatformOrigin: local ? platformOrigin : undefined,
+          platformOrigin,
           relaySecret: BETTER_AUTH_SECRET,
           cloudRelease: cloudRelease && { descriptor: cloudRelease.descriptor, consoleOrigin: platformOrigin.origin },
           viewer: integration.viewer,

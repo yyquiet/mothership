@@ -1,3 +1,4 @@
+import { prepareHandoff } from "../workbench/__tests__/handoff";
 import { afterAll, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { createServer as createHttpsServer } from "node:https";
@@ -107,7 +108,7 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
       if (unavailable) throw new Error("Simulated authorization outage");
       return local.catalog.authorizeRuntime(...args);
     },
-  } }, localPlatformOrigin: new URL(platform), viewer,
+  } }, platformOrigin: new URL(platform), viewer,
     plugins: { browser: plugins.browser, actorSession: identity.actorSession,
       lockMemberSession: identity.lockWorkbenchMemberSession, lockTarget: async () => null },
     domain: "localhost", secure: false, relaySecret: "isolated-integration-secret", port });
@@ -183,13 +184,15 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     const before = channels;
     const result = await member(path + "/connect", "POST", { mode: "local", expectedGeneration: item.bindingGeneration });
     expect(result.status).toBe(200);
-    const { url, operationId } = (await result.json()).data;
+    const data = (await result.json()).data;
+    const { url, operationId } = data;
     const handoff = new URL(url);
     const receipt = path + "/local-handoffs/" + operationId;
     expect((await (await member(receipt, "GET")).json()).data.status).toBe("pending");
     const address = "http://127.0.0.1:" + handoff.port;
     const headers = { Host: handoff.host, Origin: handoff.origin };
-    const exchange = await fetch(address + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
+    const { input } = await prepareHandoff(address, data, platform);
+    const exchange = await fetch(address + "/_handoff", input);
     expect(exchange.status).toBe(204);
     const browser = { ...headers, Cookie: exchange.headers.getSetCookie()[0]!.split(";", 1)[0]! };
     expect((await fetch(address, { headers: browser })).status).toBe(401);
@@ -251,9 +254,9 @@ test.skipIf(!database)(`native launcher pairs, opens DSH and reconnects over ${s
     while (local.connections.current(id!)?.dshState !== "ready" && Date.now() < deadline) await Bun.sleep(100);
     const connected = await member(base + "/" + id + "/connect", "POST", {});
     if (!connected.ok) throw new Error(`Connect status ${connected.status}: ${await connected.text()}`);
-    const handoff = new URL(((await connected.json()).data as { url: string }).url);
+    const { url: handoff, input } = await prepareHandoff(transport, (await connected.json()).data, platform);
     const headers = { Host: handoff.host, Origin: handoff.origin };
-    const session = await fetch(transport + "/_handoff", { method: "POST", headers, body: handoff.hash.slice(1) });
+    const session = await fetch(transport + "/_handoff", input);
     expect(session.status).toBe(204);
     const authenticated = { ...headers, Cookie: session.headers.getSetCookie()[0]!.split(";", 1)[0]! };
     const native = await fetch(transport + "/", { headers: authenticated });
